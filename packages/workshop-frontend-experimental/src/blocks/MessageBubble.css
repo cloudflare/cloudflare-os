@@ -144,6 +144,7 @@
 
 .message-trace > div {
   min-height: 0;
+  min-width: 0;
   /* Only downwards: what is in it may be set out wider than the rows, such as a row's pointed-at ring. */
   overflow-y: clip;
 }

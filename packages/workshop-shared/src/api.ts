@@ -6931,6 +6931,16 @@ export interface Overseer extends RpcTarget {
   viewChat(chatId: number): Promise<RpcStub<{}>>;
 
   /**
+   * Return short human-readable titles for the requested work spans in `chatId`, keyed by
+   * `activityTitleKey()`. Already-persisted `"phase"` and `"rollup"` spans are served from storage
+   * without a model call; missing closed spans are named in one batched request on the caller's
+   * quick model (or the deployment's quick model in AI Gateway mode) and persisted. `"live"` spans
+   * are named ephemerally in present participle while the chat is active without persisting. Spans
+   * that cannot be named are omitted from the result.
+   */
+  nameChatActivity(chatId: number, spans: ChatActivitySpan[]): Promise<Record<string, string>>;
+
+  /**
    * Lists the slash commands available in this workspace: the built-in ones, and those of the
    * Gatekeepers currently attached to it, including ambient ones.
    */
@@ -7882,6 +7892,30 @@ export type AiChatHistoryPage = {
      */
     proposedChange?: CodeChange;
   };
+
+  /**
+   * Persisted quick-model titles for settled work phases and turn rollups whose first message
+   * falls in this page, keyed by `activityTitleKey()`. Absent when none have been generated.
+   */
+  activityTitles?: Record<string, string>;
+};
+
+/**
+ * Identifies one collapsed work phase, multi-phase turn rollup, or active live work stretch in a
+ * chat by its inclusive message sequence span.
+ */
+export type ChatActivitySpan = {
+  /**
+   * `"phase"` for one settled collapsed work phase, `"rollup"` for a settled multi-phase turn
+   * rollup, or `"live"` for an in-progress work stretch during an active turn (never persisted).
+   */
+  kind: "phase" | "rollup" | "live";
+
+  /** First message sequence (inclusive) contained in the span. */
+  firstSequence: number;
+
+  /** Last message sequence (inclusive) contained in the span. */
+  lastSequence: number;
 };
 
 /**

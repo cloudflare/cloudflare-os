@@ -111,6 +111,7 @@ const fakeOverseer = (chats: Promise<AiChatMetadata[]>, histories: Record<number
     markChatRead: vi.fn<Overseer['markChatRead']>(async () => {}),
     markChatUnread: vi.fn<Overseer['markChatUnread']>(async () => true),
     viewChat: vi.fn<Overseer['viewChat']>(async () => ({ [Symbol.dispose]: viewDispose }) as unknown as RpcStub<{}>),
+    nameChatActivity: vi.fn<Overseer['nameChatActivity']>(async () => ({})),
   }
 
   const broken = new Set<(error: unknown) => void>()
@@ -805,6 +806,25 @@ describe('ChatSession', () => {
         running: true,
         sections: [{ label: 'Code', text: 'run()' }, { label: 'Output', text: '42' }],
       }])
+    })
+
+    it('updates a streaming executeCode label once its leading // comment line finishes', async () => {
+      const { session, stream } = await working()
+
+      stream(
+        { type: 'toolCallStarted', toolCallId: 'x', toolName: 'executeCode' },
+        { type: 'toolCodeDelta', toolCallId: 'x', delta: '// Fetch open PR' },
+      )
+      expect(ready(session)).toMatchObject({
+        activity: 'Running code',
+        work: [{ label: 'Running code…', running: true }],
+      })
+
+      stream({ type: 'toolCodeDelta', toolCallId: 'x', delta: 's\nexport default async function() {}' })
+      expect(ready(session)).toMatchObject({
+        activity: 'Fetch open PRs',
+        work: [{ label: 'Fetch open PRs…', running: true }],
+      })
     })
 
     it('adds what is being written to the steps already taken', async () => {
@@ -2187,6 +2207,222 @@ describe('ChatSession', () => {
 
       await expect(session.compactionSummary(6)).rejects.toThrow('can’t be reached')
       expect(fake.getChatHistory).toHaveBeenCalledOnce()
+    })
+  })
+
+  describe('lazy quick-model activity titles', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    const workMessage = (sequence: number): AiChatMessage => ({
+      chatId: 0,
+      sequence,
+      timestamp: new Date(0),
+      author: agentAuthor,
+      type: 'message',
+      message: '',
+      toolCalls: [
+        { toolCallId: `c${sequence}a`, toolName: 'readFile', input: { filename: 'src/a.ts' } },
+        { toolCallId: `c${sequence}b`, toolName: 'readFile', input: { filename: 'src/b.ts' } },
+      ],
+    })
+
+    it('hydrates activityTitles from history pages without calling nameChatActivity', async () => {
+      vi.useFakeTimers()
+      const historyPage: AiChatHistoryPage = {
+        messages: [userMessage(0, 'Check'), workMessage(1), agentMessage(2, 'Done.')],
+        activityTitles: { 'p:1:1': 'Inspected source modules' },
+      }
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]), { 0: historyPage })
+      const session = await started(fake)
+      const snap = session.getSnapshot()
+      expect(snap.status).toBe('ready')
+      if (snap.status !== 'ready') return
+      const reply = snap.items.find((item) => item.kind === 'assistant')
+      expect(reply?.traceTitle).toBe('Inspected source modules')
+      session.markActivityVisible({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(fake.nameChatActivity).not.toHaveBeenCalled()
+    })
+
+    it('defers open rollups while active, batches once idle, and updates the reply', async () => {
+      vi.useFakeTimers()
+      const fake = fakeOverseer(
+        Promise.resolve([chat(0, 'Chat', 2, agentAuthor)]),
+        { 0: page(userMessage(0, 'Check'), workMessage(1), agentMessage(2, 'Done.')) },
+      )
+      fake.nameChatActivity.mockResolvedValue({ 'r:1:2': 'Checked webhook handlers' })
+      const session = await started(fake)
+
+      // An open rollup spanning up to the latest sequence waits until the turn goes idle.
+      session.markActivityVisible({ kind: 'rollup', firstSequence: 1, lastSequence: 2 })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(fake.nameChatActivity).not.toHaveBeenCalled()
+
+      // Turn finishes -> idle metadata flushes the pending rollup span.
+      fake.server().metadata(chat(0, 'Chat', 2))
+      await vi.advanceTimersByTimeAsync(100)
+      expect(fake.nameChatActivity).toHaveBeenCalledTimes(1)
+      expect(fake.nameChatActivity).toHaveBeenCalledWith(0, [{ kind: 'rollup', firstSequence: 1, lastSequence: 2 }])
+    })
+
+    it('drains queued visible spans beyond the 16-span batch cap once idle', async () => {
+      vi.useFakeTimers()
+      const messages: AiChatMessage[] = []
+      for (let i = 0; i < 18; i++) {
+        messages.push(userMessage(i * 3, `Ask ${i}`), workMessage(i * 3 + 1), agentMessage(i * 3 + 2, `Reply ${i}`))
+      }
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1, agentAuthor)]), { 0: page(...messages) })
+      fake.nameChatActivity.mockImplementation(async (_chatId, spans) => {
+        const out: Record<string, string> = {}
+        for (const s of spans) out[`p:${s.firstSequence}:${s.lastSequence}`] = `Named ${s.firstSequence}`
+        return out
+      })
+      const session = await started(fake)
+      for (let i = 0; i < 18; i++) {
+        session.markActivityVisible({ kind: 'phase', firstSequence: i * 3 + 1, lastSequence: i * 3 + 1 })
+      }
+      fake.server().metadata(chat(0, 'Chat', 2))
+      await vi.advanceTimersByTimeAsync(120)
+      expect(fake.nameChatActivity).toHaveBeenCalledTimes(2)
+      expect(fake.nameChatActivity.mock.calls[0][1]).toHaveLength(16)
+      expect(fake.nameChatActivity.mock.calls[1][1]).toHaveLength(2)
+    })
+
+    it('keeps titles for retained earlier history across reconnect refresh', async () => {
+      const initialTail: AiChatHistoryPage = {
+        messages: [userMessage(10, 'Later'), workMessage(11), agentMessage(12, 'Later done.')],
+        nextBeforeSequence: 10,
+        activityTitles: { 'p:11:11': 'Later work' },
+      }
+      const earlierPage: AiChatHistoryPage = {
+        messages: [userMessage(0, 'Earlier'), workMessage(1), agentMessage(2, 'Earlier done.')],
+        activityTitles: { 'p:1:1': 'Earlier work' },
+      }
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]), { 0: initialTail })
+      fake.getChatHistory
+        .mockResolvedValueOnce(initialTail)
+        .mockResolvedValueOnce(earlierPage)
+        .mockResolvedValueOnce(initialTail)
+      const session = await started(fake)
+      await session.loadEarlier()
+
+      const beforeSnap = session.getSnapshot()
+      expect(beforeSnap.status).toBe('ready')
+      if (beforeSnap.status !== 'ready') return
+      expect(beforeSnap.items.filter((i) => i.kind === 'assistant').map((i) => i.traceTitle)).toEqual(['Earlier work', 'Later work'])
+
+      // Reconnect refreshes only the tail while keeping earlier cached messages and their titles.
+      session.reconnect()
+      await vi.waitFor(() => {
+        expect(fake.getChatHistory).toHaveBeenCalledTimes(3)
+        const afterSnap = session.getSnapshot()
+        expect(afterSnap.status).toBe('ready')
+        if (afterSnap.status !== 'ready') return
+        expect(afterSnap.items.filter((i) => i.kind === 'assistant').map((i) => i.traceTitle)).toEqual(['Earlier work', 'Later work'])
+      })
+    })
+
+    it('publishes loaded history immediately even when metadata and pending actions are still pending', async () => {
+      const neverChats = new Promise<AiChatMetadata[]>(() => {})
+      const historyPage: AiChatHistoryPage = {
+        messages: [userMessage(0, 'Check build'), workMessage(1), agentMessage(2, 'Build is green.')],
+        activityTitles: { 'p:1:1': 'Checked build files' },
+      }
+      const fake = fakeOverseer(neverChats, { 0: historyPage })
+      fake.listActions.mockReturnValue(new Promise(() => {}))
+      const session = await started(fake)
+      const snap = session.getSnapshot()
+      expect(snap.status).toBe('ready')
+      if (snap.status !== 'ready') return
+      const reply = snap.items.find((item) => item.kind === 'assistant')
+      expect(reply?.text).toBe('Build is green.')
+      expect(reply?.traceTitle).toBe('Checked build files')
+    })
+
+    it('does not loop on a rejecting 16-span batch and still drains remaining queued spans', async () => {
+      vi.useFakeTimers()
+      const messages: AiChatMessage[] = []
+      for (let i = 0; i < 18; i++) {
+        messages.push(userMessage(i * 3, `Ask ${i}`), workMessage(i * 3 + 1), agentMessage(i * 3 + 2, `Reply ${i}`))
+      }
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1, agentAuthor)]), { 0: page(...messages) })
+      fake.nameChatActivity
+        .mockRejectedValueOnce(new Error('backend does not support nameChatActivity'))
+        .mockImplementationOnce(async (_chatId, spans) => {
+          const out: Record<string, string> = {}
+          for (const s of spans) out[`p:${s.firstSequence}:${s.lastSequence}`] = `Named ${s.firstSequence}`
+          return out
+        })
+      const session = await started(fake)
+      for (let i = 0; i < 18; i++) {
+        session.markActivityVisible({ kind: 'phase', firstSequence: i * 3 + 1, lastSequence: i * 3 + 1 })
+      }
+      fake.server().metadata(chat(0, 'Chat', 2))
+      await vi.advanceTimersByTimeAsync(250)
+      expect(fake.nameChatActivity).toHaveBeenCalledTimes(2)
+      expect(fake.nameChatActivity.mock.calls[0][1]).toHaveLength(16)
+      expect(fake.nameChatActivity.mock.calls[1][1]).toHaveLength(2)
+    })
+
+    it('keeps viewer-only titles on a single-page chat across reconnect without re-requesting', async () => {
+      vi.useFakeTimers()
+      const historyPage: AiChatHistoryPage = {
+        messages: [userMessage(0, 'Check build'), workMessage(1), agentMessage(2, 'Build is green.')],
+      }
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]), { 0: historyPage })
+      fake.nameChatActivity.mockResolvedValue({ 'p:1:1': 'Viewer-only title' })
+      const session = await started(fake)
+      session.markActivityVisible({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(fake.nameChatActivity).toHaveBeenCalledTimes(1)
+
+      // Single-page reconnect returns the same messages without persisted activityTitles.
+      session.reconnect()
+      await vi.advanceTimersByTimeAsync(100)
+      const afterSnap = session.getSnapshot()
+      expect(afterSnap.status).toBe('ready')
+      if (afterSnap.status !== 'ready') return
+      const reply = afterSnap.items.find((item) => item.kind === 'assistant')
+      expect(reply?.traceTitle).toBe('Viewer-only title')
+      // Re-marking the already-titled span visible does not re-request naming.
+      session.markActivityVisible({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(fake.nameChatActivity).toHaveBeenCalledTimes(1)
+    })
+
+    it('names closed earlier phases and active live work mid-turn while agent is running', async () => {
+      vi.useFakeTimers()
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Building 2048', 3, agentAuthor)]), {
+        0: page(userMessage(0, 'Build 2048'), workMessage(1), agentMessage(2, 'Scaffolded phase 1.'), workMessage(3)),
+      })
+      fake.nameChatActivity.mockImplementation(async (_chatId, spans) => {
+        const out: Record<string, string> = {}
+        for (const s of spans) {
+          if (s.kind === 'phase') out['p:1:1'] = 'Scaffolded 2048 board'
+          if (s.kind === 'live') out['l:3:3'] = 'Building 2048 tile logic'
+        }
+        return out
+      })
+      const session = await started(fake)
+      // Mark already-closed phase 1 visible while turn is still active.
+      session.markActivityVisible({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
+      await vi.advanceTimersByTimeAsync(450)
+
+      const snap = session.getSnapshot()
+      expect(snap.status).toBe('ready')
+      if (snap.status !== 'ready') return
+      expect(snap.activity).toBe('Building 2048 tile logic')
+      expect(snap.items.find((item) => item.kind === 'assistant')?.traceTitle).toBe('Scaffolded 2048 board')
+
+      // When the turn settles, the ephemeral live title clears cleanly.
+      fake.server().metadata(chat(0, 'Building 2048', 3))
+      await vi.advanceTimersByTimeAsync(100)
+      const idleSnap = session.getSnapshot()
+      expect(idleSnap.status).toBe('ready')
+      if (idleSnap.status !== 'ready') return
+      expect(idleSnap.activity).toBeUndefined()
     })
   })
 

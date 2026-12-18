@@ -1,5 +1,6 @@
 import { memo } from 'react'
-import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID } from '@gadgets/workshop-shared/api'
+import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ChatActivitySpan } from '@gadgets/workshop-shared/api'
+import { activityTitleKey } from '@gadgets/workshop-shared/chat-activity'
 import { ActionCard } from '@/blocks/ActionCard'
 import type { FormatIconName } from '@/components/FormatIcon'
 import type { PinSource } from '@/blocks/pinDrag'
@@ -14,6 +15,7 @@ import { messageInfo, thinkingOf } from '@/blocks/messageInfo'
 import { OutputCard } from '@/blocks/OutputCard'
 import { SystemRow, type SystemRowProps } from '@/blocks/SystemRow'
 import { UserMessage } from '@/blocks/UserMessage'
+import { WorkRollup } from '@/blocks/WorkRollup'
 import type { ActionResult } from '@/blocks/usePending'
 import { useDevMode } from '@/hooks/useDevMode'
 import { useThinkingDisplay } from '@/hooks/useThinkingDisplay'
@@ -93,6 +95,8 @@ export type ChatItemHandlers = {
   blocked?: () => boolean
   onRetry: () => ActionResult
   onContinue: () => ActionResult
+  /** Notifies the session when a settled unnamed multi-step trace enters the viewport. */
+  onActivityVisible?: (span: ChatActivitySpan) => void
 }
 
 export type ChatItemViewProps = {
@@ -144,13 +148,17 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
   // A reply's row also remembers whether how it came about was shown or put away, and which steps behind it
   // were opened or put away, for when its details are shown.
   const thinking = thinkingKeys(item.key)
+  const summaryKeys = thinkingKeys(`trace-summary:${item.key}`)
+  const rollupKeys = thinkingKeys(`rollup-open:${item.key}`)
   const actionRequest = item.kind === 'action' ? actionRequestKey(item.actionId) : undefined
   const actionCardKeys = item.kind === 'action' ? cardShownKeys(item.actionId) : undefined
   const watchedKeys = item.kind === 'assistant'
-    ? [item.key, thinking.shown, thinking.hidden, ...item.trace.map(({ key }) => key)]
-    : actionRequest && actionCardKeys
-      ? [actionRequest, actionCardKeys.shown, actionCardKeys.hidden]
-      : [item.key]
+    ? [item.key, thinking.shown, thinking.hidden, summaryKeys.shown, summaryKeys.hidden, ...item.trace.map(({ key }) => key)]
+    : item.kind === 'rollup'
+      ? [item.key, rollupKeys.shown, rollupKeys.hidden, summaryKeys.shown, summaryKeys.hidden, ...item.trailingTrace.map(({ key }) => key)]
+      : actionRequest && actionCardKeys
+        ? [actionRequest, actionCardKeys.shown, actionCardKeys.hidden]
+        : [item.key]
   const open = useOpenKeys(disclosure, watchedKeys)
   const isOpen = open.has(actionRequest ?? item.key)
   const toggle = () => disclosure.toggle(actionRequest ?? item.key)
@@ -214,12 +222,81 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
             ? {
                 open: isThinkingShown(open, thinking, thinkingByDefault),
                 onToggle: () => toggleThinking(disclosure, thinking, thinkingByDefault),
-                content: thinkingOf({ steps: item.trace, toggledSteps: open, onToggleStep: disclosure.toggle, startOpen: stepsOpen }),
+                content: thinkingOf({
+                  steps: item.trace,
+                  toggledSteps: open,
+                  onToggleStep: disclosure.toggle,
+                  startOpen: stepsOpen,
+                  summary: item.traceSpan
+                    ? {
+                        label: item.traceTitle ?? `Worked through ${item.trace.length} steps`,
+                        stepCount: item.traceTitle ? item.trace.length : undefined,
+                        animated: Boolean(item.traceTitle),
+                        open: isThinkingShown(open, summaryKeys, stepsOpen || tracedWhileShown === true),
+                        onToggle: () => toggleThinking(disclosure, summaryKeys, stepsOpen || tracedWhileShown === true),
+                        seenKey: activityTitleKey(item.traceSpan),
+                        onSeen: !item.traceTitle && handlers.onActivityVisible
+                          ? () => handlers.onActivityVisible?.(item.traceSpan!)
+                          : undefined,
+                      }
+                    : undefined,
+                }),
                 shownAlready: tracedWhileShown,
               }
             : undefined}
         />
       )
+    case 'rollup': {
+      const rollupDefaultOpen = stepsOpen || tracedWhileShown === true
+      const rollupOpen = isThinkingShown(open, rollupKeys, rollupDefaultOpen)
+      const trailingSummary = item.trailingTraceSpan
+        ? {
+            label: item.trailingTraceTitle ?? `Worked through ${item.trailingTrace.length} steps`,
+            stepCount: item.trailingTraceTitle ? item.trailingTrace.length : undefined,
+            animated: Boolean(item.trailingTraceTitle),
+            open: isThinkingShown(open, summaryKeys, rollupDefaultOpen),
+            onToggle: () => toggleThinking(disclosure, summaryKeys, rollupDefaultOpen),
+            seenKey: activityTitleKey(item.trailingTraceSpan),
+            onSeen: !item.trailingTraceTitle && handlers.onActivityVisible
+              ? () => handlers.onActivityVisible?.(item.trailingTraceSpan!)
+              : undefined,
+          }
+        : undefined
+      return (
+        <WorkRollup
+          title={item.title}
+          stepCount={item.stepCount}
+          errorCount={item.errorCount}
+          open={rollupOpen}
+          onToggle={() => toggleThinking(disclosure, rollupKeys, rollupDefaultOpen)}
+          seenKey={activityTitleKey(item.rollupSpan)}
+          onSeen={!item.title && handlers.onActivityVisible
+            ? () => handlers.onActivityVisible?.(item.rollupSpan)
+            : undefined}
+        >
+          {item.entries.map((entry, idx) => (
+            <ChatItemView
+              key={entry.key}
+              item={entry}
+              disclosure={disclosure}
+              handlers={handlers}
+              restricted={restricted}
+              suppressPreview={suppressPreview}
+              automatic={automatic}
+              joinsAbove={idx > 0}
+              joinsBelow={idx < item.entries.length - 1}
+            />
+          ))}
+          {item.trailingTrace.length > 0 && thinkingOf({
+            steps: item.trailingTrace,
+            toggledSteps: open,
+            onToggleStep: disclosure.toggle,
+            startOpen: stepsOpen,
+            summary: trailingSummary,
+          })}
+        </WorkRollup>
+      )
+    }
     case 'output':
       return (
         <OutputCard

@@ -3,7 +3,7 @@ import { Calendar04Icon, ChipIcon, StopWatchIcon, UserIcon, type Icon } from '@/
 import { cn } from '@cloudflare/kumo/utils'
 import { formatDuration } from '@/components/usageFormat'
 import type { ToolStepEntry } from './ToolStep'
-import { WorkLog } from './WorkLog'
+import { WorkLog, type WorkLogSummary } from './WorkLog'
 
 export type MessageInfo = {
   /** The model or other sender. Omitted for the viewer's own messages. */
@@ -24,6 +24,8 @@ export type MessageTrace = {
   onToggleStep: (key: string) => void
   /** Its steps start open, as where they were watched as they happened (`WorkLog`). */
   startOpen?: boolean
+  /** Optional collapsible summary row wrapping settled multi-step work (`WorkLog`). */
+  summary?: WorkLogSummary
 }
 
 const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
@@ -67,9 +69,9 @@ export const messageInfo = ({ sender, sentAt, reply, workedFor }: MessageInfo): 
  * the thinking indicator has them while it works, as the history that led up to it. Nothing for a reply
  * that took no steps.
  */
-export const thinkingOf = ({ steps, toggledSteps, onToggleStep, startOpen }: MessageTrace): ReactNode =>
+export const thinkingOf = ({ steps, toggledSteps, onToggleStep, startOpen, summary }: MessageTrace): ReactNode =>
   steps.length > 0 && (
     <section aria-label="What led to this message">
-      <WorkLog steps={steps} toggledSteps={toggledSteps} onToggleStep={onToggleStep} startOpen={startOpen} />
+      <WorkLog steps={steps} toggledSteps={toggledSteps} onToggleStep={onToggleStep} startOpen={startOpen} summary={summary} />
     </section>
   )

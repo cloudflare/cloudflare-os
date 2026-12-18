@@ -1,6 +1,24 @@
-import { memo, useRef } from 'react'
+import { memo, useEffect, useRef } from 'react'
+import { Badge } from '@cloudflare/kumo'
+import { Disclosure } from '@/components/Disclosure'
 import { MascotSlot, usePresenceSlot } from './presenceSlot'
 import { ToolStep, type ToolStepEntry } from './ToolStep'
+
+export type WorkLogSummary = {
+  /** Short summary shown when settled multi-step work is folded under one row. */
+  label: string
+  /** Optional step count shown quietly beside a resolved summary title. */
+  stepCount?: number
+  /** True once a quick-model title replaces the fallback, enabling a quiet fade-in. */
+  animated?: boolean
+  /** Whether the steps beneath the summary row are expanded. */
+  open: boolean
+  onToggle: () => void
+  /** Identity key for visibility tracking; changing it re-arms `onSeen`. */
+  seenKey?: string
+  /** Called once when an unnamed summary row enters the viewport. */
+  onSeen?: () => void
+}
 
 export type WorkLogProps = {
   /** The steps so far, oldest first. The last may be what is happening right now. */
@@ -14,6 +32,11 @@ export type WorkLogProps = {
    * was, rather than what is looked back on, whose steps start as one line each.
    */
   startOpen?: boolean
+  /**
+   * Optional collapsible summary row wrapping settled multi-step work (`steps.length >= 2` when
+   * not live beside the mascot).
+   */
+  summary?: WorkLogSummary
 }
 
 // One step, drawn again only when it changes: a step that is done is the same from then on, while the
@@ -28,16 +51,71 @@ const Step = memo(function Step({ step, open, onToggleStep, fresh }: { step: Too
  * it waits for the agent until there are steps, and alone after; the steps come in above it, and it goes
  * down with them. Above a message it is the history that led up to it, with the same rows.
  */
-export const WorkLog = ({ steps, toggledSteps, onToggleStep, startOpen = false }: WorkLogProps) => {
+export const WorkLog = ({ steps, toggledSteps, onToggleStep, startOpen = false, summary }: WorkLogProps) => {
   // The steps there were when it was first shown: the ones after come in, as they are made, and these are simply there.
   const first = useRef(new Set(steps.map((step) => step.key)))
   const withMascot = !!usePresenceSlot()
+  const grouped = !withMascot && summary !== undefined && steps.length >= 2
+
+  const summaryRef = useRef<HTMLDivElement>(null)
+  const onSeenRef = useRef(summary?.onSeen)
+  onSeenRef.current = summary?.onSeen
+  const observeSeen = grouped && summary.onSeen !== undefined
+  const seenKey = summary?.seenKey
+
+  useEffect(() => {
+    if (!observeSeen || typeof IntersectionObserver === 'undefined') return
+    const el = summaryRef.current
+    if (!el) return
+    let seen = false
+    const observer = new IntersectionObserver((entries) => {
+      if (seen) return
+      if (entries.at(-1)?.isIntersecting) {
+        seen = true
+        observer.disconnect()
+        onSeenRef.current?.()
+      }
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [observeSeen, seenKey])
+
+  const rows = steps.map((step) => (
+    <Step key={step.key} step={step} open={toggledSteps.has(step.key) !== startOpen} onToggleStep={onToggleStep} fresh={!first.current.has(step.key)} />
+  ))
+
+  const errorCount = steps.filter((step) => step.type === 'call' && step.error).length
+
+  if (grouped) {
+    return (
+      <div ref={summaryRef} className="flex min-w-0 flex-col">
+        <Disclosure
+          open={summary.open}
+          onToggle={summary.onToggle}
+          triggerClassName="min-h-9 gap-2 px-1.5 py-1.5 text-[13px]/5 font-normal"
+          summary={
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span key={summary.animated ? summary.label : undefined} className={summary.animated ? 'work-summary-fade truncate' : 'truncate'}>
+                {summary.label}
+              </span>
+              {errorCount > 0 && (
+                <Badge variant="error">{errorCount === 1 ? '1 error' : `${errorCount} errors`}</Badge>
+              )}
+              {summary.stepCount !== undefined && (
+                <span className="shrink-0 text-xs text-kumo-inactive">{summary.stepCount} steps</span>
+              )}
+            </span>
+          }
+        >
+          <div className="ms-2.5 flex flex-col border-s border-kumo-line ps-2.5">{rows}</div>
+        </Disclosure>
+      </div>
+    )
+  }
 
   return (
     <div className="flex flex-col">
-      {steps.map((step) => (
-        <Step key={step.key} step={step} open={toggledSteps.has(step.key) !== startOpen} onToggleStep={onToggleStep} fresh={!first.current.has(step.key)} />
-      ))}
+      {rows}
       {/* The mascot alone once there are steps, which say what it is doing. Before there are, it says it waits, or
           the steps would be nothing but it; its words waiting for it to be there as the steps open. */}
       {withMascot && (

@@ -1,4 +1,5 @@
-import { AI_MODEL_CONNECTION_ID, type ActionLogEntry, type AiChatAuthorInfo, type AiChatMessage, type AiToolCall, type GadgetFocus, type MessageFocus, type ModelKind, type OutputIcon } from '@gadgets/workshop-shared/api'
+import { AI_MODEL_CONNECTION_ID, type ActionLogEntry, type AiChatAuthorInfo, type AiChatMessage, type AiToolCall, type ChatActivitySpan, type GadgetFocus, type MessageFocus, type ModelKind, type OutputIcon } from '@gadgets/workshop-shared/api'
+import { activityTitleKey, extractThoughtSummary } from '@gadgets/workshop-shared/chat-activity'
 import type { ActionField, ActionKind } from '@gadgets/workshop-shared/gatekeeper'
 import type { AnswerPart } from '@/blocks/AssistantMessage'
 import { webUrl } from '@gadgets/ui'
@@ -58,7 +59,7 @@ export type ToolEntry =
  */
 export type WorkEntry =
   | ToolEntry
-  | { type: 'thinking'; key: string; text: string; running?: boolean }
+  | { type: 'thinking'; key: string; text: string; label?: string; running?: boolean }
   | { type: 'writing'; key: string; text: string; parts?: AnswerPart[] }
 
 /** One thing that led to a message that was written: a step taken, or what was thought. */
@@ -105,6 +106,35 @@ export type AssistantItem = Row & {
    * before it was said. Not part of the conversation; there for whoever asks about the message.
    */
   trace: TraceEntry[]
+  /** Sequence span for settled multi-step work in `trace` (2+ tool/observation steps). */
+  traceSpan?: ChatActivitySpan
+  /** Quick-model summary title for `traceSpan`, when persisted or resolved by the server. */
+  traceTitle?: string
+}
+/**
+ * A settled multi-phase turn (3+ work-bearing assistant steps) collapsed into one quiet summary
+ * row above the final answer, holding intermediate updates, their phases, and any trailing work
+ * steps that ran right before the final answer.
+ */
+export type TurnRollupItem = Row & {
+  kind: 'rollup'
+  /** Key of the final reply whose `trailingTrace` was moved into this rollup. */
+  finalKey: string
+  /** Intermediate assistant replies and their phases folded into this turn summary. */
+  entries: AssistantItem[]
+  /** Work steps that ran right before the final answer (pulled off the final reply). */
+  trailingTrace: TraceEntry[]
+  /** Span for `trailingTrace` when it qualifies for its own phase title once expanded. */
+  trailingTraceSpan?: ChatActivitySpan
+  trailingTraceTitle?: string
+  /** Total steps across all folded entries and `trailingTrace`. */
+  stepCount: number
+  /** Number of failed tool calls across all folded steps. */
+  errorCount: number
+  /** Whole-turn span for `Overseer.nameChatActivity` (`kind: 'rollup'`). */
+  rollupSpan: ChatActivitySpan
+  /** Quick-model whole-turn summary title once hydrated or generated. */
+  title?: string
 }
 export type OutputItem = Row & {
   kind: 'output'
@@ -275,7 +305,7 @@ export type ErrorItem = Row & {
 export type ArtefactItem = OutputItem | HookItem | ActionItem | ConnectionItem | WebFetchItem
 
 /** One row of the conversation. */
-export type ChatItem = UserItem | AssistantItem | ArtefactItem | NoticeItem | DividerItem | ErrorItem
+export type ChatItem = UserItem | AssistantItem | TurnRollupItem | ArtefactItem | NoticeItem | DividerItem | ErrorItem
 
 /**
  * The row that says the credits ran out, by its key, where the chat ends with one and the agent is
@@ -314,6 +344,8 @@ export type FeedContext = {
   automatic?: boolean
   /** The agent waits on a person's decision (`AiChatMetadata.awaitingDecision`), which Auto did not make for it. */
   awaited?: boolean
+  /** Persisted or lazily resolved quick-model titles keyed by `activityTitleKey()`. */
+  activityTitles?: ReadonlyMap<string, string>
   /** Formats seen while their `createGadget` call streamed, by tool call id. */
   outputFormats?: ReadonlyMap<string, OutputFormat>
   /**
@@ -355,6 +387,8 @@ export type ChatFeed = {
   work: ToolEntry[]
   /** The open turn's artefacts, then what people did to its changes since its last row. */
   pinned: Array<ArtefactItem | DividerItem>
+  /** Inclusive sequence span of uncommitted live `work` steps while a turn is running. */
+  liveWorkSpan?: ChatActivitySpan
 }
 
 export const EMPTY_FEED: ChatFeed = { items: [], work: [], pinned: [] }
@@ -673,12 +707,21 @@ const keptText = (message: Message<'merge'>, actor: string, titles: ReadonlyMap<
  * to get the same objects back for everything that did not change.
  */
 export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {}, previous?: ChatFeed): ChatFeed => {
-  const emit = emitterFor<ChatItem>([...(previous?.items ?? []), ...(previous?.pinned ?? [])])
+  const emit = emitterFor<ChatItem>([
+    ...(previous?.items ?? []).flatMap<ChatItem>((item) => (item.kind === 'rollup' ? [item, ...item.entries] : [item])),
+    ...(previous?.pinned ?? []),
+  ])
   // Steps are reused wherever they were: still to be attached to a message, or behind one. A row
   // is rebuilt when a step behind it is, so steps have to keep their identity for rows to.
   const emitStep = emitterFor<WorkEntry>([
     ...(previous?.work ?? []),
-    ...(previous?.items ?? []).flatMap((item) => (item.kind === 'assistant' ? item.trace : [])),
+    ...(previous?.items ?? []).flatMap((item) =>
+      item.kind === 'assistant'
+        ? item.trace
+        : item.kind === 'rollup'
+          ? [...item.entries.flatMap((entry) => entry.trace), ...item.trailingTrace]
+          : [],
+    ),
   ])
   const creationState = creationStates(messages)
   const createdTitles = new Map(messages.flatMap((message) => (message.type === 'changes' ? message.createdGadgets ?? [] : []).map(({ gadgetId, title }) => [gadgetId, title] as const)))
@@ -694,6 +737,11 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   const actor = ({ id, name }: AiChatAuthorInfo) => (id === viewerId ? 'You' : name)
 
   const items: ChatItem[] = []
+  // Tracks raw work bounds, turn id, and source deps per AssistantItem key so whole-turn rollups
+  // stay within a single closeTurn() boundary and reuse unchanged rows on rebuild.
+  const workBoundsByKey = new Map<string, { first: number; last: number }>()
+  const turnByKey = new Map<string, string>()
+  const assistantSourceByKey = new Map<string, { message: AiChatMessage; began: number | undefined }>()
   let pinned: ArtefactItem[] = []
   // Approvals someone has decided, until the turn reaches the moment they were decided at. Each waits
   // among `pinned`, where it was as it waited, meanwhile.
@@ -702,6 +750,12 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   let acts: DividerItem[] = []
   // The steps since the last message. They are never rows: the next message leaves them behind.
   let work: ToolEntry[] = []
+  let workFirstSeq: number | undefined
+  let workLastSeq: number | undefined
+  const markWorkSeq = (seq: number) => {
+    if (workFirstSeq === undefined) workFirstSeq = seq
+    workLastSeq = seq
+  }
   // When a person last sent something, or the agent last said something: where its next reply's work began.
   let workBegan: number | undefined
 
@@ -735,6 +789,8 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
     pinned = []
     acts = []
     work = []
+    workFirstSeq = undefined
+    workLastSeq = undefined
     turn = String(opener)
     steers = 0
   }
@@ -830,10 +886,26 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
         if (text) {
           // What led to the message goes with it, for whoever asks, and the next lot starts over.
           const trace: TraceEntry[] = thought
-            ? [...work, emitStep<ThinkingEntry>(`thinking:${id}`, [thought], () => ({ type: 'thinking', text: thought }))]
+            ? [
+                ...work,
+                emitStep<ThinkingEntry>(`thinking:${id}`, [thought], () => {
+                  const label = extractThoughtSummary(thought) ?? undefined
+                  return label ? { type: 'thinking', text: thought, label } : { type: 'thinking', text: thought }
+                }),
+              ]
             : work
           const began = workBegan
-          items.push(emit<AssistantItem>(`assistant:${id}`, [message, began, ...trace], () => ({
+          let traceSpan: ChatActivitySpan | undefined
+          if (workFirstSeq !== undefined && workLastSeq !== undefined) {
+            workBoundsByKey.set(`assistant:${id}`, { first: workFirstSeq, last: workLastSeq })
+            if (work.length >= 2 || (work.length >= 1 && trace.length >= 2)) {
+              traceSpan = { kind: 'phase', firstSequence: workFirstSeq, lastSequence: workLastSeq }
+            }
+          }
+          turnByKey.set(`assistant:${id}`, turn)
+          assistantSourceByKey.set(`assistant:${id}`, { message, began })
+          const traceTitle = traceSpan ? context.activityTitles?.get(activityTitleKey(traceSpan)) : undefined
+          items.push(emit<AssistantItem>(`assistant:${id}`, [message, began, traceSpan?.firstSequence, traceSpan?.lastSequence, traceTitle, ...trace], () => ({
             kind: 'assistant',
             id,
             text,
@@ -842,9 +914,13 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
             sentAt: message.timestamp,
             workedFor: began === undefined ? undefined : Math.max(0, message.timestamp.getTime() - began),
             trace,
+            ...(traceSpan ? { traceSpan } : {}),
+            ...(traceTitle ? { traceTitle } : {}),
           })))
           workBegan = message.timestamp.getTime()
           work = []
+          workFirstSeq = undefined
+          workLastSeq = undefined
         }
         // The thinking behind a step that said nothing is kept with the first thing it did.
         let reasoning = text ? undefined : thought
@@ -854,6 +930,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
           if (!created) {
             const before = reasoning
             work.push(emitStep<CallEntry>(call.toolCallId, [call, before], () => callEntry(call, before)))
+            markWorkSeq(id)
             reasoning = undefined
             continue
           }
@@ -872,7 +949,10 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
         carryOn()
         const log = message.actionLog
         if (!log) notice(message, 'unknown', 'An action whose details are not available')
-        else if (log.type === 'observation') work.push(emitStep<ObservationEntry>(`observation:${id}`, [message], () => observationEntry(log)))
+        else if (log.type === 'observation') {
+          work.push(emitStep<ObservationEntry>(`observation:${id}`, [message], () => observationEntry(log)))
+          markWorkSeq(id)
+        }
         else if (log.type === 'bindHook') {
           pinned.push(emit<HookItem>(`hook:${id}`, [message], () => ({
             kind: 'hook',
@@ -943,6 +1023,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
         const last = work.at(-1)
         if (last?.type !== 'call' || last.icon !== 'plug') {
           work.push(emitStep<CallEntry>(`gadget:${id}`, [], () => ({ type: 'call', icon: 'plug', label: 'Used the gadget', sections: [] })))
+          markWorkSeq(id)
         }
         break
       }
@@ -967,6 +1048,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
           label: `Received ${methodName}()`,
           sections: argsSummary ? [{ label: 'Arguments', text: argsSummary }] : [],
         })))
+        markWorkSeq(id)
         break
       }
 
@@ -988,11 +1070,16 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
     }
   }
 
+  // Roll up settled turns BEFORE appending queued steers so a queued steer does not mask an
+  // active turn's trailing position.
+  const activeTurn = context.agentActive === true ? turn : undefined
+  const rolledItems = rollUpSettledTurns(items, workBoundsByKey, turnByKey, assistantSourceByKey, emit, context, activeTurn)
+
   // Last in the conversation, where their messages will be once the agent has read them.
   const after = messages.at(-1)?.sequence ?? 0
   for (const { text, from, unread, focus } of context.steers ?? []) {
     // By what the focus says, as the metadata that carries it is new each time it is said.
-    items.push(emit<UserItem>(steerKey(), [text, from, unread, focus?.gadgetId, focus?.title, focus?.spot?.anchor, focus?.spot?.label, focus?.spot?.context], () => ({
+    rolledItems.push(emit<UserItem>(steerKey(), [text, from, unread, focus?.gadgetId, focus?.title, focus?.spot?.anchor, focus?.spot?.label, focus?.spot?.context], () => ({
       kind: 'user',
       id: after,
       text,
@@ -1010,9 +1097,123 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
     if (log.type === 'action') earlier.push(emit<ActionItem>(`waiting:action:${log.id}`, [log, after, automatic, awaited], () => actionItem(after, log, automatic, awaited, 'start')))
   }
   const tail = [...earlier, ...pinned, ...acts]
+  const liveWorkSpan: ChatActivitySpan | undefined =
+    work.length > 0 && workFirstSeq !== undefined && workLastSeq !== undefined
+      ? { kind: 'live', firstSequence: workFirstSeq, lastSequence: workLastSeq }
+      : undefined
+  const sameLiveSpan =
+    previous?.liveWorkSpan?.firstSequence === liveWorkSpan?.firstSequence &&
+    previous?.liveWorkSpan?.lastSequence === liveWorkSpan?.lastSequence
   return {
-    items: sameItems(previous?.items, items) ? previous!.items : items,
+    items: sameItems(previous?.items, rolledItems) ? previous!.items : rolledItems,
     work: sameItems(previous?.work, work) ? previous!.work : work,
     pinned: sameItems(previous?.pinned, tail) ? previous!.pinned : tail,
+    ...(liveWorkSpan ? { liveWorkSpan: sameLiveSpan ? previous!.liveWorkSpan : liveWorkSpan } : {}),
   }
+}
+
+const ROLLUP_MIN_WORK_PHASES = 3
+
+const countTraceErrors = (trace: readonly TraceEntry[]) =>
+  trace.filter((entry) => entry.type === 'call' && entry.error).length
+
+const hasInteractiveView = (item: AssistantItem) =>
+  item.parts.some((part) => part.type === 'view')
+
+const rollUpSettledTurns = (
+  items: ChatItem[],
+  workBoundsByKey: ReadonlyMap<string, { first: number; last: number }>,
+  turnByKey: ReadonlyMap<string, string>,
+  assistantSourceByKey: ReadonlyMap<string, { message: AiChatMessage; began: number | undefined }>,
+  emit: Emit<ChatItem>,
+  context: FeedContext,
+  activeTurn: string | undefined,
+): ChatItem[] => {
+  const out: ChatItem[] = []
+  let i = 0
+  while (i < items.length) {
+    if (items[i].kind !== 'assistant') {
+      out.push(items[i])
+      i++
+      continue
+    }
+    const segment: AssistantItem[] = []
+    const segmentTurn = turnByKey.get(items[i].key)
+    let end = i
+    while (end < items.length) {
+      const cur = items[end]
+      if (cur.kind !== 'assistant' || turnByKey.get(cur.key) !== segmentTurn) break
+      segment.push(cur)
+      end++
+      // An interactive live view bubble stays top-level so it is never unmounted behind a rollup.
+      if (hasInteractiveView(cur)) break
+    }
+    // Never roll up any segment belonging to the currently active turn (even if split by a live view).
+    const touchesLiveEnd = context.agentActive === true && (end === items.length || (activeTurn !== undefined && segmentTurn === activeTurn))
+    const workPhases = segment.filter((item) => workBoundsByKey.has(item.key)).length
+    if (touchesLiveEnd || segment.length < 2 || workPhases < ROLLUP_MIN_WORK_PHASES) {
+      out.push(...segment)
+      i = end
+      continue
+    }
+
+    const entries = segment.slice(0, -1)
+    const final = segment[segment.length - 1]
+    let firstSequence = Infinity
+    let lastSequence = -Infinity
+    for (const item of segment) {
+      const bounds = workBoundsByKey.get(item.key)
+      if (!bounds) continue
+      if (bounds.first < firstSequence) firstSequence = bounds.first
+      if (bounds.last > lastSequence) lastSequence = bounds.last
+    }
+    if (!Number.isFinite(firstSequence) || !Number.isFinite(lastSequence)) {
+      out.push(...segment)
+      i = end
+      continue
+    }
+
+    const rollupSpan: ChatActivitySpan = { kind: 'rollup', firstSequence, lastSequence }
+    const title = context.activityTitles?.get(activityTitleKey(rollupSpan))
+    const trailingTrace = final.trace
+    const stepCount = entries.reduce((sum, entry) => sum + entry.trace.length, 0) + trailingTrace.length
+    const errorCount = entries.reduce((sum, entry) => sum + countTraceErrors(entry.trace), 0) + countTraceErrors(trailingTrace)
+    const rollupKey = `rollup:${entries[0].id}`
+    out.push(emit<TurnRollupItem>(
+      rollupKey,
+      [final.key, firstSequence, lastSequence, title, stepCount, errorCount, final.traceSpan?.firstSequence, final.traceSpan?.lastSequence, final.traceTitle, ...entries, ...trailingTrace],
+      () => ({
+        kind: 'rollup',
+        id: entries[0].id,
+        finalKey: final.key,
+        entries,
+        trailingTrace,
+        ...(final.traceSpan ? { trailingTraceSpan: final.traceSpan } : {}),
+        ...(final.traceTitle ? { trailingTraceTitle: final.traceTitle } : {}),
+        stepCount,
+        errorCount,
+        rollupSpan,
+        ...(title ? { title } : {}),
+      }),
+    ))
+    const finalSource = assistantSourceByKey.get(final.key)
+    out.push(trailingTrace.length > 0 && finalSource
+      ? emit<AssistantItem>(
+          final.key,
+          [finalSource.message, finalSource.began, 'rolled-final'],
+          () => ({
+            kind: 'assistant',
+            id: final.id,
+            text: final.text,
+            parts: final.parts,
+            sender: final.sender,
+            sentAt: final.sentAt,
+            workedFor: final.workedFor,
+            trace: [],
+          }),
+        )
+      : final)
+    i = end
+  }
+  return out
 }

@@ -1,0 +1,78 @@
+/* Quiet kinu-style activity disclosure styling using Kumo tokens. */
+
+.activity-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  background-color: var(--text-color-kumo-inactive);
+  transition: background-color 150ms ease-out;
+}
+
+.activity-dot-live {
+  background-color: var(--color-kumo-brand);
+  animation: activity-dot-pulse 1.5s ease-in-out infinite;
+}
+
+.activity-dot-error {
+  background-color: var(--text-color-kumo-danger);
+}
+
+@keyframes activity-dot-pulse {
+  0%, 100% {
+    opacity: 0.4;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+.activity-shimmer {
+  color: var(--text-color-kumo-subtle);
+  background: linear-gradient(
+    90deg,
+    var(--text-color-kumo-inactive) 0%,
+    var(--text-color-kumo-default) 45%,
+    var(--text-color-kumo-inactive) 90%
+  );
+  background-size: 220% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: activity-shimmer 1.8s linear infinite;
+}
+
+@keyframes activity-shimmer {
+  from { background-position: 140% 0; }
+  to { background-position: -80% 0; }
+}
+
+.activity-live-viewport {
+  mask-image: linear-gradient(to bottom, transparent 0%, black 22%, black 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 22%, black 100%);
+}
+
+.activity-title-fade {
+  animation: activity-title-fade 180ms ease-out;
+}
+
+@keyframes activity-title-fade {
+  from { opacity: 0.35; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .activity-dot-live {
+    animation: none;
+  }
+  .activity-shimmer {
+    animation: none;
+    background: none;
+    -webkit-text-fill-color: currentColor;
+  }
+  .activity-title-fade {
+    animation: none;
+  }
+}

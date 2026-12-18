@@ -8,6 +8,26 @@ import { ReadTimeline } from "./features/notifications/ReadTimeline";
 import { TimelineReadItem } from "./features/notifications/TimelineReadItem";
 import { timelineReadRanges } from "./features/notifications/timelineReadRanges";
 import {
+  describeProvisionalBatch,
+  makeThoughtActivityItem,
+  phaseKeyForProvisional,
+  ROLLUP_MIN_WORK_GROUPS,
+  stepKeyForCall,
+  stepKeyForGadgetUse,
+  stepKeyForObservation,
+  summarizeWorkItems,
+  type ObservationChatMessage,
+  type ProvisionalToolCallLike,
+  type ToolOutputResolver,
+  type WorkActivityItem,
+  type WorkActivitySummary,
+} from "./features/chat/activity/activityModel";
+import { ThinkingDisclosure } from "./features/chat/activity/ThinkingDisclosure";
+import { WorkPhaseRow } from "./features/chat/activity/WorkPhaseRow";
+import { TurnRollupRow } from "./features/chat/activity/TurnRollupRow";
+import { useActivityTitles } from "./features/chat/activity/useActivityTitles";
+import { activityTitleKey } from "@gadgets/workshop-shared/chat-activity";
+import {
   Fragment,
   createContext,
   isValidElement,
@@ -41,7 +61,6 @@ import {
   Trash,
   DotsThreeVertical,
   LinkSimple,
-  Plug,
   Plus,
   Swap,
   ArrowUUpLeft,
@@ -100,6 +119,7 @@ import {
   MessageFormatRef,
   ChatMode,
   WorkpieceSummary,
+  ChatActivitySpan,
 } from "@gadgets/workshop-shared/api";
 import { composeEpochChanges, type CodeChange } from "@gadgets/workshop-shared/code-change";
 import type { ChatChangeRow, ChatContentReader } from "./features/code/otClient";
@@ -619,23 +639,11 @@ function lineBreaksRemarkPlugin() {
   return replaceNewlinesWithBreaks;
 }
 
-// Names the binding edge a gadget-binding tool call touched, as `GADGET.BINDING` when the record
-// says which gadget owns it. (Records written before named chat bindings carry only the binding
-// name, and a still-streaming call may not have either yet.)
-function formatGadgetBindingTarget(
-  gadget: string | undefined,
-  name: string | undefined,
-): string | undefined {
-  if (!name) return gadget;
-  return gadget ? `${gadget}.${name}` : name;
-}
-
-// Convert raw tool calls into user-facing transcript labels.
-// What a `createGadget` call produced. Read from the gadget's own stamped output rather than
-// re-derived from the blueprint, so any blueprint declaring a format counts, not just promoted
-// ones. Undefined for a plain gadget, a still-streaming call, or a log predating formats.
-type ToolOutputResolver = (tc: AiToolCall) => BlueprintOutput | undefined;
-
+/**
+ * What a `createGadget` call produced. Read from the gadget's own stamped output rather than
+ * re-derived from the blueprint, so any blueprint declaring a format counts, not just promoted
+ * ones. Undefined for a plain gadget, a still-streaming call, or a log predating formats.
+ */
 export function resolveToolCallOutput(
   tc: AiToolCall,
   outputOfWorkpiece: (gadgetId: WorkpieceId) => BlueprintOutput | undefined,
@@ -643,91 +651,6 @@ export function resolveToolCallOutput(
   if (tc.toolName !== "createGadget") return undefined;
   const gadgetId = (tc.output as { gadgetId?: unknown } | undefined)?.gadgetId;
   return typeof gadgetId === "number" ? outputOfWorkpiece(gadgetId) : undefined;
-}
-
-function getToolCallSummary(
-  tc: AiToolCall,
-  outputOf?: ToolOutputResolver,
-): { verb: string; target?: string } {
-  switch (tc.toolName) {
-    case "readFile":
-      return { verb: "Read", target: tc.input.filename };
-    case "writeFile":
-      return { verb: "Wrote", target: tc.input.filename };
-    case "editFile":
-      return { verb: "Edited", target: tc.input.filename };
-    case "grep":
-      return { verb: "Searched", target: tc.input.path ?? tc.input.workpiece };
-    case "describeBinding":
-      return {
-        verb: "Inspected",
-        target: tc.input.gadget === undefined
-          ? `${String(tc.input.name)} binding`
-          : `${String(tc.input.name)} binding of ${tc.input.gadget}`,
-      };
-    case "setBindingHook":
-      return {
-        verb: "Connected",
-        target: tc.input.entrypoint
-          ? `${tc.input.bindingName} → ${tc.input.entrypoint}`
-          : tc.input.bindingName,
-      };
-    case "setGadgetBinding":
-      return {
-        verb: "Wired up",
-        target: formatGadgetBindingTarget(tc.input.gadget, tc.input.name ?? tc.input.source),
-      };
-    // Obsolete predecessor of `setGadgetBinding`; appears only in old chat logs.
-    case "saveCapsuleAsBinding":
-      return { verb: "Saved resource", target: tc.input.bindingName };
-    case "createGadget": {
-
-      const output = outputOf?.(tc);
-      return { verb: `Created ${output?.noun ?? "gadget"}`, target: tc.input.title };
-    }
-    case "createWorktree":
-      return { verb: "Created worktree", target: tc.input.title };
-    case "executeCode": {
-      // Prefer the first non-empty line as a preview. `code` may be absent while the tool call's
-      // input is still streaming in, so guard against undefined.
-      const firstLine = tc.input.code
-        ?.split("\n")
-        .map((line) => line.trim())
-        .find((line) => line.length > 0);
-      return {
-        verb: "Ran code",
-        target: firstLine
-          ? firstLine.length > 60
-            ? `${firstLine.slice(0, 57)}…`
-            : firstLine
-          : undefined,
-      };
-    }
-    case "giveUp":
-      return { verb: "Stopped" };
-    case "webFetch": {
-      let target = tc.input.url;
-      try {
-        target = new URL(tc.input.url).host;
-      } catch {
-        // Leave as the raw URL.
-      }
-      return { verb: "Fetched", target };
-    }
-    case "observeUserChanges":
-      return { verb: "Observed user changes" };
-    case "listBlueprints":
-      return { verb: "Listed blueprints" };
-    case "listConnectableResources":
-      return { verb: "Listed connectable resources", target: tc.input.vendorId };
-    case "requestConnection":
-      return { verb: "Requested connection", target: tc.input.vendorId };
-    case "createExternalResource":
-      return { verb: "Created", target: tc.input.title };
-  }
-  // Compile-time exhaustiveness check.
-  const _exhaustive: never = tc;
-  return { verb: (_exhaustive as { toolName: string }).toolName };
 }
 
 type PhosphorIcon = typeof MagnifyingGlass;
@@ -756,78 +679,6 @@ function recordsOnlyWorktreeCreations(m: ChangeChatMessage): boolean {
   return !!m.createdWorktrees?.length && m.change === undefined && !m.pins?.length &&
     !m.createdGadgets?.length && !m.addedBindings?.length && !m.worktreeCommits?.length &&
     m.mainlineMerge === undefined && !m.conversionBoundary;
-}
-type ObservationChatMessage = ActionChatMessage & {
-  actionLog: NonNullable<ActionChatMessage["actionLog"]> & { type: "observation" };
-};
-
-type ToolCallGroup = {
-  key: string;
-  Icon: PhosphorIcon;
-  label: string;
-  detailLines: string[];
-  calls: AiToolCall[];
-  observations: ObservationChatMessage[];
-  hasError: boolean;
-};
-
-function lowerFirst(text: string): string {
-  return text ? text[0].toLowerCase() + text.slice(1) : text;
-}
-
-function pluralize(count: number, singular: string, plural = `${singular}s`): string {
-  return `${count} ${count === 1 ? singular : plural}`;
-}
-
-function formatTimes(count: number): string {
-  return pluralize(count, "time");
-}
-
-function describeObservationCount(count: number): string {
-  return count === 1 ? "Read 1 resource" : `${count} resource reads`;
-}
-
-function describeToolCallCount(toolName: AiToolCall["toolName"], count: number): string {
-  switch (toolName) {
-    case "readFile":
-      return `Read ${pluralize(count, "file")}`;
-    case "writeFile":
-      return `Wrote ${pluralize(count, "file")}`;
-    case "editFile":
-      return count === 1 ? "Made 1 edit" : `Made ${count} edits`;
-    case "grep":
-      return count === 1 ? "Searched files" : `Searched files ${formatTimes(count)}`;
-    case "webFetch":
-      return `Fetched ${pluralize(count, "page")}`;
-    case "executeCode":
-      return count === 1 ? "Ran code" : `Ran code ${formatTimes(count)}`;
-    case "describeBinding":
-      return `Inspected ${pluralize(count, "binding")}`;
-    case "setBindingHook":
-      return `Connected ${pluralize(count, "binding")}`;
-    case "setGadgetBinding":
-      return `Wired up ${pluralize(count, "binding")}`;
-    case "saveCapsuleAsBinding":
-      return `Saved ${pluralize(count, "resource")}`;
-    case "createGadget":
-      return `Created ${pluralize(count, "gadget")}`;
-    case "createWorktree":
-      return `Created ${pluralize(count, "worktree")}`;
-    case "observeUserChanges":
-      return `Observed ${pluralize(count, "change set")}`;
-    case "giveUp":
-      return count === 1 ? "Stopped" : `Stopped ${count} times`;
-    case "listBlueprints":
-      return `Listed blueprints`;
-    case "listConnectableResources":
-      return `Listed connectable resources`;
-    case "requestConnection":
-      return count === 1 ? "Requested a connection" : `Requested ${count} connections`;
-    case "createExternalResource":
-      return `Created ${pluralize(count, "external resource")}`;
-  }
-  const _exhaustive: never = toolName;
-  return _exhaustive;
 }
 
 // `output` names a format when the call is known to be producing one, so the row can use its icon.
@@ -869,205 +720,6 @@ function getToolIcon(
 }
 
 const userBubbleClassName = `themed-user-bubble-shadow w-fit max-w-[min(680px,78%)] rounded-[24px] rounded-br-lg border border-transparent bg-kumo-bubble-user px-4 py-2.5 text-[14px] leading-[22px] tracking-[-0.25px] text-kumo-default ${styles.markdownContent}`;
-
-function getProvisionalToolLabel(toolName: AiToolCall["toolName"] | null | undefined) {
-  switch (toolName) {
-    case "readFile":
-      return "Reading file";
-    case "writeFile":
-      return "Writing file";
-    case "editFile":
-      return "Editing file";
-    case "grep":
-      return "Searching files";
-    case "describeBinding":
-      return "Inspecting binding";
-    case "setBindingHook":
-      return "Connecting binding";
-    case "setGadgetBinding":
-      return "Wiring up binding";
-    case "saveCapsuleAsBinding":
-      return "Saving resource";
-    case "createGadget":
-      return "Creating gadget";
-    case "createWorktree":
-      return "Creating worktree";
-    case "executeCode":
-      return "Running code";
-    case "webFetch":
-      return "Fetching web page";
-    case "observeUserChanges":
-      return "Observing user changes";
-    case "giveUp":
-      return "Stopping";
-    default:
-      return "Using tool";
-  }
-}
-
-function getToolTarget(tc: AiToolCall): string | undefined {
-  return getToolCallSummary(tc).target;
-}
-
-// Present-tense verb for an in-progress tool call.
-function getProvisionalToolVerb(toolName: AiToolCall["toolName"]): string {
-  switch (toolName) {
-    case "readFile": return "Reading";
-    case "writeFile": return "Writing";
-    case "editFile": return "Editing";
-    case "grep": return "Searching";
-    case "describeBinding": return "Inspecting";
-    case "setBindingHook": return "Connecting";
-    case "setGadgetBinding": return "Wiring up";
-    case "saveCapsuleAsBinding": return "Saving";
-    case "createGadget": return "Creating gadget";
-    case "createWorktree": return "Creating worktree";
-    case "executeCode": return "Running code";
-    case "webFetch": return "Fetching";
-    case "observeUserChanges": return "Observing user changes";
-    case "giveUp": return "Stopping";
-    case "listBlueprints": return "Listing blueprints";
-    case "listConnectableResources": return "Listing connectable resources";
-    case "requestConnection": return "Requesting a connection";
-    case "createExternalResource": return "Creating external resource";
-  }
-  const _exhaustive: never = toolName;
-  return _exhaustive;
-}
-
-// Present-tense, count-aware label mirroring describeToolCallCount (e.g. "Writing 5 files").
-function describeProvisionalToolCount(toolName: AiToolCall["toolName"], count: number): string {
-  if (count <= 1) return getProvisionalToolLabel(toolName);
-  switch (toolName) {
-    case "readFile": return `Reading ${pluralize(count, "file")}`;
-    case "writeFile": return `Writing ${pluralize(count, "file")}`;
-    case "editFile": return `Making ${count} edits`;
-    case "grep": return `Searching files ${formatTimes(count)}`;
-    case "webFetch": return `Fetching ${pluralize(count, "page")}`;
-    case "executeCode": return count === 1 ? "Running code" : `Running code ${formatTimes(count)}`;
-    case "describeBinding": return `Inspecting ${pluralize(count, "binding")}`;
-    case "setBindingHook": return `Connecting ${pluralize(count, "binding")}`;
-    case "setGadgetBinding": return `Wiring up ${pluralize(count, "binding")}`;
-    case "saveCapsuleAsBinding": return `Saving ${pluralize(count, "resource")}`;
-    case "createGadget": return `Creating ${pluralize(count, "gadget")}`;
-    case "createWorktree": return `Creating ${pluralize(count, "worktree")}`;
-    case "observeUserChanges": return `Observing ${pluralize(count, "change set")}`;
-    case "giveUp": return "Stopping";
-    case "listBlueprints": return "Listing blueprints";
-    case "listConnectableResources": return "Listing connectable resources";
-    case "requestConnection": return `Requesting ${pluralize(count, "connection")}`;
-    case "createExternalResource": return `Creating ${pluralize(count, "external resource")}`;
-  }
-  const _exhaustive: never = toolName;
-  return _exhaustive;
-}
-
-// Builds the label + detail lines for the in-progress tool-call row.
-function buildProvisionalToolSummary(
-  calls: ProvisionalToolCallState[],
-): { label: string; detailLines: string[] } {
-
-  if (calls.length === 1 && calls[0].outputFormat) {
-    return { label: `Creating ${calls[0].outputFormat.noun}`, detailLines: [] };
-  }
-  const toolNames = Array.from(
-    new Set(calls.map((c) => c.toolName).filter((n): n is AiToolCall["toolName"] => !!n)),
-  );
-  const detailLines = Array.from(
-    new Set(calls.map((c) => c.target).filter((t): t is string => Boolean(t))),
-  );
-
-  if (toolNames.length === 0) {
-    return { label: "Using tool", detailLines: [] };
-  }
-
-  if (toolNames.length > 1) {
-    const parts = toolNames.map((toolName) =>
-      describeProvisionalToolCount(
-        toolName,
-        calls.filter((c) => c.toolName === toolName).length,
-      ),
-    );
-    return {
-      label: parts.map((part, i) => (i === 0 ? part : lowerFirst(part))).join(", "),
-      detailLines,
-    };
-  }
-
-  const toolName = toolNames[0];
-  if (calls.length === 1) {
-    const target = detailLines[0];
-    return {
-      label: target ? `${getProvisionalToolVerb(toolName)} ${target}` : getProvisionalToolLabel(toolName),
-      detailLines: [],
-    };
-  }
-
-  const label =
-    detailLines.length === 1
-      ? `${getProvisionalToolVerb(toolName)} ${detailLines[0]}`
-      : describeProvisionalToolCount(toolName, calls.length);
-  return { label, detailLines };
-}
-
-function buildToolCallGroups(
-  toolCalls: AiToolCall[],
-  observations: ObservationChatMessage[] = [],
-  outputOf?: ToolOutputResolver,
-): ToolCallGroup[] {
-  if (toolCalls.length === 0 && observations.length === 0) return [];
-
-  const distinctToolNames = Array.from(new Set(toolCalls.map((tc) => tc.toolName)));
-  const targets = toolCalls
-    .map((tc) => getToolTarget(tc))
-    .filter((target): target is string => Boolean(target));
-  const observationTargets = observations
-    .map((msg) => msg.actionLog.resourceTitle)
-    .filter((target): target is string => Boolean(target));
-  const detailLines = Array.from(new Set([...targets, ...observationTargets]));
-  const labelParts: string[] = [];
-
-  if (toolCalls.length === 1) {
-    const summary = getToolCallSummary(toolCalls[0], outputOf);
-    labelParts.push(`${summary.verb}${summary.target ? ` ${summary.target}` : ""}`);
-  } else if (toolCalls.length > 1 && distinctToolNames.length === 1) {
-    const summary = getToolCallSummary(toolCalls[0], outputOf);
-    labelParts.push(detailLines.length === 1 && summary.target && observations.length === 0
-      ? `${summary.verb} ${summary.target}`
-      : describeToolCallCount(toolCalls[0].toolName, toolCalls.length));
-  } else if (toolCalls.length > 1 && distinctToolNames.length <= 3) {
-    labelParts.push(...distinctToolNames.map((toolName) => {
-      const count = toolCalls.filter((tc) => tc.toolName === toolName).length;
-      return describeToolCallCount(toolName, count);
-    }));
-  } else if (toolCalls.length > 0) {
-    labelParts.push(`${toolCalls.length} tool calls`);
-  }
-
-  if (observations.length > 0) {
-    labelParts.push(describeObservationCount(observations.length));
-  }
-
-  const firstToolCall = toolCalls[0];
-  const firstObservation = observations[0];
-
-  return [{
-    // Use the first work item id so expansion survives streaming → committed.
-    key: firstToolCall
-      ? `group-${firstToolCall.toolCallId}`
-      : `group-observation-${firstObservation.chatId}-${firstObservation.sequence}`,
-    Icon: firstToolCall
-      ? getToolIcon(firstToolCall.toolName, outputOf?.(firstToolCall))
-      : MagnifyingGlass,
-    label: labelParts
-      .map((part, index) => index === 0 ? part : lowerFirst(part))
-      .join(", "),
-    detailLines,
-    calls: toolCalls,
-    observations,
-    hasError: toolCalls.some((tc) => Boolean(tc.error)),
-  }];
-}
 
 function WorkIcon({ Icon }: { Icon: PhosphorIcon }) {
   return <Icon size={15} className="text-kumo-inactive" />;
@@ -1478,232 +1130,71 @@ const ObservationDetails = memo(function ObservationDetails(
   );
 });
 
-const NestedToolCallRow = memo(function NestedToolCallRow({
-  toolCall: tc,
-  open,
-  onToggle,
-  outputOf,
-}: {
-  toolCall: AiToolCall;
-  open: boolean;
-  onToggle: (key: string) => void;
-  outputOf?: ToolOutputResolver;
-}) {
-  const key = `call-${tc.toolCallId}`;
-  const summary = getToolCallSummary(tc, outputOf);
-  const label = `${summary.verb}${summary.target ? ` ${summary.target}` : ""}`;
-  const Icon = getToolIcon(tc.toolName, outputOf?.(tc));
-
+function renderActivityMarkdown(text: string): ReactNode {
   return (
-    <div className="group/nested">
-      <button
-        type="button"
-        onClick={() => onToggle(key)}
-        className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-1.5 py-1 text-left text-kumo-subtle transition-colors duration-150 ease-out hover:text-kumo-default focus-visible:text-kumo-default focus-visible:outline-none active:scale-[0.995]"
-        aria-expanded={open}
-      >
-        <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center">
-          <WorkIcon Icon={Icon} />
-        </span>
-        <span className="flex min-w-0 flex-1 items-center gap-2 text-[14px] leading-5 tracking-[-0.25px]">
-          <span className="min-w-0 truncate">{label}</span>
-          {tc.error && (
-            <span className="flex-shrink-0 rounded-full bg-kumo-danger-tint px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.04em] text-kumo-danger">
-              Error
-            </span>
-          )}
-          <CaretRight
-            size={13}
-            weight="bold"
-            className={`flex-shrink-0 text-kumo-inactive transition-transform duration-150 ease-out ${open ? "rotate-90" : ""}`}
-          />
-        </span>
-      </button>
-      {open && (
-        <div className="themed-surface-inset ml-8 mt-1 space-y-3 rounded-2xl border border-kumo-line/70 bg-kumo-elevated/45 p-3">
-          <ToolCallDetails toolCall={tc} />
-        </div>
-      )}
+    <div className={`min-w-0 ${styles.markdownContent}`}>
+      <MarkdownMessage message={text} />
     </div>
   );
-});
+}
 
-const NestedObservationRow = memo(function NestedObservationRow({
-  observation,
-  open,
-  onToggle,
+function renderActivityToolDetails(toolCall: AiToolCall): ReactNode {
+  return <ToolCallDetails toolCall={toolCall} />;
+}
+
+function renderActivityObservationDetails(observation: ObservationChatMessage): ReactNode {
+  return <ObservationDetails observation={observation} />;
+}
+
+function renderActivityCallIcon(
+  toolName: AiToolCall["toolName"] | null | undefined,
+  output?: BlueprintOutput,
+): ReactNode {
+  return <WorkIcon Icon={getToolIcon(toolName, output)} />;
+}
+
+const WorkUndoFooter = memo(function WorkUndoFooter({
+  changeSequence,
+  timestamp,
+  isTrailing,
+  createdWorkpieces,
+  disabled = false,
+  standalone = false,
+  onRevert,
 }: {
-  observation: ObservationChatMessage;
-  open: boolean;
-  onToggle: (key: string) => void;
+  changeSequence: number;
+  timestamp: Date;
+  isTrailing?: boolean;
+  createdWorkpieces?: CreatedWorkpieceName[];
+  disabled?: boolean;
+  standalone?: boolean;
+  onRevert: (sequence: number) => void;
 }) {
-  const key = `observation-${observation.chatId}-${observation.sequence}`;
-  const log = observation.actionLog;
-  const label = `Read ${log.description.title || log.resourceTitle || "resource"}`;
-
+  const label = getDiscardLabel(isTrailing, createdWorkpieces);
+  const visibilityClass = standalone
+    ? "opacity-100"
+    : "opacity-100 transition-opacity duration-150 ease-out sm:opacity-0 sm:group-hover/work:opacity-100 sm:group-focus-within/work:opacity-100";
   return (
-    <div className="group/nested">
-      <button
-        type="button"
-        onClick={() => onToggle(key)}
-        className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-1.5 py-1 text-left text-kumo-subtle transition-colors duration-150 ease-out hover:text-kumo-default focus-visible:text-kumo-default focus-visible:outline-none active:scale-[0.995]"
-        aria-expanded={open}
-      >
-        <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center">
-          <WorkIcon Icon={MagnifyingGlass} />
+    <div className={`ml-0 mt-0.5 flex items-center gap-1 ${visibilityClass}`}>
+      <Tooltip content={label} asChild>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => onRevert(changeSequence)}
+          className="flex cursor-pointer items-center rounded-md p-1 text-kumo-inactive transition-[color,opacity,transform] duration-150 ease-out hover:text-kumo-default focus-visible:text-kumo-default focus-visible:outline-none active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-40"
+          aria-label={label}
+        >
+          <ArrowUUpLeft size={15} />
+        </button>
+      </Tooltip>
+      <Tooltip content={formatFullTimestamp(timestamp)} asChild>
+        <span className="px-1 font-mono text-[11px] leading-4 text-kumo-inactive">
+          {timestamp.toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+          })}
         </span>
-        <span className="inline-flex min-w-0 max-w-full items-center gap-2 text-[14px] leading-5 tracking-[-0.25px]">
-          <span className="min-w-0 truncate">{label}</span>
-          <CaretRight
-            size={13}
-            weight="bold"
-            className={`flex-shrink-0 text-kumo-inactive transition-transform duration-150 ease-out ${open ? "rotate-90" : ""}`}
-          />
-        </span>
-      </button>
-      {open && (
-        <div className="themed-surface-inset ml-8 mt-1 space-y-3 rounded-2xl border border-kumo-line/70 bg-kumo-elevated/45 p-3">
-          <ObservationDetails observation={observation} />
-        </div>
-      )}
-    </div>
-  );
-});
-
-const ThinkingTraceRow = memo(function ThinkingTraceRow({
-  reasoning,
-}: {
-  reasoning: string;
-}) {
-  return (
-    <div className="min-w-0 py-1 text-kumo-subtle">
-      <div className={`min-w-0 text-[13px] leading-[19px] ${styles.markdownContent}`}>
-        <MarkdownMessage message={reasoning} />
-      </div>
-    </div>
-  );
-});
-
-const ToolGroupRow = memo(function ToolGroupRow({
-  group,
-  open,
-  expandedKeys,
-  onToggle,
-  footerChangeSequence,
-  footerTimestamp,
-  footerIsTrailing,
-  footerCreatedWorkpieces,
-  footerDisabled = false,
-  onFooterRevert,
-  outputOf,
-}: {
-  group: ToolCallGroup;
-  open: boolean;
-  expandedKeys: ReadonlySet<string>;
-  onToggle: (key: string) => void;
-  footerChangeSequence?: number;
-  footerTimestamp?: Date;
-  footerIsTrailing?: boolean;
-  footerCreatedWorkpieces?: CreatedWorkpieceName[];
-  footerDisabled?: boolean;
-  onFooterRevert?: (sequence: number) => void;
-  outputOf?: ToolOutputResolver;
-}) {
-  const footerLabel = footerChangeSequence !== undefined
-    ? getDiscardLabel(footerIsTrailing, footerCreatedWorkpieces)
-    : null;
-  return (
-    <div className="group -ml-0.5">
-      <button
-        type="button"
-        onClick={() => onToggle(group.key)}
-        className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-1.5 py-1 text-left text-kumo-subtle transition-colors duration-150 ease-out hover:text-kumo-default focus-visible:text-kumo-default focus-visible:outline-none active:scale-[0.995]"
-        aria-expanded={open}
-      >
-        <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center">
-          <WorkIcon Icon={group.Icon} />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="flex min-w-0 items-center gap-2 text-[14px] leading-5 tracking-[-0.25px]">
-            <span className="min-w-0 truncate">{group.label}</span>
-            {group.hasError && (
-              <span className="flex-shrink-0 rounded-full bg-kumo-danger-tint px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.04em] text-kumo-danger">
-                Error
-              </span>
-            )}
-            <CaretRight
-              size={13}
-              weight="bold"
-              className={`flex-shrink-0 text-kumo-inactive transition-transform duration-150 ease-out ${open ? "rotate-90" : ""}`}
-            />
-          </span>
-          {group.detailLines.length > 1 && (
-            <span className="mt-1 block truncate font-mono text-[12px] leading-4 text-kumo-inactive">
-              {group.detailLines.join(" · ")}
-            </span>
-          )}
-        </span>
-      </button>
-      {open && (
-        group.calls.length === 1 && group.observations.length === 0 ? (
-          <div className="themed-surface-inset ml-8 mt-1 space-y-3 rounded-2xl border border-kumo-line/70 bg-kumo-elevated/45 p-3">
-            <ToolCallDetails toolCall={group.calls[0]} />
-          </div>
-        ) : group.calls.length === 0 && group.observations.length === 1 ? (
-          <div className="themed-surface-inset ml-8 mt-1 space-y-3 rounded-2xl border border-kumo-line/70 bg-kumo-elevated/45 p-3">
-            <ObservationDetails observation={group.observations[0]} />
-          </div>
-        ) : (
-          <div className="ml-8 mt-1 space-y-1">
-            {group.calls.map((toolCall) => {
-              const key = `call-${toolCall.toolCallId}`;
-              return (
-                <NestedToolCallRow
-                  key={toolCall.toolCallId}
-                  toolCall={toolCall}
-                  open={expandedKeys.has(key)}
-                  onToggle={onToggle}
-                  outputOf={outputOf}
-                />
-              );
-            })}
-            {group.observations.map((observation) => {
-              const key = `observation-${observation.chatId}-${observation.sequence}`;
-              return (
-                <NestedObservationRow
-                  key={key}
-                  observation={observation}
-                  open={expandedKeys.has(key)}
-                  onToggle={onToggle}
-                />
-              );
-            })}
-          </div>
-        )
-      )}
-      {footerChangeSequence !== undefined && footerTimestamp && footerLabel && onFooterRevert && (
-        <div className="ml-0 mt-0.5 flex items-center gap-1 opacity-100 transition-opacity duration-150 ease-out sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
-          <Tooltip content={footerLabel} asChild>
-            <button
-              type="button"
-              disabled={footerDisabled}
-              onClick={() => onFooterRevert(footerChangeSequence)}
-              className="flex cursor-pointer items-center rounded-md p-1 text-kumo-inactive transition-[color,opacity,transform] duration-150 ease-out hover:text-kumo-default focus-visible:text-kumo-default focus-visible:outline-none active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-40"
-              aria-label={footerLabel}
-            >
-              <ArrowUUpLeft size={15} />
-            </button>
-          </Tooltip>
-          <Tooltip content={formatFullTimestamp(footerTimestamp)} asChild>
-            <span className="px-1 font-mono text-[11px] leading-4 text-kumo-inactive">
-              {footerTimestamp.toLocaleTimeString([], {
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
-            </span>
-          </Tooltip>
-        </div>
-      )}
+      </Tooltip>
     </div>
   );
 });
@@ -1749,19 +1240,35 @@ type ChatDisplayEntry =
       message: AiChatMessage;
       slashCommand?: Extract<AiChatMessage, {type: "slashCommand"}>;
       toolCalls?: AiToolCall[];
-      toolCallGroups?: ToolCallGroup[];
+      workItems?: WorkActivityItem[];
+      workSummary?: WorkActivitySummary | null;
       lastMessageSequence?: number;
+      lastWorkSequence?: number;
       // The agent's answer still streaming, drawn as the message it will become.
       streaming?: true;
     }
   | {
       type: "workRun";
       key: string;
+      chatId: number;
       firstSequence: number;
+      leadingThought?: { key: string; sequence: number; reasoning: string };
       toolCalls: AiToolCall[];
-      observations: ObservationChatMessage[];
-      toolCallGroups: ToolCallGroup[];
+      workItems: WorkActivityItem[];
+      workSummary: WorkActivitySummary | null;
       lastMessageSequence: number;
+      lastWorkSequence: number;
+      lastMessageTimestamp: Date;
+    }
+  | {
+      type: "turnRollup";
+      key: string;
+      firstSequence: number;
+      entries: RolledUpDisplayEntry[];
+      summary: WorkActivitySummary;
+      lastMessageSequence: number;
+      lastWorkSequence: number;
+      isLivePrefix?: boolean;
       lastMessageTimestamp: Date;
     }
   | {
@@ -1783,38 +1290,60 @@ type ChatDisplayEntry =
       agentFollowed: boolean;
     };
 
-function isObservationActionMessage(msg: AiChatMessage): msg is ObservationChatMessage {
-  return msg.type === "action" && msg.actionLog?.type === "observation";
+type RolledUpDisplayEntry = Extract<ChatDisplayEntry, { type: "workRun" | "message" }>;
+
+// Only agent-initiated observations belong inside the agent's work run. Gadget-initiated
+// observations (`from === "gadget"`) happen independently when the user interacts with a gadget
+// and must stay separate entries that terminate any preceding agent work run.
+function isAgentObservationMessage(msg: AiChatMessage): msg is ObservationChatMessage {
+  return (
+    msg.type === "action" &&
+    msg.actionLog?.type === "observation" &&
+    msg.actionLog.from === "agent"
+  );
 }
 
 type WorkMessageParts = {
   toolCalls: AiToolCall[];
-  observations: ObservationChatMessage[];
+  items: WorkActivityItem[];
+  leadingThought?: { key: string; sequence: number; reasoning: string };
   lastAgentMessageSequence: number | null;
   lastWorkSequence: number;
   lastWorkTimestamp: Date;
 };
 
-function isAssistantMessageWithoutVisibleText(msg: AiChatMessage): msg is Extract<AiChatMessage, { type: "message" }> {
+// Tool-only turns can leave behind empty assistant messages. Don't render them as transcript rows.
+function isEmptyAssistantMessage(msg: AiChatMessage): boolean {
   return (
     msg.type === "message" &&
     msg.author.type !== "user" &&
     !msg.message.trim() &&
-    !msg.reasoning?.trim()
+    !msg.reasoning?.trim() &&
+    (!msg.toolCalls || msg.toolCalls.length === 0)
   );
 }
 
-// Tool-only turns can leave behind empty assistant messages. Don't render them as transcript rows.
-function isEmptyAssistantMessage(msg: AiChatMessage): boolean {
-  return isAssistantMessageWithoutVisibleText(msg) && (!msg.toolCalls || msg.toolCalls.length === 0);
-}
-
-// Assistant messages with tool calls but no text are displayed as work rows.
-function getWorkOnlyMessageParts(msg: AiChatMessage): WorkMessageParts | null {
-  if (isObservationActionMessage(msg)) {
+// Assistant steps with tool calls (even when accompanied by reasoning), observation actions, and
+// gadget uses belong to a collapsible work run rather than separate transcript rows.
+function getWorkOnlyMessageParts(
+  msg: AiChatMessage,
+  isStartOfRun: boolean,
+  rowKey?: string,
+): WorkMessageParts | null {
+  if (isAgentObservationMessage(msg)) {
     return {
       toolCalls: [],
-      observations: [msg],
+      items: [{ kind: "observation", key: stepKeyForObservation(msg.chatId, msg.sequence), message: msg }],
+      lastAgentMessageSequence: null,
+      lastWorkSequence: msg.sequence,
+      lastWorkTimestamp: msg.timestamp,
+    };
+  }
+
+  if (msg.type === "useGadget") {
+    return {
+      toolCalls: [],
+      items: [{ kind: "useGadget", key: stepKeyForGadgetUse(msg.chatId, msg.sequence), message: msg }],
       lastAgentMessageSequence: null,
       lastWorkSequence: msg.sequence,
       lastWorkTimestamp: msg.timestamp,
@@ -1822,13 +1351,44 @@ function getWorkOnlyMessageParts(msg: AiChatMessage): WorkMessageParts | null {
   }
 
   if (
-    isAssistantMessageWithoutVisibleText(msg) &&
+    msg.type === "message" &&
+    msg.author.type !== "user" &&
+    !msg.message.trim() &&
     !!msg.toolCalls &&
     msg.toolCalls.length > 0
   ) {
+    const visibleCalls = transcriptToolCalls(msg.toolCalls);
+    const reasoning = msg.reasoning?.trim();
+    const items: WorkActivityItem[] = [];
+    let leadingThought: { key: string; sequence: number; reasoning: string } | undefined;
+
+    if (reasoning) {
+      if (isStartOfRun) {
+        leadingThought = {
+          key: `thought-${rowKey ?? `msg-${msg.chatId}-${msg.sequence}`}`,
+          sequence: msg.sequence,
+          reasoning,
+        };
+      } else {
+        items.push(
+          makeThoughtActivityItem(
+            msg.chatId,
+            msg.sequence,
+            reasoning,
+            rowKey ? `thought-${rowKey}` : undefined,
+          ),
+        );
+      }
+    }
+
+    for (const call of visibleCalls) {
+      items.push({ kind: "call", key: stepKeyForCall(call.toolCallId), call });
+    }
+
     return {
       toolCalls: msg.toolCalls,
-      observations: [],
+      items,
+      leadingThought,
       lastAgentMessageSequence: msg.sequence,
       lastWorkSequence: msg.sequence,
       lastWorkTimestamp: msg.timestamp,
@@ -1840,12 +1400,212 @@ function getWorkOnlyMessageParts(msg: AiChatMessage): WorkMessageParts | null {
 
 function appendWorkParts(target: WorkMessageParts, source: WorkMessageParts) {
   target.toolCalls.push(...source.toolCalls);
-  target.observations.push(...source.observations);
+  target.items.push(...source.items);
   target.lastWorkSequence = source.lastWorkSequence;
   target.lastWorkTimestamp = source.lastWorkTimestamp;
   if (source.lastAgentMessageSequence !== null) {
     target.lastAgentMessageSequence = source.lastAgentMessageSequence;
   }
+}
+
+function hasInlineHtmlBlock(text: string): boolean {
+  if (!text.includes("<inline-html")) return false;
+  return parseInlineHtmlBlocks(text).some((part) => part.kind !== "text");
+}
+
+function hasWorkItems(items: readonly WorkActivityItem[]): boolean {
+  return items.some((item) => item.kind !== "thought");
+}
+
+function entryWorkGroupCount(entry: RolledUpDisplayEntry): number {
+  return entry.workSummary && entry.workSummary.workCount > 0 ? 1 : 0;
+}
+
+function entryLastSequence(entry: RolledUpDisplayEntry): number {
+  return entry.type === "workRun"
+    ? entry.lastMessageSequence
+    : entry.lastMessageSequence ?? entry.message.sequence;
+}
+
+function entryLastWorkSequence(entry: RolledUpDisplayEntry): number {
+  return entry.type === "workRun"
+    ? entry.lastWorkSequence
+    : entry.lastWorkSequence ?? entry.message.sequence;
+}
+
+function entryFirstSequence(entry: RolledUpDisplayEntry): number {
+  return entry.type === "workRun" ? entry.firstSequence : entry.message.sequence;
+}
+
+function entryLastTimestamp(entry: RolledUpDisplayEntry): Date {
+  return entry.type === "workRun" ? entry.lastMessageTimestamp : entry.message.timestamp;
+}
+
+// Matches the committed grouping rule: live provisional calls extend the trailing entry when it
+// is a `workRun` or a durable `message` that already carries tool calls.
+function canAttachLiveWorkToEntry(entry: ChatDisplayEntry | undefined): boolean {
+  if (!entry) return false;
+  if (entry.type === "workRun") return true;
+  return (
+    entry.type === "message" &&
+    !entry.streaming &&
+    Boolean(entry.toolCalls && entry.toolCalls.length > 0)
+  );
+}
+
+const inlineHtmlBlockCache = new WeakMap<AiChatMessage, boolean>();
+
+function messageHasInlineHtmlBlock(msg: Extract<AiChatMessage, { type: "message" }>): boolean {
+  const cached = inlineHtmlBlockCache.get(msg);
+  if (cached !== undefined) return cached;
+  const result = hasInlineHtmlBlock(msg.message);
+  inlineHtmlBlockCache.set(msg, result);
+  return result;
+}
+
+function isRollupEligible(entry: ChatDisplayEntry): entry is RolledUpDisplayEntry {
+  if (entry.type === "workRun") {
+    return entry.workSummary !== null && entry.workSummary.workCount > 0;
+  }
+  if (entry.type !== "message" || entry.streaming) return false;
+  const msg = entry.message;
+  if (msg.type !== "message" || msg.author.type !== "agent") return false;
+  if (msg.embeds && Object.keys(msg.embeds).length > 0) return false;
+  if (messageHasInlineHtmlBlock(msg)) return false;
+  return true;
+}
+
+function makeTurnRollup(
+  entries: RolledUpDisplayEntry[],
+  outputOf?: ToolOutputResolver,
+  isLivePrefix?: boolean,
+): Extract<ChatDisplayEntry, { type: "turnRollup" }> {
+  const allItems: WorkActivityItem[] = [];
+  for (const entry of entries) {
+    if (entry.type === "workRun") {
+      allItems.push(...entry.workItems);
+    } else if (entry.workItems) {
+      allItems.push(...entry.workItems);
+    }
+  }
+  const first = entries[0];
+  const last = entries[entries.length - 1];
+  const firstSeq = entryFirstSequence(first);
+  const chatId = first.type === "workRun" ? first.chatId : first.message.chatId;
+  const key = `rollup-${chatId}-${firstSeq}`;
+  return {
+    type: "turnRollup",
+    key,
+    firstSequence: firstSeq,
+    entries,
+    summary: summarizeWorkItems(allItems, outputOf, key),
+    lastMessageSequence: entryLastSequence(last),
+    lastWorkSequence: entryLastWorkSequence(last),
+    lastMessageTimestamp: entryLastTimestamp(last),
+    ...(isLivePrefix ? { isLivePrefix: true } : {}),
+  };
+}
+
+function rollUpDisplayEntries(
+  entries: ChatDisplayEntry[],
+  options: { isAgentActive?: boolean; hasLiveWorkAfter?: boolean; outputOf?: ToolOutputResolver },
+): ChatDisplayEntry[] {
+  const out: ChatDisplayEntry[] = [];
+  const tail = entries[entries.length - 1];
+  const lastDurableIndex = tail?.type === "message" && tail.streaming
+    ? entries.length - 2
+    : entries.length - 1;
+
+  for (let i = 0; i < entries.length; ) {
+    const entry = entries[i];
+    if (!isRollupEligible(entry)) {
+      out.push(entry);
+      i++;
+      continue;
+    }
+
+    const run: RolledUpDisplayEntry[] = [];
+    let j = i;
+    while (j < entries.length) {
+      const candidate = entries[j];
+      if (!isRollupEligible(candidate)) break;
+      run.push(candidate);
+      j++;
+    }
+
+    const touchesLiveEnd = Boolean(options.isAgentActive) && j - 1 === lastDurableIndex;
+
+    if (touchesLiveEnd) {
+      // Provisional calls extending the trailing entry (a `workRun` or a `message` with tool calls)
+      // belong to that same active group rather than starting a new independent group.
+      const liveStartsNewGroup =
+        Boolean(options.hasLiveWorkAfter) && !canAttachLiveWorkToEntry(run[run.length - 1]);
+      if (liveStartsNewGroup) {
+        const workGroups = run.reduce((sum, item) => sum + entryWorkGroupCount(item), 0);
+        if (workGroups >= ROLLUP_MIN_WORK_GROUPS) {
+          out.push(makeTurnRollup(run, options.outputOf, true));
+        } else {
+          out.push(...run);
+        }
+      } else {
+        let lastWorkIdx = -1;
+        for (let k = run.length - 1; k >= 0; k--) {
+          if (entryWorkGroupCount(run[k]) > 0) {
+            lastWorkIdx = k;
+            break;
+          }
+        }
+        if (lastWorkIdx > 0) {
+          const prefix = run.slice(0, lastWorkIdx);
+          const prefixWorkGroups = prefix.reduce((sum, item) => sum + entryWorkGroupCount(item), 0);
+          if (prefixWorkGroups >= ROLLUP_MIN_WORK_GROUPS) {
+            out.push(makeTurnRollup(prefix, options.outputOf, true));
+            out.push(...run.slice(lastWorkIdx));
+          } else {
+            out.push(...run);
+          }
+        } else {
+          out.push(...run);
+        }
+      }
+    } else {
+      // Walk past trailing work runs and reasoning-only records so the agent's last spoken prose
+      // reply (for example, an approval explanation followed by a tool-only step) stays outside
+      // the closed rollup.
+      let tailCursor = run.length - 1;
+      while (tailCursor >= 0) {
+        const tailEntry = run[tailCursor];
+        const isTrailingNonProse =
+          tailEntry.type === "workRun" ||
+          (tailEntry.type === "message" &&
+            tailEntry.message.type === "message" &&
+            tailEntry.message.message.trim().length === 0 &&
+            entryWorkGroupCount(tailEntry) === 0);
+        if (!isTrailingNonProse) break;
+        tailCursor--;
+      }
+      const tailEntry = tailCursor >= 0 ? run[tailCursor] : undefined;
+      const finalProseIndex =
+        tailEntry?.type === "message" &&
+        tailEntry.message.type === "message" &&
+        tailEntry.message.message.trim().length > 0
+          ? tailCursor
+          : -1;
+
+      const candidate = finalProseIndex >= 0 ? run.slice(0, finalProseIndex) : run;
+      const candidateWorkGroups = candidate.reduce((sum, item) => sum + entryWorkGroupCount(item), 0);
+      if (candidateWorkGroups >= ROLLUP_MIN_WORK_GROUPS) {
+        out.push(makeTurnRollup(candidate, options.outputOf));
+        if (finalProseIndex >= 0) out.push(...run.slice(finalProseIndex));
+      } else {
+        out.push(...run);
+      }
+    }
+
+    i = j;
+  }
+
+  return out;
 }
 
 // Suffix appended to discard labels when the discarded changes include gadget creations, since
@@ -1973,7 +1733,12 @@ export function buildChatDisplayEntries(
   outputOf?: ToolOutputResolver,
   // Answers this session watched stream in: the row key each stored one keeps, by sequence, and
   // the one streaming now.
-  answers: {keys?: ReadonlyMap<number, string>; streaming?: StreamingAnswer} = {},
+  answers: {
+    keys?: ReadonlyMap<number, string>;
+    streaming?: StreamingAnswer;
+    isAgentActive?: boolean;
+    hasLiveWorkAfter?: boolean;
+  } = {},
 ): ChatDisplayEntry[] {
   // Catalog changes are for the agent alone (see the "catalogChange" message).
   messages = messages.filter(msg => msg.type !== "catalogChange");
@@ -2041,6 +1806,27 @@ export function buildChatDisplayEntries(
   // Whether a "changes" message gets a row of its own, which ends the run of work before it.
   const startsOwnRow = (msg: AiChatMessage) =>
     appliedBlueprintMerges(msg).length > 0 || isVisibleSavedChangesMessage(msg);
+
+  // Stop absorbing subsequent work messages when a compaction cut/boundary or agent model switch
+  // lands at `nextMsg`, so the outer loop emits those dividers at their exact sequence.
+  const endsRunBefore = (nextMsg: AiChatMessage) =>
+    (nextBoundary < boundaries.length && boundaries[nextBoundary].to <= nextMsg.sequence) ||
+    (nextMsg.type === "message" &&
+      nextMsg.author.type === "agent" &&
+      !isEmptyAssistantMessage(nextMsg) &&
+      lastAgentAuthorId !== null &&
+      nextMsg.author.id !== lastAgentAuthorId);
+
+  const trackAgentAuthor = (absorbed: AiChatMessage) => {
+    if (
+      lastAgentAuthorId === null &&
+      absorbed.type === "message" &&
+      absorbed.author.type === "agent" &&
+      !isEmptyAssistantMessage(absorbed)
+    ) {
+      lastAgentAuthorId = absorbed.author.id;
+    }
+  };
 
   for (let i = 0; i < messages.length; ) {
     const msg = messages[i];
@@ -2116,11 +1902,12 @@ export function buildChatDisplayEntries(
       continue;
     }
 
-    const initialWorkParts = getWorkOnlyMessageParts(msg);
+    const initialWorkParts = getWorkOnlyMessageParts(msg, true, messageKey(msg));
     if (initialWorkParts) {
       const workParts: WorkMessageParts = {
         toolCalls: [...initialWorkParts.toolCalls],
-        observations: [...initialWorkParts.observations],
+        items: [...initialWorkParts.items],
+        leadingThought: initialWorkParts.leadingThought,
         lastAgentMessageSequence: initialWorkParts.lastAgentMessageSequence,
         lastWorkSequence: initialWorkParts.lastWorkSequence,
         lastWorkTimestamp: initialWorkParts.lastWorkTimestamp,
@@ -2128,29 +1915,33 @@ export function buildChatDisplayEntries(
       let j = i + 1;
       while (j < messages.length) {
         const nextMsg = messages[j];
+        if (endsRunBefore(nextMsg)) break;
         if (nextMsg.type === "changes") {
           if (startsOwnRow(nextMsg)) break;
           j++;
           continue;
         }
-        const nextWorkParts = getWorkOnlyMessageParts(nextMsg);
+        const nextWorkParts = getWorkOnlyMessageParts(nextMsg, false, answers.keys?.get(nextMsg.sequence));
         if (!nextWorkParts) break;
+        trackAgentAuthor(nextMsg);
         appendWorkParts(workParts, nextWorkParts);
         j++;
       }
 
+      const key = `work-${msg.chatId}-${msg.sequence}`;
       result.push({
         type: "workRun",
-        key: `work-${msg.chatId}-${msg.sequence}`,
+        key,
+        chatId: msg.chatId,
         firstSequence: msg.sequence,
+        leadingThought: workParts.leadingThought,
         toolCalls: workParts.toolCalls,
-        observations: workParts.observations,
-        toolCallGroups: buildToolCallGroups(
-          transcriptToolCalls(workParts.toolCalls),
-          workParts.observations,
-          outputOf,
-        ),
+        workItems: workParts.items,
+        workSummary: hasWorkItems(workParts.items)
+          ? summarizeWorkItems(workParts.items, outputOf, key)
+          : null,
         lastMessageSequence: workParts.lastAgentMessageSequence ?? workParts.lastWorkSequence,
+        lastWorkSequence: workParts.lastWorkSequence,
         lastMessageTimestamp: workParts.lastWorkTimestamp,
       });
 
@@ -2159,39 +1950,49 @@ export function buildChatDisplayEntries(
     }
 
     if (msg.type === "message" && msg.author.type !== "user") {
+      const initialCalls = msg.toolCalls ? transcriptToolCalls(msg.toolCalls) : [];
       const workParts: WorkMessageParts = {
         toolCalls: msg.toolCalls ? [...msg.toolCalls] : [],
-        observations: [],
+        items: initialCalls.map((call) => ({
+          kind: "call" as const,
+          key: stepKeyForCall(call.toolCallId),
+          call,
+        })),
         lastAgentMessageSequence: msg.sequence,
         lastWorkSequence: msg.sequence,
         lastWorkTimestamp: msg.timestamp,
       };
       let j = i + 1;
-      while (j < messages.length) {
-        const nextMsg = messages[j];
-        if (nextMsg.type === "changes") {
-          if (startsOwnRow(nextMsg)) break;
+      if (workParts.toolCalls.length > 0) {
+        while (j < messages.length) {
+          const nextMsg = messages[j];
+          if (endsRunBefore(nextMsg)) break;
+          if (nextMsg.type === "changes") {
+            if (startsOwnRow(nextMsg)) break;
+            j++;
+            continue;
+          }
+          const nextWorkParts = getWorkOnlyMessageParts(nextMsg, false, answers.keys?.get(nextMsg.sequence));
+          if (!nextWorkParts) break;
+          trackAgentAuthor(nextMsg);
+          appendWorkParts(workParts, nextWorkParts);
           j++;
-          continue;
         }
-        const nextWorkParts = getWorkOnlyMessageParts(nextMsg);
-        if (!nextWorkParts) break;
-        appendWorkParts(workParts, nextWorkParts);
-        j++;
       }
 
-      if (workParts.toolCalls.length > 0 || workParts.observations.length > 0) {
+      if (workParts.toolCalls.length > 0 || workParts.items.length > 0) {
+        const key = messageKey(msg);
         result.push({
           type: "message",
-          key: messageKey(msg),
+          key,
           message: msg,
           toolCalls: workParts.toolCalls,
-          toolCallGroups: buildToolCallGroups(
-            transcriptToolCalls(workParts.toolCalls),
-            workParts.observations,
-            outputOf,
-          ),
+          workItems: workParts.items,
+          workSummary: hasWorkItems(workParts.items)
+            ? summarizeWorkItems(workParts.items, outputOf, `${key}:work`)
+            : null,
           lastMessageSequence: workParts.lastAgentMessageSequence ?? msg.sequence,
+          lastWorkSequence: workParts.lastWorkSequence,
         });
         i = j;
         continue;
@@ -2225,7 +2026,11 @@ export function buildChatDisplayEntries(
     result.push({type: "message", key, message, streaming: true});
   }
 
-  return result;
+  return rollUpDisplayEntries(result, {
+    isAgentActive: answers.isAgentActive,
+    hasLiveWorkAfter: answers.hasLiveWorkAfter,
+    outputOf,
+  });
 }
 
 // Transcript spacing helpers.
@@ -2258,7 +2063,7 @@ function continuesUserGroup(
 const EARLIER_PAGE_PREFETCH_PX = 600;
 
 function isPureWorkRowEntry(entry: ChatDisplayEntry): boolean {
-  if (entry.type === "workRun") return true;
+  if (entry.type === "workRun" || entry.type === "turnRollup") return true;
   if (entry.type === "modelChange" || entry.type === "compactionBoundary" ||
       entry.type === "compactionCut") return false;
   const m = entry.message;
@@ -2275,7 +2080,7 @@ function isPureWorkRowEntry(entry: ChatDisplayEntry): boolean {
 function entryEndsInWorkRow(entry: ChatDisplayEntry): boolean {
   if (isPureWorkRowEntry(entry)) return true;
   if (entry.type !== "message") return false;
-  return entry.toolCallGroups !== undefined && entry.toolCallGroups.length > 0;
+  return entry.workSummary !== undefined && entry.workSummary !== null;
 }
 
 function entryStartsWithWorkRow(entry: ChatDisplayEntry): boolean {
@@ -2286,8 +2091,8 @@ function entryStartsWithWorkRow(entry: ChatDisplayEntry): boolean {
     m.type === "message" &&
     m.author.type !== "user" &&
     !m.message &&
-    entry.toolCallGroups !== undefined &&
-    entry.toolCallGroups.length > 0
+    entry.workSummary !== undefined &&
+    entry.workSummary !== null
   );
 }
 
@@ -2584,6 +2389,8 @@ interface ChatCache {
   // one, so a thread compacted several times shows a marker at each cut.
   compacted: Map<number, CompactionBoundary[]>;
   actionMessages: Map<number, Map<string, { chatId: number; sequence: number }>>;
+  activityTitles: Map<number, Map<string, string>>;
+  loadedHistoryChats: Set<number>;
   lastMessageTimestamp: Date | null;
 }
 
@@ -2745,6 +2552,8 @@ function ChatInterface({
     messages: new Map(),
     compacted: new Map(),
     actionMessages: new Map(),
+    activityTitles: new Map(),
+    loadedHistoryChats: new Set(),
     lastMessageTimestamp: null,
   });
   const provisionalRef = useRef<Map<number, ProvisionalChatState>>(new Map());
@@ -2968,6 +2777,17 @@ function ChatInterface({
         ...boundaries.filter(({to}) => to !== page.compacted!.to), page.compacted,
       ].toSorted((a, b) => a.to - b.to));
     }
+    cacheRef.current.loadedHistoryChats.add(chatId);
+    if (page.activityTitles) {
+      let titles = cacheRef.current.activityTitles.get(chatId);
+      if (!titles) {
+        titles = new Map();
+        cacheRef.current.activityTitles.set(chatId, titles);
+      }
+      for (const [key, title] of Object.entries(page.activityTitles)) {
+        titles.set(key, title);
+      }
+    }
   };
 
   // Held in a ref for the same reason as `refreshBoundaryRef` below: the subscriber outlives the
@@ -3088,7 +2908,8 @@ function ChatInterface({
     if (!provisional) return undefined;
     if (provisional.compacting) return "Summarizing earlier messages";
     if (provisional.toolCalls.length > 0) {
-      return buildProvisionalToolSummary(provisional.toolCalls).label;
+      // Keep chat-list status generic so free-form executeCode comments stay inside the chat.
+      return describeProvisionalBatch(provisional.toolCalls, { includeCodeIntent: false });
     }
     return provisional.reasoning ? "Thinking" : undefined;
   };
@@ -3283,10 +3104,36 @@ function ChatInterface({
 
   // The answer streaming in, drawn once it has text or reasoning to show.
   const streamingKey = currentProvisionalState?.answerKey;
+  const isAgentActive = !!currentChatMetadata?.activeAgent;
   const streamingAuthor = currentChatMetadata?.activeAgent;
   const streamingText = currentProvisionalState?.text ?? "";
   const streamingEmbeds = currentProvisionalState?.embeds;
   const streamingReasoning = showThinkingTraces ? (currentProvisionalState?.reasoning ?? "") : "";
+  const hasProvisionalToolCalls =
+    isAgentActive && (currentProvisionalState?.toolCalls.length ?? 0) > 0;
+  const currentActivityTitles =
+    selectedChatId !== null ? cacheRef.current.activityTitles.get(selectedChatId) : undefined;
+  const currentHistoryLoaded =
+    selectedChatId !== null && cacheRef.current.loadedHistoryChats.has(selectedChatId);
+  const handleActivityTitlesReceived = useCallback(
+    (chatId: number, incoming: Record<string, string>) => {
+      if (!cacheRef.current.chats.has(chatId) && selectedChatIdRef.current !== chatId) return;
+      let titles = cacheRef.current.activityTitles.get(chatId);
+      if (!titles) {
+        titles = new Map();
+        cacheRef.current.activityTitles.set(chatId, titles);
+      }
+      let changed = false;
+      for (const [key, title] of Object.entries(incoming)) {
+        if (titles.get(key) !== title) {
+          titles.set(key, title);
+          changed = true;
+        }
+      }
+      if (changed) forceUpdate();
+    },
+    [forceUpdate],
+  );
   const displayEntries = useMemo(
     () =>
       // Hide agent checkpoints; surface them as turn-level discard actions. User-saved
@@ -3301,10 +3148,42 @@ function ChatInterface({
               ? {key: streamingKey, chatId: selectedChatId, author: streamingAuthor,
                  text: streamingText, reasoning: streamingReasoning, embeds: streamingEmbeds}
               : undefined,
+            isAgentActive,
+            hasLiveWorkAfter: hasProvisionalToolCalls,
           }),
     [currentMessages, messageStates, currentCompactions, resolveToolOutput, selectedChatId,
-     streamingKey, streamingAuthor, streamingText, streamingReasoning, streamingEmbeds],
+     streamingKey, streamingAuthor, streamingText, streamingReasoning, streamingEmbeds,
+     isAgentActive, hasProvisionalToolCalls],
   );
+  const latestCommittedSequence = currentMessages.at(-1)?.sequence;
+  const trailingLiveWork = isAgentActive ? displayEntries.at(-1) : undefined;
+  const activeLiveWorkSpan: ChatActivitySpan | undefined =
+    trailingLiveWork?.type === "workRun" && trailingLiveWork.workSummary && trailingLiveWork.workSummary.workCount > 0
+      ? { kind: "live", firstSequence: trailingLiveWork.firstSequence, lastSequence: trailingLiveWork.lastWorkSequence }
+      : undefined;
+  const activeLiveWorkCount =
+    trailingLiveWork?.type === "workRun" ? (trailingLiveWork.workSummary?.workCount ?? 0) : 0;
+  const { markSpanVisible, liveActivityTitle } = useActivityTitles({
+    overseer,
+    chatId: selectedChatId,
+    isAgentActive,
+    hasAuthoritativeMeta: currentChatMetadata !== null && currentChatMetadata !== undefined,
+    historyLoaded: currentHistoryLoaded,
+    latestCommittedSequence,
+    liveWorkSpan: activeLiveWorkSpan,
+    liveWorkCount: activeLiveWorkCount,
+    titlesForChat: currentActivityTitles,
+    onTitlesReceived: handleActivityTitlesReceived,
+  });
+  const activityTitlePropsFor = (span: ChatActivitySpan, eligible: boolean) => {
+    const spanKey = activityTitleKey(span);
+    const modelTitle = currentActivityTitles?.get(spanKey);
+    return {
+      modelTitle,
+      seenKey: spanKey,
+      onSeen: eligible && !modelTitle ? () => markSpanVisible(span) : undefined,
+    };
+  };
 
   const entryTopClasses = useMemo(() => {
     const out: string[] = Array.from({ length: displayEntries.length });
@@ -3319,7 +3198,7 @@ function ChatInterface({
   // A rendered item owns the bookkeeping following it too, so collapsed work/checkpoints
   // cannot leave an uncleareable badge. Compaction/model labels aren't independently read items.
   const timelineStarts = displayEntries.map(entry =>
-    entry.type === "workRun" ? entry.firstSequence : "message" in entry ?
+    entry.type === "workRun" || entry.type === "turnRollup" ? entry.firstSequence : "message" in entry ?
       (entry.type === "message" ? entry.slashCommand?.sequence : undefined) ?? entry.message.sequence : undefined);
   const timelineRanges = timelineReadRanges(timelineStarts, currentMessages);
 
@@ -3474,7 +3353,6 @@ function ChatInterface({
       currentProvisionalState.compacting ||
       provisionalToolCalls.length > 0);
 
-  const isAgentActive = !!currentChatMetadata?.activeAgent;
   const activeAgent = currentChatMetadata?.activeAgent;
   // Names the chat's own model in the composer even when the picker no longer offers it.
   const chatAgent = activeAgent ?? inferChatAgentFromMessages(currentMessages);
@@ -3718,6 +3596,8 @@ function ChatInterface({
       cacheRef.current.chats.delete(chatId);
       cacheRef.current.messages.delete(chatId);
       cacheRef.current.compacted.delete(chatId);
+      cacheRef.current.activityTitles.delete(chatId);
+      cacheRef.current.loadedHistoryChats.delete(chatId);
       removeChatFromActionMessageIndex(chatId);
       provisionalRef.current.delete(chatId);
       answerKeysRef.current.delete(chatId);
@@ -4161,10 +4041,12 @@ function ChatInterface({
   useEffect(() => {
     if (selectedChatId === null) return;
 
-    // If we don't have messages for this chat yet, load them
-    if (!cacheRef.current.messages.has(selectedChatId)) {
+    // Fetch the checkpoint history page if we don't have messages yet OR if messages were only
+    // populated by live subscription events (so persisted activityTitles & history readiness load).
+    const hasMessages = cacheRef.current.messages.has(selectedChatId);
+    if (!hasMessages || !cacheRef.current.loadedHistoryChats.has(selectedChatId)) {
       let cancelled = false;
-      setIsLoading(true);
+      if (!hasMessages) setIsLoading(true);
       (async () => {
         try {
           const page = await overseer.getChatHistory(selectedChatId);
@@ -4172,12 +4054,12 @@ function ChatInterface({
           applyLoadedHistory(selectedChatId, page);
         } catch (err) {
           console.error("Failed to load chat history:", err);
-          // If loading fails (e.g., invalid chat ID), navigate back to chat list
-          if (!cancelled) {
+          // If loading fails (e.g., invalid chat ID) and we have no live messages, return to list.
+          if (!cancelled && !hasMessages) {
             onNavigateToChatRef.current(null, { replace: true });
           }
         } finally {
-          if (!cancelled) {
+          if (!cancelled && !hasMessages) {
             setIsLoading(false);
           }
         }
@@ -5309,7 +5191,7 @@ function ChatInterface({
         continue;
       }
 
-      if (isObservationActionMessage(m) || m.type === "useGadget") {
+      if (isAgentObservationMessage(m) || m.type === "useGadget") {
         lastVisibleWorkSeq = m.sequence;
         attachPendingTurnChanges();
         continue;
@@ -5388,7 +5270,7 @@ function ChatInterface({
         continue;
       }
 
-      if (isObservationActionMessage(m) || m.type === "useGadget") {
+      if (isAgentObservationMessage(m) || m.type === "useGadget") {
         lastVisibleWorkSeq = m.sequence;
         attachCreations();
         continue;
@@ -5551,8 +5433,7 @@ function ChatInterface({
           </button>
           {open && (
             <div className="themed-surface-inset ml-8 mt-1 rounded-2xl border border-kumo-line/70 bg-kumo-elevated/45 p-3 text-[13px] leading-[19px] text-kumo-subtle">
-              <MarkdownMessage message={log.description.description} />
-              <ActionFields fields={entryFields(log)} className="mt-2" />
+              <ObservationDetails observation={{ ...msg, actionLog: log }} />
             </div>
           )}
         </div>
@@ -6522,46 +6403,250 @@ function ChatInterface({
                         );
                       }
 
+                      if (entry.type === "turnRollup") {
+                        const pendingChange =
+                          pendingChangeByTurnItemSeq.get(entry.lastMessageSequence) ?? null;
+                        const rollupCreated: CreatedWorkpieceCardInfo[] = [];
+                        const seenCreated = new Set<number>();
+                        for (const inner of entry.entries) {
+                          const seq = entryLastSequence(inner);
+                          for (const created of createdWorkpiecesByTurnItemSeq.get(seq) ?? []) {
+                            if (seenCreated.has(created.workpieceId)) continue;
+                            seenCreated.add(created.workpieceId);
+                            rollupCreated.push(created);
+                          }
+                        }
+                        const footer = pendingChange ? (
+                          <WorkUndoFooter
+                            changeSequence={pendingChange.revertFrom}
+                            timestamp={entry.lastMessageTimestamp}
+                            isTrailing={pendingChange.through === lastDurablePendingChange?.sequence}
+                            createdWorkpieces={pendingChange.createdWorkpieces}
+                            disabled={isAgentActive}
+                            onRevert={handleRevertChanges}
+                          />
+                        ) : undefined;
+
+                        return (
+                          <div key={entry.key} className={`${entryTopClass} min-w-0 w-full max-w-[860px] space-y-2`}>
+                            <TurnRollupRow
+                              title={entry.summary.title}
+                              totalWorkCount={entry.summary.workCount}
+                              failedCount={entry.summary.failedCount}
+                              open={expandedToolCalls.has(entry.key)}
+                              onToggle={() => toggleToolCallExpansion(entry.key)}
+                              footer={footer}
+                              {...activityTitlePropsFor(
+                                {
+                                  kind: "rollup",
+                                  firstSequence: entry.firstSequence,
+                                  lastSequence: entry.lastWorkSequence,
+                                },
+                                !entry.isLivePrefix,
+                              )}
+                            >
+                              {entry.entries.map((inner) => {
+                                if (inner.type === "workRun") {
+                                  const thoughtKey = inner.leadingThought?.key ?? null;
+                                  return (
+                                    <div key={inner.key} className="space-y-1">
+                                      {showThinkingTraces && inner.leadingThought && thoughtKey && (
+                                        <ThinkingDisclosure
+                                          reasoning={inner.leadingThought.reasoning}
+                                          open={expandedToolCalls.has(thoughtKey)}
+                                          onToggle={() => toggleToolCallExpansion(thoughtKey)}
+                                          renderMarkdown={renderActivityMarkdown}
+                                          compact
+                                        />
+                                      )}
+                                      {inner.workSummary && (
+                                        <WorkPhaseRow
+                                          items={inner.workItems}
+                                          summary={inner.workSummary}
+                                          open={expandedToolCalls.has(inner.workSummary.phaseKey)}
+                                          expandedKeys={expandedToolCalls}
+                                          onToggle={toggleToolCallExpansion}
+                                          showThinkingTraces={showThinkingTraces}
+                                          outputOf={resolveToolOutput}
+                                          iconOfCall={renderActivityCallIcon}
+                                          renderToolDetails={renderActivityToolDetails}
+                                          renderObservationDetails={renderActivityObservationDetails}
+                                          renderMarkdown={renderActivityMarkdown}
+                                          {...activityTitlePropsFor(
+                                            {
+                                              kind: "phase",
+                                              firstSequence: inner.firstSequence,
+                                              lastSequence: inner.lastWorkSequence,
+                                            },
+                                            inner.workSummary.workCount >= 2,
+                                          )}
+                                        />
+                                      )}
+                                    </div>
+                                  );
+                                }
+
+                                const innerMsg = inner.message;
+                                if (innerMsg.type !== "message") return null;
+                                const innerThoughtKey = `thought-${inner.key}`;
+                                const innerHasText = innerMsg.message.trim().length > 0;
+                                return (
+                                  <div key={inner.key} className="space-y-1.5">
+                                    {showThinkingTraces && !!innerMsg.reasoning?.trim() && (
+                                      <ThinkingDisclosure
+                                        reasoning={innerMsg.reasoning}
+                                        open={expandedToolCalls.has(innerThoughtKey)}
+                                        onToggle={() => toggleToolCallExpansion(innerThoughtKey)}
+                                        renderMarkdown={renderActivityMarkdown}
+                                        compact
+                                      />
+                                    )}
+                                    {innerHasText && (
+                                      <div className={`pl-1.5 text-[13.5px] leading-[21px] tracking-[-0.2px] text-kumo-subtle ${styles.markdownContent}`}>
+                                        <MarkdownMessage
+                                          message={innerMsg.message}
+                                          capsules={innerMsg.capsules}
+                                          formats={innerMsg.formats}
+                                        />
+                                      </div>
+                                    )}
+                                    {inner.workSummary && inner.workItems ? (
+                                      <WorkPhaseRow
+                                        items={inner.workItems}
+                                        summary={inner.workSummary}
+                                        open={expandedToolCalls.has(inner.workSummary.phaseKey)}
+                                        expandedKeys={expandedToolCalls}
+                                        onToggle={toggleToolCallExpansion}
+                                        showThinkingTraces={showThinkingTraces}
+                                        outputOf={resolveToolOutput}
+                                        iconOfCall={renderActivityCallIcon}
+                                        renderToolDetails={renderActivityToolDetails}
+                                        renderObservationDetails={renderActivityObservationDetails}
+                                        renderMarkdown={renderActivityMarkdown}
+                                        {...activityTitlePropsFor(
+                                          {
+                                            kind: "phase",
+                                            firstSequence: innerMsg.sequence,
+                                            lastSequence: inner.lastWorkSequence ?? innerMsg.sequence,
+                                          },
+                                          inner.workSummary.workCount >= 2,
+                                        )}
+                                      />
+                                    ) : showThinkingTraces && inner.workItems?.map((item) =>
+                                      item.kind === "thought" ? (
+                                        <ThinkingDisclosure
+                                          key={item.key}
+                                          reasoning={item.reasoning}
+                                          open={expandedToolCalls.has(item.key)}
+                                          onToggle={() => toggleToolCallExpansion(item.key)}
+                                          renderMarkdown={renderActivityMarkdown}
+                                          compact
+                                        />
+                                      ) : null,
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </TurnRollupRow>
+                            {rollupCreated.map((created) => (
+                              <CreatedWorkpieceChatCard
+                                key={created.workpieceId}
+                                created={created}
+                                onOpen={() => onOpenGadget(created.workpieceId)}
+                              />
+                            ))}
+                          </div>
+                        );
+                      }
+
                       if (entry.type === "workRun") {
                         const pendingChange =
                           pendingChangeByTurnItemSeq.get(entry.lastMessageSequence) ?? null;
                         const createdWorkpieces =
                           createdWorkpiecesByTurnItemSeq.get(entry.lastMessageSequence) ?? [];
-                        const showFooterOnGroupIndex = pendingChange
-                          ? entry.toolCallGroups.length - 1
-                          : -1;
+                        const isMergedLiveWorkRun =
+                          isAgentActive &&
+                          provisionalToolCalls.length > 0 &&
+                          entryIndex === displayEntries.length - 1;
+                        const mergedLiveCalls: readonly ProvisionalToolCallLike[] | undefined =
+                          isMergedLiveWorkRun ? provisionalToolCalls : undefined;
+                        const leadingThoughtKey = entry.leadingThought?.key ?? null;
+                        const effectiveSummary = entry.workSummary ?? (mergedLiveCalls
+                          ? {
+                              phaseKey: phaseKeyForProvisional(mergedLiveCalls),
+                              title: describeProvisionalBatch(mergedLiveCalls),
+                              workCount: 0,
+                              failedCount: 0,
+                              isSingle: false,
+                            }
+                          : null);
+                        const footer = pendingChange ? (
+                          <WorkUndoFooter
+                            changeSequence={pendingChange.revertFrom}
+                            timestamp={entry.lastMessageTimestamp}
+                            isTrailing={pendingChange.through === lastDurablePendingChange?.sequence}
+                            createdWorkpieces={pendingChange.createdWorkpieces}
+                            disabled={isAgentActive}
+                            standalone={!effectiveSummary}
+                            onRevert={handleRevertChanges}
+                          />
+                        ) : undefined;
+                        const fallbackThoughts = !effectiveSummary && showThinkingTraces
+                          ? entry.workItems.filter(
+                              (item): item is Extract<WorkActivityItem, { kind: "thought" }> =>
+                                item.kind === "thought",
+                            )
+                          : [];
                         return (
-                          <div key={entry.key} className={`${entryTopClass} min-w-0 w-full max-w-[860px] space-y-2`}>
-                            {entry.toolCallGroups.map((group, groupIndex) => (
-                              <ToolGroupRow
-                                outputOf={resolveToolOutput}
-                                key={group.key}
-                                group={group}
-                                open={expandedToolCalls.has(group.key)}
+                          <div key={entry.key} className={`${entryTopClass} min-w-0 w-full max-w-[860px] space-y-1.5`}>
+                            {showThinkingTraces && entry.leadingThought && leadingThoughtKey && (
+                              <ThinkingDisclosure
+                                reasoning={entry.leadingThought.reasoning}
+                                open={expandedToolCalls.has(leadingThoughtKey)}
+                                onToggle={() => toggleToolCallExpansion(leadingThoughtKey)}
+                                renderMarkdown={renderActivityMarkdown}
+                              />
+                            )}
+                            {effectiveSummary ? (
+                              <WorkPhaseRow
+                                items={entry.workItems}
+                                provisionalCalls={mergedLiveCalls}
+                                summary={effectiveSummary}
+                                open={expandedToolCalls.has(effectiveSummary.phaseKey)}
                                 expandedKeys={expandedToolCalls}
                                 onToggle={toggleToolCallExpansion}
-                                footerChangeSequence={
-                                  groupIndex === showFooterOnGroupIndex
-                                    ? pendingChange?.revertFrom
-                                    : undefined
-                                }
-                                footerTimestamp={
-                                  groupIndex === showFooterOnGroupIndex
-                                    ? entry.lastMessageTimestamp
-                                    : undefined
-                                }
-                                footerIsTrailing={
-                                  pendingChange?.through === lastDurablePendingChange?.sequence
-                                }
-                                footerCreatedWorkpieces={
-                                  groupIndex === showFooterOnGroupIndex
-                                    ? pendingChange?.createdWorkpieces
-                                    : undefined
-                                }
-                                footerDisabled={isAgentActive}
-                                onFooterRevert={handleRevertChanges}
+                                showThinkingTraces={showThinkingTraces}
+                                outputOf={resolveToolOutput}
+                                iconOfCall={renderActivityCallIcon}
+                                renderToolDetails={renderActivityToolDetails}
+                                renderObservationDetails={renderActivityObservationDetails}
+                                renderMarkdown={renderActivityMarkdown}
+                                footer={footer}
+                                {...(isMergedLiveWorkRun
+                                  ? { modelTitle: liveActivityTitle }
+                                  : activityTitlePropsFor(
+                                      {
+                                        kind: "phase",
+                                        firstSequence: entry.firstSequence,
+                                        lastSequence: entry.lastWorkSequence,
+                                      },
+                                      effectiveSummary.workCount >= 2,
+                                    ))}
                               />
-                            ))}
+                            ) : (
+                              <>
+                                {fallbackThoughts.map((thought) => (
+                                  <ThinkingDisclosure
+                                    key={thought.key}
+                                    reasoning={thought.reasoning}
+                                    open={expandedToolCalls.has(thought.key)}
+                                    onToggle={() => toggleToolCallExpansion(thought.key)}
+                                    renderMarkdown={renderActivityMarkdown}
+                                  />
+                                ))}
+                                {footer}
+                              </>
+                            )}
                             {createdWorkpieces.map((created) => (
                               <CreatedWorkpieceChatCard
                                 key={created.workpieceId}
@@ -6666,33 +6751,69 @@ function ChatInterface({
                               )}
                             </div>
                           ) : (() => {
-                            const messageToolGroups = entry.toolCallGroups;
+                            const isMergedLiveMessage =
+                              isAgentActive &&
+                              provisionalToolCalls.length > 0 &&
+                              entryIndex === displayEntries.length - 1 &&
+                              canAttachLiveWorkToEntry(entry);
+                            const mergedMessageLiveCalls: readonly ProvisionalToolCallLike[] | undefined =
+                              isMergedLiveMessage ? provisionalToolCalls : undefined;
+                            const messageWorkItems = entry.workItems ?? [];
+                            const messageWorkSummary = entry.workSummary ?? (mergedMessageLiveCalls
+                              ? {
+                                  phaseKey: phaseKeyForProvisional(mergedMessageLiveCalls),
+                                  title: describeProvisionalBatch(mergedMessageLiveCalls),
+                                  workCount: 0,
+                                  failedCount: 0,
+                                  isSingle: false,
+                                }
+                              : null);
                             const hasMessageText = msg.message.trim().length > 0;
-                            const showReasoning = showThinkingTraces && !!msg.reasoning;
+                            const reasoningText = msg.reasoning?.trim() ? msg.reasoning : null;
+                            const showReasoning = showThinkingTraces && reasoningText !== null;
+                            // Derive from entry.key (retained across streaming -> stored via
+                            // answerKeysRef) so an open live thought stays open and keeps focus.
+                            const thinkingKey = `thought-${entry.key}`;
+                            const isLiveThinking =
+                              entry.streaming === true &&
+                              !hasMessageText &&
+                              provisionalToolCalls.length === 0;
                             const actionMessageSeq = entry.lastMessageSequence ?? msg.sequence;
                             const pendingChange = pendingChangeByTurnItemSeq.get(
                               actionMessageSeq,
                             ) ?? null;
                             const createdWorkpieces =
                               createdWorkpiecesByTurnItemSeq.get(actionMessageSeq) ?? [];
-                            const attachActionsToToolGroups =
+                            const attachActionsToWork =
                               !hasMessageText &&
                               !!pendingChange &&
-                              !!messageToolGroups &&
-                              messageToolGroups.length > 0;
+                              !!messageWorkSummary;
                             const showActions =
                               completedAgentTurnMessageSeqs.has(actionMessageSeq) &&
-                              (hasMessageText || (!!pendingChange && !attachActionsToToolGroups));
+                              (hasMessageText || (!!pendingChange && !attachActionsToWork));
                             const keepActionsVisible =
                               actionMessageSeq === latestCompletedAgentTurnMessageSeq;
-                            const showFooterOnGroupIndex = attachActionsToToolGroups && pendingChange && messageToolGroups
-                              ? messageToolGroups.length - 1
-                              : -1;
+                            const workFooter = attachActionsToWork && pendingChange ? (
+                              <WorkUndoFooter
+                                changeSequence={pendingChange.revertFrom}
+                                timestamp={msg.timestamp}
+                                isTrailing={pendingChange.through === lastDurablePendingChange?.sequence}
+                                createdWorkpieces={pendingChange.createdWorkpieces}
+                                disabled={isAgentActive}
+                                onRevert={handleRevertChanges}
+                              />
+                            ) : undefined;
                             return (
                           <div className="min-w-0 w-full max-w-[860px] space-y-2">
                             <div className="group/agentMessage relative space-y-1.5">
-                              {showReasoning && (
-                                <ThinkingTraceRow reasoning={msg.reasoning!} />
+                              {showReasoning && reasoningText !== null && (
+                                <ThinkingDisclosure
+                                  reasoning={reasoningText}
+                                  live={isLiveThinking}
+                                  open={expandedToolCalls.has(thinkingKey)}
+                                  onToggle={() => toggleToolCallExpansion(thinkingKey)}
+                                  renderMarkdown={renderActivityMarkdown}
+                                />
                               )}
 
                               {hasMessageText && (
@@ -6771,39 +6892,43 @@ function ChatInterface({
                               />
                             ))}
 
-                            {messageToolGroups && messageToolGroups.length > 0 && (
-                              <div className="space-y-1">
-                                {messageToolGroups.map((group, groupIndex) => (
-                                  <ToolGroupRow
-                                    outputOf={resolveToolOutput}
-                                    key={group.key}
-                                    group={group}
-                                    open={expandedToolCalls.has(group.key)}
-                                    expandedKeys={expandedToolCalls}
-                                    onToggle={toggleToolCallExpansion}
-                                    footerChangeSequence={
-                                      groupIndex === showFooterOnGroupIndex
-                                        ? pendingChange?.revertFrom
-                                        : undefined
-                                    }
-                                    footerTimestamp={
-                                      groupIndex === showFooterOnGroupIndex
-                                        ? msg.timestamp
-                                        : undefined
-                                    }
-                                    footerIsTrailing={
-                                      pendingChange?.through === lastDurablePendingChange?.sequence
-                                    }
-                                    footerCreatedWorkpieces={
-                                      groupIndex === showFooterOnGroupIndex
-                                        ? pendingChange?.createdWorkpieces
-                                        : undefined
-                                    }
-                                    footerDisabled={isAgentActive}
-                                    onFooterRevert={handleRevertChanges}
-                                  />
-                                ))}
-                              </div>
+                            {messageWorkSummary ? (
+                              <WorkPhaseRow
+                                items={messageWorkItems}
+                                provisionalCalls={mergedMessageLiveCalls}
+                                summary={messageWorkSummary}
+                                open={expandedToolCalls.has(messageWorkSummary.phaseKey)}
+                                expandedKeys={expandedToolCalls}
+                                onToggle={toggleToolCallExpansion}
+                                showThinkingTraces={showThinkingTraces}
+                                outputOf={resolveToolOutput}
+                                iconOfCall={renderActivityCallIcon}
+                                renderToolDetails={renderActivityToolDetails}
+                                renderObservationDetails={renderActivityObservationDetails}
+                                renderMarkdown={renderActivityMarkdown}
+                                footer={workFooter}
+                                {...activityTitlePropsFor(
+                                  {
+                                    kind: "phase",
+                                    firstSequence: msg.sequence,
+                                    lastSequence: entry.lastWorkSequence ?? msg.sequence,
+                                  },
+                                  !entry.streaming &&
+                                    !mergedMessageLiveCalls &&
+                                    Number.isFinite(msg.sequence) &&
+                                    messageWorkSummary.workCount >= 2,
+                                )}
+                              />
+                            ) : showThinkingTraces && messageWorkItems.map((item) =>
+                              item.kind === "thought" ? (
+                                <ThinkingDisclosure
+                                  key={item.key}
+                                  reasoning={item.reasoning}
+                                  open={expandedToolCalls.has(item.key)}
+                                  onToggle={() => toggleToolCallExpansion(item.key)}
+                                  renderMarkdown={renderActivityMarkdown}
+                                />
+                              ) : null,
                             )}
                           </div>
                             );
@@ -6864,18 +6989,6 @@ function ChatInterface({
                           />
                         )}
 
-                        {msg.type === "useGadget" && (
-                          <div className="max-w-[860px] text-[14px] leading-5 tracking-[-0.25px] text-kumo-subtle">
-                            <Tooltip content={`Used the gadget at ${formatFullTimestamp(msg.timestamp)}`} asChild>
-                              <span className="inline-flex items-center gap-3 px-1.5 py-1">
-                                <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center text-kumo-inactive" aria-hidden="true">
-                                  <Plug size={16} />
-                                </span>
-                                <span>Used the gadget</span>
-                              </span>
-                            </Tooltip>
-                          </div>
-                        )}
 
                         {msg.type === "error" &&
                           (() => {
@@ -7070,12 +7183,6 @@ function ChatInterface({
                         !hasShownReasoning &&
                         provisionalToolCalls.length === 0;
 
-                      // The streamed text and reasoning are the last transcript row (see
-                      // StreamingAnswer), so all that is left here may be nothing.
-                      if (!isCompacting && !showThinking && provisionalToolCalls.length === 0) {
-                        return null;
-                      }
-
                       // Match the spacing this response gets once finalized (see rhythmTopClass)
                       // so it doesn't shift when streaming completes. Under the streaming answer's
                       // row, tool calls sit as they will inside its stored row.
@@ -7083,6 +7190,18 @@ function ChatInterface({
                         displayEntries.length > 0
                           ? displayEntries[displayEntries.length - 1]
                           : null;
+                      const mergedIntoLastEntry =
+                        provisionalToolCalls.length > 0 && canAttachLiveWorkToEntry(lastEntry ?? undefined);
+                      const unmergedProvisionalToolCalls = mergedIntoLastEntry
+                        ? []
+                        : provisionalToolCalls;
+
+                      // The streamed text and reasoning are the last transcript row (see
+                      // StreamingAnswer), so all that is left here may be nothing.
+                      if (!isCompacting && !showThinking && unmergedProvisionalToolCalls.length === 0) {
+                        return null;
+                      }
+
                       const provisionalTopClass = !lastEntry
                         ? ""
                         : lastEntry.type === "modelChange" ||
@@ -7106,72 +7225,29 @@ function ChatInterface({
                             </div>
                           )}
 
-                          {provisionalToolCalls.length > 0 && (() => {
-                            const first = provisionalToolCalls[0];
-                            const { label, detailLines } =
-                              buildProvisionalToolSummary(provisionalToolCalls);
-                            const expansionKey = `group-${first.toolCallId}`;
-                            const isExpanded = expandedToolCalls.has(expansionKey);
-                            const detailCalls = provisionalToolCalls.filter(
-                              (t) => t.code || t.output,
-                            );
+                          {unmergedProvisionalToolCalls.length > 0 && (() => {
+                            const liveSummary: WorkActivitySummary = {
+                              phaseKey: phaseKeyForProvisional(unmergedProvisionalToolCalls),
+                              title: describeProvisionalBatch(unmergedProvisionalToolCalls),
+                              workCount: 0,
+                              failedCount: 0,
+                              isSingle: false,
+                            };
                             return (
-                              <div className="space-y-1">
-                                <div className="group/work -ml-0.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => toggleToolCallExpansion(expansionKey)}
-                                    className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-1.5 py-1 text-left text-kumo-subtle transition-colors duration-150 ease-out hover:text-kumo-default focus-visible:text-kumo-default focus-visible:outline-none active:scale-[0.995]"
-                                    aria-expanded={isExpanded}
-                                  >
-                                    <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center">
-                                      <WorkIcon Icon={getToolIcon(first.toolName, first.outputFormat)} />
-                                    </span>
-                                    <span className="min-w-0 flex-1">
-                                      <span className="flex min-w-0 items-center gap-2 text-[14px] leading-5 tracking-[-0.25px]">
-                                        <span className="min-w-0 truncate">{label}</span>
-                                        <CaretRight
-                                          size={13}
-                                          weight="bold"
-                                          className={`flex-shrink-0 text-kumo-inactive transition-transform duration-150 ease-out ${isExpanded ? "rotate-90" : ""}`}
-                                        />
-                                      </span>
-                                      {detailLines.length > 1 && (
-                                        <span className="mt-1 block truncate font-mono text-[12px] leading-4 text-kumo-inactive">
-                                          {detailLines.join(" · ")}
-                                        </span>
-                                      )}
-                                    </span>
-                                  </button>
-                                  {isExpanded && detailCalls.length > 0 && (
-                                    <div className="ml-8 mt-1 space-y-1">
-                                      {detailCalls.map((toolCall) => (
-                                        <div
-                                          key={`stream-tool-${toolCall.toolCallId}`}
-                                          className="themed-surface-inset space-y-3 rounded-2xl border border-kumo-line/70 bg-kumo-elevated/45 p-3"
-                                        >
-                                          {toolCall.code && (
-                                            <>
-                                              <span className="font-mono text-[11px] leading-4 text-kumo-inactive uppercase tracking-[0.08em]">Code</span>
-                                              <pre className="max-h-56 overflow-auto rounded-xl border border-kumo-line/70 bg-kumo-base p-3 font-mono text-[12px] leading-[18px] text-kumo-subtle whitespace-pre-wrap">
-                                                {toolCall.code}
-                                              </pre>
-                                            </>
-                                          )}
-                                          {toolCall.output && (
-                                            <>
-                                              <span className="font-mono text-[11px] leading-4 text-kumo-inactive uppercase tracking-[0.08em]">Output</span>
-                                              <pre className="max-h-56 overflow-auto rounded-xl border border-kumo-line/70 bg-kumo-base p-3 font-mono text-[12px] leading-[18px] text-kumo-subtle whitespace-pre-wrap">
-                                                {toolCall.output}
-                                              </pre>
-                                            </>
-                                          )}
-                                        </div>
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
+                              <WorkPhaseRow
+                                items={[]}
+                                provisionalCalls={unmergedProvisionalToolCalls}
+                                summary={liveSummary}
+                                open={expandedToolCalls.has(liveSummary.phaseKey)}
+                                expandedKeys={expandedToolCalls}
+                                onToggle={toggleToolCallExpansion}
+                                showThinkingTraces={showThinkingTraces}
+                                outputOf={resolveToolOutput}
+                                iconOfCall={renderActivityCallIcon}
+                                renderToolDetails={renderActivityToolDetails}
+                                renderObservationDetails={renderActivityObservationDetails}
+                                renderMarkdown={renderActivityMarkdown}
+                              />
                             );
                           })()}
                         </div>

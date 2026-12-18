@@ -11,6 +11,7 @@ import {
   type AiChatMessage,
   type AiChatMetadata,
   type AiChatSubscriber,
+  type ChatActivitySpan,
   type ChatListOptions,
   type ChatMessageOptions,
   type ChatReadState,
@@ -30,6 +31,7 @@ import {
   type WorkspaceMetadata,
   type ChatMode,
 } from '@gadgets/workshop-shared/api'
+import { activityTitleKey, extractCodeIntent } from '@gadgets/workshop-shared/chat-activity'
 import { mockDocConnection, type MockDocRead } from './MockDoc'
 import type { ActionKind, GitOid } from '@gadgets/workshop-shared/gatekeeper'
 import { DISCONNECTED, MockGadget, RESTARTED, UI_CODE, type Handle } from './MockGadget'
@@ -788,6 +790,52 @@ export class MockOverseer {
     }
     const messages = older.slice(-limit)
     return { messages, nextBeforeSequence: messages.length < older.length ? messages[0].sequence : undefined }
+  }
+
+  async nameChatActivity(chatId: number, spans: ChatActivitySpan[]): Promise<Record<string, string>> {
+    const messages = this.#others.get(chatId)?.messages ?? (chatId === CHAT_ID ? this.#messages : [])
+    const out: Record<string, string> = {}
+    for (const span of spans) {
+      const slice = messages.filter((m) => m.sequence >= span.firstSequence && m.sequence <= span.lastSequence)
+      const intents: string[] = []
+      let edits = 0
+      let reads = 0
+      for (const msg of slice) {
+        if (msg.type !== 'message' || msg.author.type !== 'agent') continue
+        for (const tc of msg.toolCalls ?? []) {
+          if (tc.toolName === 'executeCode') {
+            const intent = extractCodeIntent(tc.input.code)
+            if (intent) intents.push(intent)
+          } else if (tc.toolName === 'editFile' || tc.toolName === 'writeFile') {
+            edits++
+          } else if (tc.toolName === 'readFile' || tc.toolName === 'grep') {
+            reads++
+          }
+        }
+      }
+      const title = span.kind === 'live'
+        ? (edits > 0 && reads > 0
+          ? 'Updating chart and workspace files'
+          : edits > 0
+            ? 'Building game board and controls'
+            : reads > 0
+              ? 'Reviewing workspace files'
+              : (intents[0] ?? 'Working on workspace changes'))
+        : span.kind === 'rollup'
+          ? (edits > 0 && reads > 0
+            ? 'Reviewed files, updated workspace, and ran script'
+            : (intents[0] ?? 'Investigated, updated, and verified workspace'))
+          : (intents[0]
+            ?? (edits > 0 && reads > 0
+              ? 'Reviewed files and updated workspace'
+              : edits > 0
+                ? 'Updated workspace files'
+                : reads > 0
+                  ? 'Inspected workspace files'
+                  : 'Completed agent work'))
+      out[activityTitleKey(span)] = title
+    }
+    return out
   }
 
   subscribeToChat(subscriber: ChatEvents) {

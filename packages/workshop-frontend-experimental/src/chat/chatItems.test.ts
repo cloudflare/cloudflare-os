@@ -169,7 +169,7 @@ describe('toChatFeed', () => {
         parts: [{ type: 'text', text: 'Done' }],
         sender: 'Mock Model',
         sentAt: messages[0].timestamp,
-        trace: [{ type: 'thinking', key: 'thinking:0', text: 'Thinking it through' }],
+        trace: [{ type: 'thinking', key: 'thinking:0', text: 'Thinking it through', label: 'Thinking it through' }],
       }])
       expect(result.work).toEqual([])
     })
@@ -279,6 +279,15 @@ describe('toChatFeed', () => {
         { sections: [{ label: 'Code', text: 'run()' }, { label: 'Output', text: '42' }] },
         { error: 'Timed out' },
       ])
+    })
+
+    it('uses the leading // comment of executeCode as its row label', () => {
+      const { work } = feed(agent({
+        toolCalls: [
+          call('executeCode', { code: '// Fetch open pull requests\nexport default async function() {}' }),
+        ],
+      }))
+      expect(work).toMatchObject([{ label: 'Fetch open pull requests' }])
     })
 
     it('keeps each step’s key as more are taken, so what was opened stays open', () => {
@@ -765,6 +774,146 @@ describe('toChatFeed', () => {
       expect(after.items).toBe(before.items)
       expect(after.pinned).toMatchObject([{ kind: 'hook', enabled: false }])
       expect(after.pinned[0]).not.toBe(before.pinned[0])
+    })
+
+    it('attaches traceSpan for multi-step traces, skips single-step traces, and hydrates traceTitle from activityTitles', () => {
+      const messages = history([
+        user('Check webhook'),
+        agent({ toolCalls: [read('a.ts'), read('b.ts')] }),
+        agent({ text: 'Checked both files.' }),
+        user('Read one more'),
+        agent({ toolCalls: [read('c.ts')] }),
+        agent({ text: 'Checked one file.' }),
+      ])
+      const unnamed = toChatFeed(messages, viewer)
+      const replies = unnamed.items.filter((item) => item.kind === 'assistant')
+      expect(replies[0].traceSpan).toEqual({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
+      expect(replies[0].traceTitle).toBeUndefined()
+      expect(replies[1].traceSpan).toBeUndefined()
+
+      const named = toChatFeed(messages, { ...viewer, activityTitles: new Map([['p:1:1', 'Checked webhook modules']]) }, unnamed)
+      const namedReplies = named.items.filter((item) => item.kind === 'assistant')
+      expect(namedReplies[0].traceTitle).toBe('Checked webhook modules')
+      expect(namedReplies[0]).not.toBe(replies[0])
+      expect(namedReplies[1]).toBe(replies[1])
+    })
+
+    it('groups thought + single tool call into one collapsible phase and rolls up 3+ settled work phases into one TurnRollupItem', () => {
+      const messages = history([
+        user('Update the dashboard'),
+        agent({ toolCalls: [read('src/schema.ts')] }),
+        agent({ reasoning: '**Inspecting schema**\nChecking fields.', text: 'Checked the schema.' }),
+        agent({
+          toolCalls: [edit('src/worker.ts'), edit('src/chart.tsx')],
+        }),
+        agent({ text: 'Updated worker and chart.' }),
+        agent({
+          toolCalls: [call('executeCode', { code: '// Verify chart output\nexport default async () => 1' }, { output: 'ok' })],
+        }),
+        agent({ text: 'All set and verified.' }),
+      ])
+
+      // While active, the trailing turn stays unrolled so live handoff is unaffected.
+      const live = toChatFeed(messages, { ...viewer, agentActive: true })
+      expect(live.items.some((item) => item.kind === 'rollup')).toBe(false)
+      // Phase 1 (thought + single call) gets a traceSpan so it collapses to 1 row.
+      const firstLiveReply = live.items.find((item) => item.kind === 'assistant' && item.id === 2)
+      expect(firstLiveReply?.kind === 'assistant' && firstLiveReply.traceSpan).toEqual({
+        kind: 'phase',
+        firstSequence: 1,
+        lastSequence: 1,
+      })
+
+      // Once settled, all 3 work phases + intermediate updates fold into one TurnRollupItem above the final reply.
+      const settled = toChatFeed(messages, {
+        ...viewer,
+        agentActive: false,
+        activityTitles: new Map([['r:1:5', 'Updated and verified dashboard']]),
+      })
+      expect(settled.items.map((item) => item.kind)).toEqual(['user', 'rollup', 'assistant'])
+      expect(settled.items[1]).toMatchObject({
+        kind: 'rollup',
+        rollupSpan: { kind: 'rollup', firstSequence: 1, lastSequence: 5 },
+        title: 'Updated and verified dashboard',
+        stepCount: 5,
+      })
+      const rollup = only(settled, 'rollup')[0]
+      expect(rollup.entries.map((entry) => entry.text)).toEqual(['Checked the schema.', 'Updated worker and chart.'])
+      expect(rollup.trailingTrace).toHaveLength(1)
+      expect(settled.items[2]).toMatchObject({
+        kind: 'assistant',
+        text: 'All set and verified.',
+        trace: [],
+      })
+
+      // Rebuilding with the same messages and context reuses the rollup, nested entries, and final row.
+      const rebuilt = toChatFeed(messages, {
+        ...viewer,
+        agentActive: false,
+        activityTitles: new Map([['r:1:5', 'Updated and verified dashboard']]),
+      }, settled)
+      expect(rebuilt.items).toBe(settled.items)
+
+      // A queued steer at the end of an active turn does not cause the active turn to roll up.
+      const activeWithSteer = toChatFeed(messages, {
+        ...viewer,
+        agentActive: true,
+        steers: [{ text: 'Also check mobile', unread: true }],
+      })
+      expect(activeWithSteer.items.some((item) => item.kind === 'rollup')).toBe(false)
+    })
+
+    it('keeps rollups inside a single closeTurn() boundary and never folds interactive view bubbles', () => {
+      const callbackBoundary = history([
+        user('Start the deploy'),
+        agent({ toolCalls: [read('src/worker.ts')] }),
+        agent({ text: 'First turn answer.' }),
+        {
+          type: 'agentCallback',
+          author: { type: 'agent', id: 'agent', name: 'Agent' },
+          methodName: 'onDeploy',
+          argsSummary: 'done',
+        },
+        agent({ toolCalls: [edit('src/worker.ts')] }),
+        agent({ text: 'Callback phase 1.' }),
+        agent({ toolCalls: [edit('src/chart.tsx')] }),
+        agent({ text: 'Callback phase 2.' }),
+      ])
+      const acrossCallback = toChatFeed(callbackBoundary, { ...viewer, agentActive: false })
+      expect(acrossCallback.items.some((item) => item.kind === 'rollup')).toBe(false)
+      expect(acrossCallback.items.filter((item) => item.kind === 'assistant').map((item) => item.text)).toEqual([
+        'First turn answer.',
+        'Callback phase 1.',
+        'Callback phase 2.',
+      ])
+
+      const withView = history([
+        user('Compare plans'),
+        agent({ toolCalls: [read('src/plans.ts')] }),
+        agent({ text: 'Pick a plan:\n\n<inline-html>\n<title>Plans</title>\n<div>Plan A</div>\n</inline-html>' }),
+        agent({ toolCalls: [edit('src/worker.ts')] }),
+        agent({ text: 'Updated worker.' }),
+        agent({ toolCalls: [edit('src/chart.tsx')] }),
+        agent({ text: 'All done.' }),
+      ])
+      const viewFeed = toChatFeed(withView, { ...viewer, agentActive: false })
+      expect(viewFeed.items.some((item) => item.kind === 'rollup')).toBe(false)
+      expect(viewFeed.items.some((item) => item.kind === 'assistant' && item.parts.some((p) => p.type === 'view'))).toBe(true)
+
+      // Active turn split by an inline view must NOT roll up the earlier replies before the turn ends.
+      const activeWithView = history([
+        user('Build dashboard'),
+        agent({ toolCalls: [read('src/a.ts')] }),
+        agent({ text: 'Phase 1.' }),
+        agent({ toolCalls: [edit('src/a.ts')] }),
+        agent({ text: 'Phase 2.' }),
+        agent({ toolCalls: [edit('src/b.ts')] }),
+        agent({ text: 'Preview:\n\n<inline-html>\n<title>Dash</title>\n<div>Hi</div>\n</inline-html>' }),
+        agent({ toolCalls: [edit('src/c.ts')] }),
+        agent({ text: 'Still tweaking.' }),
+      ])
+      const liveViewFeed = toChatFeed(activeWithView, { ...viewer, agentActive: true })
+      expect(liveViewFeed.items.some((item) => item.kind === 'rollup')).toBe(false)
     })
   })
 

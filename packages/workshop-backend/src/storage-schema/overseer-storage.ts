@@ -718,6 +718,19 @@ export function chatKeyPrefix(chatId: number, ...leading: number[]): string {
 }
 
 /**
+ * Persisted quick-model title for one settled work phase or multi-phase turn rollup. Keyed by
+ * `(chatId, firstSequence, kindCode)` with `lastSequence` inside so regrouping with the same
+ * start sequence overwrites in place, bounding storage to at most two rows per message.
+ */
+export interface ChatActivityTitleRecord {
+  chatId: number;
+  kind: "phase" | "rollup";
+  firstSequence: number;
+  lastSequence: number;
+  title: string;
+}
+
+/**
  * A stored chat metadata row. Rows written before proposed-ness became derived (see
  * Overseer.proposedChangeWorkpieceIds) carried a cached `hasProposedChanges` flag; nothing
  * writes or reads it anymore, but old rows still hold stale values, so the stored shape admits
@@ -1913,6 +1926,21 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
         uniqueIndexes: {
           byTimestamp(msg: StoredChatMessage) { return msg.timestamp.valueOf(); }
         }
+      }),
+
+      // Persisted quick-model titles for collapsed work phases and turn rollups, kept outside
+      // `chats` so messages stay append-only and naming triggers no unread fan-out or model replay.
+      // Keyed by (chatId, firstSequence, kindCode) so history pages read only their own sequence
+      // range and deleteChat() sweeps by chatKeyPrefix(chatId). Needs no storage version bump.
+      chatActivityTitles: collection<ChatActivityTitleRecord>()({
+        primaryKey: (r: ChatActivityTitleRecord) =>
+            chatKey(r.chatId, r.firstSequence, r.kind === "rollup" ? 1 : 0),
+      }),
+
+      // Per-chat passive activity-naming call counter used on usage-limited deployments so
+      // passive viewing has its own atomic allowance instead of spending daily agent turns.
+      chatActivityNamingBudget: collection<{ chatId: number; used: number }>()({
+        primaryKey: (r: { chatId: number; used: number }) => r.chatId,
       }),
 
       // READ-ONLY LEGACY: pre-git-storage live drafts. Retained only as migration input (the

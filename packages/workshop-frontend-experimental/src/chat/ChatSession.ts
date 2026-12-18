@@ -1,6 +1,7 @@
 import type { RpcStub } from 'capnweb'
 import type { ActionKind } from '@gadgets/workshop-shared/gatekeeper'
-import type { ActionLogEntry, AiChatMessage, AiChatMetadata, AiChatStreamEvent, AiToolCall, ChatCodeBase, ChatMode, Overseer, CapsuleSpecifier, MessageFocus, MessageFormatRef, SlashCommandChoice, SlashCommandRequest } from '@gadgets/workshop-shared/api'
+import type { ActionLogEntry, AiChatMessage, AiChatMetadata, AiChatStreamEvent, AiToolCall, ChatActivitySpan, ChatCodeBase, ChatMode, Overseer, CapsuleSpecifier, MessageFocus, MessageFormatRef, SlashCommandChoice, SlashCommandRequest } from '@gadgets/workshop-shared/api'
+import { activityTitleKey, extractCodeIntent, extractThoughtSummary } from '@gadgets/workshop-shared/chat-activity'
 import {
   EMPTY_FEED,
   itemFocus,
@@ -143,6 +144,7 @@ type Calls =
   | 'markChatRead'
   | 'markChatUnread'
   | 'viewChat'
+  | 'nameChatActivity'
 
 /**
  * The part of a workspace's Overseer a session uses, and the lease that must be disposed. The
@@ -204,7 +206,7 @@ const liveEntry = (call: LiveCall, reasoning: string | undefined): ToolEntry => 
   type: 'call',
   key: call.toolCallId,
   icon: call.toolName ? toolIcon(call.toolName) : 'terminal',
-  label: liveToolLabel(call.toolName, call.target, call.noun),
+  label: liveToolLabel(call.toolName, call.target, call.noun, call.written),
   reasoning,
   sections: liveToolSections(call),
   running: !call.finished,
@@ -284,6 +286,14 @@ export class ChatSession {
   #liveMetadata = false
   #messages = new Map<number, AiChatMessage>()
   #feed: ChatFeed = EMPTY_FEED
+  #activityTitles = new Map<string, string>()
+  #visibleSpans = new Map<string, ChatActivitySpan>()
+  #askedSpans = new Set<string>()
+  #namingTimer: ReturnType<typeof setTimeout> | undefined
+  #liveActivityTitle: string | undefined
+  #liveNamed: { first: number; last: number; count: number; at: number } | undefined
+  #liveTimer: ReturnType<typeof setTimeout> | undefined
+  #liveInFlight = false
   // The chat's actions that wait on a decision, wherever their messages are: read on loading
   // (undefined until then), and kept up here.
   #pendingActions: ActionLogEntry[] | undefined
@@ -406,6 +416,13 @@ export class ChatSession {
     clearTimeout(this.#codeRetry)
     this.#codeRetry = undefined
     this.#codeRetryDelay = 0
+    clearTimeout(this.#namingTimer)
+    this.#namingTimer = undefined
+    clearTimeout(this.#liveTimer)
+    this.#liveTimer = undefined
+    this.#liveActivityTitle = undefined
+    this.#liveNamed = undefined
+    this.#liveInFlight = false
   }
 
   /**
@@ -621,6 +638,168 @@ export class ChatSession {
     if (this.#sendError === undefined) return
     this.#sendError = undefined
     this.#publishReady()
+  }
+
+  /** Records a settled multi-step trace span as visible and lazily requests its quick-model title once idle. */
+  markActivityVisible = (span: ChatActivitySpan) => {
+    // Key by anchor (kind + firstSequence) so a growing live phase replaces superseded end
+    // sequences rather than queuing stale sub-spans.
+    this.#visibleSpans.set(`${span.kind}:${span.firstSequence}`, span)
+    this.#scheduleActivityTitles()
+  }
+
+  #mergeActivityTitles(titles: Record<string, string> | undefined): boolean {
+    if (!titles) return false
+    let changed = false
+    for (const [key, title] of Object.entries(titles)) {
+      if (this.#activityTitles.get(key) !== title) {
+        this.#activityTitles.set(key, title)
+        changed = true
+      }
+    }
+    return changed
+  }
+
+  #latestCommittedSequence(): number | undefined {
+    let max: number | undefined
+    for (const seq of this.#messages.keys()) {
+      if (max === undefined || seq > max) max = seq
+    }
+    return max
+  }
+
+  #isSpanEligibleNow(span: ChatActivitySpan, latestSeq: number | undefined): boolean {
+    if (!this.#agentActive) return true
+    // While a turn is running, already-closed earlier phases can be named live without waiting for idle.
+    return span.kind === 'phase' && latestSeq !== undefined && span.lastSequence < latestSeq
+  }
+
+  #scheduleActivityTitles() {
+    if (
+      !this.#loaded ||
+      this.#deleted ||
+      this.#title === undefined ||
+      !this.#overseer ||
+      typeof this.#overseer.nameChatActivity !== 'function'
+    ) {
+      return
+    }
+    const latestSeq = this.#latestCommittedSequence()
+    let hasPending = false
+    for (const span of this.#visibleSpans.values()) {
+      if (!this.#isSpanEligibleNow(span, latestSeq)) continue
+      const key = activityTitleKey(span)
+      if (!this.#activityTitles.has(key) && !this.#askedSpans.has(key)) {
+        hasPending = true
+        break
+      }
+    }
+    if (!hasPending || this.#namingTimer !== undefined) return
+    const run = this.#run
+    this.#namingTimer = setTimeout(() => {
+      this.#namingTimer = undefined
+      if (run !== this.#run || this.#deleted || !this.#loaded || this.#title === undefined) return
+      const currentOverseer = this.#overseer
+      if (!currentOverseer || typeof currentOverseer.nameChatActivity !== 'function') return
+      const seqNow = this.#latestCommittedSequence()
+      const batch: ChatActivitySpan[] = []
+      for (const span of this.#visibleSpans.values()) {
+        if (batch.length >= 16) break
+        if (!this.#isSpanEligibleNow(span, seqNow)) continue
+        const key = activityTitleKey(span)
+        if (this.#activityTitles.has(key) || this.#askedSpans.has(key)) continue
+        batch.push(span)
+        this.#askedSpans.add(key)
+      }
+      if (batch.length === 0) return
+      void Promise.resolve(currentOverseer.nameChatActivity(this.chatId, batch)).then(
+        (titles) => {
+          if (run !== this.#run || this.#deleted) return
+          if (this.#mergeActivityTitles(titles)) {
+            this.#rebuildFeed()
+            this.#publishReady()
+          }
+        },
+        () => {},
+      ).finally(() => {
+        if (run === this.#run && !this.#deleted && batch.length === 16) {
+          this.#scheduleActivityTitles()
+        }
+      })
+    }, 50)
+  }
+
+  #clearLiveActivity() {
+    clearTimeout(this.#liveTimer)
+    this.#liveTimer = undefined
+    this.#liveNamed = undefined
+    this.#liveInFlight = false
+    this.#liveActivityTitle = undefined
+  }
+
+  // Requests ephemeral present-participle live status titles as work commits during an active turn
+  // so long silent builds (e.g. many writeFile/editFile steps) describe what is being built now.
+  #syncLiveActivityTitle() {
+    if (
+      !this.#agentActive ||
+      !this.#loaded ||
+      this.#deleted ||
+      this.#title === undefined ||
+      !this.#overseer ||
+      typeof this.#overseer.nameChatActivity !== 'function'
+    ) {
+      if (this.#liveActivityTitle !== undefined || this.#liveTimer !== undefined || this.#liveNamed !== undefined) {
+        this.#clearLiveActivity()
+      }
+      return
+    }
+    const span = this.#feed.liveWorkSpan
+    const stepCount = this.#feed.work.length
+    if (!span || stepCount === 0) {
+      if (this.#liveActivityTitle !== undefined || this.#liveTimer !== undefined || this.#liveNamed !== undefined) {
+        this.#clearLiveActivity()
+      }
+      return
+    }
+    if (this.#liveNamed && this.#liveNamed.first !== span.firstSequence) {
+      this.#liveActivityTitle = undefined
+      this.#liveNamed = undefined
+    }
+    const prev = this.#liveNamed
+    const now = Date.now()
+    const shouldAsk =
+      !prev ||
+      (stepCount - prev.count >= 2 && now - prev.at >= 3500) ||
+      stepCount - prev.count >= 4
+    if (!shouldAsk || this.#liveInFlight || this.#liveTimer !== undefined) return
+    const run = this.#run
+    this.#liveTimer = setTimeout(() => {
+      this.#liveTimer = undefined
+      if (run !== this.#run || this.#deleted || !this.#loaded || !this.#agentActive || this.#title === undefined) return
+      const currentOverseer = this.#overseer
+      const liveSpan = this.#feed.liveWorkSpan
+      const liveCount = this.#feed.work.length
+      if (!currentOverseer || typeof currentOverseer.nameChatActivity !== 'function' || !liveSpan || liveCount === 0) return
+      this.#liveInFlight = true
+      this.#liveNamed = { first: liveSpan.firstSequence, last: liveSpan.lastSequence, count: liveCount, at: Date.now() }
+      const key = activityTitleKey(liveSpan)
+      void Promise.resolve(currentOverseer.nameChatActivity(this.chatId, [liveSpan])).then(
+        (titles) => {
+          if (run !== this.#run || this.#deleted || !this.#agentActive) return
+          if (this.#feed.liveWorkSpan?.firstSequence !== liveSpan.firstSequence) return
+          const title = titles[key]
+          if (title && title !== this.#liveActivityTitle) {
+            this.#liveActivityTitle = title
+            this.#publishReady()
+          }
+        },
+        () => {},
+      ).finally(() => {
+        if (run !== this.#run) return
+        this.#liveInFlight = false
+        this.#syncLiveActivityTitle()
+      })
+    }, 350)
   }
 
   /**
@@ -1076,6 +1255,7 @@ export class ChatSession {
       for (const message of page.messages) {
         if (!this.#messages.has(message.sequence)) this.#messages.set(message.sequence, message)
       }
+      this.#mergeActivityTitles(page.activityTitles)
       this.#nextBeforeSequence = page.nextBeforeSequence
       this.#rebuildFeed()
     } catch (error) {
@@ -1107,6 +1287,7 @@ export class ChatSession {
       outputFormats: this.#outputFormats,
       waitingBefore,
       isRun: this.#agent !== undefined,
+      activityTitles: this.#activityTitles,
     }
     this.#feed = toChatFeed(loaded, context, this.#feed)
     this.#work = undefined
@@ -1148,7 +1329,21 @@ export class ChatSession {
       // again for every word written after it.
       const running = this.#streaming === ''
       const was = this.#liveThinking
-      live.push(this.#liveThinking = was && was.text === this.#reasoning && was.running === running ? was : { type: 'thinking', key: 'live:thinking', text: this.#reasoning, running })
+      if (was && was.text === this.#reasoning && was.running === running) {
+        live.push(was)
+      } else {
+        // Only summarize once reasoning settles so long streamed thoughts never re-scan per token.
+        const label = running ? undefined : (extractThoughtSummary(this.#reasoning) ?? undefined)
+        live.push(
+          this.#liveThinking = {
+            type: 'thinking',
+            key: 'live:thinking',
+            text: this.#reasoning,
+            ...(label && { label }),
+            running,
+          },
+        )
+      }
     }
     if (this.#streaming) {
       // The views in it are named rather than drawn, until it is a message.
@@ -1162,7 +1357,12 @@ export class ChatSession {
   #activity() {
     if (this.#compacting) return COMPACTING
     const call = this.#calls.at(-1)
-    if (call) return toolStatus(call.toolName, call.noun)
+    if (call?.toolName === 'executeCode') {
+      const intent = extractCodeIntent(call.written, { streaming: true })
+      if (intent) return intent
+    }
+    if (this.#liveActivityTitle && (call || this.#streaming === '')) return this.#liveActivityTitle
+    if (call) return toolStatus(call.toolName, call.noun, call.written)
     if (this.#streaming !== '') return WRITING
     return this.#reasoning === '' && this.#saving ? SAVING : THINKING
   }
@@ -1203,6 +1403,12 @@ export class ChatSession {
     this.#actionCards.clear()
     this.#codeBase = { known: false }
     this.#codeFed = ''
+    this.#activityTitles = new Map()
+    this.#visibleSpans = new Map()
+    this.#askedSpans = new Set()
+    clearTimeout(this.#namingTimer)
+    this.#namingTimer = undefined
+    this.#clearLiveActivity()
   }
 
   #publish(snapshot: ChatSnapshot) {
@@ -1304,6 +1510,9 @@ export class ChatSession {
       let messages = history.messages
       let earlier: AiChatMessage[] = []
       let nextBeforeSequence = history.nextBeforeSequence
+      const pageTitles: Record<string, string>[] = []
+      if (history.activityTitles) pageTitles.push(history.activityTitles)
+      let retainedTitles: Map<string, string> | undefined
       if (refreshing) {
         const shownFrom = this.#nextBeforeSequence
         const cached = [...this.#messages.values()]
@@ -1315,6 +1524,7 @@ export class ChatSession {
             const page = await overseer.getChatHistory(this.chatId, before, MAX_HISTORY_PAGE_SIZE)
             if (run !== this.#run) return
             messages = [...page.messages, ...messages]
+            if (page.activityTitles) pageTitles.push(page.activityTitles)
             nextBeforeSequence = page.nextBeforeSequence
           }
         } catch {
@@ -1323,7 +1533,12 @@ export class ChatSession {
         }
         const pageStart = nextBeforeSequence
         earlier = !reached || pageStart === undefined ? [] : cached.filter(({ sequence }) => sequence < pageStart)
-        if (earlier.length) nextBeforeSequence = shownFrom
+        if (earlier.length) {
+          nextBeforeSequence = shownFrom
+        }
+        // Preserve in-memory titles across reconnect refreshes (both retained earlier pages and
+        // viewer-only titles omitted from persisted history); server pageTitles overlay below.
+        retainedTitles = new Map(this.#activityTitles)
         // What this run has received so far goes on top of the history.
         const early = this.#early
         const generation = this.#generation
@@ -1333,6 +1548,17 @@ export class ChatSession {
       }
       this.#messages = new Map([...earlier, ...messages].map((message) => [message.sequence, message]))
       this.#nextBeforeSequence = nextBeforeSequence
+      if (retainedTitles) {
+        for (const [key, title] of retainedTitles) {
+          const parts = key.split(':')
+          const first = Number(parts[1])
+          const last = Number(parts[2])
+          if (this.#messages.has(first) && this.#messages.has(last)) {
+            this.#activityTitles.set(key, title)
+          }
+        }
+      }
+      for (const titles of pageTitles) this.#mergeActivityTitles(titles)
       this.#rebuildFeed()
       this.#loaded = true
       this.#retryDelay = 0
@@ -1342,6 +1568,8 @@ export class ChatSession {
       this.#feedCode()
       // What failed to be sent over the old connection goes over this one.
       this.#code?.retry()
+      this.#scheduleActivityTitles()
+      this.#syncLiveActivityTitle()
     } catch (error) {
       this.#lost(run, error)
     }
@@ -1378,6 +1606,8 @@ export class ChatSession {
         if (run !== this.#run || chatId !== this.chatId) return
         this.#deleted = true
         clearTimeout(this.#keepTimer)
+        clearTimeout(this.#namingTimer)
+        this.#namingTimer = undefined
         this.#publish(DELETED)
       },
     }
@@ -1393,6 +1623,8 @@ export class ChatSession {
     this.#feedCode()
     this.#offerKeep(run, chat, false)
     void this.#seekWaiting(run)
+    this.#scheduleActivityTitles()
+    this.#syncLiveActivityTitle()
   }
 
   #applyMetadata(run: number, chat: AiChatMetadata) {
@@ -1411,6 +1643,8 @@ export class ChatSession {
     this.#feedCode()
     this.#offerKeep(run, chat, turnEnded)
     void this.#seekWaiting(run)
+    this.#scheduleActivityTitles()
+    this.#syncLiveActivityTitle()
   }
 
   /**
@@ -1532,6 +1766,8 @@ export class ChatSession {
     if (message.type === 'message' && message.author.type === 'agent' &&
       (this.#nextBeforeSequence === undefined || message.sequence >= this.#nextBeforeSequence)) this.#discardProvisional()
     this.#publishReady()
+    this.#scheduleActivityTitles()
+    this.#syncLiveActivityTitle()
     if (message.type === 'changes' || message.type === 'merge' || message.type === 'revert') this.#feedCode()
   }
 

@@ -137,7 +137,7 @@ describe('scenarios', () => {
     expect(seen).toContain('call,observation,observation')
     // With the hook already under the answer, the agent both ran a tool and wrote on.
     expect([...seen]).toEqual(expect.arrayContaining(['with the hook: Running code', 'with the hook: Typing']))
-    expect(rows().slice(-3).map(({ kind }) => kind)).toEqual(['assistant', 'assistant', 'hook'])
+    expect(rows().slice(-3).map(({ kind }) => kind)).toEqual(['rollup', 'assistant', 'hook'])
 
     expect(rows().at(-1)).toMatchObject({ kind: 'hook', enabled: true })
     const [hook] = of(ready().pinned, 'hook')

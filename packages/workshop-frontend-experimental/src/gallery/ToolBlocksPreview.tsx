@@ -59,7 +59,7 @@ export const ToolBlocksPreview = () => {
   const { open, toggle } = useOpen(['edit'])
   // Its own, as the same steps are open there until they are put away.
   const watched = useOpen()
-
+  const grouped = useOpen(['expanded-group'])
   return (
     <>
       <Section title="WorkLog (plain step, step with thinking, code and output, a resource read, a failure, and a call being written; then thinking; then drafting the reply; then drafting one with a view written and one being drawn, named and not run; then nothing yet; looked back on, the steps open when they are clicked, and what is drafted is open here to show it; watched as they happen, they start open)">
@@ -82,6 +82,30 @@ export const ToolBlocksPreview = () => {
           />
           <WorkLog steps={[]} toggledSteps={open} onToggleStep={toggle} />
           <WorkLog steps={steps} toggledSteps={watched.open} onToggleStep={watched.toggle} startOpen />
+          <WorkLog
+            steps={steps.slice(0, 4)}
+            toggledSteps={open}
+            onToggleStep={toggle}
+            summary={{
+              label: 'Updated chart window and checked trend calculations',
+              stepCount: 4,
+              animated: true,
+              open: grouped.open.has('collapsed-group'),
+              onToggle: () => grouped.toggle('collapsed-group'),
+            }}
+          />
+          <WorkLog
+            steps={steps.slice(0, 4)}
+            toggledSteps={open}
+            onToggleStep={toggle}
+            summary={{
+              label: 'Updated chart window and checked trend calculations',
+              stepCount: 4,
+              animated: true,
+              open: grouped.open.has('expanded-group'),
+              onToggle: () => grouped.toggle('expanded-group'),
+            }}
+          />
         </Column>
       </Section>
       <Section title="ActionFields (inline, empty, text, truncated JSON, list, empty list, files, omitted)">
