@@ -400,6 +400,10 @@ export default function GatekeeperModal({
   const [configuratorError, setConfiguratorError] = useState<string | null>(null)
   const [configuratorSelectionReady, setConfiguratorSelectionReady] = useState<boolean | null>(null)
   const [configuratorReadyTick, setConfiguratorReadyTick] = useState(0)
+  const handleConfiguratorSelectionReadyChange = useCallback((next: boolean | null) => {
+    setConfiguratorSelectionReady(next)
+    if (next) setConfiguratorReadyTick(tick => tick + 1)
+  }, [])
   const [dialogMinHeight, setDialogMinHeight] = useState(0)
   const headerRef = useRef<HTMLDivElement>(null)
   const footerRef = useRef<HTMLDivElement>(null)
@@ -1350,10 +1354,7 @@ export default function GatekeeperModal({
                     error={configuratorError}
                     disabled={needsAccount && !selectedAccount}
                     onCollectResourceUrlChange={handleConfiguratorCollectResourceUrlChange}
-                    onSelectionReadyChange={(next) => {
-                      setConfiguratorSelectionReady(next)
-                      if (next) setConfiguratorReadyTick(tick => tick + 1)
-                    }}
+                    onSelectionReadyChange={handleConfiguratorSelectionReadyChange}
                     onEnsureResources={configuratorFrameState
                       ? patterns => requestAccountResources(
                         authenticatedApi, toasts, configuratorFrameState.accountId, patterns)
