@@ -149,10 +149,11 @@ async function asOwner<T>(ws: Workspace, fn: (client: Overseer) => Promise<T>): 
 async function asCollaborator<T>(ws: Workspace, role: CollaboratorRole,
                                  fn: (client: Overseer) => Promise<T>): Promise<T> {
   // What open() consults for someone who is not the owner: their access, and the sharing manager,
-  // which it reaches only to redeem a share key.
-  let authorize = vi.spyOn(ws.impl, "authorizeCollaborator")
-      .mockResolvedValue(role === "use" ? { role, gadgetIds: "all" } : { role });
-  let sharing = vi.spyOn(ws.impl, "getSharingManager").mockResolvedValue({});
+  // which it reaches to redeem a share key and which a grant asks whether its giver still builds.
+  let access = role === "use" ? { role, gadgetIds: "all" } : { role };
+  let authorize = vi.spyOn(ws.impl, "authorizeCollaborator").mockResolvedValue(access);
+  let sharing = vi.spyOn(ws.impl, "getSharingManager")
+      .mockResolvedValue({ getEffectiveAccess: () => access });
   try {
     using notifyClosed = new NativeRpcStub<() => void>(() => {});
     using client = await ws.instance.open(userIdOf(BOB.id), BOB.id, notifyClosed);
@@ -292,6 +293,35 @@ describe("who may call the grant methods", () => {
     // The owner is not held to it.
     await asOwner(ws, client => client.revokeAdminAccess());
     expect(ownGrant(ws)).toMatchObject({ id: live.id, revokedBy: { id: OWNER.id } });
+  }));
+
+  it("refuses a collaborator whose access went while their session stayed open",
+      () => withWorkspace(async ws => {
+    let live = putOwn(ws, grantOf());
+    await asCollaborator(ws, "build", async client => {
+      // As after the workspace changed hands without them, until the restart ends the session.
+      vi.spyOn(ws.impl, "getSharingManager")
+          .mockResolvedValue({ getEffectiveAccess: () => undefined });
+      for (let call of grantCalls(client)) {
+        expect(await refusalOf(call())).toStrictEqual(
+            { code: undefined, message: "You no longer have access to this workspace." });
+      }
+    });
+    expect(ownGrant(ws)).toStrictEqual(live);
+  }));
+
+  it("refuses to read the grant for a collaborator whose access went while the policy was read",
+      () => withWorkspace(async ws => {
+    putOwn(ws, grantOf());
+    await asCollaborator(ws, "build", async client => {
+      let sharing = await ws.impl.getSharingManager();
+      ws.kvGet = async () => {
+        sharing.getEffectiveAccess = () => undefined;
+        return JSON.stringify(ws.config);
+      };
+      expect(await refusalOf(client.getAdminGrant())).toStrictEqual(
+          { code: undefined, message: "You no longer have access to this workspace." });
+    });
   }));
 
   it("refuses a collaborator who only uses a gadget, with the use-only error",
@@ -705,6 +735,91 @@ describe("a workspace that is deleted", () => {
     });
   }));
 
+  it("does not change hands while its owner's deletion is under way", () => withWorkspace(async ws => {
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    ws.impl.storage.pendingTransfer.put({
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: false,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    // As deleteSelf() holds it while it disables hooks.
+    ws.impl.deletionsInProgress++;
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(false);
+    expect(ws.impl.storage.ownerId.get()).toBe(OWNER_USER_ID);
+
+    // A deletion that failed leaves the workspace free to change hands.
+    ws.impl.deletionsInProgress--;
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
+    expect(ws.impl.storage.ownerId.get()).toBe(userIdOf(BOB.id));
+  }));
+
+  it("stays its owner's, whose grants alone count, when the handoff cannot be stored",
+      () => withWorkspace(async ws => {
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    ws.impl.storage.pendingTransfer.put({
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: false,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    // A built-in connection of the owner's, which the handoff removes.
+    ws.impl.storage.gatekeepers.put({
+      id: 7, resourceTitle: "Library", class: {},
+      creationSpec: { type: "ambient", vendorId: "library", accountId: 3 },
+    });
+    let ended = vi.spyOn(ws.impl.sessionWatchers, "end");
+    let sharing = await ws.impl.getSharingManager();
+    // Read in the handoff's transaction, after the sharing graph has taken its new root.
+    let failing = vi.spyOn(sharing, "listCollaborators").mockImplementation(() => {
+      throw new Error("The write failed.");
+    });
+
+    await expect(ws.impl.completeTransfer(BOB.id)).rejects.toThrow("The write failed.");
+    expect(ws.impl.storage.ownerId.get()).toBe(OWNER_USER_ID);
+    expect(ws.impl.storage.pendingTransfer.get()).not.toBeNull();
+    expect(sharing.getEffectiveAccess(OWNER.id)).toStrictEqual({ role: "build" });
+    expect(sharing.getEffectiveAccess(BOB.id)).toBeUndefined();
+    // The connection is the owner's still, with nothing of it torn down.
+    expect(ws.impl.storage.gatekeepers.get(7)).toBeDefined();
+    expect(ended).not.toHaveBeenCalledWith("gatekeeper:7");
+
+    // Once the handoff is stored, it goes. Cleanup that fails then leaves the workspace its new
+    // owner's all the same.
+    failing.mockRestore();
+    ended.mockImplementationOnce(() => { throw new Error("The cleanup failed."); });
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
+    expect(ws.impl.storage.gatekeepers.get(7)).toBeUndefined();
+    expect(ended).toHaveBeenCalledWith("gatekeeper:7");
+    expect(ws.impl.ownerId).toBe(userIdOf(BOB.id));
+    // Until the restart that follows, no connection is published: the sessions opened under the
+    // previous owner are still live.
+    await expect(ws.impl.addGatekeeperRecord({}, { type: "admin" }))
+        .rejects.toThrow("has just changed owner and is restarting");
+    expect([...ws.impl.storage.gatekeepers.list()]).toStrictEqual([]);
+  }));
+
+  it("publishes no connection that was being described as the workspace changed hands",
+      () => withWorkspace(async ws => {
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    ws.impl.storage.pendingTransfer.put({
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: false,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    let described = Promise.withResolvers<{ title: string }>();
+    vi.spyOn(ws.impl, "getGatekeeperFacet").mockResolvedValue({ describe: () => described.promise });
+    let minting = ws.impl.addGatekeeperRecord({}, { type: "admin" });
+    // Its outcome is read below.
+    minting.catch(() => {});
+    await Promise.resolve();
+
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
+    described.resolve({ title: "Admin" });
+    await expect(minting).rejects.toThrow("has just changed owner and is restarting");
+    expect([...ws.impl.storage.gatekeepers.list()]).toStrictEqual([]);
+  }));
+
+  it("frees the workspace to change hands once its deletion has ended", () => withWorkspace(async ws => {
+    await asOwner(ws, client => client.deleteSelf());
+    expect(ws.impl.deletionsInProgress).toBe(0);
+  }));
+
   it("takes its grants with it", () => withWorkspace(async ws => {
     putApproval(ws, approvalGrantOf());
     await asOwner(ws, async client => {
@@ -794,6 +909,105 @@ describe("a grant given with a feedback report", () => {
       });
       expect(await auditRecords()).toStrictEqual(audit);
     });
+  }));
+
+  it("is told, under the owner who gave it, of the end a transfer of the workspace gave it",
+      () => withWorkspace(async ws => {
+    let store = reportStore(ws);
+    let reportId = await store.file();
+    let grant = await asOwner(ws, client => client.grantAdminAccess({ reportId }));
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    ws.impl.storage.pendingTransfer.put({
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: true,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    // The handoff's own word of the end is lost.
+    store.fail.noteGrant = 1;
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
+    await vi.waitFor(() => expect(store.calls.filter(call => call === "noteGrant")).toHaveLength(2));
+    expect(await store.shown(reportId))
+        .toStrictEqual({ id: grant.id, scope: "workspace", expiresAt: grant.expiresAt });
+
+    // It is still owed, and the alarm is set to tell it again.
+    expect(ws.impl.storage.owedGrantEnds.get(grant.id)).toMatchObject({ owner: OWNER.id });
+    expect(await ws.state.storage.getAlarm()).not.toBeNull();
+    store.fail.noteGrant = 1;
+    await expect(ws.impl.deliverGrantEnd()).rejects.toThrow();
+    expect(ws.impl.storage.owedGrantEnds.get(grant.id)).toMatchObject({ owner: OWNER.id });
+
+    // A grant its new owner gives meanwhile leaves the end of the earlier one owed.
+    {
+      using notifyClosed = new NativeRpcStub<() => void>(() => {});
+      using client = await ws.instance.open(userIdOf(BOB.id), BOB.id, notifyClosed);
+      store.fail.noteGrant = 1;
+      expect((await client.grantAdminAccess()).id).not.toBe(grant.id);
+    }
+    expect(ws.impl.storage.owedGrantEnds.get(grant.id)).toMatchObject({ owner: OWNER.id });
+
+    // The alarm's next try reaches the store, which hears it under the owner it knows the grant by.
+    await ws.impl.runAlarmTasks();
+    expect(await store.shown(reportId)).toStrictEqual({
+      id: grant.id, scope: "workspace", expiresAt: grant.expiresAt, endedAt: expect.any(Date),
+    });
+    expect([...ws.impl.storage.owedGrantEnds.list()]).toStrictEqual([]);
+    let told = store.calls.length;
+    await ws.impl.deliverGrantEnd();
+    expect(store.calls).toHaveLength(told);
+  }));
+
+  it("is told of the end a transfer gave its grant only once a link still on its way has landed",
+      () => withWorkspace(async ws => {
+    let store = reportStore(ws);
+    let reportId = await store.file();
+    await asOwner(ws, client => client.grantAdminAccess({ reportId }));
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    ws.impl.storage.pendingTransfer.put({
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: true,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    let link = Promise.withResolvers<void>();
+    ws.impl.grantLinks.add(link.promise);
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(store.calls.filter(call => call === "noteGrant")).toHaveLength(1);
+
+    link.resolve();
+    await vi.waitFor(() => expect(store.calls.filter(call => call === "noteGrant")).toHaveLength(2));
+  }));
+
+  it("is owed the end of each grant a transfer ended, a later transfer's beside an earlier one's",
+      () => withWorkspace(async ws => {
+    let store = reportStore(ws);
+    let first = grantOf({ reportId: crypto.randomUUID(), revokedAt: new Date() });
+    let second = grantOf({ reportId: crypto.randomUUID(), revokedAt: new Date() });
+    ws.impl.storage.owedGrantEnds.put({ id: first.id, owner: OWNER.id, grant: first });
+    ws.impl.storage.owedGrantEnds.put({ id: second.id, owner: BOB.id, grant: second });
+
+    await ws.impl.deliverGrantEnd();
+    expect(store.calls).toStrictEqual(["noteGrant", "noteGrant"]);
+    expect([...ws.impl.storage.owedGrantEnds.list()]).toStrictEqual([]);
+  }));
+
+  it("is owed the end a transfer gave its grant only until the grant runs out",
+      () => withWorkspace(async ws => {
+    let store = reportStore(ws);
+    let reportId = await store.file();
+    let grant = await asOwner(ws, client => client.grantAdminAccess({ reportId }));
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    ws.impl.storage.pendingTransfer.put({
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: true,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    store.fail.noteGrant = 1;
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
+    await vi.waitFor(() => expect(store.calls.filter(call => call === "noteGrant")).toHaveLength(2));
+
+    // The store's copy has run out as the grant has, so there is nothing left to tell it.
+    vi.useFakeTimers({ toFake: ["Date"], now: grant.expiresAt.getTime() + 1 });
+    let told = store.calls.length;
+    await ws.impl.deliverGrantEnd();
+    expect(store.calls).toHaveLength(told);
+    expect([...ws.impl.storage.owedGrantEnds.list()]).toStrictEqual([]);
   }));
 
   it("renews the live grant for a second report, which then shows it too, and keeps it as the last",

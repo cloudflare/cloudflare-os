@@ -193,8 +193,8 @@ type GraphChange = {
 
 export class SharingManager {
   /**
-   * `ownerProfileId` is stable for the lifetime of a gadget, so it's supplied once at
-   * construction rather than per call.
+   * `ownerProfileId` is supplied once at construction rather than per call: it changes only when
+   * transferOwnership() gives the workspace a new owner.
    *
    * `ownerInvitesOnly` reports the Overseer's `ownerInvitesOnly` flag (see
    * `ObservationDescription.ownerInvitesOnly`). `computeEffectiveAccess` reads it to count only
@@ -209,6 +209,10 @@ export class SharingManager {
       private ownerProfileId: string,
       private ownerInvitesOnly: () => boolean,
       private gadgetExists: (gadgetId: WorkpieceId) => boolean) {}
+
+  // How many times the workspace has changed hands under this manager (see transferOwnership()),
+  // by which a call that awaits tells that it did meanwhile.
+  #transfers = 0;
 
   // Throw if share links are disabled by `ownerInvitesOnly`. Redemption refusals surface
   // from open(), so they carry the `shareLinksDisabled` open-workspace code; link management throws
@@ -289,6 +293,91 @@ export class SharingManager {
   }
 
   /**
+   * Make `to` the owner in place of `from`, the owner until now. The root of the permission graph
+   * moves with the ownership: every grant the previous owner made and every share link they
+   * created becomes the new owner's, so that nobody else's access changes.
+   *
+   * What the new owner shared as a collaborator stays only while it counts. Where it counts for
+   * nothing, because they do not hold "build" now (they were removed or narrowed, and their
+   * grants left in place) or because `ownerInvitesOnly` is set, their grants are dropped and
+   * their links revoked rather than made to count as the owner's. The new owner's own record is
+   * deleted, as an owner has none.
+   *
+   * With `keep`, the previous owner becomes a "build" collaborator the new owner added. Without,
+   * they are left with no access, the links they created are revoked, keeping everyone who
+   * joined by one, and every copy of anyone's link is dropped, so that no key they still hold
+   * lets them back in. Synchronous: the
+   * caller runs it in the transaction that stores the new owner, and calls restoreOwner() if
+   * that transaction is rolled back.
+   */
+  transferOwnership(from: AiChatAuthorInfo, to: string, keep: boolean): void {
+    this.#transfers++;
+    let dropOwn = this.ownerInvitesOnly() ||
+        this.computeEffectiveAccess().get(to)?.role !== "build";
+    this.storage.collaborators.delete(to);
+    // Each listing is taken whole first, since the loop writes to what it lists.
+    for (let record of Array.from(this.storage.collaborators.list())) {
+      let moved = record.addedBy.filter(
+          (edge): edge is UserEdge => edge.type === "user" && edge.sharer === from.id);
+      let gone = new Set<PermissionEdge>(dropOwn
+          ? record.addedBy.filter(edge => edge.type === "user" && edge.sharer === to) : []);
+      for (let edge of moved) gone.add(edge);
+      if (!gone.size) continue;
+      record.addedBy = record.addedBy.filter(edge => !gone.has(edge));
+      // Through #grantEdge(), so that the new owner's edges to one person never repeat each other.
+      for (let {role = "build", gadgetId, mode, note} of moved) {
+        this.#grantEdge(record, to,
+            {role, ...gadgetId !== undefined && {gadgetId}, ...mode && {mode}}, note);
+      }
+      this.storage.collaborators.put(record);
+    }
+    // The new owner's dormant links go first, so that none of them stands in the way of a default
+    // link the previous owner's becomes.
+    for (let link of Array.from(this.#listLinks())) {
+      if (link.createdBy === to && dropOwn && !link.revoked) {
+        this.storage.shareKeys.put({...link, revoked: true});
+        this.storage.shareKeys.byAlias.delete(link.id);
+      }
+    }
+    let moved: ShareLinkRecord[] = [];
+    for (let link of Array.from(this.#listLinks())) {
+      if (link.createdBy !== from.id) continue;
+      // A creator holds one default link per target: a second stays, as an unnamed link.
+      let {default: wasDefault, ...rest} = {...link, createdBy: to};
+      let taken: ShareLinkRecord =
+          wasDefault && !link.revoked && !this.#findDefaultLink(to, link) ? {...rest, default: true}
+              : rest;
+      this.storage.shareKeys.put(taken);
+      moved.push(taken);
+    }
+    this.ownerProfileId = to;
+    // A record the previous owner was left with, as by a key redeemed before they owned it.
+    this.storage.collaborators.delete(from.id);
+    if (keep) {
+      let record: CollaboratorRecord = {profile: from, addedBy: []};
+      this.#grantEdge(record, to, {role: "build"});
+      this.storage.collaborators.put(record);
+      return;
+    }
+    for (let link of moved) {
+      if (!link.revoked) this.#revokeLink({profileId: to, isOwner: true}, link, "everyone");
+    }
+    // An owner may copy anyone's link (newShareLinkKey()), and a copy does not say who made it:
+    // every copy of every link goes, so that none the previous owner holds lets them back in.
+    // Each link's first key, which only its creator was shown, still works.
+    for (let link of Array.from(this.#listLinks())) this.storage.shareKeys.byAlias.delete(link.id);
+  }
+
+  /**
+   * Make `owner` the root again after the transaction a transferOwnership() ran in was rolled
+   * back: storage is as it was, and so is whose grants count.
+   */
+  restoreOwner(owner: string): void {
+    this.#transfers++;
+    this.ownerProfileId = owner;
+  }
+
+  /**
    * Redeem a raw share key on behalf of a user opening the gadget. If the key exists, ensures the
    * user is a collaborator with the `shareKey` edges for its link -- one for the workspace, or one
    * per gadget it grants -- adding those missing, or creating the collaborator record if they're
@@ -319,8 +408,11 @@ export class SharingManager {
     fetchProfile: () => Promise<AiChatAuthorInfo>;
   }): Promise<UnredeemedShareKey | undefined> {
     let hash = await hashShareKey(opts.rawKey);
+    // The workspace may have become theirs while the key was hashed: an owner has no record.
+    if (opts.profileId === this.ownerProfileId) return undefined;
     let keyRecord = this.storage.shareKeys.get(hash);
     if (!keyRecord) return "unknown";
+    let transfers = this.#transfers;
 
     // Edges point at the link, not the individual key, so a link's keys collapse to one grant.
     // A copy of a link is an alias; follow it to the link that owns the metadata.
@@ -362,6 +454,9 @@ export class SharingManager {
       // setting ownerInvitesOnly, so check again right before the write.
       let profile = await opts.fetchProfile();
       this.#requireShareLinksAllowed({ redeeming: true });
+      // The workspace may have changed hands meanwhile, which can revoke the link or drop this
+      // copy of it: the key is theirs to try again, as it then stands.
+      if (this.#transfers !== transfers) return "revoked";
       this.storage.collaborators.put({ profile, addedBy: edges });
     }
   }
@@ -547,9 +642,15 @@ export class SharingManager {
   }): Promise<{ key: string; linkId: string }> {
     let fields = this.#grantFields(opts.grant);
     this.#requireCanShare(opts.caller);
+    let transfers = this.#transfers;
 
     let { key, hash } = await this.#mintKey();
     this.#requireShareLinksAllowed();
+    // The workspace may have changed hands while the key was minted, which revokes the links of
+    // a previous owner who goes: one of theirs that lands after it would outlive that.
+    if (this.#transfers !== transfers) {
+      throw new Error("This workspace has just changed owner. Try again.");
+    }
 
     // Looked up after the await, right before the write, so that concurrent calls cannot both
     // create the caller's default link: the later one becomes a copy of the earlier.
@@ -654,6 +755,7 @@ export class SharingManager {
       throw new Error("Share link not found.");
     }
     this.#requireLinkManager(opts.caller, link, "copy");
+    let transfers = this.#transfers;
 
     // The caller may have lost "build" since creating the link, which left it conferring nothing
     // (see computeEffectiveAccess): a fresh key must not hand it out.
@@ -662,6 +764,12 @@ export class SharingManager {
 
     let { key, hash } = await this.#mintKey();
     this.#requireShareLinksAllowed();
+    // The workspace may have changed hands while the key was minted, which drops every copy made
+    // until then and may leave the caller, whose rights were read before it, without the right
+    // to make one: a copy that lands after it would outlive both.
+    if (this.#transfers !== transfers || this.#requireLink(opts.linkId).revoked) {
+      throw new Error("Share link not found.");
+    }
     this.storage.shareKeys.put({ id: hash, alias: link.id });
     return { key };
   }

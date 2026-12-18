@@ -1102,7 +1102,7 @@ describe("AdminApiImpl content access requests", () => {
       "overseer.grantAdminContent", "admins.getByName", "admin.settleContentAccess",
     ]);
     const actor = { admin: ADMIN, sessionId: expect.any(String), via: "cli" };
-    expect(callsTo("admin", "claimContentAccess")[0].args).toStrictEqual([REQUEST_ID, actor]);
+    expect(callsTo("admin", "claimContentAccess")[0].args).toStrictEqual([REQUEST_ID, actor, false]);
     expect(callsTo("overseers", "get")[0].args).toEqual([request.workspaceId]);
     expect(callsTo("overseer", "grantAdminContent")[0].args).toStrictEqual([{
       requestId: REQUEST_ID, requestedBy: "other-admin@example.test", reason: REASON,
@@ -1158,7 +1158,7 @@ describe("AdminApiImpl content access requests", () => {
       "Workspace not found.", true],
     ["leaves a workspace that changed owner listed",
       () => createAdminGrantError(ADMIN_GRANT_ERROR_CODES.workspaceChanged),
-      "This workspace no longer belongs to the owner the request named, so no grant was given. " +
+      "This workspace no longer belongs to the owner the request named, so nothing was done. " +
           "Request it again.", false],
     ["takes a thrown value that is no Error as its text", () => "unreachable", "unreachable",
       false],
