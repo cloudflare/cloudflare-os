@@ -4,7 +4,7 @@ import { cn } from '@cloudflare/kumo/utils'
 import { Avatar, LinkButton } from '@gadgets/ui'
 import { LogoIcon } from '@/components/LogoIcon'
 import { ShimmerText } from '@/components/ShimmerText'
-import { formatCost } from '@/components/usageFormat'
+import { formatCost, formatExactCost } from '@/components/usageFormat'
 import { StatusPill, type StatusPillProps } from './StatusPill'
 import { TypingDots } from './TypingDots'
 import { UnreadDot } from './UnreadDot'
@@ -116,7 +116,7 @@ export const ChatListItem = ({ title, time, shortTime, unread = 0, waiting = fal
           {time && <span className={cn('text-kumo-subtle', waiting && !twoLines && 'max-md:hidden', shortTime && 'max-md:sr-only')}>{time}</span>}
           {time && shortTime && <span aria-hidden="true" className={cn('text-kumo-subtle md:hidden', waiting && !twoLines && 'hidden')}>{shortTime}</span>}
         </span>
-        {cost !== undefined && <span className="shrink-0 font-mono text-sm text-kumo-subtle">{formatCost(cost)}</span>}
+        {cost !== undefined && <span title={`${formatExactCost(cost)} spent on AI in this chat`} className="shrink-0 font-mono text-sm text-kumo-subtle">{formatCost(cost)}</span>}
       </LinkButton>
       {favorite && (
         <button

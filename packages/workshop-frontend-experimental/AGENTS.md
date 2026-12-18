@@ -1557,7 +1557,8 @@ can be held to a smaller window there as in the settings (`useModelConfig`, `con
 plain and tested), which applies to every chat on the model from its next step; a deployment's
 model has no window to change. A workspace's page shows its total cost in
 the header (`LiveWorkspaceFields.totalCost` keeps it live), the chat list has each chat's cost and
-a Cost order, and a message's details say how long a reply took (`AssistantItem.workedFor`, from
+a Cost order (every cost in dollars and cents, `formatCost`, as `$2.4285` was read as thousands;
+the exact figure when pointed at), and a message's details say how long a reply took (`AssistantItem.workedFor`, from
 the message before it), its more menu copies the message's ID and raw JSON, and the chat's, the
 workspace's and the gadget's settings pages list their IDs (`DeveloperIds`), each copied by pressing it. Per-message tokens and cost are not on the
 wire (the server keeps the step's usage only in the chat's totals), so they are not shown. Turning it
