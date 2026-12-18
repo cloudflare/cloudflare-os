@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useNavigate, useRouter } from '@tanstack/react-router'
 import { formatAsideRef } from '@/aside/asideItems'
 import { useConnections } from '@/connections/useConnections'
@@ -7,7 +7,7 @@ import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { withStar } from './libraryStars'
 import { recentlyAdded } from './templateList'
 import { TemplatePageView } from './TemplatePageView'
-import { templateHold, templateNeeds, templateType, type Template } from './templates'
+import { templateHold, templateNeeds, templateType, withServices, type Template } from './templates'
 import { templateScreenshot } from './templateScreenshot'
 import { UseTemplate, type MadeFromTemplate } from './UseTemplate'
 import { templateStore, useSharedTemplate, useTemplates } from './useTemplates'
@@ -48,7 +48,11 @@ export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack,
   const stars = state.status === 'ready' ? state.stars : []
   const listed = templates.find(({ id }) => id === templateId)
   const shared = useSharedTemplate(templateId, state.status === 'ready' && !listed)
-  const template = listed ?? (shared.status === 'ready' ? shared.info : undefined)
+  // One not listed has its services named as the listed have, logos and all.
+  const vendors = state.status === 'ready' ? state.vendors : undefined
+  const sharedInfo = shared.status === 'ready' ? shared.info : undefined
+  const unlisted = useMemo(() => sharedInfo && withServices(sharedInfo, vendors ?? []), [sharedInfo, vendors])
+  const template = listed ?? unlisted
   useDocumentTitle(template?.metadata.title ?? 'Blueprint')
 
   // One the user made can be released to and deleted from the workspace it was made in, while

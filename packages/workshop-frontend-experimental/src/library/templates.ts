@@ -109,6 +109,20 @@ export const templateSearchText = (template: Template) => {
   return [title, description, noun, plural, author.name, ...templateNeeds(template).map(({ name }) => name)].join(' ')
 }
 
+/**
+ * A template with the services its bindings are to named as the deployment has them, logo and all
+ * (`Template.services`), where it has them: one that is not listed, as one whose link was shared,
+ * is named so too, or its services would be letters in place of their logos.
+ */
+export const withServices = <T extends Template>(template: T, vendors: readonly GatekeeperVendorInfo[]): T => {
+  const named = new Map(vendors.map(({ id, description }) => [id, { name: description.displayName, logoUrl: description.logo?.url, color: description.color }]))
+  const services = Object.fromEntries(Object.entries(template.metadata.bindings).flatMap(([key, binding]) => {
+    const service = binding.type === 'gatekeeper' ? named.get(binding.gatekeeperName.toLowerCase()) : undefined
+    return service ? [[key, service]] : []
+  }))
+  return Object.keys(services).length > 0 ? { ...template, services } : template
+}
+
 /** What the templates are read from: the deployment's featured blueprints, those the user saved or uploaded, and those they created, each whole. */
 export type TemplateSources = {
   featured: readonly BlueprintPublicInfo[]
@@ -138,13 +152,6 @@ export const templatesOf = ({ featured, library, own, vendors }: TemplateSources
     // One the user added rather than created is in their library, and listed from there.
     if (source.type !== 'imported') put({ id, metadata, screenshotUrl }, { mine: true, source })
   }
-  const named = new Map(vendors.map(({ id, description }) => [id, { name: description.displayName, logoUrl: description.logo?.url, color: description.color }]))
-  const templates = [...byId.values()].map((template) => {
-    const services = Object.fromEntries(Object.entries(template.metadata.bindings).flatMap(([key, binding]) => {
-      const service = binding.type === 'gatekeeper' ? named.get(binding.gatekeeperName.toLowerCase()) : undefined
-      return service ? [[key, service]] : []
-    }))
-    return Object.keys(services).length > 0 ? { ...template, services } : template
-  })
+  const templates = [...byId.values()].map((template) => withServices(template, vendors))
   return { templates, stars: templates.flatMap(({ id }) => (stars.has(id) ? [id] : [])) }
 }

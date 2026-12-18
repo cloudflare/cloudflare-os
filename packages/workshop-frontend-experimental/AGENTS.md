@@ -1123,7 +1123,9 @@ are named as the deployment's vendors name them, and are the connections setup a
 the backend's `pinned` (`setBlueprintPinned()`, which saves one to the library first), shown at once
 and put back if refused. Every ranking of them is the latest created first: the banner's, the
 organization's own first; the front's and each kind's; and a template's page's others of its kind.
-A template whose link was shared, which is not listed, is read on its own (`getBlueprint()`). Use
+A template whose link was shared, which is not listed, is read on its own (`getBlueprint()`), its
+services named as the listed ones' are (`withServices`, with the store's `vendors`), or they would be
+letters named after its bindings in place of their logos. Use
 template (`UseTemplate`, `UseTemplateDialog`) sets up each binding with the user's own (a
 connection in its service's form, `ConnectResource`; a model, starting as its creator suggested,
 `library/templateSetup.ts`), then makes it in a new workspace named after it
