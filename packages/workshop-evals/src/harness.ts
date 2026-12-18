@@ -199,6 +199,23 @@ export function createWorkshopHarness(
                 }
                 continuationSettled = true;
               } catch (error) {
+                // If the idle check expired while `waitForAgent()` was awaiting a callback's model
+                // lookup, do a separately bounded status check: if any chat became active, treat
+                // this as a genuine continuation timeout rather than an infrastructure stall.
+                if (error instanceof EvalDeadlineError && !signal?.aborted && !sawContinuationWork) {
+                  try {
+                    const probe = await beforeDeadline(
+                        () => settleSession.listChats(),
+                        Date.now() + 5_000,
+                        "Checking active chat status after idle check timeout",
+                        signal);
+                    if (probe.some(chat => chat.activeAgent !== undefined)) {
+                      sawContinuationWork = true;
+                    }
+                  } catch {
+                    // Probe failed too; keep classifying as infrastructure failure below.
+                  }
+                }
                 if (error instanceof EvalDeadlineError && !signal?.aborted && !sawContinuationWork) {
                   // Idle discovery or quiescence verification stalled with no active agent work
                   // observed: report an infrastructure failure rather than a cacheable AgentTimeout.
