@@ -8,7 +8,7 @@ import {
   SidebarSimple,
   SquaresFour,
 } from '@phosphor-icons/react'
-import { Tabs, Tooltip } from '@cloudflare/kumo'
+import { Tooltip } from '@cloudflare/kumo'
 import { useSiteName } from '../../ServerConfigContext'
 import { useMinuteTick } from '../../useMinuteTick'
 import { inNativeApp, returnToInstalls } from '../native-app/nativeApp'
@@ -16,18 +16,14 @@ import { openCommandPalette } from '../../components/AppShell/commandPaletteBus'
 import SidebarStatus from '../../components/AppShell/SidebarStatus'
 import { useSidebarData } from './SidebarDataProvider'
 import { useOpenLocation } from './useOpenLocation'
-import { useSidebarView, useSidebarWidth, type SidebarView } from './sidebarPrefs'
+import { useSidebarView, useSidebarWidth } from './sidebarPrefs'
+import SidebarViewTabs from './SidebarViewTabs'
 import SidebarResizeHandle from './SidebarResizeHandle'
 import { SHORTCUTS, useSidebarKeys } from './useSidebarKeys'
 import SidebarRow, { type SidebarRowMainProps } from './SidebarRow'
 import SidebarProjectList from './SidebarProjectList'
 import SidebarChatList from './SidebarChatList'
 import SidebarUserMenu from './SidebarUserMenu'
-
-const VIEW_TABS: { value: SidebarView; label: string }[] = [
-  { value: 'chats', label: 'Chats' },
-  { value: 'projects', label: 'Projects' },
-]
 
 const ICON_BUTTON = [
   'flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-kumo-subtle transition-colors',
@@ -142,15 +138,7 @@ const Sidebar = ({ collapsed, onToggleCollapsed, pageOwnsToggle }: {
       </nav>
 
       <div className="shrink-0 px-2 pt-3 pb-1">
-        <Tabs
-          variant="segmented"
-          size="sm"
-          tabs={VIEW_TABS}
-          value={view}
-          onValueChange={(value) => onViewChange(value === 'chats' ? 'chats' : 'projects')}
-          className="w-full"
-          listClassName="w-full [&>[role=tab]]:flex-1 [&>[role=tab]]:justify-center"
-        />
+        <SidebarViewTabs view={view} onViewChange={onViewChange} />
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-3">
