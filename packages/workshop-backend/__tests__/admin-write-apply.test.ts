@@ -77,6 +77,8 @@ type Workspace = {
   // those told to record that it is being rolled back.
   forgot: string[];
   recorded: string[];
+  // Both, in the order the accounts were told.
+  told: string[];
   // When the owner's account says the workspace was last rolled back, or a refusal to say.
   rolledBackAt?: Date | Error;
   // How many times an account was asked that, and what happens while it answers.
@@ -103,10 +105,12 @@ function fakeUsers(ws: Workspace) {
       forgetWorkspaceUnread: async (workspaceId: string) => {
         expect(workspaceId).toBe(ws.id);
         ws.forgot.push(id);
+        ws.told.push(`forgot ${id}`);
       },
       recordWorkspaceRollback: async (workspaceId: string) => {
         expect(workspaceId).toBe(ws.id);
         ws.recorded.push(id);
+        ws.told.push(`recorded ${id}`);
       },
       workspaceRolledBackAt: async (workspaceId: string) => {
         expect([id, workspaceId]).toStrictEqual([OWNER_USER_ID, ws.id]);
@@ -150,7 +154,7 @@ async function withWorkspace(fn: (ws: Workspace) => Promise<void>,
     let ws: Workspace = {
       impl, instance, state, id: state.id.toString(),
       accounts: new Map([[OWNER.id, OWNER], [ADMIN, ADMIN_PROFILE], [BOB.id, BOB]]),
-      forgot: [], recorded: [], asked: 0,
+      forgot: [], recorded: [], told: [], asked: 0,
     };
     setEnv(ws);
     if (opts.seed ?? true) seed(ws);
@@ -586,6 +590,10 @@ describe("a rollback", () => {
       // The reason any restart gives: a member's call it ends does not say why.
       ["restart", "Gadget restarted."],
     ]);
+    // Recorded once every account has forgotten: nothing else the accounts are asked can fail
+    // once it is.
+    expect(ws.told).toHaveLength(5);
+    expect(ws.told.at(-1)).toBe(`recorded ${OWNER_USER_ID}`);
     expect(await methods(ws)).toStrictEqual(["rollbackWorkspace"]);
   }));
 
@@ -730,6 +738,32 @@ describe("a rollback", () => {
     await expect(rollback(ws)).rejects.toThrow(message);
 
     expect(events).toStrictEqual([["bookmark", new Date(ROLLBACK_TO)]]);
+    expect(ws.recorded).toStrictEqual([]);
+  }));
+
+  it("records no hook as on once it has begun turning hooks off, until it is refused itself",
+      () => withWorkspace(async ws => {
+    madeHoursAgo(ws, 48);
+    putHook(ws, 1, true, 30);
+    putHook(ws, 2, false, 30);
+    recordRollback(ws, "restore");
+    // A member's enable of the second hook, back from its service while the first is turned off.
+    let compensated = vi.fn(async () => {});
+    let enabled = { ...ws.impl.storage.boundHooks.get(2), controller: { disable: compensated } };
+    let refusal: unknown;
+    vi.spyOn(ws.impl, "disableHook").mockImplementation(async () => {
+      try { ws.impl.enableHookRecord(enabled); } catch (err) { refusal = err; }
+    });
+
+    await expect(rollback(ws)).rejects.toThrow("The platform refused the restore.");
+
+    // Refused, and turned off again at its service: the rollback looked at it while it was off.
+    expect(refusal).toStrictEqual(new Error("The workspace is restarting. Try again in a moment."));
+    expect(compensated).toHaveBeenCalledTimes(1);
+    expect(ws.impl.storage.boundHooks.get(2).enabled).toBe(false);
+    // The rollback was refused, so the workspace goes on, and an enable is judged as any is.
+    expect(() => ws.impl.enableHookRecord(enabled))
+        .toThrow("The connection or hook was removed while the hook was being enabled.");
   }));
 
   it("does not restart when the platform refuses the restore", () => withWorkspace(async ws => {
@@ -864,6 +898,24 @@ describe("the grants a content read may run under", () => {
     ws.whileAsked = () => { ws.impl.ownerId = undefined; };
 
     expect(await ids(ws)).toStrictEqual([]);
+  }));
+
+  it("are none once a rollback's record may or may not have been kept, whatever the account " +
+      "says of it", () => withWorkspace(async ws => {
+    madeHoursAgo(ws, 48);
+    putGrant(ws, givenAgo(30));
+    let users = ws.impl.users;
+    ws.impl.users = { ...users, get: (id: string) => ({ ...users.get(id),
+        recordWorkspaceRollback: async () => { throw new Error("The account did not answer"); } }) };
+    recordRollback(ws);
+
+    await expect(ws.instance.applyAdminWrite(
+        callOf("rollbackWorkspace", { to: ROLLBACK_TO }))).rejects.toThrow("did not answer");
+    ws.impl.users = users;
+
+    // The account may hold the record: until this instance ends, no stored grant counts.
+    expect(await ids(ws)).toStrictEqual([]);
+    expect(ws.asked).toBe(0);
   }));
 
   it("ask again once a rollback has been recorded", () => withWorkspace(async ws => {

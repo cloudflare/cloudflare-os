@@ -103,23 +103,18 @@ async function mergeOnHead(impl: Impl, id: number, ids: number[]) {
 
 describe("mounted worktree Git fetches", () => {
   it("reaches only the worktree its handle was made for", () => within(async (impl, f) => {
-    let record = impl.getWorktreeRecord(f.tree.id);
-    expect(record.identity).toEqual(expect.any(String));
-    // What a kept handle restores by: the worktree's id, and the identity it was made with.
-    let kept = {type: "worktreeReplicator" as const, worktreeId: record.id, identity: record.identity};
+    let id = f.tree.id;
+    let identity = impl.identityOf("workpiece", id);
+    expect(identity).toEqual(expect.any(String));
+    // What a kept handle restores by: the worktree's id, and the identity that id was given.
+    let kept = {type: "worktreeReplicator" as const, worktreeId: id, identity};
     expect(() => impl.restore(kept)).not.toThrow();
 
-    // A rollback discarded that worktree, and another has taken its id.
-    impl.storage.gadgets.put({...record, identity: crypto.randomUUID()});
-    expect(() => impl.restore(kept)).toThrow(`No such worktree: ${record.id}`);
-    expect(() => impl.restore({...kept, identity: undefined})).toThrow(`No such worktree: ${record.id}`);
-
-    // A worktree from before worktrees had an identity is reached by a handle that carries none,
-    // and by no other.
-    let {identity: _, ...legacy} = record;
-    impl.storage.gadgets.put(legacy);
-    expect(() => impl.restore({type: "worktreeReplicator", worktreeId: record.id})).not.toThrow();
-    expect(() => impl.restore(kept)).toThrow(`No such worktree: ${record.id}`);
+    // A rollback discarded that worktree, and another has been given its id.
+    impl.storage.identities.put({key: `workpiece:${id}`, identity: crypto.randomUUID()});
+    expect(() => impl.restore(kept)).toThrow(`No such worktree: ${id}`);
+    // A handle that carries no identity, from before they carried one, is taken on the id.
+    expect(() => impl.restore({type: "worktreeReplicator", worktreeId: id})).not.toThrow();
   }));
 
   it("serves the worktree's Git head after its execution ended", () => within(async (impl, f) => {

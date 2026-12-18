@@ -323,14 +323,6 @@ export type WorktreeRecord = {
   created: Date;
 
   /**
-   * A random identity given when the worktree is made, which a WorktreeReplicator handle to it
-   * carries (see OverseerImpl.getWorktreeReplicator()). An id is not enough to name a worktree
-   * for good: a rollback gives the ids of the workpieces it discards out again. Absent on a
-   * worktree made before worktrees had one, whose handles carry none either.
-   */
-  identity?: string;
-
-  /**
    * The chat this worktree belongs to. Permanent (never cleared): this is what keeps the
    * worktree chat-private for its whole life, independent of the `pending` lifecycle below --
    * acceptance makes the *record* permanent, not the worktree visible elsewhere. The worktree is
@@ -692,7 +684,7 @@ export type BoundHookRecord = {
    * A random identity given when the hook is bound, which the initiator its service fires it
    * through carries (see OverseerDurableObject.startHook()). An id is not enough to name a hook
    * for good: a rollback gives the ids of the hooks it discards out again. Absent on a hook
-   * bound before hooks had one, whose initiators carry none either.
+   * bound before hooks had one.
    */
   binding?: string;
 };
@@ -2058,6 +2050,15 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
             return record.state.type === "staged" ? record.state.uploadedAt : null;
           },
         },
+      }),
+
+      // The identity each workpiece and chat was allocated with: a random string beside the id
+      // that names it, under "workpiece:<id>" or "chat:<id>", which every persistent handle to
+      // it carries (see OverseerImpl.identityOf()). An id alone does not name a thing for good: a
+      // rollback puts the counters back, so the ids of what it discards are given out again.
+      // New, so no version bump: one allocated before has none, and neither do its handles.
+      identities: collection<{key: string; identity: string}>()({
+        primaryKey: "key",
       }),
 
       // Non-owner collaborators' observer identities, reserved at their first admission and kept,

@@ -939,7 +939,9 @@ restore:
   (a recurring task keeps its schedule), with nothing left in the workspace to turn it off by.
   Each hook that is on and was last turned on later than a minute before `to` is turned off
   first, as a member would turn it off (`disableHook()`), and the rollback is refused while one
-  cannot be.
+  cannot be. From the moment it begins, no hook is recorded as on (`enableHookRecord()`, which
+  turns it off again at its service): one turned on meanwhile would be missed. That lasts until
+  the restart, or until the rollback is refused.
 - **It brings back no grant.** A rollback puts each grant the workspace stores back as it stood
   at the instant restored: one revoked since comes back unrevoked, and nothing the workspace
   stores can say so, after one rollback or after several (a second, into a stretch the first
@@ -952,7 +954,10 @@ restore:
   from before still shows as given to its owner, who can end it or renew it; renewed, it counts
   again. The account is asked once per workspace instance, since a rollback starts a new one,
   and only while a stored grant is live; while it cannot be asked, none counts. The rollback is
-  refused while the owner's account does not record it.
+  recorded after every account has dropped what it holds (below), so that nothing else can fail
+  once it is, and it is refused while the owner's account does not record it. Whether the
+  account kept a record it did not confirm is not known, so until the instance ends no stored
+  grant counts.
 - **Accounts drop what they hold of the workspace's chats**
   (`UserDurableObject.forgetWorkspaceUnread()`), for everyone chat state reaches or is still
   owed a change: the owner, every collaborator who can edit, and anyone a removal or a narrowing
@@ -990,14 +995,20 @@ everything else since `to`.
 - **Ids are given out again.** The ids of chats, gadgets, connections, actions and hooks made
   since `to` are the next ones the restored workspace assigns. A record kept elsewhere that
   names one (a feedback report's context, an earlier audit record's `chatId`, a `stopAgent`
-  waiting for approval in an admin's own workspace) may come to name another. Two kinds of
-  handle that are kept outside the workspace and name a thing by its id carry an identity given
-  when the thing was made, and reach nothing else that takes the id: the initiator a service
-  fires a hook through (`BoundHookRecord.binding`, checked by `startHook()`) and a worktree's
-  replica handle (`WorktreeRecord.identity`, checked when it is restored). A stub that names a
-  gadget, a connection or an agent's chat by its id alone is not fenced this way. A gadget's
-  worker is loaded under a key that names the workspace's instance, which a rollback replaces,
-  so no worker loaded for a revision that is gone answers for one that takes its number.
+  waiting for approval in an admin's own workspace) may come to name another. A handle that
+  reaches into the workspace is another matter: it is kept outside, by a service or by another
+  object, and outlives whatever the workspace stores. So every workpiece and chat is given a
+  random identity with its id (`identityOf()`), every persistent handle carries its target's (a
+  stub to a gadget or to a connection, a worktree's replica handle, a spawned agent and its
+  callback stub), and a handle is refused when its target's id has been given to something else
+  (`madeFor()`). A hook has one of its own (`BoundHookRecord.binding`), which the initiator its
+  service fires it through carries and `startHook()` checks. A handle that carries no identity
+  is taken on its id: it was made before handles carried one, or by an older build after a
+  deployment was rolled back, and refusing it would break it for good. So a rollback to an
+  instant before this was released, possible for the 30 days after, can leave such a handle
+  naming something newer. A gadget's worker is loaded under a key that names the workspace's
+  instance, which a rollback replaces, so no worker loaded for a revision that is gone answers
+  for one that takes its number.
 - **A hook's registration at its service.** Turning a hook off or removing it tells its service,
   which no rollback reaches. A hook that was on at `to` and turned off since is on again in the
   workspace's records while its service no longer fires it, and turning it on is a no-op for a
@@ -1786,8 +1797,9 @@ Writes add these, in the same directory:
 - `admin-grants.test.ts` also covers `adminGrantRenewedAt()`; `unread-state.test.ts`, an account
   that tracks a deleted chat afresh once it has forgotten the workspace's chats, and one that
   records a rollback of a workspace it owns alone; `overseer-hooks.test.ts`, an initiator
-  refused a hook that has taken its hook's id; `worktree-replica.test.ts`, a replica handle
-  refused a worktree that has taken its worktree's id.
+  refused a hook that has taken its hook's id; `handle-identity.test.ts`, the identity an id is
+  given and the handles to a gadget, a connection and an agent that are refused once the id is
+  given out again, and `worktree-replica.test.ts` the same of a replica handle.
 - `admin-api-impl.test.ts` also covers `AdminApiImpl.writeWorkspace()`: the checks before anything
   is touched, what the workspace is handed, and a missing workspace dropped from the directory.
 - `admin-audit.test.ts` also covers write records in the log's listing, filters and statistics,

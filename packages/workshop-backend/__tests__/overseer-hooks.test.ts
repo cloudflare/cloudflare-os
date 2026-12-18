@@ -77,10 +77,11 @@ describe("OverseerDurableObject.startHook", () => {
     // A rollback discarded that hook and another has taken its id: its initiator, which a
     // service still holds, is refused as one for a deleted hook is.
     await expect(hookBoundWith("second").startHook(1, "first")).rejects.toThrow(gone);
-    // An initiator from before hooks had an identity reaches a hook that has none, and no other.
-    await expect(hookBoundWith().startHook(1)).resolves.toBeDefined();
-    await expect(hookBoundWith("second").startHook(1)).rejects.toThrow(gone);
     await expect(hookBoundWith().startHook(1, "first")).rejects.toThrow(gone);
+    // An initiator that carries no identity, from before they carried one or from an older
+    // build, is taken on the hook's id.
+    await expect(hookBoundWith().startHook(1)).resolves.toBeDefined();
+    await expect(hookBoundWith("second").startHook(1)).resolves.toBeDefined();
   });
 
   it("allows delivery for a function-valued callback invoked directly", async () => {
