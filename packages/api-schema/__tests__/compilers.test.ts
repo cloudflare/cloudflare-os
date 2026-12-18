@@ -1,5 +1,6 @@
-// The extractor's compilers: how many it keeps running. `typescript/sync`'s `API` is wrapped here to
-// record each compiler the extractor starts and closes.
+// The extractor's compilers: how many it keeps running, and how many questions it asks them.
+// `typescript/sync`'s `API` is wrapped here to record each compiler the extractor starts and closes,
+// and to count each one's requests.
 
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +15,7 @@ vi.mock("typescript/sync", async (importOriginal) => {
   const sync = await importOriginal<typeof import("typescript/sync")>();
   class RecordedAPI extends sync.API {
     constructor(options?: ConstructorParameters<typeof sync.API>[0]) {
-      super(options);
+      super({ ...options, collectTiming: true });
       compilers.started.push(this);
       compilers.open.add(this);
     }
@@ -33,11 +34,11 @@ vi.mock("typescript/sync", async (importOriginal) => {
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "api-schema-compilers-")));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-/** Extracts an `Api` from a package of its own named `name`. */
-function extractFrom(name: string) {
+/** Extracts `Api` from `source`, in a package of its own named `name`. */
+function extractFrom(name: string, source = "export interface Api { name(): Promise<string>; }\n") {
   mkdirSync(join(dir, name));
   writeFileSync(join(dir, name, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, types: [] } }));
-  writeFileSync(join(dir, name, "api.ts"), "export interface Api { name(): Promise<string>; }\n");
+  writeFileSync(join(dir, name, "api.ts"), source);
   return extractSchema({ entry: join(dir, name, "api.ts"), tsconfig: join(dir, name, "tsconfig.json"), entryName: "Api" });
 }
 
@@ -46,4 +47,13 @@ test("keeps one compiler running, however many config directories it extracts fr
   // The one that reads configs, and the last directory's.
   expect(compilers.started).toHaveLength(5);
   expect(compilers.open).toEqual(new Set([compilers.started[0], compilers.started.at(-1)]));
+});
+
+test("asks nothing ahead about what only a member no service serves reaches", () => {
+  // Each `Tree<T>` names another, `Tree<T[]>`, without end, and only the private method reaches one.
+  const schema = extractFrom("private", `interface Tree<T> { data: T; children: Tree<T[]>[]; }
+export declare class Api { private internal(): Tree<string>; status(): string; }
+`);
+  expect(schema.services.Api!.methods.map((method) => method.name)).toEqual(["status"]);
+  expect(compilers.started.at(-1)!.getTimingInfo().totals.requestCount).toBeLessThan(100);
 });

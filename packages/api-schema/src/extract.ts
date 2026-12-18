@@ -389,16 +389,8 @@ class Extractor {
    * are reachable.
    */
   #members(type: Type): Symbol[] {
-    return this.#facts.type(type).properties.filter((prop) => {
-      const name = prop.name;
-      if (name.startsWith("__@") || BRANDS.has(name) || name === "constructor" || name.startsWith("#")) return false;
-      const declaration = prop.valueDeclaration ?? prop.declarations[0];
-      if (declaration && this.#isRuntime(declaration)) return false;
-      if (declaration && (declaration.kind === SyntaxKind.PropertyDeclaration || declaration.kind === SyntaxKind.Parameter)) {
-        return false;
-      }
-      return !(declaration && CLASS_MEMBERS.has(declaration.kind) && isPrivate(declaration.resolve(this.#project)));
-    }).toSorted((a, b) => compare(a.name, b.name));
+    return this.#facts.type(type).properties.filter((prop) => this.#facts.served(prop))
+      .toSorted((a, b) => compare(a.name, b.name));
   }
 
   /** A member's type, `undefined` removed when it is optional (`x?: T` is `T | undefined`). */
@@ -790,6 +782,11 @@ class Facts {
   readonly #symbolTypes = new Map<number, Type>();
   readonly #nonNullableTypes = new Map<number, Type>();
   readonly #docs = new Map<number, SymbolDocs>();
+  readonly #served = new Map<number, boolean>();
+  /** The types whose facts led on to what the walk asks next of them. */
+  readonly #descended = new Set<number>();
+  /** The types whose facts the running batch is fetching that a step wants descended from too. */
+  readonly #toDescend = new Set<number>();
   /** The symbols fetched with each symbol: the properties of a type, or the parameters of a signature. */
   readonly #groups = new Map<number, readonly Symbol[]>();
   /** What the running batch has started fetching, so that no two of its steps fetch it twice. */
@@ -824,6 +821,12 @@ class Facts {
       ?? this.#fetch(this.#fetchSymbols(this.#groupOf(symbol)), () => this.#nonNullableTypes.get(symbol.id));
   }
 
+  /** Whether a service serves `member`, one of its properties: whether the walk's `#members` keeps it. */
+  served(member: Symbol): boolean {
+    return this.#served.get(member.id)
+      ?? this.#fetch(this.#fetchServed(this.#groupOf(member)), () => this.#served.get(member.id));
+  }
+
   docs(symbol: Symbol | undefined): SymbolDocs | undefined {
     if (!symbol) return undefined;
     const fetch = this.#groups.has(symbol.id) ? this.#fetchSymbols(this.#groupOf(symbol)) : this.#fetchDocs([symbol]);
@@ -839,6 +842,7 @@ class Facts {
       this.#api.batch(request);
     } finally {
       this.#started.clear();
+      this.#toDescend.clear();
       this.#fetched = 0;
     }
     const answer = read();
@@ -866,8 +870,17 @@ class Facts {
     }
   }
 
-  *#fetchType(type: Type): APIRequestGenerator<void> {
-    if (this.#types.has(type.id) || !this.#start(`type:${type.id}`)) return;
+  /** The type's facts and, unless `descend` is false, ahead, what the walk asks next of it. */
+  *#fetchType(type: Type, descend = true): APIRequestGenerator<void> {
+    const known = this.#types.get(type.id);
+    if (known) {
+      if (descend) yield* this.#descend(type, known);
+      return;
+    }
+    if (!this.#start(`type:${type.id}`)) {
+      if (descend) this.#toDescend.add(type.id);
+      return;
+    }
     this.#fetched++;
     const checker = this.#checker;
     const F = TypeFlags;
@@ -900,23 +913,37 @@ class Facts {
     };
     this.#types.set(type.id, facts);
     for (const property of properties) this.#groups.set(property.id, properties);
-    const named = declaredSymbol(facts);
-    // The API's own types, whose members and signatures the walk reads: fetched ahead only for
-    // those, so the batch stays within the API's sources whatever its declarations reach.
-    const owner = aliasSymbol ?? symbol;
-    const own = !!owner && !GLOBAL_NAMES.has(owner.name) && owner.declarations.length > 0
-      && !owner.declarations.some((d) => LIB_FILE.test(d.path) || INSTALLED.test(d.path) || this.#isRuntime(d));
-    yield* this.#ahead([
-      ...named ? [this.#fetchDocs([named])] : [],
-      ...structured && own ? [this.#fetchSymbols(properties)] : [],
-      ...stubBrand ? [this.#fetchSymbols([stubBrand])] : [],
-      ...(own ? callSignatures : []).map((signature) => this.#fetchSignature(signature)),
-      ...[...typeArguments, ...types, origin, constraint, stringIndex, numberIndex]
-        .filter((t) => t !== undefined).map((t) => this.#fetchType(t)),
-    ]);
+    if (descend || this.#toDescend.has(type.id)) yield* this.#descend(type, facts);
     if (symbol && GLOBAL_NAMES.has(symbol.name)) {
       facts.global = (yield* checker.resolveName.gen(symbol.name, SymbolFlags.Type))?.id === symbol.id;
     }
+  }
+
+  /**
+   * Starts fetching, ahead, what the walk asks next of a type: the facts of the types it names, its
+   * named symbol's docs and, for a type the API declares, its members' and its signatures'. A member
+   * no service serves, such as a private method, has only its own facts fetched, so that what it
+   * alone reaches does not take the batch's {@link AHEAD} budget.
+   */
+  *#descend(type: Type, facts: TypeFacts): APIRequestGenerator<void> {
+    if (this.#descended.has(type.id)) return;
+    this.#descended.add(type.id);
+    const { properties, stubBrand, callSignatures, typeArguments, types, origin, constraint } = facts;
+    const named = declaredSymbol(facts);
+    // The API's own types, whose members and signatures the walk reads: fetched ahead only for
+    // those, so the batch stays within the API's sources whatever its declarations reach.
+    const owner = facts.aliasSymbol ?? facts.symbol;
+    const own = !!owner && !GLOBAL_NAMES.has(owner.name) && owner.declarations.length > 0
+      && !owner.declarations.some((d) => LIB_FILE.test(d.path) || INSTALLED.test(d.path) || this.#isRuntime(d));
+    const structured = (type.flags & (TypeFlags.Object | TypeFlags.Intersection)) !== 0;
+    yield* this.#ahead([
+      ...named ? [this.#fetchDocs([named])] : [],
+      ...structured && own ? [this.#fetchSymbols(properties, true)] : [],
+      ...stubBrand ? [this.#fetchSymbols([stubBrand])] : [],
+      ...(own ? callSignatures : []).map((signature) => this.#fetchSignature(signature)),
+      ...[...typeArguments, ...types, origin, constraint, facts.stringIndex, facts.numberIndex]
+        .filter((t) => t !== undefined).map((t) => this.#fetchType(t)),
+    ]);
   }
 
   *#fetchSignature(signature: Signature): APIRequestGenerator<void> {
@@ -927,16 +954,49 @@ class Facts {
     yield* this.#ahead([this.#fetchSymbols(parameters), this.#fetchType(returns)]);
   }
 
-  /** The symbols' types (an optional one's without `undefined` too) and docs; the types' facts ahead. */
-  *#fetchSymbols(symbols: readonly Symbol[]): APIRequestGenerator<void> {
+  /**
+   * The symbols' types (an optional one's without `undefined` too) and docs, and ahead, the types'
+   * facts. Of a type's `members`, whether a service serves each too, and only a served one's type is
+   * descended from.
+   */
+  *#fetchSymbols(symbols: readonly Symbol[], members = false): APIRequestGenerator<void> {
     const wanted = symbols.filter((symbol) => !this.#symbolTypes.has(symbol.id) && this.#start(`symbol:${symbol.id}`));
     if (!wanted.length) return;
-    const [types] = yield* all(this.#checker.getTypeOfSymbol.gen(wanted), this.#fetchDocs(wanted));
-    const optional = wanted.flatMap((symbol, i) => symbol.flags & SymbolFlags.Optional ? [[symbol, types[i]!] as const] : []);
-    const nonNullable = yield* all(...optional.map(([, type]) => this.#checker.getNonNullableType.gen(type)));
+    const [types] = yield* all(
+      this.#checker.getTypeOfSymbol.gen(wanted),
+      this.#fetchDocs(wanted),
+      members ? this.#fetchServed(wanted) : given(undefined),
+    );
+    const optional = wanted.flatMap((symbol, i) => symbol.flags & SymbolFlags.Optional ? [i] : []);
+    const nonNullable = yield* all(...optional.map((i) => this.#checker.getNonNullableType.gen(types[i]!)));
     wanted.forEach((symbol, i) => this.#symbolTypes.set(symbol.id, types[i]!));
-    optional.forEach(([symbol], i) => this.#nonNullableTypes.set(symbol.id, nonNullable[i]!));
-    yield* this.#ahead([...types, ...nonNullable].map((type) => this.#fetchType(type)));
+    optional.forEach((i, j) => this.#nonNullableTypes.set(wanted[i]!.id, nonNullable[j]!));
+    const descend = (i: number) => !members || this.#served.get(wanted[i]!.id) === true;
+    yield* this.#ahead([
+      ...types.map((type, i) => this.#fetchType(type, descend(i))),
+      ...nonNullable.map((type, j) => this.#fetchType(type, descend(optional[j]!))),
+    ]);
+  }
+
+  /**
+   * Whether a service serves each of `members`: not capnweb's brands and machinery, nor what the
+   * runtime declares, nor a class's instance fields, which capnweb does not serve (only the
+   * prototype's members are reachable), nor its `private` or `protected` members.
+   */
+  *#fetchServed(members: readonly Symbol[]): APIRequestGenerator<void> {
+    const wanted = members.filter((member) => !this.#served.has(member.id) && this.#start(`served:${member.id}`));
+    const declarations = wanted.map((member) => member.valueDeclaration ?? member.declarations[0]);
+    const unmarked = wanted.map((member, i) => {
+      const name = member.name;
+      if (name.startsWith("__@") || BRANDS.has(name) || name === "constructor" || name.startsWith("#")) return false;
+      const declaration = declarations[i];
+      return !declaration || (!this.#isRuntime(declaration) && declaration.kind !== SyntaxKind.PropertyDeclaration
+        && declaration.kind !== SyntaxKind.Parameter);
+    });
+    // Only a class member's modifiers can make it private, and reading them takes its syntax.
+    const marked = (i: number) => unmarked[i] && !!declarations[i] && CLASS_MEMBERS.has(declarations[i].kind);
+    const syntax = yield* all(...wanted.map((_, i) => marked(i) ? declarations[i]!.resolve.gen(this.#project) : given(undefined)));
+    wanted.forEach((member, i) => this.#served.set(member.id, unmarked[i]! && !(marked(i) && isPrivate(syntax[i]))));
   }
 
   *#fetchDocs(symbols: readonly Symbol[]): APIRequestGenerator<void> {
