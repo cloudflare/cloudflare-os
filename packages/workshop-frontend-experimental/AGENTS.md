@@ -2403,7 +2403,9 @@ that name comes after the library's button (`choices`, `LibraryPicker`): its ico
 caret, which opens to all of them under a field to find one by (`OptionPicker`),
 the one shown ticked, to show another. The picker is with the library, so there is only ever one: in the
 pane's header while the pane is open, beside a chat as much as anywhere, and at the end of a chat's header
-(`ChatLayout`'s `headerEnd`) while it is not, as the sign that the library is there. It slides from the one to
+(`ChatLayout`'s `headerEnd`) while it is not, as the sign that the library is there: a new chat's in a
+workspace too (`ChatLibraryPicker`, `StartLayout`'s `headerEnd`), before its first message, so what the
+chat will have to hand is seen before it starts. It slides from the one to
 the other as the pane opens and is put away (`LIBRARY_PICKER`, a `HeaderBubble` name, which carries on from
 one still on its way out with its pane too). With nothing in the library, once it is read, the button is drawn disabled
 but stays focusable, and pointing at it, focusing it or clicking it says so in a tooltip, opening no menu. The way to its code is always in more ("Show the code", or "Show the gadget" back), never in the

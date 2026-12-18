@@ -254,7 +254,7 @@ const AppFrame = () => {
   const library = useChatLibrary(shownFrom)
   const { items, known } = library
   const sharedLibrary = useMemo(
-    () => (shownFrom?.chatId !== undefined ? { key: chatLibraryKey(shownFrom.workspaceId, shownFrom.chatId), library } : null),
+    () => (shownFrom !== undefined ? { key: chatLibraryKey(shownFrom.workspaceId, shownFrom.chatId), library } : null),
     [shownFrom?.workspaceId, shownFrom?.chatId, library],
   )
 
