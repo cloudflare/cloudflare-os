@@ -40,7 +40,8 @@ export const FeedDivider = ({ children, kind, details }: FeedDividerProps) => {
     return (
       <div className="flex min-h-8 items-center gap-2 ps-2 pe-3 text-base/5 text-kumo-subtle">
         {mark}
-        <span className="min-w-0 truncate">{children}</span>
+        {/* Wrapped, not cut short: it names what was kept, and there is nothing to open for the rest. */}
+        <span className="min-w-0 wrap-anywhere">{children}</span>
       </div>
     )
   }

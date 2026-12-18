@@ -282,6 +282,23 @@ for (const motion of ['full', 'off'] as const) {
   })
 }
 
+for (const motion of ['full', 'off'] as const) {
+  it(`takes a reader at the end down with a reply and its card that land together, with motion ${motion}`, async () => {
+    provideMotionLevel({ read: () => motion, subscribe: () => () => {} })
+    try {
+      const output = (joined: boolean) => <LiveRows>{joined && <LiveRows.Row key="output">{card}</LiveRows.Row>}</LiveRows>
+      act(() => root.render(<MessageList messages={long}>{output(false)}</MessageList>))
+      await vi.waitFor(() => expect(fromEnd()).toBeLessThanOrEqual(1))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      act(() => root.render(<MessageList messages={[...long, row('assistant:30', 30)]}>{output(true)}</MessageList>))
+      await new Promise((resolve) => setTimeout(resolve, 700))
+      expect(fromEnd()).toBeLessThanOrEqual(1)
+    } finally {
+      provideMotionLevel(systemMotionLevel)
+    }
+  })
+}
+
 it('keeps a reader at the end there as a reply takes over from the live output and brings its actions', async () => {
   // The reply as it was written in the live output, and then as a row of the conversation, with its actions under it.
   act(() => root.render(<MessageList messages={long}><div style={{ height: 200 }}>reply</div></MessageList>))

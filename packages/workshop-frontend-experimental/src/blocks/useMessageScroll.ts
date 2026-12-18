@@ -86,6 +86,7 @@ export const useMessageScroll = () => {
   // Whether the reader was at the end as last seen: rows that came together are in the end before any
   // of them is told of, so one of them alone cannot say where the reader was.
   const wasAtEnd = useRef(true)
+  const atEndBefore = useRef<boolean | undefined>(undefined)
   // How far a follow goes: to the end, but never so far that what was clicked, or the start of what
   // arrived, leaves the top of the view, as that is read from there.
   const followTop = (scroll: HTMLElement, content: HTMLElement) => {
@@ -312,7 +313,8 @@ export const useMessageScroll = () => {
     if (!scroll || !content || holdPin.current || rows.length === 0) return
     const following = performance.now() < followDisclosureUntil.current ? followRows.current : undefined
     // Where the reader was before they came: they may have their height already, with motion off.
-    if (!following && !wasAtEnd.current && endTop(scroll, content) - added(rows) - scroll.scrollTop > AT_BOTTOM_THRESHOLD) return
+    const atEnd = atEndBefore.current ?? (wasAtEnd.current || endTop(scroll, content) - added(rows) - scroll.scrollTop <= AT_BOTTOM_THRESHOLD)
+    if (!following && !atEnd) return
     followRows.current = following ? { ...following, rows: [...following.rows, ...rows] } : { rows, from: scroll.scrollTop }
     followFrom.current = undefined
     followDisclosureUntil.current = performance.now() + 500
@@ -367,6 +369,21 @@ export const useMessageScroll = () => {
       scroll.removeEventListener('keydown', onKeyDown)
     }
   }, [capture, reconcile])
+
+  // Where the reader is as a change begins, read as the list first renders for it, before it is laid out
+  // anew: by the time the rows that came in it are told of, what is in them has been measured already,
+  // and the view read again (and the list drawn again for that). It is for this change only, so it goes
+  // once what arrived in it has been told of.
+  const scrollNow = scrollRef.current
+  const contentNow = contentRef.current
+  if (scrollNow && contentNow && atEndBefore.current === undefined) {
+    atEndBefore.current = endTop(scrollNow, contentNow) - scrollNow.scrollTop <= AT_BOTTOM_THRESHOLD
+  }
+  useLayoutEffect(() => {
+    queueMicrotask(() => {
+      atEndBefore.current = undefined
+    })
+  })
 
   // Preserve React-driven replacements before paint; observers cover subsequent layout changes.
   useLayoutEffect(reconcile)
