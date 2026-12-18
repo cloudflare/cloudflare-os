@@ -7,7 +7,9 @@
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import ts from "typescript6";
+import { typescriptApi } from "@gadgets/scripts/typescript-api";
+import { isInterfaceDeclaration, isMethodSignatureDeclaration } from "typescript/ast";
+import { ModuleKind, ModuleResolutionKind, type RawCompilerOptions } from "typescript/sync";
 import { afterAll, describe, expect, test } from "vitest";
 import { type ExtractOptions, extractSchema, extractSchemaAndSources, normalizeDoc } from "../src/extract.ts";
 import { type ApiShape, FORMAT, type Schema, type SchemaService } from "../src/schema.ts";
@@ -22,7 +24,7 @@ const FIXTURE: ExtractOptions = {
 };
 const EXPECTED_SCHEMA = join(FIXTURES, "schema.json");
 /** Options for a one-file API, skipping library checks as the root tsconfig the generator loads does. */
-const STRICT: ts.CompilerOptions = { strict: true, skipLibCheck: true };
+const STRICT: RawCompilerOptions = { strict: true, skipLibCheck: true };
 
 const SHARED = join(PACKAGE, "..", "workshop-shared");
 const WORKSHOP_API: ExtractOptions = {
@@ -462,7 +464,7 @@ describe("recognises capnweb's declarations", () => {
   }
   mkdirSync(join(dir, "node_modules"));
   symlinkSync(installed, join(dir, "node_modules", "capnweb"), "dir");
-  const options = { strict: true, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext,
+  const options = { strict: true, module: ModuleKind.NodeNext, moduleResolution: ModuleResolutionKind.NodeNext,
     // capnweb's declarations import `node:http`, which this directory has no types for.
     skipLibCheck: true };
   const extract = (from: string, isRuntimeFile?: (fileName: string) => boolean) => {
@@ -556,7 +558,7 @@ describe("recognises the Workers runtime's global types", () => {
   symlinkSync(realpathSync(join(PACKAGE, "node_modules", "capnweb")), join(dir, "node_modules", "capnweb"), "dir");
   symlinkSync(realpathSync(join(PACKAGE, "node_modules", "@cloudflare", "workers-types")),
     join(dir, "node_modules", "@cloudflare", "workers-types"), "dir");
-  const options = { strict: true, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext,
+  const options = { strict: true, module: ModuleKind.NodeNext, moduleResolution: ModuleResolutionKind.NodeNext,
     skipLibCheck: true, lib: ["lib.esnext.d.ts"], types: ["@cloudflare/workers-types/experimental"] };
   const extract = (name: string, source: string, isRuntimeFile?: (fileName: string) => boolean) => {
     const entry = join(dir, `${name}.ts`);
@@ -592,11 +594,10 @@ export interface Api extends RpcTarget { room(): Promise<RpcStub<Room>>; }
 
 /** The method names an interface declares in `file`, read from the syntax alone. */
 function declaredMethods(file: string, name: string): string[] {
-  const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, false);
-  const declaration = source.statements.find((s): s is ts.InterfaceDeclaration =>
-    ts.isInterfaceDeclaration(s) && s.name.text === name);
+  using source = typescriptApi().createSourceFile(file, readFileSync(file, "utf8"));
+  const declaration = source.sourceFile.statements.filter(isInterfaceDeclaration).find((s) => s.name.text === name);
   expect(declaration, `${name} in ${file}`).toBeDefined();
-  return declaration!.members.filter(ts.isMethodSignature).map((member) => member.name.getText(source)).toSorted();
+  return declaration!.members.filter(isMethodSignatureDeclaration).map((member) => member.name.getText()).toSorted();
 }
 
 test("workshop-shared's API: the whole graph, and every subscriber's full method list", () => {

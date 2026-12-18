@@ -11,10 +11,24 @@
 // properties and union branches are sorted, so the generated schema does not move with
 // TypeScript's internal type ordering.
 //
-// typescript6 = npm:typescript@6.0.3: the TypeScript 7 package ships no JS compiler API.
+// The compiler is TypeScript's own (tsgo) through its API (`typescript/sync`), which serves the
+// program and its checker from a child process: every query is a round trip, so the walk asks for
+// a declaration's syntax only where its kind and file do not settle the question.
 
-import { dirname } from "node:path";
-import ts from "typescript6";
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, isAbsolute, resolve } from "node:path";
+import {
+  canHaveModifiers, isArrayLiteralExpression, isExternalModule, isIdentifier, isModuleDeclaration,
+  isNewExpression, isNumericLiteral, isParameterDeclaration, isSourceFile, isVariableDeclaration, type Node,
+  type NumericLiteral, SyntaxKind,
+} from "typescript/ast";
+import {
+  type BooleanLiteralType, type Checker, type Diagnostic, ElementFlags, formatDiagnostics, IndexKind,
+  type IntersectionType, type NodeHandle, type NumberLiteralType, type Program, type Project,
+  type RawCompilerOptions, type Signature, type StringLiteralType, type Symbol, SymbolFlags,
+  type TupleTypeReference, type Type, TypeFlags, TypeFormatFlags, type UnionType, API,
+} from "typescript/sync";
 import {
   type ApiShape,
   type ApiShapeParam,
@@ -37,7 +51,7 @@ export interface ExtractOptions {
   /** A tsconfig to load it under (its `extends` and `types` resolved as tsc would)... */
   tsconfig?: string;
   /** ...or the compiler options themselves. */
-  compilerOptions?: ts.CompilerOptions;
+  compilerOptions?: RawCompilerOptions;
   /** The exported interface to walk from. */
   entryName: string;
   /** Exported `new Uint8Array([...])` constants to record. */
@@ -73,29 +87,33 @@ export function extractSchema(options: ExtractOptions): Schema {
  */
 export function extractSchemaAndSources(options: ExtractOptions): { schema: Schema; sources: string[] } {
   const { compilerOptions, configFiles } = loadCompilerOptions(options);
-  const program = ts.createProgram({ rootNames: [options.entry], options: compilerOptions, host: cachingHost(compilerOptions) });
+  const api = compilerIn(options.tsconfig ? dirname(options.tsconfig) : process.cwd());
+  using program = api.createProgram([options.entry], compilerOptions);
   const source = program.getSourceFile(options.entry);
   if (!source) throw new Error(`${options.entry}: not found`);
   // A type the checker cannot resolve becomes `any`, which would quietly turn capabilities, streams
   // and whole interfaces into untyped values: a missing dependency install looks like that.
-  const diagnostics = ts.getPreEmitDiagnostics(program);
+  const diagnostics = preEmitDiagnostics(program);
   if (diagnostics.length) {
     throw new Error(`${options.entry} does not type-check, so its types cannot be read (are its dependencies installed?):\n` +
-      formatDiagnostics(diagnostics));
+      formatSome(diagnostics));
   }
-  const checker = program.getTypeChecker();
-  const moduleSymbol = checker.getSymbolAtLocation(source);
+  const project = program.getProject();
+  const { checker } = project;
+  const moduleSymbol = checker.getSymbolOfSourceFile(options.entry);
   const exports = moduleSymbol ? checker.getExportsOfModule(moduleSymbol) : [];
-  const entrySymbol = exports.find((symbol) => symbol.getName() === options.entryName);
+  const entrySymbol = exports.find((symbol) => symbol.name === options.entryName);
   if (!entrySymbol) throw new Error(`${options.entry}: no exported ${options.entryName}`);
 
   const isRuntimeFile = options.isRuntimeFile ?? isInstalledRuntime;
-  const isRuntime = (declaration: ts.Declaration) => isRuntimeFile(declaration.getSourceFile().fileName);
-  const extractor = new Extractor(checker, isRuntime);
+  const fileNames = new Map(program.getSourceFileNames().map((name) => [program.getCanonicalFileName(name), name]));
+  // A declaration's handle names its file by canonical path, which may have lost the name's case.
+  const isRuntime = (declaration: NodeHandle) => isRuntimeFile(fileNames.get(declaration.path) ?? declaration.path);
+  const extractor = new Extractor(checker, project, isRuntime);
   const entryType = checker.getDeclaredTypeOfSymbol(entrySymbol);
   const entry = extractor.service(entryType);
   const constants: Record<string, number[]> = {};
-  for (const name of options.constants ?? []) constants[name] = byteConstant(exports, name, options.entry);
+  for (const name of options.constants ?? []) constants[name] = byteConstant(project, exports, name, options.entry);
   const sides = directions(entry, extractor.services, extractor.shapes);
   const services = new Map([...extractor.services].map(([name, { doc, methods, properties, deprecated, tags }]) => {
     const service: SchemaService = {
@@ -115,80 +133,97 @@ export function extractSchemaAndSources(options: ExtractOptions): { schema: Sche
     services: sortKeys(services),
     shapes: sortKeys(extractor.shapes),
   };
-  return { schema, sources: [...configFiles, ...program.getSourceFiles().map((file) => file.fileName)] };
+  return { schema, sources: [...configFiles, ...program.getSourceFileNames()] };
 }
 
-/**
- * Declaration files already parsed, by compiler options and file name. Without it every extraction
- * parses the TypeScript libs, Cap'n Web's and the Workers runtime's declarations again, and the
- * generator and the tests extract many times. A file is reused only while its text is unchanged.
- */
-const parsedDeclarations = new Map<string, { text: string; file: ts.SourceFile }>();
+const compilers = new Map<string, API>();
 
-function cachingHost(options: ts.CompilerOptions): ts.CompilerHost {
-  const host = ts.createCompilerHost(options);
-  const { getSourceFile } = host;
-  const settings = JSON.stringify(options);
-  host.getSourceFile = (fileName, languageVersion, ...rest) => {
-    if (!fileName.endsWith(".d.ts")) return getSourceFile.call(host, fileName, languageVersion, ...rest);
-    const key = `${settings}\0${JSON.stringify(languageVersion)}\0${fileName}`;
-    const text = host.readFile(fileName);
-    const cached = parsedDeclarations.get(key);
-    if (cached && cached.text === text) return cached.file;
-    const file = getSourceFile.call(host, fileName, languageVersion, ...rest);
-    if (file && text !== undefined) parsedDeclarations.set(key, { text, file });
-    return file;
-  };
-  return host;
+/**
+ * The compiler (a tsgo child process, unref'd and killed when this process exits) whose programs
+ * run in `directory`, one per directory for the life of the process: each start costs a process,
+ * and later programs reuse the libraries it already parsed. A program reads some options from its
+ * current directory (the `types` it names, the `@types` it includes when it names none), so one
+ * built from a tsconfig's options runs in the config's directory, as tsc reads it.
+ */
+function compilerIn(directory: string): API {
+  let api = compilers.get(directory);
+  if (!api) compilers.set(directory, api = new API({ cwd: directory }));
+  return api;
+}
+
+/** What `tsc --noEmit` reports of a program: its options, then every file's syntax and types. */
+function preEmitDiagnostics(program: Program): readonly Diagnostic[] {
+  return [
+    ...program.getConfigFileParsingDiagnostics(),
+    ...program.getProgramDiagnostics(),
+    ...program.getSyntacticDiagnostics(),
+    ...program.getGlobalDiagnostics(),
+    ...program.getSemanticDiagnostics(),
+  ];
 }
 
 /** The compiler options `options` asks for, and the config files they were read from (`extends` included). */
-function loadCompilerOptions(options: ExtractOptions): { compilerOptions: ts.CompilerOptions; configFiles: string[] } {
+function loadCompilerOptions(options: ExtractOptions): { compilerOptions: RawCompilerOptions; configFiles: string[] } {
   if (!options.tsconfig) return { compilerOptions: { ...options.compilerOptions, noEmit: true }, configFiles: [] };
-  const configFiles = [options.tsconfig];
-  // Reads go through it only for the config files: the `extends` chain.
-  const host: ts.ParseConfigHost = {
-    useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
-    readDirectory: ts.sys.readDirectory,
-    fileExists: ts.sys.fileExists,
-    readFile: (path) => {
-      configFiles.push(path);
-      return ts.sys.readFile(path);
-    },
+  const parsed = compilerIn(process.cwd()).parseConfigFile(options.tsconfig);
+  if (parsed.errors.length) throw new Error(`${options.tsconfig}:\n${formatSome(parsed.errors)}`);
+  return {
+    compilerOptions: { ...parsed.options, ...options.compilerOptions, noEmit: true },
+    configFiles: extendsChain(options.tsconfig),
   };
-  const read = ts.readConfigFile(options.tsconfig, ts.sys.readFile);
-  if (read.error) throw new Error(ts.flattenDiagnosticMessageText(read.error.messageText, "\n"));
-  const parsed = ts.parseJsonConfigFileContent(read.config, host, dirname(options.tsconfig), undefined,
-    options.tsconfig);
-  // A config written for TypeScript 7 may carry options (`singleThreaded`) that 6.x reports as
-  // unknown, and nothing here depends on them. Any other problem with the config is fatal.
-  const errors = parsed.errors.filter((error) => error.code !== UNKNOWN_COMPILER_OPTION);
-  if (errors.length) throw new Error(`${options.tsconfig}:\n${formatDiagnostics(errors)}`);
-  return { compilerOptions: { ...parsed.options, ...options.compilerOptions, noEmit: true }, configFiles };
 }
 
-/** "Unknown compiler option '{0}'." */
-const UNKNOWN_COMPILER_OPTION = 5023;
+/**
+ * `tsconfig` and every config it extends, transitively, in the order they are read. An `extends`
+ * is resolved as tsc resolves it: a path from the config's directory, or a package's file.
+ */
+function extendsChain(tsconfig: string): string[] {
+  const chain: string[] = [];
+  const visit = (file: string): void => {
+    if (chain.includes(file)) return;
+    chain.push(file);
+    const read = compilerIn(process.cwd()).readConfigFile(file);
+    if (read.error) throw new Error(`${file}:\n${formatSome([read.error])}`);
+    const extended = (read.config as { extends?: string | string[] } | undefined)?.extends;
+    for (const specifier of typeof extended === "string" ? [extended] : extended ?? []) {
+      visit(resolveExtends(file, specifier));
+    }
+  };
+  visit(tsconfig);
+  return chain;
+}
 
-function formatDiagnostics(diagnostics: readonly ts.Diagnostic[]): string {
-  const shown = ts.formatDiagnostics(diagnostics.slice(0, 10), {
-    getCanonicalFileName: (name) => name,
-    getCurrentDirectory: ts.sys.getCurrentDirectory,
-    getNewLine: () => "\n",
-  });
+function resolveExtends(from: string, specifier: string): string {
+  if (specifier.startsWith(".") || isAbsolute(specifier)) {
+    const path = resolve(dirname(from), specifier);
+    return existsSync(path) || path.endsWith(".json") ? path : `${path}.json`;
+  }
+  const require = createRequire(from);
+  for (const candidate of [specifier, `${specifier}.json`, `${specifier}/tsconfig.json`]) {
+    try {
+      return require.resolve(candidate);
+    } catch {
+      // The next form tsc tries.
+    }
+  }
+  throw new Error(`${from}: cannot resolve the config it extends, ${specifier}`);
+}
+
+function formatSome(diagnostics: readonly Diagnostic[]): string {
+  const shown = formatDiagnostics(diagnostics.slice(0, 10), compilerIn(process.cwd()));
   return diagnostics.length > 10 ? `${shown}... and ${diagnostics.length - 10} more` : shown;
 }
 
 /** The bytes of `export const NAME = new Uint8Array([...])`, which must be numeric literals. */
-function byteConstant(exports: ts.Symbol[], name: string, file: string): number[] {
-  const declaration = exports.find((symbol) => symbol.getName() === name)?.valueDeclaration;
-  const init = declaration && ts.isVariableDeclaration(declaration) ? declaration.initializer : undefined;
-  const list = init && ts.isNewExpression(init) && init.expression.getText() === "Uint8Array"
+function byteConstant(project: Project, exports: readonly Symbol[], name: string, file: string): number[] {
+  const declaration = exports.find((symbol) => symbol.name === name)?.valueDeclaration?.resolve(project);
+  const init = declaration && isVariableDeclaration(declaration) ? declaration.initializer : undefined;
+  const list = init && isNewExpression(init) && init.expression.getText() === "Uint8Array"
     ? init.arguments?.[0] : undefined;
-  if (!list || !ts.isArrayLiteralExpression(list) || !list.elements.every(ts.isNumericLiteral)) {
+  if (!list || !isArrayLiteralExpression(list) || !list.elements.every(isNumericLiteral)) {
     throw new Error(`${file}: ${name} is not an exported \`new Uint8Array([...])\` of numeric literals`);
   }
-  return list.elements.map((element) => Number((element as ts.NumericLiteral).text));
+  return list.elements.map((element) => Number((element as NumericLiteral).text));
 }
 
 function sortKeys<T>(map: Map<string, T>): Record<string, T> {
@@ -203,28 +238,28 @@ function compare(a: string, b: string): number {
  * Normalized JSDoc: the comment, then (unless `withTags` is false) its tags as text, trimmed, with
  * `\n` newlines. A parameter's comment is its `@param` text.
  */
-function docOf(checker: ts.TypeChecker, symbol: ts.Symbol | undefined, withTags = true): string {
+function docOf(checker: Checker, symbol: Symbol | undefined, withTags = true): string {
   if (!symbol) return "";
-  const parts = [ts.displayPartsToString(symbol.getDocumentationComment(checker))];
+  const parts = [symbol.getDocumentationComment(checker)];
   for (const tag of withTags ? symbol.getJsDocTags(checker) : []) {
-    const text = ts.displayPartsToString(tag.text);
+    const text = tag.text ?? "";
     parts.push(text ? `@${tag.name} ${text}` : `@${tag.name}`);
   }
   return normalizeDoc(parts.filter((part) => part.trim()).join("\n"));
 }
 
 /** The text of the symbol's first `@name` JSDoc tag, normalized (`""` when bare), or undefined. */
-function tagOf(checker: ts.TypeChecker, symbol: ts.Symbol | undefined, name: string): string | undefined {
+function tagOf(checker: Checker, symbol: Symbol | undefined, name: string): string | undefined {
   const tag = symbol?.getJsDocTags(checker).find((t) => t.name === name);
-  return tag && normalizeDoc(ts.displayPartsToString(tag.text));
+  return tag && normalizeDoc(tag.text ?? "");
 }
 
 /** The symbol's {@link Tags}, or undefined when it has none left once {@link EXCLUDED_TAGS} are. */
-function tagsOf(checker: ts.TypeChecker, symbol: ts.Symbol | undefined): Tags | undefined {
+function tagsOf(checker: Checker, symbol: Symbol | undefined): Tags | undefined {
   const texts = new Map<string, string[]>();
   for (const tag of symbol?.getJsDocTags(checker) ?? []) {
     if (EXCLUDED_TAGS.includes(tag.name)) continue;
-    const text = normalizeDoc(ts.displayPartsToString(tag.text));
+    const text = normalizeDoc(tag.text ?? "");
     texts.set(tag.name, [...texts.get(tag.name) ?? [], ...text ? [text] : []]);
   }
   return texts.size ? sortKeys(new Map([...texts].map(([name, parts]) => [name, parts.join("\n")]))) : undefined;
@@ -286,30 +321,33 @@ interface WalkedService {
 class Extractor {
   readonly services = new Map<string, WalkedService>();
   readonly shapes = new Map<string, SchemaShape>();
-  readonly #checker: ts.TypeChecker;
+  readonly #checker: Checker;
+  /** The program's project, which a declaration's syntax is read from. */
+  readonly #project: Project;
   /** Whether a declaration is Cap'n Web's or the Workers runtime's, not the API author's. */
-  readonly #isRuntime: (declaration: ts.Declaration) => boolean;
-  /** The name each service or named shape type was given, so a revisit is a reference. */
-  readonly #names = new Map<ts.Type, string>();
+  readonly #isRuntime: (declaration: NodeHandle) => boolean;
+  /** The name each service or named shape type was given, by type id, so a revisit is a reference. */
+  readonly #names = new Map<number, string>();
   readonly #taken = new Set<string>();
   /** The first service recorded, the entry: a value position may hold it (`self: Entry`) as a stub. */
   #entry: string | undefined;
 
-  constructor(checker: ts.TypeChecker, isRuntime: (declaration: ts.Declaration) => boolean) {
+  constructor(checker: Checker, project: Project, isRuntime: (declaration: NodeHandle) => boolean) {
     this.#checker = checker;
+    this.#project = project;
     this.#isRuntime = isRuntime;
   }
 
   /** Records the capability interface `type` (once) and returns its name. */
-  service(type: ts.Type): string {
-    const known = this.#names.get(type);
+  service(type: Type): string {
+    const known = this.#names.get(type.id);
     if (known && !this.services.has(known)) {
       throw new Error(`${known}: a value elsewhere in the graph, so it cannot also be a capability`);
     }
     if (known) return known;
     const name = this.#nameFor(type);
     this.#entry ??= name;
-    const symbol = type.aliasSymbol ?? type.getSymbol();
+    const symbol = type.getAliasSymbol() ?? type.getSymbol();
     const service: WalkedService = {
       doc: docOf(this.#checker, symbol),
       methods: [],
@@ -331,25 +369,27 @@ class Extractor {
    * and less a class's instance fields, which capnweb does not serve: only the prototype's members
    * are reachable.
    */
-  #members(type: ts.Type): ts.Symbol[] {
+  #members(type: Type): Symbol[] {
     return this.#checker.getPropertiesOfType(type).filter((prop) => {
-      const name = prop.getName();
+      const name = prop.name;
       if (name.startsWith("__@") || BRANDS.has(name) || name === "constructor" || name.startsWith("#")) return false;
-      const declaration = prop.valueDeclaration ?? prop.declarations?.[0];
+      const declaration = prop.valueDeclaration ?? prop.declarations[0];
       if (declaration && this.#isRuntime(declaration)) return false;
-      if (declaration && (ts.isPropertyDeclaration(declaration) || ts.isParameter(declaration))) return false;
-      return !(declaration && isPrivate(declaration));
-    }).toSorted((a, b) => compare(a.getName(), b.getName()));
+      if (declaration && (declaration.kind === SyntaxKind.PropertyDeclaration || declaration.kind === SyntaxKind.Parameter)) {
+        return false;
+      }
+      return !(declaration && CLASS_MEMBERS.has(declaration.kind) && isPrivate(declaration.resolve(this.#project)));
+    }).toSorted((a, b) => compare(a.name, b.name));
   }
 
   /** A member's type, `undefined` removed when it is optional (`x?: T` is `T | undefined`). */
-  #memberType(prop: ts.Symbol): ts.Type {
+  #memberType(prop: Symbol): Type {
     const type = this.#checker.getTypeOfSymbol(prop);
-    return prop.flags & ts.SymbolFlags.Optional ? this.#checker.getNonNullableType(type) : type;
+    return prop.flags & SymbolFlags.Optional ? this.#checker.getNonNullableType(type) : type;
   }
 
-  #method(service: string, prop: ts.Symbol, signatures: readonly ts.Signature[]): SchemaMethod {
-    const where = `${service}.${prop.getName()}`;
+  #method(service: string, prop: Symbol, signatures: readonly Signature[]): SchemaMethod {
+    const where = `${service}.${prop.name}`;
     if (signatures.length > 1) throw new Error(`${where}: overloaded; the schema records one signature per method`);
     const signature = signatures[0]!;
     const params = signature.getParameters().map((param): SchemaParam => {
@@ -359,7 +399,7 @@ class Extractor {
     const deprecated = tagOf(this.#checker, prop, "deprecated");
     const tags = tagsOf(this.#checker, prop);
     return {
-      name: prop.getName(),
+      name: prop.name,
       doc: docOf(this.#checker, prop),
       params,
       returns: this.#shape(this.#awaited(signature.getReturnType()), 0),
@@ -370,13 +410,13 @@ class Extractor {
   }
 
   /** A non-method member, which a stub reads by pipelining. */
-  #property(prop: ts.Symbol): SchemaProperty {
-    const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
+  #property(prop: Symbol): SchemaProperty {
+    const optional = (prop.flags & SymbolFlags.Optional) !== 0;
     const shape = this.#shape(this.#checker.getTypeOfSymbol(prop), 0);
     const deprecated = tagOf(this.#checker, prop, "deprecated");
     const tags = tagsOf(this.#checker, prop);
     return {
-      name: prop.getName(),
+      name: prop.name,
       doc: docOf(this.#checker, prop),
       type: optional ? withoutUndefined(shape) : shape,
       optional,
@@ -385,46 +425,45 @@ class Extractor {
     };
   }
 
-  #param(param: ts.Symbol, where: string): ApiShapeParam {
-    const declaration = param.valueDeclaration;
-    if (declaration && ts.isParameter(declaration) && declaration.dotDotDotToken) {
-      throw new Error(`${where}: rest parameter ${param.getName()}; the schema records fixed parameters only`);
+  #param(param: Symbol, where: string): ApiShapeParam {
+    const declaration = param.valueDeclaration?.resolve(this.#project);
+    if (declaration && isParameterDeclaration(declaration) && declaration.dotDotDotToken) {
+      throw new Error(`${where}: rest parameter ${param.name}; the schema records fixed parameters only`);
     }
-    const optional = !!declaration && ts.isParameter(declaration)
+    const optional = !!declaration && isParameterDeclaration(declaration)
       && (!!declaration.questionToken || !!declaration.initializer);
     const shape = this.#shape(this.#checker.getTypeOfSymbol(param), 0);
     // `x?: T` is `T | undefined`; `optional` says so already.
-    return { name: param.getName(), type: optional ? withoutUndefined(shape) : shape, optional };
+    return { name: param.name, type: optional ? withoutUndefined(shape) : shape, optional };
   }
 
   /**
    * `Promise<T>` and `RpcPromise<T>` (nested too) as `T`: capnweb awaits results, and types a
    * declared `RpcPromise<T>` as it does `Promise<T>`. `#shape` applies it per union branch.
    */
-  #awaited(type: ts.Type, depth = 0): ts.Type {
+  #awaited(type: Type, depth = 0): Type {
     if (depth > MAX_DEPTH) return type;
-    if (isPromise(type)) {
-      const args = this.#checker.getTypeArguments(type as ts.TypeReference);
+    if (this.#isPromise(type)) {
+      const args = this.#typeArguments(type);
       if (args.length === 1) return this.#awaited(args[0]!, depth + 1);
     }
     // An `RpcPromise<T>` is a `Promise` intersected with a stub, whose brand is typed `T`.
     const brand = this.#checker.getPropertyOfType(type, "__RPC_STUB_BRAND");
-    if (brand && type.getFlags() & ts.TypeFlags.Intersection && (type as ts.IntersectionType).types.some(isPromise)) {
+    if (brand && type.flags & TypeFlags.Intersection
+      && (type as IntersectionType).getTypes().some((t) => this.#isPromise(t))) {
       return this.#awaited(this.#checker.getTypeOfSymbol(brand), depth + 1);
     }
     return type;
   }
 
-  #shape(type: ts.Type, depth: number): ApiShape {
+  #shape(type: Type, depth: number): ApiShape {
     if (depth > MAX_DEPTH) return { kind: "unsupported", reason: "nested too deeply" };
-    const flags = type.getFlags();
-    const F = ts.TypeFlags;
-    if (flags & F.StringLiteral) return { kind: "literal", value: (type as ts.StringLiteralType).value };
-    if (flags & F.NumberLiteral) return { kind: "literal", value: (type as ts.NumberLiteralType).value };
+    const flags = type.flags;
+    const F = TypeFlags;
+    if (flags & F.StringLiteral) return { kind: "literal", value: (type as StringLiteralType).value };
+    if (flags & F.NumberLiteral) return { kind: "literal", value: (type as NumberLiteralType).value };
     if (flags & F.BigIntLiteral) return { kind: "bigint" };
-    if (flags & F.BooleanLiteral) {
-      return { kind: "literal", value: (type as ts.Type & { intrinsicName?: string }).intrinsicName === "true" };
-    }
+    if (flags & F.BooleanLiteral) return { kind: "literal", value: (type as BooleanLiteralType).value };
     if (flags & (F.TemplateLiteral | F.StringMapping | F.String)) return { kind: "string" };
     if (flags & (F.Number | F.Enum)) return { kind: "number" };
     if (flags & F.Boolean) return { kind: "boolean" };
@@ -448,22 +487,22 @@ class Extractor {
 
     if (flags & F.Union) {
       // `Alias | undefined` (an optional `x?: Alias` too) is a fresh union with no alias, its
-      // members the alias's own spread out. TypeScript keeps the union as written in `origin`
-      // (internal; `typeToString` prints from it), whose members still carry their names.
-      const origin = (type as { origin?: ts.Type }).origin;
-      if (!userName(type) && origin && origin.getFlags() & F.Union) {
-        return union((origin as ts.UnionType).types.map((t) => this.#shape(t, depth + 1)));
+      // members the alias's own spread out. TypeScript keeps the union as written in its origin
+      // (`typeToString` prints from it), whose members still carry their names.
+      const origin = (type as UnionType).getOrigin();
+      if (!this.#userName(type) && origin && origin.flags & F.Union) {
+        return union((origin as UnionType).getTypes().map((t) => this.#shape(t, depth + 1)));
       }
-      return this.#named(type, () => union((type as ts.UnionType).types.map((t) => this.#shape(t, depth + 1))));
+      return this.#named(type, () => union((type as UnionType).getTypes().map((t) => this.#shape(t, depth + 1))));
     }
     if (flags & F.Intersection) {
-      const primitive = (type as ts.IntersectionType).types.find((t) => t.getFlags() & PRIMITIVE);
+      const primitive = (type as IntersectionType).getTypes().find((t) => t.flags & PRIMITIVE);
       if (primitive) return this.#shape(primitive, depth + 1);
       return this.#named(type, () => this.#object(type, depth));
     }
-    if (this.#checker.isTupleType(type)) return this.#tuple(type as ts.TypeReference, depth);
+    if (this.#checker.isTupleType(type)) return this.#tuple(type as TupleTypeReference, depth);
     if (this.#checker.isArrayType(type)) {
-      const [element] = this.#checker.getTypeArguments(type as ts.TypeReference);
+      const [element] = this.#typeArguments(type);
       return { kind: "array", element: element ? this.#shape(element, depth + 1) : { kind: "any" } };
     }
     if (flags & F.Object) {
@@ -482,13 +521,13 @@ class Extractor {
    * `X`), an interface extending `RpcTarget` (by its target brand), or a method-only interface. A
    * stub over a function is that function.
    */
-  #stub(type: ts.Type, depth: number): ApiShape | undefined {
-    const flags = type.getFlags();
-    if (!(flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection))) return undefined;
+  #stub(type: Type, depth: number): ApiShape | undefined {
+    const flags = type.flags;
+    if (!(flags & (TypeFlags.Object | TypeFlags.Intersection))) return undefined;
     const brand = this.#checker.getPropertyOfType(type, "__RPC_STUB_BRAND");
     if (brand) {
       const target = this.#checker.getTypeOfSymbol(brand);
-      if (target.getFlags() & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter)
+      if (target.flags & (TypeFlags.Any | TypeFlags.Unknown | TypeFlags.TypeParameter)
         || this.#isBareRpcBase(target)) {
         return { kind: "stub" };
       }
@@ -500,7 +539,7 @@ class Extractor {
     if (this.#checker.getPropertyOfType(type, "__RPC_TARGET_BRAND")) {
       return { kind: "stub", service: this.service(type) };
     }
-    if (!(flags & ts.TypeFlags.Object) || this.#checker.isArrayType(type) || this.#checker.isTupleType(type)) {
+    if (!(flags & TypeFlags.Object) || this.#checker.isArrayType(type) || this.#checker.isTupleType(type)) {
       return undefined;
     }
     if (this.#builtinName(type) || this.#checker.getIndexInfosOfType(type).length > 0) return undefined;
@@ -511,13 +550,13 @@ class Extractor {
   }
 
   /** `RpcTarget` (or a Workers base class) itself, which promises no methods: an untyped stub. */
-  #isBareRpcBase(type: ts.Type): boolean {
+  #isBareRpcBase(type: Type): boolean {
     const symbol = type.getSymbol();
-    return !!symbol && ["RpcTarget", "WorkerEntrypoint", "DurableObject"].includes(symbol.getName())
-      && !!symbol.declarations?.every(this.#isRuntime);
+    return !!symbol && ["RpcTarget", "WorkerEntrypoint", "DurableObject"].includes(symbol.name)
+      && symbol.declarations.every(this.#isRuntime);
   }
 
-  #function(type: ts.Type, depth: number): ApiShape {
+  #function(type: Type, depth: number): ApiShape {
     const signature = type.getCallSignatures()[0]!;
     return {
       kind: "function",
@@ -526,18 +565,18 @@ class Extractor {
     };
   }
 
-  #builtinName(type: ts.Type): string | undefined {
+  #builtinName(type: Type): string | undefined {
     const symbol = type.getSymbol();
-    const name = symbol?.getName();
-    if (!symbol || !name || !isGlobal(symbol)) return undefined;
-    return name in BUILTINS || name === "Map" || name === "ReadonlyMap" || name === "Set" || name === "ReadonlySet"
-      ? name : undefined;
+    const name = symbol?.name;
+    if (!symbol || !name) return undefined;
+    const builtin = name in BUILTINS || name === "Map" || name === "ReadonlyMap" || name === "Set" || name === "ReadonlySet";
+    return builtin && this.#isGlobal(symbol) ? name : undefined;
   }
 
-  #builtin(type: ts.Type, depth: number): ApiShape | undefined {
+  #builtin(type: Type, depth: number): ApiShape | undefined {
     const name = this.#builtinName(type);
     if (!name) return undefined;
-    const args = this.#checker.getTypeArguments(type as ts.TypeReference);
+    const args = this.#typeArguments(type);
     const arg = (i: number): ApiShape => args[i] ? this.#shape(args[i], depth + 1) : { kind: "any" };
     if (name === "Map" || name === "ReadonlyMap") return { kind: "map", key: arg(0), value: arg(1) };
     if (name === "Set" || name === "ReadonlySet") return { kind: "set", element: arg(0) };
@@ -549,9 +588,9 @@ class Extractor {
     return BUILTINS[name];
   }
 
-  #tuple(type: ts.TypeReference, depth: number): ApiShape {
+  #tuple(type: TupleTypeReference, depth: number): ApiShape {
     const args = this.#checker.getTypeArguments(type);
-    const flags = (type.target as ts.TupleType).elementFlags;
+    const flags = type.getTarget().elementFlags;
     const elements: ApiShape[] = [];
     let minLength = 0;
     let rest: ApiShape | undefined;
@@ -561,13 +600,13 @@ class Extractor {
         throw new Error(`${this.#checker.typeToString(type)}: an element after the variadic one; `
           + "the schema records a variadic tail only");
       }
-      if (flags[i]! & ts.ElementFlags.Variable) {
+      if (flags[i]! & ElementFlags.Variable) {
         // A rest element (`...T[]`) is typed `T`; a variadic one (`...T`) by the array `T` itself.
-        rest = flags[i]! & ts.ElementFlags.Variadic && shape.kind === "array" ? shape.element : shape;
+        rest = flags[i]! & ElementFlags.Variadic && shape.kind === "array" ? shape.element : shape;
         return;
       }
       elements.push(shape);
-      if (flags[i]! & ts.ElementFlags.Required) minLength = elements.length;
+      if (flags[i]! & ElementFlags.Required) minLength = elements.length;
     });
     return {
       kind: "tuple",
@@ -577,22 +616,22 @@ class Extractor {
     };
   }
 
-  #object(type: ts.Type, depth: number): ApiShape {
+  #object(type: Type, depth: number): ApiShape {
     const properties: Record<string, ApiShape> = {};
     const props = this.#checker.getPropertiesOfType(type).filter((prop) => {
-      const name = prop.getName();
+      const name = prop.name;
       return !name.startsWith("__@") && !BRANDS.has(name);
-    }).toSorted((a, b) => compare(a.getName(), b.getName()));
+    }).toSorted((a, b) => compare(a.name, b.name));
     const docs: [string, ShapeDoc][] = [];
     for (const prop of props) {
       let shape = this.#shape(this.#checker.getTypeOfSymbol(prop), depth + 1);
-      if (prop.flags & ts.SymbolFlags.Optional) shape = union([shape, { kind: "undefined" }]);
-      properties[prop.getName()] = shape;
+      if (prop.flags & SymbolFlags.Optional) shape = union([shape, { kind: "undefined" }]);
+      properties[prop.name] = shape;
       const doc = this.#shapeDoc(prop);
-      if (Object.keys(doc).length) docs.push([prop.getName(), doc]);
+      if (Object.keys(doc).length) docs.push([prop.name, doc]);
     }
-    const index = this.#checker.getIndexTypeOfType(type, ts.IndexKind.String)
-      ?? this.#checker.getIndexTypeOfType(type, ts.IndexKind.Number);
+    const index = this.#checker.getIndexTypeOfType(type, IndexKind.String)
+      ?? this.#checker.getIndexTypeOfType(type, IndexKind.Number);
     return {
       kind: "object",
       properties,
@@ -602,7 +641,7 @@ class Extractor {
   }
 
   /** A named shape's or an object property's JSDoc, each field omitted when absent. */
-  #shapeDoc(symbol: ts.Symbol | undefined): ShapeDoc {
+  #shapeDoc(symbol: Symbol | undefined): ShapeDoc {
     const doc = docOf(this.#checker, symbol);
     const deprecated = tagOf(this.#checker, symbol, "deprecated");
     const tags = tagsOf(this.#checker, symbol);
@@ -618,17 +657,17 @@ class Extractor {
    * are one type to TypeScript): it is never recorded as a shape, so {@link service} has nothing to
    * collide with either.
    */
-  #named(type: ts.Type, resolve: () => ApiShape): ApiShape {
-    const known = this.#names.get(type);
+  #named(type: Type, resolve: () => ApiShape): ApiShape {
+    const known = this.#names.get(type.id);
     if (known && known === this.#entry) return { kind: "stub", service: known };
-    if (!userName(type)) return resolve();
+    if (!this.#userName(type)) return resolve();
     if (known && this.services.has(known)) {
       throw new Error(`${known}: a capability elsewhere in the graph, so it cannot also be a value`);
     }
     if (known) return { kind: "ref", name: known };
     // Named before resolving, so a recursive reference finds the name.
     const name = this.#nameFor(type);
-    this.shapes.set(name, { ...this.#shapeDoc(declaredSymbol(type)), ...resolve() });
+    this.shapes.set(name, { ...this.#shapeDoc(this.#declaredSymbol(type)), ...resolve() });
     return { kind: "ref", name };
   }
 
@@ -636,16 +675,65 @@ class Extractor {
    * The type's own name, or, when another type already has it (two instantiations of one generic),
    * the type as TypeScript prints it.
    */
-  #nameFor(type: ts.Type): string {
-    const base = userName(type) ?? this.#checker.typeToString(type);
+  #nameFor(type: Type): string {
+    const base = this.#userName(type) ?? this.#checker.typeToString(type);
     let name = base;
-    if (this.#taken.has(name)) name = this.#checker.typeToString(type, undefined, ts.TypeFormatFlags.NoTruncation);
+    if (this.#taken.has(name)) name = this.#checker.typeToString(type, undefined, TypeFormatFlags.NoTruncation);
     for (let n = 2; this.#taken.has(name); n++) name = `${base}#${n}`;
     this.#taken.add(name);
-    this.#names.set(type, name);
+    this.#names.set(type.id, name);
     return name;
   }
+
+  /** A generic type's arguments; none for any other type, of which the checker cannot be asked. */
+  #typeArguments(type: Type): readonly Type[] {
+    return type.isTypeReference() ? this.#checker.getTypeArguments(type) : [];
+  }
+
+  /** A type's declared name, unless it is anonymous or TypeScript's own (`Record`, `Partial`, ...). */
+  #userName(type: Type): string | undefined {
+    return this.#declaredSymbol(type)?.name;
+  }
+
+  /** The symbol {@link #userName} names the type by: its alias's, or its own. */
+  #declaredSymbol(type: Type): Symbol | undefined {
+    for (const symbol of [type.getAliasSymbol(), type.getSymbol()]) {
+      const name = symbol?.name;
+      if (!symbol || !name || name === "__type" || name === "__object") continue;
+      if (symbol.declarations.some((d) => LIB_FILE.test(d.path))) return undefined;
+      return symbol;
+    }
+    return undefined;
+  }
+
+  /**
+   * True for a global declaration of the symbol's name (lib, or `declare global`), so a user type
+   * merely named `Date` or `Promise` is not taken for the built-in.
+   */
+  #isGlobal(symbol: Symbol): boolean {
+    for (const handle of symbol.declarations) {
+      const declaration = handle.resolve(this.#project);
+      for (let node: Node | undefined = declaration?.parent; node; node = node.parent) {
+        // `declare global { ... }` is the module declaration named by the identifier `global`.
+        if (isModuleDeclaration(node)) return isIdentifier(node.name) && node.name.text === "global";
+        if (isSourceFile(node)) return !isExternalModule(node);
+      }
+    }
+    return false;
+  }
+
+  /** The global `Promise<T>` or `PromiseLike<T>`. */
+  #isPromise(type: Type): boolean {
+    const symbol = type.getSymbol();
+    return !!symbol && (symbol.name === "Promise" || symbol.name === "PromiseLike") && this.#isGlobal(symbol);
+  }
 }
+
+/** TypeScript's own declaration files. */
+const LIB_FILE = /[\\/]lib\.[\w.-]+\.d\.ts$/;
+
+/** The kinds of a class's members, the only declarations a `private` or `protected` can mark. */
+const CLASS_MEMBERS = new Set([SyntaxKind.MethodDeclaration, SyntaxKind.GetAccessor, SyntaxKind.SetAccessor]);
 
 type Side = "server" | "client";
 
@@ -728,24 +816,8 @@ function directions(entry: string, services: Map<string, WalkedService>, shapes:
   }));
 }
 
-const PRIMITIVE = ts.TypeFlags.String | ts.TypeFlags.Number | ts.TypeFlags.Boolean | ts.TypeFlags.BigInt
-  | ts.TypeFlags.StringLiteral | ts.TypeFlags.NumberLiteral | ts.TypeFlags.BooleanLiteral | ts.TypeFlags.BigIntLiteral;
-
-/** A type's declared name, unless it is anonymous or TypeScript's own (`Record`, `Partial`, ...). */
-function userName(type: ts.Type): string | undefined {
-  return declaredSymbol(type)?.getName();
-}
-
-/** The symbol {@link userName} names the type by: its alias's, or its own. */
-function declaredSymbol(type: ts.Type): ts.Symbol | undefined {
-  for (const symbol of [type.aliasSymbol, type.getSymbol()]) {
-    const name = symbol?.getName();
-    if (!symbol || !name || name === "__type" || name === "__object") continue;
-    if (symbol.declarations?.some((d) => /[\\/]lib\.[\w.-]+\.d\.ts$/.test(d.getSourceFile().fileName))) return undefined;
-    return symbol;
-  }
-  return undefined;
-}
+const PRIMITIVE = TypeFlags.String | TypeFlags.Number | TypeFlags.Boolean | TypeFlags.BigInt
+  | TypeFlags.StringLiteral | TypeFlags.NumberLiteral | TypeFlags.BooleanLiteral | TypeFlags.BigIntLiteral;
 
 /**
  * A union's shape: nested unions flattened, duplicate branches dropped (`RpcStub<any>` resolves to
@@ -771,27 +843,7 @@ function withoutUndefined(shape: ApiShape): ApiShape {
   return shape.kind === "union" ? union(shape.branches.filter((branch) => branch.kind !== "undefined")) : shape;
 }
 
-/**
- * True for a global declaration of the symbol's name (lib, or `declare global`), so a user type
- * merely named `Date` or `Promise` is not taken for the built-in.
- */
-function isGlobal(symbol: ts.Symbol): boolean {
-  for (const declaration of symbol.getDeclarations() ?? []) {
-    for (let node: ts.Node | undefined = declaration.parent; node; node = node.parent) {
-      if (ts.isModuleDeclaration(node)) return (node.flags & ts.NodeFlags.GlobalAugmentation) !== 0;
-      if (ts.isSourceFile(node)) return !ts.isExternalModule(node);
-    }
-  }
-  return false;
-}
-
-/** The global `Promise<T>` or `PromiseLike<T>`. */
-function isPromise(type: ts.Type): boolean {
-  const symbol = type.getSymbol();
-  return !!symbol && (symbol.getName() === "Promise" || symbol.getName() === "PromiseLike") && isGlobal(symbol);
-}
-
-function isPrivate(declaration: ts.Declaration): boolean {
-  return ts.canHaveModifiers(declaration) && !!ts.getModifiers(declaration)?.some((modifier) =>
-    modifier.kind === ts.SyntaxKind.PrivateKeyword || modifier.kind === ts.SyntaxKind.ProtectedKeyword);
+function isPrivate(declaration: Node | undefined): boolean {
+  return !!declaration && canHaveModifiers(declaration) && !!declaration.getModifiers()?.some((modifier) =>
+    modifier.kind === SyntaxKind.PrivateKeyword || modifier.kind === SyntaxKind.ProtectedKeyword);
 }

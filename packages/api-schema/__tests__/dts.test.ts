@@ -5,7 +5,9 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import ts from "typescript6";
+import { typescriptApi, typescriptApiOver } from "@gadgets/scripts/typescript-api";
+import { isInterfaceDeclaration, isTypeReferenceNode } from "typescript/ast";
+import { flattenDiagnosticMessage, ModuleKind, ModuleResolutionKind, ScriptTarget } from "typescript/sync";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { AWAITABLE, emitDeclarations, PIPELINED, UNTYPED_STUB } from "../src/emit/dts.ts";
 import { extractSchema } from "../src/extract.ts";
@@ -36,8 +38,9 @@ function declared(text: string): string[] {
   return [...text.matchAll(/^export (?:interface|type) ([^\s=<]+)/gm)].map((match) => match[1]!).toSorted();
 }
 
-/** Library files, parsed once for every in-memory program. */
-const parsedLibs = new Map<string, ts.SourceFile | undefined>();
+/** The in-memory files of the program being checked, by path, over the real file system. */
+const virtualFiles = new Map<string, string>();
+const virtualApi = typescriptApiOver(virtualFiles);
 
 /**
  * Type-checks in-memory files (`.d.ts`, or `.ts` that imports them as `./name.js`, and `capnweb`),
@@ -46,39 +49,33 @@ const parsedLibs = new Map<string, ts.SourceFile | undefined>();
  * check.
  */
 function diagnose(files: Record<string, string>): { file: string; code: number; text: string }[] {
-  const options: ts.CompilerOptions = {
-    strict: true,
-    noEmit: true,
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    lib: ["lib.esnext.d.ts", "lib.dom.d.ts"],
-    types: [],
-    skipDefaultLibCheck: true,
-    paths: { capnweb: [join(import.meta.dirname, "..", "node_modules", "capnweb", "dist", "index.d.ts")] },
-  };
-  const paths = Object.fromEntries(Object.entries(files).map(([name, text]) => [`/virtual/${name}`, text]));
-  const host = ts.createCompilerHost(options);
-  const { getSourceFile, fileExists, readFile, directoryExists } = host;
-  host.getSourceFile = (name, language, ...rest) => {
-    if (name in paths) return ts.createSourceFile(name, paths[name]!, language);
-    if (!parsedLibs.has(name)) parsedLibs.set(name, getSourceFile.call(host, name, language, ...rest));
-    return parsedLibs.get(name);
-  };
-  host.fileExists = (name) => name in paths || fileExists.call(host, name);
-  host.readFile = (name) => paths[name] ?? readFile.call(host, name);
-  host.directoryExists = (name) => name === "/virtual" || (directoryExists?.call(host, name) ?? true);
-  const program = ts.createProgram({ rootNames: Object.keys(paths), options, host });
-  const sources = Object.keys(paths).map((name) => program.getSourceFile(name)!);
-  return [
-    ...program.getOptionsDiagnostics(),
-    ...program.getGlobalDiagnostics(),
-    ...sources.flatMap((source) => [...program.getSyntacticDiagnostics(source), ...program.getSemanticDiagnostics(source)]),
-  ].map((diagnostic) => ({
-    file: diagnostic.file?.fileName.replace("/virtual/", "") ?? "",
-    code: diagnostic.code,
-    text: ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"),
-  }));
+  const paths = Object.keys(files).map((name) => `/virtual/${name}`);
+  for (const [name, text] of Object.entries(files)) virtualFiles.set(`/virtual/${name}`, text);
+  try {
+    using program = virtualApi.createProgram(paths, {
+      strict: true,
+      noEmit: true,
+      target: ScriptTarget.ES2022,
+      module: ModuleKind.ESNext,
+      moduleResolution: ModuleResolutionKind.Bundler,
+      lib: ["lib.esnext.d.ts", "lib.dom.d.ts"],
+      types: [],
+      skipDefaultLibCheck: true,
+      paths: { capnweb: [join(import.meta.dirname, "..", "node_modules", "capnweb", "dist", "index.d.ts")] },
+    });
+    return [
+      ...program.getProgramDiagnostics(),
+      ...program.getGlobalDiagnostics(),
+      ...program.getSyntacticDiagnostics(paths),
+      ...program.getSemanticDiagnostics(paths),
+    ].map((diagnostic) => ({
+      file: diagnostic.fileName?.replace("/virtual/", "") ?? "",
+      code: diagnostic.code,
+      text: flattenDiagnosticMessage(diagnostic, "\n"),
+    }));
+  } finally {
+    virtualFiles.clear();
+  }
 }
 
 describe("shapes", () => {
@@ -1151,33 +1148,30 @@ ${usage}
       writeFileSync(file, probeText(usage));
       return [file, generated, stubView] as const;
     });
-    const read = ts.readConfigFile(TSCONFIG, ts.sys.readFile);
-    const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, SHARED, undefined, TSCONFIG);
-    const program = ts.createProgram({
-      rootNames: files.map(([file]) => file),
-      options: {
-        ...parsed.options,
-        noEmit: true,
-        skipLibCheck: false,
-        // The probe lives outside the workspace; this is the copy `api.ts` itself resolves.
-        paths: { capnweb: [join(SHARED, "node_modules", "capnweb", "dist", "index.d.ts")] },
-      },
+    // In the API's own package, as its tsconfig is read (see `typescriptApi`).
+    const api = typescriptApi(SHARED);
+    const parsed = api.parseConfigFile(TSCONFIG);
+    using program = api.createProgram(files.map(([file]) => file), {
+      ...parsed.options,
+      noEmit: true,
+      skipLibCheck: false,
+      // The probe lives outside the workspace; this is the copy `api.ts` itself resolves.
+      paths: { capnweb: [join(SHARED, "node_modules", "capnweb", "dist", "index.d.ts")] },
     });
-    const shared = [...program.getOptionsDiagnostics(), ...program.getGlobalDiagnostics()];
+    const shared = [...program.getProgramDiagnostics(), ...program.getGlobalDiagnostics()];
     return files.map(([file, ...declarations]) => {
-      const sources = [file, ...declarations].map((name) => program.getSourceFile(name)!);
-      expect(sources.every(Boolean)).toBe(true);
+      const sources = [file, ...declarations];
+      expect(sources.every((name) => program.getSourceFile(name))).toBe(true);
       const diagnostics = [
         ...shared,
-        ...sources.flatMap((source) => [...program.getSyntacticDiagnostics(source),
-          ...program.getSemanticDiagnostics(source)]),
+        ...program.getSyntacticDiagnostics(sources),
+        ...program.getSemanticDiagnostics(sources),
       ];
       // Each message with the probe's line it is on, which names the method checked.
       return diagnostics.map((diagnostic) => {
-        const text = ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n");
-        if (diagnostic.file?.fileName !== file || diagnostic.start === undefined) return text;
-        const { line } = diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start);
-        return `${text}\n  at: ${diagnostic.file.text.split("\n")[line]!.trim()}`;
+        const text = flattenDiagnosticMessage(diagnostic, "\n");
+        if (diagnostic.fileName !== file || diagnostic.startPosition === undefined) return text;
+        return `${text}\n  at: ${readFileSync(file, "utf8").split("\n")[diagnostic.startPosition.line]!.trim()}`;
       });
     });
   }
@@ -1613,16 +1607,17 @@ function parameterServices(schema: Schema, root: string, omit: string[]): string
 
 /** Whether `file` declares interface `name`, without type parameters. */
 function declaresPlainInterface(file: string, name: string): boolean {
-  const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, false);
-  return source.statements.some((statement) => ts.isInterfaceDeclaration(statement) && statement.name.text === name
+  using source = typescriptApi().createSourceFile(file, readFileSync(file, "utf8"));
+  return source.sourceFile.statements.some((statement) => isInterfaceDeclaration(statement) && statement.name.text === name
     && !statement.typeParameters);
 }
 
 /** Whether `file` declares interface `name` with `RpcTarget` in its own `extends` clause. */
 function extendsRpcTargetDirectly(file: string, name: string): boolean {
-  const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, false);
-  return source.statements.some((statement) => ts.isInterfaceDeclaration(statement) && statement.name.text === name
-    && !!statement.heritageClauses?.some((clause) => clause.types.some((type) => type.expression.getText(source) === "RpcTarget")));
+  using source = typescriptApi().createSourceFile(file, readFileSync(file, "utf8"));
+  return source.sourceFile.statements.some((statement) => isInterfaceDeclaration(statement) && statement.name.text === name
+    && !!statement.heritageClauses?.some((clause) => clause.types.some((type) =>
+      (isTypeReferenceNode(type) ? type.typeName : type.expression).getText() === "RpcTarget")));
 }
 
 /**
