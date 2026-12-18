@@ -1,7 +1,7 @@
-import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { Tooltip, useKumoToastManager } from '@cloudflare/kumo'
-import { CaretRight, ChatCircle, Info, ShieldCheck, Trash } from '@phosphor-icons/react'
+import { ChatCircle, Info, ShieldCheck, Trash } from '@phosphor-icons/react'
 import type { RpcStub } from 'capnweb'
 import { preflightSectionCopy, type PreflightResourceStatus } from '@gadgets/workshop-shared/share-preflight-ui'
 import {
@@ -10,6 +10,8 @@ import {
   type WorkpieceId,
 } from '@gadgets/workshop-shared/api'
 import { GatekeeperIcon } from './components/GatekeeperIcon'
+import { readChatDeletion } from './features/chat-deletion/chatDeletion'
+import { DeleteChatDialog } from './features/chat-deletion/DeleteChatDialog'
 import { WorkshopButton, WorkshopIconButton } from './components/WorkshopControls'
 import type { VendorBranding } from './useVendorBranding'
 
@@ -83,7 +85,8 @@ type ConnectionDeletion = {
  * Given `deletion`, each connection can be deleted from the workspace once confirmed in its row,
  * except an ambient one: the workspace provisions it again from the owner's account on its next
  * open. Chats keep what they read, so while any read through a connection its row lists them
- * to be opened and deleted first; chats are never deleted for the user.
+ * to be deleted first, each asked about on its own (DeleteChatDialog), and turns to the deletion
+ * once none is left; chats are never deleted along with it.
  */
 export const ProtectedResourceList = ({
   requirements,
@@ -109,7 +112,7 @@ export const ProtectedResourceList = ({
    * previous one's; with none left it is still in the dropped row, for the dialog to place. Focus
    * the user moved elsewhere meanwhile stays there. `onFocusLost` places focus that a collapsed
    * confirmation took with its row: the only one a failed refresh leaves. `onOpenChat` opens a
-   * chat that stands in the way, so it can be deleted there.
+   * chat that stands in the way, where its changes can be accepted before it is deleted.
    */
   deletion?: {
     overseer: RpcStub<Overseer>
@@ -122,6 +125,9 @@ export const ProtectedResourceList = ({
   // The row expanded to confirm its deletion, at most one at a time.
   const [confirmation, setConfirmation] = useState<ConnectionDeletion | null>(null)
   const [deleting, setDeleting] = useState(false)
+  // A chat in the way whose deletion is being asked about, over the dialog.
+  const [chatToDelete, setChatToDelete] = useState<Pick<AiChatMetadata, 'id' | 'title'> | null>(null)
+  const [chatDeleting, setChatDeleting] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const rowTextId = useId()
@@ -168,6 +174,45 @@ export const ProtectedResourceList = ({
     return chats
   }
 
+  // Stable for the chat: its confirmation reads again whenever this changes.
+  const overseer = deletion?.overseer
+  const chatToDeleteId = chatToDelete?.id
+  const loadChatLosses = useCallback(() => readChatDeletion(overseer!, chatToDeleteId!), [overseer, chatToDeleteId])
+
+  const handleDeleteChat = async () => {
+    if (!deletion || !confirmation || !chatToDelete || chatDeleting) return
+    const { requirement } = confirmation
+    const chatId = chatToDelete.id
+    setChatDeleting(true)
+    try {
+      await deletion.overseer.deleteChat(chatId)
+    } catch (err) {
+      console.error('Failed to delete chat:', err)
+      toasts.add({ title: (err instanceof Error && err.message) || 'Failed to delete chat.', variant: 'error' })
+      setChatDeleting(false)
+      return
+    }
+    toasts.add({ title: 'Chat deleted.', variant: 'success' })
+    // Gone from the row at once; the check again says whether anything else still reads from it.
+    flushSync(() => {
+      setChatDeleting(false)
+      setChatToDelete(null)
+      setConfirmation(current => current?.requirement === requirement && Array.isArray(current.chats)
+        ? { ...current, chats: current.chats.filter(chat => chat.id !== chatId) }
+        : current)
+    })
+    // Its trigger went with it: back to the row's confirmation.
+    panelRef.current?.focus()
+    try {
+      using gatekeeper = deletion.overseer.getGatekeeperById(requirement.gatekeeperId)
+      const chats = await gatekeeper.listChatsUsing()
+      setConfirmation(current => current?.requirement === requirement && Array.isArray(current.chats) ? { ...current, chats } : current)
+    } catch (error) {
+      // What is listed stands; deleting the connection is refused if a chat still reads from it.
+      console.error('Failed to check chats using connection:', error)
+    }
+  }
+
   const collapse = () => {
     if (!confirmation || deleting) return
     const { gatekeeperId } = confirmation.requirement
@@ -211,7 +256,8 @@ export const ProtectedResourceList = ({
 
   // Escape collapses the confirmation rather than closing the dialog around it.
   const handlePanelKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== 'Escape') return
+    // A chat's own confirmation, over the dialog, puts itself away.
+    if (event.key !== 'Escape' || chatToDelete) return
     event.stopPropagation()
     collapse()
   }
@@ -293,7 +339,7 @@ export const ProtectedResourceList = ({
             : chats === 'failed'
               ? 'Couldn’t check which chats use this connection.'
               : blocked
-                ? `${one ? 'This chat contains' : `These ${chats.length} chats contain`} data from it. Delete the ${one ? 'chat' : 'chats'} first, then come back here to delete the connection.`
+                ? `${one ? 'This chat contains' : `These ${chats.length} chats contain`} data from it. Delete ${one ? 'it' : 'them'} first, then delete the connection.`
                 : 'People you add will no longer need to verify access to this resource. Gadgets and agents will no longer be able to read data from this resource.'}
         </p>
         {blocked && (
@@ -302,14 +348,16 @@ export const ProtectedResourceList = ({
               <li key={chat.id}>
                 <button
                   type="button"
-                  onClick={() => deletion?.onOpenChat(chat.id)}
-                  aria-label={`Open ${chat.title || 'Untitled chat'}`}
+                  onClick={() => setChatToDelete(chat)}
+                  aria-label={`Delete ${chat.title || 'Untitled chat'}`}
                   className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-start text-[13px] leading-5 text-kumo-default hover:bg-kumo-elevated focus-visible:ring-2 focus-visible:ring-kumo-ring focus-visible:outline-none"
                 >
                   <ChatCircle size={14} className="shrink-0 text-kumo-subtle" aria-hidden />
                   <span className="min-w-0 flex-1 truncate">{chat.title || 'Untitled chat'}</span>
-                  <span aria-hidden className="shrink-0 text-[12px] text-kumo-subtle">Open</span>
-                  <CaretRight size={11} weight="bold" className="shrink-0 text-kumo-subtle" aria-hidden />
+                  <span aria-hidden className="flex shrink-0 items-center gap-1 text-[12px] text-kumo-danger">
+                    <Trash size={12} />
+                    Delete
+                  </span>
                 </button>
               </li>
             ))}
@@ -317,7 +365,7 @@ export const ProtectedResourceList = ({
         )}
         <div className="flex items-center justify-end gap-2 pt-1">
           {blocked ? (
-            <WorkshopButton onClick={collapse}>OK</WorkshopButton>
+            <WorkshopButton onClick={collapse}>Cancel</WorkshopButton>
           ) : chats === 'failed' ? (
             <>
               <WorkshopButton onClick={collapse}>Cancel</WorkshopButton>
@@ -337,6 +385,16 @@ export const ProtectedResourceList = ({
             </>
           )}
         </div>
+        {chatToDelete && deletion && (
+          <DeleteChatDialog
+            title={chatToDelete.title}
+            loadLosses={loadChatLosses}
+            isDeleting={chatDeleting}
+            onOpenChange={open => { if (!open) setChatToDelete(null) }}
+            onConfirm={() => void handleDeleteChat()}
+            onOpenChat={() => deletion.onOpenChat(chatToDelete.id)}
+          />
+        )}
       </div>
     )
   }

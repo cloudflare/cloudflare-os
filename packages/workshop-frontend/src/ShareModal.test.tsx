@@ -1385,26 +1385,14 @@ describe('ShareModal', () => {
       await click(button(rendered, 'Delete Q3 planning from workspace'))
 
       expect(rendered.textContent).toContain('Can’t delete Q3 planning yet')
-      expect(rendered.textContent).toContain('This chat contains data from it. Delete the chat first, then come back here to delete the connection.')
-      expect(button(rendered, 'Open Quarterly review')).toBeTruthy()
+      expect(rendered.textContent).toContain('This chat contains data from it. Delete it first, then delete the connection.')
+      expect(button(rendered, 'Delete Quarterly review')).toBeTruthy()
       expect([...rendered.querySelectorAll('button')].some(b => b.textContent === 'Delete')).toBe(false)
-      await click(button(rendered, 'OK'))
+      await click(button(rendered, 'Cancel'))
 
       expect([deletedChats, removed]).toEqual([[], []])
       expect(navigate).not.toHaveBeenCalled()
       expect(button(rendered, 'Delete Q3 planning from workspace').getAttribute('aria-expanded')).toBe('false')
-    })
-
-    it('opens a chat that stands in the way of deleting a connection', async () => {
-      const { rendered } = await openResources(
-        WORKSPACE_TARGET, undefined, undefined, [{ id: 4, title: 'Quarterly review' }])
-
-      await click(button(rendered, 'Delete Q3 planning from workspace'))
-      await click(button(rendered, 'Open Quarterly review'))
-
-      expect(navigate).toHaveBeenCalledWith({
-        to: '/workspace/$id', params: { id: METADATA.id }, search: { chat: 4, showChat: true },
-      })
     })
 
     it('keeps a connection when the confirmation is cancelled', async () => {

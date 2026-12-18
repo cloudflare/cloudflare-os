@@ -1,4 +1,4 @@
-import { useCallback, useState, type ReactNode } from 'react'
+import { useCallback, useRef, useState, type ReactNode } from 'react'
 import type {
   AffectedCollaborator,
   AiChatAuthorInfo,
@@ -351,15 +351,22 @@ const ResourceRemovalPreview = () => {
   const { report, say } = useReport()
   const [shown, setShown] = useState<string>()
   const props = shown ? RESOURCE_REMOVALS[shown] : undefined
+  // The chats deleted from the dialog, which the check again leaves out.
+  const deleted = useRef(new Set<number>())
   // Stable while one is shown: the dialog checks the chats again whenever this changes.
   const loadChats = useCallback(() => later(() => {
     if (props?.unknown) throw new Error('The workspace couldn’t be reached.')
-    return props?.chats ?? []
+    return (props?.chats ?? []).filter(({ id }) => !deleted.current.has(id))
   }), [props])
+  const loadChatLosses = useCallback((chat: AffectedChat) => later(() => (
+    chat.id === 1
+      ? { newGadgets: [], unkept: ['Release notes'], workingCopies: ['cloudflare-os'], pendingActions: 0, agentWorking: false }
+      : { newGadgets: [], unkept: [], workingCopies: [], pendingActions: 0, agentWorking: false }
+  )), [])
   return (
-    <Section title="RemoveResourceDialog (removes a protected resource only once no chat has read from it; where some have, lists them to be opened and deleted first, and offers no way to remove it, as chats are never deleted for the user)">
+    <Section title="RemoveResourceDialog (removes a protected resource only once no chat has read from it; where some have, lists them to be deleted first, each asked about on its own, and turns to the removal once none is left, as chats are never deleted along with it)">
       {Object.entries(RESOURCE_REMOVALS).map(([key, { label }]) => (
-        <Button key={key} onClick={() => setShown(key)}>{label}</Button>
+        <Button key={key} onClick={() => { deleted.current.clear(); setShown(key) }}>{label}</Button>
       ))}
       <p role="status" className="w-full text-sm text-kumo-subtle">{report}</p>
       {props && (
@@ -368,6 +375,11 @@ const ResourceRemovalPreview = () => {
           onOpenChange={(open) => { if (!open) setShown(undefined) }}
           title="cloudflare/cloudflare-os"
           loadChats={loadChats}
+          loadChatLosses={loadChatLosses}
+          onDeleteChat={(chat) => later(() => {
+            deleted.current.add(chat.id)
+            say(`deleted chat ${chat.id}`)
+          })}
           onOpenChat={(chat) => {
             say(`opened chat ${chat.id}`)
             setShown(undefined)

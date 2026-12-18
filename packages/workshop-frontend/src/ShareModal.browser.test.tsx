@@ -77,13 +77,14 @@ const renderModal = (
   link = FROZEN_LINK, initiallyOpen = true, metadata = {}, requirements: ObserverBindingNeed[] = [],
   {
     target = { kind: 'workspace' }, snapshot, remove = async () => {}, listChatsUsing = async () => [],
-    listObserverRequirements = async () => requirements,
+    listObserverRequirements = async () => requirements, deleteChat = async () => {},
   }: {
     target?: ShareTarget
     snapshot?: object
     remove?: () => Promise<void>
     listChatsUsing?: () => Promise<ChatUsing[]>
     listObserverRequirements?: () => Promise<ObserverBindingNeed[]>
+    deleteChat?: (chatId: number) => Promise<void>
   } = {},
 ) => {
   const overseer = {
@@ -95,6 +96,14 @@ const renderModal = (
       snapshot ? Promise.resolve(snapshot) : Promise.withResolvers<never>().promise,
       { [Symbol.dispose]: () => {} }),
     getGatekeeperById: (id: number) => ({ getId: async () => id, listChatsUsing, remove, [Symbol.dispose]() {} }),
+    // What deleting a chat in the way takes with it: nothing but the conversation.
+    getChatMetadata: async (id: number) => ({ id, title: '' }),
+    subscribeToWorkpieces: async (subscriber: { ready(): void }) => {
+      subscriber.ready()
+      return { [Symbol.dispose]() {} }
+    },
+    listAgentSpawners: async () => [],
+    deleteChat,
   } as unknown as RpcStub<Overseer>
   const Harness = () => {
     const [open, setOpen] = useState(initiallyOpen)
@@ -277,14 +286,39 @@ it('lists a chat that read through the connection meanwhile in place of deleting
   await userEvent.click(confirmButton('Q3 planning'))
   const blocked = page.getByRole('group', { name: 'Can’t delete Q3 planning yet' })
   await expect.element(blocked.getByRole('list', { name: 'Chats to delete first' })
-    .getByRole('button', { name: 'Open New research' })).toBeVisible()
+    .getByRole('button', { name: 'Delete New research' })).toBeVisible()
   await expect.element(blocked.getByRole('button', { name: 'Delete', exact: true })).not.toBeInTheDocument()
-  await expect.element(blocked.getByRole('button', { name: 'OK' })).toBeEnabled()
+  await expect.element(blocked.getByRole('button', { name: 'Cancel' })).toBeEnabled()
   await expect.element(page.getByText('A chat still uses this connection.')).not.toBeInTheDocument()
   expect(removals).toBe(0)
 })
 
-it('waits for the chat list before deleting, and keeps OK in view of a long one', async () => {
+it('deletes each chat in the way from the row, asking first, then offers the connection’s deletion', async () => {
+  let chats: ChatUsing[] = [chat(11, 'New research'), chat(12, 'Triage')]
+  let removals = 0
+  renderModal(FROZEN_LINK, true, {}, [DOC_REQUIREMENT], {
+    listChatsUsing: async () => chats,
+    deleteChat: async (chatId) => { chats = chats.filter(({ id }) => id !== chatId) },
+    remove: async () => { removals++ },
+  })
+  await openResources()
+  await userEvent.click(page.getByRole('button', { name: 'Delete Q3 planning from workspace' }))
+  const blocked = page.getByRole('group', { name: 'Can’t delete Q3 planning yet' })
+
+  await userEvent.click(blocked.getByRole('button', { name: 'Delete New research' }))
+  await expect.element(page.getByRole('heading', { name: 'Delete “New research”?' })).toBeVisible()
+  await userEvent.click(page.getByRole('button', { name: 'Delete chat' }))
+  await expect.element(blocked.getByRole('button', { name: 'Delete New research' })).not.toBeInTheDocument()
+  await expect.element(blocked).toHaveFocus()
+
+  await userEvent.click(blocked.getByRole('button', { name: 'Delete Triage' }))
+  await userEvent.click(page.getByRole('button', { name: 'Delete chat' }))
+  await expect.element(confirmButton('Q3 planning')).toBeEnabled()
+  await userEvent.click(confirmButton('Q3 planning'))
+  await expect.poll(() => removals).toBe(1)
+})
+
+it('waits for the chat list before deleting, and keeps Cancel in view of a long one', async () => {
   previousViewport = { width: window.innerWidth, height: window.innerHeight }
   await page.viewport(320, 640)
   const reply = Promise.withResolvers<ChatUsing[]>()
@@ -297,7 +331,7 @@ it('waits for the chat list before deleting, and keeps OK in view of a long one'
   await expect.element(cancel).toBeEnabled()
 
   reply.resolve(Array.from({ length: 80 }, (_, id) => chat(id, `Planning chat ${id}`)))
-  const done = page.getByRole('group', { name: 'Can’t delete Q3 planning yet' }).getByRole('button', { name: 'OK' })
+  const done = page.getByRole('group', { name: 'Can’t delete Q3 planning yet' }).getByRole('button', { name: 'Cancel' })
   await expect.element(done).toBeEnabled()
   await expect.poll(() => isOnTop(done.element())).toBe(true)
 

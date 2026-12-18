@@ -68,11 +68,13 @@ export const readChatDeletion = async (overseer: RpcStub<Overseer>, chatId: numb
   }
 }
 
-/** Reads what deleting the chat would take with it (`readChatDeletion`), over a connection of its own each time. */
-export const useChatDeletionLosses = (workspaceId: string, chatId: number) => {
+/**
+ * Reads what deleting one of the workspace's chats would take with it (`readChatDeletion`), over a
+ * connection of its own each time. Stable for the workspace.
+ */
+export const useReadChatDeletion = (workspaceId: string) => {
   const { api } = useApi()
-  // Stable for the chat: the dialog reads again whenever this changes.
-  return useCallback(async () => {
+  return useCallback(async (chatId: number) => {
     // Disposed by hand: `using` is not lowered for every browser this runs in.
     const overseer = api.openWorkspace(workspaceId)
     try {
@@ -80,5 +82,11 @@ export const useChatDeletionLosses = (workspaceId: string, chatId: number) => {
     } finally {
       overseer[Symbol.dispose]()
     }
-  }, [api, workspaceId, chatId])
+  }, [api, workspaceId])
+}
+
+/** Reads what deleting the chat would take with it (`useReadChatDeletion`), stable for the chat: the dialog reads again whenever this changes. */
+export const useChatDeletionLosses = (workspaceId: string, chatId: number) => {
+  const read = useReadChatDeletion(workspaceId)
+  return useCallback(() => read(chatId), [read, chatId])
 }

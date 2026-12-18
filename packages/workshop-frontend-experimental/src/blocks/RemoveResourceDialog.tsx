@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
-import { ArrowRight01Icon, Cancel01Icon, MessageCircleIcon } from '@/components/icons'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Cancel01Icon, Delete02Icon, MessageCircleIcon } from '@/components/icons'
 import { Banner, Button, Dialog } from '@gadgets/ui'
+import { DeleteChatDialog, type ChatDeletionLosses } from './DeleteChatDialog'
 import { usePending, type ActionResult } from './usePending'
 
 /** A chat that read data from the resource being removed. */
@@ -18,26 +19,33 @@ export type RemoveResourceDialogProps = {
   loadChats: () => Promise<readonly AffectedChat[]>
   /** Removes the resource. A rejection leaves the dialog open, under why, and checks the chats again. */
   onConfirm: () => ActionResult
-  /** Opens one of the chats that stand in the way, so it can be read and then deleted. */
+  /** Reads what deleting one of the chats in the way would take with it (see DeleteChatDialog). */
+  loadChatLosses: (chat: AffectedChat) => Promise<ChatDeletionLosses>
+  /** Deletes one of the chats in the way, once its own confirmation is agreed. A rejection stays in that, under why. */
+  onDeleteChat: (chat: AffectedChat) => ActionResult
+  /** Goes to one of the chats in the way, where its changes can be kept before it is deleted. */
   onOpenChat: (chat: AffectedChat) => void
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 // Mounted only while open, so chat loading and errors start fresh each time.
-const RemoveResourceContent = ({ title, loadChats, onConfirm, onOpenChat, pending, run }: Omit<RemoveResourceDialogProps, 'open' | 'onOpenChange'> & {
+const RemoveResourceContent = ({ title, loadChats, onConfirm, loadChatLosses, onDeleteChat, onOpenChat, pending, run }: Omit<RemoveResourceDialogProps, 'open' | 'onOpenChange'> & {
   pending: boolean
   run: (action: () => ActionResult) => void
 }) => {
   const [chats, setChats] = useState<readonly AffectedChat[]>()
   const [unknown, setUnknown] = useState<string>()
   const [problem, setProblem] = useState<string>()
+  // The chat in the way whose deletion is being asked about, over this dialog.
+  const [deleting, setDeleting] = useState<AffectedChat>()
   const loadSeqRef = useRef(0)
   const footerRef = useRef<HTMLDivElement>(null)
 
-  const refreshChats = () => {
+  // Quietly, the chats still listed stay until the answer replaces them.
+  const refreshChats = (quietly = false) => {
     const seq = ++loadSeqRef.current
-    setChats(undefined)
+    if (!quietly) setChats(undefined)
     setUnknown(undefined)
     loadChats().then(
       (found) => { if (seq === loadSeqRef.current) setChats(found) },
@@ -61,6 +69,16 @@ const RemoveResourceContent = ({ title, loadChats, onConfirm, onOpenChat, pendin
         refreshChats()
       }
     })
+  }
+
+  // Stable for the chat: its confirmation reads again whenever this changes.
+  const loadDeletingLosses = useCallback(() => loadChatLosses(deleting!), [loadChatLosses, deleting])
+  const deleteChat = async (chat: AffectedChat) => {
+    await onDeleteChat(chat)
+    setDeleting(undefined)
+    // Gone from the list at once; the check again says whether anything else still reads from it.
+    setChats((listed) => listed?.filter(({ id }) => id !== chat.id))
+    refreshChats(true)
   }
 
   // Chats keep what they read, so the resource stays until the user has deleted each of them.
@@ -89,7 +107,7 @@ const RemoveResourceContent = ({ title, loadChats, onConfirm, onOpenChat, pendin
                 : !chats
                   ? 'Checking which chats use this resource…'
                   : blocked
-                    ? `${one ? 'This chat contains' : `These ${chats.length} chats contain`} data from it. Delete the ${one ? 'chat' : 'chats'} first, then come back here to remove the resource.`
+                    ? `${one ? 'This chat contains' : `These ${chats.length} chats contain`} data from it. Delete ${one ? 'it' : 'them'} first, then remove the resource.`
                     : 'People you add won’t need to verify access to this resource. Gadgets and agents won’t be able to read data from it.'}
             </span>
           </Dialog.Description>
@@ -103,14 +121,16 @@ const RemoveResourceContent = ({ title, loadChats, onConfirm, onOpenChat, pendin
               <li key={chat.id}>
                 <button
                   type="button"
-                  onClick={() => onOpenChat(chat)}
-                  aria-label={`Open ${chat.title || 'Untitled chat'}`}
+                  onClick={() => setDeleting(chat)}
+                  aria-label={`Delete ${chat.title || 'Untitled chat'}`}
                   className="flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-[calc(var(--surface-radius)-0.25rem)] px-3 py-2 text-start text-sm text-kumo-default hover:bg-kumo-contrast/5 focus-visible:ring-2 focus-visible:ring-kumo-focus focus-visible:outline-none"
                 >
                   <MessageCircleIcon aria-hidden="true" className="size-4 shrink-0 text-kumo-subtle" />
                   <span className="min-w-0 flex-1 truncate">{chat.title || 'Untitled chat'}</span>
-                  <span aria-hidden="true" className="shrink-0 text-kumo-subtle">Open</span>
-                  <ArrowRight01Icon aria-hidden="true" weight="bold" className="size-3 shrink-0 text-kumo-subtle" />
+                  <span aria-hidden="true" className="flex shrink-0 items-center gap-1 text-kumo-danger">
+                    <Delete02Icon className="size-3.5" />
+                    Delete
+                  </span>
                 </button>
               </li>
             ))}
@@ -122,11 +142,11 @@ const RemoveResourceContent = ({ title, loadChats, onConfirm, onOpenChat, pendin
         {problem && (unknown || chats?.length === 0) && <Banner title={`Couldn’t remove ${title}`} description={problem} />}
         <div ref={footerRef} className="flex justify-end gap-2">
           {blocked ? (
-            <Dialog.Close render={(props) => <Button {...props} variant="primary">OK</Button>} />
+            <Dialog.Close render={(props) => <Button {...props}>Cancel</Button>} />
           ) : unknown ? (
             <>
               <Dialog.Close render={(props) => <Button {...props}>Cancel</Button>} />
-              <Button variant="primary" onClick={refreshChats}>Try again</Button>
+              <Button variant="primary" onClick={() => refreshChats()}>Try again</Button>
             </>
           ) : (
             <>
@@ -139,14 +159,24 @@ const RemoveResourceContent = ({ title, loadChats, onConfirm, onOpenChat, pendin
           )}
         </div>
       </footer>
+      {/* Within it, so that it is the one Escape and a click outside put away. */}
+      <DeleteChatDialog
+        open={deleting !== undefined}
+        onOpenChange={(open) => { if (!open) setDeleting(undefined) }}
+        title={deleting?.title ?? ''}
+        loadLosses={loadDeletingLosses}
+        onConfirm={() => deleteChat(deleting!)}
+        onOpenChat={() => onOpenChat(deleting!)}
+      />
     </>
   )
 }
 
 /**
  * Asks before removing a protected resource's connections from a workspace, having checked that no
- * chat read data from it. Where some did, it lists them to be opened and deleted first instead:
- * chats are never deleted for the user.
+ * chat read data from it. Where some did, it lists them to be deleted first instead, each asked
+ * about on its own (DeleteChatDialog), and turns to the removal once none is left: chats are never
+ * deleted along with it.
  */
 export const RemoveResourceDialog = ({ open, onOpenChange, ...removal }: RemoveResourceDialogProps) => {
   const [pending, run] = usePending()
