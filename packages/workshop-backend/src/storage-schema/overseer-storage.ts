@@ -1625,12 +1625,6 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // where such a spawner runs on the owner's.
       legacySpawnerUserId: <string | null>null,
 
-      // The grant of the workspace's own that a transfer of the workspace ended, with the profile
-      // id of the owner it was given under, while the feedback reports are still owed that end:
-      // they know the grant under that owner, so its end is told to them under it (see
-      // OverseerImpl.deliverGrantEnd()). Kept apart from `ownerAdminGrant`, which the next grant
-      // replaces. Null once they have it or the grant has run out.
-      owedGrantEnd: <{owner: string; grant: AdminAccessGrant} | null>null,
 
       // A random string, created on the workspace's first agent turn, that leads the
       // project-specific part of the agent's system prompt, so nobody without that prompt can
@@ -1690,6 +1684,16 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // entries have no `profileId`. `parts`, `hookIds` and `seq` are optional fields
       // added without a version bump: a row from before has none of them.
       pendingUserUpdates: collection<PendingUserUpdate>()({primaryKey: "userId"}),
+
+      // Each grant of the workspace's own that a transfer of the workspace ended, by the grant's
+      // id, with the profile id of the owner it was given under, while the feedback reports are
+      // still owed that end: they know the grant under that owner, so its end is told to them
+      // under it (see OverseerImpl.deliverGrantEnd()). Kept apart from `ownerAdminGrant`, which
+      // the next grant replaces, and one per grant, as a later transfer may end another. Deleted
+      // once they have its end or the grant has run out.
+      owedGrantEnds: collection<{id: string; owner: string; grant: AdminAccessGrant}>()({
+        primaryKey: "id",
+      }),
       // Chats whose changes (new visible messages, new notifications, renames, deletion) haven't yet
       // reached enrolled owners/build collaborators, or a one-off approval recipient.
       // Written in the same transaction as the change itself, so the update isn't

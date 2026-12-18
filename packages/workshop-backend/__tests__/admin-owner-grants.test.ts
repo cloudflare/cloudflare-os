@@ -929,11 +929,11 @@ describe("a grant given with a feedback report", () => {
         .toStrictEqual({ id: grant.id, scope: "workspace", expiresAt: grant.expiresAt });
 
     // It is still owed, and the alarm is set to tell it again.
-    expect(ws.impl.storage.owedGrantEnd.get()).toMatchObject({ owner: OWNER.id, grant: { id: grant.id } });
+    expect(ws.impl.storage.owedGrantEnds.get(grant.id)).toMatchObject({ owner: OWNER.id });
     expect(await ws.state.storage.getAlarm()).not.toBeNull();
     store.fail.noteGrant = 1;
     await expect(ws.impl.deliverGrantEnd()).rejects.toThrow();
-    expect(ws.impl.storage.owedGrantEnd.get()).toMatchObject({ owner: OWNER.id, grant: { id: grant.id } });
+    expect(ws.impl.storage.owedGrantEnds.get(grant.id)).toMatchObject({ owner: OWNER.id });
 
     // A grant its new owner gives meanwhile leaves the end of the earlier one owed.
     {
@@ -942,14 +942,14 @@ describe("a grant given with a feedback report", () => {
       store.fail.noteGrant = 1;
       expect((await client.grantAdminAccess()).id).not.toBe(grant.id);
     }
-    expect(ws.impl.storage.owedGrantEnd.get()).toMatchObject({ owner: OWNER.id, grant: { id: grant.id } });
+    expect(ws.impl.storage.owedGrantEnds.get(grant.id)).toMatchObject({ owner: OWNER.id });
 
     // The alarm's next try reaches the store, which hears it under the owner it knows the grant by.
     await ws.impl.runAlarmTasks();
     expect(await store.shown(reportId)).toStrictEqual({
       id: grant.id, scope: "workspace", expiresAt: grant.expiresAt, endedAt: expect.any(Date),
     });
-    expect(ws.impl.storage.owedGrantEnd.get()).toBeNull();
+    expect([...ws.impl.storage.owedGrantEnds.list()]).toStrictEqual([]);
     let told = store.calls.length;
     await ws.impl.deliverGrantEnd();
     expect(store.calls).toHaveLength(told);
@@ -975,6 +975,19 @@ describe("a grant given with a feedback report", () => {
     await vi.waitFor(() => expect(store.calls.filter(call => call === "noteGrant")).toHaveLength(2));
   }));
 
+  it("is owed the end of each grant a transfer ended, a later transfer's beside an earlier one's",
+      () => withWorkspace(async ws => {
+    let store = reportStore(ws);
+    let first = grantOf({ reportId: crypto.randomUUID(), revokedAt: new Date() });
+    let second = grantOf({ reportId: crypto.randomUUID(), revokedAt: new Date() });
+    ws.impl.storage.owedGrantEnds.put({ id: first.id, owner: OWNER.id, grant: first });
+    ws.impl.storage.owedGrantEnds.put({ id: second.id, owner: BOB.id, grant: second });
+
+    await ws.impl.deliverGrantEnd();
+    expect(store.calls).toStrictEqual(["noteGrant", "noteGrant"]);
+    expect([...ws.impl.storage.owedGrantEnds.list()]).toStrictEqual([]);
+  }));
+
   it("is owed the end a transfer gave its grant only until the grant runs out",
       () => withWorkspace(async ws => {
     let store = reportStore(ws);
@@ -994,7 +1007,7 @@ describe("a grant given with a feedback report", () => {
     let told = store.calls.length;
     await ws.impl.deliverGrantEnd();
     expect(store.calls).toHaveLength(told);
-    expect(ws.impl.storage.owedGrantEnd.get()).toBeNull();
+    expect([...ws.impl.storage.owedGrantEnds.list()]).toStrictEqual([]);
   }));
 
   it("renews the live grant for a second report, which then shows it too, and keeps it as the last",

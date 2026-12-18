@@ -785,6 +785,20 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
    * answer, so that no second approval runs beside one, and `tooManyRequests` while
    * MAX_PENDING_CONTENT_REQUESTS are pending. */
   requestContentAccess(request: AdminContentRequest, actor: AdminGrantActor): Promise<void> {
+    if (request.transfer) throw new TypeError("A transfer is requested through requestTransfer().");
+    return this.#storeNewRequest(request, actor);
+  }
+
+  /** As requestContentAccess(), for a request to give the workspace a new owner. A method of its
+   * own because an object still running a Worker from before transfers has none of this name:
+   * it refuses the call, where it would have stored a transfer handed to requestContentAccess()
+   * among the content requests its approvals read. */
+  requestTransfer(request: AdminContentRequest, actor: AdminGrantActor): Promise<void> {
+    if (!request.transfer) throw new TypeError("A transfer names its new owner.");
+    return this.#storeNewRequest(request, actor);
+  }
+
+  #storeNewRequest(request: AdminContentRequest, actor: AdminGrantActor): Promise<void> {
     return this.#serializeContentRequests(async () => {
       requireAdmin(this.env, actor.admin);
       let requests = this.#sweepContentRequests();
@@ -2135,7 +2149,9 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
 
   // Stores `request`, and approves it at once for a super admin.
   async #storeRequest(request: AdminContentRequest): Promise<AdminContentRequest> {
-    let stored = this.admin.requestContentAccess(request, this.#grantActor());
+    let stored = request.transfer
+        ? this.admin.requestTransfer(request, this.#grantActor())
+        : this.admin.requestContentAccess(request, this.#grantActor());
     if (!isSuperAdmin(this.env, this.adminUserId)) {
       await stored;
       return request;

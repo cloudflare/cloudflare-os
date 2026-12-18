@@ -70,7 +70,9 @@ const codeOf = async (call: Promise<unknown>) => {
 /** Makes a request through the object, by its requester, and returns it. */
 async function request(overrides: Partial<AdminContentRequest> = {}): Promise<AdminContentRequest> {
   const made = pendingRequest(overrides);
-  await harness.inDo(admin => admin.requestContentAccess(made, actor(made.requestedBy)));
+  await harness.inDo(admin => made.transfer
+      ? admin.requestTransfer(made, actor(made.requestedBy))
+      : admin.requestContentAccess(made, actor(made.requestedBy)));
   return made;
 }
 
@@ -408,6 +410,15 @@ describe("a transfer request", () => {
     expect(await kept()).toStrictEqual({ content: undefined, transfer: "approved" });
     await harness.inDo(admin => admin.settleContentAccess(made.id, { completed: true }));
     expect(await kept()).toStrictEqual({ content: undefined, transfer: "approved" });
+  });
+
+  it("is taken by its own method alone, which takes nothing else", async () => {
+    const transfer = pendingRequest({ transfer: { newOwner: NEW_OWNER, keepPreviousOwner: true } });
+    await expect(harness.inDo(admin => admin.requestContentAccess(transfer, actor(ADMIN))))
+        .rejects.toThrow(TypeError);
+    await expect(harness.inDo(admin => admin.requestTransfer(pendingRequest(), actor(ADMIN))))
+        .rejects.toThrow(TypeError);
+    expect(await harness.inDo(admin => admin.listContentAccessRequests())).toStrictEqual([]);
   });
 
   it("is not a content access request, nor one a transfer", async () => {
