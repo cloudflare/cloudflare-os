@@ -625,6 +625,72 @@ describe('AdminWorkspacesPanel', () => {
     expect(buttons('Transfer Standup notes')).toHaveLength(1)
   })
 
+  it('lists again in a tab that came back while a queued approval was on its way', async () => {
+    const admin = fakeAdmin([LAUNCH], [transferRequest()])
+    let answer!: (request: AdminContentRequest) => void
+    admin.approveOwnershipTransfer.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    const Page = ({ shown }: { shown: boolean }) => {
+      const [outcomes, setOutcomes] = useState(NO_TRANSFER_OUTCOMES)
+      return shown
+        ? <AdminWorkspacesPanel admin={admin as unknown as RpcStub<AdminApi>} userId="bob@example.test" superAdmin
+            outcomes={outcomes} onOutcomesChange={setOutcomes} />
+        : null
+    }
+    await act(async () => root.render(<Page shown />))
+    await click(button('Approve'))
+    await act(async () => root.render(<Page shown={false} />))
+    await act(async () => root.render(<Page shown />))
+    expect(container.textContent).toContain('Transfer pending')
+
+    // The workspace answers: it is held for its new owner, which the tab now shown reads again.
+    const held = transferRequest({
+      state: 'approved', transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true, completed: false },
+    })
+    admin.listContentAccessRequests.mockResolvedValue([held])
+    await act(async () => answer(held))
+    expect(container.textContent).not.toContain('Transfer pending')
+    expect(container.textContent).toContain('Waiting for alice@example.test to open it')
+  })
+
+  it('copies the address of a workspace held for its new owner, to send them', async () => {
+    const writeText = vi.fn(async () => {})
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+    try {
+      await render(fakeAdmin([LAUNCH, STANDUP], [transferRequest({
+        state: 'approved', transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true, completed: false },
+      })]))
+      expect(buttons('Copy handoff link for Standup notes')).toEqual([])
+      await click(button('Copy handoff link for Launch tracker'))
+
+      expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/workspace/ws-launch`)
+      expect(addToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Copied the link to Launch tracker' }))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('offers a transferred workspace again once it has left its new owner, though the owner filter hid that', async () => {
+    const admin = fakeAdmin([LAUNCH])
+    await render(admin)
+    await click(button('Transfer Launch tracker'))
+    await ask('alice@example.test')
+    expect(container.textContent).toContain('Transferred to alice@example.test')
+
+    // Filtered by its previous owner, the directory lists it no longer; asked for by id, it is
+    // Alice's, so the guard on it goes.
+    const moved = workspace(LAUNCH.id, LAUNCH.title, { owner: { id: 'alice@example.test', name: 'Alice' } })
+    admin.listWorkspaces.mockImplementation(async (query) =>
+      ({ workspaces: query?.query === LAUNCH.id ? [moved] : [] }))
+    await click(button('Refresh'))
+    expect(admin.listWorkspaces).toHaveBeenLastCalledWith({ query: LAUNCH.id, limit: 1 })
+
+    // Another admin gives it back: it is its first owner's again, and can be transferred.
+    admin.listWorkspaces.mockImplementation(async () => ({ workspaces: [LAUNCH] }))
+    await click(button('Refresh'))
+    expect(container.textContent).not.toContain('Transferred to alice@example.test')
+    expect(buttons('Transfer Launch tracker')).toHaveLength(1)
+  })
+
   it('lets any admin deny a pending transfer', async () => {
     const admin = await render(
       fakeAdmin([LAUNCH], [transferRequest()]), { userId: 'dave@example.test', superAdmin: false })

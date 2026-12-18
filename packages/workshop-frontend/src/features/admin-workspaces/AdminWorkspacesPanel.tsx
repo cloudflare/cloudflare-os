@@ -13,6 +13,7 @@ import {
   type AdminWorkspaceQuery,
   type AdminWorkspaceRecord,
 } from '@gadgets/workshop-shared/api'
+import { copyToClipboard } from '../../clipboard'
 import { logRpcFailure, rpcFailureDescription } from '../../rpcErrors'
 import { formatFullTimestamp } from '../../utils/formatTimestamp'
 import { RequestDecision, transferOutcome } from '../admin-audit/RequestDecision'
@@ -230,6 +231,15 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
         setNextCursor(page.nextCursor)
         setListed(true)
         retireMoved(page.workspaces)
+        // One the filter leaves out is asked for by id: under its new owner it may never be
+        // listed here, and would keep its guard for a later transfer back to find.
+        for (const id of Object.keys(moved)) {
+          if (page.workspaces.some((workspace) => workspace.id === id)) continue
+          admin.listWorkspaces({ query: id, limit: 1 }).then(
+            (found) => { if (!stale) retireMoved(found.workspaces.filter((workspace) => workspace.id === id)) },
+            (err: unknown) => logRpcFailure('Failed to look up a transferred workspace:', err),
+          )
+        }
       },
       (err: unknown) => {
         if (stale) return
@@ -335,6 +345,13 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
     setSelectedIds(selected.length === selectable.length
       ? new Set()
       : new Set(selectable.map((workspace) => workspace.id)))
+  }
+
+  const copyHandoffLink = async ({ id, title }: AdminWorkspaceRecord) => {
+    const link = `${window.location.origin}/workspace/${id}`
+    toasts.add(await copyToClipboard(link)
+      ? { title: `Copied the link to ${title || 'Untitled'}`, description: 'Send it to the new owner to open.', variant: 'success' }
+      : { title: 'Couldn’t copy the link', description: link, variant: 'error' })
   }
 
   // Asks for each workspace's transfer, one request apiece, and keeps what came of each. Resolves
@@ -473,15 +490,17 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
                   superAdmin={superAdmin}
                   onDecided={(approved) => {
                     refocus.current = true
-                    // One that changed hands as it was approved may still be listed under the
-                    // owner it left, as after a transfer asked for here.
-                    if (approved?.transfer?.completed) {
+                    // Through what the admin page keeps, so that the tab lists again if it was
+                    // left and come back to while the decision was on its way.
+                    onOutcomesChange((held) => {
+                      const settledNow = { ...held, settled: held.settled + 1 }
+                      // One that changed hands as it was approved may still be listed under the
+                      // owner it left, as after a transfer asked for here.
+                      if (!approved?.transfer?.completed) return settledNow
                       const { workspaceId, workspaceOwner, transfer: { newOwner } } = approved
                       const from = shown.find((workspace) => workspace.id === workspaceId)?.owner.id ?? workspaceOwner
-                      onOutcomesChange((held) => ({
-                        ...held, moved: { ...held.moved, [workspaceId]: { from, to: newOwner } },
-                      }))
-                    }
+                      return { ...settledNow, moved: { ...held.moved, [workspaceId]: { from, to: newOwner } } }
+                    })
                     reload()
                   }}
                 />
@@ -635,6 +654,19 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
                           : 'Not yet'}
                       </Table.Cell>
                       <Table.Cell className="text-right">
+                        {/* Its new owner does not list it until it is theirs, and the admin may
+                            not either: its address, with no share key, is the way to it. */}
+                        {held && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            className="mr-2"
+                            aria-label={`Copy handoff link for ${title}`}
+                            onClick={() => void copyHandoffLink(workspace)}
+                          >
+                            Copy handoff link
+                          </Button>
+                        )}
                         {!unavailable && (
                           <Button
                             variant="secondary"
