@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import type { ToolStepEntry } from './ToolStep'
 import { traceSummary } from './traceSummary'
 
-const call = (label: string, icon: Extract<ToolStepEntry, { type: 'call' }>['icon'] = 'file'): ToolStepEntry => ({
+type Call = Extract<ToolStepEntry, { type: 'call' }>
+
+const call = (label: string, icon: Call['icon'] = 'file'): Call => ({
   type: 'call',
   key: label,
   icon,
@@ -101,5 +103,11 @@ describe('traceSummary of failed calls and look-alike files', () => {
     expect(traceSummary([call('Read src/index.ts'), call('Read test/index.ts')])).toBe('Read 2 files')
     expect(traceSummary([call('Read src/index.ts'), call('Read src/index.ts')])).toBe('Read index.ts')
     expect(traceSummary([call('Edited src/index.ts'), call('Edited test/index.ts'), call('Ran code', 'terminal')])).toBe('Edited 2 files and ran code')
+  })
+
+  it('counts pages fetched from one site by their URLs', () => {
+    const fetched = (url: string): ToolStepEntry => ({ ...call(`Fetched ${new URL(url).host}`, 'globe'), key: url, sections: [{ label: 'URL', text: url }] })
+    expect(traceSummary([fetched('https://example.com/one'), fetched('https://example.com/two'), fetched('https://example.org/three')])).toBe('Fetched 3 pages')
+    expect(traceSummary([fetched('https://example.com/one'), fetched('https://example.com/one')])).toBe('Fetched example.com')
   })
 })

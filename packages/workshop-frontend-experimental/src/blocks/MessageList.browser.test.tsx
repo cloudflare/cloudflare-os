@@ -146,6 +146,26 @@ it('leaves the view where it was let go of when what grows there was not opened'
   expect(fromEnd()).toBeGreaterThan(120)
 })
 
+it('keeps the end in view when the view gets shorter under a reader at it, as when the composer grows', async () => {
+  act(() => root.render(<MessageList messages={long} />))
+  await vi.waitFor(() => expect(fromEnd()).toBeLessThanOrEqual(1))
+  container.style.height = '470px'
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  expect(fromEnd()).toBeLessThanOrEqual(1)
+})
+
+it('leaves a reader further up where they are when the view gets shorter', async () => {
+  act(() => root.render(<MessageList messages={long} />))
+  await vi.waitFor(() => expect(fromEnd()).toBeLessThanOrEqual(1))
+  scroller().dispatchEvent(new WheelEvent('wheel', { deltaY: -300, bubbles: true }))
+  scroller().scrollTop -= 300
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  const top = scroller().scrollTop
+  container.style.height = '470px'
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  expect(Math.abs(scroller().scrollTop - top)).toBeLessThanOrEqual(1)
+})
+
 it('scrolls a newly sent user message to the top and does not auto-follow streaming growth', async () => {
   const list = createRef<MessageListHandle>()
   act(() => root.render(<MessageList ref={list} messages={long}><div style={{ height: 40 }}>idle</div></MessageList>))

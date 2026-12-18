@@ -66,7 +66,11 @@ const classify = (step: ToolStepEntry): Token | undefined => {
   if ((match = /^Edited (.+)$/.exec(label))) return { kind: 'edited', target: shortFile(match[1]!), full: match[1]!.trim() }
   if (/^Ran code$/i.test(label)) return { kind: 'code' }
   if ((match = /^Searched(?: (.+))?$/.exec(label))) return { kind: 'searched', target: match[1] ? trimTarget(match[1]) : undefined }
-  if ((match = /^Fetched (.+)$/.exec(label))) return { kind: 'fetched', target: shortHost(match[1]!) }
+  if ((match = /^Fetched (.+)$/.exec(label))) {
+    // The label names only the site: pages are told apart by the URL the step shows.
+    const url = step.type === 'call' ? step.sections.find((section) => section.label === 'URL')?.text.trim() : undefined
+    return { kind: 'fetched', target: shortHost(match[1]!), full: url || match[1]!.trim() }
+  }
   if ((match = /^Created (?:gadget|worktree) (.+)$/.exec(label))) return { kind: 'created', target: trimTarget(match[1]!) }
   if ((match = /^Created (.+)$/.exec(label))) return { kind: 'created', target: trimTarget(match[1]!) }
   if ((match = /^Inspected (.+)$/.exec(label))) return { kind: 'inspected', target: trimTarget(match[1]!) }

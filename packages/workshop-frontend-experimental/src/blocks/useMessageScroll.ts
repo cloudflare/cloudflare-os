@@ -59,6 +59,8 @@ export const useMessageScroll = () => {
   const pinnedOffset = useRef<number | undefined>(undefined)
   const holdPin = useRef(false)
   const [atBottom, setAtBottom] = useState(true)
+  // The view's own height as last reconciled, to tell a change of it from the conversation's.
+  const viewHeight = useRef<number | undefined>(undefined)
   // Brief one-shot scroll when the reader explicitly opens a disclosure near the bottom of the live area.
   const followDisclosureUntil = useRef(0)
 
@@ -164,6 +166,20 @@ export const useMessageScroll = () => {
         capture()
         return
       }
+    }
+    // The view itself got shorter or taller (the composer grew as a draft was typed or files were added):
+    // a reader at the end stays at it, where the latest message is, rather than at the top of the view.
+    // Whether they were at it is measured at the height it had: by now the view may have been read again.
+    const before = viewHeight.current
+    viewHeight.current = scroll.clientHeight
+    if (
+      before !== undefined &&
+      before !== scroll.clientHeight &&
+      endTop(scroll, content) + scroll.clientHeight - before - scroll.scrollTop <= AT_BOTTOM_THRESHOLD
+    ) {
+      scroll.scrollTop = endTop(scroll, content)
+      capture()
+      return
     }
     const anchor = anchors.current.find(({ element }) => content.contains(element))
     if (anchor) {
