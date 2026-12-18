@@ -5,7 +5,7 @@ import { withObserverAccess } from './ObserverAccessProvider'
 
 type Given = RpcStub<ObserverConfigCallback> | undefined
 const NEEDS: ObserverBindingNeed[] = [{ gatekeeperId: 4, vendorId: 'google', resourceTitle: 'Plan' }]
-const URL_ID = '0123456789abcdef0123456789abcdef'
+const URL_ID = '0123456789abcdefABCDEF'
 
 class FakeGadget extends RpcTarget {
   title() {

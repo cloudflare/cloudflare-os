@@ -362,7 +362,7 @@ describe('useWorkspaceOpen', () => {
     }
 
     it('keeps its session when the address comes to name the workspace by the url id it said', async () => {
-      const id = 'a'.repeat(64), urlId = 'a'.repeat(32)
+      const id = 'a'.repeat(64), urlId = 'a'.repeat(22)
       const openWorkspace = vi.fn<(id: string) => RpcStub<Overseer>>(() => sessionOf(id, urlId))
       const authenticatedApi = { openWorkspace } as unknown as RpcStub<AuthenticatedApi>
       await render({ target: { workspace: id }, authenticatedApi })
@@ -373,13 +373,13 @@ describe('useWorkspaceOpen', () => {
       expect(workspaceId).toBe(id)
 
       // Another workspace is another session, opened by the name the address has.
-      const other = 'b'.repeat(32)
+      const other = 'b'.repeat(22)
       await render({ target: { workspace: other }, authenticatedApi })
       expect(openWorkspace.mock.calls.map(([opened]) => opened)).toEqual([id, other])
     })
 
     it('learns which workspace a url id names from the session it opens, even one that only uses it', async () => {
-      const id = 'c'.repeat(64), urlId = 'c'.repeat(32)
+      const id = 'c'.repeat(64), urlId = 'c'.repeat(22)
       expect(workspaceIdOf(urlId)).toBeUndefined()
       const openWorkspace = vi.fn<(id: string) => RpcStub<Overseer>>(() => sessionOf(id))
       await render({ target: { workspace: urlId }, authenticatedApi: { openWorkspace } as unknown as RpcStub<AuthenticatedApi> })
@@ -389,7 +389,7 @@ describe('useWorkspaceOpen', () => {
     })
 
     it('opens a link to one gadget by its url id alone, and says its workspace without naming it by the link', async () => {
-      const id = 'd'.repeat(64), gadgetUrlId = 'd'.repeat(32)
+      const id = 'd'.repeat(64), gadgetUrlId = 'd'.repeat(22)
       const openGadget = vi.fn<(urlId: string, shareKey?: string) => RpcStub<Overseer>>(() => sessionOf(id))
       await render({ target: { gadget: gadgetUrlId }, authenticatedApi: { openGadget } as unknown as RpcStub<AuthenticatedApi> })
       expect(openGadget).toHaveBeenCalledExactlyOnceWith(gadgetUrlId, undefined)
@@ -405,7 +405,7 @@ describe('useWorkspaceOpen', () => {
       expect(container!.textContent).toContain('Workspace not found')
       expect(container!.textContent).not.toContain('Try again')
 
-      await render({ target: { workspace: 'e'.repeat(32) }, authenticatedApi: missing })
+      await render({ target: { workspace: 'e'.repeat(22) }, authenticatedApi: missing })
       expect(container!.textContent).toContain('Nothing found at this link')
       expect(container!.textContent).toContain('Try again')
     })
@@ -415,7 +415,7 @@ describe('useWorkspaceOpen', () => {
       ['a server that could not be asked', new Error('The lookup is unavailable.'), 'We couldn’t load this workspace'],
     ])('tries %s again with the share key its address came with, and never after', async (_, failure, notice) => {
       vi.spyOn(console, 'error').mockImplementation(() => {})
-      const id = 'f'.repeat(64), urlId = 'f'.repeat(32)
+      const id = 'f'.repeat(64), urlId = 'f'.repeat(22)
       window.history.replaceState(null, '', '#share=k3y')
       const openWorkspace = vi.fn<(id: string, shareKey?: string) => RpcStub<Overseer>>()
         .mockReturnValueOnce(failingOverseer(failure))
@@ -438,7 +438,7 @@ describe('useWorkspaceOpen', () => {
       window.history.replaceState(null, '', '#share=k3y')
       const openWorkspace = vi.fn<(id: string, shareKey?: string) => RpcStub<Overseer>>(() =>
         failingOverseer(createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied)))
-      await render({ target: { workspace: '9'.repeat(32) }, authenticatedApi: { openWorkspace } as unknown as RpcStub<AuthenticatedApi> })
+      await render({ target: { workspace: '9'.repeat(22) }, authenticatedApi: { openWorkspace } as unknown as RpcStub<AuthenticatedApi> })
       const tryAgain = [...container!.querySelectorAll('button')].find(button => button.textContent === 'Try again')!
       await act(async () => tryAgain.click())
       expect(openWorkspace.mock.calls.map(([, shareKey]) => shareKey)).toEqual(['k3y', undefined])

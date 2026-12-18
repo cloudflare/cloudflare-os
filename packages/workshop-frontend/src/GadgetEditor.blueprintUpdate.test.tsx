@@ -445,7 +445,7 @@ describe('GadgetEditor, opening a chat from a notification', () => {
 
   it('waits for the workspace an address names by a url id it has yet to learn', async () => {
     mocks.navigate.mockClear()
-    mocks.workspaceUrlId = 'a'.repeat(32)
+    mocks.workspaceUrlId = 'a'.repeat(22)
     mocks.search = { chat: 3, showChat: true }
     try {
       await openEditor('desktop')

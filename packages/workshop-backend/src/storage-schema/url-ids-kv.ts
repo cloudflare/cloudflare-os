@@ -22,11 +22,25 @@
  */
 const URL_ID_CACHE_TTL = 60;
 
-/** A new url id: 128 random bits, as hex. */
+// A url id's characters (see isUrlId() in workshop-shared): base62, which a link carries as it is.
+const URL_ID_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+const URL_ID_LENGTH = 22;
+
+/**
+ * A new url id: 22 characters, each drawn evenly from URL_ID_ALPHABET, so about 131 random bits.
+ * A random byte below 248, the largest multiple of 62 a byte holds, picks a character; any
+ * other is passed over, as taking it modulo 62 would favor the first characters.
+ */
 export function newUrlId(): string {
-  let bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return bytes.toHex();
+  let id = "";
+  let bytes = new Uint8Array(32);
+  while (id.length < URL_ID_LENGTH) {
+    crypto.getRandomValues(bytes);
+    for (let byte of bytes) {
+      if (byte < 248 && id.length < URL_ID_LENGTH) id += URL_ID_ALPHABET[byte % 62];
+    }
+  }
+  return id;
 }
 
 /** The id of the workspace `urlId` leads to, if it leads to one. */

@@ -83,11 +83,11 @@ describe('aside refs', () => {
   })
 
   it('finds the gadget a link page opens alone by its url id, and only on a link page', () => {
-    const urlId = '0123456789abcdef0123456789abcdef'
+    const urlId = '0123456789abcdefABCDEF'
     expect(gadgetLinkOfPath(`/gadget/${urlId}`)).toBe(urlId)
     expect(gadgetLinkOfPath(`/gadget/${urlId}/`)).toBe(urlId)
     // Anything else there is no url id, and is the old app's workspace.
-    for (const id of ['ws1', 'ws1-3', urlId.repeat(2), urlId.toUpperCase(), `${urlId}0`, urlId.slice(1)]) {
+    for (const id of ['ws1', 'ws1-3', urlId.repeat(2), `${urlId.slice(1)}_`, `${urlId}0`, urlId.slice(1)]) {
       expect(gadgetLinkOfPath(`/gadget/${id}`)).toBeUndefined()
     }
     expect(gadgetLinkOfPath(`/app/${urlId}`)).toBeUndefined()

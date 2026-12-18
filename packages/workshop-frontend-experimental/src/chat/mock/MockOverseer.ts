@@ -370,7 +370,7 @@ export class MockOverseer {
   #gadgetSummary(id: number) {
     const upstream = this.#templateUpdate ? { upstream: { blueprintId: TEMPLATE.id, commitId: TEMPLATE_TAKEN } } : {}
     // Its link id is a url id, as a real one's is, so that a link copied to it is read as one.
-    return { id, urlId: id.toString(16).padStart(32, '0'), type: 'gadget', title: this.#gadgets.get(id)?.title ?? 'Q3 platform review', commitId: this.#head(id), ...upstream } as const
+    return { id, urlId: id.toString(16).padStart(22, '0'), type: 'gadget', title: this.#gadgets.get(id)?.title ?? 'Q3 platform review', commitId: this.#head(id), ...upstream } as const
   }
 
   // Each time a gadget's code was kept, oldest first: the history every gadget has, then its own.

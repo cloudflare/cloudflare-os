@@ -144,7 +144,7 @@ const METADATA = { id: 'trip-planner', title: 'Trip planner' } as WorkspaceMetad
 const WORKSPACE_URL = `${window.location.origin}/workspace/trip-planner`
 // Gadget id 0 catches code that tests the id for truthiness instead of presence. Links name the
 // gadget by its url id alone, never its WorkpieceId or its workspace.
-const GADGET_URL_ID = '5f0c2a9e'.repeat(4)
+const GADGET_URL_ID = '5f0c2a9eQ3xT7kLm9pRw2Z'
 const GADGET_TARGET: ShareTarget = { kind: 'gadget', gadgetId: 0, urlId: GADGET_URL_ID, title: 'Itinerary' }
 const GADGET_URL = `${window.location.origin}/gadget/${GADGET_URL_ID}`
 

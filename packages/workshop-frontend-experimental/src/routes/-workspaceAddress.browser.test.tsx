@@ -10,7 +10,7 @@ import { routeTree } from '../routeTree.gen'
 const hex = (digits: number) => Array.from(crypto.getRandomValues(new Uint8Array(digits / 2)), (byte) => byte.toString(16).padStart(2, '0')).join('')
 
 // A workspace this browser has never seen, which what it learns of is kept by: its id, and what its address names it by.
-const workspace = () => ({ id: hex(64), urlId: hex(32) })
+const workspace = () => ({ id: hex(64), urlId: hex(22) })
 
 const opened = async (href: string) => {
   const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: [href] }) })
@@ -70,7 +70,7 @@ describe('a workspace’s address', () => {
   })
 
   it('goes on from a url id an address spells with an escape, which the router reads as the same', async () => {
-    const id = hex(64), urlId = `a${hex(32).slice(1)}`
+    const id = hex(64), urlId = `a${hex(22).slice(1)}`
     const router = await opened(`/workspace/%61${urlId.slice(1)}/chat/5?open=file-a`)
     expect(at(router).params).toEqual({ workspaceId: urlId, chatId: 5 })
     rememberWorkspaceUrlId(id, urlId)

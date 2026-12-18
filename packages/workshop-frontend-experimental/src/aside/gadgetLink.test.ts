@@ -3,7 +3,7 @@ import type { RpcStub } from 'capnweb'
 import type { AuthenticatedApi, GadgetSummary, WorkpieceSummary, WorkpiecesSubscriber } from '@gadgets/workshop-shared/api'
 import { findGadget, overseerFor } from './gadgetLink'
 
-const URL_ID = '0123456789abcdef0123456789abcdef'
+const URL_ID = '0123456789abcdefABCDEF'
 const gadget = (id: number, urlId: string, title = 'Budget'): GadgetSummary => ({ id, urlId, type: 'gadget', title, commitId: 'c' })
 
 // A session listing `listed`, as `subscribeToWorkpieces()` does: each, then ready. Says once its subscription is let go.
@@ -34,8 +34,8 @@ describe('a link to one gadget', () => {
 
 describe('finding a gadget in a listing', () => {
   it('takes it as the listing has it once it is all there, lets the listing go, and leaves out one removed meanwhile', async () => {
-    const listing = session([gadget(7, URL_ID), gadget(8, 'a'.repeat(32))])
-    expect(await findGadget(listing, ({ id }) => id === 8)).toEqual(gadget(8, 'a'.repeat(32)))
+    const listing = session([gadget(7, URL_ID), gadget(8, 'a'.repeat(22))])
+    expect(await findGadget(listing, ({ id }) => id === 8)).toEqual(gadget(8, 'a'.repeat(22)))
     expect(listing.released).toHaveBeenCalled()
     const removing = {
       subscribeToWorkpieces: async (subscriber: unknown) => {

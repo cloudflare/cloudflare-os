@@ -149,7 +149,7 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
     }),
     // Lists the checklist, whose link id its link names it by.
     subscribeToWorkpieces: (subscriber: WorkpiecesSubscriber) => later(() => {
-      void subscriber.entry({ ...CHECKLIST, urlId: '7c0ffee07c0ffee07c0ffee07c0ffee0', type: 'gadget' })
+      void subscriber.entry({ ...CHECKLIST, urlId: '7c0ffee07C0FFEE07c0ffe', type: 'gadget' })
       void subscriber.ready()
       return { [Symbol.dispose]: () => {} }
     }),

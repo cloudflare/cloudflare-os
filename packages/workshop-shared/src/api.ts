@@ -789,11 +789,12 @@ function codedErrorFamily<Code extends string>(messages: Record<Code, string>) {
 
 /**
  * Whether `id` is a url id: what an address names a workspace (WorkspaceMetadata.urlId) or a
- * gadget (GadgetSummary.urlId) by, 32 lowercase hex digits. A workspace's own id is longer, so
- * either can be told from the other where both are taken (see AuthenticatedApi.openWorkspace()).
+ * gadget (GadgetSummary.urlId) by, 22 base62 characters (letters of either case and digits). A
+ * workspace's own id is 64 hex digits, so either can be told from the other where both are taken
+ * (see AuthenticatedApi.openWorkspace()).
  */
 export function isUrlId(id: string): boolean {
-  return /^[0-9a-f]{32}$/.test(id);
+  return /^[0-9A-Za-z]{22}$/.test(id);
 }
 
 /** Stable error codes attached to expected failures from `AuthenticatedApi.openWorkspace()`. */
@@ -5620,7 +5621,7 @@ export type WorkspaceMetadata = {
 
   /**
    * The workspace's id in its address (`/workspace/<urlId>`), which
-   * AuthenticatedApi.openWorkspace() takes in place of `id`: 32 random hex digits (see
+   * AuthenticatedApi.openWorkspace() takes in place of `id`: 22 random base62 characters (see
    * isUrlId()), fixed for its life. Told only to a "build" session, and only once the address
    * can find the workspace by it, which for a moment, or after a failure, it may not yet (a
    * session open by then is told through Overseer.subscribeToMetadata()): one that only uses
@@ -9357,10 +9358,10 @@ export type WorkpieceSummary = GadgetSummary | WorktreeSummary;
 export type GadgetSummary = {
   id: WorkpieceId;
   /**
-   * The gadget's id in links to it (see AuthenticatedApi.openGadget()): 32 random hex digits (see
-   * isUrlId()), fixed for its life, which name it by themselves, so a link reveals nothing of its
-   * workspace or of how many gadgets that holds. Not a credential: whoever opens a link still
-   * needs a grant of the gadget.
+   * The gadget's id in links to it (see AuthenticatedApi.openGadget()): 22 random base62
+   * characters (see isUrlId()), fixed for its life, which name it by themselves, so a link
+   * reveals nothing of its workspace or of how many gadgets that holds. Not a credential: whoever
+   * opens a link still needs a grant of the gadget.
    */
   urlId: string;
   type: "gadget";

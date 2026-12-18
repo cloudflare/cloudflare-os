@@ -72,9 +72,9 @@ describe('LiveWorkspace', () => {
     new LiveWorkspace(workspace.open, (fields) => changes.push(fields), (urlId) => urlIds.push(urlId)).start()
 
     workspace.latest().callback!(metadata({ role: 'use' }))
-    workspace.latest().callback!(metadata({ urlId: '0123456789abcdef0123456789abcdef' }))
+    workspace.latest().callback!(metadata({ urlId: '0123456789abcdefABCDEF' }))
 
-    expect(urlIds).toEqual(['0123456789abcdef0123456789abcdef'])
+    expect(urlIds).toEqual(['0123456789abcdefABCDEF'])
     expect(changes.every((fields) => !('urlId' in fields))).toBe(true)
   })
 

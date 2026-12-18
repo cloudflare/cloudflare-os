@@ -221,7 +221,7 @@ describe("a workspace's url ids", () => {
       using _client = await open();
       // An entry of URL_IDS that leads here for a url id the workspace doesn't go by, as one
       // left behind would.
-      let refusal = await open({workspace: "0".repeat(32)}).then(() => null, (error: unknown) => error);
+      let refusal = await open({workspace: "0".repeat(22)}).then(() => null, (error: unknown) => error);
       expect(getOpenWorkspaceErrorCode(refusal)).toBe(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
     });
   });

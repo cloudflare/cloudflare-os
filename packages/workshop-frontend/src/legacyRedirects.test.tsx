@@ -23,7 +23,7 @@ import { rememberWorkspaceUrlId } from "./workspaceUrlIds";
 // jsdom doesn't implement scrolling; the router's hash scroll restoration calls it on mount.
 window.scrollTo = () => {};
 
-const URL_ID = "0123456789abcdef0123456789abcdef";
+const URL_ID = "0123456789abcdefABCDEF";
 
 // Exercises the real route module (routes/gadget.$id.tsx) against a stub /workspace/$id target,
 // the same way routeTree.gen.ts wires it into the app's router. Its component is stubbed to
@@ -112,7 +112,7 @@ describe("/gadget/ and /workspace/ addresses", () => {
   });
 
   it("writes a workspace's address with its url id once known, whichever name it was given", async () => {
-    const id = "a".repeat(64), urlId = "b".repeat(32);
+    const id = "a".repeat(64), urlId = "b".repeat(22);
     const router = await renderAt(`/workspace/${id}?chat=5&w=0#fullscreen`, true);
     // Not known yet: the address is left as it was opened.
     expect(router.state.location.pathname).toBe(`/workspace/${id}`);
@@ -132,7 +132,7 @@ describe("/gadget/ and /workspace/ addresses", () => {
   });
 
   it("sends a legacy /gadget/ address of a workspace with a known url id to that", async () => {
-    const id = "c".repeat(64), urlId = "d".repeat(32);
+    const id = "c".repeat(64), urlId = "d".repeat(22);
     rememberWorkspaceUrlId(id, urlId);
     const router = await renderAt(`/gadget/${id}?chat=5`, true);
     expect(router.state.location.pathname).toBe(`/workspace/${urlId}`);

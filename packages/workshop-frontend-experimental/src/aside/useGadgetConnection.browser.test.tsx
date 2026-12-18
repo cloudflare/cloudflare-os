@@ -88,7 +88,7 @@ describe('a page asking to show one of its runs', () => {
   })
 })
 
-const URL_ID = '0123456789abcdef0123456789abcdef'
+const URL_ID = '0123456789abcdefABCDEF'
 
 const LinkedProbe = () => {
   useGadgetConnection({ workspaceId: 'w1', workpieceId: 7, type: 'gadget', urlId: URL_ID }, { onEscape: () => {}, onOpenAgentChat: () => {} })

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const WORKSPACE = 'a'.repeat(64)
-const URL_ID = '0123456789abcdef0123456789abcdef'
+const URL_ID = '0123456789abcdefABCDEF'
 
 let store: Map<string, string>
 
@@ -32,7 +32,7 @@ describe('workspace url ids', () => {
   it('knows nothing of a url id it was never told, and names a workspace by its id until it is', async () => {
     const { rememberWorkspaceUrlId, workspaceAddressOf, workspaceIdOf } = await loaded()
     rememberWorkspaceUrlId(WORKSPACE, URL_ID)
-    expect(workspaceIdOf('f'.repeat(32))).toBeUndefined()
+    expect(workspaceIdOf('f'.repeat(22))).toBeUndefined()
     expect(workspaceAddressOf('b'.repeat(64))).toBe('b'.repeat(64))
     // What is no url id names no workspace by one.
     rememberWorkspaceUrlId('b'.repeat(64), 'not-a-url-id')
@@ -57,7 +57,7 @@ describe('workspace url ids', () => {
     rememberWorkspaceUrlId(WORKSPACE, URL_ID)
     expect(learned).toHaveBeenCalledOnce()
     stop()
-    rememberWorkspaceUrlId('b'.repeat(64), 'f'.repeat(32))
+    rememberWorkspaceUrlId('b'.repeat(64), 'f'.repeat(22))
     expect(learned).toHaveBeenCalledOnce()
   })
 })

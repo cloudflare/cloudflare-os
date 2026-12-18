@@ -8,7 +8,7 @@ import { createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, type WorkpieceSum
 import { ApiContext, type ApiSession } from '@/rpc/ApiContext'
 import { useGadgetLink, type GadgetLinkState } from './useGadgetLink'
 
-const URL_ID = '0123456789abcdef0123456789abcdef'
+const URL_ID = '0123456789abcdefABCDEF'
 const BUDGET: WorkpieceSummary = { id: 7, urlId: URL_ID, type: 'gadget', title: 'Budget', commitId: 'c' }
 
 let container: HTMLDivElement
@@ -68,7 +68,7 @@ const mount = async (...sessions: object[]) => {
 describe('a link page', () => {
   it('finds the gadget, and the workspace it is of, through its link alone, and lets the session go', async () => {
     const disposed = vi.fn<() => void>()
-    const api = await mount(sessionOf([{ ...BUDGET, id: 3, urlId: 'f'.repeat(32) }, BUDGET], disposed))
+    const api = await mount(sessionOf([{ ...BUDGET, id: 3, urlId: 'f'.repeat(22) }, BUDGET], disposed))
     expect(seen()).toEqual({ status: 'found', workspaceId: 'w1', gadget: BUDGET })
     expect(api.openGadget).toHaveBeenCalledExactlyOnceWith(URL_ID)
     expect(api.openWorkspace).not.toHaveBeenCalled()

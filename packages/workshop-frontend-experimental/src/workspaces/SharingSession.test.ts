@@ -61,7 +61,7 @@ const fakeOverseer = ({ collaborators = [] as CollaboratorInfo[], own = undefine
 }
 
 const PAGE = 'https://os.example/workspace/ws'
-const URL_ID = '0123456789abcdef0123456789abcdef'
+const URL_ID = '0123456789abcdefABCDEF'
 const WHOLE: ShareTarget = { kind: 'workspace' }
 const BUDGET: ShareTarget = { kind: 'gadget', gadgetId: 3, title: 'Budget' }
 const sharing = (overseer: SharingOverseer, target: ShareTarget = WHOLE): SharingSource => ({

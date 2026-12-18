@@ -621,7 +621,7 @@ it.concurrent("openGadget opens one gadget alone, verified for it rather than th
   await expect(unheld.getGadget(readerId)).rejects.toThrow(`No such gadget: ${readerId}`);
 
   // A link naming no gadget anywhere leads to no workspace, and fails as a missing one does.
-  await expect(openRefusal(member.api.openGadget("0".repeat(32))))
+  await expect(openRefusal(member.api.openGadget("0".repeat(22))))
       .resolves.toBe(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
 
   // Snapshots are scoped alike: given a view of the reader too, the page's session still opens

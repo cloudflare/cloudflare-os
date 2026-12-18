@@ -55,7 +55,7 @@ const mount = async (urlId: string, ...sessions: object[]) => {
 
 describe('a workspace’s page whose address names it by a url id this browser is yet to learn', () => {
   it('opens the workspace by it once, to find which it is, lets the session go, and knows from then on', async () => {
-    const [id, urlId] = [hex(64), hex(32)]
+    const [id, urlId] = [hex(64), hex(22)]
     const disposed = vi.fn<() => void>()
     const openWorkspace = await mount(urlId, sessionOf(id, disposed))
     expect(seen()).toEqual({ status: 'found', workspaceId: id })
@@ -65,7 +65,7 @@ describe('a workspace’s page whose address names it by a url id this browser i
   })
 
   it('says an address that finds nothing is gone, and opens it afresh on trying again, as one just made is found a moment later', async () => {
-    const [id, urlId] = [hex(64), hex(32)]
+    const [id, urlId] = [hex(64), hex(22)]
     const openWorkspace = await mount(urlId, unfound(), sessionOf(id))
     expect(seen()).toMatchObject({ status: 'failed', reason: 'gone' })
     expect(workspaceIdOf(urlId)).toBeUndefined()
@@ -75,7 +75,7 @@ describe('a workspace’s page whose address names it by a url id this browser i
   })
 
   it('opens nothing where a shared link’s key already opened it, which said which it is', async () => {
-    const [id, urlId] = [hex(64), hex(32)]
+    const [id, urlId] = [hex(64), hex(22)]
     rememberWorkspaceUrlId(id, urlId)
     const openWorkspace = await mount(urlId)
     expect(seen()).toEqual({ status: 'found', workspaceId: id })
