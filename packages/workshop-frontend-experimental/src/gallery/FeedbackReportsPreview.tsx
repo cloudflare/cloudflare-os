@@ -7,7 +7,6 @@ import { FeedbackThread } from '@/blocks/FeedbackThread'
 import type { FeedbackPillReport } from '@/blocks/FeedbackReportPills'
 import { FEEDBACK_STATUS_NAMES } from '@/blocks/feedbackLabels'
 import { ReportFeedbackDialog, type ReportDraft, type ReportFeedbackDialogProps } from '@/blocks/ReportFeedbackDialog'
-import { WorkspaceMoreMenu } from '@/blocks/WorkspaceMoreMenu'
 import { Button, ListGroup, Tag } from '@gadgets/ui'
 import { useReport } from './previewState'
 import { Section } from './Section'
@@ -70,9 +69,6 @@ export const ReportFeedbackPreview = () => {
   const chosen = shown && REPORT_CASES[shown.key]
   return (
     <>
-      <Section title="WorkspaceMoreMenu (Report feedback, after its mute and before taking it out of the list)">
-        <WorkspaceMoreMenu title="Q3 platform review" href="#q3" removal={{ kind: 'delete', onSelect: () => {} }} onReportFeedback={() => ask('owner')} />
-      </Section>
       <Section title="ReportFeedbackDialog (the feedback, up to five images captured, picked, pasted or dropped, what admins may read of content with it, and the reporter’s earlier reports about the workspace as pills, which open in another tab while there is a draft; held while it is sent, then filed, with what did not go with it)">
         {Object.entries(REPORT_CASES).map(([key, { label }]) => <Button key={key} onClick={() => ask(key)}>{label}</Button>)}
         <p role="status" className="w-full text-sm text-kumo-subtle">{report}</p>

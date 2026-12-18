@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Switch, useKumoToastManager } from '@cloudflare/kumo'
 import { CaretRight, Check, Eye, Lightning, ShieldCheck } from '@phosphor-icons/react'
 import { RpcStub } from 'capnweb'
@@ -16,6 +16,7 @@ import { useAvatar } from './useAvatar'
 import { useVendorBranding } from './useVendorBranding'
 import { useResolveAction } from './useResolveAction'
 import { safeExternalUrl } from './utils/safeExternalUrl'
+import { renderActionCardFor } from './features/approvals/ActionCardPreview'
 import { ReviewRequest } from './features/approvals/ReviewRequest'
 import { ActionFields, entryFields } from './components/ActionFields'
 import { StagedChangesBar } from './features/approvals/StagedChangesBar'
@@ -169,6 +170,7 @@ export default function Activity({
   const [processingActions, setProcessingActions] = useState<Set<number>>(new Set())
   const [togglingHooks, setTogglingHooks] = useState<Set<number>>(new Set())
   const [expandedActionId, setExpandedActionId] = useState<number | null>(null)
+  const loadActionCard = useCallback((actionId: number) => renderActionCardFor(overseer, actionId), [overseer])
 
   const toasts = useKumoToastManager()
 
@@ -291,6 +293,7 @@ export default function Activity({
                     expanded={expandedActionId === record.id}
                     processing={processingActions.has(record.id)}
                     onToggle={() => toggleExpanded(record.id)}
+                    loadActionCard={loadActionCard}
                     decide={{ onReject: () => void resolveAction(record, 'deny') }}
                   />
                 </div>
@@ -334,6 +337,7 @@ export default function Activity({
                         expanded={expandedActionId === record.id}
                         processing={processingActions.has(record.id)}
                         onToggle={() => toggleExpanded(record.id)}
+                        loadActionCard={loadActionCard}
                         decide={{ onReject: () => void resolveAction(record, 'deny') }}
                       />
                     </div>

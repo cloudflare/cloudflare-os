@@ -51,6 +51,7 @@ export class LiveWorkspace {
   constructor(
     private readonly open: () => MetadataOverseer,
     private readonly onChange: (fields: LiveWorkspaceFields) => void,
+    private readonly onDisconnect?: () => void,
   ) {}
 
   start() {
@@ -74,6 +75,7 @@ export class LiveWorkspace {
       // Once for each connection, whichever says so first.
       if (run !== this.#run || this.#overseer !== overseer) return
       this.#release()
+      this.onDisconnect?.()
       const delay = this.#retryDelay || RETRY_DELAY.first
       this.#retryDelay = Math.min(delay * 2, RETRY_DELAY.most)
       this.#retry = setTimeout(() => {

@@ -12,6 +12,10 @@
     "./hierarchical-list": {
       "types": "./src/HierarchicalList/index.ts",
       "import": "./src/HierarchicalList/index.ts"
+    },
+    "./action-card-frame": {
+      "types": "./src/ActionCardFrame.tsx",
+      "import": "./src/ActionCardFrame.tsx"
     }
   },
   "scripts": {

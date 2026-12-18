@@ -28,6 +28,8 @@ export type ListToolbarProps = ListControls & {
    * such as tabs (`Tabs`' `end`), which it fills the rest of.
    */
   inline?: boolean
+  /** Show explicit text labels on Sort and Filter controls instead of icon-only buttons. */
+  labeled?: boolean
 }
 
 // Under the list the controls float over it as it scrolls by, so each is lifted off it by a shadow,
@@ -44,7 +46,7 @@ const NARROWED = "after:absolute after:top-0 after:right-0 after:size-2.5 after:
  * alternatives by, and says how many of them are on; then each of the list's own choices
  * (`choices`), one of a few under its name. Clearing them all sets those back too.
  */
-const FilterMenu = ({ value, options, facetMenus = {}, choices = [], onChange, side, className }: NonNullable<ListControls['filter']> & { side: 'top' | 'bottom'; className?: string }) => {
+const FilterMenu = ({ value, options, facetMenus = {}, choices = [], onChange, side, labeled = false, className }: NonNullable<ListControls['filter']> & { side: 'top' | 'bottom'; labeled?: boolean; className?: string }) => {
   const set = (id: string, on: boolean) => onChange(on ? [...value, id] : value.filter((other) => other !== id))
   const count = value.length + choices.filter((choice) => choice.value !== choice.default).length
   const clear = () => {
@@ -56,11 +58,29 @@ const FilterMenu = ({ value, options, facetMenus = {}, choices = [], onChange, s
     .map(([facet, label]) => ({ facet, label, options: options.filter((option) => option.facet === facet) }))
     .filter((menu) => menu.options.length > 0)
 
+  const trigger = labeled
+    ? {
+        icon: ListFilterIcon,
+        label: count > 0 ? `Filter · ${count}` : 'Filter',
+        caret: true,
+        // Drop the faint outer ring while filled so a lighter ring never halos a darker fill.
+        triggerVariant: (count > 0 ? 'ghost' : 'secondary') as 'ghost' | 'secondary',
+        triggerClassName: cn(
+          count > 0
+            ? 'bg-kumo-contrast/8 text-kumo-default not-data-disabled:hover:bg-kumo-contrast/12'
+            : 'text-kumo-subtle hover:text-kumo-default',
+          className,
+        ),
+      }
+    : {
+        icon: ListFilterIcon,
+        'aria-label': count > 0 ? `Filter (${count} on)` : 'Filter',
+        triggerClassName: cn(count > 0 && NARROWED, className),
+      }
+
   return (
     <DropdownMenu
-      icon={ListFilterIcon}
-      aria-label={count > 0 ? `Filter (${count} on)` : 'Filter'}
-      triggerClassName={cn(count > 0 && NARROWED, className)}
+      {...trigger}
       side={side}
       align="end"
       inPlace
@@ -113,10 +133,54 @@ const FilterMenu = ({ value, options, facetMenus = {}, choices = [], onChange, s
  * drawn only if given, so a list has the ones it has a use for. Over the list they are at its two
  * ends; under it (`at`), on a narrow screen, they are together in the middle.
  */
-export const ListToolbar = ({ noun, search, searchExpanded = false, searchAutoFocus = false, view, order, filter, action, at = 'top', inline = false }: ListToolbarProps) => {
+export const ListToolbar = ({ noun, search, searchExpanded = false, searchAutoFocus = false, view, order, filter, action, at = 'top', inline = false, labeled = false }: ListToolbarProps) => {
   const lifted = at === 'bottom' ? LIFTED : undefined
+  const currentOrderLabel = order?.options.find(({ id }) => id === order.value)?.label ?? 'Sort'
+
+  const sortControl = order && (
+    <DropdownMenu
+      {...(labeled
+        ? {
+            icon: SortByDown02Icon,
+            label: currentOrderLabel,
+            'aria-label': `${order.groups ? 'Group and sort' : 'Sort'}: ${currentOrderLabel}`,
+            caret: true,
+            triggerClassName: cn('text-kumo-subtle hover:text-kumo-default', lifted),
+          }
+        : {
+            icon: SortByDown02Icon,
+            'aria-label': order.groups ? 'Group and sort' : 'Sort',
+            triggerClassName: lifted,
+          })}
+      side={at}
+      align="end"
+      inPlace
+    >
+      {order.groups && (
+        <>
+          <DropdownMenu.Label>Group by</DropdownMenu.Label>
+          <DropdownMenu.RadioGroup value={order.groups.value} onValueChange={order.groups.onChange} aria-label="Group by">
+            {order.groups.options.map(({ id, label }) => <DropdownMenu.RadioItem key={id} value={id}>{label}</DropdownMenu.RadioItem>)}
+          </DropdownMenu.RadioGroup>
+          <DropdownMenu.Separator />
+        </>
+      )}
+      <DropdownMenu.Label>Sort by</DropdownMenu.Label>
+      <DropdownMenu.RadioGroup value={order.value} onValueChange={order.onChange} aria-label="Sort by">
+        {order.options.map(({ id, label }) => <DropdownMenu.RadioItem key={id} value={id}>{label}</DropdownMenu.RadioItem>)}
+      </DropdownMenu.RadioGroup>
+    </DropdownMenu>
+  )
+
+  const viewControl = view && (
+    // It shows the view it goes to, as the button of a thing to do.
+    view.value === 'list'
+      ? <Button icon={GridViewIcon} aria-label="Show as cards" title="Show as cards" className={cn(labeled && 'text-kumo-subtle hover:text-kumo-default', lifted)} onClick={() => view.onChange('cards')} />
+      : <Button icon={ViewAgendaIcon} aria-label="Show as a list" title="Show as a list" className={cn(labeled && 'text-kumo-subtle hover:text-kumo-default', lifted)} onClick={() => view.onChange('list')} />
+  )
+
   return (
-    <div className={cn('flex items-center gap-2', at === 'bottom' && 'justify-center', inline && 'flex-1')}>
+    <div className={cn('flex items-center', labeled ? 'gap-1.5' : 'gap-2', at === 'bottom' && 'justify-center', inline && 'flex-1')}>
       {search && (
         <SearchField
           value={search.value}
@@ -128,31 +192,20 @@ export const ListToolbar = ({ noun, search, searchExpanded = false, searchAutoFo
           className={cn(lifted, inline && 'ms-auto data-open:min-w-48')}
         />
       )}
-      <div className={cn('flex shrink-0 items-center gap-2', at === 'top' && !inline && 'ms-auto')}>
-        {view && (
-          // It shows the view it goes to, as the button of a thing to do.
-          view.value === 'list'
-            ? <Button icon={GridViewIcon} aria-label="Show as cards" title="Show as cards" className={lifted} onClick={() => view.onChange('cards')} />
-            : <Button icon={ViewAgendaIcon} aria-label="Show as a list" title="Show as a list" className={lifted} onClick={() => view.onChange('list')} />
+      <div className={cn('flex shrink-0 items-center', labeled ? 'gap-1.5' : 'gap-2', at === 'top' && !inline && 'ms-auto', inline && !search && 'ms-auto')}>
+        {labeled ? (
+          <>
+            {filter && <FilterMenu {...filter} side={at} labeled className={lifted} />}
+            {sortControl}
+            {viewControl}
+          </>
+        ) : (
+          <>
+            {viewControl}
+            {sortControl}
+            {filter && <FilterMenu {...filter} side={at} className={lifted} />}
+          </>
         )}
-        {order && (
-          <DropdownMenu icon={SortByDown02Icon} aria-label={order.groups ? 'Group and sort' : 'Sort'} triggerClassName={lifted} side={at} align="end" inPlace>
-            {order.groups && (
-              <>
-                <DropdownMenu.Label>Group by</DropdownMenu.Label>
-                <DropdownMenu.RadioGroup value={order.groups.value} onValueChange={order.groups.onChange} aria-label="Group by">
-                  {order.groups.options.map(({ id, label }) => <DropdownMenu.RadioItem key={id} value={id}>{label}</DropdownMenu.RadioItem>)}
-                </DropdownMenu.RadioGroup>
-                <DropdownMenu.Separator />
-              </>
-            )}
-            <DropdownMenu.Label>Sort by</DropdownMenu.Label>
-            <DropdownMenu.RadioGroup value={order.value} onValueChange={order.onChange} aria-label="Sort by">
-              {order.options.map(({ id, label }) => <DropdownMenu.RadioItem key={id} value={id}>{label}</DropdownMenu.RadioItem>)}
-            </DropdownMenu.RadioGroup>
-          </DropdownMenu>
-        )}
-        {filter && <FilterMenu {...filter} side={at} className={lifted} />}
         {/* The caller's, so lifted from around it: it is as round as a button is. */}
         {action && <span className={cn('flex rounded-full', lifted)}>{action}</span>}
       </div>

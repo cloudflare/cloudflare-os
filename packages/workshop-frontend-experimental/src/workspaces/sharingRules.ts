@@ -194,6 +194,8 @@ export type ProtectedResource = {
   service: { name: string; logoUrl?: string; color?: string }
   /** Shown in place of the service's name: what the admin connection asks of whoever is added. */
   detail?: string
+  /** The whole of what `detail` shortens, shown over it. */
+  detailInFull?: string
   needs: ObserverBindingNeed[]
 }
 

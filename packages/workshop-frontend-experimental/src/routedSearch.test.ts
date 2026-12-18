@@ -28,4 +28,12 @@ describe('the address’s search, as it is written', () => {
     expect(asRouted('42')).toBe('"42"')
     expect(asRouted('cell/B7')).toBe('cell/B7')
   })
+
+  it('preserves numeric or JSON-like search queries in q as strings', () => {
+    expect(stringifyRoutedSearch({ tab: 'automations', q: '2026' })).toBe('?tab=automations&q=%222026%22')
+    for (const query of ['2026', 'true', 'null', '007', 'budget']) {
+      const search: Record<string, unknown> = read(stringifyRoutedSearch({ tab: 'apps', q: query }))
+      expect(search.q).toBe(query)
+    }
+  })
 })

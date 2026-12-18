@@ -68,6 +68,32 @@ describe("independent creation and connection discovery", () => {
     expect(vendor.connectAccount).toHaveBeenCalledOnce();
   });
 
+  it("does not contact unrelated vendors for a scoped lookup", async () => {
+    const { inUser, vendor } = fixture();
+    expect(await inUser(user => user.listGatekeeperVendors({ vendorIds: [] }))).toEqual([]);
+    expect(await inUser(user => user.listGatekeeperVendors({ vendorIds: ["other"] }))).toEqual([]);
+    expect(vendor.getSupportedResources).not.toHaveBeenCalled();
+    expect(await inUser(user => user.listGatekeeperVendors({ vendorIds: ["example", "example"] })))
+      .toMatchObject([{ id: "example" }]);
+    expect(vendor.getSupportedResources).toHaveBeenCalledOnce();
+  });
+
+  it("isolates a failing vendor from healthy vendors in a batched lookup", async () => {
+    const { inUser, vendor } = fixture();
+    const result = await inUser(async user => {
+      (user as unknown as { vendors: Map<string, unknown> }).vendors.set("broken", {
+        describe: async () => { throw new Error("unavailable"); },
+        getSupportedResources: async () => { throw new Error("unavailable"); },
+      });
+      return await user.listGatekeeperVendors({ vendorIds: ["example", "broken"] });
+    });
+    expect(result).toMatchObject([
+      { id: "example", supportedResources: [CREATION] },
+      { id: "broken", unavailable: true, supportedResources: [] },
+    ]);
+    expect(vendor.getSupportedResources).toHaveBeenCalledOnce();
+  });
+
   it("keeps creation-only vendors visible without advertising an existing-resource picker", async () => {
     const { inUser } = fixture();
     expect(await inUser(user => user.listGatekeeperVendors())).toMatchObject([{

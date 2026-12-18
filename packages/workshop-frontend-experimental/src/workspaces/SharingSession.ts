@@ -1,11 +1,13 @@
 import type {
   AffectedCollaborator,
   AiChatMetadata,
+  CollaboratorGrant,
   CollaboratorInfo,
   GatekeeperClient,
   GatekeeperVendorInfo,
   ObserverBindingNeed,
   Overseer,
+  PreflightShareResult,
   WorkpieceId,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
@@ -15,6 +17,7 @@ type Calls =
   | 'getMetadata'
   | 'listCollaborators'
   | 'listObserverRequirements'
+  | 'preflightShare'
   | 'deleteChat'
   | 'addCollaborator'
   | 'previewRemoveCollaborator'
@@ -287,6 +290,11 @@ export class SharingSession {
     const removed = await this.#require().removeCollaborator(profileId, keep, this.#gadgetId())
     await this.#reloadPeople()
     return removed
+  }
+
+  /** Advisory pre-share access check for `recipientEmails` under `grant`. */
+  async preflightShare(recipientEmails: string[], grant: CollaboratorGrant): Promise<PreflightShareResult> {
+    return this.#require().preflightShare(recipientEmails, grant)
   }
 
   /**

@@ -192,7 +192,7 @@ within Analytics Engine's 250 points per invocation.
 | `gadgetRef` | `blob12` | `ws_<workspace>/<gadget>` for a gadget's or snapshot's open and its connections; empty when the id asked for is not a workpiece id |
 | `vendorId` | `blob13` | the connection's vendor |
 | `resourceType` | `blob14` | the connection's resource type id (`drive`, `drive-folder`, `drive-file`, …), `ambient` for an auto-provided singleton, or `legacy` for a connection created before resource types had stable ids |
-| `cause` | `blob15` | the step a connection failed at: `account_gone`, `account_invalid` (the account lookup threw), `add_observer_threw` (a refusal and an outage alike), `requirements_denied` or `requirements_check_failed` |
+| `cause` | `blob15` | the step a connection failed at: `account_gone`, `account_invalid` (the account lookup threw), `add_observer_threw` (a refusal and an outage alike, written only once a lost connection has also failed its one retry), `requirements_denied` or `requirements_check_failed` |
 | `disposition` | `blob16` | what became of a `connection.failed`: `refused` if it still failed when the open was refused, `repaired` if it passed a later pass (or left the open's scope). One still failing when an open ended in `error` is stale and not written |
 | `durationMs` | `double1` | an open's milliseconds, including the time its collaborator spent choosing accounts |
 | `present` | `double2` | 0 |

@@ -300,17 +300,23 @@ export const connectionsSeen = (chat: ChatOutline): number => {
  * own, the connection's. A file made in the chat has one only once it is saved, which the changes
  * made to it before never say; one file of a folder is not opened at its folder's.
  */
-export const drawnWith = (items: AsideItem[], connections: ReadonlyArray<Pick<ListedConnection, 'id' | 'url' | 'service'>> = []): AsideItem[] =>
+const connectionServiceOf = (listed: Pick<ListedConnection, 'service' | 'resourceIconUrl'>) =>
+  listed.service
+    ? { ...listed.service, logoUrl: listed.resourceIconUrl ?? listed.service.logoUrl }
+    : undefined
+
+export const drawnWith = (items: AsideItem[], connections: ReadonlyArray<Pick<ListedConnection, 'id' | 'url' | 'service' | 'resourceIconUrl'>> = []): AsideItem[] =>
   items.map((item) => {
     if (item.kind !== 'connection') return item
     const listed = connections.find(({ id }) => id === item.connection.gatekeeperId)
     if (!listed) return item
     const url = item.connection.url ?? (item.connection.item === undefined ? listed.url : undefined)
-    return listed.service || url !== item.connection.url ? { ...item, connection: { ...item.connection, url, service: listed.service ?? item.connection.service } } : item
+    const service = connectionServiceOf(listed)
+    return service || url !== item.connection.url ? { ...item, connection: { ...item.connection, url, service: service ?? item.connection.service } } : item
   })
 
 /** A connection of a workspace to one of its services, as what is needed to describe it. */
-export type ListedConnection = Pick<AsideConnection, 'url' | 'service'> & { id: number; title: string }
+export type ListedConnection = Pick<AsideConnection, 'url' | 'service'> & { id: number; title: string; resourceIconUrl?: string }
 
 /**
  * Each of a workspace's connections, as a whole, as what describes it once it is shown beside a
@@ -319,11 +325,11 @@ export type ListedConnection = Pick<AsideConnection, 'url' | 'service'> & { id: 
  * `branch` is the chat, where it holds its changes on a branch of its own (`AsideConnection.chatId`).
  */
 export const connectionItems = (workspaceId: string, connections: readonly ListedConnection[], branch?: number): AsideItem[] =>
-  connections.map(({ id, title, url, service }) => ({
-    key: formatAsideRef({ kind: 'connection', gatekeeperId: id }),
-    title: title || 'Connection',
+  connections.map((connection) => ({
+    key: formatAsideRef({ kind: 'connection', gatekeeperId: connection.id }),
+    title: connection.title || 'Connection',
     kind: 'connection',
-    connection: { workspaceId, gatekeeperId: id, url, service, chatId: branch },
+    connection: { workspaceId, gatekeeperId: connection.id, url: connection.url, service: connectionServiceOf(connection), chatId: branch },
   }))
 
 /**

@@ -16,6 +16,7 @@ import {
   type AdminWorkspaceAccess, type AdminWorkspaceDescription, type AdminWorkspaceDiagnostics,
   type AdminWorkspaceMethod, type AdminWorkspaceView, type AdminWriteAction, type AdminWriteArgs,
   type AdminWriteRecord, type ObserverBindingPathStep,
+  type PreflightConnectionReport, type PreflightResult, type PreflightShareResult,
   type AgentSpawnerEnvEntry, type AgentSpawnerInfo,
   type ChatAccessRequirement, type ChatAttachmentInfo, type ChatListOptions, type WaitingAsk, type WorkspaceSummary,
   type AdminGrantRecord, type FeedbackReportContext,
@@ -24,7 +25,7 @@ import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeC
   MAX_CODE_CHANGE_SIZE, transformCodeChange, validateCodeChangeContent, validateCodeChangeSchema,
   isGitlinkRef, requireTextFiles, submoduleMessage, type BytesRef, type FileContent,
   type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
-import { type AgentCatalog, type ApplyActionsResult, type BranchId, type BranchView, Gatekeeper, GatekeeperUserVerifier, HookInitiator, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, VendorDescription, SupportedResource, resolveRequestedResource, matchesResourceUrlPattern, HookController, HookDescription, ActionKind, GitCache, GitPullHints, type GitPullTransfer, type GitShallowInfo, getResourceTypeId, MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
+import { type AgentCatalog, type ApplyActionsResult, type BranchId, type BranchView, findResourceType, Gatekeeper, GatekeeperUserVerifier, HookInitiator, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, VendorDescription, SupportedResource, resolveRequestedResource, matchesResourceUrlPattern, HookController, HookDescription, ActionKind, GitCache, GitPullHints, type GitPullTransfer, type GitShallowInfo, getResourceTypeId, MAX_BUFFERED_BLOB_SIZE } from "@gadgets/workshop-shared/gatekeeper";
 import {
   DurableObject, WorkerEntrypoint, RpcStub as NativeRpcStub,
   RpcTarget as NativeRpcTarget, restore,
@@ -149,6 +150,8 @@ import type { ProductAnalyticsConnectionType, ProductAnalyticsGadgetInput } from
 import { checkUsageAndBalance } from "./ai-gateway-billing/limits/usage-checker";
 import { normalizeAgentCatalog } from "./agent-catalog";
 import { refreshCachedBalance } from "./ai-gateway-billing/cloudflare/connection-service";
+import { mapLimit } from "@gadgets/gatekeeper-kit/observers";
+import { preflightMatcher } from "./share-preflight.js";
 import {
   SharingManager, SharingCaller, accessIncludesGadget, accessIncludesLiveGadget,
   type UnredeemedShareKey,
@@ -160,7 +163,10 @@ import { AutoApprovalDrainer, type ApplyItem } from "./auto-approval";
 import { collectSlashCommands, invokeSlashCommand } from "./slash-commands";
 import { createWorkshopLogger, obsContext } from "./observability";
 import { traceAgentTurn, traceToolApproval } from "./agent-tracing";
-import { isLoopLimitError, retryOnDoReset, shouldRetryAfterReset, wrapDoStubForTelemetry } from "./do-retry";
+import {
+  isDoResetError, isLoopLimitError, isUnansweredDoCall, retryOnDoReset, shouldRetryAfterReset,
+  wrapDoStubForTelemetry,
+} from "./do-retry";
 import type { ChatMode, CreationApproval, GadgetExportFormat, MergeChangesOptions } from "@gadgets/workshop-shared/api";
 import {
   assertChatAttachmentSize,
@@ -214,15 +220,22 @@ function sameChatFanoutStart(left: ChatFanoutStart, right: ChatFanoutStart): boo
     left.headState === right.headState;
 }
 
-// `request`, rejected with `message` if it has not settled within two seconds.
-async function boundedUserUpdate<T>(request: Promise<T>,
-                                    message = "User DO handoff timed out."): Promise<T> {
+// `request`, rejected with `message` if it has not settled within `timeoutMs`.
+// Uses explicit `clearTimeout` rather than `AbortSignal.timeout`, which leaves timers alive
+// after success and delays Durable Object eviction.
+async function withTimeout<T>(request: Promise<T>, timeoutMs: number, message: string): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([request, new Promise<never>((_, reject) => {
-      timeout = setTimeout(() => reject(new Error(message)), 2_000);
+      timeout = setTimeout(() => reject(new Error(message)), timeoutMs);
     })]);
   } finally { clearTimeout(timeout); }
+}
+
+// `request`, rejected with `message` if it has not settled within two seconds.
+function boundedUserUpdate<T>(request: Promise<T>,
+                              message = "User DO handoff timed out."): Promise<T> {
+  return withTimeout(request, 2_000, message);
 }
 
 /**
@@ -7946,12 +7959,18 @@ class OverseerImpl implements AgentHooks {
   // gatekeeper double-applying an action (the DO's input gate is open across the apply await).
   async drainAutoApprovals(gatekeeperId: number): Promise<void> {
     if (!this.#owner) {
+      let ownerId = this.ownerId;
+      let owner;
       try {
-        this.#owner = await retryOnDoReset(() => this.ownerUserDo().whoami(), this.logger);
+        owner = await retryOnDoReset(() => this.ownerUserDo().whoami(), this.logger);
       } catch (error) {
         this.logger.error("auto-approval failed", {event: "auto.approval.failed", error});
         return;
       }
+      // The workspace changed hands while its owner was asked: the answer is its last owner's,
+      // whom nothing applies as now. Asked again.
+      if (this.ownerId !== ownerId) return this.drainAutoApprovals(gatekeeperId);
+      this.#owner = owner;
     }
     return this.#autoApprovalDrainer.drain(gatekeeperId);
   }
@@ -8209,10 +8228,8 @@ class OverseerImpl implements AgentHooks {
   // claimDecision).
   //
   // What storage cannot roll back (a hook's disable at its gatekeeper, the connection's facet,
-  // what sessions are told) is passed to `effect`, which runs it at once unless the caller holds
-  // it until a transaction this runs in has committed (see completeTransfer()).
-  removeGatekeeper(id: number, resolvedBy?: AiChatAuthorInfo,
-      effect: (run: () => void) => void = run => run()) {
+  // what sessions are told) goes through #effect().
+  removeGatekeeper(id: number, resolvedBy?: AiChatAuthorInfo) {
     let queued = Array.from(this.storage.actions.pendingByGatekeeper.get(id));
     if (resolvedBy && queued.some(action => this.#deciding.has(action.id))) {
       throw new Error("A decision on one of this connection's requests is still in progress. " +
@@ -8245,7 +8262,7 @@ class OverseerImpl implements AgentHooks {
       if (hook.gatekeeperId !== id) continue;
       this.storage.boundHooks.delete(hook.id);
       stampBindHookAction(this.storage, hook.actionId, false, {clearHookId: true});
-      effect(() => {
+      this.#effect(() => {
         this.sessionWatchers.end(`hook:${hook.id}`);
         if (!hook.enabled) return;
         this.ctx.waitUntil(hook.controller.disable().catch(error => {
@@ -8257,7 +8274,7 @@ class OverseerImpl implements AgentHooks {
     }
 
     this.storage.gatekeepers.delete(id);
-    effect(() => {
+    this.#effect(() => {
       this.ctx.facets.delete(`gatekeeper${id}`);
       this.sessionWatchers.end(`gatekeeper:${id}`);
       this.#rebroadcastChatMeta(affectedChats);
@@ -9793,12 +9810,20 @@ class OverseerImpl implements AgentHooks {
         .filter(record => record.type === "gadget")  // worktrees have no facet to restart
         .map(gadget => gadget.id);
     for (let id of ids) {
-      this.ctx.facets.abort(this.gadgetFacetName(id),
-          gadgetRestartError("Gadget restarted due to code update."));
+      this.#effect(() => this.ctx.facets.abort(this.gadgetFacetName(id),
+          gadgetRestartError("Gadget restarted due to code update.")));
     }
     this.bumpLastActive();
     return codeVersion;
   }
+
+  // Runs something storage cannot roll back: at once, unless a transaction that may yet be
+  // rolled back holds such things until it has committed (see completeTransfer()).
+  #effect(run: () => void): void {
+    if (this.#heldEffects) this.#heldEffects.push(run);
+    else run();
+  }
+  #heldEffects?: (() => void)[];
 
   // Force every client to disconnect and re-authenticate, so that no session outlives a change to
   // what its holder is entitled to. Both checks that gate a session run only at open() (see the
@@ -9898,6 +9923,53 @@ class OverseerImpl implements AgentHooks {
     if (!this.gatekeeperUsable(id)) {
       throw createGatekeeperError(GATEKEEPER_ERROR_CODES.pendingRestart);
     }
+  }
+
+  /**
+   * Renders a gatekeeper-authored static HTML approval preview for pending action `actionId` on
+   * demand, without storing card markup in SQLite. Returns `null` when the workspace is restricted,
+   * the action is not pending (or is a resource creation), its connection has been removed, or the
+   * gatekeeper provides no card for that action. Throws on temporary unavailability (connection
+   * blocked pending restart or renderer RPC error) so clients can retry without caching `none`.
+   */
+  async renderActionCard(actionId: number): Promise<string | null> {
+    if (this.storage.containsRestrictedData.get()) return null;
+    let record = this.storage.actions.get(actionId);
+    if (!record || record.type !== "action" || record.state !== "pending") return null;
+    if (typeof record.action !== "number") return null;
+    if (!this.storage.gatekeepers.get(record.gatekeeperId)) return null;
+    this.assertGatekeeperUsable(record.gatekeeperId);
+    let description: ActionDescription = {
+      ...record.description,
+      autoApprovable: record.description.autoApprovable === true,
+    };
+    let facet = await this.getGatekeeperFacet(record.gatekeeperId);
+    this.assertGatekeeperUsable(record.gatekeeperId);
+    let rendered: string | null;
+    try {
+      rendered = await (facet as Fetcher<Gatekeeper<unknown> &
+        Required<Pick<Gatekeeper<unknown>, "renderActionCard">>>).renderActionCard(
+          record.action, description);
+    } catch (error) {
+      if (isMissingMethod(error, "renderActionCard")) return null;
+      this.logger.warn("renderActionCard failed", {
+        event: "action.card.render_failed",
+        gatekeeperId: record.gatekeeperId,
+        actionId,
+        error,
+      });
+      throw error;
+    }
+    // Recheck restriction, pending state, and connection usability after awaiting the gatekeeper
+    // so a card never slips past a concurrent sensitive read, approval/denial, or scope-widening restart.
+    if (this.storage.containsRestrictedData.get()) return null;
+    let latest = this.storage.actions.get(actionId);
+    if (!latest || latest.type !== "action" || latest.state !== "pending") return null;
+    if (!this.storage.gatekeepers.get(record.gatekeeperId)) return null;
+    this.assertGatekeeperUsable(record.gatekeeperId);
+    if (typeof rendered !== "string") return null;
+    let trimmed = rendered.trim();
+    return trimmed === "" ? null : trimmed;
   }
 
   // Every gatekeeper session -- GatekeeperClientImpl.openSession and binding loopbacks via
@@ -14073,6 +14145,13 @@ class OverseerImpl implements AgentHooks {
     let accountChoices: {[gatekeeperId: number]: number | null} = Object.fromEntries(
         Object.entries(record.accountChoices).map(([id, choice]) => [id, choice.accountId]));
 
+    // The stub to reach the collaborator's User DO through: the caller's, until a reset breaks it,
+    // then a fresh one, which every later call, this pass or the next, uses. `brokenUsers` holds
+    // the stubs a reset was seen to break; `liveUser()` replaces the current stub if it is one.
+    let user = clientUser;
+    let brokenUsers = new Set<typeof user>();
+    let liveUser = () => brokenUsers.has(user) ? (user = this.users.get(clientUser.id)) : user;
+
     // Failures from the previous pass, keyed by gatekeeper id: an already-configured binding whose
     // chosen account was disconnected, or which refused it.
     let passFailures = new Map<number, ObserverBindingFailure>();
@@ -14127,7 +14206,8 @@ class OverseerImpl implements AgentHooks {
         });
         if (ambientNeeds.length > 0) {
           let accountsByVendor = new Map<string, number>();
-          for (let account of await clientUser.listProvidedAccounts()) {
+          // Not replayed on a reset, since it can provision accounts.
+          for (let account of await liveUser().listProvidedAccounts()) {
             if (account.description.singleton && !accountsByVendor.has(account.vendorId)) {
               accountsByVendor.set(account.vendorId, account.accountId);
             }
@@ -14193,7 +14273,9 @@ class OverseerImpl implements AgentHooks {
         //    *every* failure rather than just the first, so a re-prompt can present them all at
         //    once. `denials` holds the definitive ones: the account gone, or refused access by
         //    addObserver() or verifyObserverAccess(). An addObserver() throw is taken as a refusal,
-        //    since gatekeepers don't tell one from an outage; the next admission clears the mark.
+        //    since gatekeepers don't tell one from an outage, unless the runtime raised it for the
+        //    call (see isUnansweredDoCall), which is no answer at all; the next admission clears
+        //    the mark.
         //    A connection whose verifier the Workshop mints refuses for good: no account choice
         //    can repair it, so its refusals are kept apart, by gatekeeper id. Each failure keeps
         //    the step it failed at as its `cause`, for `open`.
@@ -14211,13 +14293,27 @@ class OverseerImpl implements AgentHooks {
             throw new Error("An observer account was requested for a non-gatekeeper binding.");
           }
           let vendorId = source === "kernel" ? undefined : source.vendorId;
+          let log = this.logger.with({gatekeeperId: gk.id, vendorId, observerId});
 
-          // getVerifier() throws for an account of another vendor, or if the user's DO fails.
+          // getVerifier() throws for an account of another vendor, or if the user's DO fails. It
+          // only reads, so a call a deploy cut off (the User DO reset with it in flight, "This
+          // script has been upgraded") is made once more; a reset leaves a stub broken, so the
+          // second attempt goes through a fresh one, and keeps it for the calls after. Bindings
+          // share the stub, and a lookup that finds it broken by any of them, retried or not,
+          // replaces it; one replaced already is used as it is.
           let cause: VerificationFailureCause = "account_invalid";
           try {
             let verifier = source === "kernel"
-                ? await this.observerLedger.verifierFor(gk, clientUser, profileId, null)
-                : await clientUser.getVerifier(accountId!, source.vendorId);
+                ? await this.observerLedger.verifierFor(gk, user, profileId, null)
+                : await retryOnDoReset(async () => {
+                    let stub = liveUser();
+                    try {
+                      return await stub.getVerifier(accountId!, vendorId!);
+                    } catch (err) {
+                      if (isDoResetError(err)) brokenUsers.add(stub);
+                      throw err;
+                    }
+                  }, log);
             if (!verifier) {
               cause = "account_gone";
               denials.add(gk.id);
@@ -14229,9 +14325,19 @@ class OverseerImpl implements AgentHooks {
             // would delete it moments later); see #withObserverGatekeeperLock.
             await this.#withObserverGatekeeperLock(observerId, gk.id, async () => {
               try {
-                await (await this.getGatekeeperFacet(gk.id)).addObserver(observerId, verifier);
+                // Replay-safe: addObserver() re-runs its checks for an id it already registered
+                // (see Gatekeeper.addObserver), so a call whose connection was lost is made once
+                // more, on a fresh facet stub, rather than refusing the open over it.
+                await retryOnDoReset(async () =>
+                    (await this.getGatekeeperFacet(gk.id)).addObserver(observerId, verifier),
+                    log, {
+                      message: "recovered from a lost connection to register an observer",
+                      event: "gatekeeper.observer.add.recovered",
+                    });
               } catch (err) {
-                denials.add(gk.id);
+                // A call the runtime failed (lost twice, say, or lost and then shed for load) is
+                // no answer: this open fails all the same, but reads admitted before it go on.
+                if (!isUnansweredDoCall(err)) denials.add(gk.id);
                 throw err;
               }
             });
@@ -14309,7 +14415,7 @@ class OverseerImpl implements AgentHooks {
           let lines = inScope.filter(gk => refused.has(gk.id)).map(gk =>
               `${observerBindingTitle(gk)} — ${oneLineReason(refused.get(gk.id)!.reason)}`);
           if (failures.size > 0) {
-            lines.push(await this.#describeObserverFailures(clientUser, inScope, failures));
+            lines.push(await this.#describeObserverFailures(liveUser(), inScope, failures));
           }
           open?.refuse("verify_failed");
           throw new Error(
@@ -14345,7 +14451,7 @@ class OverseerImpl implements AgentHooks {
           throw new Error(
               "This workspace could not confirm that you are permitted to observe all of the data it " +
               "has accessed:\n" +
-              await this.#describeObserverFailures(clientUser, inScope, failures));
+              await this.#describeObserverFailures(liveUser(), inScope, failures));
         }
 
         // All in-scope bindings verified successfully.
@@ -14402,6 +14508,76 @@ class OverseerImpl implements AgentHooks {
     return this.observerLedger.observerScope(
         reach?.gadgetIds ?? "build", this.#inScopeGatekeepers(grant, reach));
   }
+
+  // Fetch each audience once, regardless of the number of recipients. A slow or unsupported
+  // connection gives no advice; it must not suppress the other connections' warnings.
+  async preflightShare(recipientEmails: string[], grant: CollaboratorGrant, callerUserId: string)
+      : Promise<PreflightShareResult> {
+    // Bound the result matrix without silently skipping recipients.
+    if (recipientEmails.length > 100) throw new Error("Preflight accepts at most 100 recipients per call.");
+    if (recipientEmails.some(e => e.length > 254)) throw new Error("Preflight recipients may be at most 254 characters.");
+    if (grant !== "workspace" && grant.mode === "view") return { connections: [] };
+    let emails = [...new Set(recipientEmails.map(e => e.trim().toLowerCase()).filter(Boolean))];
+    let scope = this.#observerScope(grant);
+    if (!emails.length || !scope.gatekeepers.length) return { connections: [] };
+
+    let deadline = Date.now() + 5_000;
+    let bounded = <T>(request: Promise<T>) =>
+      withTimeout(request, Math.max(1, deadline - Date.now()), "Share preflight timed out.");
+    // Discover only the vendors in scope in one bounded User DO call.
+    let vendorIds = [...new Set(scope.gatekeepers.flatMap(({ creationSpec }) =>
+        creationSpec.type === "gatekeeper" ? [creationSpec.vendorId] : []))];
+    let resources = new Map<string, SupportedResource[]>();
+    if (vendorIds.length > 0) {
+      try {
+        let vendors = await boundedUserUpdate(
+            this.#ownerUserStub().listGatekeeperVendors({ vendorIds }));
+        for (let vendor of vendors) resources.set(vendor.id, vendor.supportedResources);
+      } catch (error) {
+        this.logger.warn("Could not discover resources for sharing", {
+          event: "sharing.preflight.vendor_failed",
+          error: error instanceof Error ? error.name : typeof error,
+        });
+      }
+    }
+    // Password accounts can have non-email usernames. Keep them for static warnings, but
+    // return unknown for live checks rather than rejecting the whole batch.
+    let candidates = new Set(emails.filter(e => /^[^@\s,;:]+@[^@.\s,;:]+\.[^@\s,;:]+$/.test(e)));
+    // Each connection can fan out into several provider requests. Limit concurrent probes;
+    // queued connections still share the same deadline.
+    let connections = await mapLimit(scope.gatekeepers, 4, async (gk): Promise<PreflightConnectionReport> => {
+      let report = (evaluate: (email: string) => PreflightResult) => ({
+        gatekeeperId: gk.id,
+        recipients: emails.map(recipient => ({ recipient, result: evaluate(recipient) })),
+      });
+      let spec = gk.creationSpec;
+      let resource = spec.type === "gatekeeper"
+          ? findResourceType(resources.get(spec.vendorId) ?? [], spec.resourceTypeId, spec.typeUrlPattern)
+          : undefined;
+      if (resource?.ownerOnly) return report(() => ({ status: "denied" }));
+      // A build collaborator may invite people but cannot inspect someone else's provider grants.
+      if (!resource?.hasAccessDescription || !candidates.size ||
+          callerUserId !== gk.creatorUserId || Date.now() >= deadline) {
+        return report(() => ({ status: "unknown" }));
+      }
+      let ids = scope.requirements.get(gk.id) ?? [];
+      try {
+        let facet = await bounded(this.getGatekeeperFacet(gk.id)) as unknown as
+            Fetcher<Gatekeeper<any> & Required<Pick<Gatekeeper<any>, "describeAccess">>>;
+        if (!this.gatekeeperUsable(gk.id) || Date.now() >= deadline) return report(() => ({ status: "unknown" }));
+        let evaluate = preflightMatcher(await bounded(facet.describeAccess(ids)), ids);
+        return report(email => candidates.has(email) ? evaluate(email) : { status: "unknown" });
+      } catch (error) {
+        this.logger.warn("Could not describe access for sharing", {
+          event: "sharing.preflight.failed", gatekeeperId: gk.id,
+          error: error instanceof Error ? error.name : typeof error,
+        });
+        return report(() => ({ status: "unknown" }));
+      }
+    });
+    return { connections };
+  }
+
   // Render the observer verification failures as one line per binding, naming the connection and the
   // account that was refused: `<resourceTitle> (<account label>) — <reason>`. Cold path only (we're
   // about to deny the open), so the extra User DO round trip per failure is fine. Discloses nothing
@@ -14443,11 +14619,12 @@ class OverseerImpl implements AgentHooks {
   // Get the owner's profile ID, using the in-memory cache when available. It changes only with
   // the owner (see completeTransfer()), so this is safe to cache for the lifetime of the DO instance.
   // The cache is populated eagerly when the owner calls open(), but if only collaborators
-  // have opened this instance we fetch it via RPC on first use.
+  // have opened this instance we fetch it via RPC on first use: a pure read, made once more
+  // through a fresh stub if a reset cut it off.
   async getOwnerProfileId(): Promise<string> {
-    const ownerProfileId = this.ownerProfileId;
-    if (ownerProfileId !== undefined) {
-      return ownerProfileId;
+    const cached = this.ownerProfileId;
+    if (cached !== undefined) {
+      return cached;
     }
 
     // Asked again if the workspace changed hands while its owner was asked: an answer about the
@@ -14455,7 +14632,9 @@ class OverseerImpl implements AgentHooks {
     for (;;) {
       let ownerId = this.ownerId;
       if (!ownerId) throw new Error("Workspace is not initialized.");
-      let ownerProfile = await this.users.get(this.users.idFromString(ownerId)).whoami();
+      let asked = ownerId;
+      let ownerProfile = await retryOnDoReset(
+          () => this.users.get(this.users.idFromString(asked)).whoami(), this.logger);
       if (this.ownerProfileId !== undefined) return this.ownerProfileId;
       // (A workspace deleted meanwhile has no owner to ask again: the answer is its last one's.)
       if (this.ownerId && this.ownerId !== ownerId) continue;
@@ -14546,7 +14725,7 @@ class OverseerImpl implements AgentHooks {
     let grant = this.storage.ownerAdminGrant.get();
     let endedGrant = grant && isAdminGrantLive(grant) ? {...grant, revokedAt: new Date()} : undefined;
     // What removing a connection does that a rollback could not undo, held until the commit.
-    let effects: (() => void)[] = [];
+    let effects: (() => void)[] = this.#heldEffects = [];
     try {
       this.ctx.storage.transactionSync(() => {
         this.storage.ownerId.put(userId);
@@ -14559,9 +14738,7 @@ class OverseerImpl implements AgentHooks {
         sharing.transferOwnership(from, to.id, keepPreviousOwner);
         if (observer) this.storage.observers.delete(to.id);
         for (let gatekeeper of gatekeepers) {
-          if (actsAsOwner(gatekeeper)) {
-            this.removeGatekeeper(gatekeeper.id, undefined, run => effects.push(run));
-          }
+          if (actsAsOwner(gatekeeper)) this.removeGatekeeper(gatekeeper.id);
         }
         this.#queueUserUpdate(userId, undefined, {owner: null, parts: LISTING_PARTS, hooksFull: true});
         this.#queueUserUpdate(previousUserId, from.id, keepPreviousOwner
@@ -14578,13 +14755,24 @@ class OverseerImpl implements AgentHooks {
       // Storage is as it was, so the sharing graph's root is too.
       sharing.restoreOwner(from.id);
       throw err;
+    } finally {
+      this.#heldEffects = undefined;
     }
-    for (let run of effects) run();
     this.ownerId = userId;
     this.ownerProfileId = to.id;
     this.#owner = undefined;
     this.#accountGrant = undefined;
     this.#handedOver = true;
+    // The workspace is its new owner's whatever comes of these: one that fails is logged, and
+    // skips neither the rest nor the restart.
+    for (let run of effects) {
+      try {
+        run();
+      } catch (error) {
+        this.logger.error("cleanup after an ownership transfer failed",
+            {event: "workspace.ownership.transfer.cleanup.failed", error});
+      }
+    }
     // Now, and from the alarm until the store has it.
     if (endedGrant?.reportId !== undefined) this.#armAlarmSoon();
     this.ctx.waitUntil(this.deliverGrantEnd().catch((error: unknown) => this.logger.warn(
@@ -14613,6 +14801,9 @@ class OverseerImpl implements AgentHooks {
    * is owed no longer once the grant has run out, as the store's copy has too, or is replaced.
    */
   async deliverGrantEnd(): Promise<void> {
+    // A grant still being linked to its report is linked first: the store takes an end only of
+    // a grant it already holds.
+    await Promise.allSettled(this.grantLinks);
     let giver = this.storage.ownerAdminGrantGiver.get();
     let grant = this.storage.ownerAdminGrant.get();
     if (!giver) return;
@@ -14625,6 +14816,10 @@ class OverseerImpl implements AgentHooks {
     }
     this.storage.ownerAdminGrantGiver.put(null);
   }
+
+  // The calls now linking the workspace's own grant to a feedback report (see
+  // OverseerClientInterface.grantAdminAccess()), which deliverGrantEnd() lets land first.
+  grantLinks = new Set<Promise<void>>();
 
   // Set once this instance has given the workspace to a new owner, until the restart replaces it.
   #handedOver = false;
@@ -15024,7 +15219,8 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
           // Whether their chats' starting points were handed over: "build", and admitted.
           let seeded = false;
           try {
-            const ownerProfile = await owner.whoami();
+            const ownerProfile = await retryOnDoReset(
+                () => this.impl.ownerUserDo().whoami(), this.impl.logger);
             // Access may have been revoked or changed (or the workspace deleted) during the await.
             let sharing = await this.impl.getSharingManager();
             let current = sharing.getEffectiveAccess(profileId);
@@ -15074,8 +15270,11 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
             let seed = current.role !== "build" ? null :
                 notificationBaselines?.filter(({chatId}) => this.impl.storage.chatMeta.get(chatId)) ?? null;
             let recorded = current.role;
-            await clientUser.recordSharedWorkspaceOpen(gadgetId, this.impl.storage.title.get(), ownerProfile,
-                recorded, seed, this.impl.storage.listingRev.get());
+            // Through a stub of its own: one a reset broke during admission (see ensureObserver,
+            // which retried on a fresh one) would fail this write.
+            await this.impl.users.get(clientUser.id).recordSharedWorkspaceOpen(gadgetId,
+                this.impl.storage.title.get(), ownerProfile, recorded, seed,
+                this.impl.storage.listingRev.get());
             seeded = seed !== null;
             // A role change or removal landing during the record was queued before the listing
             // existed, and their User DO ignored it; queue it again now that the listing does.
@@ -15335,8 +15534,10 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       policy = adminAccessPolicy(
           await this.ctx.exports.AdminSettings.getByName("").committedAdminConfig(), impl.env);
     }
-    let ownerId = await impl.getOwnerProfileId();
     let admin = await adminProfile(impl, call.admin);
+    // The owner's two ids are read together, last: a workspace that changes hands between them
+    // would be checked against one owner here and another after the record.
+    let ownerId = await impl.getOwnerProfileId();
     if (!impl.ownerId) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
     }
@@ -16700,8 +16901,12 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       await this.#syncReportGrant(grant);
       return grant;
     }
+    let link = this.#noteReportGrant(grant, reportId);
+    let links = this.impl.grantLinks;
+    links.add(link);
+    link.then(() => links.delete(link), () => links.delete(link));
     try {
-      await this.#noteReportGrant(grant, reportId);
+      await link;
     } catch (error) {
       // As in UserDurableObject.grantAccountAdminAccess(): a grant this call gave is ended, one
       // it renewed names the report it named before again, and the reports are told.
@@ -16983,6 +17188,10 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   async listActions(options?: {beforeId?: number, filter?: ActionHistoryFilter})
       : Promise<ActionHistoryPage> {
     return actionHistoryPage(this.impl.storage, options);
+  }
+
+  async renderActionCard(id: number): Promise<string | null> {
+    return this.impl.renderActionCard(id);
   }
 
   async approveAction(id: number, creation?: CreationApproval): Promise<void> {
@@ -17929,6 +18138,12 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     return (await this.impl.getSharingManager()).listCollaborators();
   }
 
+  async preflightShare(recipientEmails: string[], grant: CollaboratorGrant)
+      : Promise<PreflightShareResult> {
+    (await this.impl.getSharingManager()).sharedGrantFields(this.#sharingCaller(), grant);
+    return this.impl.preflightShare(recipientEmails, grant, this.#clientUser.id.toString());
+  }
+
   async addCollaborator(username: string, grant: CollaboratorGrant, note?: string)
       : Promise<CollaboratorInfo | null> {
     if (grant !== "workspace" && grant.mode === "view") await this.impl.requireSnapshotSharing();
@@ -18300,6 +18515,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
       : Promise<ActionHistoryPage> {
     return {entries: []};
   }
+  async renderActionCard(_id: number): Promise<string | null> { this.#deny(); }
   async approveAction(_id: number): Promise<void> { this.#deny(); }
   async rejectAction(_id: number): Promise<void> { this.#deny(); }
   async acceptStagedActions(): Promise<{outcome: "applied" | "failed"}> { this.#deny(); }
@@ -18401,6 +18617,8 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   async listObserverRequirements(
       _grant: CollaboratorGrant): Promise<ObserverBindingNeed[]> { this.#deny(); }
   async listCollaborators(): Promise<CollaboratorInfo[]> { this.#deny(); }
+  async preflightShare(_recipientEmails: string[], _grant: CollaboratorGrant)
+      : Promise<PreflightShareResult> { this.#deny(); }
   async addCollaborator(_username: string, _grant: CollaboratorGrant, _note?: string)
       : Promise<CollaboratorInfo | null> { this.#deny(); }
   async removeCollaborator(_profileId: string, _keepUsers: string[], _gadgetId?: WorkpieceId,

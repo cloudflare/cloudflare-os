@@ -42,15 +42,28 @@ export const outputWorkspace = (output: OutputSummary, looks: WorkspaceLooksById
 export const outputDetail = (output: OutputSummary, { workspace = true }: { workspace?: boolean } = {}) =>
   [outputType(output).noun, workspace && outputWorkspaceTitle(output), output.owner && `Shared by ${output.owner.name}`].filter(Boolean).join(' · ')
 
+type LibraryTypeEntry = BlueprintOutput & {
+  /** True only for unformatted custom apps (`output === undefined`), distinct from a declared format whose id is `"app"`. */
+  isApp?: boolean
+  /** Unique filter/group key (`"app"` for custom apps; `"format:app"` if a declared format also chose `"app"`). */
+  typeKey: string
+}
+
+const matchesLibraryType = (output: OutputSummary, entry: LibraryTypeEntry) =>
+  entry.isApp ? output.output === undefined : output.output?.id === entry.id
+
 /**
  * The types the library has, each once: apps, then the formats the deployment offers (`formats`),
  * in its order, whether or not anything has been made as one, then whatever else `outputs` were
  * made as, such as a format that is no longer offered.
  */
-const libraryTypes = (outputs: OutputSummary[], formats: BlueprintOutput[]): BlueprintOutput[] => {
-  const types = new Map<string, BlueprintOutput>()
-  for (const type of [APP, ...formats, ...outputs.map(outputType)]) {
-    if (!types.has(type.id)) types.set(type.id, type)
+const libraryTypes = (outputs: OutputSummary[], formats: BlueprintOutput[]): LibraryTypeEntry[] => {
+  const types = new Map<string, LibraryTypeEntry>([['app', { ...APP, isApp: true, typeKey: APP.id }]])
+  for (const type of [...formats, ...outputs.flatMap(({ output }) => (output ? [output] : []))]) {
+    const key = `format:${type.id}`
+    if (!types.has(key)) {
+      types.set(key, { ...type, typeKey: type.id === APP.id ? key : type.id })
+    }
   }
   return [...types.values()]
 }
@@ -69,30 +82,30 @@ const byTime = (id: string, label: string, at: (output: OutputSummary) => Date):
  * Under what they are, in the order of `types`, the latest active first within each. A type is a
  * group of its own however few it has: folded into its neighbour it would say nothing of either.
  */
-const byType = (types: BlueprintOutput[]): LibraryOrder => ({
+const byType = (types: LibraryTypeEntry[]): LibraryOrder => ({
   id: 'type',
   label: 'Type',
   at: ({ lastActive }) => lastActive,
   arrange: (outputs) =>
     types
-      .map(({ id, plural }) => ({
-        key: id,
-        label: plural,
-        entries: latestFirst(outputs.filter((output) => outputType(output).id === id), ({ lastActive }) => lastActive).map((value) => ({ value })),
+      .map((entry) => ({
+        key: entry.typeKey,
+        label: entry.plural,
+        entries: latestFirst(outputs.filter((output) => matchesLibraryType(output, entry)), ({ lastActive }) => lastActive).map((value) => ({ value })),
       }))
       .filter(({ entries }) => entries.length > 0),
 })
 
 /** A filter for each type, once there is more than one to choose between. */
-const typeFilters = (types: BlueprintOutput[]): ListFilter<OutputSummary>[] =>
+const typeFilters = (types: LibraryTypeEntry[]): ListFilter<OutputSummary>[] =>
   types.length < 2
     ? []
-    : types.map(({ id, plural, icon }) => ({
-        id: `type:${id}`,
-        label: plural,
+    : types.map((entry) => ({
+        id: `type:${entry.typeKey}`,
+        label: entry.plural,
         facet: 'type',
-        icon: createElement(FormatIcon, { name: icon, className: 'size-4' }),
-        test: (output) => outputType(output).id === id,
+        icon: createElement(FormatIcon, { name: entry.icon, className: 'size-4' }),
+        test: (output) => matchesLibraryType(output, entry),
       }))
 
 const OWNER_FILTERS: ListFilter<OutputSummary>[] = [
@@ -117,16 +130,20 @@ const workspaceFilters = (outputs: OutputSummary[], looks: WorkspaceLooksById): 
     }))
 }
 
+/** What a library search looks for on an output: its title, kind, workspace and owner. */
+export const outputSearchText = (output: OutputSummary) => {
+  const { noun, plural } = outputType(output)
+  return [outputTitle(output), noun, plural, outputWorkspaceTitle(output), output.owner?.name].filter(Boolean).join(' ')
+}
+
 /**
  * How the Library page can be ordered, narrowed and searched: by when, by title, by what an output
- * is (see `libraryTypes`, which `formats` are for), by whether it is starred (`starred`, the keys
- * of those that are), by whose it is, and by the workspace it is in, each under its own icon
- * (`looks`).
+ * is (see `libraryTypes`, which `formats` are for), by whose it is, and by the workspace it is in,
+ * each under its own icon (`looks`).
  */
 export const libraryList = (
   outputs: OutputSummary[],
   formats: BlueprintOutput[],
-  starred: ReadonlySet<string>,
   looks: WorkspaceLooksById = {},
 ): ListViewSpec<OutputSummary, LibraryOrder> => {
   const types = libraryTypes(outputs, formats)
@@ -138,16 +155,13 @@ export const libraryList = (
       byType(types),
     ],
     filters: [
-      { id: 'starred', label: 'Starred', test: (output) => starred.has(outputKey(output)) },
       ...OWNER_FILTERS,
       ...typeFilters(types),
       ...workspaceFilters(outputs, looks),
     ],
     // Both are as many as the deployment and the user have made them, so each has a menu of its own.
     facetMenus: { type: 'Type', workspace: 'Workspace' },
-    searchText: (output) => {
-      const { noun, plural } = outputType(output)
-      return [outputTitle(output), noun, plural, outputWorkspaceTitle(output), output.owner?.name].filter(Boolean).join(' ')
-    },
+    startsAs: 'cards',
+    searchText: outputSearchText,
   }
 }

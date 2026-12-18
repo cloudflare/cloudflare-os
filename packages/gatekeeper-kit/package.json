@@ -8,6 +8,7 @@
     "gatekeeper-openapi-schema": "./bin/openapi-schema.ts"
   },
   "exports": {
+    "./action-card": "./src/action-card.ts",
     "./action-description": "./src/action-description.ts",
     "./action-files": "./src/action-files.ts",
     "./actions": "./src/actions.ts",

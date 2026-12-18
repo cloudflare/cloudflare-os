@@ -54,6 +54,7 @@ export const PendingChangesTray = ({
   vendorBranding,
   actions,
   previewFor,
+  loadActionCard,
 }: {
   groups: readonly PendingChangeGroup[]
   code?: { changes: readonly PendingCodeChange[], onOpen: (workpieceId: WorkpieceId) => void }
@@ -63,6 +64,8 @@ export const PendingChangesTray = ({
   actions: PendingChangeActions
   /** What a group's row offers to draw beside the chat, for a group that has something to draw. */
   previewFor?: (group: PendingChangeGroup) => { title: string, onOpen: () => void } | undefined
+  /** On-demand gatekeeper HTML card renderer (`Overseer.renderActionCard`), skipped when restricted. */
+  loadActionCard?: (actionId: number) => Promise<string | null>
 }) => {
   const [openGroupId, setOpenGroupId] = useState<number | null>(null)
   const [expandedActionId, setExpandedActionId] = useState<number | null>(null)
@@ -169,6 +172,7 @@ export const PendingChangesTray = ({
                 current === group.gatekeeperId ? null : group.gatekeeperId)}
               actions={actions}
               preview={previewFor?.(group)}
+              loadActionCard={loadActionCard}
             />
           )
         })}

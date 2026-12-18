@@ -372,105 +372,104 @@ class Recognizer extends EventTarget {
 }
 Recognizer.prototype.processLocally = false
 
-// A composer in a browser that can dictate, with something written in it, and the microphone pressed.
+// A composer in a browser that can dictate, with nothing written in it, and the microphone pressed.
 const dictating = async (props: Partial<ComposerProps> = {}) => {
   Recognizer.made = []
   vi.stubGlobal('SpeechRecognition', Recognizer)
   const onSend = await render(props)
-  await type('Dear all,')
   button('Start voice typing')!.click()
   await expect.poll(() => button('Stop voice typing')).not.toBeNull()
   return { onSend, recognizer: Recognizer.made.at(-1)! }
 }
-const said = () => container.querySelector('[role="group"][aria-label="Voice typing"]:not([inert] *)')?.querySelector('p')?.textContent
 
-it('shows what is said apart from the draft, and adds it after the words once the microphone is stopped', async () => {
-  const { recognizer } = await dictating()
-  await expect.poll(said).toBe('Listening…')
-  recognizer.hears([{ text: 'Book a room', final: true }, { text: ' for Tues' }])
-  await expect.poll(said).toBe('Book a room for Tues')
-  // The draft is the writer's meanwhile.
-  expect(words()).toBe('Dear all,')
-  expect(field()!.getAttribute('aria-describedby')).toBeTruthy()
-  button('Stop voice typing')!.click()
-  expect(recognizer.calls).toEqual(['start', 'stop'])
-  await expect.poll(() => button('Add what you said now')).not.toBeNull()
-  recognizer.hears([{ text: 'Book a room', final: true }, { text: ' for Tuesday.', final: true }], 1)
-  recognizer.dispatchEvent(new Event('end'))
-  await expect.poll(words).toBe('Dear all, Book a room for Tuesday.')
-  await expect.poll(said).toBeUndefined()
-  // Back in the draft, after what was added.
-  await expect.poll(focused).toBe('Message')
-  await type(' Thanks')
-  await expect.poll(words).toBe('Dear all, Book a room for Tuesday. Thanks')
+it('has the microphone in place of Send until something is written, and Send once it is', async () => {
+  vi.stubGlobal('SpeechRecognition', Recognizer)
+  await render({})
+  expect(button('Send')).toBeNull()
+  expect(button('Start voice typing')).not.toBeNull()
+  await type('Dear all,')
+  await expect.poll(() => button('Start voice typing')).toBeNull()
+  expect(button('Send')).toHaveProperty('disabled', false)
+  // Written out again, it is back.
+  await type('{Backspace>9/}')
+  await expect.poll(() => button('Start voice typing')).not.toBeNull()
+  expect(button('Send')).toBeNull()
 })
 
-it('sends what was said with the draft, and keeps it in a draft that did not go', async () => {
+it('writes what is heard in the draft as it is heard, and keeps it once the microphone is stopped', async () => {
+  const { recognizer } = await dictating()
+  expect(field()!.getAttribute('aria-readonly')).toBe('true')
+  recognizer.hears([{ text: 'Book a room', final: true }, { text: ' for Tues' }])
+  await expect.poll(words).toBe('Book a room for Tues')
+  // The microphone stays to be stopped, though there is something to send.
+  expect(button('Send')).toBeNull()
+  button('Stop voice typing')!.click()
+  expect(recognizer.calls).toEqual(['start', 'stop'])
+  await expect.poll(() => button('Finish voice typing now')).not.toBeNull()
+  recognizer.hears([{ text: 'Book a room', final: true }, { text: ' for Tuesday.', final: true }], 1)
+  recognizer.dispatchEvent(new Event('end'))
+  await expect.poll(words).toBe('Book a room for Tuesday.')
+  expect(field()!.getAttribute('aria-readonly')).toBe('false')
+  expect(button('Start voice typing')).toBeNull()
+  expect(button('Send')).toHaveProperty('disabled', false)
+  // Back in the draft, after what was kept, which is one change to undo.
+  await expect.poll(focused).toBe('Message')
+  await type(' Thanks')
+  await expect.poll(words).toBe('Book a room for Tuesday. Thanks')
+  await type('{Control>}z{/Control}')
+  await expect.poll(words).toBe('Book a room for Tuesday.')
+  await type('{Control>}z{/Control}')
+  await expect.poll(words).toBe('')
+})
+
+it('takes back a guess the browser never settled on', async () => {
+  const { recognizer } = await dictating()
+  recognizer.hears([{ text: 'maybe' }])
+  await expect.poll(words).toBe('maybe')
+  // Silence.
+  recognizer.dispatchEvent(new Event('end'))
+  await expect.poll(words).toBe('')
+  await expect.poll(() => button('Start voice typing')).not.toBeNull()
+})
+
+it('sends what is being said with Enter, and keeps it in a draft that did not go', async () => {
   let went = false
   const { onSend, recognizer } = await dictating({ onSend: async () => went })
   recognizer.hears([{ text: 'book a room' }])
-  await expect.poll(said).toBe('book a room')
+  await expect.poll(words).toBe('book a room')
   field()!.focus()
   await type('{Enter}')
-  await expect.poll(() => onSend.mock.calls).toEqual([['Dear all, book a room', [], undefined, undefined]])
-  await expect.poll(words).toBe('Dear all, book a room')
-  expect(said()).toBeUndefined()
+  await expect.poll(() => onSend.mock.calls).toEqual([['book a room', [], undefined, undefined]])
+  await expect.poll(words).toBe('book a room')
   expect(recognizer.calls).toEqual(['start', 'abort'])
   went = true
   await type('{Enter}')
   await expect.poll(words).toBe('')
 })
 
-it('sends what was said alone, by the button, where nothing is written', async () => {
-  Recognizer.made = []
-  vi.stubGlobal('SpeechRecognition', Recognizer)
-  const onSend = await render({})
-  expect(button('Send')!.hasAttribute('disabled')).toBe(true)
-  button('Start voice typing')!.click()
-  await expect.poll(() => button('Stop voice typing')).not.toBeNull()
-  Recognizer.made[0].hears([{ text: 'just this', final: true }])
-  await expect.poll(() => button('Send')!.hasAttribute('disabled')).toBe(false)
-  button('Send')!.click()
-  await expect.poll(() => onSend.mock.calls).toEqual([['just this', [], undefined, undefined]])
-})
-
-it('adds what was said with the tick, and puts it away with the cross or Escape', async () => {
-  const { onSend, recognizer } = await dictating()
+it('stops with Escape, keeping what was heard', async () => {
+  const { recognizer } = await dictating()
   recognizer.hears([{ text: 'one' }])
-  await expect.poll(() => button('Add to message')).not.toBeNull()
-  button('Add to message')!.click()
-  await expect.poll(words).toBe('Dear all, one')
-  await expect.poll(focused).toBe('Message')
-
-  button('Start voice typing')!.click()
-  await expect.poll(() => Recognizer.made.length).toBe(2)
-  Recognizer.made[1].hears([{ text: 'two' }])
-  await expect.poll(said).toBe('two')
-  button('Discard what you said')!.click()
-  await expect.poll(said).toBeUndefined()
-  await expect.poll(focused).toBe('Message')
-
-  button('Start voice typing')!.click()
-  await expect.poll(() => Recognizer.made.length).toBe(3)
-  Recognizer.made[2].hears([{ text: 'three' }])
-  await expect.poll(said).toBe('three')
+  await expect.poll(words).toBe('one')
   field()!.focus()
   await type('{Escape}')
-  await expect.poll(said).toBeUndefined()
-  await type('{Enter}')
-  await expect.poll(() => onSend.mock.calls).toEqual([['Dear all, one', [], undefined, undefined]])
+  expect(recognizer.calls).toEqual(['start', 'stop'])
+  recognizer.hears([{ text: 'one.', final: true }])
+  recognizer.dispatchEvent(new Event('end'))
+  await expect.poll(words).toBe('one.')
 })
 
-it('says why voice typing stopped, keeping what was settled, until it is dismissed', async () => {
+it('says why voice typing stopped, keeping what was settled, until the draft is written in', async () => {
   const { recognizer } = await dictating()
   recognizer.hears([{ text: 'so far', final: true }, { text: ' and' }])
+  await expect.poll(words).toBe('so far and')
   recognizer.dispatchEvent(Object.assign(new Event('error'), { error: 'not-allowed' }))
   await expect.poll(() => container.querySelector('[role="alert"]')?.textContent).toBe('Voice typing was blocked. Check the microphone permission in your browser.')
-  expect(said()).toBe('so far')
-  expect(button('Start voice typing')).not.toBeNull()
-  button('Discard what you said')!.click()
+  await expect.poll(words).toBe('so far')
+  expect(button('Send')).toHaveProperty('disabled', false)
+  await type('!')
   await expect.poll(() => container.querySelector('[role="alert"]')).toBeNull()
-  expect(words()).toBe('Dear all,')
+  expect(words()).toBe('so far!')
 })
 
 it('has no microphone where the browser cannot keep what is said on the device', async () => {
@@ -482,12 +481,71 @@ it('has no microphone where the browser cannot keep what is said on the device',
   expect(button('Send')).not.toBeNull()
 })
 
+it('preserves a queued steer returned by Stop while dictation is active', async () => {
+  const { recognizer } = await dictating({ stop: { waiting: ['Wait up'], onStop: () => Promise.resolve() } })
+  recognizer.hears([{ text: 'maybe' }])
+  await expect.poll(words).toBe('maybe')
+  button('Stop')!.click()
+  await expect.poll(words).toBe('Wait up maybe')
+  // Further updates and ending without settled words keep the queued steer intact.
+  recognizer.hears([{ text: 'maybe later' }])
+  await expect.poll(words).toBe('Wait up maybe later')
+  recognizer.dispatchEvent(new Event('end'))
+  await expect.poll(words).toBe('Wait up')
+})
+
+it('keeps interim guesses out of the saved draft until settled or confirmed', async () => {
+  const draftKey = 'test/dictation-kept'
+  const { recognizer } = await dictating({ draftKey })
+  recognizer.hears([{ text: 'just guessing' }])
+  await expect.poll(words).toBe('just guessing')
+  expect(readKeptDraft(draftKey)).toBeUndefined()
+  recognizer.hears([{ text: 'Book a room', final: true }, { text: ' for Tues' }])
+  await expect.poll(words).toBe('Book a room for Tues')
+  expect(readKeptDraft(draftKey)).toEqual(['Book a room'])
+  // Stopping explicitly accepts the guess and persists it.
+  button('Stop voice typing')!.click()
+  recognizer.dispatchEvent(new Event('end'))
+  await expect.poll(() => readKeptDraft(draftKey)).toEqual(['Book a room for Tues'])
+})
+
+it('leaves focus alone when recognition ends on its own after the user moved away', async () => {
+  const { recognizer } = await dictating()
+  const outside = document.body.appendChild(document.createElement('button'))
+  outside.setAttribute('aria-label', 'Outside')
+  try {
+    recognizer.hears([{ text: 'maybe' }])
+    await expect.poll(words).toBe('maybe')
+    outside.focus()
+    expect(focused()).toBe('Outside')
+    recognizer.dispatchEvent(new Event('end'))
+    await expect.poll(words).toBe('')
+    expect(focused()).toBe('Outside')
+
+    // Settled words kept on automatic end leave external focus alone too.
+    button('Start voice typing')!.click()
+    await expect.poll(() => button('Stop voice typing')).not.toBeNull()
+    const next = Recognizer.made.at(-1)!
+    next.hears([{ text: 'settled words', final: true }])
+    await expect.poll(words).toBe('settled words')
+    outside.focus()
+    expect(focused()).toBe('Outside')
+    next.dispatchEvent(new Event('end'))
+    await expect.poll(() => button('Send')).not.toBeNull()
+    expect(words()).toBe('settled words')
+    expect(focused()).toBe('Outside')
+  } finally {
+    outside.remove()
+  }
+})
+
 it('says what the agent will see of what the viewer is looking at, which goes with the words and is no reason to send by itself', async () => {
   const onSend = await render({ viewing: cell })
   await expect.poll(seen).toBe('Q3 › cell B7')
   expect(pills()).toEqual([])
   expect(spoken()).toEqual([])
-  expect(button('Send')).toHaveProperty('disabled', true)
+  // Nothing to send: Send is off, or the microphone is in its place where the browser can dictate.
+  expect(button('Send')?.hasAttribute('disabled') ?? true).toBe(true)
   // Offered, not written: the focus stays where it was.
   expect(focused()).toBe('Message')
   await type('why is this so low?{Enter}')

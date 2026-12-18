@@ -33,6 +33,7 @@
     "@codemirror/view": "^6.44.3",
     "@gadgets/error-reporting": "workspace:*",
     "@gadgets/office-content": "workspace:*",
+    "@gadgets/ui": "workspace:*",
     "@gadgets/workshop-shared": "workspace:*",
     "@lezer/highlight": "^1.2.5",
     "@phosphor-icons/react": "^2.1.10",

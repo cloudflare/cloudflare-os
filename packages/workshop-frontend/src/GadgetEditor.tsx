@@ -1942,8 +1942,10 @@ export default function GadgetEditor() {
       subject={observerConfig.subject}
     />
   )
-  // Gone if it was deleted while shared, which closes its dialog.
-  const sharedGadget = sharedGadgetId === null ? undefined : allGadgets.find(g => g.id === sharedGadgetId)
+  // Gone if it was deleted while shared (or still a provisional chat draft), which closes its dialog.
+  const sharedGadget = sharedGadgetId === null
+    ? undefined
+    : allGadgets.find(g => g.id === sharedGadgetId && g.chatId === undefined)
 
   // Where a report filed from this editor says its reporter was: one value, which the user menu
   // in the top bar and the phone menu's item both hand on. The chat is the one shown, a spawned
@@ -2169,7 +2171,11 @@ export default function GadgetEditor() {
               }
             />
             <DropdownMenu.Content className={MENU_CONTENT} style={MENU_POSITIONER_STYLE}>
-              <DropdownMenu.Item onClick={() => setBlueprintModalOpen(true)} className={MENU_ITEM}>
+              <DropdownMenu.Item
+                disabled={selectedGadgetSummary?.chatId !== undefined}
+                onClick={() => setBlueprintModalOpen(true)}
+                className={MENU_ITEM}
+              >
                 Publish as blueprint…
               </DropdownMenu.Item>
               {!builtFromScratch && (
@@ -2332,7 +2338,7 @@ export default function GadgetEditor() {
                   Share gadget
                 </DropdownMenu.Item>
                 <DropdownMenu.Item
-                  disabled={!selectedGadgetStub}
+                  disabled={!selectedGadgetStub || selectedGadgetSummary?.chatId !== undefined}
                   onClick={() => setBlueprintModalOpen(true)}
                   className={MENU_ITEM}
                 >

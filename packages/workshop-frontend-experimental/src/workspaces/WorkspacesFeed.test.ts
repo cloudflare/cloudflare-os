@@ -72,6 +72,28 @@ describe('WorkspacesFeed', () => {
     listener.mockClear()
     list.live('a', { containsRestrictedData: true, totalCost: 2 })
     expect(listener).not.toHaveBeenCalled()
+
+    const ready = list.getSnapshot()
+    expect(ready.status === 'ready' && ready.liveIds?.has('a')).toBe(true)
+    list.clearLive('a')
+    const cleared = list.getSnapshot()
+    expect(cleared.status === 'ready' && cleared.liveIds?.has('a')).toBe(false)
+    // Clearing readiness on disconnect/restart keeps the last known restriction flag intact.
+    expect(shown(list)).toMatchObject([{ id: 'a', containsRestrictedData: true }])
+    // A fresh snapshot with identical fields restores readiness.
+    list.live('a', { containsRestrictedData: true, totalCost: 2 })
+    const restored = list.getSnapshot()
+    expect(restored.status === 'ready' && restored.liveIds?.has('a')).toBe(true)
+
+    // Across a full reconnect (`start`), readiness resets while the known restriction flag stays
+    // overlaid even if the account listing arrives before fresh live workspace metadata.
+    const nextSubscribe = vi.fn<ListBackend['subscribe']>(async () => ({ [Symbol.dispose]: () => {} }))
+    list.start({ subscribe: nextSubscribe })
+    const nextServer = nextSubscribe.mock.lastCall![0] as unknown as WorkspacesSubscriber & Disposable
+    await nextServer.snapshot([workspace('a', 3)])
+    const reconnected = list.getSnapshot()
+    expect(reconnected.status === 'ready' && reconnected.liveIds?.has('a')).toBe(false)
+    expect(shown(list)).toMatchObject([{ id: 'a', containsRestrictedData: true }])
   })
 
   it('says why it could not be read until it is, trying again with growing waits', async () => {

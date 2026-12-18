@@ -1,8 +1,9 @@
 import { useMemo } from 'react'
 import type { OutputSummary } from '@gadgets/workshop-shared/api'
 import { useChatOutline } from '@/chat/useChatSession'
-import { useConnectionPreviews } from '@/connections/useConnectionPreviews'
+import { useConnectionCapabilities } from '@/connections/useConnectionPreviews'
 import { useWorkspaceConnections } from '@/connections/useWorkspaceConnections'
+import type { WorkspaceConnection } from '@/connections/workspaceConnections'
 import { useLibrary } from '@/library/OutputsFeedContext'
 import { actedThrough, chatAsideItems, connectionItems, connectionsSeen, drawnWith, listedBesideChat, workspaceAsideItems, type AsideItem } from './asideItems'
 import type { BesideRef } from './useAsideNavigation'
@@ -27,6 +28,14 @@ export type ChatLibrary = {
   problem: string | undefined
   /** Reads it again after it could not be. */
   retry: (() => void) | undefined
+  /** The chat's workspace connections as read for this library, shared with `ChatPane` to avoid duplicate scans. */
+  connections: readonly WorkspaceConnection[] | undefined
+  /** Connections whose gatekeeper supplies a sidebar UI (`hasGadgetUi`), from the single cached `describe()` pass. */
+  previews: ReadonlySet<number>
+  /** Connections whose gatekeeper renders approval cards on demand (`hasActionCard`). */
+  actionCards: ReadonlySet<number>
+  /** Connections whose `describe()` capability check has settled (or exhausted retries). */
+  settledCapabilities: ReadonlySet<number>
 }
 
 const NONE: readonly OutputSummary[] = []
@@ -46,9 +55,9 @@ export const useChatLibrary = (beside: BesideRef | undefined): ChatLibrary => {
   // The workspace's connections, beside a chat, read again when the chat has seen another made:
   // they say how one shown beside it is drawn and where it is.
   const connections = useWorkspaceConnections(workspaceId ?? '', workspaceId !== undefined && chatId !== undefined, connectionsSeen(snapshot))
-  // The connections the chat's actions go through, which may draw what they reach, beside it.
+  // The connections the chat's actions go through, which may draw what they reach or render cards.
   const acted = useMemo(() => actedThrough(snapshot), [snapshot])
-  const previews = useConnectionPreviews(workspaceId, acted)
+  const { previews, actionCards, settled: settledCapabilities } = useConnectionCapabilities(workspaceId, acted)
   const drawn = useMemo(
     () => (workspaceId === undefined || chatId === undefined ? [] : chatAsideItems(workspaceId, chatId, snapshot, (gatekeeperId, named) => named || previews.has(gatekeeperId))),
     [workspaceId, chatId, snapshot, previews],
@@ -72,12 +81,23 @@ export const useChatLibrary = (beside: BesideRef | undefined): ChatLibrary => {
     ],
     [items, fromChat, workspaceId, connections, branch],
   )
-  return {
-    items,
-    outputs: outputs ?? NONE,
-    known,
-    reading: beside !== undefined && library.status === 'loading',
-    problem: library.status === 'failed' ? library.message : undefined,
-    retry: library.status === 'failed' ? library.retry : undefined,
-  }
+  const reading = beside !== undefined && library.status === 'loading'
+  const problem = library.status === 'failed' ? library.message : undefined
+  const retry = library.status === 'failed' ? library.retry : undefined
+  const resolvedOutputs = outputs ?? NONE
+  return useMemo(
+    () => ({
+      items,
+      outputs: resolvedOutputs,
+      known,
+      reading,
+      problem,
+      retry,
+      connections,
+      previews,
+      actionCards,
+      settledCapabilities,
+    }),
+    [items, resolvedOutputs, known, reading, problem, retry, connections, previews, actionCards, settledCapabilities],
+  )
 }

@@ -49,15 +49,16 @@ function gatekeeper(props: Props) {
   return { gk: new LinearGatekeeperImpl(ctx as never, {} as never), map };
 }
 
-/** A session's approval queue, recording every observation it authorizes. */
+/** A session's approval queue, recording every observation and submitted action. */
 function recordingQueue() {
   const observations: Record<string, unknown>[] = [];
+  const actions: Array<{ id: number; description: Record<string, unknown> }> = [];
   const queue = {
     dup: () => queue,
     authorizeObservation: async (observation: Record<string, unknown>) => void observations.push(observation),
-    submitAction: async () => {},
+    submitAction: async (id: number, description: Record<string, unknown>) => void actions.push({ id, description }),
   };
-  return { queue: queue as never, observations };
+  return { queue: queue as never, observations, actions };
 }
 
 /** Stubs Linear's GraphQL endpoint; `route` answers with `data`, or a Response sent as it is. */
@@ -404,5 +405,95 @@ describe("UserAccount.checkSubresourceAccess", () => {
     const { account: acct } = account();
     await expect(acct.checkSubresourceAccess(["workspace/acme", "workspace/acme/project/P"])).rejects.toThrow();
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("renderActionCard RPC", () => {
+  it("renders approval cards on demand for pending actions without storing HTML on ActionDescription", async () => {
+    const states = [
+      { id: "state-todo", name: "Todo", type: "unstarted" },
+      { id: "state-prog", name: "In Progress", type: "started" },
+    ];
+    const members = [
+      { id: "user-alex", name: "Alex", displayName: "Alex", email: "alex@acme.dev", active: true, app: false },
+      { id: "bot-coder", name: "Coder", displayName: "Coder", email: null, active: true, app: true },
+    ];
+    linearApi((query, vars) => {
+      if (query.includes("teams(")) {
+        return { teams: { nodes: [{ id: "team-1", key: "ENG", name: "Engineering" }] } };
+      }
+      if (query.includes("states(")) {
+        return { team: { states: { nodes: states } } };
+      }
+      if (query.includes("labels(")) {
+        return { team: { labels: { nodes: [{ id: "lbl-1", name: "bug" }] } } };
+      }
+      if (query.includes("users(")) {
+        const filterJson = JSON.stringify(vars?.filter ?? {});
+        const filtered = members.filter(m =>
+          filterJson.includes(`"${m.id}"`)
+          || (m.email && filterJson.includes(`"${m.email}"`))
+          || filterJson.includes(`"${m.name}"`),
+        );
+        return { users: { nodes: filtered } };
+      }
+      if (query.includes("issue(")) {
+        return {
+          issue: {
+            id: "issue-1", identifier: "ENG-42", title: "Fix retries", description: "Old body",
+            url: "https://linear.app/acme/issue/ENG-42", priority: 2,
+            team: { id: "team-1", key: "ENG", name: "Engineering" },
+            state: states[0], assignee: null, labels: { nodes: [] }, parent: null, project: null,
+          },
+        };
+      }
+      return {};
+    });
+
+    const { gk } = gatekeeper({ resourceKind: "team", teamKeyOrId: "ENG" });
+    expect((await gk.describe()).hasActionCard).toBe(true);
+    const { queue, actions } = recordingQueue();
+    const session = (await gk.startSession(queue)) as unknown as LinearTeam;
+
+    await session.createIssue({
+      title: "Add <resource> cards",
+      descriptionMarkdown: "Show tickets natively.",
+      state: "In Progress",
+      priority: "high",
+      assignee: "alex@acme.dev",
+      labels: ["bug"],
+    });
+    const issue = (await session.getIssue("ENG-42")) as unknown as LinearIssue;
+    await issue.setState("In Progress");
+    await issue.setAssignee("Coder");
+    await issue.postComment("Looks good");
+
+    expect(actions).toHaveLength(4);
+    expect(actions[0]!.description.descriptionIsComplete).toBe(true);
+    expect("cardHtml" in actions[0]!.description).toBe(false);
+
+    const createdCard = await gk.renderActionCard(actions[0]!.id, actions[0]!.description as never);
+    expect(createdCard).toContain("Add &lt;resource&gt; cards");
+    expect(createdCard).toContain("Alex (alex@acme.dev)");
+    expect(createdCard).toContain("In Progress");
+    expect(createdCard).toContain("bug");
+    expect(createdCard).not.toContain("team-1");
+
+    const movedCard = await gk.renderActionCard(actions[1]!.id, actions[1]!.description as never);
+    expect(movedCard).toContain("ENG-42");
+    expect(movedCard).toContain("Todo");
+    expect(movedCard).toContain("In Progress");
+    expect(movedCard).toContain("&rarr;");
+
+    const assignedCard = await gk.renderActionCard(actions[2]!.id, actions[2]!.description as never);
+    expect(assignedCard).toContain("Coder (bot-coder) (app)");
+
+    const commentCard = await gk.renderActionCard(actions[3]!.id, actions[3]!.description as never);
+    expect(commentCard).toContain("ENG-42");
+    expect(commentCard).toContain("Looks good");
+
+    // Once rejected, renderActionCard returns null.
+    await gk.rejectAction(actions[3]!.id);
+    expect(await gk.renderActionCard(actions[3]!.id, actions[3]!.description as never)).toBeNull();
   });
 });

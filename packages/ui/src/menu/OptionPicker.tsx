@@ -13,6 +13,10 @@ export type OptionPickerProps = {
   options: PickerOption[]
   /** What the options are, as the name of the field that finds one: "Members". */
   'aria-label': string
+  /** Placeholder shown in the search field (defaults to "Filter…"). */
+  placeholder?: string
+  /** Optional compact controls (such as filter pills) shown below the separator, above the options list. */
+  belowField?: ReactNode
 } & (
   | {
       single?: false
@@ -45,7 +49,7 @@ const keepFromMenu = (event: KeyboardEvent<HTMLDivElement>) => {
  * as in a menu of people. The field has the focus as soon as it is there, and the arrow keys move
  * through the options from it, so typing and choosing need no pointer.
  */
-export const OptionPicker = ({ options, 'aria-label': label, ...choice }: OptionPickerProps) => {
+export const OptionPicker = ({ options, 'aria-label': label, placeholder = 'Filter…', belowField, ...choice }: OptionPickerProps) => {
   const fieldRef = useRef<HTMLInputElement>(null)
   useEffect(() => fieldRef.current?.focus({ preventScroll: true }), [])
   const shared = {
@@ -61,13 +65,14 @@ export const OptionPicker = ({ options, 'aria-label': label, ...choice }: Option
       <Combobox.Input
         ref={fieldRef}
         aria-label={label}
-        placeholder="Filter…"
+        placeholder={placeholder}
         autoComplete="off"
         spellCheck={false}
         // A menu's line, which is 16px on a narrow screen, where iOS would zoom the page in on a
         // field with smaller text.
-        className="mx-1.5 mt-1.5 shrink-0 appearance-none border-0 border-b border-kumo-line bg-transparent px-(--menu-pad-x) py-(--menu-pad-y) text-(length:--menu-text) leading-(--menu-line) text-kumo-default outline-none placeholder:text-kumo-subtle"
+        className="mt-1.5 w-full shrink-0 appearance-none border-0 border-b border-kumo-line bg-transparent px-[calc(var(--menu-pad-x)+0.375rem)] py-(--menu-pad-y) text-(length:--menu-text) leading-(--menu-line) text-kumo-default outline-none placeholder:text-kumo-subtle"
       />
+      {belowField}
       {/* In line with the options' text, which the list's own padding moves in. */}
       <Combobox.Empty className="px-[calc(var(--menu-pad-x)+0.375rem)] py-4 text-(length:--menu-text) leading-(--menu-line) text-kumo-subtle empty:hidden">Nothing matches.</Combobox.Empty>
       <Combobox.List className="min-h-0 overflow-y-auto overscroll-contain p-1.5 outline-none empty:hidden">

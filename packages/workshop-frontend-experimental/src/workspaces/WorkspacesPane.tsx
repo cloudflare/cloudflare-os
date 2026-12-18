@@ -1,14 +1,14 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Folder02Icon, PlusSignIcon, TickDouble02Icon } from '@/components/icons'
 import type { WorkspaceMetadataWithTimestamps } from '@gadgets/workshop-shared/api'
-import { cn } from '@cloudflare/kumo/utils'
-import { Button, EmptyState, HeaderBubble, ListToolbar, NoMatches, PageLayout, formatActivity, useListView, useNarrowScreen } from '@gadgets/ui'
+import { Button, EmptyState, HeaderBubble, ListToolbar, NoMatches, PageLayout, SearchField, Tabs, formatActivity, useListView, useNarrowScreen } from '@gadgets/ui'
 import { RemoveWorkspaceDialog } from '@/blocks/RemoveWorkspaceDialog'
 import { WorkspaceCard } from '@/blocks/WorkspaceCard'
 import { WorkspaceRow } from '@/blocks/WorkspaceRow'
 import { workspacePinSource } from '@/blocks/pinDrag'
 import { CardGrid } from '@/components/CardGrid'
 import { GroupedList } from '@/components/GroupedList'
+import { ViewModeToggle } from '@/components/ViewModeToggle'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { resultKeys } from '@/hooks/resultKeys'
 import { useUnread } from '@/notifications/UnreadContext'
@@ -21,7 +21,7 @@ import { isWorkspaceMuted } from './workspaceMute'
 import { useRenameWorkspace, useSetWorkspaceMuted, useSetWorkspacePinned, useWorkspaces } from './WorkspacesContext'
 import { workspacePinKey } from '@/prefs/pinKeys'
 import { leavePinOrder } from './pinOrder'
-import { keepStarredOrder, orderStarred, setWorkspaceStarred } from './starredOrder'
+import { setWorkspaceStarred } from './starredOrder'
 import { useWorkspaceLooks } from './useWorkspaceLooks'
 import { workspaceLabel } from './workspaceLabel'
 import { useWorkspaceRemoval } from './useWorkspaceRemoval'
@@ -38,20 +38,18 @@ export type WorkspacesPaneProps = {
   onNewWorkspace: () => void
   /** Starts a chat in a workspace, from its more menu. */
   onNewChat?: (id: string) => void
-  /** Goes to a workspace's settings, from its more menu. */
-  onOpenSettings?: (id: string) => void
 }
 
 /**
- * All the user's workspaces: the starred ones first, in the order the user put them in (the latest
- * starred first until then), then the rest in the order chosen (most recently active first, until
- * another is), grouped as that order groups them, each marked while it has anything unread, while
- * its chats are not kept up to date for the viewer (`chatsPaused`), and while it is pinned to the
- * sidebar, which is apart from its star, with its more menu where it is right-clicked. Over
- * them, the list's controls: a search, rows or cards, the order, filters (unread among them), the
- * way to mark everything read while anything is unread, and the way to start a new one.
+ * All the user's workspaces, in the order chosen (most recently active first, until another is),
+ * grouped as that order groups them, each marked while it has anything unread, while its chats are
+ * not kept up to date for the viewer (`chatsPaused`), while it is starred (which puts it on the
+ * start page, and which the Starred filter narrows to), and while it is pinned to the sidebar,
+ * which is apart from its star, with its more menu where it is right-clicked. Over them, the
+ * list's controls: a search, rows or cards, the order, filters (starred and unread among them),
+ * the way to mark everything read while anything is unread, and the way to start a new one.
  */
-export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace, onNewChat, onOpenSettings }: WorkspacesPaneProps) => {
+export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace, onNewChat }: WorkspacesPaneProps) => {
   const workspaces = useWorkspaces()
   const setPinned = useSetWorkspacePinned()
   const rename = useRenameWorkspace()
@@ -73,18 +71,14 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace,
   const unread = useUnread()
   const unreadIds = new Set(unread?.totals.workspaces.keys())
   const starredIds = new Set(workspaceStars)
-  const list = useListView('workspaces', workspaceList(unreadIds, starredIds))
+  const list = useListView('workspaces', workspaceList(unreadIds))
   const shown = list.narrow(all)
-  const starred = orderStarred(shown.filter(({ id }) => starredIds.has(id)), workspaceStars)
   const timeOf = (workspace: WorkspaceMetadataWithTimestamps) => formatActivity(list.order.at(workspace))
-  const groups = [
-    ...(starred.length > 0 ? [{ key: 'starred', label: 'Starred', entries: starred.map((workspace) => ({ value: workspace, time: timeOf(workspace) })) }] : []),
-    ...list.arrange(shown.filter(({ id }) => !starredIds.has(id))).map(({ key, label, entries }) => ({
-      key: `${list.order.id}:${key}`,
-      label,
-      entries: entries.map(({ value, time }) => ({ value, time: time ?? timeOf(value) })),
-    })),
-  ]
+  const groups = list.arrange(shown).map(({ key, label, entries }) => ({
+    key: `${list.order.id}:${key}`,
+    label,
+    entries: entries.map(({ value, time }) => ({ value, time: time ?? timeOf(value) })),
+  }))
 
   const star = (id: string, on: boolean) => {
     if (!connection?.blocked()) setWorkspaceStarred(preferences, id, on)
@@ -110,13 +104,9 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace,
   }
   // The marks clear as the account says they have.
   const markRead = (what: string, mark: () => Promise<void>) => attempt(`mark ${what} read`, mark)
-
-  // Only with all of the starred there: putting some of them in order would lose the others' places.
-  const reorderStarred = list.narrowed ? undefined : (order: string[]) => {
-    if (!connection?.blocked()) keepStarredOrder(preferences, order)
-  }
   const reportFeedback = useReportFeedback()
   const feedbackShown = useFeedbackReportsShown()
+
   // What a row and a card are both given.
   const propsOf = (workspace: WorkspaceMetadataWithTimestamps) => ({
     workspaceLabel: workspaceLabel(workspace.title),
@@ -130,7 +120,6 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace,
       onRename: (title: string) => attempt('rename the workspace', () => rename(workspace.id, title)),
       // Whoever may let people in, from where it is: its address.
       onInvite: workspaceHref && shareStanding(workspace, user).canShare ? () => setInviting({ id: workspace.id, title: workspaceTitle(workspace), open: true }) : undefined,
-      onOpenSettings: onOpenSettings && (() => onOpenSettings(workspace.id)),
       mute: {
         muted: isWorkspaceMuted(workspace),
         // On or off from here: one muted here stays so until it is turned back on.
@@ -151,29 +140,95 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace,
     pin: workspacePinSource({ id: workspace.id, label: workspaceLabel(workspace.title), look: looks[workspace.id] }),
   })
 
-  // Under the list on a narrow screen, in reach of a thumb, and over it otherwise.
-  const narrow = useNarrowScreen()
-  const toolbar = (
-    <ListToolbar
-      noun="workspaces"
-      {...list.controls}
-      at={narrow ? 'bottom' : 'top'}
-      // Searched as soon as the page is there, but on a narrow screen, where that would bring up the keyboard.
-      searchAutoFocus={!narrow}
-      action={(
-        <span className="flex gap-2">
-          {/* While anything is unread, which the Unread filter narrows to. */}
-          {unread && unread.totals.total > 0 && (
-            <Button icon={TickDouble02Icon} aria-label="Mark all read" title="Mark all read" onClick={() => markRead('everything', unread.markAllRead)} />
-          )}
-          <Button variant="primary" onClick={onNewWorkspace}>New</Button>
-        </span>
+  const ALL_TAB = 'all'
+  const workspaceTabs = [
+    { value: ALL_TAB, label: 'All' },
+    { value: 'unread', label: 'Unread' },
+    { value: 'mine', label: 'Mine' },
+    { value: 'shared', label: 'Shared with me' },
+  ]
+  const activeTab = workspaceTabs.some(({ value }) => value === list.controls.filter.value[0])
+    ? list.controls.filter.value[0]
+    : ALL_TAB
+
+  const actions = (
+    <span className="flex shrink-0 items-center gap-2">
+      {/* While anything is unread, which the Unread filter narrows to. */}
+      {unread && unread.totals.total > 0 && (
+        <Button icon={TickDouble02Icon} aria-label="Mark all read" title="Mark all read" onClick={() => markRead('everything', unread.markAllRead)} />
       )}
-    />
+      <Button variant="primary" icon={PlusSignIcon} onClick={onNewWorkspace}>New</Button>
+    </span>
   )
+
+  // Under the list on a narrow screen, in reach of a thumb; on desktop, Row 1 has the prominent
+  // search bar, grid/list view toggle, and New button, while Row 2 pairs the filter tabs with the Sort pill.
+  const narrow = useNarrowScreen()
+  const filterCount = list.controls.filter.value.length
+  const setFilter = list.controls.filter.onChange
+  // Desktop shows single-select tabs rather than the multi-facet filter menu; drop any secondary
+  // narrow-screen filter when widening so no hidden filter stays applied.
+  useEffect(() => {
+    if (!narrow && filterCount > 1) setFilter(activeTab === ALL_TAB ? [] : [activeTab])
+  }, [narrow, filterCount, activeTab, setFilter])
+  const viewToggle = <ViewModeToggle value={list.controls.view.value} onChange={list.controls.view.onChange} />
+  const toolbar = narrow
+    ? (
+        <ListToolbar
+          noun="workspaces"
+          {...list.controls}
+          at="bottom"
+          action={actions}
+        />
+      )
+    : (
+        <ListToolbar
+          noun="workspaces"
+          order={list.controls.order}
+          at="top"
+          inline
+          labeled
+        />
+      )
 
   // With none yet there is nothing to look through: no controls, and the empty state in the middle.
   const nothing = workspaces.status === 'ready' && all.length === 0
+  const dateGrouped = list.order.id === 'active' || list.order.id === 'created'
+
+  const listBody = (
+    <>
+      {workspaces.status === 'loading' && <p role="status" className="appears-late px-4 text-base text-kumo-subtle">Loading workspaces…</p>}
+      {workspaces.status === 'failed' && <p className="px-4 text-base text-kumo-subtle">Couldn’t load workspaces: {workspaces.message}</p>}
+      {all.length > 0 && shown.length === 0 && <NoMatches noun="workspaces" onShowAll={list.showAll} />}
+      {problem && <p role="alert" className="px-4 text-base text-kumo-subtle">{problem}</p>}
+      {shown.length > 0 && (
+        // Another tab, order or view is another list, cut to rather than moved to row by row.
+        <div key={`${activeTab}:${list.mode}:${list.order.id}`}>
+          {list.mode === 'list'
+            ? (
+                <GroupedList
+                  groups={groups.map(({ key, label, entries }) => ({
+                    key,
+                    label,
+                    rows: entries.map(({ value, time }) => ({ key: value.id, content: <WorkspaceRow {...propsOf(value)} time={time} /> })),
+                  }))}
+                />
+              )
+            : (
+                <CardGrid
+                  tiles
+                  groups={groups.map(({ key, label, entries }) => ({
+                    key,
+                    label,
+                    labelHidden: dateGrouped,
+                    cards: entries.map(({ value, time }) => ({ key: value.id, content: <WorkspaceCard {...propsOf(value)} time={time} /> })),
+                  }))}
+                />
+              )}
+        </div>
+      )}
+    </>
+  )
 
   return (
     <PageLayout
@@ -188,47 +243,49 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace,
         </HeaderBubble>
       )}
     >
-      <div onKeyDown={resultKeys} className={cn('mx-auto flex w-full max-w-3xl flex-col gap-4 pt-2 pb-8', nothing && 'flex-1')}>
-        {!narrow && !nothing && toolbar}
-        {workspaces.status === 'loading' && <p role="status" className="appears-late px-4 text-base text-kumo-subtle">Loading workspaces…</p>}
-        {workspaces.status === 'failed' && <p className="px-4 text-base text-kumo-subtle">Couldn’t load workspaces: {workspaces.message}</p>}
-        {workspaces.status === 'ready' && all.length === 0 && (
+      {nothing ? (
+        <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-4 pt-2 pb-8">
           <EmptyState
             icon={Folder02Icon}
             title="No workspaces yet"
             description="A workspace keeps chats together with everything they make, for you and whoever you invite. Each chat you start makes one."
             actions={[{ label: 'New workspace', icon: PlusSignIcon, variant: 'primary', onClick: onNewWorkspace }]}
           />
-        )}
-        {all.length > 0 && shown.length === 0 && <NoMatches noun="workspaces" onShowAll={list.showAll} />}
-        {problem && <p role="alert" className="px-4 text-base text-kumo-subtle">{problem}</p>}
-        {shown.length > 0 && (
-          // Another order or view is another list, cut to rather than moved to row by row.
-          <div key={`${list.mode}:${list.order.id}`}>
-            {list.mode === 'list'
-              ? (
-                  <GroupedList
-                    groups={groups.map(({ key, label, entries }) => ({
-                      key,
-                      label,
-                      rows: entries.map(({ value, time }) => ({ key: value.id, content: <WorkspaceRow {...propsOf(value)} time={time} /> })),
-                      onReorder: key === 'starred' ? reorderStarred : undefined,
-                    }))}
-                  />
-                )
-              : (
-                  <CardGrid
-                    groups={groups.map(({ key, label, entries }) => ({
-                      key,
-                      label,
-                      cards: entries.map(({ value, time }) => ({ key: value.id, content: <WorkspaceCard {...propsOf(value)} time={time} /> })),
-                      onReorder: key === 'starred' ? reorderStarred : undefined,
-                    }))}
-                  />
-                )}
+        </div>
+      ) : narrow ? (
+        <div onKeyDown={resultKeys} className="mx-auto flex w-full max-w-3xl flex-col gap-4 pt-2 pb-8">
+          {listBody}
+        </div>
+      ) : (
+        <div onKeyDown={resultKeys} className="mx-auto flex w-full max-w-3xl flex-col gap-2.5 pt-2 pb-8">
+          <div className="flex items-center gap-2">
+            <SearchField
+              value={list.controls.search.value}
+              onValueChange={list.controls.search.onChange}
+              label="Search workspaces"
+              expanded
+              autoFocus
+              className="flex-1"
+            />
+            {viewToggle}
+            {actions}
           </div>
-        )}
-      </div>
+          <Tabs
+            value={activeTab}
+            onValueChange={(next) => list.controls.filter.onChange(next === ALL_TAB ? [] : [next])}
+            tabs={workspaceTabs}
+            aria-label="Workspaces"
+            scrolls
+            align="start"
+            end={toolbar}
+            className="gap-4"
+          >
+            <Tabs.Panel value={activeTab} className="flex flex-col gap-4">
+              {listBody}
+            </Tabs.Panel>
+          </Tabs>
+        </div>
+      )}
       {removing.dialog && <RemoveWorkspaceDialog {...removing.dialog} />}
       {inviting && workspaceHref && (
         <ShareWorkspaceDialog

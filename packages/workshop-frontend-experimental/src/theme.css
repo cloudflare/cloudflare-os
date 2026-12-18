@@ -58,4 +58,19 @@
   --color-code-removed: light-dark(oklch(60% 0.2 25 / 0.08), oklch(66% 0.2 25 / 0.12));
   --color-code-removed-text: light-dark(oklch(60% 0.2 25 / 0.22), oklch(66% 0.2 25 / 0.28));
   --color-code-removed-mark: light-dark(oklch(60% 0.2 25), oklch(68% 0.19 25));
+
+  /* Prismatic glass refraction tokens (Library's Explore button): a clear specular glass body with
+     delicate chromatic light dispersion along its bevel and subtle caustics in both themes. */
+  --prism-glass-top: light-dark(rgb(255 255 255 / 0.94), rgb(255 255 255 / 0.11));
+  --prism-glass-mid: light-dark(rgb(249 250 253 / 0.78), rgb(22 24 30 / 0.72));
+  --prism-glass-bot: light-dark(rgb(255 255 255 / 0.88), rgb(255 255 255 / 0.07));
+  --prism-edge: light-dark(rgb(15 23 42 / 0.1), rgb(255 255 255 / 0.18));
+  --prism-specular: light-dark(rgb(255 255 255 / 0.95), rgb(255 255 255 / 0.42));
+  --prism-specular-soft: light-dark(rgb(255 255 255 / 0.55), rgb(255 255 255 / 0.12));
+  --prism-cyan: light-dark(oklch(74% 0.12 215), oklch(78% 0.12 210));
+  --prism-violet: light-dark(oklch(70% 0.13 285), oklch(75% 0.13 285));
+  --prism-magenta: light-dark(oklch(73% 0.13 340), oklch(77% 0.13 340));
+  --prism-amber: light-dark(oklch(82% 0.11 78), oklch(83% 0.11 78));
+  --prism-mint: light-dark(oklch(78% 0.1 168), oklch(80% 0.11 168));
+  --prism-shadow-ambient: light-dark(rgb(15 23 42 / 0.06), rgb(0 0 0 / 0.36));
 }
