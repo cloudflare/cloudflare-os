@@ -444,6 +444,7 @@ export type Config = {
       token: { doc: "The token.\n@secret", tags: { secret: "" } },
     });
   });
+
 });
 
 describe("which side implements each service", () => {
@@ -645,12 +646,13 @@ export interface Api extends RpcTarget { room(): Promise<RpcStub<Room>>; }
   });
 });
 
-/** The method names an interface declares in `file`, read from the syntax alone. */
-function declaredMethods(file: string, name: string): string[] {
+/** The method names of each interface `file` declares, read from the syntax alone. */
+function declaredMethods(file: string): Map<string, string[]> {
   using source = typescriptApi().createSourceFile(file, readFileSync(file, "utf8"));
-  const declaration = source.sourceFile.statements.filter(isInterfaceDeclaration).find((s) => s.name.text === name);
-  expect(declaration, `${name} in ${file}`).toBeDefined();
-  return declaration!.members.filter(isMethodSignatureDeclaration).map((member) => member.name.getText()).toSorted();
+  return new Map(source.sourceFile.statements.filter(isInterfaceDeclaration).map((declaration) => [
+    declaration.name.text,
+    declaration.members.filter(isMethodSignatureDeclaration).map((member) => member.name.getText()).toSorted(),
+  ]));
 }
 
 test("workshop-shared's API: the whole graph, and every subscriber's full method list", () => {
@@ -689,8 +691,10 @@ test("workshop-shared's API: the whole graph, and every subscriber's full method
   ]);
   // A client-implemented interface keeps every method it declares, so the client can implement it
   // from the schema alone.
+  const declared = declaredMethods(WORKSHOP_API.entry);
   for (const name of subscribers.values()) {
-    expect(schema.services[name]!.methods.map((m) => m.name), name).toEqual(declaredMethods(WORKSHOP_API.entry, name));
+    expect(declared.has(name), `${name} in ${WORKSHOP_API.entry}`).toBe(true);
+    expect(schema.services[name]!.methods.map((m) => m.name), name).toEqual(declared.get(name));
     expect(schema.services[name]!.direction, name).toBe("client");
   }
   expect(schema.services.AiChatSubscriber!.methods.some((m) => m.name === "changeApplied")).toBe(true);
