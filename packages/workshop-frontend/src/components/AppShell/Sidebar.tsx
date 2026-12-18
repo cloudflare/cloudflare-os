@@ -22,6 +22,7 @@ import {
   SidebarWorkspacesLists,
 } from './SidebarWorkspaces'
 import SidebarUtilityStrip from './SidebarUtilityStrip'
+import SidebarStatus from './SidebarStatus'
 import { UnreadSummary } from '../../features/notifications/UnreadSummary'
 import { inNativeApp, returnToInstalls } from '../../features/native-app/nativeApp'
 
@@ -54,17 +55,16 @@ export default function Sidebar({
     <aside
       aria-label="Primary"
       className={[
-        // Sidebar is the app chrome: a hair greyer than the (lighter) content canvas so the two
-        // surfaces read as distinct without a heavy divider.
-        'flex h-full flex-col border-r border-kumo-line bg-kumo-elevated',
-        collapsed ? 'w-[56px]' : 'w-[min(320px,100vw)] md:w-[260px]',
+        // One surface for the whole app; only a hairline separates the sidebar from the page.
+        'flex h-full flex-col border-r border-kumo-line bg-kumo-base',
+        collapsed ? 'w-[56px]' : 'w-[260px]',
         'shrink-0 transition-[width] duration-200 ease-out',
       ].join(' ')}
     >
       {/* Brand row */}
       <div
         className={[
-          'flex h-14 shrink-0 items-center border-b border-kumo-line',
+          'flex h-12 shrink-0 items-center',
           collapsed ? 'justify-center px-1.5' : 'justify-between gap-2 px-3',
         ].join(' ')}
       >
@@ -93,7 +93,7 @@ export default function Sidebar({
               type="button"
               onClick={onToggleCollapsed}
               aria-label="Collapse sidebar"
-              title="Collapse sidebar"
+              title="Collapse sidebar (⌘B)"
               className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-kumo-inactive transition-colors hover:bg-kumo-tint hover:text-kumo-default"
             >
               <SidebarSimple size={15} />
@@ -108,7 +108,7 @@ export default function Sidebar({
           type="button"
           onClick={onToggleCollapsed}
           aria-label="Expand sidebar"
-          title="Expand sidebar"
+          title="Expand sidebar (⌘B)"
           className="mx-auto mt-2 flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-kumo-inactive transition-colors hover:bg-kumo-tint hover:text-kumo-default"
         >
           <SidebarSimple size={15} className="rotate-180" />
@@ -204,6 +204,7 @@ export default function Sidebar({
         </div>
       </SidebarWorkspacesProvider>
 
+      <SidebarStatus collapsed={collapsed} />
       <SidebarUtilityStrip collapsed={collapsed} />
       {inNativeApp() && (
         <button

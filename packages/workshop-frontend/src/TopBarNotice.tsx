@@ -28,8 +28,17 @@ const INLINE_MARKDOWN_COMPONENTS: Components = {
   ),
 }
 
+/** The deployment's admin-configured notice as inline Markdown. */
+export const AnnouncementMarkdown = ({ notice }: { notice: string }) => (
+  <ReactMarkdown remarkPlugins={[remarkGfm]} components={INLINE_MARKDOWN_COMPONENTS}>
+    {notice}
+  </ReactMarkdown>
+)
+
+export const useAnnouncement = () => (useServerConfig()?.announcement ?? '').trim()
+
 export default function TopBarNotice() {
-  const notice = (useServerConfig()?.announcement ?? '').trim()
+  const notice = useAnnouncement()
 
   if (!notice) return null
 
@@ -39,9 +48,7 @@ export default function TopBarNotice() {
       className="hidden lg:flex absolute inset-0 items-center justify-center pointer-events-none px-40"
     >
       <div className="max-w-full truncate text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={INLINE_MARKDOWN_COMPONENTS}>
-          {notice}
-        </ReactMarkdown>
+        <AnnouncementMarkdown notice={notice} />
       </div>
     </div>
   )

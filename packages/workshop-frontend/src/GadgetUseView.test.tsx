@@ -23,7 +23,6 @@ vi.mock('./features/feedback-reports/useFeedbackReportsShown', () => ({ useFeedb
 vi.mock('./components/SiteLogo', () => ({ default: () => null }))
 vi.mock('./GadgetExportMenu', () => ({ default: () => null }))
 vi.mock('./GadgetUI', () => ({ default: () => null }))
-vi.mock('./TopBarNotice', () => ({ default: () => null }))
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 

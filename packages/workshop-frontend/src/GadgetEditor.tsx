@@ -1,12 +1,11 @@
 import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore, type ComponentProps, type PointerEvent as ReactPointerEvent } from 'react'
-import { useParams, useNavigate, useSearch, Link } from '@tanstack/react-router'
+import { useParams, useNavigate, useSearch } from '@tanstack/react-router'
 import { DropdownMenu, useKumoToastManager } from '@cloudflare/kumo'
 import {
   ShareNetwork,
   Pencil,
   Check,
   X,
-  Hexagon,
   Blueprint,
   Trash,
   ArrowsOutSimple,
@@ -21,7 +20,6 @@ import { RpcStub, RpcTarget } from 'capnweb'
 import { useAuthenticatedApi } from './AuthContext'
 import { useConnectionLost, useRpcStub } from './RpcContext'
 import UserMenu from './components/UserMenu'
-import SiteLogo from './components/SiteLogo'
 
 import {
   GadgetClient,
@@ -84,7 +82,6 @@ import { ReportFeedbackItem } from './features/feedback-reports/ReportFeedbackIt
 import type { ReportFeedbackContext } from './features/feedback-reports/ReportFeedbackHost'
 import { reportWorkspaceAccess } from './features/feedback-reports/reportWorkspaceAccess'
 import { logRpcFailure } from './rpcErrors'
-import TopBarNotice from './TopBarNotice'
 import { ExpiredGatekeepersButton } from './components/ExpiredAccountsProvider'
 import { WorkspaceStorageBanner } from './features/workspace-storage/WorkspaceStorageBanner'
 import { WorkspaceStorageIndicator } from './features/workspace-storage/WorkspaceStorageIndicator'
@@ -416,10 +413,19 @@ const subscribeToSinglePaneLayout = (onChange: () => void) => {
   return () => query?.removeEventListener('change', onChange)
 }
 
-function clampChatWidth(width: number) {
+function clampChatWidth(width: number, containerWidth = isBrowser ? window.innerWidth : 0) {
   if (!isBrowser) return Math.max(MIN_CHAT_WIDTH, Math.min(DEFAULT_CHAT_WIDTH, width))
-  const max = Math.max(MIN_CHAT_WIDTH, window.innerWidth - MIN_WORKSPACE_WIDTH)
+  const max = Math.max(MIN_CHAT_WIDTH, containerWidth - MIN_WORKSPACE_WIDTH)
   return Math.max(MIN_CHAT_WIDTH, Math.min(max, width))
+}
+
+// The page sits beside the shell's sidebar, so measure against the body row, which is the resize
+// handle's parent, rather than the viewport.
+function chatWidthAtPointer(e: ReactPointerEvent<HTMLDivElement>) {
+  const body = e.currentTarget.parentElement?.getBoundingClientRect()
+  return body
+    ? clampChatWidth(e.clientX - body.left, body.width)
+    : clampChatWidth(e.clientX)
 }
 
 function getInitialChatWidth() {
@@ -549,6 +555,8 @@ export default function GadgetEditor() {
   // The workspace-level flag covers reopen failures; the socket-level flag covers the outage
   // window itself, during which the dead stub stays published and no reopen is attempted yet.
   const showReconnecting = connectionLost || rpcConnectionLost
+  // The shell's sidebar already shows the socket-level outage.
+  const showWorkspaceReconnecting = connectionLost && !rpcConnectionLost
 
   // ── role gating ────────────────────────────────────────────────────────────────
   // "use"-role collaborators receive a restricted overseer that only permits rendering and
@@ -1018,6 +1026,9 @@ export default function GadgetEditor() {
   }, [])
 
   chatWidthRef.current = chatWidth
+  // Clamped in CSS too, so the pane keeps its minimum when the shell's sidebar expands, which
+  // narrows the page without resizing the window.
+  const shownChatWidth = `max(${MIN_CHAT_WIDTH}px, min(${chatWidth}px, 100% - ${MIN_WORKSPACE_WIDTH}px))`
 
   const handleClientConsoleLog = useCallback((log: ConsoleLogEvent) => {
     const method = (console as any)[log.level] ?? console.log
@@ -1527,7 +1538,7 @@ export default function GadgetEditor() {
   const handleResizePointerMove = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
       if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
-      setChatWidth(clampChatWidth(e.clientX))
+      setChatWidth(chatWidthAtPointer(e))
     },
     [],
   )
@@ -1538,7 +1549,7 @@ export default function GadgetEditor() {
       }
       const width = e.type === 'pointercancel'
         ? chatWidthRef.current
-        : clampChatWidth(e.clientX)
+        : chatWidthAtPointer(e)
       setChatWidth(width)
       persistChatWidth(width)
       setIsResizing(false)
@@ -2046,24 +2057,11 @@ export default function GadgetEditor() {
     <div className="relative flex h-full flex-col overflow-hidden bg-kumo-base">
       {/* ═══ TOP BAR ════════════════════════════════════════════════════════════ */}
       <div
-        className="relative flex items-center justify-between px-4 sm:px-6 backdrop-blur-md border-b border-kumo-line flex-shrink-0 gap-3"
-        style={{ height: TOPBAR_H, backgroundColor: 'color-mix(in srgb, var(--color-kumo-base) 80%, transparent)' }}
+        className="relative flex items-center justify-between px-4 sm:px-6 border-b border-kumo-line bg-kumo-base flex-shrink-0 gap-3"
+        style={{ height: TOPBAR_H }}
       >
-        <TopBarNotice />
-        {/* Left: logo / title */}
+        {/* Left: title */}
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <Link
-            to="/"
-            aria-label="Home"
-            className="flex-shrink-0 hover:opacity-80 transition-opacity"
-          >
-            <SiteLogo size={22}>
-              <Hexagon size={22} className="text-kumo-brand" weight="bold" />
-            </SiteLogo>
-          </Link>
-
-          <span className="text-kumo-inactive flex-shrink-0">/</span>
-
           {isEditingTitle ? (
             <div className="flex min-w-0 items-center gap-1">
               <WorkshopInput
@@ -2141,7 +2139,7 @@ export default function GadgetEditor() {
 
           <ClosedPreviewsMenu previews={closedPreviews} onOpen={pickConnectionPreview} />
 
-          {showReconnecting && <ReconnectingChip />}
+          {showWorkspaceReconnecting && <ReconnectingChip />}
 
           <WorkshopIconButton
             onClick={() => openShareModal(null)}
@@ -2206,7 +2204,7 @@ export default function GadgetEditor() {
           {metadata.storageBytes !== undefined && (
             <WorkspaceStorageIndicator storageBytes={metadata.storageBytes} />
           )}
-          <span className="md:hidden">{showReconnecting && <ReconnectingChip />}</span>
+          <span className="md:hidden">{showWorkspaceReconnecting && <ReconnectingChip />}</span>
           {/* Desktop reaches Export from the gadget pane's tab bar, which is hidden on phones. */}
           <span className="md:hidden">
             <GadgetExportMenu
@@ -2403,7 +2401,7 @@ export default function GadgetEditor() {
           className={`flex flex-col flex-shrink-0 max-md:!w-full ${showFullEditor ? 'max-md:hidden' : ''} ${workspaceTransitionClass} ${showFullEditor ? 'border-r border-kumo-line' : ''}`}
           style={{
             width: showFullEditor
-              ? chatWidth
+              ? shownChatWidth
               : `calc(100% - ${outputRailWidth}px)`,
           }}
         >
@@ -2493,7 +2491,7 @@ export default function GadgetEditor() {
         <div
           className={`flex flex-shrink-0 min-w-0 overflow-hidden bg-kumo-base max-md:!w-full max-md:!opacity-100 ${!showFullEditor ? 'max-md:hidden' : ''} ${workspaceTransitionClass}`}
           style={{
-            width: showFullEditor ? `calc(100% - ${chatWidth}px - 1px)` : 0,
+            width: showFullEditor ? `calc(100% - ${shownChatWidth} - 1px)` : 0,
             opacity: showFullEditor ? 1 : 0,
           }}
         >

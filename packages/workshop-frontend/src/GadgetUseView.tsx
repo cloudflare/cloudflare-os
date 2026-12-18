@@ -13,7 +13,6 @@ import GadgetUI, { type GadgetUIFocus } from './GadgetUI'
 import { WorkshopButton } from './components/WorkshopControls'
 import UserMenu from './components/UserMenu'
 import { GadgetPresence } from './components/GadgetPresence'
-import TopBarNotice from './TopBarNotice'
 import { ExpiredGatekeepersButton } from './components/ExpiredAccountsProvider'
 import GadgetExportMenu from './GadgetExportMenu'
 import { GadgetSnapshotStatus } from './GadgetSnapshotStatus'
@@ -79,12 +78,11 @@ export default function GadgetUseView({
     <div className="relative flex h-full flex-col overflow-hidden bg-kumo-base">
       {/* ═══ TOP BAR ════════════════════════════════════════════════════════════ */}
       <div
-        className="relative flex items-center justify-between px-4 sm:px-6 backdrop-blur-md border-b border-kumo-line flex-shrink-0 gap-3"
-        style={{ height: TOPBAR_H, backgroundColor: 'color-mix(in srgb, var(--color-kumo-base) 80%, transparent)' }}
+        className="relative flex items-center justify-between px-4 sm:px-6 border-b border-kumo-line bg-kumo-base flex-shrink-0 gap-3"
+        style={{ height: TOPBAR_H }}
       >
-        <TopBarNotice />
-        {/* Left: logo / title */}
-        <GadgetUseTitle workspaceTitle={metadata.title} ownerName={metadata.owner?.name} withLogo />
+        {/* Left: title */}
+        <GadgetUseTitle workspaceTitle={metadata.title} ownerName={metadata.owner?.name} withLogo={false} />
 
         {/* Center: gadget picker (only when there's a real choice) */}
         {gadgets.length > 1 && (

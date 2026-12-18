@@ -31,7 +31,7 @@ function ThemeModeButton() {
           type="button"
           aria-label={`${label}. Switch to ${nextMode}.`}
           onClick={() => setThemeMode(nextMode)}
-          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-kumo-inactive transition-colors hover:bg-kumo-tint hover:text-kumo-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring focus-visible:ring-offset-2 focus-visible:ring-offset-kumo-elevated"
+          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-kumo-inactive transition-colors hover:bg-kumo-tint hover:text-kumo-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring focus-visible:ring-offset-2 focus-visible:ring-offset-kumo-base"
         >
           {themeMode === 'system' ? (
             <Desktop size={15} />
@@ -80,7 +80,7 @@ function StripLink({
         {badgeDot && (
           <span
             aria-hidden="true"
-            className="absolute right-1 top-1 h-2 w-2 rounded-full bg-kumo-danger ring-2 ring-kumo-elevated"
+            className="absolute right-1 top-1 h-2 w-2 rounded-full bg-kumo-danger ring-2 ring-kumo-base"
           />
         )}
       </Link>
@@ -101,7 +101,7 @@ export default function SidebarUtilityStrip({ collapsed = false }: { collapsed?:
       className={[
         // shrink-0 + solid base so the strip is visually pinned above the scrolling rail body
         // and content can't bleed through it. Flat treatment — no top shadow.
-        'shrink-0 flex items-center gap-1 border-t border-kumo-line bg-kumo-elevated px-3 py-2',
+        'shrink-0 flex items-center gap-1 border-t border-kumo-line bg-kumo-base px-3 py-2',
         collapsed ? 'flex-col justify-center gap-2 px-1.5' : '',
       ].join(' ')}
     >
