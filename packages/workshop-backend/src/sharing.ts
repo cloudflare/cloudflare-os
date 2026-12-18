@@ -309,7 +309,8 @@ export class SharingManager {
    * they are left with no access, the links they created are revoked, keeping everyone who
    * joined by one, and every copy of anyone's link is dropped, so that no key they still hold
    * lets them back in. Synchronous: the
-   * caller runs it in the transaction that stores the new owner.
+   * caller runs it in the transaction that stores the new owner, and calls restoreOwner() if
+   * that transaction is rolled back.
    */
   transferOwnership(from: AiChatAuthorInfo, to: string, keep: boolean): void {
     this.#transfers++;
@@ -367,6 +368,15 @@ export class SharingManager {
     // every copy of every link goes, so that none the previous owner holds lets them back in.
     // Each link's first key, which only its creator was shown, still works.
     for (let link of Array.from(this.#listLinks())) this.storage.shareKeys.byAlias.delete(link.id);
+  }
+
+  /**
+   * Make `owner` the root again after the transaction a transferOwnership() ran in was rolled
+   * back: storage is as it was, and so is whose grants count.
+   */
+  restoreOwner(owner: string): void {
+    this.#transfers++;
+    this.ownerProfileId = owner;
   }
 
   /**
