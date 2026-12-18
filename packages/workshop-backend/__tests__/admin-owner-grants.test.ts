@@ -759,9 +759,15 @@ describe("a workspace that is deleted", () => {
       requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: false,
       expiresAt: new Date(Date.now() + 3600_000),
     });
+    // A built-in connection of the owner's, which the handoff removes.
+    ws.impl.storage.gatekeepers.put({
+      id: 7, resourceTitle: "Library", class: {},
+      creationSpec: { type: "ambient", vendorId: "library", accountId: 3 },
+    });
+    let ended = vi.spyOn(ws.impl.sessionWatchers, "end");
     let sharing = await ws.impl.getSharingManager();
     // Read in the handoff's transaction, after the sharing graph has taken its new root.
-    vi.spyOn(sharing, "listCollaborators").mockImplementation(() => {
+    let failing = vi.spyOn(sharing, "listCollaborators").mockImplementation(() => {
       throw new Error("The write failed.");
     });
 
@@ -770,6 +776,15 @@ describe("a workspace that is deleted", () => {
     expect(ws.impl.storage.pendingTransfer.get()).not.toBeNull();
     expect(sharing.getEffectiveAccess(OWNER.id)).toStrictEqual({ role: "build" });
     expect(sharing.getEffectiveAccess(BOB.id)).toBeUndefined();
+    // The connection is the owner's still, with nothing of it torn down.
+    expect(ws.impl.storage.gatekeepers.get(7)).toBeDefined();
+    expect(ended).not.toHaveBeenCalledWith("gatekeeper:7");
+
+    // Once the handoff is stored, it goes.
+    failing.mockRestore();
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
+    expect(ws.impl.storage.gatekeepers.get(7)).toBeUndefined();
+    expect(ended).toHaveBeenCalledWith("gatekeeper:7");
   }));
 
   it("frees the workspace to change hands once its deletion has ended", () => withWorkspace(async ws => {
