@@ -59,6 +59,7 @@ function seedChat(impl: any): void {
 function fakeUsers(impl: any): void {
   impl.users = {
     idFromString: (id: string) => id,
+    idFromName: (name: string) => name,
     get: () => ({
       messageArrived: async () => {}, whoami: async () => OWNER, syncWorkspaceListing: async () => {},
       getChatContext: async (modelId: string | null) => ({
@@ -781,4 +782,96 @@ describe("durable agent calls", () => {
       expect([...impl.storage.activeAgents.list()]).toEqual([]);
     });
   });
+
+  it("SpawnedAgent.stop() drops queued calls while a drain is awaiting getChatContext",
+      () => freshImpl(async impl => {
+    impl.ownerId = OWNER_USER_ID;
+    fakeUsers(impl);
+    let binding = await spawnerBinding(impl);
+    using spawned = await binding.spawnAgent("Drafts", SPAWNER_TYPES);
+    let [meta] = [...impl.storage.chatMeta.list()];
+
+    let release = gatedFakeUsers(impl);
+    let started: unknown[][] = [];
+    impl.startAgent = (...args: unknown[]) => { started.push(args); };
+
+    await impl.deliverAgentCallback(meta.id, "composeEmail", ["a@example.com"], OWNER_USER_ID, "m");
+    expect(pendingCalls(impl)).toHaveLength(1);
+    expect(await impl.ctx.storage.getAlarm()).not.toBeNull();
+
+    let drain = impl.drainPendingAgentCalls(meta.id);
+    await spawned.stop();
+    expect(pendingCalls(impl)).toEqual([]);
+    expect(await impl.ctx.storage.getAlarm()).toBeNull();
+
+    release();
+    await drain;
+
+    expect(started).toEqual([]);
+    expect(messages(impl)).toEqual([]);
+    expect(pendingCalls(impl)).toEqual([]);
+    expect(impl.storage.chatMeta.get(meta.id).activeAgent).toBeUndefined();
+  }));
+
+  it("SpawnedAgent.stop() stops a running turn, drops queued calls, and keeps delivered args",
+      () => freshImpl(async impl => {
+    impl.ownerId = OWNER_USER_ID;
+    fakeUsers(impl);
+    let binding = await spawnerBinding(impl);
+    using spawned = await binding.spawnAgent("Drafts", SPAWNER_TYPES);
+    let [meta] = [...impl.storage.chatMeta.list()];
+
+    let release!: () => void;
+    let held: Promise<void> | undefined = new Promise<void>(resolve => { release = resolve; });
+    impl.reconcilePendingGadgets = async () => { await held; };
+
+    await impl.deliverAgentCallback(meta.id, "composeEmail", ["first@example.com"], OWNER_USER_ID, "m");
+    await waitFor(() => impl.storage.chatMeta.get(meta.id).activeAgent !== undefined);
+
+    await impl.deliverAgentCallback(meta.id, "composeEmail", ["second@example.com"], OWNER_USER_ID, "m");
+    expect(pendingCalls(impl)).toHaveLength(1);
+    expect(impl.steerRunningTurn(meta.id, OWNER_USER_ID, OWNER, "Also check refunds.")).toBe(true);
+    expect(impl.storage.chatMeta.get(meta.id).queuedSteers).toHaveLength(1);
+
+    await spawned.stop();
+    expect(pendingCalls(impl)).toEqual([]);
+    expect([...impl.storage.activeAgents.list()]).toEqual([]);
+    expect(impl.storage.chatMeta.get(meta.id).queuedSteers).toBeUndefined();
+
+    held = undefined;
+    release();
+    await waitFor(() => impl.storage.chatMeta.get(meta.id).activeAgent === undefined);
+
+    let chatMessages = messages(impl);
+    let callbacks = chatMessages.filter(msg => msg.type === "agentCallback");
+    expect(callbacks).toHaveLength(1);
+    expect(impl.storage.agentCallbackArgs.get(
+        `${keyString(meta.id)}.${keyString(callbacks[0].sequence)}`).args)
+        .toEqual(["first@example.com"]);
+    expect(chatMessages).toContainEqual(expect.objectContaining({
+      type: "message", message: "Also check refunds.", steered: true, author: OWNER,
+    }));
+    expect(chatMessages.filter(msg => msg.type === "error")).toMatchObject([
+      { type: "error", code: "stopped", message: "Stopped by gadget." },
+    ]);
+    expect(chatMessages.at(-1)).toMatchObject({
+      type: "error", code: "stopped", message: "Stopped by gadget.",
+    });
+    expect(impl.storage.chatMeta.get(meta.id).lastTurnFailed).toBeUndefined();
+    expect(pendingCalls(impl)).toEqual([]);
+
+    // Idempotent when already idle, and works through a stored/restored persistent handle.
+    await spawned.stop();
+    await impl.ctx.storage.put("spawned", spawned);
+    using restored = await impl.ctx.storage.get("spawned");
+    await restored.stop();
+    expect(messages(impl)).toHaveLength(chatMessages.length);
+
+    // Throws once the chat has been deleted, matching getChatToken().
+    let directHandle = impl.restore({
+      type: "spawnedAgent", chatId: meta.id, initiatorUserId: OWNER_USER_ID, initiatorModelId: "m",
+    });
+    impl.storage.chatMeta.delete(meta.id);
+    expect(() => directHandle.stop()).toThrow(/No such chatId/);
+  }));
 });

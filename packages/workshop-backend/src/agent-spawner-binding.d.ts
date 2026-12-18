@@ -73,6 +73,15 @@ export interface SpawnedAgent extends RpcTarget {
    * `main(gadget, host)`).
    */
   getChatToken(): string;
+
+  /**
+   * Stops the agent's current turn (if any) and drops any queued callable invocations that have
+   * not yet been delivered. Idempotent if the agent is already idle.
+   *
+   * Note: an already-running `executeCode` dynamic worker cannot be interrupted mid-statement,
+   * but its gatekeeper sessions are ended and no further model requests or turns will start.
+   */
+  stop(): void;
 }
 
 export type SpawnCallableOptions = {

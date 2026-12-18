@@ -130,6 +130,7 @@ it.concurrent("callable-agent calls land in order across a workspace restart", a
 interface HandleCaller extends RpcTarget {
   dispatch(document: string): Promise<void>;
   chatToken(): Promise<string>;
+  stop(): Promise<void>;
 }
 
 // Keeps the SpawnedAgent in its own storage and reads it back for every call, so each call goes
@@ -152,6 +153,10 @@ export class Gadget extends DurableObject {
   async chatToken() {
     let spawned = await this.spawned();
     return await spawned.getChatToken();
+  }
+  async stop() {
+    let spawned = await this.spawned();
+    await spawned.stop();
   }
 }
 `;
@@ -229,6 +234,123 @@ it.concurrent("a stored SpawnedAgent names its chat and calls its agent across a
       { methodName: "process", argsSummary: expect.stringContaining("first") },
       { methodName: "process", argsSummary: expect.stringContaining("second") },
     ]);
+    expect(model.remainingSteps()).toBe(0);
+  });
+});
+
+it.concurrent("SpawnedAgent.stop() cancels an in-flight turn, drops queued calls, and works after restart", async () => {
+  const model = models.script([
+    { toolCalls: [
+      { id: "create-caller", name: "createGadget",
+        arguments: { title: "Stoppable caller", bindingName: "CALLER" } },
+      { id: "write-caller", name: "writeFile",
+        arguments: { workpiece: "CALLER", filename: "server.js", content: HANDLE_CALLER_SERVER } },
+    ] },
+    { text: "Built." },
+    { pending: true },
+    { pending: true },
+  ]);
+  await using session = await openAgentSession(harness.url, {
+    modelId: SCRIPTED_MODEL_ID,
+    userModel: model.userModel,
+    usernamePrefix: "spawnedstop",
+  });
+
+  expect((await session.runTurn("Build the caller.")).outcome).toEqual({ status: "completed" });
+  await session.acceptChanges();
+
+  let callerId!: number;
+  let spawnedId!: number;
+  await withOwnerWorkspace(harness.url, session.username, async ws => {
+    const workpieces = new WorkpieceRecorder();
+    using workpiecesStub = stubFor(workpieces);
+    using _workpieces = await ws.subscribeToWorkpieces(workpiecesStub);
+    await workpieces.loaded;
+    const callerSummary = [...workpieces.summaries.values()]
+        .find(summary => summary.type === "gadget" && summary.title === "Stoppable caller");
+    if (callerSummary === undefined) throw new Error("The Stoppable caller gadget was not created");
+    callerId = callerSummary.id;
+
+    using spawner = await ws.newAgentSpawnerGatekeeper({
+      displayName: "Stoppable dispatcher",
+      modelId: SCRIPTED_MODEL_ID,
+      env: {},
+    });
+    using gadget = await ws.getGadget(callerId);
+    await gadget.bind("SPAWNER", await spawner.getId());
+    using caller = await gadget.connectToGadget() as RpcStub<HandleCaller>;
+
+    // Start a turn that hangs on the model request, then queue a second call behind it.
+    await caller.dispatch("first");
+    const spawned = await waitFor("the spawned agent's first turn", async () => {
+      const chat = (await ws.listChats()).find(({ spawnerName }) => spawnerName === "Stoppable dispatcher");
+      return model.requests.length === 3 && chat?.activeAgent !== undefined ? chat : null;
+    });
+    spawnedId = spawned.id;
+    await caller.dispatch("second");
+    await ws.sendChatMessage(spawnedId, "Also check refunds.", SCRIPTED_MODEL_ID);
+    await waitFor("the queued user steer", async () => {
+      const chat = (await ws.listChats()).find(({ id }) => id === spawnedId);
+      return chat?.queuedSteers?.length === 1 ? chat : null;
+    });
+
+    // Stop from the gadget: cancels the in-flight turn and drops the queued second call.
+    await caller.stop();
+    await waitForIdleChat(ws, spawnedId);
+
+    const history = await loadAllChatHistory(
+        beforeSequence => ws.getChatHistory(spawnedId, beforeSequence));
+    expect(history.filter(message => message.type === "agentCallback")).toMatchObject([
+      { methodName: "process", argsSummary: expect.stringContaining("first") },
+    ]);
+    expect(history).toContainEqual(expect.objectContaining({
+      type: "message", message: "Also check refunds.", steered: true,
+      author: expect.objectContaining({ type: "user" }),
+    }));
+    expect(history.filter(message => message.type === "error")).toMatchObject([
+      { type: "error", code: "stopped", message: "Stopped by gadget." },
+    ]);
+    expect(history.at(-1)).toMatchObject({
+      type: "error", code: "stopped", message: "Stopped by gadget.",
+    });
+    expect(model.requests).toHaveLength(3);
+    const idleChat = (await ws.listChats()).find(({ id }) => id === spawnedId);
+    expect(idleChat?.activeAgent).toBeUndefined();
+    expect(idleChat?.queuedSteers).toBeUndefined();
+    expect(idleChat?.lastTurnFailed).toBeUndefined();
+
+    // Stopping again while already idle is a clean no-op.
+    await caller.stop();
+    expect(model.requests).toHaveLength(3);
+
+    await restartWorkspace(harness.url, ws);
+  });
+  await waitFor("the workspace restart", async () => session.connectionDrops > 0 ? true : null);
+
+  // After restart, the stored persistent SpawnedAgent stub still stops a new in-flight turn.
+  await withOwnerWorkspace(harness.url, session.username, async ws => {
+    using gadget = await ws.getGadget(callerId);
+    using caller = await gadget.connectToGadget() as RpcStub<HandleCaller>;
+    await caller.dispatch("third");
+    await waitFor("the spawned agent's post-restart turn", async () => {
+      const chat = (await ws.listChats()).find(({ id }) => id === spawnedId);
+      return model.requests.length === 4 && chat?.activeAgent !== undefined ? chat : null;
+    });
+
+    await caller.stop();
+    await waitForIdleChat(ws, spawnedId);
+
+    const history = await loadAllChatHistory(
+        beforeSequence => ws.getChatHistory(spawnedId, beforeSequence));
+    expect(history.filter(message => message.type === "agentCallback")).toMatchObject([
+      { methodName: "process", argsSummary: expect.stringContaining("first") },
+      { methodName: "process", argsSummary: expect.stringContaining("third") },
+    ]);
+    expect(history.filter(message => message.type === "error")).toMatchObject([
+      { type: "error", code: "stopped", message: "Stopped by gadget." },
+      { type: "error", code: "stopped", message: "Stopped by gadget." },
+    ]);
+    expect(model.requests).toHaveLength(4);
     expect(model.remainingSteps()).toBe(0);
   });
 });
