@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { RpcStub } from 'capnweb'
-import type { Overseer } from '@gadgets/workshop-shared/api'
+import type { Overseer, PreflightConnectOptions } from '@gadgets/workshop-shared/api'
 import {
   connectNotice,
   type ConnectNotice,
@@ -35,13 +35,10 @@ export const useOverseerConnectWarning = ({ overseer, viewerId, enabled, ownerOn
       return
     }
     let current = true
-    const resolvedResource = accountId !== undefined && resourceUrl !== undefined
-      ? { accountId, resourceUrl }
-      : undefined
-    Promise.resolve(overseer.preflightConnect({
-      ...(gadgetId !== undefined ? { gadgetId } : {}),
-      ...(resolvedResource ? { resource: resolvedResource } : {}),
-    })).then(
+    const options: PreflightConnectOptions = accountId !== undefined && resourceUrl !== undefined
+      ? { ...(gadgetId !== undefined ? { gadgetId } : {}), resource: { accountId, resourceUrl } }
+      : { ...(gadgetId !== undefined ? { gadgetId } : {}), assumeOwnerOnly: true }
+    Promise.resolve(overseer.preflightConnect(options)).then(
       (result) => {
         if (!current) return
         setNotice(connectNotice(result, viewerId, { gadget: gadgetId !== undefined, serviceName, resourceKind }))

@@ -75,13 +75,10 @@ export const useWorkspaceConnectWarning = ({ workspaceId, enabled, ownerOnly, re
       return
     }
     let current = true
-    const resolvedResource = accountId !== undefined && resourceUrl !== undefined
-      ? { accountId, resourceUrl }
-      : undefined
-    checkWorkspaceConnect(api, workspaceId, {
-      ...(gadgetId !== undefined ? { gadgetId } : {}),
-      ...(resolvedResource ? { resource: resolvedResource } : {}),
-    }, viewerId, { serviceName, resourceKind }).then(
+    const options: PreflightConnectOptions = accountId !== undefined && resourceUrl !== undefined
+      ? { ...(gadgetId !== undefined ? { gadgetId } : {}), resource: { accountId, resourceUrl } }
+      : { ...(gadgetId !== undefined ? { gadgetId } : {}), assumeOwnerOnly: true }
+    checkWorkspaceConnect(api, workspaceId, options, viewerId, { serviceName, resourceKind }).then(
       (next) => { if (current) setNotice(next) },
       () => { if (current) setNotice(undefined) },
     )
@@ -139,7 +136,7 @@ export const usePendingConnectWarnings = (
         return
       }
       opened = api.openWorkspace(workspaceId, undefined, new NonInteractiveObserverConfig())
-      const result = await opened.preflightConnect()
+      const result = await opened.preflightConnect({ assumeOwnerOnly: true })
       if (!current) return
       const notice = connectNotice(result, viewerId)
       const next = new Map<string | number, ConnectNotice>()
