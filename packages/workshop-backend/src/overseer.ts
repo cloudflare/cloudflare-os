@@ -16247,7 +16247,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let ownerId = this.impl.ownerId;
     if (!ownerId) throw new Error("Workspace has been deleted.");
     // The validator lets through properties the type does not declare, so only its own are kept.
-    this.impl.storage.look.put({shape: lookName(look.shape), color: lookName(look.color)});
+    let shape = lookName(look.shape), color = lookName(look.color);
+    this.impl.storage.look.put({...(shape ? {shape} : {}), ...(color ? {color} : {})});
     // Awaited for the owner as setTitle() awaits the title.
     await this.impl.userUpdateAttempt(ownerId);
   }
@@ -18868,7 +18869,8 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
   async setLook(look: GadgetLook): Promise<void> {
     let record = this.impl.getGadgetRecord(this.id);
     // Only its declared properties, as Overseer.setLook() keeps.
-    record.look = {icon: lookName(look.icon), color: lookName(look.color)};
+    let icon = lookName(look.icon), color = lookName(look.color);
+    record.look = {...(icon ? {icon} : {}), ...(color ? {color} : {})};
     this.impl.storage.gadgets.put(record);
   }
 
