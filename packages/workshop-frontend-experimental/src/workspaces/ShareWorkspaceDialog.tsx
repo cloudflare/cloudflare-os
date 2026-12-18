@@ -145,6 +145,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   ])
   const removal = useRemoval({ session, people: [user, ...(standing ? [standing.owner] : []), ...collaborators] })
   const [removingResource, setRemovingResource] = useState<ProtectedResource>()
+  const navigate = useNavigate()
   const resourcesBackRef = useRef<HTMLButtonElement>(null)
   const mainCloseRef = useRef<HTMLButtonElement>(null)
   const loadRemovingChats = useCallback(
@@ -620,9 +621,14 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
         onOpenChange={(open) => { if (!open) setRemovingResource(undefined) }}
         title={removingResource?.title ?? ''}
         loadChats={loadRemovingChats}
-        onConfirm={async (chatIds) => {
+        onOpenChat={(chat) => {
+          onClose()
+          // The whole chat, so they see what they would delete before they delete it.
+          void navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId, chatId: chat.id } })
+        }}
+        onConfirm={async () => {
           if (connection?.blocked()) throw new Error('Not connected. Try again once it’s back.')
-          await session.removeResource(nonAmbientIds(removingResource), chatIds)
+          await session.removeResource(nonAmbientIds(removingResource))
           const next = session.getSnapshot()
           const empty = next.status === 'ready' && protectedResources(next.requirements ?? [], next.vendors)?.length === 0
           setRemovingResource(undefined)

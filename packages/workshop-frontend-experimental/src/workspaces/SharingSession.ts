@@ -18,7 +18,6 @@ type Calls =
   | 'listCollaborators'
   | 'listObserverRequirements'
   | 'preflightShare'
-  | 'deleteChat'
   | 'addCollaborator'
   | 'previewRemoveCollaborator'
   | 'removeCollaborator'
@@ -299,7 +298,7 @@ export class SharingSession {
 
   /**
    * Lists the chats that read data through any of `gatekeeperIds`, deduplicated by chat id.
-   * Called before removing a protected resource so those chats are shown before they are deleted.
+   * The resource can't be removed while any remains: the user deletes them first.
    */
   async chatsUsingResource(gatekeeperIds: readonly WorkpieceId[]): Promise<Pick<AiChatMetadata, 'id' | 'title'>[]> {
     const overseer = this.#require()
@@ -319,27 +318,18 @@ export class SharingSession {
   }
 
   /**
-   * Removes the connections in `gatekeeperIds` from the workspace, deleting `chatIds` first so no
-   * chat that read through them remains. Verifies each connection exists before deleting any chat;
-   * if any chat fails to delete, the connections are kept and the error is thrown. Refreshes the
-   * workspace's observer requirements and metadata afterward.
+   * Removes the connections in `gatekeeperIds` from the workspace. The server refuses while a chat
+   * that read through one remains (see `chatsUsingResource`); chats are never deleted here. Verifies
+   * each connection exists before removing any. Refreshes the workspace's observer requirements
+   * and metadata afterward.
    */
-  async removeResource(gatekeeperIds: readonly WorkpieceId[], chatIds: readonly number[]): Promise<void> {
+  async removeResource(gatekeeperIds: readonly WorkpieceId[]): Promise<void> {
     const overseer = this.#require()
     const run = this.#run
     const stubs = gatekeeperIds.map((id) => overseer.getGatekeeperById(id))
     let touched = false
     try {
-      // Resolved first: a lookup that fails must leave every chat in place.
       await Promise.all(stubs.map((stub) => stub.getId()))
-      const failed = (await Promise.allSettled(chatIds.map((id) => overseer.deleteChat(id))))
-        .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
-      if (failed.length > 0) {
-        throw new Error(failed.length === 1
-          ? 'Resource kept because one chat could not be deleted.'
-          : `Resource kept because ${failed.length} chats could not be deleted.`,
-        { cause: failed.map(({ reason }) => reason) })
-      }
       for (const stub of stubs) {
         await stub.remove()
         touched = true

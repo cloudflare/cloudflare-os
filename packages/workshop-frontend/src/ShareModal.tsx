@@ -1442,6 +1442,10 @@ export default function ShareModal({
                     onConnectionDeleted?.(gatekeeperId)
                   },
                   onFocusLost: () => backButtonRef.current?.focus({ preventScroll: true }),
+                  onOpenChat: chatId => {
+                    onClose()
+                    navigate({ to: '/workspace/$id', params: { id: metadata.id }, search: { chat: chatId, showChat: true } })
+                  },
                 } : undefined}
               />
             )}
