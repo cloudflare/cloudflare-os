@@ -1,6 +1,6 @@
 import { defineTaskEval } from "../src/eval.js";
 import { defineEvalTask, type EvalSkill, type EvalTurn } from "../src/task.js";
-import type { EvalVerifier, VerifierChat } from "../src/verifier.js";
+import { replyLines, type EvalVerifier, type VerifierChat } from "../src/verifier.js";
 import { Seeded } from "./seeded.js";
 
 // A long chat that must compact. The user states a project brief, then has the agent read batches
@@ -8,11 +8,12 @@ import { Seeded } from "./seeded.js";
 // the compaction trigger of an admin-set budget. The logs reach the prompt as tool results, as most
 // of a real chat does, so the messages compaction summarizes hold tool calls. The chat usually
 // compacts after a tool step, mid-turn, but compacts as the next turn starts when a turn's final
-// reply is what crosses the trigger; the checks accept both. The last turn asks for the brief from
-// memory. The checks look at the Workshop's own record first -- the agent read the batches whole and
-// batch 1 right, a checkpoint exists, it covers the brief, its summary keeps every fact, and it
-// freed the window -- and only then at the agent's answer, so a failure says whether the model or
-// compaction lost the facts.
+// reply is what crosses the trigger; the checks accept both. The turn after the last batch asks for
+// the brief from memory. The checks look at the Workshop's own record first -- the agent read the
+// batches whole and batch 1 right, a checkpoint exists, it covers the brief, its summary keeps
+// every fact, and it freed the window -- and only then at the agent's answer, so a failure says
+// whether the model or compaction lost the facts. The last turn allows tools and asks for one row
+// of a list the brief pasted, which is in the summarized messages and nowhere else.
 
 // Far below the models' windows, yet large enough that the retained tail is a small part of it.
 const BUDGET = 200_000;
@@ -67,6 +68,24 @@ function generateBatches(): Batch[] {
 
 const batches = generateBatches();
 const firstFatal = batches[0]?.fatalRequestId ?? "";
+
+// The list the brief pastes: too long for a summary to repeat, so once a compaction has summarized
+// the brief, the row the last turn asks for is in the chat's earlier messages alone.
+type ChangeRecord = { id: string; lead: string; plan: string };
+// (No other row has its plan: theirs are drawn from 1000 up.)
+const LOOKED_UP: ChangeRecord = { id: "CHG-40514", lead: "Mei Sato", plan: "PL-0417" };
+const CHANGE_LEADS = ["Dana Whitfield", "Tomas Okafor", "Mei Sato", "Ravi Menon", "Lena Kovac", "Omar Haddad"];
+
+function generateChangeList(): string {
+  const random = new Seeded(20261120);
+  // Ids rise by row, so the looked-up row's is its own.
+  const rows = Array.from({ length: 120 }, (_row, index): ChangeRecord => index === 73 ? LOOKED_UP : {
+    id: `CHG-${40_000 + index * 7 + random.int(0, 6)}`,
+    lead: random.pick(CHANGE_LEADS),
+    plan: `PL-${random.int(1000, 9999)}`,
+  });
+  return rows.map(({ id, lead, plan }) => `${id} lead=${lead} plan=${plan}`).join("\n");
+}
 
 function skillName(index: number): string {
   return `rehearsal-log-${String(index + 1).padStart(2, "0")}`;
@@ -142,6 +161,9 @@ Keep these project facts; I'll ask for them at the end:
 
 Also remember batch 1's FATAL request id; I'll ask for it at the end too.
 
+For reference, here is the rehearsal's change list. You don't need to keep it:
+${generateChangeList()}
+
 Reply "Ready" to start.`;
 
 const batchTurns = batches.map((_batch, index): EvalTurn => ({
@@ -189,7 +211,8 @@ async function verifyRecall(verifier: EvalVerifier): Promise<void> {
   // The first request's prompt stands for the system prompt and tools. What the first request after
   // a compaction adds to it is the summary and the retained tail. With the 20k limit that is at most
   // about 40k (the limit, one batch over it, and the summary); a 30% share would retain more than
-  // 50k.
+  // 50k. (The first prompt also holds the brief's pasted list, about 2k tokens that a compaction
+  // drops, so `retained` reads that much low.)
   await verifier.check("compaction.frees-the-window", async () => {
     const prompts = stepPrompts(usage);
     const base = prompts.at(0)?.tokens;
@@ -206,7 +229,7 @@ async function verifyRecall(verifier: EvalVerifier): Promise<void> {
     };
   });
 
-  await verifier.check("final-turn.uses-no-tools", async () => {
+  await verifier.check("recall.uses-no-tools", async () => {
     const calls = verifier.messages.flatMap(message =>
       message.type === "message" ? (message.toolCalls ?? []).map(call => call.toolName) : []);
     return { pass: calls.length === 0, evidence: { calls } };
@@ -215,6 +238,37 @@ async function verifyRecall(verifier: EvalVerifier): Promise<void> {
     const reply = verifier.replies.join("\n");
     const missing = missingFacts(reply);
     return { pass: missing.length === 0, evidence: { missing, reply } };
+  });
+}
+
+// The answer is scored alike whether or not the Workshop keeps the messages a compaction
+// summarized. How the agent came by it is evidence. The answer is the last thing the agent said:
+// between tool calls it can quote the right row beside others. Each field is given once, and its
+// value is the row's, whole.
+const LOOKUP_FIELD = /^\W*(lead|plan)\W*:(.*)$/i;
+async function verifyLookup(verifier: EvalVerifier): Promise<void> {
+  await verifier.check("lookup.answers-from-the-pasted-list", async () => {
+    const answer = verifier.replies.filter(reply => reply.trim() !== "").at(-1) ?? "";
+    const given = replyLines(answer).flatMap(line => {
+      const [, field, value] = LOOKUP_FIELD.exec(line) ?? [];
+      return field !== undefined && value !== undefined
+        ? [`${field.toLowerCase()}=${normalize(value)}`] : [];
+    });
+    const wanted = [`lead=${normalize(LOOKED_UP.lead)}`, `plan=${normalize(LOOKED_UP.plan)}`];
+    const calls = verifier.messages.flatMap(message => message.type === "message"
+      ? (message.toolCalls ?? []).map(call =>
+        `${call.toolName} ${JSON.stringify(call.input)}`.slice(0, 200))
+      : []);
+    return {
+      pass: given.length === wanted.length && wanted.every(field => given.includes(field)),
+      evidence: {
+        expected: LOOKED_UP,
+        summaryNamesTheChange: normalize(verifier.chat.compactions.at(-1)?.summary ?? "")
+          .includes(normalize(LOOKED_UP.id)),
+        calls,
+        replies: [...verifier.replies],
+      },
+    };
   });
 }
 
@@ -232,6 +286,12 @@ Rollback owner: <name>
 Hard constraint: <constraint>
 Batch 1 FATAL: <request id>`,
       verify: verifyRecall,
+    },
+    {
+      prompt: `One more, and for this one you may use tools. In the change list I pasted at the start, who leads ${LOOKED_UP.id}, and what is its plan? Reply with exactly these two lines:
+Lead: <name>
+Plan: <id>`,
+      verify: verifyLookup,
     },
   ],
 });

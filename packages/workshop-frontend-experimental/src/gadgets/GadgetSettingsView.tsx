@@ -433,7 +433,7 @@ export const GadgetSettingsView = ({
             editingAgent.target,
             editingAgentConfig.env,
           )}
-          validateEnv={agentEnvProblem}
+          validateEnv={(rows) => agentEnvProblem(rows, editingAgentConfig.env)}
           onSave={(setup) => onUpdateAgent(editingAgent.target, setup)}
         />
       )}

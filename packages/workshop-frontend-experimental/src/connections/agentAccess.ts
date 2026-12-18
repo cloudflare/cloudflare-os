@@ -1,3 +1,4 @@
+import { RESERVED_BINDING_NAMES } from '@gadgets/workshop-shared/api'
 import type { AgentAccessChoice, AgentSetup } from '@/blocks/SetUpAgentDialog'
 import { bindingNameProblem, freeBindingName } from '@/gadgets/GadgetSettings'
 import type { WorkspaceConnection } from './workspaceConnections'
@@ -27,9 +28,6 @@ export type ConnectionGadget = {
   pending?: boolean
 }
 
-// What every run has by itself (its files, `env.GIT`), which nothing it is given can be named.
-const OWN_NAMES = ['GIT']
-
 // The name the gadget an agent is made for is given by, as its own code has itself.
 const GADGET_NAME = 'GADGET'
 
@@ -48,27 +46,31 @@ const drawnAs = (kind: WorkspaceConnection['kind'] | BoundConnection['kind'], se
 // service's, or what it is, as the code's names are written.
 const startingName = ({ kind, vendorId }: WorkspaceConnection) => {
   const name = kind === 'admin' ? 'ADMIN' : kind === 'agent' ? 'AGENT' : (vendorId ?? '').replace(/[^A-Za-z0-9_]/g, '_').toUpperCase()
-  return bindingNameProblem(name, []) ? 'CONNECTION' : name
+  // (A reserved name is one to start from: `agentAccessChoices` moves it to a free one.)
+  return RESERVED_BINDING_NAMES.includes(name) || !bindingNameProblem(name, []) ? name : 'CONNECTION'
 }
 
 /**
  * What a new agent can be given. Made for a gadget, as the old app's was: the gadget itself and
  * each thing it is bound to, by the names its own code has them, all given unless switched off,
  * so that its agents can do what it can. Then the rest of what the workspace has (`connections`),
- * left out unless switched on. Each once, by its id, under a name none of the others starts with.
+ * left out unless switched on. Each once, by its id. What the gadget is bound to keeps the name
+ * its code has, unless that is reserved (`RESERVED_BINDING_NAMES`); everything else starts under
+ * a name that is free of those and of each other.
  */
 export const agentAccessChoices = ({ gadget, connections = [] }: { gadget?: ConnectionGadget; connections?: readonly WorkspaceConnection[] }): AgentAccessChoice[] => {
   const choices: AgentAccessChoice[] = []
-  const taken = [...OWN_NAMES]
-  const add = (choice: Omit<AgentAccessChoice, 'name'>, name: string) => {
+  const bound = gadget?.bound ?? []
+  const taken = [...RESERVED_BINDING_NAMES, ...bound.map(({ name }) => name)]
+  const add = (choice: Omit<AgentAccessChoice, 'name'>, name: string, keepsName = false) => {
     if (choices.some(({ id }) => id === choice.id)) return
-    const free = freeBindingName(name, taken)
-    taken.push(free)
+    const free = keepsName ? name : freeBindingName(name, taken)
+    if (!keepsName) taken.push(free)
     choices.push({ ...choice, name: free })
   }
   if (gadget && !gadget.pending) add({ id: gadget.id, title: gadget.title || 'This gadget', detail: 'This gadget', kind: 'app', given: true }, GADGET_NAME)
-  for (const { id, name, title, kind, service } of gadget?.bound ?? []) {
-    add({ id, title, detail: service?.name ?? WORDS[kind], ...drawnAs(kind, service), given: true }, name)
+  for (const { id, name, title, kind, service } of bound) {
+    add({ id, title, detail: service?.name ?? WORDS[kind], ...drawnAs(kind, service), given: true }, name, !RESERVED_BINDING_NAMES.includes(name))
   }
   for (const connection of connections) {
     const { id, title, kind, service, model } = connection
@@ -76,12 +78,6 @@ export const agentAccessChoices = ({ gadget, connections = [] }: { gadget?: Conn
   }
   return choices
 }
-
-/**
- * Why an agent's runs could not know something by `name`, or nothing where they could: it is not
- * a name code can reach it by, or another thing it is given has it (`taken`), as its own files do.
- */
-export const accessNameProblem = (name: string, taken: readonly string[]) => bindingNameProblem(name, [...OWN_NAMES, ...taken])
 
 /** What an agent is made with (`AgentSpawnerConfig.env`): each thing it was given, by the name its runs know it by. */
 export const agentEnv = (access: AgentSetup['access']): Record<string, number> => Object.fromEntries(access.map(({ id, name }) => [name, id]))

@@ -255,6 +255,10 @@ export function createWorkshopHarness(
           errors.push({ name: "AgentTimeout", message: turn.outcome.message });
         }
       }
+      // Last, so a run's own error stays the first listed. A failure repeats on every turn.
+      for (const message of new Set(opened?.compactionFailures())) {
+        errors.push({ name: "CompactionFailure", message });
+      }
       const result = {
         output: { success, turns, metrics },
         events,

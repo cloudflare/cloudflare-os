@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { accessNameProblem, agentAccessChoices, agentEnv, type ConnectionGadget } from './agentAccess'
+import { agentAccessChoices, agentEnv, type ConnectionGadget } from './agentAccess'
 import type { WorkspaceConnection } from './workspaceConnections'
 
 const GITHUB = { name: 'GitHub', logoUrl: '/github.svg' }
@@ -59,25 +59,35 @@ describe('agentAccessChoices', () => {
     expect(new Set(names).size).toBe(names.length)
   })
 
+  // A gadget can hold a binding from before its name was reserved. The server refuses a new
+  // agent that name, and the dialog shows the name to developers only.
+  it('starts what a gadget knows by a reserved name under a free one', () => {
+    const [, kept] = agentAccessChoices({ gadget: { id: 7, bound: [{ id: 3, name: 'EARLIER_MESSAGES', title: 'Notes', kind: 'service' }] } })
+    expect(kept).toMatchObject({ id: 3, name: 'EARLIER_MESSAGES_2', given: true })
+  })
+
+  // The names are shown to developers only, so a name the gadget's code has for one thing must
+  // not come to mean another.
+  it('gives that free name to nothing the gadget already knows by it', () => {
+    const names = agentAccessChoices({
+      gadget: {
+        id: 7,
+        bound: [
+          { id: 3, name: 'EARLIER_MESSAGES', title: 'Notes', kind: 'service' },
+          { id: 4, name: 'EARLIER_MESSAGES_2', title: 'More notes', kind: 'service' },
+        ],
+      },
+      connections: [{ id: 9, title: 'cloudflare/docs', kind: 'service', vendorId: 'earlier_messages_2' }],
+    }).map(({ id, name }) => [id, name])
+    expect(names).toEqual([[7, 'GADGET'], [3, 'EARLIER_MESSAGES_3'], [4, 'EARLIER_MESSAGES_2'], [9, 'EARLIER_MESSAGES_2_2']])
+  })
+
   it('does not offer a gadget that still waits in a chat, which no agent can be given', () => {
     expect(agentAccessChoices({ gadget: { ...GADGET, pending: true } }).map(({ id }) => id)).toEqual([3, 5, 6])
   })
 
   it('calls a gadget with no title what it is', () => {
     expect(agentAccessChoices({ gadget: { id: 7 } })).toEqual([{ id: 7, title: 'This gadget', detail: 'This gadget', kind: 'app', given: true, name: 'GADGET' }])
-  })
-})
-
-describe('accessNameProblem', () => {
-  it('takes a name code can reach it by that nothing else given has', () => {
-    expect(accessNameProblem('REPO', ['GADGET'])).toBeUndefined()
-  })
-
-  it('refuses one another has, the run’s own files’, and one that is no name', () => {
-    expect(accessNameProblem('REPO', ['REPO'])).toBe('It already has env.REPO. Choose another name.')
-    expect(accessNameProblem('GIT', [])).toBe('It already has env.GIT. Choose another name.')
-    expect(accessNameProblem('', [])).toBe('It needs a name.')
-    expect(accessNameProblem('my-repo', [])).toMatch(/^Binding names must be JavaScript identifiers/)
   })
 })
 

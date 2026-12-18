@@ -896,6 +896,24 @@ export type CompactionCheckpoint = {
   anthropicCompactionBlock?: string;
 
   /**
+   * A git commit whose files are the messages before the boundary, one file for each compaction
+   * (see renderEarlierMessages in agent-compaction.ts). Its parent is the commit of the checkpoint
+   * before this one, whose files it keeps, so the newest checkpoint's commit holds them all. The
+   * agent's readFile and grep read it under EARLIER_MESSAGES_BINDING_NAME. The files record what
+   * was said and returned at the time, so a revert's refold leaves the commit as it is, results
+   * the revert made stale included. The write is best effort (see runAgentPass): a checkpoint
+   * whose write failed names the commit of the one before it, or none. Absent, too, on
+   * checkpoints written before this field existed, and in a chat where a binding or a pending
+   * connection request took the name before it was reserved. Nothing deletes the commit: its
+   * files outlive the checkpoint and the chat (see deleteChat), and so do those of a compaction
+   * that wrote them as its chat was deleted. After a deletion no record names the commit, so the
+   * files cannot be listed or searched. A build client that kept the blob id of a file the
+   * agent read (the `observedOid` of that readFile call) can still fetch that file, one
+   * compaction's messages, with readBlob().
+   */
+  earlierMessagesCommit?: string;
+
+  /**
    * The list of the workspace's gadgets that the system prompt shows after this checkpoint, built
    * when the chat compacted (see AiChatAgentContext.workspacePrompt). Absent on checkpoints of
    * spawned agents, whose prompt has no such list, and on checkpoints written before this field

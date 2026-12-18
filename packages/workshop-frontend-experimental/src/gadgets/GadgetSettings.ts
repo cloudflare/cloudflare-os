@@ -5,6 +5,7 @@ import {
   getOpenWorkspaceErrorCode,
   modelKind,
   OPEN_WORKSPACE_ERROR_CODES,
+  RESERVED_BINDING_NAMES,
   type AgentSpawnerConfig,
   type AgentSpawnerEnvEntry,
   type AgentSpawnerInfo,
@@ -152,7 +153,8 @@ export class InvalidBindingName extends Error {}
 /**
  * Why a binding cannot be renamed to `name`, or nothing where it can: it is blank, it is not a
  * name code can reach it by (`validateBindingName()`, which the server holds it to as well, said
- * here without naming the name again), or the gadget has another by it (`taken`).
+ * here without naming the name again), the server keeps it for its own use
+ * (`RESERVED_BINDING_NAMES`), or the gadget has another by it (`taken`).
  */
 export const bindingNameProblem = (name: string, taken: readonly string[]): string | undefined => {
   if (name === '') return 'It needs a name.'
@@ -162,6 +164,7 @@ export const bindingNameProblem = (name: string, taken: readonly string[]): stri
     const why = messageOf(error).replace(/^Invalid binding name "[^"]*": /, '')
     return why.charAt(0).toUpperCase() + why.slice(1)
   }
+  if (RESERVED_BINDING_NAMES.includes(name)) return `The name ${name} is reserved. Choose another name.`
   if (taken.includes(name)) return `It already has env.${name}. Choose another name.`
   return undefined
 }
@@ -229,15 +232,20 @@ export const buildAgentEnvRows = (
   return rows
 }
 
-/** Validates enabled env rows in `EditAgentDialog`: valid JS identifiers, not `GIT`, no duplicates. */
-export const agentEnvProblem = (rows: readonly AgentEnvRow[]): string | undefined => {
+/**
+ * Validates enabled env rows in `EditAgentDialog`: valid JS identifiers, no duplicates, and none
+ * reserved (`RESERVED_BINDING_NAMES`). The server lets an entry the agent has already (`saved`)
+ * keep a name that was reserved since, so one left as it was passes.
+ */
+export const agentEnvProblem = (rows: readonly AgentEnvRow[], saved: readonly AgentSpawnerEnvEntry[]): string | undefined => {
   const seen = new Set<string>()
   for (const row of rows) {
     if (!row.enabled) continue
     const trimmed = row.name.trim()
     if (!row.pending) {
       if (trimmed === '') return 'Every enabled binding needs a name.'
-      if (trimmed === 'GIT') return 'The binding name GIT is reserved.'
+      const held = saved.some((entry) => entry.chatId === undefined && entry.name === trimmed && entry.target === row.target)
+      if (RESERVED_BINDING_NAMES.includes(trimmed) && !held) return `The binding name ${trimmed} is reserved.`
       try {
         validateBindingName(trimmed)
       } catch (error) {

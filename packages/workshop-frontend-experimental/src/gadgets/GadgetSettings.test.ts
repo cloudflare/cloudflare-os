@@ -142,6 +142,9 @@ describe('bindingNameProblem', () => {
     expect(bindingNameProblem('class', [])).toBe('This is a reserved word in JavaScript.')
     expect(bindingNameProblem('constructor', [])).toBe('This name collides with a built-in object property.')
     expect(bindingNameProblem('GITHUB', ['GITHUB'])).toBe('It already has env.GITHUB. Choose another name.')
+    // The server refuses these to a new binding and to a rename, whatever the gadget has.
+    expect(bindingNameProblem('GIT', [])).toMatch(/reserved/)
+    expect(bindingNameProblem('EARLIER_MESSAGES', [])).toMatch(/reserved/)
   })
 })
 
@@ -253,6 +256,7 @@ describe('GadgetSettings', () => {
 
     await expect(settings.renameBinding('GITHUB', 'TRIAGE')).rejects.toThrow(InvalidBindingName)
     await expect(settings.renameBinding('GITHUB', 'my repo')).rejects.toThrow(InvalidBindingName)
+    await expect(settings.renameBinding('GITHUB', 'EARLIER_MESSAGES')).rejects.toThrow(InvalidBindingName)
     expect(gadget.renameBinding).not.toHaveBeenCalled()
 
     await settings.renameBinding('GITHUB', 'REPO')
@@ -421,12 +425,20 @@ describe('GadgetSettings', () => {
       { target: 7, targetTitle: 'Todo (this gadget)', name: 'GADGET', enabled: false },
       { target: 5, targetTitle: 'Claude Haiku', name: 'LLM', enabled: false },
     ])
-    expect(agentEnvProblem(rows)).toBeUndefined()
-    expect(agentEnvProblem([{ target: 3, targetTitle: 'X', name: 'GIT', enabled: true }])).toMatch(/reserved/)
+    expect(agentEnvProblem(rows, [])).toBeUndefined()
     expect(agentEnvProblem([
       { target: 3, targetTitle: 'X', name: 'REPO', enabled: true },
       { target: 5, targetTitle: 'Y', name: 'REPO', enabled: true },
-    ])).toMatch(/both named "REPO"/)
+    ], [])).toMatch(/both named "REPO"/)
+    // The server keeps a reserved name for an entry the agent already has, as it was, and for no
+    // other: not one added, pointed elsewhere, or still waiting in a chat.
+    for (const name of ['GIT', 'EARLIER_MESSAGES']) {
+      const row = { target: 3, targetTitle: 'X', name, enabled: true }
+      expect(agentEnvProblem([row], [{ name, target: 3, targetTitle: 'X' }])).toBeUndefined()
+      expect(agentEnvProblem([row], [])).toMatch(/reserved/)
+      expect(agentEnvProblem([row], [{ name, target: 5, targetTitle: 'Y' }])).toMatch(/reserved/)
+      expect(agentEnvProblem([row], [{ name, target: 3, targetTitle: 'X', chatId: 1 }])).toMatch(/reserved/)
+    }
   })
 
   it('renames and deletes through its client, and says so while it is still loading', async () => {

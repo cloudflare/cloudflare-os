@@ -645,6 +645,28 @@ export function validateBindingName(name: string): void {
 }
 
 /**
+ * The name of the `Git` binding present in every env -- each gadget's and the agent's executeCode
+ * env -- beneath any binding of the same name, which shadows it.
+ */
+export const GIT_BINDING_NAME = "GIT";
+
+/**
+ * The name an agent's readFile and grep take in place of a workpiece's to read the messages a
+ * chat's compactions summarized, which the Workshop keeps as files, one per compaction. No other
+ * tool accepts it, so the files cannot be written. It is reserved as GIT_BINDING_NAME is (see
+ * RESERVED_BINDING_NAMES).
+ */
+export const EARLIER_MESSAGES_BINDING_NAME = "EARLIER_MESSAGES";
+
+/**
+ * The names no new binding may take, in a gadget, an agent spawner or a chat: the automatic
+ * env.GIT's, which the binding would shadow, and the one the file tools read a chat's earlier
+ * messages under. A binding that took one before it was reserved keeps resolving as it did.
+ */
+export const RESERVED_BINDING_NAMES: readonly string[] =
+    [GIT_BINDING_NAME, EARLIER_MESSAGES_BINDING_NAME];
+
+/**
  * Throws unless `email` is acceptable as `AiChatAuthorInfo.commitEmail`: `local@domain`, at most
  * 254 characters, with no whitespace, control characters, or angle brackets. This is not full
  * address validation; it exists so the value cannot break out of a git `Name <email>` header.
@@ -6424,7 +6446,7 @@ export interface Overseer extends RpcTarget {
    * the title (via the quick model when configured, else a generic fallback). Gadget binding
    * names are unique within the workspace: throws if the name is already taken by another
    * gadget -- including one still pending in another chat (retry after that chat's changes are
-   * accepted or reverted).
+   * accepted or reverted). Throws too if the name is reserved (see RESERVED_BINDING_NAMES).
    */
   createGadget(title: string, chatId?: number, bindingName?: string)
       : Promise<RpcStub<GadgetClient>>;
@@ -7970,6 +7992,14 @@ export type AiChatMessage = {
 } & AiChatMessageBody;
 
 /**
+ * Whether `message` is one the agent writes for itself: a record of something it told the model
+ * before a request. Clients show nothing for it.
+ */
+export function isAgentOnlyChatMessage(message: AiChatMessageBody): boolean {
+  return message.type === "catalogChange" || message.type === "earlierMessagesNote";
+}
+
+/**
  * Worktree file URLs in links and image embeds, pinned when an agent emits them; Markdown keys use the renderer's URI
  * encoding. Values are immutable Git blob OIDs; null records an unavailable file and prevents
  * a later view from resolving a newer file.
@@ -8287,6 +8317,14 @@ export type AiChatMessageBody = {
   resources: AlwaysAvailableResource[];
 } | {
   /**
+   * Tells the model where the messages a compaction summarized are kept, so that it can search
+   * and read them. The agent writes this before a model request when the chat's checkpoint
+   * keeps such files and no record the request replays is one, and the model reads it as a
+   * user message. Clients show nothing for it.
+   */
+  type: "earlierMessagesNote";
+} | {
+  /**
    * Indicates that the agent run ended with an error (e.g. LLM API failure, server
    * restart). This is displayed to the user with a "retry" button, but is NOT included in the
    * chat log sent to the LLM so the agent does not react to it.
@@ -8543,6 +8581,14 @@ export type AiToolCall = {
 
   /** If the tool failed, the error. */
   error?: string;
+
+  /**
+   * Present on a readFile or grep call whose `workpiece` named the chat's earlier messages (see
+   * EARLIER_MESSAGES_BINDING_NAME), and no workpiece, when the call was made. History replay goes
+   * by this and not by what the name means now: a chat binding that had it before it was reserved
+   * can be gone since.
+   */
+  earlierMessages?: true;
 } & ({
   /**
    * Any workpiece can potentially export files. Gadgets, in particular, export their source code

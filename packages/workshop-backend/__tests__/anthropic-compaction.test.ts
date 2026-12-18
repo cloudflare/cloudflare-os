@@ -7,7 +7,9 @@ import {
   type Message,
 } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import type { AiChatAuthorInfo, AiChatMessage, AiChatMetadata } from "@gadgets/workshop-shared/api";
+import {
+  EARLIER_MESSAGES_BINDING_NAME, type AiChatAuthorInfo, type AiChatMessage, type AiChatMetadata,
+} from "@gadgets/workshop-shared/api";
 import { runAgent, type AgentHooks } from "../src/agent.js";
 import { AgentTurnError, zeroUsage } from "../src/ai-invoke.js";
 import { getModel } from "../src/ai-models.js";
@@ -291,6 +293,7 @@ describe("Anthropic compaction in a chat", () => {
     const checkpoint = impl.loadChatHistory(CHAT_ID).checkpoint;
     expect(checkpoint?.summary).toBe(BLOCK.content);
     expect(JSON.parse(checkpoint?.anthropicCompactionBlock ?? "null")).toStrictEqual(BLOCK);
+    expect(checkpoint?.earlierMessagesCommit).toBeDefined();
 
     post(impl, OWNER, "Now add search.");
     respond(...REPLY_EVENTS);
@@ -300,6 +303,12 @@ describe("Anthropic compaction in a chat", () => {
     expect(JSON.stringify(turn[1])).toContain("Added a Tag entity.");
     expect(JSON.stringify(turn)).not.toContain("Add tags.");
     expect(JSON.stringify(turn)).not.toContain("prior_conversation");
+    // The model is told where the summarized messages are kept after the question. The messages
+    // the block kept follow the block directly, and the tools are those the compaction request
+    // carried: a message between, or tools that changed, would cost the block its thinking.
+    expect(JSON.stringify(turn[2])).toContain("Now add search.");
+    expect(JSON.stringify(turn[3])).toContain(EARLIER_MESSAGES_BINDING_NAME);
+    expect(bodies[1]?.tools).toStrictEqual(bodies[0]?.tools);
 
     // A model that can't read the block gets the summary text in its place.
     post(impl, OWNER, "And sorting?");

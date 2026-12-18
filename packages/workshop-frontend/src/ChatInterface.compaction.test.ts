@@ -330,14 +330,16 @@ const work = (sequence: number) => message(sequence, {
   toolCalls: [{ toolCallId: `read-${sequence}`, toolName: "readFile", input: { filename: "a" } }],
 });
 
-// Only the agent reads a catalog change (see AiChatMessageBody "catalogChange"), so the transcript
-// shows nothing for it, even between the steps of one run of work.
-describe("catalog changes", () => {
-  it("shows nothing, and keeps a run of work in one row", () => {
+// Only the agent reads a catalog change or a note of where earlier messages are kept (see
+// isAgentOnlyChatMessage), so the transcript shows nothing for either, even between the steps of
+// one run of work.
+describe("records only the agent reads", () => {
+  it("show nothing, and keep a run of work in one row", () => {
     const entries = buildChatDisplayEntries([
       work(1),
       message(2, { type: "catalogChange", resources: [] }),
-      work(3),
+      message(3, { type: "earlierMessagesNote" }),
+      work(4),
     ], new Map());
 
     expect(entries.map(entry => entry.type)).toEqual(["workRun"]);

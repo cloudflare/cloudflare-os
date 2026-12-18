@@ -100,6 +100,7 @@ import {
   MessageFormatRef,
   ChatMode,
   WorkpieceSummary,
+  isAgentOnlyChatMessage,
 } from "@gadgets/workshop-shared/api";
 import { composeEpochChanges, type CodeChange } from "@gadgets/workshop-shared/code-change";
 import type { ChatChangeRow, ChatContentReader } from "./features/code/otClient";
@@ -1975,8 +1976,8 @@ export function buildChatDisplayEntries(
   // the one streaming now.
   answers: {keys?: ReadonlyMap<number, string>; streaming?: StreamingAnswer} = {},
 ): ChatDisplayEntry[] {
-  // Catalog changes are for the agent alone (see the "catalogChange" message).
-  messages = messages.filter(msg => msg.type !== "catalogChange");
+  // The transcript shows nothing for what only the agent reads.
+  messages = messages.filter(msg => !isAgentOnlyChatMessage(msg));
   const result: ChatDisplayEntry[] = [];
   let lastAgentAuthorId: string | null = null;
   const messageKey = (msg: AiChatMessage) =>
@@ -7054,11 +7055,9 @@ function ChatInterface({
                         showThinkingTraces && !!currentProvisionalState?.reasoning;
                       // Only while awaiting the agent's first output this turn; otherwise it
                       // flashes again in the gap after the last message finalizes but before
-                      // isAgentActive clears.
+                      // isAgentActive clears. A record only the agent reads is not output.
                       const lastMessage =
-                        currentMessages.length > 0
-                          ? currentMessages[currentMessages.length - 1]
-                          : null;
+                        currentMessages.findLast(message => !isAgentOnlyChatMessage(message));
                       const awaitingFirstResponse =
                         !lastMessage ||
                         lastMessage.author.type === "user" ||

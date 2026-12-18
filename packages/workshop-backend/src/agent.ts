@@ -1,4 +1,4 @@
-import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, AiChatMessage, AiChatAuthorInfo, AiToolCall, AiChatMessageBody, AiChatStreamEvent, AlwaysAvailableResource, BlueprintBinding, BlueprintMerge, BlueprintOutput, ChatGadgetPinRecord, MainlineMergeGadget, WorkpieceId, type AiModelConfig, isTextLikeAttachmentMimeType, validateBindingName } from '@gadgets/workshop-shared/api';
+import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, AiChatMessage, AiChatAuthorInfo, AiToolCall, AiChatMessageBody, AiChatStreamEvent, AlwaysAvailableResource, BlueprintBinding, BlueprintMerge, BlueprintOutput, ChatGadgetPinRecord, EARLIER_MESSAGES_BINDING_NAME, GIT_BINDING_NAME, MainlineMergeGadget, RESERVED_BINDING_NAMES, WorkpieceId, type AiModelConfig, isTextLikeAttachmentMimeType, validateBindingName } from '@gadgets/workshop-shared/api';
 import { applyCodeChange, codeChangeSerializedSize, isGitlinkRef, MAX_CODE_CHANGE_SIZE, replaceSpanChange, validateCodeChangeSchema,
   validateCodeChangeContent, type FileContent, type CodeContent, type CodeChange,
   type FileChange } from '@gadgets/workshop-shared/code-change';
@@ -10,7 +10,7 @@ import { AgentCatalog } from '@gadgets/workshop-shared/gatekeeper';
 import { createWorkshopLogger, obsContext } from "./observability";
 import { createTracer } from "@gadgets/observability/tracing";
 import {
-  getSystemMessageText, isRetryableAssistantError, toToolDeclaration,
+  getSystemMessageText, isRetryableAssistantError, toToolDeclaration, validateToolArguments,
 } from "@earendil-works/pi-ai";
 import type {
   AssistantMessage, ImageContent, Message, SystemMessage, TextContent, ToolCall,
@@ -40,17 +40,18 @@ import type {
   StoredChatMessage, StoredToolCall,
 } from "./storage-schema/overseer-storage";
 import {
-  buildCompactionState, buildSummaryPrompt, chatChangeStatuses, COMPACTION_SYSTEM_PROMPT,
-  estimateProjectionTokens, findCompactionBoundary, findProtectedFromSequence,
-  foldProposedChanges, getModelTokenLimits, isCompactionTurn, shouldCompactChat,
-  type CompactionProjectionMessage,
+  attachmentNote, buildCompactionState, buildSummaryPrompt, chatChangeStatuses,
+  COMPACTION_SYSTEM_PROMPT, EARLIER_MESSAGES_NOTE, estimateProjectionTokens,
+  findCompactionBoundary, findProtectedFromSequence, foldProposedChanges, getModelTokenLimits,
+  isCompactionTurn, messageTextWithCapsules, renderEarlierMessages, shouldCompactChat,
+  type AttachmentKind, type CompactionProjectionMessage,
 } from "./agent-compaction";
 import {
   requestAnthropicCompaction, supportsAnthropicCompaction, withAnthropicCompactionBlock,
 } from "./anthropic-compaction";
 import { formatGrep, grepPattern, type GrepScan } from "./grep";
 import type { BlobReader } from "./git-chunked-blob";
-import { type LineSource } from "./line-window";
+import { type LineSource, type ReadFileWindow } from "./line-window";
 import { readFileResult } from "./read-file-result";
 
 const logger = createWorkshopLogger("workshop.agent");
@@ -257,12 +258,6 @@ export type AgentGadgetInfo = {
   output?: BlueprintOutput;
 };
 
-/**
- * The name of the `Git` binding (see git-binding.ts) present in every env -- each gadget's and the
- * agent's executeCode env -- beneath any binding of the same name, which shadows it.
- */
-export const GIT_BINDING_NAME = "GIT";
-
 // Describes the binding named by a `describeBinding` tool call: a name in the chat's env or,
 // given `gadget`, in that gadget's own env.
 async function describeBinding(
@@ -460,6 +455,14 @@ export interface AgentHooks {
   commitChatCompaction(chatId: number, checkpoint: CompactionCheckpoint): void;
 
   /**
+   * Writes `text` as one more file in a git commit by `author` whose parent is `parent`, keeping
+   * the files `parent` holds, and returns the commit. See
+   * CompactionCheckpoint.earlierMessagesCommit.
+   */
+  commitEarlierMessages(text: string, parent: string | undefined,
+                        author: AiChatAuthorInfo): Promise<string>;
+
+  /**
    * The gadget's current head commit (WorkpieceSummary.commitId), or undefined if it has none:
    * still pending in a chat, created outside chats and never accepted, or deleted. An unpinned
    * gadget with a head is read at that head; one without a head lives only in the session doc.
@@ -591,11 +594,13 @@ export interface AgentHooks {
    * The grep tool's scan: the lines matching `pattern` in the searchable files under `path` in
    * a workpiece's overlay-over-base view, with missing base blobs pulled in one batch (see
    * scanWorkpieceForGrep). `base` is the commit the workpiece's untouched files are read from,
-   * or undefined for a gadget with no committed code. Matches past `maxChars` of output are
-   * counted rather than kept.
+   * or undefined for a gadget with no committed code. With no workpiece, `base` is searched as
+   * it is, with no session content over it. Matches past `maxChars` of output are counted rather
+   * than kept.
    */
-  grepWorkpiece(turn: WorktreeTurnAccess, workpieceId: WorkpieceId, base: string | undefined,
-                pattern: RegExp, path: string | undefined, maxChars: number): Promise<GrepScan>;
+  grepWorkpiece(turn: WorktreeTurnAccess, workpieceId: WorkpieceId | undefined,
+                base: string | undefined, pattern: RegExp, path: string | undefined,
+                maxChars: number): Promise<GrepScan>;
 
   /**
    * Describe a workpiece (a gadget or a gatekeeper) reachable as `envName` in chat `chatId`'s
@@ -1467,6 +1472,30 @@ A file of any size can be read, by window: for a large file, pass \`startLine\` 
 A PNG, JPEG or WebP image is shown to you as the image itself; read it without \`startLine\` or \`lineCount\`. To look at an image you produce or fetch in \`executeCode\`, write it into a worktree with \`writeBytes\`, then read it in your next step.
 `.trim();
 
+// The readFile tool's line window, and the window of a stored readFile call as its tool ran
+// with it. The log keeps a call's arguments as the model sent them, and pi ran the tool with a
+// copy its validator had coerced: a null dropped, a number read from text. Replay coerces with
+// the same validator and the same schema, so that it shows the lines the model saw.
+let READ_FILE_WINDOW_FIELDS = {
+  startLine: Type.Optional(Type.Integer({
+    minimum: 1,
+    description: "First line to return, 1-based. Omit to start at the top.",
+  })),
+  lineCount: Type.Optional(Type.Integer({
+    minimum: 1,
+    description: "Number of lines to return from startLine. Omit for all remaining lines.",
+  })),
+};
+let READ_FILE_WINDOW_TOOL = {
+  name: "readFile", description: "", parameters: Type.Object(READ_FILE_WINDOW_FIELDS),
+};
+function readFileWindowRanWith(call: Extract<AiToolCall, {toolName: "readFile"}>): ReadFileWindow {
+  let {startLine, lineCount} = validateToolArguments(READ_FILE_WINDOW_TOOL, {
+    type: "toolCall", id: call.toolCallId, name: call.toolName, arguments: call.input,
+  });
+  return {startLine, lineCount};
+}
+
 let CREATE_GADGET_TOOL_DESCRIPTION = `
 Create a new Gadget in this workspace. The new gadget immediately becomes available in your \`env\` under the \`bindingName\` you choose, which is also how you refer to it in other tools (the \`workpiece\` parameter of the file tools, etc.).
 
@@ -2036,11 +2065,11 @@ async function runAgentPass(
   // to anything yet. A denied request releases its name (log-derived, so replay agrees).
   let claimedNames = new Set<string>();
 
-  // Whether a name is unavailable for a new chat binding. GIT_BINDING_NAME counts as in scope
-  // because the automatic env.GIT occupies it; only new bindings are refused -- a chat binding
-  // that already took the name (from before env.GIT existed) keeps resolving as it did.
+  // Whether a name is unavailable for a new chat binding. A reserved name counts as in scope (see
+  // RESERVED_BINDING_NAMES); only new bindings are refused -- a chat binding that already took
+  // the name (from before it was reserved) keeps resolving as it did.
   let isNameInScope = (name: string) =>
-      name === GIT_BINDING_NAME || chatBindings.has(name) || claimedNames.has(name);
+      RESERVED_BINDING_NAMES.includes(name) || chatBindings.has(name) || claimedNames.has(name);
 
   // Reverse lookup: the chat env name for a workpiece, if the agent holds one.
   let chatNameFor = (id: WorkpieceId): string | undefined => {
@@ -2199,6 +2228,10 @@ async function runAgentPass(
   let resolveToolWorkpieceId = (workpiece?: string): WorkpieceId | undefined => {
     if (workpiece === undefined) return undefined;
     workpiece = workpiece.replace(/^env\./, "");
+    if (workpiece === EARLIER_MESSAGES_BINDING_NAME && !chatBindings.has(workpiece)) {
+      throw new Error(`${workpiece} holds this conversation's earlier messages, which only ` +
+          `readFile and grep can read.`);
+    }
     let entry = chatBindings.get(workpiece);
     if (!entry) {
       throw new Error(
@@ -2209,6 +2242,21 @@ async function runAgentPass(
       throw new Error(`env.${workpiece} does not refer to a gadget or worktree.`);
     }
     return entry.id;
+  };
+
+  // Whether readFile's or grep's `workpiece` names the chat's earlier messages instead of a
+  // workpiece. The two tools ask as they run, and a call of either that did is stored with a
+  // stamp (see AiToolCall.earlierMessages), which replay goes by. Every other use of the name is
+  // refused above.
+  let namesEarlierMessages = (workpiece?: string) =>
+      workpiece?.replace(/^env\./, "") === EARLIER_MESSAGES_BINDING_NAME &&
+      !chatBindings.has(EARLIER_MESSAGES_BINDING_NAME);
+  // The commit the two tools read them from (see CompactionCheckpoint.earlierMessagesCommit).
+  let earlierMessagesCommit = (): string => {
+    if (checkpoint?.earlierMessagesCommit === undefined) {
+      throw new Error("This conversation has no earlier messages kept as files.");
+    }
+    return checkpoint.earlierMessagesCommit;
   };
 
   // The model context reconstructed from the chat log.
@@ -2440,6 +2488,13 @@ async function runAgentPass(
   }
   // Read after prepareChatBindings, which seeds (and persists) the context on first use.
   let agentContext = hooks.getChatAgentContext(chatId);
+  // The env name of the chat's scratch worktree, where its attachments are files, if it has one.
+  let scratchName = agentContext.scratch?.bindingName;
+  // What replay shows the model for a readFile or grep call where the call's record does not say:
+  // the text of a readFile of committed code, and the notice in place of a read or search of
+  // code the user reverted since. The file a compaction keeps repeats it (see
+  // renderEarlierMessages).
+  let replayed = new Map<AiToolCall, string>();
 
   // Refuses a file-tool write the chat may not make: a spawned agent runs with no user present to
   // review changes, so it may modify only worktrees, never a gadget's code.
@@ -2567,42 +2622,21 @@ async function runAgentPass(
     let msgTimestamp = msg.timestamp.getTime();
     switch (msg.type) {
       case "message": {
-        let content = msg.message;
-
-        if (msg.capsules) {
-          // This message contains pasted resources.
-
-          // Make sure they are sorted by position.
-          let srcCaps = [...msg.capsules];
-          srcCaps.sort((a, b) => a.position - b.position);
-
-          // Rewrite the content to replace each pasted resource with `[<title>](env.<name>)`,
-          // where <name> is the binding name stamped onto the message at the turn-start naming
-          // chokepoint (see prepareChatBindings). If the same workpiece already had a name in
-          // scope, the stamp reused it, so the map entry is a no-op.
-          let parts: string[] = [];
-          let pos = 0;
-          for (let capsule of srcCaps) {
-            let name = capsule.bindingName;
-            if (name !== undefined && !chatBindings.has(name)) {
-              chatBindings.set(name, {type: "workpiece", id: capsule.gatekeeperId});
-            }
-            parts.push(content.slice(pos, capsule.position));
-            // A missing name should be impossible (the chokepoint stamps before replay), but
-            // never let it break the whole turn: degrade to a plain title.
-            parts.push(name !== undefined
-                ? `[${capsule.description.title}](env.${name})`
-                : `[${capsule.description.title}]`);
-            pos = capsule.position + capsule.length;
+        // Each pasted resource is in scope under the name stamped on the message, taken in the
+        // order the text holds them. If the same workpiece already had a name in scope, the
+        // stamp reused it, so the map entry is a no-op.
+        for (let capsule of (msg.capsules ?? []).toSorted((a, b) => a.position - b.position)) {
+          let name = capsule.bindingName;
+          if (name !== undefined && !chatBindings.has(name)) {
+            chatBindings.set(name, {type: "workpiece", id: capsule.gatekeeperId});
           }
-          parts.push(content.slice(pos));
-          content = parts.join("");
         }
         // What the message was focused on is bound as a pasted resource is, where the chat held
         // no binding for it (see ChatMessageOptions.focus).
         if (msg.focus?.bindingName !== undefined && !chatBindings.has(msg.focus.bindingName)) {
           chatBindings.set(msg.focus.bindingName, {type: "workpiece", id: msg.focus.gadgetId});
         }
+        let content = messageTextWithCapsules(msg);
 
         // The step's persisted model-facing snapshot, if it has one (agent steps persisted since
         // snapshots existed). Fetched before the empty-message check below: a step whose only
@@ -2636,36 +2670,32 @@ async function runAgentPass(
               if (content) parts.push({type: "text", text: content});
               let attachmentParts = await Promise.all(msg.attachments.map(
                   async (attachment): Promise<(TextContent | ImageContent)[]> => {
-                let filename = attachment.name ? ` (${attachment.name})` : "";
-                let workspaceLocation = attachment.workspacePath && agentContext.scratch
-                    ? `; workspace file env.${agentContext.scratch.bindingName}/` +
-                      attachment.workspacePath
-                    : "";
                 let textLike = isTextLikeAttachmentMimeType(attachment.mimeType);
                 let isPdf = attachment.mimeType === PDF_MIME_TYPE;
+                // What the message says the attachment is and where it is (see attachmentNote),
+                // and in `detail` what became of its contents.
+                let note = (kind: AttachmentKind, detail = ""): TextContent => ({
+                  type: "text",
+                  text: `\n\n${attachmentNote(kind, attachment, scratchName, detail)}`,
+                });
                 // Inlined, text this long would be resent on every turn, and could alone exceed
                 // the model's window, which compaction cannot fix.
-                let tooLargeText = (): TextContent[] => [{
-                  type: "text",
-                  text: `\n\n[Attached text file${filename}${workspaceLocation}; ${attachment.size} ` +
-                      "bytes, too large to inline. " + (workspaceLocation
-                          ? "Use readFile with startLine and lineCount, or grep, to read the " +
-                            "workspace file.]"
-                          : "It is not in the workspace yet, so its contents are unavailable.]"),
-                }];
+                let tooLargeText = (): TextContent[] => [note("text file",
+                    `; ${attachment.size} bytes, too large to inline. ` +
+                    (attachment.workspacePath && scratchName !== undefined
+                        ? "Use readFile with startLine and lineCount, or grep, to read the " +
+                          "workspace file."
+                        : "It is not in the workspace yet, so its contents are unavailable."))];
                 // Model input support does not restrict workspace files. Never decode binary
                 // uploads lossily or send unsupported formats to a provider as image parts.
-                let binary = (): TextContent[] => [{
-                  type: "text",
-                  text: `\n\n[Attached file${filename} (${attachment.mimeType})${workspaceLocation}; ` +
-                      `binary contents are not inlined. Use byte-aware tools to inspect the workspace file.]`,
-                }];
-                let notShown = (reason: string): TextContent => ({type: "text", text:
-                    `\n\n[Attached ${isPdf ? "PDF file" : "image"}${filename}${workspaceLocation}; ` +
-                    `${attachment.size} bytes, not shown to you: ${reason}.]`});
+                let binary = (): TextContent[] => [note("file",
+                    "; binary contents are not inlined. Use byte-aware tools to inspect the " +
+                    "workspace file.")];
+                let notShown = (reason: string): TextContent => note(isPdf ? "PDF file" : "image",
+                    `; ${attachment.size} bytes, not shown to you: ${reason}.`);
                 const PAST_LIMITS = "past the limits on the images and PDFs one request can carry";
-                let inline = (label: string, data: string): (TextContent | ImageContent)[] =>
-                  [{type: "text", text: label}, {type: "image", data, mimeType: attachment.mimeType}];
+                let inline = (kind: AttachmentKind, data: string): (TextContent | ImageContent)[] =>
+                  [note(kind), {type: "image", data, mimeType: attachment.mimeType}];
                 // Read the bytes only of what may be inlined: an image or PDF chosen above, or text
                 // short enough, since text decodes to at least a character per four bytes.
                 if (unreadAttachmentIds.has(attachment.id)) {
@@ -2689,18 +2719,13 @@ async function runAgentPass(
                   logger.warn("chat attachment unavailable during replay", {
                     event: "chat.attachment.replay.unavailable", chatId, sequence: msg.sequence, error,
                   });
-                  return [{type: "text", text: `\n\n[Attached file${filename}${workspaceLocation}; ` +
-                    "original contents are currently unavailable.]"}];
+                  return [note("file", "; original contents are currently unavailable.")];
                 }
                 let text = decodeChatAttachmentText(attachment.mimeType, data);
                 if (canInlineChatAttachmentImage(attachment.mimeType, data)) {
-                  return inline(`\n\n[Attached image${filename}${workspaceLocation}]`, data.toBase64());
+                  return inline("image", data.toBase64());
                 } else if (text !== undefined && text.length <= MAX_TOOL_RESULT_CHARS) {
-                  return [{
-                    type: "text",
-                    text: `\n\n[Attached text file${filename}${workspaceLocation}]\n` +
-                        text,
-                  }];
+                  return [{type: "text", text: `${note("text file").text}\n${text}`}];
                 } else if (text !== undefined) {
                   return tooLargeText();
                 } else if (isPdf && modelApiSupportsPdfAttachments(handle.model.api)) {
@@ -2708,7 +2733,7 @@ async function runAgentPass(
                   // the model handle rewrites it into the provider's native document block just
                   // before the request goes out (see chat-attachment-pdf.ts). The text part
                   // carries the filename, which the disguised part cannot.
-                  return inline(`\n\n[Attached PDF file${filename}${workspaceLocation}]`, data.toBase64());
+                  return inline("PDF file", data.toBase64());
                 } else {
                   return binary();
                 }
@@ -2770,7 +2795,18 @@ async function runAgentPass(
                 // Note that if we get here, we know the tool succeeded originally, so for many
                 // branches below we can just return success unconditionally.
                 case "readFile": {
-                  if (sawRevertedContent(msgIndex)) {
+                  if (toolCall.earlierMessages) {
+                    // The earlier messages are none of the chat's code, so no revert touches
+                    // them, and the blob the read stamped is the text the model saw, whatever
+                    // the checkpoint's commit holds now.
+                    if (toolCall.observedOid === undefined) {
+                      throw new Error("readFile tool call in log is missing its blob");
+                    }
+                    toolOutput = {content: readFileResult(
+                        {kind: "blob", reader: await hooks.openBlob(toolCall.observedOid)},
+                        readFileWindowRanWith(toolCall), toolCall.input.filename,
+                        MAX_TOOL_RESULT_CHARS).content};
+                  } else if (sawRevertedContent(msgIndex)) {
                     // It would be a total waste of tokens to actually include this file
                     // content in the chat history since it contains changes that were later
                     // reverted -- not to mention a waste of resources to compute the content
@@ -2782,6 +2818,7 @@ async function runAgentPass(
                           "the user later reverted the file to an earlier version.",
                       isError: true,
                     };
+                    replayed.set(toolCall, toolOutput.text);
                   } else if (toolCall.observedCodeVersion !== undefined) {
                     // A pre-conversion read (from before git-backed code storage): its content
                     // was computed against the retired legacy representation and cannot be
@@ -2824,10 +2861,18 @@ async function runAgentPass(
                     if (oid === undefined) {
                       throw new Error("File missing from its observed commit.");
                     }
-                    toolOutput = {content: readFileResult(
-                        {kind: "blob", reader: await hooks.openBlob(oid)}, toolCall.input,
-                        toolCall.input.filename, MAX_TOOL_RESULT_CHARS).content};
+                    let {content} = readFileResult(
+                        {kind: "blob", reader: await hooks.openBlob(oid)},
+                        readFileWindowRanWith(toolCall), toolCall.input.filename,
+                        MAX_TOOL_RESULT_CHARS);
+                    toolOutput = {content};
                     markFileRead(workpieceId, toolCall.input.filename, oid);
+                    // A read of the scratch worktree is of an attachment or of the agent's own
+                    // notes, which the file a compaction keeps leaves where they are.
+                    if (workpieceId !== agentContext.scratch?.worktreeId &&
+                        content.every((part): part is TextContent => part.type === "text")) {
+                      replayed.set(toolCall, content.map(({text}) => text).join(""));
+                    }
                   } else {
                     let {workpieceId} =
                         hooks.resolveWorkpieceRoot(resolveToolWorkpieceId(toolCall.input.workpiece));
@@ -2868,7 +2913,7 @@ async function runAgentPass(
                       source = {kind: "text", text: value};
                     }
 
-                    toolOutput = {content: readFileResult(source, toolCall.input,
+                    toolOutput = {content: readFileResult(source, readFileWindowRanWith(toolCall),
                         toolCall.input.filename, MAX_TOOL_RESULT_CHARS).content};
                     markFileRead(workpieceId, toolCall.input.filename);
                   }
@@ -2976,14 +3021,16 @@ async function runAgentPass(
                 case "grep":
                   // Recorded rather than re-run: a re-run could pull blobs or match differently.
                   // A search over content the user later reverted would replay as
-                  // current-looking source; elide it the way a reverted readFile is.
-                  if (sawRevertedContent(msgIndex)) {
+                  // current-looking source; elide it the way a reverted readFile is. The earlier
+                  // messages are not that content.
+                  if (sawRevertedContent(msgIndex) && !toolCall.earlierMessages) {
                     toolOutput = {
                       text: "This call succeeded when the agent first invoked it, but " +
                           "the results have been elided from the chat history because " +
                           "the user later reverted the files to an earlier version.",
                       isError: true,
                     };
+                    replayed.set(toolCall, toolOutput.text);
                   } else {
                     if (toolCall.output === undefined) {
                       throw new Error("grep tool call in log is missing output");
@@ -3322,6 +3369,13 @@ async function runAgentPass(
 
       case "catalogChange":
         replayCatalogChange(msg.sequence, msg.resources, msgTimestamp);
+        break;
+
+      case "earlierMessagesNote":
+        // A `user` message, where a catalog change is a synthetic call: a call is an assistant
+        // message, so a compaction by Anthropic could cut right before it (see
+        // findCompactionBoundary), where no request of the chat ever ended.
+        modelMessages.push({role: "user", content: EARLIER_MESSAGES_NOTE, timestamp: msgTimestamp});
         break;
 
       case "actionDenied":
@@ -3774,17 +3828,22 @@ async function runAgentPass(
       parameters: Type.Object({
         workpiece: workpieceParam,
         filename: Type.String({description: "Name of the file to read."}),
-        startLine: Type.Optional(Type.Integer({
-          minimum: 1,
-          description: "First line to return, 1-based. Omit to start at the top.",
-        })),
-        lineCount: Type.Optional(Type.Integer({
-          minimum: 1,
-          description: "Number of lines to return from startLine. Omit for all remaining lines.",
-        })),
+        ...READ_FILE_WINDOW_FIELDS,
       }),
       execute: async (toolCallId, {workpiece, filename, startLine, lineCount}) => {
         try {
+          if (namesEarlierMessages(workpiece)) {
+            let file = await hooks.openFileAtCommit(earlierMessagesCommit(), filename);
+            if (file === undefined) {
+              throw new Error("File does not exist.");
+            }
+            // Stamped, as a read of committed code is: replay renders the same blob.
+            return {
+              content: readFileResult({kind: "blob", reader: file.reader},
+                  {startLine, lineCount}, filename, MAX_TOOL_RESULT_CHARS).content,
+              details: {observedOid: file.oid},
+            };
+          }
           assertNoExecutedChanges();
           let resolved =
               hooks.resolveWorkpieceRoot(resolveToolWorkpieceId(workpiece), true, chatId);
@@ -3834,14 +3893,18 @@ async function runAgentPass(
       }),
       execute: async (toolCallId, {workpiece, pattern, path}) => {
         try {
-          assertNoExecutedChanges();
-          let {workpieceId} =
-              hooks.resolveWorkpieceRoot(resolveToolWorkpieceId(workpiece), true, chatId);
+          // The earlier messages are a commit and no workpiece, so the step's changes do not
+          // reach them.
+          let earlier = namesEarlierMessages(workpiece);
+          if (!earlier) assertNoExecutedChanges();
+          let workpieceId = earlier ? undefined : hooks.resolveWorkpieceRoot(
+              resolveToolWorkpieceId(workpiece), true, chatId).workpieceId;
           let re = grepPattern(pattern);
           // The same base readFile reads from: the pin base while pinned (buffered or stored),
           // else a gadget's head fixed for the turn or a worktree's accepted commit. Session
           // content overlays it either way; a gadget with no committed code has only that.
-          let base = pinnedGadgets.has(workpieceId)
+          let base = workpieceId === undefined ? earlierMessagesCommit()
+              : pinnedGadgets.has(workpieceId)
               ? worktreeBase(workpieceId)
               : observeHead(workpieceId) ?? hooks.getWorktreePinBase(workpieceId);
           let scan = await hooks.grepWorkpiece(
@@ -4737,6 +4800,13 @@ async function runAgentPass(
               if (notes) {
                 Object.assign(result, notes);
               }
+              // Stamped here and not by the two tools: pi refuses a call that does not fit its
+              // tool's schema before the tool runs, and that call named the files as well.
+              if ((block.name === "readFile" || block.name === "grep") &&
+                  typeof block.arguments.workpiece === "string" &&
+                  namesEarlierMessages(block.arguments.workpiece)) {
+                result.earlierMessages = true;
+              }
               return result;
             });
           }
@@ -4882,10 +4952,35 @@ async function runAgentPass(
           written = {summary};
         }
 
+        // Keeping the summarized messages is best effort, deliberately: compaction is what keeps
+        // the chat within its model's window, so a write that fails must not cost the chat its
+        // checkpoint. The checkpoint then names the commit of the one before it, and the messages
+        // of this span have no file. The agent is not told: its search finds the spans before
+        // this one and nothing of it. Written once the summary exists, so a summary that fails
+        // leaves no commit behind. A chat in which a binding, or a connection request still
+        // pending, took the name before it was reserved keeps none: its tools read the binding,
+        // or will once the request is accepted.
+        let earlierMessages = checkpoint?.earlierMessagesCommit;
+        if (!chatBindings.has(EARLIER_MESSAGES_BINDING_NAME) &&
+            !claimedNames.has(EARLIER_MESSAGES_BINDING_NAME)) {
+          try {
+            let text = renderEarlierMessages(
+                chatMessages, compactedTo, focusBlock, scratchName, replayed);
+            if (text !== undefined) {
+              earlierMessages = await hooks.commitEarlierMessages(text, earlierMessages, author);
+            }
+          } catch (error) {
+            logger.warn("earlier messages not kept; compacting without them", {
+              event: "agent.compaction.earlier.messages.failed", chatId, error,
+            });
+          }
+        }
+
         let compacted: CompactionCheckpoint = {
           chatId,
           compactedTo,
           ...written,
+          earlierMessagesCommit: earlierMessages,
           workspacePrompt: systemPromptWorkspace,
           alwaysAvailableResources: [
             ...seenAlwaysAvailableResources(listedResources, chatMessages, compactedTo).values(),
@@ -4908,7 +5003,8 @@ async function runAgentPass(
         if (compactionTurn) throw error;
         if (attachmentsFitFrom !== undefined) throw inlineLimitsError(error);
         logger.warn("compaction failed; running the turn without it", {
-          event: "agent.compaction.failed", chatId, error,
+          event: "agent.compaction.failed", chatId,
+          statusCode: error instanceof AgentTurnError ? error.statusCode : undefined, error,
         });
       } finally {
         emitStreamEvent({type: "compacted"});
@@ -4948,11 +5044,22 @@ async function runAgentPass(
     replayCatalogChange(sequence, catalogChanges, Date.now());
   }
 
+  // Tell the model where the summarized messages are kept (see the "earlierMessagesNote"
+  // message), unless a record this pass replayed already does. Written here, and not as the
+  // chat compacts, for the reasons above.
+  if (checkpoint?.earlierMessagesCommit !== undefined &&
+      !chatMessages.some(message => message.type === "earlierMessagesNote")) {
+    hooks.addChatMessages(chatId, author, [{type: "earlierMessagesNote"}]);
+    modelMessages.push({role: "user", content: EARLIER_MESSAGES_NOTE, timestamp: Date.now()});
+  }
+
   // The model's context is built and nothing below reads the stored rows, so release them: they
   // hold their own copy of the text of agent steps, which the context takes from stored
   // snapshots. Emptied in place because runAgent holds the array too; it reads it again only to
-  // recognise a `/compact` turn, and such a pass has returned above.
+  // recognise a `/compact` turn, and such a pass has returned above. What replay showed for
+  // their calls goes with them: it is keyed by the calls and read by the write above only.
   chatMessages.length = 0;
+  replayed.clear();
 
   let context: AgentContext = {
     messages: [leadingSystemMessage, ...modelMessages],

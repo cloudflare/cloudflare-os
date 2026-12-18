@@ -1,6 +1,6 @@
-import type { AiChatMessage } from "@gadgets/workshop-shared/api";
+import { isAgentOnlyChatMessage, type AiChatMessage } from "@gadgets/workshop-shared/api";
 
-/** Map rendered groups to cursor ranges without treating agent-only catalog gaps as new rows. */
+/** Map rendered groups to cursor ranges without treating agent-only gaps as new rows. */
 export const timelineReadRanges = (
   starts: readonly (number | undefined)[],
   messages: readonly AiChatMessage[],
@@ -10,7 +10,7 @@ export const timelineReadRanges = (
   for (let index = starts.length - 1; index >= 0; --index) {
     const start = starts[index];
     if (start === undefined) continue;
-    while (messageIndex >= 0 && messages[messageIndex].type === "catalogChange")
+    while (messageIndex >= 0 && isAgentOnlyChatMessage(messages[messageIndex]))
       --messageIndex;
     const end = messages[messageIndex]?.sequence ?? start;
     let unreadEnd: number | null = null;

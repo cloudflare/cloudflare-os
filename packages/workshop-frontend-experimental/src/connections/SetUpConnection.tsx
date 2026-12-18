@@ -6,11 +6,12 @@ import { ChatModelDialog } from '@/blocks/ChatModelDialog'
 import { SetUpAgentDialog, type AgentModel, type AgentSetup } from '@/blocks/SetUpAgentDialog'
 import { SetUpConnectionDialog } from '@/blocks/SetUpConnectionDialog'
 import { useDefaultModel } from '@/chat/useDefaultModel'
+import { bindingNameProblem } from '@/gadgets/GadgetSettings'
 import { useBindableModels } from '@/gadgets/useBindableModels'
 import { useDevMode } from '@/hooks/useDevMode'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
-import { accessNameProblem, agentAccessChoices, agentEnv, type ConnectionGadget } from './agentAccess'
+import { agentAccessChoices, agentEnv, type ConnectionGadget } from './agentAccess'
 import { useWorkspaceConnectWarning } from './connectAccessWarning'
 import { openConnectWindow } from './connectHandoff'
 import { accountLabel, groupedKinds, isGranted, newAccountOf } from './connectionList'
@@ -123,7 +124,7 @@ export const MakeAgent = ({ workspaceId, open, onOpenChange, reason, onBack, gad
       reason={reason}
       models={models}
       initialModel={preferred.status === 'ready' ? preferred.id : undefined}
-      access={{ choices, nameProblem: accessNameProblem, showsNames }}
+      access={{ choices, nameProblem: bindingNameProblem, showsNames }}
       onBack={onBack}
       onSetUp={async (setup) => {
         // Disposed by hand: `using` is not lowered for every browser this runs in.
