@@ -904,6 +904,47 @@ describe('AdminWorkspacesPanel', () => {
     expect(buttons('Transfer Launch tracker')).toEqual([])
   })
 
+  it('sends nothing when the tab listed again while the check before a transfer was on its way', async () => {
+    const heldFor = (newOwner: string) => transferRequest({
+      id: `request-${newOwner}`, workspaceId: STANDUP.id, state: 'approved',
+      transfer: { newOwner, keepPreviousOwner: true, completed: false },
+    })
+    const admin = fakeAdmin([STANDUP], [heldFor('alice@example.test')])
+    await render(admin)
+    await click(button('Transfer Standup notes'))
+    // The check before sending is held; the tab lists again meanwhile and finds another held.
+    let check!: (requests: AdminContentRequest[]) => void
+    admin.listContentAccessRequests.mockReturnValueOnce(new Promise((resolve) => { check = resolve }))
+    await ask('bob@example.test')
+    admin.listContentAccessRequests.mockResolvedValue([heldFor('dave@example.test')])
+    await click(button('Refresh'))
+    await act(async () => check([heldFor('alice@example.test')]))
+
+    expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
+    const dialog = document.body.querySelector('[role="dialog"]')?.textContent
+    expect(dialog).toContain('This replaces the transfer waiting for dave@example.test to open it.')
+    expect(dialog).toContain('changed since this opened, so nothing was asked for')
+  })
+
+  it('asks for none of a batch once the directory lists one of them under another owner', async () => {
+    const admin = fakeAdmin([LAUNCH, STANDUP])
+    await render(admin)
+    await click(checkbox('Select every workspace shown'))
+    await click(button('Transfer 2 selected'))
+    // Standup notes changed hands elsewhere, which a listing made meanwhile shows.
+    admin.listWorkspaces.mockResolvedValue({ workspaces: [
+      LAUNCH, workspace(STANDUP.id, STANDUP.title, { owner: { id: 'erin@example.test', name: 'Erin' } }),
+    ] })
+    await click(button('Refresh'))
+
+    const dialog = document.body.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain('One of these workspaces can no longer be transferred')
+    await type(field('New owner'), 'bob@example.test')
+    await type(field<HTMLTextAreaElement>('Reason'), 'Its owner moved teams')
+    await act(async () => { dialog?.querySelector('form')?.requestSubmit() })
+    expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
+  })
+
   it('lets any admin deny a pending transfer', async () => {
     const admin = await render(
       fakeAdmin([LAUNCH], [transferRequest()]), { userId: 'dave@example.test', superAdmin: false })

@@ -408,13 +408,21 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
       return [waiting?.id, held?.id, unconfirmed?.id]
     }))
     let latest: AdminContentRequest[]
+    const current = listing.current
     try {
       latest = await admin.listContentAccessRequests()
     } catch (err) {
+      if (listing.current !== current) return undefined
       logRpcFailure('Failed to list the requests waiting on workspaces:', err)
       setRequests([])
       setRequestsFailed(true)
       setRequestsReady(false)
+      return undefined
+    }
+    // The tab listed again while this was read, or was left: what the dialog shows now is newer
+    // than what this compared, so nothing is sent, and the dialog is the admin's to read again.
+    if (listing.current !== current) {
+      setChanged(true)
       return undefined
     }
     if (waits(latest) !== waits(requests)) {
@@ -784,9 +792,11 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
             return recipient !== undefined ? [[workspace.id, recipient]] : unconfirmed ? [[workspace.id, null]] : []
           }))}
           unconfirmed={!requestsReady || !listed}
-          // One a request came to wait on, or that changed hands, since the dialog opened.
+          // One a request came to wait on, or that changed hands, here or as the directory now
+          // lists it, since the dialog opened.
           ineligible={new Set(asking.filter((workspace) =>
-            requestsOf(workspace, requests).waiting !== undefined || movedTo(workspace) !== undefined)
+            requestsOf(workspace, requests).waiting !== undefined || movedTo(workspace) !== undefined ||
+            shown.some((row) => row.id === workspace.id && row.owner.id !== workspace.owner.id))
             .map((workspace) => workspace.id))}
           changed={changed}
           superAdmin={superAdmin}
