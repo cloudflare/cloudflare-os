@@ -121,10 +121,10 @@ export interface SpawnedAgent extends RpcTarget {
   getOutcome(): Promise<SpawnedAgentOutcome>;
 
   /**
-   * Stop this agent if it is running or paused on a decision, discarding any queued text messages
-   * for the stopped turn.
+   * Stop this agent if it is running or paused on a decision, and drop any undrained queued calls
+   * or text messages for it. Leaves a human-owned turn or queued human steers untouched.
    */
-  stop(): Promise<void>;
+  stop(): void;
 }
 
 

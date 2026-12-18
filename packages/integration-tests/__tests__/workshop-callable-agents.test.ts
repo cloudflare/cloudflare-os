@@ -130,6 +130,8 @@ it.concurrent("callable-agent calls land in order across a workspace restart", a
 interface HandleCaller extends RpcTarget {
   dispatch(document: string): Promise<void>;
   chatToken(): Promise<string>;
+  stop(): Promise<void>;
+  outcome(): Promise<{ status: string }>;
 }
 
 // Keeps the SpawnedAgent in its own storage and reads it back for every call, so each call goes
@@ -152,6 +154,14 @@ export class Gadget extends DurableObject {
   async chatToken() {
     let spawned = await this.spawned();
     return await spawned.getChatToken();
+  }
+  async stop() {
+    let spawned = await this.spawned();
+    await spawned.stop();
+  }
+  async outcome() {
+    let spawned = await this.spawned();
+    return await spawned.getOutcome();
   }
 }
 `;
@@ -229,6 +239,75 @@ it.concurrent("a stored SpawnedAgent names its chat and calls its agent across a
       { methodName: "process", argsSummary: expect.stringContaining("first") },
       { methodName: "process", argsSummary: expect.stringContaining("second") },
     ]);
+    expect(model.remainingSteps()).toBe(0);
+  });
+});
+
+it.concurrent("SpawnedAgent.stop() aborts an in-flight turn with gadget reason, drops queued RPCs, and allows later calls", async () => {
+  const model = models.script([
+    { toolCalls: [
+      { id: "create-caller", name: "createGadget",
+        arguments: { title: "Stop caller", bindingName: "CALLER" } },
+      { id: "write-caller", name: "writeFile",
+        arguments: { workpiece: "CALLER", filename: "server.js", content: HANDLE_CALLER_SERVER } },
+    ] },
+    { text: "Built." },
+    { pending: true },
+    { text: "third handled" },
+  ]);
+  await using session = await openAgentSession(harness.url, {
+    modelId: SCRIPTED_MODEL_ID,
+    userModel: model.userModel,
+    usernamePrefix: "spawnedstop",
+  });
+
+  expect((await session.runTurn("Build the caller.")).outcome).toEqual({ status: "completed" });
+  await session.acceptChanges();
+
+  await withOwnerWorkspace(harness.url, session.username, async ws => {
+    const workpieces = new WorkpieceRecorder();
+    using workpiecesStub = stubFor(workpieces);
+    using _workpieces = await ws.subscribeToWorkpieces(workpiecesStub);
+    await workpieces.loaded;
+    const callerSummary = [...workpieces.summaries.values()]
+        .find(summary => summary.type === "gadget" && summary.title === "Stop caller");
+    if (callerSummary === undefined) throw new Error("The Stop caller gadget was not created");
+
+    using spawner = await ws.newAgentSpawnerGatekeeper({
+      displayName: "Stop dispatcher",
+      modelId: SCRIPTED_MODEL_ID,
+      env: {},
+    });
+    using gadget = await ws.getGadget(callerSummary.id);
+    await gadget.bind("SPAWNER", await spawner.getId());
+    using caller = await gadget.connectToGadget() as RpcStub<HandleCaller>;
+
+    await caller.dispatch("first");
+    const spawned = await waitFor("the spawned agent's first turn", async () => {
+      const chat = (await ws.listChats()).find(({ spawnerName }) => spawnerName === "Stop dispatcher");
+      return model.requests.length === 3 && chat?.activeAgent !== undefined ? chat : null;
+    });
+    await caller.dispatch("second");
+    await caller.stop();
+    await waitForIdleChat(ws, spawned.id);
+
+    const stoppedHistory = await loadAllChatHistory(
+        beforeSequence => ws.getChatHistory(spawned.id, beforeSequence));
+    expect(stoppedHistory.filter(message => message.type === "agentCallback")).toMatchObject([
+      { methodName: "process", argsSummary: expect.stringContaining("first") },
+    ]);
+    expect(stoppedHistory).toContainEqual(expect.objectContaining({
+      type: "error",
+      code: "stopped",
+      message: "Stopped by gadget.",
+    }));
+    expect(await caller.outcome()).toEqual({ status: "stopped" });
+    expect(model.requests).toHaveLength(3);
+
+    await caller.dispatch("third");
+    await waitFor("the spawned agent's recovery turn", async () => model.requests.length === 4 || null);
+    await waitForIdleChat(ws, spawned.id);
+    expect(await caller.outcome()).toEqual({ status: "idle", lastReply: "third handled" });
     expect(model.remainingSteps()).toBe(0);
   });
 });

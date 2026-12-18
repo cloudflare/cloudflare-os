@@ -709,6 +709,8 @@ class RestoreForgerImpl extends NativeRpcTarget {
 type LiveChatContext = {
   // Abort controller for the running agent.
   cancelController: AbortController;
+  // Message recorded when cancelAgent() aborts the turn (defaults to user stop).
+  stopMessage?: string;
 };
 
 type PreparedChatMessage = {
@@ -11291,7 +11293,7 @@ class OverseerImpl implements AgentHooks {
     let decision = this.#decisionSummary(chatId, { minSequence, ignoreCompaction: true });
     let { outcome } = deriveSpawnedAgentOutcome(
         this.storage, chatId,
-        compactionActive && decision.pending ? { ...decision, pending: false } : decision,
+        compactionActive && decision && decision.pending ? { ...decision, pending: false } : decision,
         {
           hasQueuedWork,
           compactionActive,
@@ -11336,7 +11338,14 @@ class OverseerImpl implements AgentHooks {
   // Stops the chat's running agent. Its queued steers are dropped: the client that stops puts them
   // in its draft (see Overseer.stopAgent). Also closes delegated lanes against late peer wakes,
   // discards pending automated text calls, and cascades to materialized chat-spawned child IDs.
-  cancelAgent(chatId: number, options?: { preserveQueuedSteers?: boolean; cascade?: boolean }) {
+  cancelAgent(
+      chatId: number,
+      options?: {
+        preserveQueuedSteers?: boolean;
+        cascade?: boolean;
+        reason?: string;
+        discardAllPendingCalls?: boolean;
+      }) {
     this.#stagedDelegations.delete(chatId);
     this.#clearDelegatedRetry(chatId);
     let meta = this.storage.chatMeta.get(chatId);
@@ -11353,7 +11362,9 @@ class OverseerImpl implements AgentHooks {
     if (hadTaskTurn || hadPendingCalls) {
       this.#closeDelegatedChat(chatId);
     }
-    let discardedTextCount = this.#discardPendingTextCalls(chatId);
+    let discardedCallCount = options?.discardAllPendingCalls
+        ? this.discardPendingCalls(chatId)
+        : this.#discardPendingTextCalls(chatId);
     if (!options?.preserveQueuedSteers && meta?.queuedSteers) {
       delete meta.queuedSteers;
       meta.lastActive = this.getChatTimestamp();
@@ -11372,18 +11383,18 @@ class OverseerImpl implements AgentHooks {
         : (pendingDecision?.pending && !pendingDecision.denied ? pendingDecision.agent : undefined);
     if (author) this.addChatMessages(chatId, author, [{type: "agentNudge"}]);
     // Record an explicit stop boundary on spawned chats so getOutcome() reports "stopped" when
-    // stopping an active, decision-paused, or queued-text task (without marking preserved RPCs).
-    if (hadTaskTurn || discardedTextCount > 0) {
+    // stopping an active, decision-paused, or discarded queued task.
+    if (hadTaskTurn || discardedCallCount > 0) {
       let agentCtx = this.storage.chatContext.get(chatId);
       if (agentCtx && (agentCtx.spawnerConfig || agentCtx.delegation)) {
         let stopBoundary = author
             ? Math.max(0, this.nextChatSequencePeek(chatId) - 1)
             : this.nextChatSequencePeek(chatId);
-        // When stopping an unstarted queued text task on a Gadget spawner chat, advance
+        // When stopping an unstarted queued task on a Gadget spawner chat, advance
         // lastAutomatedTaskSeq to the stop boundary so getOutcome() does not return the previous
         // finished task's reply for the task that never ran. Freeze any pre-upgrade human takeover
         // boundary first so advancing lastAutomatedTaskSeq cannot disable legacy protection.
-        let advancingTaskSeq = !hadActiveOrPausedTurn && discardedTextCount > 0 &&
+        let advancingTaskSeq = !hadActiveOrPausedTurn && discardedCallCount > 0 &&
             agentCtx.spawnerConfig !== undefined;
         let legacyTakeover = agentCtx.humanTakeoverOutcome;
         if (advancingTaskSeq && legacyTakeover === undefined &&
@@ -11407,8 +11418,11 @@ class OverseerImpl implements AgentHooks {
     }
 
     let ctx = this.#liveChats.get(chatId);
-    if (ctx) {
-      ctx.cancelController.abort(new Error("User requested to stop agent."));
+    if (ctx && !ctx.cancelController.signal.aborted) {
+      if (options?.reason !== undefined) {
+        ctx.stopMessage = options.reason;
+      }
+      ctx.cancelController.abort(new Error(options?.reason ?? "User requested to stop agent."));
     }
     // A retryable lookup has already released its task to the alarm, so no finally is left to
     // clear the busy marker. Stop must finish that handoff synchronously too.
@@ -11965,7 +11979,7 @@ class OverseerImpl implements AgentHooks {
           event: "agent.run.finished", outcome: "stopped",
           durationMs: Date.now() - startedAt,
         });
-        failure = {message: "The user stopped the agent.", code: "stopped"};
+        failure = {message: liveChat.stopMessage ?? "The user stopped the agent.", code: "stopped"};
         return;
       }
       // A failed model request surfaces as AgentTurnError (pi reports provider failures as data;
@@ -12193,10 +12207,12 @@ class OverseerImpl implements AgentHooks {
     return !this.isPreparingChatMessage(chatId) && this.hasDurablyRecoverablePendingCalls(chatId);
   }
 
-  #discardPendingTextCalls(chatId: number): number {
+  discardPendingCalls(
+      chatId: number,
+      predicate?: (record: PendingAgentCallRecord) => boolean): number {
     let discarded = 0;
     for (let record of this.storage.pendingAgentCalls.list({prefix: chatKeyPrefix(chatId)})) {
-      if (isTextPendingCall(record)) {
+      if (!predicate || predicate(record)) {
         this.storage.pendingAgentCalls.deleteRecord(record);
         discarded++;
       }
@@ -12204,6 +12220,10 @@ class OverseerImpl implements AgentHooks {
 
     if (discarded > 0) this.#updateAlarm();
     return discarded;
+  }
+
+  #discardPendingTextCalls(chatId: number): number {
+    return this.discardPendingCalls(chatId, isTextPendingCall);
   }
 
   // Drain every chat that has runnable pending calls (a running or paused turn drains its own
@@ -14570,7 +14590,7 @@ class OverseerImpl implements AgentHooks {
     let decision = this.#decisionSummary(chatId, { minSequence, ignoreCompaction: true });
     return deriveSpawnedAgentOutcome(
         this.storage, chatId,
-        compactionActive && decision.pending ? { ...decision, pending: false } : decision,
+        compactionActive && decision && decision.pending ? { ...decision, pending: false } : decision,
         { afterSeq, hasQueuedWork, compactionActive });
   }
 
@@ -21301,13 +21321,21 @@ class SpawnedAgentImpl extends NativeRpcTarget implements SpawnedAgent {
     return this.impl.getSpawnedAgentOutcome(this.agent.chatId).outcome;
   }
 
-  async stop(): Promise<void> {
+  stop(): void {
     if (!this.impl.ownerId) {
       throw new Error("Workspace has been deleted.");
     }
     this.impl.getChatMetaOrThrow(this.agent.chatId);
-    if (this.impl.isHumanProtectedFromRemoteStop(this.agent.chatId)) return;
-    this.impl.cancelAgent(this.agent.chatId);
+    if (this.impl.isHumanProtectedFromRemoteStop(this.agent.chatId)) {
+      // Leave human-owned turns, queued human steers, and frozen human takeover outcomes untouched,
+      // but still drop undrained automated calls queued by the gadget so they cannot start later.
+      this.impl.discardPendingCalls(this.agent.chatId);
+      return;
+    }
+    this.impl.cancelAgent(this.agent.chatId, {
+      reason: "Stopped by gadget.",
+      discardAllPendingCalls: true,
+    });
   }
 
 

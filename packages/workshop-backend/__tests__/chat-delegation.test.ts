@@ -823,8 +823,8 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
       });
       const postTakeoverHandle = impl.restore({
         type: "spawnedAgent", chatId: postTakeoverGadgetChatId, spawnerId: 7,
-      }) as { stop(): Promise<void> };
-      await postTakeoverHandle.stop();
+      }) as { stop(): void };
+      postTakeoverHandle.stop();
       expect(impl.storage.chatMeta.get(postTakeoverGadgetChatId)?.activeAgent).toBeUndefined();
 
       // A late human steer promoted into a successor turn inherits the Gadget initiator, so
@@ -867,8 +867,8 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
 
       const promotedHandle = impl.restore({
         type: "spawnedAgent", chatId: promotedHumanChatId, spawnerId: 7,
-      }) as { stop(): Promise<void> };
-      await promotedHandle.stop();
+      }) as { stop(): void };
+      promotedHandle.stop();
       expect(impl.storage.chatMeta.get(promotedHumanChatId)?.activeAgent).toBeDefined();
 
       // Stopping a parent chat must NOT clear queued human steers or cancel a child lane that a
@@ -1287,14 +1287,87 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
       const deletedWsHandle = impl.restore({
         type: "spawnedAgent", chatId: legacyTwoCallbackId, chatToken: "tok-deleted-ws",
         initiatorUserId: savedOwner!, initiatorModelId: null,
-      }) as { getOutcome: () => Promise<unknown>; stop: () => Promise<void> };
+      }) as { getOutcome: () => Promise<unknown>; stop: () => void };
       impl.ownerId = undefined;
       try {
         await expect(deletedWsHandle.getOutcome()).rejects.toThrow(/deleted/i);
-        await expect(deletedWsHandle.stop()).rejects.toThrow(/deleted/i);
+        expect(() => deletedWsHandle.stop()).toThrow(/deleted/i);
       } finally {
         impl.ownerId = savedOwner;
       }
+
+      // SpawnedAgent.stop() drops undrained kind:"rpc" calls (not only kind:"text") so a
+      // superseded callable invocation cannot restart the agent, and reports "stopped".
+      const rpcStopChatId = 87;
+      const rpcStopTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: rpcStopChatId, title: "Queued RPC Lane",
+        created: rpcStopTs, lastActive: rpcStopTs, spawnerName: "Worker",
+      });
+      impl.storage.chatContext.put({
+        chatId: rpcStopChatId,
+        spawnerConfig: {
+          spawnerId: 12, spawnerName: "Worker", creatorUserId: impl.ownerId!, modelId: "m",
+          bindings: {},
+        },
+        lastAutomatedTaskSeq: 0,
+        bindings: {},
+      });
+      impl.storage.chats.put({
+        chatId: rpcStopChatId, sequence: impl.nextChatSequence(rpcStopChatId),
+        timestamp: impl.getChatTimestamp(), author: AGENT,
+        type: "message", message: "Earlier completed RPC.",
+      });
+      const rpcCallId = impl.storage.nextAgentCallId.get();
+      impl.storage.pendingAgentCalls.put({
+        kind: "rpc", chatId: rpcStopChatId, callId: rpcCallId,
+        methodName: "process", args: ["stale"], argsSummary: "[\"stale\"]",
+        initiatorUserId: impl.ownerId!, initiatorModelId: "m",
+      });
+      impl.storage.nextAgentCallId.put(rpcCallId + 1);
+      const rpcStopHandle = impl.restore({
+        type: "spawnedAgent", chatId: rpcStopChatId, chatToken: "tok-rpc-stop",
+        initiatorUserId: impl.ownerId!, initiatorModelId: "m",
+      }) as { stop: () => void };
+      rpcStopHandle.stop();
+      expect(Array.from(impl.storage.pendingAgentCalls.list({ prefix: chatKeyPrefix(rpcStopChatId) }))).toEqual([]);
+      expect(impl.getSpawnedAgentOutcome(rpcStopChatId).outcome).toEqual({ status: "stopped" });
+
+      // Even after a prior human takeover on a persistent Gadget spawner chat, SpawnedAgent.stop()
+      // still drops undrained automated RPCs (e.g. queued while awaiting model lookup) while
+      // preserving the frozen human takeover outcome.
+      const postTakeoverRpcChatId = 86;
+      const postTakeoverRpcTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: postTakeoverRpcChatId, title: "Post-Takeover Queued RPC",
+        created: postTakeoverRpcTs, lastActive: postTakeoverRpcTs, spawnerName: "Worker",
+      });
+      impl.storage.chatContext.put({
+        chatId: postTakeoverRpcChatId,
+        spawnerConfig: {
+          spawnerId: 12, spawnerName: "Worker", creatorUserId: impl.ownerId!, modelId: "m",
+          bindings: {},
+        },
+        humanTakeoverOutcome: { frozenAtSeq: 2, outcome: { status: "idle", lastReply: "Before human." } },
+        bindings: {},
+      });
+      const postTakeoverRpcId = impl.storage.nextAgentCallId.get();
+      impl.storage.pendingAgentCalls.put({
+        kind: "rpc", chatId: postTakeoverRpcChatId, callId: postTakeoverRpcId,
+        methodName: "process", args: ["post-takeover"], argsSummary: "[\"post-takeover\"]",
+        initiatorUserId: impl.ownerId!, initiatorModelId: "m",
+      });
+      impl.storage.nextAgentCallId.put(postTakeoverRpcId + 1);
+      const postTakeoverRpcHandle = impl.restore({
+        type: "spawnedAgent", chatId: postTakeoverRpcChatId, chatToken: "tok-pt-rpc",
+        initiatorUserId: impl.ownerId!, initiatorModelId: "m",
+      }) as { stop: () => void };
+      postTakeoverRpcHandle.stop();
+      expect(Array.from(impl.storage.pendingAgentCalls.list({ prefix: chatKeyPrefix(postTakeoverRpcChatId) }))).toEqual([]);
+      expect(impl.getSpawnedAgentOutcome(postTakeoverRpcChatId).outcome).toEqual({
+        status: "idle",
+        lastReply: "Before human.",
+      });
 
       // Stopping a chat that only has a queued kind:"text" task (during idle-wake lookup) must
       // stamp stoppedAtSeq so getOutcome() reports "stopped" instead of "idle".
