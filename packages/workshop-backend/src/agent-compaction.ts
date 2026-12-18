@@ -2,7 +2,7 @@ import {
   COMPACTION_TRIGGER_RATIO, SUGGESTED_MODELS, WORKERS_AI_OUTPUT_LIMIT, type AiChatMessage,
   type AiModelConfig, type ChatGadgetPinRecord,
 } from "@gadgets/workshop-shared/api";
-import type {CodeChange} from "@gadgets/workshop-shared/code-change";
+import {composeEpochChanges, type CodeChange} from "@gadgets/workshop-shared/code-change";
 import type {Api, Message, Model} from "@earendil-works/pi-ai";
 import type {ChatBindingEntry, CompactionCheckpoint} from "./storage-schema/overseer-storage";
 import {zeroUsage} from "./ai-invoke";
@@ -491,11 +491,16 @@ export function foldCompactedCode(
         ? [{sequence: -1, change: previous.proposedChange}] : []),
     ...(previous?.proposedSequences ?? []).map(sequence => ({sequence})),
   ]).filter(batch => statuses.get(batch.sequence) !== "reverted");
+  let named = proposed.filter(batch => batch.sequence >= 0);
 
   return {
     pins: pins.size === 0 ? undefined : [...pins.values()],
     epoch,
-    proposedChange: proposed.find(batch => batch.sequence < 0)?.change,
-    proposedSequences: proposed.flatMap(({sequence}) => sequence < 0 ? [] : [sequence]),
+    // What the span's declarations leave of the composed prefix: a re-rooted workpiece's part
+    // would be dropped on every read, so it is not carried.
+    proposedChange: composeEpochChanges(
+        named.map(batch => ({pins: batch.pins})),
+        proposed.find(batch => batch.sequence < 0)?.change),
+    proposedSequences: named.map(batch => batch.sequence),
   };
 }

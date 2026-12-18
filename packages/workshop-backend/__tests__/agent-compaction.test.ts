@@ -562,7 +562,7 @@ describe("compaction checkpoint state", () => {
   });
 
   // A checkpoint written before batches were named holds their composition, which the next one
-  // carries as it is until a merge accepts it.
+  // carries until a merge accepts it, less what a re-root in its span drops.
   it("carries the composed prefix of a checkpoint from before batches were named", () => {
     let previous = {
       chatId: 1, compactedTo: 1, summary: "earlier", chatBindings: [], nextChangeId: 1,
@@ -578,6 +578,13 @@ describe("compaction checkpoint state", () => {
         [...span, record(2, user, {type: "merge", mergeThrough: 1, commits: [], epochBoundary: true})],
         3, initialBindings, previous);
     expect(proposedIn(merged, span)).toBeUndefined();
+
+    let reroot = record(2, user, {
+      type: "changes", pins: [{gadgetId: 1, baseCommit: "c".repeat(40)}],
+      mainlineMerge: {conflictPaths: []},
+    });
+    let rerooted = buildCompactionState([...span, reroot], 3, initialBindings, previous);
+    expect(rerooted.proposedChange).toBeUndefined();
   });
 
   const pin7 = {gadgetId: 7, baseCommit: "a".repeat(40)};

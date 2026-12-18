@@ -961,8 +961,9 @@ export type CompactionCheckpoint = {
 
   /**
    * On a checkpoint written before batches were named, the still-proposed changes from before
-   * the boundary, composed into one change over `pins`. A later checkpoint carries it forward
-   * unchanged, ahead of `proposedSequences`, until a merge accepts it.
+   * the boundary, composed into one change over `pins`. A later checkpoint carries it forward,
+   * ahead of `proposedSequences` and less any workpiece its span re-roots, until a merge
+   * accepts it.
    *
    * Together the two are content and nothing else: what replay applies over the pins' trees.
    * That they are empty says nothing about whether the prefix proposes anything. A pin can be
