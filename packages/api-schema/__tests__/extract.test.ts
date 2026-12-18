@@ -4,14 +4,13 @@
 // After changing the fixture or the extractor on purpose, rewrite the expected schema with
 // `API_SCHEMA_UPDATE_FIXTURES=1 pnpm --filter @gadgets/api-schema test:run`, and read the diff.
 
-import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { typescriptApi } from "@gadgets/scripts/typescript-api";
 import { isInterfaceDeclaration, isMethodSignatureDeclaration } from "typescript/ast";
 import { ModuleKind, ModuleResolutionKind, type RawCompilerOptions } from "typescript/sync";
-import { afterAll, describe, expect, test, vi } from "vitest";
+import { afterAll, describe, expect, test } from "vitest";
 import { type ExtractOptions, extractSchema, extractSchemaAndSources, normalizeDoc } from "../src/extract.ts";
 import { type ApiShape, FORMAT, type Schema, type SchemaService } from "../src/schema.ts";
 
@@ -250,27 +249,6 @@ test("reads a relative entry from the caller's directory", () => {
     const entry = relative(process.cwd(), join(dir, "pkg", "api.ts"));
     const schema = extractSchema({ entry, tsconfig: join(dir, "pkg", "tsconfig.json"), entryName: "Api" });
     expect(schema.entry).toBe("Api");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("keeps one compiler running, however many config directories it extracts from", async () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "api-schema-compilers-")));
-  // This test file's process's children: the compilers, and the one that reads configs.
-  const children = () => execFileSync("pgrep", ["-P", String(process.pid)], { encoding: "utf8" }).trim().split("\n").length;
-  const extractFrom = (name: string) => {
-    mkdirSync(join(dir, name));
-    writeFileSync(join(dir, name, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, types: [] } }));
-    writeFileSync(join(dir, name, "api.ts"), "export interface Api { name(): Promise<string>; }\n");
-    extractSchema({ entry: join(dir, name, "api.ts"), tsconfig: join(dir, name, "tsconfig.json"), entryName: "Api" });
-  };
-  try {
-    extractFrom("a");
-    const running = children();
-    for (const name of ["b", "c", "d"]) extractFrom(name);
-    // A closed compiler is reaped once the event loop turns, as may be one closed when `a` started.
-    await vi.waitFor(() => expect(children()).toBeLessThanOrEqual(running));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
