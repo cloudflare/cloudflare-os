@@ -18,6 +18,7 @@ import type { ConnectHandoff, GatekeeperConnectCallback, GatekeeperUser }
 import {
   commitStagedCredentials,
   discardStagedCredentials,
+  peekStagedCredentials,
   stageCredentials,
 } from "@gadgets/gatekeeper-kit/credential-stage";
 import {
@@ -29,7 +30,7 @@ import {
 } from "@modelcontextprotocol/client";
 
 import { McpAuthRequiredError, McpClient, type McpServerInfo } from "./client.js";
-import { clientName, type ConnectionEnv, type McpConnection } from "./connection.js";
+import { clientName, type ConnectionEnv, type CredentialChange, type McpConnection } from "./connection.js";
 import {
   ACCESS_TOKEN_SAFETY_MS,
   CONNECT_TIMEOUT_MS,
@@ -41,6 +42,8 @@ import {
 } from "./connect-nonce.js";
 import {
   isCredentialRejection,
+  OAuthAttemptError,
+  oauthFetch,
   revokeToken,
   safeOAuthError,
   type OAuthTokens,
@@ -49,6 +52,8 @@ import { fetchOptions, isAllowedUrl, sdkFetch, type FetchOptions } from "./fetch
 import type { McpLog } from "./log.js";
 import { sameEndpoint } from "./scope.js";
 import { hostOf } from "./util.js";
+
+type Credential = Pick<McpConnection, "authorization" | "credentialRevision">;
 
 /**
  * How a connected endpoint proves who we are. Discovered for a user-supplied endpoint (the probe in
@@ -241,7 +246,21 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     return this.ctx.storage.kv.get<number>("connectionGeneration") ?? 0;
   }
 
-  private advanceConnectionGeneration(): number {
+  // Popup attempts and live requests have separate generations. A connector
+  // with independent grants can continue sharing the live refresh until commit.
+  // Committing a ticket must not invalidate another popup's authorization.
+  private liveGeneration(): number {
+    return this.ctx.storage.kv.get<number>("liveGeneration") ?? this.connectionGeneration();
+  }
+
+  private advanceLiveGeneration(): void {
+    this.ctx.storage.kv.put("liveGeneration", this.liveGeneration() + 1);
+  }
+
+  private advanceConnectionGeneration(keepLiveGrant = false): number {
+    // Pin the fallback value on older accounts before the attempt counter moves.
+    if (keepLiveGrant) this.ctx.storage.kv.put("liveGeneration", this.liveGeneration());
+    else this.advanceLiveGeneration();
     const generation = this.connectionGeneration() + 1;
     this.ctx.storage.kv.put("connectionGeneration", generation);
     return generation;
@@ -257,6 +276,32 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     const server = this.server();
     if (!server) throw new Error("This MCP account is not connected to a server yet.");
     return server;
+  }
+
+  /** A redeemable reconnect still owns any connector-specific storage for this server. */
+  protected stagedServerId(): string | undefined {
+    return peekStagedCredentials<StagedReconnect>(this.ctx.storage.kv, Date.now())?.creds.server.serverId;
+  }
+
+  /** Check connector-specific grant constraints synchronously before replacing the live account. */
+  protected validateReconnectGrant?(serverId: string, scope: string | undefined): void;
+
+  /**
+   * A staged reconnect was dropped without becoming live: it expired, a newer one replaced it, or
+   * its commit was refused. A connector that keeps its own storage for a staged server releases it
+   * here. Synchronous, so it runs before any revocation is awaited.
+   */
+  protected stageDiscarded?(serverId: string): void;
+
+  private dropped(stage: StagedReconnect | null): StagedReconnect | null {
+    const serverId = stage?.server?.serverId;
+    if (serverId) this.stageDiscarded?.(serverId);
+    return stage;
+  }
+
+  /** Scope reported for the live grant, excluding tokens awaiting a reconnect handoff. */
+  protected grantedOAuthScope(): string | undefined {
+    return this.ctx.storage.kv.get<OAuthTokens>("tokens")?.scope;
   }
 
   /**
@@ -277,7 +322,14 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     callback: Fetcher<GatekeeperConnectCallback>, initiationNonce: string,
   ): Promise<void> {
     // Only arm the abandonment alarm for a first connect; a reconnect already has a server to keep.
+    if (this.independentOAuthGrants && this.ctx.storage.kv.get("closing")) {
+      throw new Error("This MCP account is disconnecting.");
+    }
+    const generation = this.connectionGeneration();
     if (!this.hasConnectedServer()) await this.ctx.storage.setAlarm(Date.now() + CONNECT_TIMEOUT_MS);
+    if (this.independentOAuthGrants && generation !== this.connectionGeneration()) {
+      throw new Error("This connection attempt was replaced by a newer one.");
+    }
     this.ctx.storage.kv.put("callback", callback);
     this.ctx.storage.kv.put<StoredNonce>("nonce", {
       value: initiationNonce,
@@ -323,9 +375,10 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
   }
 
   async prepareReconnect(initiationNonce: string): Promise<void> {
-    this.advanceConnectionGeneration();
+    if (this.independentOAuthGrants) this.requireServer();
+    this.advanceConnectionGeneration(this.independentOAuthGrants);
     this.ctx.storage.kv.put("expiredNotified", false);
-    this.ctx.storage.kv.delete(RECONNECT_TOKENS_KEY);
+    const displaced = this.takeParkedReconnect();
     // The flow works on a copy of the client registration, so what it learns (or the SDK
     // invalidates) stays off the live key until the commit. Discovery is not copied: a reconnect is
     // an explicit re-authorization, so it runs again from the probe's current challenge -- given a
@@ -343,6 +396,9 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       stage: "initiation",
       reconnect: true,
     });
+    // The old callback may still be probing. It no longer owns the parked
+    // slots, so retire its grant here after installing the new attempt.
+    if (displaced.tokens) await this.revokeUnusedGrant(displaced);
   }
 
   /**
@@ -360,17 +416,18 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     if (!server || !claimed) return { kind: "invalid" };
     const reconnect = claimed.reconnect === true;
 
-    // Every claimed attempt advances the generation before its first await, invalidating old probe,
-    // OAuth callback, refresh, and session writes. A repoint additionally persists the new endpoint
+    // Every claimed attempt invalidates older probes and OAuth callbacks before
+    // its first await. A repoint also fences live calls and persists the new endpoint
     // *now*, not after its probe:
     // static tokens come from current deployment configuration, so leaving the old server record in
     // place during that await would let a stale old-endpoint facet pass `getConnection()` and receive
     // the new portal's token.
-    const generation = this.advanceConnectionGeneration();
+    const endpointChanged = existing !== undefined && existing.endpoint !== server.endpoint;
+    const generation = this.advanceConnectionGeneration(
+      reconnect && !endpointChanged && this.independentOAuthGrants);
     // A plain reconnect leaves the live session alone with the live tokens it was opened under;
     // both are replaced together when the Workshop commits (see `commitReconnect`). A repoint drops
     // everything minted for the old endpoint, staged or live.
-    const endpointChanged = existing !== undefined && existing.endpoint !== server.endpoint;
     if (endpointChanged) {
       this.ctx.storage.kv.put("server", server);
       // The reconnect copies go too, or the flow would present the old endpoint's `client_id` to the
@@ -445,6 +502,9 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
           `The MCP server "${server.serverName}" rejected this deployment's configured token.`,
           { cause: err });
       }
+      if (this.independentOAuthGrants && generation !== this.connectionGeneration()) {
+        throw new Error("This connection attempt was replaced by a newer one.", { cause: err });
+      }
       // The endpoint answered with an authorization challenge, so OAuth is now the observed auth
       // mode even if deployment configuration optimistically called the portal public. Persist that
       // mode because `getAuthorization()` uses it to decide whether to read the tokens the callback
@@ -482,18 +542,25 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     generation: number,
     reconnect: boolean,
     redirect: (url: URL) => void = () => {
-      throw new Error("The authorization server unexpectedly requested a redirect.");
+      throw new OAuthAttemptError("The authorization server unexpectedly requested a redirect.");
     },
   ): OAuthClientProvider {
+    // Thrown from inside the SDK's flow, so typed: `safeOAuthError` keeps what this file wrote.
     const current = () => {
       if (!this.isCurrentConnection(server, generation)) {
-        throw new Error("This authorization attempt was replaced by a newer connection.");
+        throw new OAuthAttemptError("This authorization attempt was replaced by a newer connection.");
       }
     };
     const matchesIssuer = (value: { issuer?: string } | undefined, issuer?: string) =>
       value !== undefined && (!issuer || !value.issuer || value.issuer === issuer);
     const clientKey = reconnect ? RECONNECT_CLIENT_KEY : "oauthClient";
     const discoveryKey = reconnect ? RECONNECT_DISCOVERY_KEY : "oauthDiscovery";
+    // A code exchange can also be displaced before saveTokens runs. Retain
+    // its own discovery and client for disposal, never the newer flow's.
+    const exchange = this.independentOAuthGrants ? {
+      discovery: this.ctx.storage.kv.get<OAuthDiscoveryState>(discoveryKey),
+      client: this.ctx.storage.kv.get<StoredOAuthClientInformation>(clientKey),
+    } : null;
 
     return {
       redirectUrl: `${this.baseUrl()}/oauth`,
@@ -532,7 +599,10 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
         }
         return matchesIssuer(tokens, context?.issuer) ? tokens : undefined;
       },
-      saveTokens: (tokens, context) => {
+      saveTokens: async (tokens, context) => {
+        if (exchange && !this.isCurrentConnection(server, generation)) {
+          await this.revokeUnusedGrant({ ...exchange, tokens });
+        }
         current();
         const stored: OAuthTokens = {
           ...tokens,
@@ -564,7 +634,9 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       codeVerifier: () => {
         current();
         const verifier = this.ctx.storage.kv.get<string>("oauthVerifier");
-        if (!verifier) throw new Error("This authorization attempt has expired. Please try again.");
+        if (!verifier) {
+          throw new OAuthAttemptError("This authorization attempt has expired. Please try again.");
+        }
         return verifier;
       },
       state: () => {
@@ -621,10 +693,10 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
         result = await auth(provider, {
           serverUrl: server.endpoint,
           resourceMetadataUrl: resourceMetadataUrl ? new URL(resourceMetadataUrl) : undefined,
-          fetchFn: sdkFetch(this.fetchOptions()),
+          fetchFn: oauthFetch(this.fetchOptions()),
         });
       } catch (err) {
-        throw this.redactedOAuthError(err, reconnect);
+        throw safeOAuthError(err);
       }
       if (!this.isCurrentConnection(server, generation)) {
         throw new Error("This authorization attempt was replaced by a newer connection.");
@@ -653,6 +725,21 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
         this.ctx.storage.kv.put<StoredNonce>("nonce", { ...selection, stage: "initiation" });
         this.ctx.storage.kv.delete("pendingAuth");
         this.ctx.storage.kv.delete("oauthVerifier");
+        // A user-entered site is tentative until the first handoff. Allow
+        // correcting it on the restored form without reusing its registration.
+        // Deployment targets and reconnects must retain the pinned endpoint.
+        const kv = this.ctx.storage.kv;
+        if (!reconnect && server.provenance === "user" && !kv.get<boolean>("connected")) {
+          const abandoned = {
+            tokens: kv.get<OAuthTokens>("tokens"),
+            client: kv.get<StoredOAuthClientInformation>("oauthClient"),
+            discovery: kv.get<OAuthDiscoveryState>("oauthDiscovery"),
+          };
+          for (const key of ["server", "oauthClient", "oauthDiscovery", "tokens", "mcpSessionId"]) {
+            kv.delete(key);
+          }
+          if (abandoned.tokens) await this.revokeUnusedGrant(abandoned);
+        }
       }
       throw err;
     }
@@ -689,10 +776,17 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
         serverUrl: server.endpoint,
         authorizationCode: code,
         iss: issuer,
-        fetchFn: sdkFetch(this.fetchOptions()),
+        fetchFn: oauthFetch(this.fetchOptions()),
       });
     } catch (err) {
-      throw this.redactedOAuthError(err, reconnect, code);
+      // The generation is local, unlike every word of the SDK diagnostic.
+      if (!this.isCurrentConnection(server, pending.generation)) {
+        // oxlint-disable-next-line eslint/preserve-caught-error -- The SDK error may quote a response body.
+        throw new Error("This authorization attempt was replaced by a newer connection.", {
+          cause: safeOAuthError(err),
+        });
+      }
+      throw safeOAuthError(err);
     }
     if (result !== "AUTHORIZED") throw new Error("The authorization server requested another redirect.");
     if (!this.isCurrentConnection(server, pending.generation)) return null;
@@ -705,10 +799,12 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       if (!this.isCurrentConnection(server, pending.generation)) return null;
       return await this.complete(server, probed, pending.generation, reconnect);
     } catch (err) {
-      // A first connect that fails here is deleted by the abandonment alarm. A reconnect is on a
-      // connected account, which the alarm leaves alone, so the grant the exchange parked would
-      // otherwise sit unused and unrevoked until the next reconnect overwrote it.
       if (reconnect) await this.discardParkedReconnect(server, pending.generation);
+      else if (this.independentOAuthGrants && this.isCurrentConnection(server, pending.generation)
+          && !this.ctx.storage.kv.get<boolean>("connected")) {
+        // No ticket was returned. Workshop owns expiry cleanup once it returns one.
+        await this.revoke();
+      }
       throw err;
     }
   }
@@ -741,19 +837,48 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     if (tokens && discovery && client) await this.revokeTokens(tokens, discovery, client);
   }
 
-  // Best effort: a server that does not implement RFC 7009 must not block a disconnect.
+  /** Opt in only when revoking an old grant cannot also invalidate a new grant. */
+  protected readonly independentOAuthGrants: boolean = false;
+
+  private separateGrant(tokens: OAuthTokens, kept: OAuthTokens | null | undefined): boolean {
+    return !kept || (this.independentOAuthGrants &&
+      tokens.access_token !== kept.access_token &&
+      (!tokens.refresh_token || tokens.refresh_token !== kept.refresh_token));
+  }
+
+  // Displaced attempts can no longer be reached by revoke(). Protect the live
+  // grant and any newer stage while disposing the grant that lost its owner.
+  private async revokeUnusedGrant(stage: {
+    tokens: OAuthTokens | null | undefined;
+    discovery?: OAuthDiscoveryState;
+    client?: StoredOAuthClientInformation;
+  } | null): Promise<void> {
+    if (!this.independentOAuthGrants || !stage?.tokens || !stage.discovery || !stage.client) return;
+    const kv = this.ctx.storage.kv;
+    if (this.separateGrant(stage.tokens, kv.get<OAuthTokens>("tokens")) &&
+        this.separateGrant(stage.tokens, peekStagedCredentials<StagedReconnect>(kv, Date.now())?.creds.tokens)) {
+      await this.revokeTokens(stage.tokens, stage.discovery, stage.client);
+    }
+  }
+
+  /** Connectors with a provider-specific revocation API can use the same guarded OAuth fetch. */
+  protected async revokeOAuthToken(...args: Parameters<typeof revokeToken>): Promise<void> {
+    await revokeToken(...args);
+  }
+
+  // Best effort: failure to revoke either token must not block the other or a disconnect.
   private async revokeTokens(
     tokens: OAuthTokens, discovery: OAuthDiscoveryState, client: StoredOAuthClientInformation,
   ): Promise<void> {
-    try {
-      const fetchFn = sdkFetch(this.fetchOptions());
-      await revokeToken(discovery, client, tokens.access_token, "access_token", fetchFn);
-      if (tokens.refresh_token) {
-        await revokeToken(discovery, client, tokens.refresh_token, "refresh_token", fetchFn);
+    for (const hint of ["access_token", "refresh_token"] as const) {
+      const token = tokens[hint];
+      if (!token) continue;
+      try {
+        await this.revokeOAuthToken(discovery, client, token, hint, sdkFetch(this.fetchOptions()));
+      } catch (err) {
+        this.log().warn("failed to revoke MCP tokens",
+          { event: "oauth.token.revoke.failed", error: err });
       }
-    } catch (err) {
-      this.log().warn("failed to revoke MCP tokens",
-        { event: "oauth.token.revoke.failed", error: err });
     }
   }
 
@@ -762,45 +887,40 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     return this.ctx.storage.kv.get<OAuthTokens>(reconnect ? RECONNECT_TOKENS_KEY : "tokens");
   }
 
-  // Strips from an SDK error every secret the flow could have echoed: the verifier, the live tokens,
-  // and -- for a reconnect -- the parked tokens and the client registration it actually presented.
-  private redactedOAuthError(err: unknown, reconnect: boolean, ...secrets: string[]): Error {
-    const kv = this.ctx.storage.kv;
-    const tokens = kv.get<OAuthTokens>("tokens");
-    const parked = reconnect ? kv.get<OAuthTokens>(RECONNECT_TOKENS_KEY) : undefined;
-    return safeOAuthError(err, [
-      ...secrets,
-      kv.get<string>("oauthVerifier"),
-      tokens?.access_token,
-      tokens?.refresh_token,
-      parked?.access_token,
-      parked?.refresh_token,
-    ], kv.get<StoredOAuthClientInformation>(reconnect ? RECONNECT_CLIENT_KEY : "oauthClient"));
-  }
-
   /**
    * Makes the credentials staged under `stageId` live (see `GatekeeperUser.commitReconnect`).
    * Throws when no reconnect awaits confirmation, its stage has expired, or a different one is
    * staged now.
    */
   async commitReconnect(stageId: string): Promise<void> {
-    const staged = commitStagedCredentials<StagedReconnect>(
-      this.ctx.storage.kv, Date.now(), stageId);
-    if (!staged) throw new Error("No reconnect is awaiting confirmation. Please try again.");
-    // A repoint discards the stage (see `beginConnect`); the stage's own record says which endpoint
-    // it was for, so one that somehow outlives a move still cannot restore the old server.
-    if (!sameEndpoint(staged.server.endpoint, this.requireServer().endpoint)) {
+    const kv = this.ctx.storage.kv;
+    const now = Date.now();
+    if (this.independentOAuthGrants && !peekStagedCredentials(kv, now)) {
+      // The kit drops expired stages on commit. Take one for disposal first.
+      await this.revokeUnusedGrant(this.dropped(discardStagedCredentials<StagedReconnect>(kv)));
       throw new Error("No reconnect is awaiting confirmation. Please try again.");
     }
-    const kv = this.ctx.storage.kv;
-    // The reconnect observed a server that takes no OAuth credential, so the live grant is retired
-    // rather than replaced. It is revoked below, with the discovery and client it was issued under,
-    // which this commit drops -- after which revoke() could no longer reach it.
-    const retired = staged.tokens ? null : {
-      tokens: kv.get<OAuthTokens>("tokens"),
+    const staged = commitStagedCredentials<StagedReconnect>(kv, now, stageId);
+    if (!staged) throw new Error("No reconnect is awaiting confirmation. Please try again.");
+    try {
+      if (!sameEndpoint(staged.server.endpoint, this.requireServer().endpoint)) {
+        throw new Error("No reconnect is awaiting confirmation. Please try again.");
+      }
+      this.validateReconnectGrant?.(staged.server.serverId, staged.tokens?.scope);
+    } catch (error) {
+      await this.revokeUnusedGrant(this.dropped(staged));
+      throw error;
+    }
+    // Keep the original discovery and client until the replacement is live.
+    const previous = kv.get<OAuthTokens>("tokens");
+    const retired = previous && this.separateGrant(previous, staged.tokens) ? {
+      tokens: previous,
       discovery: kv.get<OAuthDiscoveryState>("oauthDiscovery"),
       client: kv.get<StoredOAuthClientInformation>("oauthClient"),
-    };
+    } : null;
+    // Live reads can start a refresh after the reconnect began. Invalidate those reads
+    // at the handoff too, even when the new user connects to the same endpoint.
+    this.advanceLiveGeneration();
     if (staged.tokens) kv.put<OAuthTokens>("tokens", staged.tokens);
     else kv.delete("tokens");
     // The live session was opened under the credentials being replaced, so it goes with them, as do
@@ -847,11 +967,11 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     // replayed connect URL could mint a second account against the same callback.
     this.ctx.storage.kv.delete("nonce");
 
-    // Recorded before the callback rather than after it. The alarm below deletes any account that
-    // never got this far, and handing the account over is the point of no return: if the callback
-    // throws after the Workshop has taken it, deleting this side an hour later would strand a
-    // connection the user can see and cannot use.
-    this.ctx.storage.kv.put("connected", true);
+    // A first independent grant is unclaimed until Workshop returns a handoff ticket.
+    // Keep the abandonment alarm effective if this object stops during the callback.
+    // Reconnects already have an owner. Other vendors retain their existing behavior.
+    const firstGrant = this.independentOAuthGrants && !reconnect;
+    if (!firstGrant) this.ctx.storage.kv.put("connected", true);
 
     // Report expiry only for non-refreshable grants, where #getAuthorization() stops using the
     // token at tokens.expiresAt. Refreshable grants rotate short-lived access tokens silently and
@@ -869,22 +989,47 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
       // has not been touched, and is not until the Workshop names this id in `commitReconnect`.
       const parked = this.takeParkedReconnect();
       const tokens = parked.tokens ?? null;
-      const stageId = stageCredentials<StagedReconnect>(this.ctx.storage.kv, {
+      const kv = this.ctx.storage.kv;
+      const now = Date.now();
+      const displaced = this.independentOAuthGrants
+        ? this.dropped(discardStagedCredentials<StagedReconnect>(kv)) : null;
+      const stageId = stageCredentials<StagedReconnect>(kv, {
         tokens,
         sessionId,
         server: observed,
         client: parked.client,
         discovery: parked.discovery,
-      }, Date.now());
+      }, now, OAUTH_NONCE_LIFETIME_MS);
+      if (this.independentOAuthGrants) {
+        await this.ctx.storage.setAlarm(now + OAUTH_NONCE_LIFETIME_MS);
+        if (displaced) await this.revokeUnusedGrant(displaced);
+      }
       handoff = await callback.reconnectComplete(stageId, expiresAt);
     } else {
-      this.setSessionId(sessionId);
-      handoff = await callback.complete(this.mintAccount(), expiresAt);
+      try {
+        this.setSessionId(sessionId);
+        handoff = await callback.complete(this.mintAccount(), expiresAt);
+      } catch (err) {
+        // Covers both a code exchange and an immediately authorized connection.
+        if (firstGrant && this.isCurrentConnection(server, generation)) await this.revoke();
+        throw err;
+      }
+      if (firstGrant) {
+        if (!this.isCurrentConnection(server, generation)) {
+          throw new Error("This connection expired before handoff. Please connect again.");
+        }
+        this.ctx.storage.kv.put("connected", true);
+      }
     }
-    await this.ctx.storage.deleteAlarm();
+    if (!reconnect || !this.independentOAuthGrants) await this.ctx.storage.deleteAlarm();
     return handoff;
   }
 
+  private isCurrentGrant(endpoint: string, generation: number): boolean {
+    const current = this.server();
+    return this.liveGeneration() === generation && current !== undefined &&
+      sameEndpoint(current.endpoint, endpoint);
+  }
 
   /**
    * Everything one operation against the endpoint needs, in a single round trip. Every MCP request
@@ -893,7 +1038,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
    */
   async getConnection(endpoint: string): Promise<McpConnection> {
     const server = this.requireServer();
-    const generation = this.connectionGeneration();
+    const generation = this.liveGeneration();
     // Facets are durable and can outlive a deployment repoint. The facet supplies the endpoint it
     // is about to contact; reject before reading or refreshing credentials if the account has since
     // moved. Otherwise a bearer token minted for the new portal would be sent to the old endpoint.
@@ -902,14 +1047,14 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
         `This binding is for ${hostOf(endpoint)}, but the account is now connected to ` +
         `${hostOf(server.endpoint)}. Replace the binding before using it again.`);
     }
-    const authorization = await this.#getAuthorization(server, generation);
+    const credential = await this.#getAuthorization(server, generation);
     // `#getAuthorization` may await a token refresh. A reconnect can interleave there, so recheck
     // before returning the credential to a caller that still intends to contact the old endpoint.
-    if (!this.isCurrentConnection(server, generation)) {
+    if (!this.isCurrentGrant(server.endpoint, generation)) {
       throw new Error("This MCP connection changed while credentials were being prepared. Try again.");
     }
     return {
-      authorization,
+      ...credential,
       sessionId: this.ctx.storage.kv.get<string>("mcpSessionId") ?? null,
       generation,
     };
@@ -917,9 +1062,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
 
   /** Fails if credentials captured for `generation` are no longer current for this endpoint. */
   async assertConnectionCurrent(endpoint: string, generation: number): Promise<void> {
-    const server = this.server();
-    if (!server || !sameEndpoint(endpoint, server.endpoint)
-        || generation !== this.connectionGeneration()) {
+    if (!this.isCurrentGrant(endpoint, generation)) {
       throw new Error("This MCP connection changed before the request was sent. Try again.");
     }
   }
@@ -927,8 +1070,8 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
   // Returns the bearer token for one captured connection generation, refreshing it when close to
   // expiry, or null for a public server. Every path that awaits rechecks the generation before it
   // can return or mutate state.
-  async #getAuthorization(server: ConnectedServer, generation: number): Promise<string | null> {
-    if (server.auth === "none") return null;
+  async #getAuthorization(server: ConnectedServer, generation: number): Promise<Credential> {
+    if (server.auth === "none") return { authorization: null };
     if (server.auth === "token") {
       // Null covers both "never configured" and "configured for some other endpoint now". The
       // second is a repoint the account has not caught up with, and the only safe answer is to
@@ -940,29 +1083,30 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
           `This deployment has no preissued token for "${server.serverName}" at ` +
           `${hostOf(server.endpoint)}. If the portal was repointed, reconnect the account.`);
       }
-      return token;
+      return { authorization: token };
     }
 
     const tokens = this.ctx.storage.kv.get<OAuthTokens>("tokens");
     if (!tokens || typeof tokens.access_token !== "string" ||
         typeof tokens.token_type !== "string") {
-      await this.noteCredentialsExpired(server.endpoint, generation);
+      await this.#notifyExpiry(server.endpoint, generation);
       throw new Error("This MCP connection is not authorized. Please reconnect the account.");
     }
     // An absent expiry is a token stored before one was always recorded: refresh it rather than
     // trusting it forever.
     if (Date.now() < (tokens.expiresAt ?? 0) - ACCESS_TOKEN_SAFETY_MS) {
-      return tokens.access_token;
+      // Capture the revision in the same turn as the token, before any await.
+      return { authorization: tokens.access_token, credentialRevision: this.#credentialRevision() };
     }
     if (!tokens.refresh_token) {
-      await this.noteCredentialsExpired(server.endpoint, generation);
+      await this.#notifyExpiry(server.endpoint, generation);
       throw new Error("This MCP connection has expired. Please reconnect the account.");
     }
 
     const discovery = this.ctx.storage.kv.get<OAuthDiscoveryState>("oauthDiscovery");
     const client = this.ctx.storage.kv.get<StoredOAuthClientInformation>("oauthClient");
     if (!discovery || !client) {
-      await this.noteCredentialsExpired(server.endpoint, generation);
+      await this.#notifyExpiry(server.endpoint, generation);
       throw new Error("This MCP connection has expired. Please reconnect the account.");
     }
 
@@ -972,7 +1116,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
   // The refresh currently in flight, if any. Tagged so a reconnect never reuses a promise that was
   // redeeming the prior generation's token. The old promise may still settle, but its generation
   // checks prevent every state write.
-  #refreshing: { generation: number; promise: Promise<string> } | undefined;
+  #refreshing: { generation: number; promise: Promise<Credential> } | undefined;
 
   // Redeems the refresh token, at most once at a time.
   //
@@ -984,7 +1128,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
   #refresh(
     server: ConnectedServer, generation: number, refreshToken: string,
     discovery: OAuthDiscoveryState, client: StoredOAuthClientInformation,
-  ): Promise<string> {
+  ): Promise<Credential> {
     if (this.#refreshing?.generation === generation) return this.#refreshing.promise;
     const promise = this.#performRefresh(server, generation, refreshToken, discovery, client)
       .finally(() => {
@@ -999,31 +1143,48 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
   async #performRefresh(
     server: ConnectedServer, generation: number, refreshToken: string,
     discovery: OAuthDiscoveryState, client: StoredOAuthClientInformation,
-  ): Promise<string> {
+  ): Promise<Credential> {
     try {
       const refreshed = await refreshAuthorization(discovery.authorizationServerUrl, {
         metadata: discovery.authorizationServerMetadata,
         clientInformation: client,
         refreshToken,
         resource: new URL(server.endpoint),
-        fetchFn: sdkFetch(this.fetchOptions()),
+        fetchFn: oauthFetch(this.fetchOptions()),
       });
-      if (!this.isCurrentConnection(server, generation)) {
+      if (!this.isCurrentGrant(server.endpoint, generation)) {
+        // A refresh may have minted an access token after revocation.
+        if (this.independentOAuthGrants) {
+          const live = this.ctx.storage.kv.get<OAuthTokens>("tokens");
+          const rotated = live?.refresh_token !== refreshToken && refreshed.refresh_token !== refreshToken;
+          await this.revokeUnusedGrant({
+            tokens: {
+              access_token: refreshed.access_token,
+              token_type: refreshed.token_type,
+              refresh_token: rotated ? refreshed.refresh_token : undefined,
+            },
+            discovery, client,
+          });
+        }
         throw new Error("Discarded credentials refreshed for a previous MCP connection.");
       }
       // Servers may or may not rotate the refresh token; keep the old one when they don't.
       this.ctx.storage.kv.put<OAuthTokens>("tokens", {
         ...refreshed,
+        // Omitted scope on refresh retains the original (possibly narrowed) grant.
+        scope: refreshed.scope ?? this.ctx.storage.kv.get<OAuthTokens>("tokens")?.scope,
         refresh_token: refreshed.refresh_token ?? refreshToken,
         issuer: client.issuer,
         expiresAt: Date.now() + (refreshed.expires_in ?? DEFAULT_TOKEN_LIFETIME_S) * 1000,
       });
-      return refreshed.access_token;
+      const credentialRevision = this.#credentialRevision() + 1;
+      this.ctx.storage.kv.put("credentialRevision", credentialRevision);
+      return { authorization: refreshed.access_token, credentialRevision };
     } catch (err) {
-      const safeError = safeOAuthError(err, [refreshToken], client);
+      const safeError = safeOAuthError(err);
       // A rejection from an old refresh says nothing about the new connection. Check before either
       // wrapping it as a transient current failure or notifying the Workshop that credentials died.
-      if (!this.isCurrentConnection(server, generation)) {
+      if (!this.isCurrentGrant(server.endpoint, generation)) {
         // oxlint-disable-next-line eslint/preserve-caught-error -- OAuth errors may contain credentials.
         throw new Error("Ignored a token refresh from a previous MCP connection.", { cause: safeError });
       }
@@ -1037,7 +1198,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
           "This MCP connection could not be refreshed just now. Please try again.",
           { cause: safeError });
       }
-      await this.noteCredentialsExpired(server.endpoint, generation);
+      await this.#notifyExpiry(server.endpoint, generation);
       // oxlint-disable-next-line eslint/preserve-caught-error -- OAuth errors may contain credentials.
       throw new Error(
         "This MCP connection could not be refreshed. Please reconnect the account.",
@@ -1057,9 +1218,7 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     previousSessionId: string | null,
     sessionId: string | null,
   ): Promise<boolean> {
-    const server = this.server();
-    if (!server || !sameEndpoint(endpoint, server.endpoint)
-        || generation !== this.connectionGeneration()) return false;
+    if (!this.isCurrentGrant(endpoint, generation)) return false;
     const currentSessionId = this.ctx.storage.kv.get<string>("mcpSessionId") ?? null;
     if (currentSessionId !== previousSessionId) return currentSessionId === sessionId;
     if (sessionId) this.ctx.storage.kv.put("mcpSessionId", sessionId);
@@ -1067,14 +1226,29 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     return true;
   }
 
-  /**
-   * Tells the Workshop the credentials need attention, at most once per expiry. A rejection can
-   * arrive after reconnecting, where it belongs to the old generation and must not poison the new.
+  #credentialRevision(): number {
+    return this.ctx.storage.kv.get<number>("credentialRevision") ?? 0;
+  }
+
+  /** A refresh can invalidate the previous access token without changing the live grant.
+   * A 401 from that token says nothing about its replacement. During refresh the token
+   * endpoint decides whether the grant has expired, including on a definitive rejection.
    */
-  async noteCredentialsExpired(endpoint: string, generation: number): Promise<void> {
-    const server = this.server();
-    if (!server || !sameEndpoint(endpoint, server.endpoint)
-        || generation !== this.connectionGeneration()) return;
+  async noteCredentialsExpired(
+    endpoint: string, generation: number, credentialRevision = 0,
+  ): Promise<CredentialChange | void> {
+    if (!this.isCurrentGrant(endpoint, generation)) return "replaced";
+    if (this.#refreshing?.generation === generation) return "superseded";
+    if (this.server()?.auth === "oauth" && credentialRevision !== this.#credentialRevision()) {
+      return "superseded";
+    }
+    await this.#notifyExpiry(endpoint, generation);
+    if (!this.isCurrentGrant(endpoint, generation)) return "replaced";
+  }
+
+  /** Tell Workshop about a current rejection at most once per expiry. */
+  async #notifyExpiry(endpoint: string, generation: number): Promise<void> {
+    if (!this.isCurrentGrant(endpoint, generation)) return;
     if (this.ctx.storage.kv.get<boolean>("expiredNotified")) return;
     const callback = this.ctx.storage.kv.get<Fetcher<GatekeeperConnectCallback>>("callback");
     if (!callback) return;
@@ -1099,18 +1273,40 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
 
 
   async alarm(): Promise<void> {
-    // Armed only for a first connect, so reaching here means one never finished. The test is whether
-    // the account was ever handed to the Workshop, not whether an endpoint was recorded: a connect
-    // that chose an endpoint and then failed -- a rejected authorization, a server that stopped
-    // answering -- used to leave a permanent account holding no usable credentials, which the user
-    // never saw and so could never remove.
-    if (!this.ctx.storage.kv.get<boolean>("connected")) await this.ctx.storage.deleteAll();
+    const kv = this.ctx.storage.kv;
+    if (this.independentOAuthGrants && kv.get<boolean>("connected")) {
+      // A replacement stage has its own expiry. An older alarm must leave it intact.
+      if (!peekStagedCredentials(kv, Date.now())) {
+        await this.revokeUnusedGrant(this.dropped(discardStagedCredentials<StagedReconnect>(kv)));
+      }
+      return;
+    }
+    // A first connect may have exchanged its code before the probe was
+    // interrupted. Revoke the unclaimed grant before deleting its discovery.
+    if (kv.get<boolean>("connected")) return;
+    if (this.independentOAuthGrants) await this.revoke();
+    else await this.ctx.storage.deleteAll();
   }
 
   async revoke(): Promise<void> {
     const tokens = this.ctx.storage.kv.get<OAuthTokens>("tokens");
     const discovery = this.ctx.storage.kv.get<OAuthDiscoveryState>("oauthDiscovery");
     const client = this.ctx.storage.kv.get<StoredOAuthClientInformation>("oauthClient");
+    if (this.independentOAuthGrants) {
+      this.advanceConnectionGeneration();
+      // Close both the current popup and new reconnects before snapshotting grants.
+      // Workshop can still call this object until the network revocations finish.
+      const kv = this.ctx.storage.kv;
+      kv.put("closing", true);
+      for (const key of ["server", "nonce", "pendingAuth", "oauthVerifier"]) kv.delete(key);
+      // Take the grant before the first await. An abandonment alarm can run
+      // while a failed first probe is already cleaning up.
+      this.ctx.storage.kv.delete("tokens");
+      const parked = this.takeParkedReconnect();
+      const staged = discardStagedCredentials<StagedReconnect>(this.ctx.storage.kv);
+      await this.revokeUnusedGrant(parked);
+      await this.revokeUnusedGrant(staged);
+    }
     if (tokens && discovery && client) await this.revokeTokens(tokens, discovery, client);
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();

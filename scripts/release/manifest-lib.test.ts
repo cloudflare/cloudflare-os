@@ -190,6 +190,8 @@ test("worker entries carry the deploy contract", () => {
   // The MCP connectors are install-once for SINGLETON's second reason: they take no inputs, so a
   // second install could not differ from the first — it would only mint a second vendor id.
   assert.equal(workers["gatekeeper-mcp"].singleton, true);
+  assert.equal(workers["gatekeeper-emdash"].singleton, true);
+  assert.deepEqual(workers["gatekeeper-emdash"].inputs, []);
   assert.equal(workers["gatekeeper-mcp-portal"].singleton, true);
   assert.equal(workers["gatekeeper-homeassistant"].singleton, true);
 

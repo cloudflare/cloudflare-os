@@ -192,6 +192,48 @@ const server = (endpoint: string): ConnectedServer => ({
   auth: "oauth",
 });
 
+async function startOldRefresh(independent = false) {
+  const context = fakeContext();
+  const old = { ...server("https://old.example/mcp"), auth: "oauth" as const };
+  context.storage.kv.put("server", old);
+  context.storage.kv.put("tokens", {
+    access_token: "expired",
+    token_type: "Bearer",
+    refresh_token: "old-refresh",
+    issuer: "https://auth.old.example",
+    expiresAt: Date.now() - 1000,
+  });
+  context.storage.kv.put("oauthDiscovery", {
+    authorizationServerUrl: "https://auth.old.example",
+    authorizationServerMetadata: {
+      issuer: "https://auth.old.example",
+      authorization_endpoint: "https://auth.old.example/authorize",
+      token_endpoint: "https://auth.old.example/token",
+      revocation_endpoint: "https://auth.old.example/revoke",
+    },
+  });
+  context.storage.kv.put("oauthClient", {
+    client_id: "old-client", issuer: "https://auth.old.example",
+  });
+  class RefreshAccount extends InterleavingAccount {
+    protected override readonly independentOAuthGrants = independent;
+  }
+  const account = new RefreshAccount(context as never, {});
+
+  let answerRefresh: ((response: Response) => void) | undefined;
+  vi.stubGlobal("fetch", () => new Promise<Response>(resolve => { answerRefresh = resolve; }));
+  const refreshing = account.getConnection(old.endpoint);
+  await vi.waitFor(() => expect(answerRefresh).toBeDefined());
+
+  async function finishRefresh(refresh = "late-old-refresh") {
+    answerRefresh!(Response.json({
+      access_token: "late-old-access", refresh_token: refresh, token_type: "Bearer",
+    }));
+    await expect(refreshing).rejects.toThrow(/previous MCP connection|connection changed/);
+  }
+  return { context, account, old, finishRefresh, refreshing, answerRefresh };
+}
+
 describe("connect initiation nonce", () => {
   it("is claimed before probing can let another completion request interleave", async () => {
     const nonce = "a".repeat(64);
@@ -282,45 +324,82 @@ describe("connect initiation nonce", () => {
     expect(context.storage.kv.get("mcpSessionId")).toBe("first-session");
   });
 
+  it("discards an earlier user's refresh after committing a same-endpoint reconnect", async () => {
+    const { context, account, old, finishRefresh } = await startOldRefresh();
+    const stageId = stageCredentials(context.storage.kv, {
+      tokens: { access_token: "new-user", token_type: "Bearer", expiresAt: Date.now() + 3_600_000 },
+      sessionId: "new-session",
+      server: { ...old, serverId: "new-user" },
+    }, Date.now());
+    await account.commitReconnect(stageId);
+    const credentialsExpired = vi.fn(async () => undefined);
+    context.storage.kv.put("callback", { credentialsExpired });
+    expect(await account.noteCredentialsExpired(old.endpoint, 0, 0)).toBe("replaced");
+    await finishRefresh();
+    expect(await account.noteCredentialsExpired(old.endpoint, 0, 0)).toBe("replaced");
+    expect(credentialsExpired).not.toHaveBeenCalled();
+    expect(await account.getConnection(old.endpoint)).toMatchObject({
+      authorization: "new-user", sessionId: "new-session",
+    });
+  });
+
+  it("shares one live refresh while opening and probing an independent reconnect", async () => {
+    const { context, account, old, refreshing, answerRefresh } = await startOldRefresh(true);
+    const extraRequest = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", extraRequest);
+    const nonce = "4".repeat(64);
+    await account.prepareReconnect(nonce);
+    const waiting = account.getConnection(old.endpoint);
+    const reconnect = account.beginConnect(nonce, null);
+    const probing = account.getConnection(old.endpoint);
+    answerRefresh!(Response.json({ access_token: "shared", token_type: "Bearer" }));
+    const connections = await Promise.all([refreshing, waiting, probing]);
+    expect(connections.map(c => c.authorization)).toEqual(["shared", "shared", "shared"]);
+    account.failProbe();
+    await expect(reconnect).rejects.toThrow("stop test probe");
+    expect(extraRequest).not.toHaveBeenCalled();
+    expect(context.storage.kv.get("tokens")).toMatchObject({
+      access_token: "shared", refresh_token: "old-refresh",
+    });
+  });
+
+  it.each(["commit", "disconnect", "rotation"])(
+    "retires late access from an independent grant after %s", async step => {
+      const { context, account, old, finishRefresh } = await startOldRefresh(true);
+      const revoked: string[] = [];
+      vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+        if (String(input) === "https://auth.old.example/revoke") {
+          revoked.push(new URLSearchParams(String(init?.body)).get("token")!);
+        }
+        return new Response(null);
+      });
+      if (step === "disconnect") await account.revoke();
+      else {
+        const stageId = stageCredentials(context.storage.kv, {
+          tokens: { access_token: "replacement", refresh_token: "current", token_type: "Bearer" },
+          sessionId: null, server: { ...old, serverId: "new" },
+        }, Date.now());
+        await account.commitReconnect(stageId);
+      }
+      await finishRefresh(step === "rotation" ? "late-old-refresh" : "old-refresh");
+      expect(revoked).toEqual([
+        "expired", "old-refresh",
+        "late-old-access",
+        ...(step === "rotation" ? ["late-old-refresh"] : []),
+      ]);
+      const tokens = context.storage.kv.get<{ refresh_token: string }>("tokens");
+      expect(tokens?.refresh_token).toBe(step === "disconnect" ? undefined : "current");
+    },
+  );
+
   it("does not let an old in-flight refresh restore tokens after repoint", async () => {
-    const context = fakeContext();
-    const old = { ...server("https://old.example/mcp"), auth: "oauth" as const };
-    context.storage.kv.put("server", old);
-    context.storage.kv.put("tokens", {
-      access_token: "expired",
-      token_type: "Bearer",
-      refresh_token: "old-refresh",
-      issuer: "https://auth.old.example",
-      expiresAt: Date.now() - 1000,
-    });
-    context.storage.kv.put("oauthDiscovery", {
-      authorizationServerUrl: "https://auth.old.example",
-      authorizationServerMetadata: {
-        issuer: "https://auth.old.example",
-        authorization_endpoint: "https://auth.old.example/authorize",
-        token_endpoint: "https://auth.old.example/token",
-      },
-    });
-    context.storage.kv.put("oauthClient", {
-      client_id: "old-client", issuer: "https://auth.old.example",
-    });
-    const account = new InterleavingAccount(context as never, {});
-
-    let answerRefresh: ((response: Response) => void) | undefined;
-    vi.stubGlobal("fetch", () => new Promise<Response>(resolve => { answerRefresh = resolve; }));
-    const refreshing = account.getConnection(old.endpoint);
-    await vi.waitFor(() => expect(answerRefresh).toBeDefined());
-
+    const { context, account, finishRefresh } = await startOldRefresh();
     const nonce = "e".repeat(64);
     await account.prepareReconnect(nonce);
     const repoint = account.beginConnect(nonce, {
       ...server("https://new.example/mcp"), provenance: "deployment",
     });
-    answerRefresh!(new Response(JSON.stringify({
-      access_token: "late-old-access", refresh_token: "late-old-refresh",
-    }), { status: 200, headers: { "Content-Type": "application/json" } }));
-
-    await expect(refreshing).rejects.toThrow(/previous MCP connection|connection changed/);
+    await finishRefresh();
     expect(context.storage.kv.get("tokens")).toBeUndefined();
 
     account.failProbe();
@@ -335,6 +414,7 @@ describe("connect initiation nonce", () => {
       access_token: "expired",
       token_type: "Bearer",
       refresh_token: "refresh",
+      scope: "content:read",
       issuer: "https://auth.example",
       expiresAt: Date.now() - 1000,
     });
@@ -363,6 +443,7 @@ describe("connect initiation nonce", () => {
     await expect(account.getConnection(connected.endpoint))
       .resolves.toMatchObject({ authorization: "fresh" });
     expect(refreshes).toBe(1);
+    expect(context.storage.kv.get("tokens")).toMatchObject({ scope: "content:read" });
   });
 
   it("withholds a repointed deployment's token from a facet on the old endpoint", async () => {
@@ -388,6 +469,38 @@ describe("connect initiation nonce", () => {
     expect(failure).toBeInstanceOf(Error);
     expect(failure.message).not.toContain("new-portal-token");
     expect(failure.message).toMatch(/reconnect the account/i);
+  });
+
+  it("ignores 401s from a retired credential during and after a refresh of the same grant", async () => {
+    const { context, account, old, refreshing, answerRefresh } = await startOldRefresh();
+    const credentialsExpired = vi.fn(async () => undefined);
+    context.storage.kv.put("callback", { credentialsExpired });
+    expect(await account.noteCredentialsExpired(old.endpoint, 0, 0)).toBe("superseded");
+    expect(credentialsExpired).not.toHaveBeenCalled();
+    answerRefresh!(Response.json({ access_token: "fresh", token_type: "Bearer" }));
+    const fresh = await refreshing;
+    expect(fresh.generation).toBe(0);
+    expect(fresh.credentialRevision).toBe(1);
+    const resumed = new ExpiringAccount(context as never, {});
+    expect(await resumed.noteCredentialsExpired(old.endpoint, 0, 0)).toBe("superseded");
+    expect(credentialsExpired).not.toHaveBeenCalled();
+    const current = await resumed.getConnection(old.endpoint);
+    expect(current).toEqual(fresh);
+    expect(await resumed.noteCredentialsExpired(
+      old.endpoint, current.generation, current.credentialRevision,
+    )).toBeUndefined();
+    expect(credentialsExpired).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a definitive refresh rejection even with a concurrent stale 401", async () => {
+    const { context, account, old, refreshing, answerRefresh } = await startOldRefresh();
+    const credentialsExpired = vi.fn(async () => undefined);
+    context.storage.kv.put("callback", { credentialsExpired });
+    await account.noteCredentialsExpired(old.endpoint, 0, 0);
+    expect(credentialsExpired).not.toHaveBeenCalled();
+    answerRefresh!(Response.json({ error: "invalid_grant" }, { status: 400 }));
+    await expect(refreshing).rejects.toThrow(/reconnect/);
+    expect(credentialsExpired).toHaveBeenCalledTimes(1);
   });
 
   it("does not spend the expiry latch on a failed notification", async () => {
@@ -468,6 +581,16 @@ describe("connect initiation nonce", () => {
       return new Response("", { status: 404 });
     });
     const account = new AuthChallengeAccount(context as never, {});
+    const first = fakeContext();
+    const user = new AuthChallengeAccount(first as never, {});
+    const initial = "a".repeat(64);
+    await user.setCallback({} as never, initial);
+    await expect(user.beginConnect(initial, server("https://portal.example/mcp")))
+      .rejects.toThrow(/unsafe authorization URL/);
+    for (const key of ["server", "oauthClient", "oauthDiscovery", "pendingAuth", "oauthVerifier"]) {
+      expect(first.storage.kv.get(key)).toBeUndefined();
+    }
+
     const nonce = "b".repeat(64);
     await account.setCallback({} as never, nonce);
 
@@ -478,6 +601,30 @@ describe("connect initiation nonce", () => {
       ...server("https://portal.example/mcp"), auth: "none", provenance: "deployment",
     })).rejects.toThrow(/unsafe authorization URL/);
     expect(context.storage.kv.get<ConnectedServer>("server")?.auth).toBe("oauth");
+
+    stubOAuthServer();
+    expect((await user.beginConnect(initial, server("https://mcp.example/mcp"))).kind)
+      .toBe("redirect");
+    expect((await user.getServer()).endpoint).toBe("https://mcp.example/mcp");
+  });
+
+  it("keeps a malformed token response out of the callback error", async () => {
+    const context = fakeContext();
+    stubOAuthServer();
+    const upstream = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      if (String(input) !== "https://auth.example/token") return upstream(input, init);
+      return new Response("private provider response", { status: 400 });
+    });
+    const account = new OAuthFlowAccount(context as never, {});
+    const nonce = "9".repeat(64);
+    await account.setCallback({ complete: vi.fn() } as never, nonce);
+    const outcome = await account.beginConnect(nonce, server("https://mcp.example/mcp"));
+    const state = new URL((outcome as { url: string }).url).searchParams.get("state")!;
+    const exchange = account.acceptAuthCode("code", state.slice(state.indexOf(":") + 1));
+    await expect(exchange).rejects.toThrow(/^The authorization server request failed\.$/);
+    await expect(exchange).rejects.not.toHaveProperty("cause");
+    expect(context.storage.kv.get("tokens")).toBeUndefined();
   });
 
   it("completes OAuth after a new account instance resumes the redirect", async () => {
@@ -587,6 +734,99 @@ describe("connect initiation nonce", () => {
     await fresh.acceptAuthCode("code", noTtlState.slice(noTtlState.indexOf(":") + 1));
     expect(noTtlReconnect).toHaveBeenCalledOnce();
     expect(noTtlReconnect.mock.calls[0][1]).toBeInstanceOf(Date);
+  });
+
+  it.each(["failure", "alarm", "callback", "handoff"])("cleans up only unclaimed first grants on %s", async step => {
+    const context = fakeContext();
+    const { revoked } = stubOAuthServer();
+    const complete = vi.fn(async () => {
+      if (step === "callback") throw new Error("account description failed");
+      return HANDOFF;
+    });
+    class FirstConnection extends OAuthFlowAccount {
+      protected override readonly independentOAuthGrants = true;
+      protected override async probe(target: ConnectedServer, token: string | null): Promise<never> {
+        if (token && step === "failure") throw new Error("probe failed");
+        if (token && step === "alarm") await this.alarm();
+        return super.probe(target, token);
+      }
+    }
+    const account = new FirstConnection(context as never, {});
+    const nonce = "5".repeat(64);
+    await account.setCallback({ complete } as never, nonce);
+    const start = await account.beginConnect(nonce, server("https://mcp.example/mcp"));
+    if (start.kind !== "redirect") throw new Error("Expected authorization");
+    const state = new URL(start.url).searchParams.get("state")!;
+    const result = account.acceptAuthCode("code", state.slice(state.indexOf(":") + 1));
+    if (step === "failure") await expect(result).rejects.toThrow("probe failed");
+    else if (step === "callback") {
+      await expect(result).rejects.toThrow("account description failed");
+      expect(revoked).toHaveLength(2);
+      expect(context.storage.kv.get("server")).toBeUndefined();
+    } else await result;
+    await account.alarm();
+    if (step === "handoff") {
+      expect(complete).toHaveBeenCalledOnce();
+      expect(revoked).toEqual([]);
+      expect(context.storage.kv.get("tokens")).toMatchObject({ access_token: "access-token" });
+    } else {
+      expect(complete).toHaveBeenCalledTimes(step === "callback" ? 1 : 0);
+      expect(context.storage.kv.get("tokens")).toBeUndefined();
+      expect(revoked).toEqual([
+        "token=access-token&token_type_hint=access_token&client_id=client-id",
+        "token=refresh-token&token_type_hint=refresh_token&client_id=client-id",
+      ]);
+    }
+  });
+
+  it.each(["exchange", "probe"])("revokes a grant superseded during its %s", async step => {
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    class IndependentAccount extends OAuthFlowAccount {
+      protected override readonly independentOAuthGrants = true;
+      protected override async probe(target: ConnectedServer, token: string | null): Promise<never> {
+        if (token && step === "probe") {
+          started.resolve();
+          await finish.promise;
+        }
+        return super.probe(target, token);
+      }
+    }
+    const context = fakeContext();
+    const { revoked } = stubOAuthServer();
+    const fetchFromFixture = fetch;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      if (step === "exchange" && String(input) === "https://auth.example/token") {
+        started.resolve();
+        await finish.promise;
+      }
+      return fetchFromFixture(input, init);
+    });
+    const kv = context.storage.kv;
+    const reconnectComplete = vi.fn(async () => HANDOFF);
+    kv.put("server", server("https://mcp.example/mcp"));
+    kv.put("callback", { reconnectComplete });
+    kv.put("tokens", { access_token: "live", token_type: "Bearer" });
+    const account = new IndependentAccount(context as never, {});
+    const nonce = "7".repeat(64);
+    await account.prepareReconnect(nonce);
+    const outcome = await account.beginConnect(nonce, null);
+    if (outcome.kind !== "redirect") throw new Error("Expected authorization");
+    const state = new URL(outcome.url).searchParams.get("state")!;
+    const pending = account.acceptAuthCode("code", state.slice(state.indexOf(":") + 1));
+    await started.promise;
+    const next = "8".repeat(64);
+    await account.prepareReconnect(next);
+    finish.resolve();
+    if (step === "probe") expect(await pending).toBeNull();
+    else await expect(pending).rejects.toThrow("replaced");
+    expect(kv.get("tokens")).toMatchObject({ access_token: "live" });
+    expect(kv.get("nonce")).toMatchObject({ value: next });
+    expect(reconnectComplete).not.toHaveBeenCalled();
+    expect(revoked).toEqual([
+      "token=access-token&token_type_hint=access_token&client_id=client-id",
+      "token=refresh-token&token_type_hint=refresh_token&client_id=client-id",
+    ]);
   });
 
   it("discards and revokes a reconnect's parked tokens when the probe fails after the exchange", async () => {
@@ -845,7 +1085,9 @@ describe("connect initiation nonce", () => {
     const upstream = globalThis.fetch;
     vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
       if (String(input) !== "https://auth.example/token") return upstream(input, init);
-      return Response.json({ error: "invalid_client" }, { status: 401 });
+      return Response.json({
+        error: "invalid_client", error_description: "private provider diagnostic",
+      }, { status: 401 });
     });
     const liveClient = { client_id: "old-client", issuer: "https://auth.example" };
     context.storage.kv.put("server", server("https://mcp.example/mcp"));
@@ -861,8 +1103,15 @@ describe("connect initiation nonce", () => {
     const outcome = await account.beginConnect(nonce, null);
     expect(outcome.kind).toBe("redirect");
     const state = new URL((outcome as { url: string }).url).searchParams.get("state")!;
-    await expect(account.acceptAuthCode("code", state.slice(state.indexOf(":") + 1)))
-      .rejects.toThrow();
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(account.acceptAuthCode("code", state.slice(state.indexOf(":") + 1)))
+        .rejects.toThrow();
+      expect(JSON.stringify(warning.mock.calls)).toContain("invalid_client");
+      expect(JSON.stringify(warning.mock.calls)).not.toContain("private provider diagnostic");
+    } finally {
+      warning.mockRestore();
+    }
 
     expect(context.storage.kv.get("oauthClient")).toEqual(liveClient);
     expect(context.storage.kv.get<{ access_token: string }>("tokens")?.access_token)
@@ -889,6 +1138,83 @@ describe("connect initiation nonce", () => {
     await account.commitReconnect(reconnectComplete.mock.calls[0][0]);
     expect(context.storage.kv.get<ConnectedServer>("server")?.auth).toBe("none");
     expect(context.storage.kv.get("mcpSessionId")).toBe("public-session");
+  });
+
+  it("closes existing and new popups while independent revocation is in flight", async () => {
+    let started!: () => void;
+    let finish!: () => void;
+    const revoking = new Promise<void>(resolve => { started = resolve; });
+    const release = new Promise<void>(resolve => { finish = resolve; });
+    class IndependentAccount extends OAuthFlowAccount {
+      protected override readonly independentOAuthGrants = true;
+      protected override async revokeOAuthToken() {
+        started();
+        await release;
+      }
+    }
+    const context = fakeContext();
+    const account = new IndependentAccount(context as never, {});
+    const kv = context.storage.kv;
+    const target = server("https://mcp.example/mcp");
+    kv.put("server", target);
+    kv.put("oauthClient", { client_id: "client-id" });
+    kv.put("oauthDiscovery", {});
+    kv.put("tokens", { access_token: "live" });
+    const nonce = "e".repeat(64);
+    await account.prepareReconnect(nonce);
+    const disconnect = account.revoke();
+    await revoking;
+    try {
+      expect(kv.get("nonce")).toBeUndefined();
+      expect(await account.beginConnect(nonce, target)).toEqual({ kind: "invalid" });
+      await expect(account.prepareReconnect("f".repeat(64))).rejects.toThrow(/not connected/);
+      await expect(account.setCallback({} as never, nonce)).rejects.toThrow(/disconnecting/);
+      await expect(account.getConnection(target.endpoint)).rejects.toThrow(/not connected/);
+    } finally {
+      finish();
+      await disconnect;
+    }
+    await expect(account.prepareReconnect(nonce)).rejects.toThrow(/not connected/);
+  });
+
+  it.each(["alarm", "commit"])("disposes an expired independent grant on %s only once", async via => {
+    const discarded: string[] = [];
+    class IndependentAccount extends PublicServerAccount {
+      protected override readonly independentOAuthGrants = true;
+      protected override stageDiscarded(serverId: string) {
+        discarded.push(serverId);
+      }
+    }
+    const context = fakeContext();
+    const { revoked } = stubOAuthServer();
+    const account = new IndependentAccount(context as never, {});
+    const kv = context.storage.kv;
+    kv.put("connected", true);
+    kv.put("tokens", { access_token: "live", refresh_token: "live-refresh" });
+    const stage = {
+      tokens: { access_token: "staged", refresh_token: "staged-refresh" },
+      client: { client_id: "client-id" },
+      discovery: { authorizationServerMetadata: { revocation_endpoint: "https://auth.example/revoke" } },
+      server: server("https://mcp.example/mcp"),
+      sessionId: null,
+    };
+    stageCredentials(kv, stage, Date.now());
+    await account.alarm();
+    await expect(account.commitReconnect("other")).rejects.toThrow(/No reconnect is awaiting/);
+    expect(revoked).toEqual([]);
+    // A stage that can still be committed keeps what its connector stored for it.
+    expect(discarded).toEqual([]);
+    const expired = stageCredentials(kv, stage, Date.now() - 1000, 1);
+    if (via === "alarm") await account.alarm();
+    else await expect(account.commitReconnect(expired)).rejects.toThrow(/No reconnect is awaiting/);
+    await account.alarm();
+    expect(revoked).toEqual([
+      "token=staged&token_type_hint=access_token&client_id=client-id",
+      "token=staged-refresh&token_type_hint=refresh_token&client_id=client-id",
+    ]);
+    expect(kv.get("tokens")).toMatchObject({ access_token: "live" });
+    // The connector hears about the dropped stage once, so it can release its own storage.
+    expect(discarded).toEqual(["acme"]);
   });
 
   it("revokes the retired OAuth grant when a reconnect observes a server that takes none", async () => {
