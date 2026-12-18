@@ -10833,18 +10833,11 @@ class OverseerImpl implements AgentHooks {
     return undefined;
   }
 
-  // Returns the newest checkpoint whose boundary is at or before `sequence`. A revert's refold uses
-  // the inclusive bound because a checkpoint at `revertFrom` covers only unaffected earlier messages.
-  #getChatCompactionAtOrBefore(
-      chatId: number, sequence: number): CompactionCheckpoint | undefined {
-    return this.getChatCompactionBelow(chatId, sequence + 1);
-  }
-
   // The changes still proposed before a checkpoint's boundary, as one change over its pins: the
   // batches it names, read from the log one at a time so that a batch a later one replaces is
-  // let go, composed after the prefix that a checkpoint from before batches were named carries.
+  // let go. A checkpoint from before batches were named holds the composition itself.
   compactedChange(checkpoint: CompactionCheckpoint): CodeChange | undefined {
-    return composeEpochChanges(this.#compactedBatches(checkpoint), checkpoint.proposedChange);
+    return checkpoint.proposedChange ?? composeEpochChanges(this.#compactedBatches(checkpoint));
   }
 
   *#compactedBatches(checkpoint: CompactionCheckpoint) {
@@ -10880,6 +10873,17 @@ class OverseerImpl implements AgentHooks {
     this.ctx.storage.transactionSync(() => {
       let meta = this.storage.chatMeta.get(chatId);
       if (!meta) return;  // Chat deleted while the summary was being written.
+      // The checkpoint was folded from the one before it. One from before batches were named
+      // has none to carry forward, so this one is folded from the log instead.
+      if (this.getActiveChatCompaction(chatId)?.proposedChange !== undefined) {
+        let messages = [...this.storage.chats.list({
+          prefix: chatKeyPrefix(chatId),
+          start: this.#epochStart(chatId, checkpoint.compactedTo - 1),
+        })];
+        checkpoint = {
+          ...checkpoint, ...foldCompactedCode(messages, checkpoint.compactedTo, undefined),
+        };
+      }
       // Batches that don't compose must fail the compaction, which leaves the chat at its last
       // boundary, not every later read of the checkpoint.
       this.compactedChange(checkpoint);
@@ -10893,25 +10897,23 @@ class OverseerImpl implements AgentHooks {
     });
   }
 
-  // Refolds each checkpoint a revert reaches into, oldest first, from the one before it. A revert
-  // changes what the chat proposes, not what was said, so a checkpoint keeps its boundary and
-  // summary and only the code state foldCompactedCode derives from the log changes. `messages` is
-  // the chat's whole log, the revert included.
+  // Refolds each checkpoint a revert reaches into. A revert changes what the chat proposes, not
+  // what was said, so a checkpoint keeps its boundary and summary and only the code state
+  // foldCompactedCode derives from the log changes. `messages` is the chat's whole log, the
+  // revert included, and each checkpoint is folded from its start: one from before batches were
+  // named then names its own, in place of the composition it held.
   refoldChatCompactions(chatId: number, revertFrom: number, messages: AiChatMessage[]): void {
-    let previous = this.#getChatCompactionAtOrBefore(chatId, revertFrom);
     // Buffer the checkpoints first: rewriting them while listing would disturb the cursor.
     let affected = Array.from(this.storage.chatCompactions.list({
       prefix: chatKeyPrefix(chatId),
       start: chatKey(chatId, revertFrom + 1),
     }));
     for (let checkpoint of affected) {
-      let spanStart = previous?.compactedTo ?? 0;
-      previous = {
+      this.storage.chatCompactions.put({
         ...checkpoint,
-        ...foldCompactedCode(messages.filter(message => message.sequence >= spanStart),
-                             checkpoint.compactedTo, previous),
-      };
-      this.storage.chatCompactions.put(previous);
+        proposedChange: undefined,
+        ...foldCompactedCode(messages, checkpoint.compactedTo, undefined),
+      });
     }
   }
 

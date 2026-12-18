@@ -1020,6 +1020,49 @@ describe("client delivery of worktree content", () => {
     expect((await client.getChatHistory(1)).compacted!.proposedChange).toEqual(proposed);
   }));
 
+  // A checkpoint written before batches were named holds their composition. The chat's next
+  // compaction, and a revert that reaches the checkpoint, name the batches from the log in
+  // its place.
+  it("names the batches of a checkpoint that held their composition", () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, { "a.txt": "one\n" });
+    let { id } = await createThroughBarrier(impl, 1, c1);
+    let change = (...paths: string[]) => ({ [id]: paths.map(path => [path, { set: `${path}\n` }]) });
+    let write = (path: string) => barrier(impl, 1, { changes: [{ change: change(path) }] });
+    // Publishes a checkpoint of the whole log from the active one, as a compaction would.
+    let compact = () => {
+      let previous = impl.getActiveChatCompaction(1);
+      let messages = chatMessages(impl, 1)
+          .filter(msg => msg.sequence >= (previous?.compactedTo ?? 0));
+      let compactedTo = messages.at(-1)!.sequence + 1;
+      impl.commitChatCompaction(1, {
+        chatId: 1, compactedTo, summary: "summary",
+        ...buildCompactionState(messages, compactedTo, [], previous),
+      });
+    };
+    // Rewrites the active checkpoint as one from before batches were named.
+    let holdComposition = (...paths: string[]) => impl.storage.chatCompactions.put({
+      ...impl.getActiveChatCompaction(1), proposedSequences: undefined,
+      proposedChange: change(...paths),
+    });
+
+    await write("first.txt");
+    compact();
+    holdComposition("first.txt");
+    expect(impl.loadChatHistory(1).compactedChange).toEqual(change("first.txt"));
+
+    await write("second.txt");
+    let second = chatMessages(impl, 1).at(-1)!.sequence;
+    compact();
+    expect(impl.getActiveChatCompaction(1).proposedChange).toBeUndefined();
+    expect(impl.loadChatHistory(1).compactedChange).toEqual(change("first.txt", "second.txt"));
+
+    holdComposition("first.txt", "second.txt");
+    await impl.revertChanges(1, second, USER);
+    expect(impl.getActiveChatCompaction(1).proposedChange).toBeUndefined();
+    expect(impl.loadChatHistory(1).compactedChange).toEqual(change("first.txt"));
+  }));
+
   // A page is one RPC reply, which fails past 32 MiB: ten 2 MiB images would take it most of the
   // way there, in base64.
   it("getChatHistory inlines images up to a page's budget, newest first",

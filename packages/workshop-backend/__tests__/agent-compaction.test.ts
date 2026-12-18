@@ -561,32 +561,6 @@ describe("compaction checkpoint state", () => {
     expect(next.proposedSequences).toEqual([]);
   });
 
-  // A checkpoint written before batches were named holds their composition, which the next one
-  // carries until a merge accepts it, less what a re-root in its span drops.
-  it("carries the composed prefix of a checkpoint from before batches were named", () => {
-    let previous = {
-      chatId: 1, compactedTo: 1, summary: "earlier", chatBindings: [], nextChangeId: 1,
-      proposedChange: codeChange("a", "first.js"),
-    };
-    let span = [record(1, agent, {type: "changes", change: codeChange("b", "second.js")})];
-
-    let next = buildCompactionState(span, 2, initialBindings, previous);
-    expect(next.proposedSequences).toEqual([1]);
-    expect(filesIn(proposedIn(next, span))).toEqual(["first.js", "second.js"]);
-
-    let merged = buildCompactionState(
-        [...span, record(2, user, {type: "merge", mergeThrough: 1, commits: [], epochBoundary: true})],
-        3, initialBindings, previous);
-    expect(proposedIn(merged, span)).toBeUndefined();
-
-    let reroot = record(2, user, {
-      type: "changes", pins: [{gadgetId: 1, baseCommit: "c".repeat(40)}],
-      mainlineMerge: {conflictPaths: []},
-    });
-    let rerooted = buildCompactionState([...span, reroot], 3, initialBindings, previous);
-    expect(rerooted.proposedChange).toBeUndefined();
-  });
-
   const pin7 = {gadgetId: 7, baseCommit: "a".repeat(40)};
   const pin9 = {gadgetId: 9, baseCommit: "b".repeat(40)};
 

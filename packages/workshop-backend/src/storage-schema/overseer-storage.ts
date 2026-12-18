@@ -954,23 +954,21 @@ export type CompactionCheckpoint = {
    * order. Replay and history pages compose them into one change over `pins` when they read
    * the checkpoint (see Overseer's compactedChange). The checkpoint names the batches instead
    * of holding their composition because a storage record is capped at 8 MiB, and the changes
-   * of a few steps can compose past that: each step's alone may come close to it. Absent on
-   * checkpoints written before batches were named.
+   * of a few steps can compose past that: each step's alone may come close to it.
+   *
+   * The composition is content and nothing else: what replay applies over the pins' trees. That
+   * it is empty says nothing about whether the prefix proposes anything. A pin can be the whole
+   * of a proposal (a merge commit, see ChatGadgetPinRecord), and provisional gadget creations
+   * and binding additions are recorded by the registry rows they created
+   * (`GadgetRecord.pending`, `BindingRecord.pending`), untouched by compaction. What a chat
+   * proposes is read from that state, never from this (see mergeChanges).
    */
   proposedSequences?: number[];
 
   /**
-   * On a checkpoint written before batches were named, the still-proposed changes from before
-   * the boundary, composed into one change over `pins`. A later checkpoint carries it forward,
-   * ahead of `proposedSequences` and less any workpiece its span re-roots, until a merge
-   * accepts it.
-   *
-   * Together the two are content and nothing else: what replay applies over the pins' trees.
-   * That they are empty says nothing about whether the prefix proposes anything. A pin can be
-   * the whole of a proposal (a merge commit, see ChatGadgetPinRecord), and provisional gadget
-   * creations and binding additions are recorded by the registry rows they created
-   * (`GadgetRecord.pending`, `BindingRecord.pending`), untouched by compaction. What a chat
-   * proposes is read from that state, never from this (see mergeChanges).
+   * Historical: on a checkpoint written before batches were named, their composition, in place
+   * of `proposedSequences`. It is read as it is until the chat next compacts or a revert
+   * refolds the checkpoint, either of which names the batches from the log.
    */
   proposedChange?: CodeChange;
 };
