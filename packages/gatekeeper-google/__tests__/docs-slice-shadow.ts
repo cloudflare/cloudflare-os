@@ -4,7 +4,8 @@
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import ts from "typescript6";
+import { typescriptApi } from "@gadgets/scripts/typescript-api";
+import { ModuleKind, ScriptTarget } from "typescript/sync";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { GoogleDocsRequest, GoogleDocsTab, StructuralElement } from "../src/docs-api";
 import * as docsContent from "../src/docs-content";
@@ -781,8 +782,8 @@ export function mutantModel(
     if (text.split(find).length !== 2) throw new Error(`the guard's text moved: ${find}`);
     text = text.replace(find, () => put);
   }
-  let { outputText } = ts.transpileModule(text, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  let { outputText } = typescriptApi().transpileModule(text, {
+    compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 },
   });
   let exported = {};
   // The model's own text, evaluated as a second module.
