@@ -54,7 +54,8 @@ type ReadStateEvents = Pick<UnreadStateSubscriber, 'updated' | 'chatUpdated'>
 type ActionEvents = Pick<ActionsSubscriber, 'entry'>
 type ActionMessage = Extract<AiChatMessage, { type: 'action' }>
 
-const lease = (release: () => void) => Promise.resolve({ [Symbol.dispose]: release })
+// A scripted connection is never lost, so nothing waiting on one hears of it.
+const lease = (release: () => void) => Promise.resolve({ [Symbol.dispose]: release, onRpcBroken: () => {} })
 
 // A worktree's three commits, made up from its id: where it started, its agent's last, and as kept.
 const worktreeCommit = (id: number, which: 'base' | 'head' | 'kept') => `${which[0]}${String(id).padStart(39, '0')}`

@@ -34,9 +34,9 @@ const listWorkpieces = async (overseer: RpcStub<Overseer>): Promise<WorkpieceSum
     lost = reject
   })
   const lease = await overseer.subscribeToWorkpieces(new WorkpieceLister(listed))
-  // A connection lost before the list is done would otherwise leave it waiting for good.
-  lease.onRpcBroken(lost)
   try {
+    // A connection lost before the list is done would otherwise leave it waiting for good.
+    lease.onRpcBroken(lost)
     return await found
   } finally {
     lease[Symbol.dispose]()
