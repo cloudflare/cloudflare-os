@@ -1,11 +1,16 @@
 import { isUrlId } from '@gadgets/workshop-shared/api'
 import { isRecord, stored } from '@/prefs/stored'
 
+// Where and as this browser keeps them, which the old UI's workspaceUrlIds.ts must say the same of:
+// the two UIs are one app at one origin, so what either learns the other knows, and signing out
+// of either forgets it.
+const KEY = 'workshop-app:workspace-url-ids'
+
 // The most kept between visits: one more, and the one learned longest ago goes, to be learned again.
 const MOST_KEPT = 500
 
 const kept = stored<Record<string, string>>(
-  'workshop-app:workspace-url-ids',
+  KEY,
   (value) => (isRecord(value) && Object.entries(value).every(([urlId, id]) => isUrlId(urlId) && typeof id === 'string' && id !== '') ? (value as Record<string, string>) : undefined),
   {},
 )
@@ -45,6 +50,20 @@ export const rememberWorkspaceUrlId = (workspaceId: string, urlId: string) => {
     urlIds.delete(id)
   }
   kept.write(Object.fromEntries(ids))
+  for (const listener of listeners) listener()
+}
+
+/**
+ * Forgets every url id this browser learned, from storage and from the page, for signing out:
+ * they were told to the account signing out, and the page may stay up after all (`rpc/signOut`).
+ */
+export const forgetWorkspaceUrlIds = () => {
+  known = { ids: new Map(), urlIds: new Map() }
+  try {
+    localStorage.removeItem(KEY)
+  } catch {
+    // Nothing was kept.
+  }
   for (const listener of listeners) listener()
 }
 

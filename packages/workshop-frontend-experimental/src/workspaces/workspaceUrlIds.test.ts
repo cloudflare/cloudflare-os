@@ -10,6 +10,7 @@ beforeEach(() => {
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => store.get(key) ?? null,
     setItem: (key: string, value: string) => void store.set(key, value),
+    removeItem: (key: string) => void store.delete(key),
   })
   vi.resetModules()
 })
@@ -59,5 +60,18 @@ describe('workspace url ids', () => {
     stop()
     rememberWorkspaceUrlId('b'.repeat(64), 'f'.repeat(22))
     expect(learned).toHaveBeenCalledOnce()
+  })
+
+  it('forgets everything on signing out, from a page that stays up as well as from storage', async () => {
+    const { forgetWorkspaceUrlIds, rememberWorkspaceUrlId, subscribeToWorkspaceUrlIds, workspaceAddressOf, workspaceIdOf } = await loaded()
+    rememberWorkspaceUrlId(WORKSPACE, URL_ID)
+    const told = vi.fn<() => void>()
+    subscribeToWorkspaceUrlIds(told)
+    forgetWorkspaceUrlIds()
+    expect(workspaceIdOf(URL_ID)).toBeUndefined()
+    expect(workspaceAddressOf(WORKSPACE)).toBe(WORKSPACE)
+    expect(told).toHaveBeenCalledOnce()
+    vi.resetModules()
+    expect((await loaded()).workspaceIdOf(URL_ID)).toBeUndefined()
   })
 })

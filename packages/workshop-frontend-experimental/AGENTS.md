@@ -2190,7 +2190,8 @@ A workspace's pages name it in their address by its url id (`/workspace/<urlId>/
 `WorkspaceMetadata.urlId`, which it tells only whoever builds in it), not its
 id, which is what everything in the app is kept by: lists, what is kept on the device, every
 call. `workspaces/workspaceUrlIds.ts` (plain and tested) is which is which, as far as this
-browser has learned, kept between visits; the routes under `/workspace/$workspaceId` read either
+browser has learned, kept between visits in one record the classic UI keeps too, and forgotten
+on signing out of either (`rpc/signOut`); the routes under `/workspace/$workspaceId` read either
 as the workspace's id (`params.parse`) and write its id as its url id once that is known
 (`params.stringify`), so that every link and `navigate` to one is written by it with nothing
 else changed. It is learned as the open workspace says it (`useLiveWorkspace`), when the address
