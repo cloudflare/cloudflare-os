@@ -70,11 +70,14 @@ export const readChatDeletion = async (overseer: RpcStub<Overseer>, chatId: numb
 
 /**
  * Reads what deleting one of the workspace's chats would take with it (`readChatDeletion`), over a
- * connection of its own each time. Stable for the workspace.
+ * connection of its own each time. Stable for the workspace and connection: while the connection
+ * is being made again it waits, and the new one gives a new reader, to read again with.
  */
 export const useReadChatDeletion = (workspaceId: string) => {
-  const { api } = useApi()
-  return useCallback(async (chatId: number) => {
+  const { api, reconnecting } = useApi()
+  return useCallback(async (chatId: number): Promise<ChatDeletionLosses> => {
+    // Nothing is read over the lost connection, which could only fail: it says it is checking.
+    if (reconnecting) return new Promise(() => {})
     // Disposed by hand: `using` is not lowered for every browser this runs in.
     const overseer = api.openWorkspace(workspaceId)
     try {
@@ -82,7 +85,7 @@ export const useReadChatDeletion = (workspaceId: string) => {
     } finally {
       overseer[Symbol.dispose]()
     }
-  }, [api, workspaceId])
+  }, [api, workspaceId, reconnecting])
 }
 
 /** Reads what deleting the chat would take with it (`useReadChatDeletion`), stable for the chat: the dialog reads again whenever this changes. */

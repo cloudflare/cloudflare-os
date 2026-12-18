@@ -24,7 +24,8 @@ afterEach(() => {
 })
 
 const NOTHING = { newGadgets: [], unkept: [], workingCopies: [], pendingActions: 0, agentWorking: false }
-const loadChatLosses = async () => NOTHING
+// Reads the chat it is given at once, as the workspace's reader does, so one called without a chat throws.
+const loadChatLosses = ({ id }: AffectedChat) => Promise.resolve(id === 0 ? NOTHING : NOTHING)
 
 const render = (
   chats: () => Promise<readonly AffectedChat[]>,
@@ -90,6 +91,18 @@ it('deletes each chat in the way from there, asking first, then offers the remov
   await expect.element(page.getByRole('heading', { name: 'Remove cloudflare/cloudflare-os?' })).toBeVisible()
   await userEvent.click(page.getByRole('button', { name: 'Remove', exact: true }))
   expect(onConfirm).toHaveBeenCalledOnce()
+})
+
+it('goes back to the chats in the way when a chat’s confirmation is cancelled', async () => {
+  const { onDeleteChat } = render(async () => [{ id: 4, title: 'Triage' }])
+
+  await userEvent.click(page.getByRole('button', { name: 'Delete Triage' }))
+  await expect.element(page.getByRole('button', { name: 'Delete chat' })).toBeEnabled()
+  await userEvent.click(page.getByRole('button', { name: 'Cancel' }).last())
+
+  await expect.element(page.getByRole('heading', { name: 'Delete “Triage”?' })).not.toBeInTheDocument()
+  await expect.element(page.getByRole('button', { name: 'Delete Triage' })).toBeVisible()
+  expect(onDeleteChat).not.toHaveBeenCalled()
 })
 
 it('keeps the chat listed when deleting it fails, saying why in its confirmation', async () => {

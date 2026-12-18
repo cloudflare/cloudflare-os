@@ -37,8 +37,10 @@ const RemoveResourceContent = ({ title, loadChats, onConfirm, loadChatLosses, on
   const [chats, setChats] = useState<readonly AffectedChat[]>()
   const [unknown, setUnknown] = useState<string>()
   const [problem, setProblem] = useState<string>()
-  // The chat in the way whose deletion is being asked about, over this dialog.
+  // The chat in the way whose deletion is being asked about, over this dialog: the last one asked
+  // about stays while its confirmation closes, as that is still drawn with it.
   const [deleting, setDeleting] = useState<AffectedChat>()
+  const [asking, setAsking] = useState(false)
   const loadSeqRef = useRef(0)
   const footerRef = useRef<HTMLDivElement>(null)
 
@@ -75,7 +77,7 @@ const RemoveResourceContent = ({ title, loadChats, onConfirm, loadChatLosses, on
   const loadDeletingLosses = useCallback(() => loadChatLosses(deleting!), [loadChatLosses, deleting])
   const deleteChat = async (chat: AffectedChat) => {
     await onDeleteChat(chat)
-    setDeleting(undefined)
+    setAsking(false)
     // Gone from the list at once; the check again says whether anything else still reads from it.
     setChats((listed) => listed?.filter(({ id }) => id !== chat.id))
     refreshChats(true)
@@ -121,7 +123,10 @@ const RemoveResourceContent = ({ title, loadChats, onConfirm, loadChatLosses, on
               <li key={chat.id}>
                 <button
                   type="button"
-                  onClick={() => setDeleting(chat)}
+                  onClick={() => {
+                    setDeleting(chat)
+                    setAsking(true)
+                  }}
                   aria-label={`Delete ${chat.title || 'Untitled chat'}`}
                   className="flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-[calc(var(--surface-radius)-0.25rem)] px-3 py-2 text-start text-sm text-kumo-default hover:bg-kumo-contrast/5 focus-visible:ring-2 focus-visible:ring-kumo-focus focus-visible:outline-none"
                 >
@@ -161,8 +166,8 @@ const RemoveResourceContent = ({ title, loadChats, onConfirm, loadChatLosses, on
       </footer>
       {/* Within it, so that it is the one Escape and a click outside put away. */}
       <DeleteChatDialog
-        open={deleting !== undefined}
-        onOpenChange={(open) => { if (!open) setDeleting(undefined) }}
+        open={asking}
+        onOpenChange={setAsking}
         title={deleting?.title ?? ''}
         loadLosses={loadDeletingLosses}
         onConfirm={() => deleteChat(deleting!)}
