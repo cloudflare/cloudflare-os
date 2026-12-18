@@ -5924,10 +5924,7 @@ class OverseerImpl implements AgentHooks {
       if (acked !== undefined) {
         return acked;
       }
-      let fresh = this.getChatMetaOrThrow(chatId);
-      if (fresh.activeAgent || this.isPreparingChatMessage(chatId)) {
-        throw new Error(AGENT_RUNNING_ERROR_MESSAGE);
-      }
+      let fresh = this.assertChatNotActive(chatId);
       let freshBase = this.chatCodeBase(fresh);
       if (freshBase.generation !== codeBase.generation) {
         // A merge/revert landed during the prefetches. Re-resolve: the bridge (or a rejection)
@@ -14543,11 +14540,12 @@ class OverseerImpl implements AgentHooks {
       : { outcome: SpawnedAgentOutcome; sequence: number } {
     let ctx = this.storage.chatContext.get(chatId);
     let minSequence = afterSeq ?? ctx?.lastAutomatedTaskSeq ?? 0;
-    let hasQueuedWork = this.hasRunnablePendingAgentCalls(chatId) ||
-        this.#pendingCallDrains.has(chatId);
     let activeRecord = this.storage.activeAgents.get(chatId);
     let compactionActive = activeRecord !== undefined &&
         isCompactionTurn(this.storage.chats.list({ prefix: chatKeyPrefix(chatId), reverse: true }));
+    let hasQueuedWork = this.hasRunnablePendingAgentCalls(chatId) ||
+        this.#pendingCallDrains.has(chatId) ||
+        (compactionActive && this.hasPendingAgentCalls(chatId));
     return deriveSpawnedAgentOutcome(
         this.storage, chatId,
         this.#decisionSummary(chatId, { minSequence, ignoreCompaction: true }),
