@@ -44,7 +44,7 @@ import {
   type BlueprintGadgetRecord, type BoundHookRecord, type ChatBindingEntry,
   type ChatChangeBoundaryRecord, type ChatChangeRecord, type ChatFanoutStart, type CompactionCheckpoint,
   type GadgetRecord, type GatekeeperCaller, type PeerSenderRecord,
-  type PendingUserUpdate,
+  type PendingAgentCallRecord, type PendingUserUpdate,
   type GatekeeperClass, type GatekeeperRecord, type ObserverRecord, type OverseerStorage,
   isChatParticipation, type StoredAssistantMessage, type StoredChatMessage, type StoredChatMetadata,
   type StoredActionDescription, type TrackedSpawnedTaskRecord, type WorkpieceRecord, type WorktreeRecord,
@@ -12228,82 +12228,102 @@ class OverseerImpl implements AgentHooks {
   async #drainPendingAgentCalls(chatId: number): Promise<void> {
     let author: AiChatAuthorInfo | undefined;
     try {
-      let [first] = Array.from(this.storage.pendingAgentCalls.list(
-          {prefix: chatKeyPrefix(chatId), limit: 1}));
-      if (!first) return;
-
-      // Resolve the model and profile from the initiator of the first call, so if several calls
-      // are delivered in one turn it is charged to that one. A model that can't be resolved
-      // (deleted since) is final: the calls are still appended, with an error in place of a turn,
-      // so a human sees them and the alarm isn't retrying forever. For that we need the profile
-      // alone; if even that fails, the user DO itself is the problem, which is transient -- the
-      // calls stay recorded and the alarm retries.
-      let initialCtx = this.storage.chatContext.get(chatId);
-      if (initialCtx?.delegationClosed === true) {
-        this.#discardPendingTextCalls(chatId);
-        return;
-      }
-      let effectiveInitiatorUserId = initialCtx?.delegation?.initiatorUserId ?? first.initiatorUserId;
-      let effectiveModelId = initialCtx?.delegation?.initiatorModelId ?? first.initiatorModelId;
-
-      let rawUser = this.users.get(this.users.idFromString(effectiveInitiatorUserId));
-      let user = this.wrapUserDo(rawUser);
-      let userMeta: UserChatContext;
+      let first: PendingAgentCallRecord | undefined;
+      let userMeta: UserChatContext | undefined;
       let modelError: unknown;
-      try {
-        userMeta = await user.getChatContext(effectiveModelId);
-      } catch (err) {
-        if (effectiveModelId === null) throw err;  // nothing model-related to fall back from
-        modelError = err;
-        userMeta = await user.getChatContext(null);
-      }
-      // Reauthorize non-owner build access OUTSIDE the model-fallback try/catch so a build-access
-      // or observer refusal is handled as a terminal authorization denial rather than retried as
-      // a transient model or drain failure.
-      if (initialCtx?.delegation && this.ownerId && effectiveInitiatorUserId !== this.ownerId) {
-        let authorized = false;
-        try {
-          authorized = Boolean(await this.authorizeCollaborator(
-              userMeta.profile.id, rawUser, { requireBuild: true }));
-        } catch (authErr) {
-          if (shouldRetryAfterReset(authErr)) throw authErr;
-          this.logger.warn("delegated wake rejected: observer/build verification refused", {
-            event: "agent.delegated.wake.unauthorized", chatId, error: authErr,
-          });
-          this.#discardPendingTextCalls(chatId);
-          this.#closeDelegatedChat(chatId);
-          this.#notifySubagentWaiters(chatId);
-          return;
-        }
-        if (!authorized) {
-          this.logger.warn("delegated wake rejected: initiator lost build access", {
-            event: "agent.delegated.wake.unauthorized", chatId,
-          });
-          this.#discardPendingTextCalls(chatId);
-          this.#closeDelegatedChat(chatId);
-          this.#notifySubagentWaiters(chatId);
-          return;
-        }
-      }
-      author = this.gadgetAuthorFor(userMeta.profile);
+      let meta: AiChatMetadata | undefined;
+      let currentCtx: AiChatAgentContext | undefined;
+      let pendingCalls: PendingAgentCallRecord[] = [];
+      for (let resolvePass = 0; resolvePass < 4; resolvePass++) {
+        author = undefined;
+        let [head] = Array.from(this.storage.pendingAgentCalls.list(
+            {prefix: chatKeyPrefix(chatId), limit: 1}));
+        if (!head) return;
+        first = head;
 
-      // getChatContext() waits on the user's Durable Object. A user message may start an agent
-      // while that call is pending, so wait for message preparation to finish and then re-read
-      // chat state. If a turn is running now, its end drains the calls instead.
-      let preparation = this.waitForChatMessagePreparation(chatId);
-      while (preparation) {
-        await preparation;
-        preparation = this.waitForChatMessagePreparation(chatId);
+        // Resolve the model and profile from the initiator of the first call, so if several calls
+        // are delivered in one turn it is charged to that one. A model that can't be resolved
+        // (deleted since) is final: the calls are still appended, with an error in place of a turn,
+        // so a human sees them and the alarm isn't retrying forever. For that we need the profile
+        // alone; if even that fails, the user DO itself is the problem, which is transient -- the
+        // calls stay recorded and the alarm retries.
+        let initialCtx = this.storage.chatContext.get(chatId);
+        if (initialCtx?.delegationClosed === true) {
+          this.#discardPendingTextCalls(chatId);
+          return;
+        }
+        let effectiveInitiatorUserId =
+            initialCtx?.delegation?.initiatorUserId ?? first.initiatorUserId;
+        let effectiveModelId = initialCtx?.delegation?.initiatorModelId ?? first.initiatorModelId;
+
+        let rawUser = this.users.get(this.users.idFromString(effectiveInitiatorUserId));
+        let user = this.wrapUserDo(rawUser);
+        modelError = undefined;
+        try {
+          userMeta = await user.getChatContext(effectiveModelId);
+        } catch (err) {
+          if (effectiveModelId === null) throw err;  // nothing model-related to fall back from
+          modelError = err;
+          userMeta = await user.getChatContext(null);
+        }
+        // Reauthorize non-owner build access OUTSIDE the model-fallback try/catch so a build-access
+        // or observer refusal is handled as a terminal authorization denial rather than retried as
+        // a transient model or drain failure.
+        if (initialCtx?.delegation && this.ownerId && effectiveInitiatorUserId !== this.ownerId) {
+          let authorized = false;
+          try {
+            authorized = Boolean(await this.authorizeCollaborator(
+                userMeta.profile.id, rawUser, { requireBuild: true }));
+          } catch (authErr) {
+            if (shouldRetryAfterReset(authErr)) throw authErr;
+            this.logger.warn("delegated wake rejected: observer/build verification refused", {
+              event: "agent.delegated.wake.unauthorized", chatId, error: authErr,
+            });
+            this.#discardPendingTextCalls(chatId);
+            this.#closeDelegatedChat(chatId);
+            this.#notifySubagentWaiters(chatId);
+            return;
+          }
+          if (!authorized) {
+            this.logger.warn("delegated wake rejected: initiator lost build access", {
+              event: "agent.delegated.wake.unauthorized", chatId,
+            });
+            this.#discardPendingTextCalls(chatId);
+            this.#closeDelegatedChat(chatId);
+            this.#notifySubagentWaiters(chatId);
+            return;
+          }
+        }
+        author = this.gadgetAuthorFor(userMeta.profile);
+
+        // getChatContext() waits on the user's Durable Object. A user message may start an agent
+        // while that call is pending, so wait for message preparation to finish and then re-read
+        // chat state. If a turn is running now, its end drains the calls instead.
+        let preparation = this.waitForChatMessagePreparation(chatId);
+        while (preparation) {
+          await preparation;
+          preparation = this.waitForChatMessagePreparation(chatId);
+        }
+        meta = this.storage.chatMeta.get(chatId);
+        if (!meta || this.#deletingChats.has(chatId)) return;
+        if (meta.activeAgent || this.storage.activeAgents.get(chatId) !== undefined) return;
+        currentCtx = this.storage.chatContext.get(chatId);
+        if (currentCtx?.delegationClosed === true ||
+            (currentCtx?.delegation !== undefined &&
+             currentCtx.humanTakeoverOutcome !== undefined)) {
+          this.#discardPendingTextCalls(chatId);
+          return;
+        }
+
+        // Recheck that the queue head did not change while awaiting getChatContext() (e.g., Stop
+        // discarded a queued text entry leaving a callable RPC under a different user or model).
+        pendingCalls = Array.from(this.storage.pendingAgentCalls.list(
+            {prefix: chatKeyPrefix(chatId)}));
+        if (pendingCalls.length === 0) return;
+        if (pendingCalls[0]!.callId === first.callId) break;
+        if (resolvePass === 3) return;
       }
-      let meta = this.storage.chatMeta.get(chatId);
-      if (!meta || this.#deletingChats.has(chatId)) return;
-      if (meta.activeAgent || this.storage.activeAgents.get(chatId) !== undefined) return;
-      let currentCtx = this.storage.chatContext.get(chatId);
-      if (currentCtx?.delegationClosed === true ||
-          (currentCtx?.delegation !== undefined && currentCtx.humanTakeoverOutcome !== undefined)) {
-        this.#discardPendingTextCalls(chatId);
-        return;
-      }
+      if (!first || !userMeta || !meta || !author || pendingCalls.length === 0) return;
 
       // Move every recorded call into the chat log. No awaits from here to the turn start, so a
       // crash cannot leave a call half-delivered, and a call recorded after this point waits for
@@ -12312,8 +12332,7 @@ class OverseerImpl implements AgentHooks {
       let taken = this.chatScopeNames(chatId);
       let drainedAny = false;
       let latestSeq = 0;
-      for (let call of Array.from(this.storage.pendingAgentCalls.list(
-          {prefix: chatKeyPrefix(chatId)}))) {
+      for (let call of pendingCalls) {
         let sequence = this.nextChatSequence(chatId);
         latestSeq = sequence;
         drainedAny = true;
@@ -14190,7 +14209,9 @@ class OverseerImpl implements AgentHooks {
   // just as a prompt/callback or built-in /compact is the boundary for a new turn. Check connections
   // AND actions together: accepting one kind must not bypass an unanswered request of the other kind.
   // `request` is the latest of the requests still pending.
-  #decisionWait(chatId: number) {
+  #decisionWait(
+      chatId: number,
+      options?: { minSequence?: number; ignoreCompaction?: boolean }) {
     let actionIds: number[] = [];
     let requestIds: string[] = [];
     let connections = false;
@@ -14200,7 +14221,14 @@ class OverseerImpl implements AgentHooks {
     let steered = false;
     let agent: AiChatAuthorInfo | undefined;
     let request: Extract<StoredChatMessage, {type: "connectionRequest" | "webFetchRequest"}> | undefined;
+    let minSequence = options?.minSequence ?? 0;
+    let ignoreCompaction = options?.ignoreCompaction === true;
     for (let msg of this.storage.chats.list({prefix: chatKeyPrefix(chatId), reverse: true})) {
+      if (msg.sequence < minSequence) break;
+      if (ignoreCompaction && msg.type === "slashCommand" &&
+          msg.request.id.builtin && msg.request.id.commandId === "compact") {
+        continue;
+      }
       if (isDecisionBoundary(msg)) break;
       // Null means a committed final response, not an interrupted segment to run again.
       // It also consumed any earlier inline approvals without suspending. A steer the agent read
@@ -14494,8 +14522,10 @@ class OverseerImpl implements AgentHooks {
     return batch !== undefined && (batch.spawns.length > 0 || batch.sends.length > 0);
   }
 
-  #decisionSummary(chatId: number): DecisionSummary {
-    let wait = this.#decisionWait(chatId);
+  #decisionSummary(
+      chatId: number,
+      options?: { minSequence?: number; ignoreCompaction?: boolean }): DecisionSummary {
+    let wait = this.#decisionWait(chatId, options);
     if (!wait) return wait;
     let kind: "webFetch" | "action" | "connection" =
         wait.connections ? "connection" : wait.actionIds.length > 0 ? "action" : "webFetch";
@@ -14504,13 +14534,16 @@ class OverseerImpl implements AgentHooks {
 
   getSpawnedAgentOutcome(chatId: number, afterSeq?: number)
       : { outcome: SpawnedAgentOutcome; sequence: number } {
+    let ctx = this.storage.chatContext.get(chatId);
+    let minSequence = afterSeq ?? ctx?.lastAutomatedTaskSeq ?? 0;
     let hasQueuedWork = this.hasRunnablePendingAgentCalls(chatId) ||
         this.#pendingCallDrains.has(chatId);
     let activeRecord = this.storage.activeAgents.get(chatId);
     let compactionActive = activeRecord !== undefined &&
         isCompactionTurn(this.storage.chats.list({ prefix: chatKeyPrefix(chatId), reverse: true }));
     return deriveSpawnedAgentOutcome(
-        this.storage, chatId, this.#decisionSummary(chatId),
+        this.storage, chatId,
+        this.#decisionSummary(chatId, { minSequence, ignoreCompaction: true }),
         { afterSeq, hasQueuedWork, compactionActive });
   }
 

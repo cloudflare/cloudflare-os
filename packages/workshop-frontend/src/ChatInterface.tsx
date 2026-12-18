@@ -3018,6 +3018,8 @@ function ChatInterface({
   // bump would otherwise rebuild the chat's content on the old blob, and the OT client rebuilds
   // only on a generation change. A failed refetch keeps the hold until the next subscription.
   const staleBoundaryChatsRef = useRef(new Set<number>());
+  const liveUpdatedChatsSinceListRef = useRef(new Set<number>());
+  const liveDeletedChatsSinceListRef = useRef(new Set<number>());
 
   // Refetches the page carrying one of a loaded chat's boundaries: the newest page, or the one
   // before `beforeSequence`, and resolves whether it loaded. Held in a ref because the chat
@@ -3751,12 +3753,16 @@ function ChatInterface({
         }
       }
 
+      liveUpdatedChatsSinceListRef.current.add(chat.id);
+      liveDeletedChatsSinceListRef.current.delete(chat.id);
       cacheRef.current.chats.set(chat.id, chat);
       bumpChatListVersion();
       forceUpdate();
     }
 
     deleted(chatId: number) {
+      liveDeletedChatsSinceListRef.current.add(chatId);
+      liveUpdatedChatsSinceListRef.current.delete(chatId);
       // Remove from cache
       cacheRef.current.chats.delete(chatId);
       cacheRef.current.messages.delete(chatId);
@@ -4073,16 +4079,39 @@ function ChatInterface({
           setIsSubscribed(true);
           for (const chatId of staleBoundaryChatsRef.current) void refreshStaleBoundary(chatId);
 
-          // After subscribing, load the list of chats and models
-          // This is safe because subscription will catch any new activity
+          // After subscribing, load the list of chats and models. Reset live-delta sets before
+          // snapshotting so reconnect reconciliation drops chats deleted while offline without
+          // losing updates or deletions that land while listChats() is in flight.
+          liveUpdatedChatsSinceListRef.current.clear();
+          liveDeletedChatsSinceListRef.current.clear();
           const [chats, models, syncedUserId] = await Promise.all([
             overseer.listChats(),
             overseer.listModels(),
             syncSelectedModel(authenticatedApiRef.current),
           ]);
 
+          const snapshotIds = new Set(chats.map(chat => chat.id));
+          for (const existingId of Array.from(cacheRef.current.chats.keys())) {
+            if (!snapshotIds.has(existingId) &&
+                !liveUpdatedChatsSinceListRef.current.has(existingId)) {
+              cacheRef.current.chats.delete(existingId);
+              cacheRef.current.messages.delete(existingId);
+              cacheRef.current.compacted.delete(existingId);
+              removeChatFromActionMessageIndex(existingId);
+              provisionalRef.current.delete(existingId);
+              answerKeysRef.current.delete(existingId);
+              editPreviewsRef.current.delete(existingId);
+              chatChangeRowsRef.current.delete(existingId);
+              if (selectedChatIdRef.current === existingId) {
+                onNavigateToChatRef.current(null, { replace: true });
+              }
+            }
+          }
           chats.forEach((chat) => {
-            cacheRef.current.chats.set(chat.id, chat);
+            if (!liveDeletedChatsSinceListRef.current.has(chat.id) &&
+                !liveUpdatedChatsSinceListRef.current.has(chat.id)) {
+              cacheRef.current.chats.set(chat.id, chat);
+            }
           });
           bumpChatListVersion();
           setChatListReady(true);
@@ -7373,7 +7402,7 @@ function ChatInterface({
           if (childCount > 0) {
             return <>This removes <span className="font-medium text-kumo-default">{deleteTarget?.title}</span> and its {childCount === 1 ? "spawned agent conversation" : `${childCount} spawned agent conversations`}. You can&apos;t undo this.</>;
           }
-          return <>This removes <span className="font-medium text-kumo-default">{deleteTarget?.title}</span>. You can&apos;t undo this.</>;
+          return <>This removes <span className="font-medium text-kumo-default">{deleteTarget?.title}</span> and any spawned agent conversations. You can&apos;t undo this.</>;
         })()}
         isDeleting={isDeleting}
         onOpenChange={(open) => {
