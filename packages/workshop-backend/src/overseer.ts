@@ -14427,10 +14427,10 @@ class OverseerImpl implements AgentHooks {
     let affected = collaborators.filter(({ access }) =>
       access.role === "build" || (reaching !== undefined && reaching.some(id => accessIncludesLiveGadget(access, id))),
     );
-    if ("assumeOwnerOnly" in opts && opts.assumeOwnerOnly) {
+    if (opts.assumeOwnerOnly) {
       return { ownerOnly: true, blocked: affected.map(c => c.profile), unknown: [] };
     }
-    if (!("resource" in opts) || !opts.resource) {
+    if (!opts.resource) {
       throw new Error("preflightConnect requires either resource or assumeOwnerOnly: true");
     }
 

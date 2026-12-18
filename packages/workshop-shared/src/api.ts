@@ -10311,20 +10311,15 @@ export type PreflightShareResult = {
 export type PreflightConnectOptions = {
   /** Gadget being bound; omitted when connecting to the workspace / chat. */
   gadgetId?: WorkpieceId;
-} & (
-  | {
-      /** Concrete candidate resource for a live ACL check (or `ownerOnly` resolution from the URL). */
-      resource: { accountId: number; resourceUrl: string };
-    }
-  | {
-      /**
-       * Caller already verified in the vendor catalog that the resource type is `ownerOnly` and
-       * has no `accountId`/`resourceUrl` yet (e.g. a pending connection request card). Returns all
-       * in-scope collaborators as `blocked` with no provider RPCs.
-       */
-      assumeOwnerOnly: true;
-    }
-);
+  /** Concrete candidate resource for a live ACL check (or `ownerOnly` resolution from the URL). */
+  resource?: { accountId: number; resourceUrl: string };
+  /**
+   * Caller already verified in the vendor catalog that the resource type is `ownerOnly` and
+   * has no `accountId`/`resourceUrl` yet (e.g. a pending connection request card). Returns all
+   * in-scope collaborators as `blocked` with no provider RPCs.
+   */
+  assumeOwnerOnly?: boolean;
+};
 
 /** The advisory results of Overseer.preflightConnect(). */
 export type PreflightConnectResult = {
