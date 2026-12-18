@@ -38,7 +38,7 @@ interface TestGadget {
 // The main object of the frame's session, as the runtime sees it.
 interface TestFrameRoot {
   gadget: TestGadget
-  host: { openAgentChat(chatToken: unknown): Promise<void> }
+  host: { openAgentChat(chatToken: unknown, options?: unknown): Promise<void> }
   reportConsole(level: ConsoleLogEvent['level'], message: string[],
                 at?: { url?: string; line?: number; column?: number }): void
   escape(): void
@@ -800,7 +800,7 @@ describe('GadgetUI host', () => {
 
   // Renders the gadget and connects to it as the frame's runtime does, returning the host.
   async function renderHost(
-      onOpenAgentChat?: (chatToken: string, signal: AbortSignal) => Promise<void>) {
+      onOpenAgentChat?: (chatToken: string, options: { passive: boolean }, signal: AbortSignal) => Promise<void>) {
     const gadget = fakeGadget('value', 'document.body.textContent = "ui"')
     await act(async () => {
       root.render(<GadgetUI gadget={gadget.stub} height="100px"
@@ -815,18 +815,22 @@ describe('GadgetUI host', () => {
     return frameRoot.host
   }
 
-  it('hands openAgentChat() to the page with the token', async () => {
-    const onOpenAgentChat = vi.fn<(chatToken: string, signal: AbortSignal) => Promise<void>>(async () => {})
+  it('hands openAgentChat() to the page with the token and whether it is passive', async () => {
+    const onOpenAgentChat = vi.fn<(chatToken: string, options: { passive: boolean }, signal: AbortSignal) => Promise<void>>(async () => {})
     const host = await renderHost(onOpenAgentChat)
 
     await host.openAgentChat('tok-a')
-    expect(onOpenAgentChat).toHaveBeenCalledWith('tok-a', expect.any(AbortSignal))
+    expect(onOpenAgentChat).toHaveBeenLastCalledWith('tok-a', { passive: false }, expect.any(AbortSignal))
+    await host.openAgentChat('tok-a', { passive: true })
+    expect(onOpenAgentChat).toHaveBeenLastCalledWith('tok-a', { passive: true }, expect.any(AbortSignal))
   })
 
-  it('refuses a token that is not a string, and does nothing without a handler', async () => {
-    const onOpenAgentChat = vi.fn<(chatToken: string, signal: AbortSignal) => Promise<void>>(async () => {})
+  it('refuses a token that is not a string or bad options, and does nothing without a handler', async () => {
+    const onOpenAgentChat = vi.fn<(chatToken: string, options: { passive: boolean }, signal: AbortSignal) => Promise<void>>(async () => {})
     const host = await renderHost(onOpenAgentChat)
     await expect(host.openAgentChat(7)).rejects.toThrow('chatToken must be a string.')
+    await expect(host.openAgentChat('tok-a', 'passive')).rejects.toThrow('options must be an object.')
+    await expect(host.openAgentChat('tok-a', { passive: 'yes' })).rejects.toThrow('options.passive must be a boolean.')
     expect(onOpenAgentChat).not.toHaveBeenCalled()
 
     await act(async () => root.unmount())
@@ -838,7 +842,7 @@ describe('GadgetUI host', () => {
   it("aborts a request still in progress once the frame's session ends", async () => {
     let signal!: AbortSignal
     const opened = deferred<void>()
-    const host = await renderHost(async (_chatToken, requestSignal) => {
+    const host = await renderHost(async (_chatToken, _options, requestSignal) => {
       signal = requestSignal
       await opened.promise
     })
@@ -855,7 +859,7 @@ describe('GadgetUI host', () => {
   it('aborts a request still in progress once the frame disposes its session', async () => {
     let signal!: AbortSignal
     const opened = deferred<void>()
-    const host = await renderHost(async (_chatToken, requestSignal) => {
+    const host = await renderHost(async (_chatToken, _options, requestSignal) => {
       signal = requestSignal
       await opened.promise
     })
@@ -870,7 +874,7 @@ describe('GadgetUI host', () => {
   it('aborts a request still in progress once a reload replaces its frame', async () => {
     let signal!: AbortSignal
     const opened = deferred<void>()
-    const onOpenAgentChat = async (_chatToken: string, requestSignal: AbortSignal) => {
+    const onOpenAgentChat = async (_chatToken: string, _options: { passive: boolean }, requestSignal: AbortSignal) => {
       signal = requestSignal
       await opened.promise
     }

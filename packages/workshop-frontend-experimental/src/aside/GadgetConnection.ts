@@ -118,10 +118,11 @@ export type GadgetConnectionOptions = {
    */
   onConsoleLog?: (log: ConsoleLogEvent, chatId: number | undefined) => void
   /**
-   * Shows the chat of an agent the gadget started, named by its token (`GadgetHost`). Without it,
-   * the page's asking does nothing. `signal` aborts once the page's connection has gone.
+   * Shows the chat of an agent the gadget started, named by its token (`GadgetHost`), or with
+   * `passive` only selects it. Without it, the page's asking does nothing. `signal` aborts once
+   * the page's connection has gone.
    */
-  onOpenAgentChat?: (chatToken: string, signal: AbortSignal) => Promise<void>
+  onOpenAgentChat?: (chatToken: string, options: { passive: boolean }, signal: AbortSignal) => Promise<void>
   /**
    * The app's connection to the backend, which may be `down` while it is made again. Meanwhile
    * what is shown stays as it is, and `reconnect()` follows once it is back.
@@ -701,8 +702,8 @@ export class GadgetConnection {
     const host = new WorkshopGadgetHost({
       ...this.#focus.connect(),
       reportProblem: this.#refused,
-      openAgentChat: async (chatToken) => {
-        await this.options.onOpenAgentChat?.(chatToken, gone.signal)
+      openAgentChat: async (chatToken, options) => {
+        await this.options.onOpenAgentChat?.(chatToken, options, gone.signal)
       },
     })
     const root = new GadgetFrameRoot(server, host, {

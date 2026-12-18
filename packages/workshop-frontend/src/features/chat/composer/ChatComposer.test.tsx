@@ -61,6 +61,7 @@ vi.mock("../../../GatekeeperModal", () => ({
 }));
 
 import { ChatComposer } from "./ChatComposer";
+import { anyComposerHasDraft } from "./draft/composerDraftPresence";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 Element.prototype.scrollIntoView ??= () => {};
@@ -524,6 +525,18 @@ describe("ChatComposer", () => {
     expect(available.mock.calls.map(([options]) => options.langs)).toEqual([["de-DE"], ["en-US"]]);
     expect(TestSpeechRecognition.current.lang).toBe("en-US");
     expect(TestSpeechRecognition.current.start).toHaveBeenCalledOnce();
+  });
+
+  // A gadget's passive switch of chats gives way to it (see GadgetEditor).
+  it("reports holding a draft while it has one", async () => {
+    const textarea = await renderDictationComposer();
+    expect(anyComposerHasDraft()).toBe(false);
+
+    await typeText(textarea, "Draft");
+    expect(anyComposerHasDraft()).toBe(true);
+
+    await typeText(textarea, "  ");
+    expect(anyComposerHasDraft()).toBe(false);
   });
 
   it("sends on Enter without clearing document changes made while sending", async () => {

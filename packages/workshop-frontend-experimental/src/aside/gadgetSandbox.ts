@@ -3,7 +3,7 @@
 // `GadgetUI` and `sandboxDocument`, which explain more; the bundle is turned into modules by the
 // shared `prepareUiPage`, which an export builds its page from too.
 import { RpcTarget } from 'capnweb'
-import { MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, MAX_FOCUS_LABEL_LENGTH, type ConsoleLogEvent, type GadgetFocus, type GadgetHost, type UiBundle } from '@gadgets/workshop-shared/api'
+import { MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, MAX_FOCUS_LABEL_LENGTH, type ConsoleLogEvent, type GadgetFocus, type GadgetHost, type OpenAgentChatOptions, type UiBundle } from '@gadgets/workshop-shared/api'
 import { prepareUiPage, uiModuleKey } from '@gadgets/workshop-shared/ui-page'
 import { CAPNWEB_MODULE_URL, SANDBOX_HEAD } from '@/components/sandboxPage'
 
@@ -166,7 +166,8 @@ export type HostEvents = {
   onNavigate(navigate: NavigateStub): Promise<void>
   /** Says why a call was ignored, to whoever writes the gadget and to its agent, which reads its page's console. */
   reportProblem(message: string): void
-  openAgentChat(chatToken: string): Promise<void>
+  /** Shows the chat an agent's token names, or with `passive` only selects it. */
+  openAgentChat(chatToken: string, options: { passive: boolean }): Promise<void>
 }
 
 /** Why what a page reported as its focus cannot be taken, or nothing where it can. */
@@ -208,9 +209,16 @@ export class WorkshopGadgetHost extends RpcTarget implements GadgetHost {
     await this.events.onNavigate(navigate as NavigateStub)
   }
 
-  async openAgentChat(chatToken: string): Promise<void> {
+  async openAgentChat(chatToken: string, options?: OpenAgentChatOptions): Promise<void> {
     if (typeof chatToken !== 'string') throw new TypeError('chatToken must be a string.')
-    await this.events.openAgentChat(chatToken)
+    if (options !== undefined && (typeof options !== 'object' || options === null)) {
+      throw new TypeError('options must be an object.')
+    }
+    const passive: unknown = options?.passive
+    if (passive !== undefined && typeof passive !== 'boolean') {
+      throw new TypeError('options.passive must be a boolean.')
+    }
+    await this.events.openAgentChat(chatToken, { passive: passive === true })
   }
 }
 

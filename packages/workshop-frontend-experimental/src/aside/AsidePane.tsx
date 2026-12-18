@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { useNavigate, useRouter } from '@tanstack/react-router'
+import { useMatch, useNavigate, useRouter } from '@tanstack/react-router'
 import { cn } from '@cloudflare/kumo/utils'
 import { getSnapshotSharingErrorCode, SNAPSHOT_SHARING_ERROR_CODES } from '@gadgets/workshop-shared/api'
 import { AlertCircleIcon, GitMergeIcon, NotepadTextDashedIcon, SquareLock01Icon } from '@/components/icons'
@@ -38,6 +38,7 @@ import { itemChats } from './itemChats'
 import { lastShown } from './lastShown'
 import { useFilePreview, type FileState } from './useFilePreview'
 import { carryAside } from './useAsideNavigation'
+import { unsentWork } from '@/hooks/unsentWork'
 import { useConnectionPreview } from './useConnectionPreview'
 import { useGadgetConnection } from './useGadgetConnection'
 import { useGadgetFocus, type SpotAddress } from './useGadgetFocus'
@@ -132,21 +133,48 @@ export const AsidePane = (props: AsidePaneProps) => {
   // gadget's page too, which says where it is in its own frame.
   const pointer = usePointerNearTop(fullScreen, NEAR_TOP)
   const navigate = useNavigate()
+  const router = useRouter()
   const preferenceStore = usePreferences()
-  // Whether the gadget is in sight, not hidden behind its code or settings, and whether the pane
-  // fills a narrow screen, as they are when its page asks to show a run.
-  const inSight = useRef({ gadget: false, narrow: false })
+  // Whether the gadget is in sight, not hidden behind its code or settings, whether the pane fills
+  // a narrow screen, whether it is beside the page in part of its room, and the chat whose page
+  // that is, as they are when its page asks to show a run.
+  const inSight = useRef<{ gadget: boolean; narrow: boolean; beside: boolean; chatPage?: { workspaceId: string; chatId: number } }>({ gadget: false, narrow: false, beside: false })
+  const chatPage = useMatch({ from: '/_app/workspace/$workspaceId/chat/$chatId', shouldThrow: false, select: ({ params }) => params })
   const { connection, snapshot } = useGadgetConnection(item.kind === 'output' ? item.output : undefined, {
     onEscape: () => onFullScreenChange(false),
     onPointerAt: (y) => pointer.report((frame.current?.getBoundingClientRect().top ?? 0) + y),
     shown: () => inSight.current.gadget,
     // The run's chat, with the gadget kept beside it, but where that would cover the chat. Full
     // screen is left on the way, as it is on going anywhere else.
-    onOpenAgentChat: ({ workspaceId, workpieceId, chatId }) => void navigate({
-      to: '/workspace/$workspaceId/chat/$chatId',
-      params: { workspaceId, chatId },
-      search: { open: inSight.current.narrow ? undefined : carryAside(preferenceStore, formatAsideRef({ kind: 'output', workpieceId }), { workspaceId, chatId }) },
-    }),
+    //
+    // A passive request only swaps the chat beside the gadget, leaving the gadget where it is and
+    // Back as it was, so it replaces the history entry, keeping whether that showed the aside. It
+    // swaps only a chat for a chat: not where the gadget is the page, fills the window or the
+    // page's room (the move would undo that), not from a workspace's or a new chat's page, and not
+    // while the page holds unsent work, such as a draft in the composer, that the swap would lose.
+    onOpenAgentChat: ({ workspaceId, workpieceId, chatId, passive }) => {
+      const open = formatAsideRef({ kind: 'output', workpieceId })
+      if (passive) {
+        const { location } = router.state
+        const { beside, chatPage: page } = inSight.current
+        if (!beside || page?.workspaceId !== workspaceId || page.chatId === chatId || unsentWork.has()) {
+          return
+        }
+        void navigate({
+          to: '/workspace/$workspaceId/chat/$chatId',
+          params: { workspaceId, chatId },
+          search: { open: carryAside(preferenceStore, open, { workspaceId, chatId }), at: location.search.at },
+          replace: true,
+          state: { asideOpenedHere: location.state.asideOpenedHere },
+        })
+        return
+      }
+      void navigate({
+        to: '/workspace/$workspaceId/chat/$chatId',
+        params: { workspaceId, chatId },
+        search: { open: inSight.current.narrow ? undefined : carryAside(preferenceStore, open, { workspaceId, chatId }) },
+      })
+    },
   })
   useEffect(() => connection?.showIn(() => frame.current?.contentWindow), [connection])
   // What a connection reaches, as its service's own code draws it, read-only, its waiting changes marked.
@@ -192,10 +220,17 @@ export const AsidePane = (props: AsidePaneProps) => {
   const [settings, setSettings] = useState<{ key: string; open: boolean; tab: GadgetSettingsTab }>()
   const settingsHere = settings?.key === item.key ? settings : undefined
   const viewingSettings = gadget !== undefined && readsCode && props.placement === 'beside' && settingsHere?.open === true
+  const besideInPart = props.placement === 'beside' && !fullScreen && props.expanded !== true
+  const chatPageWorkspaceId = chatPage?.workspaceId
+  const chatPageChatId = chatPage?.chatId
   useLayoutEffect(() => {
-    inSight.current = { gadget: !viewingCode && !viewingSettings, narrow: narrow === true }
-  }, [viewingCode, viewingSettings, narrow])
-  const router = useRouter()
+    inSight.current = {
+      gadget: !viewingCode && !viewingSettings,
+      narrow: narrow === true,
+      beside: besideInPart,
+      chatPage: chatPageWorkspaceId === undefined || chatPageChatId === undefined ? undefined : { workspaceId: chatPageWorkspaceId, chatId: chatPageChatId },
+    }
+  }, [viewingCode, viewingSettings, narrow, besideInPart, chatPageWorkspaceId, chatPageChatId])
   // As the page, it names the tab; beside one, the page does.
   useDocumentTitle(props.placement === 'page' ? (viewingCode ? `Code · ${title}` : title) : undefined)
 

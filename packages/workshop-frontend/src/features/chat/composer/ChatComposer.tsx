@@ -52,6 +52,7 @@ import { ComposerDictationButton } from "./ComposerDictationButton";
 import { ComposerDictationStrip } from "./ComposerDictationStrip";
 import { ComposerModelSelector, type SelectedModel } from "./ComposerModelSelector";
 import { ComposerModeSelector, type ComposerMode } from "./ComposerModeSelector";
+import { useComposerDraftPresence } from "./draft/composerDraftPresence";
 import { useComposerDraft } from "./draft/useComposerDraft";
 import { buildComposerSubmission } from "./composerSubmission";
 import {
@@ -789,6 +790,8 @@ export const ChatComposer = ({
     (attachment) => attachment.uploadState !== "ready",
   );
   const messageText = appendDictatedText(inputValue, dictatedText);
+  useComposerDraftPresence(messageText.trim().length > 0 || selectedSlashCommand !== null ||
+    pendingAttachments.length > 0);
   const canSend = !isSending && !isAgentActive && !isBlocked &&
     (messageText.trim().length > 0 || selectedSlashCommand !== null || hasReadyAttachment) &&
     !hasUnreadyAttachment && !isCreatingResource;
