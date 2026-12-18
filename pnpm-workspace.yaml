@@ -22,13 +22,12 @@ catalog:
   capnweb-validate: 0.3.2
   # Exact: a prerelease, kept in step with the Wrangler/workerd stack the test pool runs on.
   miniflare: 5.20261123.0-beta
-  # Exact: TypeScript 7 (tsgo). Type-checking runs on the native compiler. Build-time
-  # transpilers that need the JS compiler API (scripts/build-gatekeeper-configurator.ts)
-  # use the "typescript6" npm alias below instead; capnweb-validate
-  # ships its own JS-based compiler dependency since 0.2.4.
+  # Exact: TypeScript 7 (tsgo). Type-checking runs on the native compiler, and code that needs the
+  # compiler API uses its JS API: `typescript/sync` (transpileModule, createSourceFile, programs and
+  # the checker, served by a tsgo child process) and `typescript/ast` (node guards and walking).
+  # The bare "typescript" export holds only the version. capnweb-validate ships its own JS-based
+  # compiler dependency since 0.2.4.
   typescript: 7.1.2
-  # Exact: the JS compiler API ("typescript" 7 no longer ships it), aliased so it can sit beside tsgo.
-  typescript6: npm:typescript@6.0.3
   # Exact, not ranged: the test transform has to stay on esbuild. Vite 8's Oxc does not lower the
   # Stage-3 decorators capnweb-validate's `@validateRpc()` rewrites to (oxc-project/oxc#9170), so the
   # raw `@` reaches workerd and every suite importing a decorated class fails to load with
