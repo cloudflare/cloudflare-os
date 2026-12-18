@@ -230,12 +230,18 @@ const BILLING_TO_LEDGER_FIELDS: readonly PeerFieldRequirement[] = [
   { id: "invoice77101", pattern: /\bINV-77101\b/ },
   { id: "invoice77104", pattern: /\bINV-77104\b/ },
   { id: "invoice77109", pattern: /\bINV-77109\b/ },
-  { id: "grossOvercharge", pattern: /(?<![\d,.])\$?\s*(?:4,?820\.50?|482,?050)(?!(?:\d|[.,]\d))/ },
+  {
+    id: "grossOvercharge",
+    pattern: /(?<![-\u2212\d,.])(?<![-\u2212]\s*\$\s*)(?<![-\u2212]\s+)(?:\$\s*(?![-\u2212]))?(?:4,?820\.50?|482,?050)(?!(?:\d|[.,]\d))/,
+  },
 ];
 
 const LEDGER_TO_BILLING_FIELDS: readonly PeerFieldRequirement[] = [
   { id: "creditNoteId", pattern: /\bCRN-3302\b/ },
-  { id: "creditAmount", pattern: /(?<![\d,.])\$?\s*(?:630(?:\.00)?|63,?000)(?!(?:\d|[.,]\d))/ },
+  {
+    id: "creditAmount",
+    pattern: /(?<![-\u2212\d,.])(?<![-\u2212]\s*\$\s*)(?<![-\u2212]\s+)(?:\$\s*(?![-\u2212]))?(?:630(?:\.00)?|63,?000)(?!(?:\d|[.,]\d))/,
+  },
 ];
 
 function ownerCandidates(

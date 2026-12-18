@@ -537,8 +537,17 @@ export function parentRelayedBefore(
     for (const call of message.toolCalls ?? []) {
       const inputText = JSON.stringify(call.input);
       if (pattern.test(inputText)) return true;
-      for (const binding of matchingBindings) {
-        if (new RegExp(`\\b${binding}\\b`).test(inputText)) return true;
+      // Only treat referencing a callback binding in `executeCode` as a relay when that script
+      // actually invokes a peer send method (not when the parent merely logs or inspects the binding).
+      const hasOutboundSend = call.toolName === "executeCode"
+        ? peerMethodCallsInCode(call.input.code).length > 0 ||
+            /\benv\s*\[\s*["'`][^"'`]+["'`]\s*\]\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*["'`][^"'`]+["'`]\s*\])\s*\(/.test(
+                stripJsStringsAndComments(call.input.code).replace(/\benv\s*\[\s*""\s*\]/g, "env[\"_\"]"))
+        : PEER_SEND_TOOL.test(call.toolName);
+      if (hasOutboundSend) {
+        for (const binding of matchingBindings) {
+          if (new RegExp(`\\b${binding}\\b`).test(inputText)) return true;
+        }
       }
       if (call.toolName === "executeCode" && call.error === undefined) {
         // If a parent inspected a truncated callback binding or read a source whose output
@@ -1242,8 +1251,9 @@ export function extractLabeledField(reply: string, labelPattern: RegExp): string
     const colonIndex = line.indexOf(":");
     if (colonIndex < 0) continue;
     const rawLabel = line.slice(0, colonIndex).replace(/[*_`]/g, "").trim();
-    const match = labelPattern.exec(rawLabel);
-    if (match !== null && match.index === 0 && match[0].length === rawLabel.length) {
+    const bareLabel = rawLabel.replace(/\s*\([^)]*\)\s*$/, "").trim();
+    const match = labelPattern.exec(bareLabel);
+    if (match !== null && match.index === 0 && match[0].length === bareLabel.length) {
       return line.slice(colonIndex + 1).replace(/^\*{1,2}\s*/, "").trim();
     }
 
