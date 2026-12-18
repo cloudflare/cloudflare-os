@@ -159,7 +159,7 @@ const CreateTemplatePreview = () => {
                   kind={templateType(example).noun}
                   icon={templateType(example).icon}
                   creator={templateCreator(example)}
-                  connections={templateServices(example).map(({ name }) => name)}
+                  connections={templateServices(example)}
                   starred={false}
                   onStarredChange={() => say('starred it')}
                   href="#"

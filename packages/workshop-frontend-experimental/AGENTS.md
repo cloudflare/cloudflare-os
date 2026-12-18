@@ -1084,7 +1084,8 @@ tested: starred, needing nothing connected, and the services they work with). A 
 filter lists what it leaves in place of the front. Its entries are `TemplateListing`s, which have
 no button of their own: a template is used from its page. Each ends in who it is by (their
 picture, or the organization's mark) and the services it needs connected as a stack of their
-logos (`TemplateByline`, `ServiceStack`).
+logos (`TemplateByline`, `ServiceStack`), handed the services whole (`templateServices`), logos and
+all, not their names alone, which would draw each as its first letter.
 
 A template's own page (`/library/templates/<id>`, `TemplatePageView`), its header a back arrow to the
 templates (the one the templates' page has back to the Library, staying put) and its title, is laid out as a store's
