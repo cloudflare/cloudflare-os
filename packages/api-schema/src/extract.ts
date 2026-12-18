@@ -140,19 +140,22 @@ export function extractSchemaAndSources(options: ExtractOptions): { schema: Sche
   return { schema, sources: [...configFiles, ...program.getSourceFileNames()] };
 }
 
-const compilers = new Map<string, API>();
+/** The compiler {@link compilerIn} handed out last, and the directory it runs in. */
+let lastCompiler: { directory: string; api: API } | undefined;
 
 /**
  * The compiler (a tsgo child process, unref'd and killed when this process exits) whose programs
- * run in `directory`, one per directory for the life of the process: each start costs a process,
- * and later programs reuse the libraries it already parsed. A program reads some options from its
- * current directory (the `types` it names, the `@types` it includes when it names none), so one
- * built from a tsconfig's options runs in the config's directory, as tsc reads it.
+ * run in `directory`. A program reads some options from its current directory (the `types` it names,
+ * the `@types` it includes when it names none), so one built from a tsconfig's options runs in the
+ * config's directory, as tsc reads it. Each start costs a process, so the last compiler is kept for
+ * the next extraction from the same directory, and closed when one comes from another.
  */
 function compilerIn(directory: string): API {
-  let api = compilers.get(directory);
-  if (!api) compilers.set(directory, api = new API({ cwd: directory }));
-  return api;
+  if (lastCompiler?.directory !== directory) {
+    lastCompiler?.api.close();
+    lastCompiler = { directory, api: new API({ cwd: directory }) };
+  }
+  return lastCompiler.api;
 }
 
 /** What `tsc --noEmit` reports of a program: its options, then every file's syntax and types. */
