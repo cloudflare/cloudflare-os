@@ -885,13 +885,44 @@ describe("a grant given with a feedback report", () => {
     expect(await store.shown(reportId))
         .toStrictEqual({ id: grant.id, scope: "workspace", expiresAt: grant.expiresAt });
 
-    // The new owner ends it again, which the report's store hears under the owner it knows.
-    using notifyClosed = new NativeRpcStub<() => void>(() => {});
-    using client = await ws.instance.open(userIdOf(BOB.id), BOB.id, notifyClosed);
-    await client.revokeAdminAccess();
+    // It is still owed, and the alarm is set to tell it again.
+    expect(ws.impl.storage.ownerAdminGrantGiver.get()).toBe(OWNER.id);
+    expect(await ws.state.storage.getAlarm()).not.toBeNull();
+    store.fail.noteGrant = 1;
+    await expect(ws.impl.deliverGrantEnd()).rejects.toThrow();
+    expect(ws.impl.storage.ownerAdminGrantGiver.get()).toBe(OWNER.id);
+
+    // The alarm's next try reaches the store, which hears it under the owner it knows the grant by.
+    await ws.impl.runAlarmTasks();
     expect(await store.shown(reportId)).toStrictEqual({
       id: grant.id, scope: "workspace", expiresAt: grant.expiresAt, endedAt: ownGrant(ws)!.revokedAt,
     });
+    expect(ws.impl.storage.ownerAdminGrantGiver.get()).toBeNull();
+    let told = store.calls.length;
+    await ws.impl.deliverGrantEnd();
+    expect(store.calls).toHaveLength(told);
+  }));
+
+  it("is owed the end a transfer gave its grant only until the grant runs out",
+      () => withWorkspace(async ws => {
+    let store = reportStore(ws);
+    let reportId = await store.file();
+    let grant = await asOwner(ws, client => client.grantAdminAccess({ reportId }));
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    ws.impl.storage.pendingTransfer.put({
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: true,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    store.fail.noteGrant = 1;
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
+    await vi.waitFor(() => expect(store.calls.filter(call => call === "noteGrant")).toHaveLength(2));
+
+    // The store's copy has run out as the grant has, so there is nothing left to tell it.
+    vi.useFakeTimers({ toFake: ["Date"], now: grant.expiresAt.getTime() + 1 });
+    let told = store.calls.length;
+    await ws.impl.deliverGrantEnd();
+    expect(store.calls).toHaveLength(told);
+    expect(ws.impl.storage.ownerAdminGrantGiver.get()).toBeNull();
   }));
 
   it("renews the live grant for a second report, which then shows it too, and keeps it as the last",

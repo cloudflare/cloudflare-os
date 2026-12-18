@@ -1619,9 +1619,10 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // was given. The owner's account-wide grant is kept in their account, never here.
       ownerAdminGrant: <AdminAccessGrant | null>null,
 
-      // The profile id of the owner whose grant `ownerAdminGrant` was, where a transfer of the
-      // workspace ended it: the feedback reports know the grant under that owner, so its end is
-      // told to them under it. Null once the next grant replaces it.
+      // The profile id of the owner whose grant `ownerAdminGrant` was, while the feedback reports
+      // are still owed the end a transfer of the workspace gave it: they know the grant under that
+      // owner, so its end is told to them under it (see OverseerImpl.deliverGrantEnd()). Null once
+      // they have it, the grant has run out, or the next grant replaces it.
       ownerAdminGrantGiver: <string | null>null,
 
       // A random string, created on the workspace's first agent turn, that leads the

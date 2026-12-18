@@ -1534,6 +1534,7 @@ class OverseerImpl implements AgentHooks {
     if ([...this.storage.dirtyChats.list({limit: 1})].length) {
       times.push(this.#unreadRetryAt || Date.now() + 1_000);
     }
+    if (this.storage.ownerAdminGrantGiver.get()) times.push(Date.now() + 1_000);
 
     // Outstanding agent work: see #agentKeepAliveTime for why it is set once and held.
     let hasAgentWork = this.#runningAgents.size > 0 ||
@@ -1617,6 +1618,7 @@ class OverseerImpl implements AgentHooks {
           this.drainAllPendingAgentCalls(),
           this.deliverDirtyChats(),
           this.deliverUserUpdates(),
+          this.deliverGrantEnd(),
         ]);
         for (let result of results) {
           if (result.status === "rejected") throw result.reason;
@@ -14539,10 +14541,9 @@ class OverseerImpl implements AgentHooks {
       this.ctx.storage.transactionSync(() => {
         this.storage.ownerId.put(userId);
         this.storage.pendingTransfer.put(null);
-        if (endedGrant) {
-          this.storage.ownerAdminGrant.put(endedGrant);
-          this.storage.ownerAdminGrantGiver.put(from.id);
-        }
+        if (endedGrant) this.storage.ownerAdminGrant.put(endedGrant);
+        // The report it was given with is owed its end (see deliverGrantEnd()).
+        if (endedGrant?.reportId !== undefined) this.storage.ownerAdminGrantGiver.put(from.id);
         // The directory takes a new owner only with a newer revision.
         this.storage.titleRev.put(Math.max(this.storage.titleRev.get() + 1, Date.now()));
         sharing.transferOwnership(from, to.id, keepPreviousOwner);
@@ -14571,17 +14572,11 @@ class OverseerImpl implements AgentHooks {
     this.#owner = undefined;
     this.#accountGrant = undefined;
     this.#handedOver = true;
-    if (endedGrant?.reportId !== undefined) {
-      // The report it was given with is told of its end under the owner it was given under, which
-      // is how the store knows it. Told again, under that owner still, when the grant is next
-      // ended or replaced (see #noteReportGrant()).
-      let {id, scope, expiresAt, revokedAt: endedAt} = endedGrant;
-      this.ctx.waitUntil(this.feedbackReports.getByName("").noteGrant(
-          from.id, {id, scope, expiresAt, endedAt, workspaceId: this.ctx.id.toString()})
-          .catch((error: unknown) => this.logger.warn(
-              "failed to update a feedback report's copy of its grant",
-              {event: "feedback.report.grant.sync.failed", error})));
-    }
+    // Now, and from the alarm until the store has it.
+    if (endedGrant?.reportId !== undefined) this.#armAlarmSoon();
+    this.ctx.waitUntil(this.deliverGrantEnd().catch((error: unknown) => this.logger.warn(
+        "failed to update a feedback report's copy of its grant",
+        {event: "feedback.report.grant.sync.failed", error})));
     this.#listingAcks.delete(userId);
     this.#listingAcks.delete(previousUserId);
     this.#requestUserUpdates();
@@ -14596,6 +14591,26 @@ class OverseerImpl implements AgentHooks {
     // it. A directory sync it cuts short is tried again from the alarm the updates above arm.
     this.scheduleAccessRestart("Gadget restarted because its ownership was transferred.");
     return true;
+  }
+
+  /**
+   * Tells the feedback report store of the end a transfer gave the workspace's own grant, under
+   * the owner who gave it, which is how the store knows the grant (`ownerAdminGrantGiver`). Owed
+   * until the store has taken it: the alarm calls this again after a failure, which rejects. It
+   * is owed no longer once the grant has run out, as the store's copy has too, or is replaced.
+   */
+  async deliverGrantEnd(): Promise<void> {
+    let giver = this.storage.ownerAdminGrantGiver.get();
+    let grant = this.storage.ownerAdminGrant.get();
+    if (!giver) return;
+    if (grant?.reportId !== undefined && grant.revokedAt && Date.now() < grant.expiresAt.getTime()) {
+      let {id, scope, expiresAt, revokedAt: endedAt} = grant;
+      await this.feedbackReports.getByName("").noteGrant(
+          giver, {id, scope, expiresAt, endedAt, workspaceId: this.ctx.id.toString()});
+      // A grant given meanwhile has settled what was owed of this one.
+      if (this.storage.ownerAdminGrant.get()?.id !== id) return;
+    }
+    this.storage.ownerAdminGrantGiver.put(null);
   }
 
   // Set once this instance has given the workspace to a new owner, until the restart replaces it.
