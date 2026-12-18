@@ -944,7 +944,8 @@ admin's own. A workspace whose transfer waits for approval says so and cannot be
 one held for a new owner to open says that, and a new transfer of it, once approved, replaces
 the held one. A workspace with a content access request waiting says that too, and is held out of
 a transfer for as long, as the server would refuse it. After a
-transfer is asked for, the tab keeps a result for each workspace until it is dismissed: whether it
+transfer is asked for, the page keeps a result for each workspace until it is dismissed, across a
+look at another tab: whether it
 changed hands, waits, was refused, was not confirmed because the reply never came, or was not
 attempted. No row can be selected until the requests waiting on workspaces have been listed, and
 Refresh lists both again. The

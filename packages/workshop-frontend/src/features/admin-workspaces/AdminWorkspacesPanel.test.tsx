@@ -17,7 +17,14 @@ vi.mock('@cloudflare/kumo', async (importOriginal) => ({
   useKumoToastManager: () => ({ add: addToast }),
 }))
 
-import { AdminWorkspacesPanel } from './AdminWorkspacesPanel'
+import { useState } from 'react'
+import { AdminWorkspacesPanel, NO_TRANSFER_OUTCOMES } from './AdminWorkspacesPanel'
+
+// The panel as the admin page holds it: with what it remembers of its transfers kept above it.
+const Held = (props: Omit<Parameters<typeof AdminWorkspacesPanel>[0], 'outcomes' | 'onOutcomesChange'>) => {
+  const [outcomes, setOutcomes] = useState(NO_TRANSFER_OUTCOMES)
+  return <AdminWorkspacesPanel {...props} outcomes={outcomes} onOutcomesChange={setOutcomes} />
+}
 
 const testGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 const previousActEnvironment = testGlobal.IS_REACT_ACT_ENVIRONMENT
@@ -120,7 +127,7 @@ describe('AdminWorkspacesPanel', () => {
   const render = async (admin = fakeAdmin(), { userId = 'bob@example.test', superAdmin = true } = {}) => {
     await act(async () => {
       root.render(
-        <AdminWorkspacesPanel admin={admin as unknown as RpcStub<AdminApi>} userId={userId} superAdmin={superAdmin} />,
+        <Held admin={admin as unknown as RpcStub<AdminApi>} userId={userId} superAdmin={superAdmin} />,
       )
     })
     return admin
@@ -171,8 +178,17 @@ describe('AdminWorkspacesPanel', () => {
     expect(last.textContent).toContain('alice@example.test now owns it.')
     expect(container.textContent).toContain('Transferred to alice@example.test')
     expect(buttons('Transfer Launch tracker')).toEqual([])
+    // Dismissing the results does not offer it again from the owner it has left...
     await click(button('Dismiss'))
     expect(container.textContent).not.toContain('Last transfer')
+    expect(buttons('Transfer Launch tracker')).toEqual([])
+    // ...and the directory listing its new owner does.
+    admin.listWorkspaces.mockResolvedValue({
+      workspaces: [workspace(LAUNCH.id, LAUNCH.title, { owner: { id: 'alice@example.test', name: 'Alice' } })],
+    })
+    await click(button('Refresh'))
+    expect(container.textContent).not.toContain('Transferred to alice@example.test')
+    expect(buttons('Transfer Launch tracker')).toHaveLength(1)
   })
 
   it('asks for nothing until a new owner and a reason are given', async () => {
@@ -247,6 +263,9 @@ describe('AdminWorkspacesPanel', () => {
     await render(admin)
     expect(container.textContent).toContain('Couldn’t load which transfers are waiting')
     expect(container.textContent).toContain('Launch tracker')
+    // A workspace held for someone must not be given to another unseen.
+    expect(buttons('Transfer Launch tracker')).toEqual([])
+    expect(button('Transfer ownership').disabled).toBe(true)
 
     await click(button('Retry'))
     expect(container.textContent).not.toContain('Couldn’t load which transfers are waiting')

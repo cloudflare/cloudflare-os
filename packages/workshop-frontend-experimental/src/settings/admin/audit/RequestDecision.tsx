@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import {
-  ADMIN_GRANT_LIFETIME_SECONDS, ADMIN_TRANSFER_LIFETIME_SECONDS, type AdminContentRequest,
+  ADMIN_GRANT_LIFETIME_SECONDS, ADMIN_TRANSFER_LIFETIME_SECONDS, getAdminAccessErrorCode,
+  getAdminGrantErrorCode, type AdminContentRequest,
 } from '@gadgets/workshop-shared/api'
 import { Button, ConfirmMenu } from '@gadgets/ui'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
@@ -66,6 +67,9 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
   const mayApprove = approvable && (superAdmin ?? !own)
 
   const decide = async (decision: Decision) => {
+    // Asked once: the question's menu can still be opened from the keyboard while the first is
+    // on its way, and a second would find the request decided.
+    if (deciding !== undefined || decided) return
     if (notice?.blocked()) return
     setDeciding(decision)
     let outcome: DecisionOutcome
@@ -90,7 +94,12 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
       }
       setDecided(true)
     } catch (error) {
-      outcome = { text: `Couldn’t ${decision === 'approve' ? 'approve' : denial.toLowerCase()} the request for ${title}: ${messageOf(error)}`, failed: true }
+      // A refusal the server names changed nothing. Any other failure of an approval is a reply
+      // that never came: the server carries a claimed approval through all the same.
+      const named = getAdminAccessErrorCode(error) ?? getAdminGrantErrorCode(error)
+      outcome = decision === 'approve' && named === undefined
+        ? { text: `Approval of ${title} not confirmed: the reply never came, so it may have gone through. Check the log before trying again.`, failed: true }
+        : { text: `Couldn’t ${decision === 'approve' ? 'approve' : denial.toLowerCase()} the request for ${title}: ${messageOf(error)}`, failed: true }
     } finally {
       setDeciding(undefined)
     }

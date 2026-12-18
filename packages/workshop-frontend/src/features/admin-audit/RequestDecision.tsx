@@ -87,6 +87,8 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
   const mayApprove = approvable && (superAdmin ?? (!own && userId !== undefined))
 
   const decide = async (decision: Decision) => {
+    // Asked once: a second, while the first is on its way, would find the request decided.
+    if (deciding !== null || decided) return
     setDeciding(decision)
     try {
       if (decision === 'approve') {
@@ -116,11 +118,19 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
     } catch (err) {
       const refusal = adminRefusalMessage(err)
       if (refusal === undefined) logRpcFailure('Failed to decide an admin’s request:', err)
-      toasts.add({
-        title: `Couldn’t ${decision === 'approve' ? 'approve' : denial.toLowerCase()} the request`,
-        description: refusal ?? rpcFailureDescription(err),
-        variant: 'error',
-      })
+      // A refusal the server names changed nothing. Any other failure of an approval is a reply
+      // that never came: the server carries a claimed approval through all the same.
+      toasts.add(decision === 'approve' && refusal === undefined
+        ? {
+          title: `Approval not confirmed: ${title}`,
+          description: 'The reply never came, so it may have gone through. Check the Audit tab before trying again.',
+          variant: 'error',
+        }
+        : {
+          title: `Couldn’t ${decision === 'approve' ? 'approve' : denial.toLowerCase()} the request`,
+          description: refusal ?? rpcFailureDescription(err),
+          variant: 'error',
+        })
     } finally {
       setDeciding(null)
     }

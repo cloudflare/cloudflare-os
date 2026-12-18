@@ -62,7 +62,7 @@ const requestsOf = (workspace: AdminWorkspaceRecord, requests: AdminContentReque
 }
 
 /** What came of asking to transfer one workspace, kept after the dialog closes. */
-type TransferResult = {
+export type TransferResult = {
   workspace: AdminWorkspaceRecord
   /** The user it was to be given to, as the server named them where it took the request. */
   newOwner: string
@@ -73,6 +73,22 @@ type TransferResult = {
   /** The server confirmed it changed hands, which the listing may not show yet. */
   owned: boolean
 }
+
+/**
+ * What the tab remembers of the transfers asked for through it, which the admin page keeps so that
+ * a look at another tab does not lose it.
+ */
+export type TransferOutcomes = {
+  /** A result per workspace of the last transfers asked for, until dismissed. */
+  results: TransferResult[] | null
+  /** The workspaces the server confirmed as transferred, by id, with the owner each was taken
+   * from: a row is held out of another transfer for as long as the directory still lists it under
+   * that owner, whether or not the results are still shown. */
+  moved: Record<string, { from: string; to: string }>
+}
+
+/** Before any transfer has been asked for. */
+export const NO_TRANSFER_OUTCOMES: TransferOutcomes = { results: null, moved: {} }
 
 const LOST_REPLY = 'Not confirmed: the reply never came, so it may have gone through. Check this ' +
   'workspace here or in the Audit tab before trying again.'
@@ -121,8 +137,10 @@ const resultsToast = (results: TransferResult[]) => {
  * Listing workspaces shows their titles and owners, as the deployment's directory holds them, and
  * nothing of their content.
  */
-export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
+export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOutcomesChange }: {
   admin: RpcStub<AdminApi>
+  outcomes: TransferOutcomes
+  onOutcomesChange: (outcomes: TransferOutcomes) => void
   /** The signed-in admin, by canonical user id, once confirmed. */
   userId: string | undefined
   /** Whether the signed-in admin is a super admin; undefined from a backend that does not say. */
@@ -145,8 +163,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
   // Whether the requests have answered for the listing in force: until then no row is known to
   // be free of one, so none can be selected or transferred.
   const [requestsReady, setRequestsReady] = useState(false)
-  // What came of the last transfers asked for, a result per workspace, until dismissed.
-  const [results, setResults] = useState<TransferResult[] | null>(null)
+  const { results, moved } = outcomes
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set())
   // The workspaces the open dialog asks about: those selected, or the one whose row asked.
   const [asking, setAsking] = useState<AdminWorkspaceRecord[] | null>(null)
@@ -191,10 +208,10 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
       (err: unknown) => {
         if (stale) return
         logRpcFailure('Failed to list the requests waiting on workspaces:', err)
+        // Said above the list, with a retry. Nothing can be transferred until it succeeds: a
+        // workspace held for someone would otherwise be given to another unseen.
         setRequests([])
         setRequestsFailed(true)
-        // Said above the list, with a retry; the server still refuses a workspace that is held up.
-        setRequestsReady(true)
       },
     )
     return () => {
@@ -245,8 +262,8 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
   const shown = workspaces ?? []
   // A workspace the server confirmed as transferred, which the directory has yet to list under
   // its new owner: the row says so rather than offer it again from an owner it has left.
-  const movedTo = (workspace: AdminWorkspaceRecord) => results?.find((result) =>
-    result.owned && result.workspace.id === workspace.id && result.newOwner !== workspace.owner.id)?.newOwner
+  const movedTo = (workspace: AdminWorkspaceRecord) =>
+    moved[workspace.id]?.from === workspace.owner.id ? moved[workspace.id].to : undefined
   // A workspace with a request waiting can't be put in a transfer; one held for a new owner can.
   const blocked = (workspace: AdminWorkspaceRecord) => !requestsReady ||
     requestsOf(workspace, requests).waiting !== undefined || movedTo(workspace) !== undefined
@@ -305,7 +322,14 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
       came.push({ workspace, newOwner, failed: true, owned: false, text: 'Not attempted.' })
     }
     setAsking(null)
-    setResults(came)
+    onOutcomesChange({
+      results: came,
+      moved: {
+        ...moved,
+        ...Object.fromEntries(came.filter((result) => result.owned)
+          .map(({ workspace, newOwner: to }) => [workspace.id, { from: workspace.owner.id, to }])),
+      },
+    })
     toasts.add(resultsToast(came))
     reload()
     return undefined
@@ -327,7 +351,9 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
         <section className={CARD} aria-labelledby={resultsHeadingId}>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h3 id={resultsHeadingId} className="text-lg font-semibold text-kumo-strong">Last transfer</h3>
-            <Button variant="secondary" size="sm" onClick={() => setResults(null)}>Dismiss</Button>
+            <Button variant="secondary" size="sm" onClick={() => onOutcomesChange({ ...outcomes, results: null })}>
+              Dismiss
+            </Button>
           </div>
           <ul className="mt-4 space-y-3">
             {results.map(({ workspace, text, failed: needsAttention }) => (
@@ -346,8 +372,8 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin }: {
       {requestsFailed && (
         <section className={CARD}>
           <p role="alert" className="text-sm text-kumo-danger">
-            Couldn’t load which transfers are waiting, so none can be approved or denied here and no
-            workspace is marked.
+            Couldn’t load which transfers are waiting, so none can be approved, denied or asked for
+            here until it loads.
           </p>
           <Button variant="secondary" size="sm" className="mt-3" onClick={reload}>Retry</Button>
         </section>
