@@ -425,6 +425,7 @@ export const GadgetSettingsView = ({
           onOpenChange={(open) => setAgentDialog((current) => ({ ...current, open }))}
           initialName={editingAgentConfig.displayName}
           initialModelId={editingAgentConfig.modelId}
+          initialWebAccess={editingAgentConfig.webAccess}
           initialModelName={editingAgent.model}
           models={agentModels}
           initialEnv={buildAgentEnvRows(

@@ -83,7 +83,7 @@ export class FetchLoopback extends WorkerEntrypoint<Cloudflare.Env, FetchLoopbac
     let { overseerId, caller, executionId, agentDriven, trustedHosts } = this.ctx.props;
     let ns = this.ctx.exports.OverseerDurableObject;
     let ask = (href: string) => ns.get(ns.idFromString(overseerId))
-        .authorizeFetch(caller, executionId, request.method, href);
+        .authorizeFetch(caller, executionId, request.method, href, agentDriven);
     return sendFetch(request, trustedHosts ? trustedHostAuthorizer(trustedHosts, ask) : ask,
                      { agentDriven });
   }

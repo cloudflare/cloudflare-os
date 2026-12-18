@@ -77,7 +77,7 @@ describe('describeBinding', () => {
       ...binding,
       kind: 'agent',
       model: 'Claude Sonnet',
-      agentConfig: { displayName: 'Triage', modelId: 'sonnet', env: [{ name: 'GITHUB', target: 3, targetTitle: 'cloudflare/gadgets' }] },
+      agentConfig: { displayName: 'Triage', modelId: 'sonnet', env: [{ name: 'GITHUB', target: 3, targetTitle: 'cloudflare/gadgets' }], webAccess: true },
     })
     expect(describeBinding({ ...binding, kind: 'aiModel' }, { spec: MODEL })).toEqual({ ...binding, kind: 'model', model: 'Claude Haiku', modelId: 'haiku', modelKind: 'language' })
     expect(describeBinding({ ...binding, kind: 'aiModel' }, { spec: { type: 'aiModel', modelId: 'clef', provider: 'cloudflare', modelName: '@cf/cloudflare/clef' } })).toEqual({ ...binding, kind: 'model', model: '@cf/cloudflare/clef', modelId: 'clef', modelKind: 'decision' })
@@ -88,11 +88,11 @@ describe('describeBinding', () => {
   })
 
   it('names no model for an agent that runs none, or whose spawner is not listed', () => {
-    const none: AgentSpawnerInfo = { id: 4, config: { displayName: 'Inbox', modelId: null }, bindings: [] }
+    const none: AgentSpawnerInfo = { id: 4, config: { displayName: 'Inbox', modelId: null, webAccess: false }, bindings: [] }
     expect(describeBinding({ ...binding, kind: 'agentSpawner' }, { spawners: [none] })).toEqual({
       ...binding,
       kind: 'agent',
-      agentConfig: { displayName: 'Inbox', modelId: null, env: [] },
+      agentConfig: { displayName: 'Inbox', modelId: null, env: [], webAccess: false },
     })
     expect(describeBinding({ ...binding, kind: 'agentSpawner' })).toEqual({ ...binding, kind: 'agent' })
   })

@@ -38,7 +38,7 @@ export type GadgetBinding = Omit<GadgetBindingInfo, 'kind'> & {
   /** Whether an AI model binding is a language or decision model (from its creation spec). */
   modelKind?: ModelKind
   /** Current configuration of an agent spawner, for editing it in place. */
-  agentConfig?: { displayName: string; modelId: string | null; env: AgentSpawnerEnvEntry[] }
+  agentConfig?: { displayName: string; modelId: string | null; env: AgentSpawnerEnvEntry[]; webAccess: boolean }
 }
 
 /** What editing a service connection binding needs to pre-populate the service's configurator. */
@@ -128,7 +128,7 @@ export const describeBinding = (
         ...binding,
         kind: 'agent',
         ...(spawner?.modelName ? { model: spawner.modelName } : {}),
-        ...(spawner ? { agentConfig: { displayName: spawner.config.displayName, modelId: spawner.config.modelId, env: spawner.env ?? [] } } : {}),
+        ...(spawner ? { agentConfig: { displayName: spawner.config.displayName, modelId: spawner.config.modelId, env: spawner.env ?? [], webAccess: spawner.config.webAccess !== false } } : {}),
       }
     }
     case 'aiModel':

@@ -19,6 +19,11 @@ export type AgentEditSetup = {
   displayName: string
   modelId: string | null
   env: Record<string, number>
+  /**
+   * Whether its runs can fetch web pages (`AgentSpawnerConfig.webAccess`), given only when changed
+   * here, so a stale editor can't undo another session's change.
+   */
+  webAccess?: boolean
 }
 
 export type EditAgentDialogProps = {
@@ -26,6 +31,7 @@ export type EditAgentDialogProps = {
   onOpenChange: (open: boolean) => void
   initialName: string
   initialModelId: string | null
+  initialWebAccess: boolean
   /** Display label of the spawner's current model, used when the viewer's own models don't list it. */
   initialModelName?: string
   /** The viewer's models it can think with; undefined while they are being read. */
@@ -45,10 +51,11 @@ const NO_MODEL = '__none__'
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 const EditAgentContent = ({
-  initialName, initialModelId, initialModelName, models, initialEnv, validateEnv, onSave, onDone,
+  initialName, initialModelId, initialWebAccess, initialModelName, models, initialEnv, validateEnv, onSave, onDone,
 }: Omit<EditAgentDialogProps, 'open' | 'onOpenChange'> & { onDone: () => void }) => {
   const [name, setName] = useState(initialName)
   const [modelValue, setModelValue] = useState<string>(initialModelId ?? NO_MODEL)
+  const [webAccess, setWebAccess] = useState(initialWebAccess)
   const [rows, setRows] = useState<AgentEnvRow[]>(() => initialEnv.map((row) => ({ ...row })))
   const [pending, setPending] = useState(false)
   const [problem, setProblem] = useState<string>()
@@ -85,6 +92,7 @@ const EditAgentContent = ({
         displayName: trimmed,
         modelId: modelValue === NO_MODEL ? null : modelValue,
         env,
+        ...(webAccess === initialWebAccess ? {} : { webAccess }),
       })
       if (outcome !== false) onDone()
     } catch (error) {
@@ -118,6 +126,14 @@ const EditAgentContent = ({
           {modelOptions === undefined
             ? <span role="status" className="appears-late text-sm text-kumo-subtle">Reading your models…</span>
             : <Select aria-label="Model" value={modelValue} onValueChange={setModelValue} options={modelOptions} searchable={modelOptions.length > 8} />}
+        </div>
+
+        <div className="flex items-center justify-between gap-4">
+          <span className="flex min-w-0 flex-col">
+            <span className="text-base/5 text-kumo-default">Web access</span>
+            <span className="text-sm/5 text-kumo-subtle">When off, new runs can’t fetch web pages themselves. Their connections and gadgets still can, and runs already started keep their setting.</span>
+          </span>
+          <Switch aria-label="Web access" checked={webAccess} disabled={pending} onCheckedChange={setWebAccess} />
         </div>
 
         <section className="flex flex-col gap-2">
