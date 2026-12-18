@@ -235,6 +235,11 @@ describe('AdminWorkspacesPanel', () => {
     expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(1)
     expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('No user has that id')
     expect(addToast).not.toHaveBeenCalled()
+
+    // Nothing was asked for, so nothing is under way once the dialog is given up.
+    await click(button('Cancel'))
+    expect(container.textContent).not.toContain('Asking to transfer')
+    expect(buttons('Transfer Launch tracker')).toHaveLength(1)
   })
 
   it('says a transfer waits for approval when its requester is not a super admin', async () => {
@@ -597,18 +602,25 @@ describe('AdminWorkspacesPanel', () => {
     await click(button('Transfer Launch tracker'))
     await ask('alice@example.test')
     await act(async () => root.render(<Page shown={false} />))
+    admin.listWorkspaces.mockResolvedValueOnce({ workspaces: [LAUNCH, STANDUP], nextCursor: 'old' })
     await act(async () => root.render(<Page shown />))
 
+    expect(buttons('Load more')).toHaveLength(1)
     expect(container.textContent).toContain('Asking to transfer 1 workspace.')
     expect(buttons('Transfer Standup notes')).toEqual([])
     expect(button('Transfer ownership').disabled).toBe(true)
     const listings = admin.listWorkspaces.mock.calls.length
+    let first!: (page: { workspaces: AdminWorkspaceRecord[] }) => void
+    admin.listWorkspaces.mockReturnValueOnce(new Promise((resolve) => { first = resolve }))
 
     await act(async () => answer(transferRequest({
       state: 'approved', transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true, completed: true },
     })))
-    // The tab that came back lists again and shows what came of it.
+    // The tab that came back lists again and shows what came of it. No more of the listing it
+    // replaces is offered while its first page is on its way.
     expect(admin.listWorkspaces.mock.calls.length).toBe(listings + 1)
+    expect(buttons('Load more')).toEqual([])
+    await act(async () => first({ workspaces: [LAUNCH, STANDUP] }))
     expect(card('Last transfer').textContent).toContain('alice@example.test now owns it.')
     expect(buttons('Transfer Standup notes')).toHaveLength(1)
   })

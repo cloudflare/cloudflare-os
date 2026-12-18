@@ -219,8 +219,10 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
     setFailed(false)
     setRequestsReady(false)
     setListed(false)
-    // A page still on its way belongs to the listing this one replaces, and is dropped.
+    // A page still on its way belongs to the listing this one replaces, and is dropped, and so
+    // is the cursor, which pages that listing: no more is offered until this one's first page.
     setLoadingMore(false)
+    setNextCursor(undefined)
     admin.listWorkspaces(queryFor(filter)).then(
       (page) => {
         if (stale) return
@@ -351,6 +353,8 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
       } catch (err) {
         const code = getAdminGrantErrorCode(err) ?? getAdminAccessErrorCode(err)
         if (code === ADMIN_GRANT_ERROR_CODES.newOwnerNotFound && came.length === 0 && err instanceof Error) {
+          // Nothing was asked for, so nothing is under way: the dialog stays, to name another.
+          onOutcomesChange((held) => ({ ...held, inFlight: 0 }))
           return err.message
         }
         // A refusal the server names changed nothing. Anything else is a reply that never came:
