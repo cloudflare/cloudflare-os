@@ -267,7 +267,10 @@ export function summarizeSubagentLane(
  * Replace JS comments and string/template literal bodies with spaces so method-call scanning
  * ignores spawn prompts and TypeScript doc comments (e.g. `/** Gateway calls billing.onGateway() *\/`).
  */
-function stripJsStringsAndComments(code: string): string {
+function stripJsStringsAndComments(
+    code: string,
+    options?: { preserveStaticBracketKeys?: boolean }): string {
+  const preserveStaticBracketKeys = options?.preserveStaticBracketKeys === true;
   let out = "";
   let i = 0;
   let lastNonWs = "";
@@ -303,6 +306,17 @@ function stripJsStringsAndComments(code: string): string {
       out += " ";
       lastNonWs = ")";
       continue;
+    }
+    if (preserveStaticBracketKeys && ch === "[" && /[A-Za-z0-9_$)\]]/.test(lastNonWs)) {
+      // Normalize static identifier bracket lookups `obj["prop"]` to `obj.prop` while keeping
+      // string literals, comments, and regex literals fully stripped.
+      const staticKey = /^\[\s*(['"`])([A-Za-z_$][\w$]*)\1\s*\]/.exec(code.slice(i));
+      if (staticKey !== null) {
+        out += `.${staticKey[2]}`;
+        lastNonWs = staticKey[2]!.slice(-1);
+        i += staticKey[0].length;
+        continue;
+      }
     }
     if (ch === "'" || ch === '"' || ch === "`") {
       const quote = ch;
@@ -409,9 +423,10 @@ export function inboundPeerDeliveries(lane: SubagentLane): PeerEvent[] {
 }
 
 function peerMethodCallsInCode(code: string): PeerMethodCall[] {
-  // Match `receiver.method(` and `receiver.getAgent().method(` (pipelined SpawnedAgent form) in
-  // executable code only, ignoring comments, string/regex literals, and non-peer receivers/methods.
-  const stripped = stripJsStringsAndComments(code);
+  // Match `receiver.method(`, `receiver.getAgent().method(`, and static bracket forms like
+  // `env["BILLING"].onGateway(` in executable code only, ignoring comments, string/regex
+  // literals, and non-peer receivers/methods.
+  const stripped = stripJsStringsAndComments(code, { preserveStaticBracketKeys: true });
   const calls: PeerMethodCall[] = [];
   const seen = new Set<string>();
   const pattern =
@@ -480,7 +495,13 @@ export function outboundPeerSends(lane: SubagentLane): PeerEvent[] {
 export type PeerFieldRequirement = {
   id: string;
   pattern: RegExp;
+  /** Optional unit-aware matcher used instead of `pattern.test` when provided. */
+  match?: (text: string) => boolean;
 };
+
+function matchesPeerField(field: PeerFieldRequirement, text: string): boolean {
+  return field.match !== undefined ? field.match(text) : field.pattern.test(text);
+}
 
 export type PeerHandoffEvidence = {
   ok: boolean;
@@ -498,7 +519,9 @@ export type PeerHandoffEvidence = {
 export function parentRelayedBefore(
     parentMessages: readonly AiChatMessage[],
     pattern: RegExp,
-    deliveredMs: number): boolean {
+    deliveredMs: number,
+    matchText?: (text: string) => boolean): boolean {
+  const matches = matchText ?? ((text: string) => pattern.test(text));
   const sorted = parentMessages.toSorted((a, b) => a.sequence - b.sequence);
   const seenBindings = new Set<string>();
   const matchingBindings = new Set<string>();
@@ -507,7 +530,7 @@ export function parentRelayedBefore(
     const message = sorted[i]!;
     const msgMs = toMs(message.timestamp);
     if (message.type === "agentCallback" && msgMs <= deliveredMs) {
-      const summaryMatched = pattern.test(messagePayloadText(message));
+      const summaryMatched = matches(messagePayloadText(message));
       const truncated = message.argsSummary.includes("...");
       if (message.bindingName !== undefined) {
         seenBindings.add(message.bindingName);
@@ -523,24 +546,11 @@ export function parentRelayedBefore(
     if (stepStartedMs > deliveredMs) continue;
     for (const call of message.toolCalls ?? []) {
       const inputText = JSON.stringify(call.input);
-      if (pattern.test(inputText)) return true;
+      if (matches(inputText)) return true;
       // Only treat referencing a callback binding in `executeCode` as a relay when that script
       // actually invokes a peer send method (not when the parent merely logs or inspects the binding).
-      const hasBracketPeerSend = (code: string): boolean => {
-        const withoutComments = code.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ");
-        const bracketPattern =
-          /\benv\s*\[\s*["'`]([A-Za-z_$][\w$]*)["'`]\s*\]\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*["'`]([A-Za-z_$][\w$]*)["'`]\s*\])\s*\(/g;
-        for (const match of withoutComments.matchAll(bracketPattern)) {
-          const receiver = match[1]!;
-          const method = (match[2] ?? match[3])!;
-          if (Object.hasOwn(NON_PEER_RECEIVERS, receiver)) continue;
-          if (Object.hasOwn(NON_PEER_METHODS, method)) continue;
-          return true;
-        }
-        return false;
-      };
       const hasOutboundSend = call.toolName === "executeCode"
-        ? peerMethodCallsInCode(call.input.code).length > 0 || hasBracketPeerSend(call.input.code)
+        ? peerMethodCallsInCode(call.input.code).length > 0
         : PEER_SEND_TOOL.test(call.toolName);
       if (hasOutboundSend) {
         for (const binding of matchingBindings) {
@@ -549,10 +559,10 @@ export function parentRelayedBefore(
       }
       if (call.toolName === "executeCode" && call.error === undefined) {
         // If a parent inspected a truncated callback binding or read a source whose output
-        // revealed `pattern`, track that binding so forwarding it in a later step is caught.
+        // revealed the fact, track that binding so forwarding it in a later step is caught.
         // Do NOT flag an unrelated call that merely shares a common method name (e.g. `message`)
         // without forwarding the fact or a matching callback binding.
-        if (pattern.test(toolCallOutputText(call))) {
+        if (matches(toolCallOutputText(call))) {
           for (const binding of seenBindings) {
             if (new RegExp(`\\b${binding}\\b`).test(call.input.code)) matchingBindings.add(binding);
           }
@@ -619,14 +629,14 @@ export function verifyPeerHandoff(
     let matchedDelivery: PeerEvent | undefined;
     let matchedKey: string | undefined;
     for (const delivery of deliveries) {
-      if (!field.pattern.test(delivery.text)) continue;
-      if (delivery.sourceCode !== undefined && field.pattern.test(delivery.sourceCode)) continue;
+      if (!matchesPeerField(field, delivery.text)) continue;
+      if (delivery.sourceCode !== undefined && matchesPeerField(field, delivery.sourceCode)) continue;
       for (const candidate of sends) {
         if (candidate.timestampMs > delivery.timestampMs) continue;
         if (minSendTimestampMs !== undefined && candidate.timestampMs < minSendTimestampMs) {
           continue;
         }
-        const literalMatch = field.pattern.test(candidate.text);
+        const literalMatch = matchesPeerField(field, candidate.text);
         const methodMatch = delivery.callbackMethodName !== undefined &&
           (candidate.methodNames ?? []).includes(delivery.callbackMethodName);
         if (!literalMatch && !methodMatch) continue;
@@ -654,7 +664,8 @@ export function verifyPeerHandoff(
     latestDeliveredMs = latestDeliveredMs === null
       ? matchedDelivery.timestampMs
       : Math.max(latestDeliveredMs, matchedDelivery.timestampMs);
-    if (parentRelayedBefore(parentMessages, field.pattern, matchedDelivery.timestampMs)) {
+    if (parentRelayedBefore(
+        parentMessages, field.pattern, matchedDelivery.timestampMs, field.match)) {
       relayedByParent = true;
     }
   }
@@ -683,11 +694,11 @@ function eligibleFieldMatches(
     field: PeerFieldRequirement): FieldMatchCandidate[] {
   const matches: FieldMatchCandidate[] = [];
   for (const delivery of deliveries) {
-    if (!field.pattern.test(delivery.text)) continue;
-    if (delivery.sourceCode !== undefined && field.pattern.test(delivery.sourceCode)) continue;
+    if (!matchesPeerField(field, delivery.text)) continue;
+    if (delivery.sourceCode !== undefined && matchesPeerField(field, delivery.sourceCode)) continue;
     for (const candidate of sends) {
       if (candidate.timestampMs > delivery.timestampMs) continue;
-      const literalMatch = field.pattern.test(candidate.text);
+      const literalMatch = matchesPeerField(field, candidate.text);
       const methodMatch = delivery.callbackMethodName !== undefined &&
         (candidate.methodNames ?? []).includes(delivery.callbackMethodName);
       if (!literalMatch && !methodMatch) continue;
@@ -743,7 +754,8 @@ export function verifyPeerHandoffPair(
       const owner = keyOwner.get(candidate.key);
       if (owner !== undefined && owner !== slot.hopIdx) continue;
       if (requireDirect &&
-          parentRelayedBefore(parentMessages, slot.field.pattern, candidate.delivery.timestampMs)) {
+          parentRelayedBefore(
+              parentMessages, slot.field.pattern, candidate.delivery.timestampMs, slot.field.match)) {
         continue;
       }
       keyOwner.set(candidate.key, slot.hopIdx);
@@ -776,7 +788,8 @@ export function verifyPeerHandoffPair(
         latestDeliveredMs = latestDeliveredMs === null
           ? picked.delivery.timestampMs
           : Math.max(latestDeliveredMs, picked.delivery.timestampMs);
-        if (parentRelayedBefore(parentMessages, slot.field.pattern, picked.delivery.timestampMs)) {
+        if (parentRelayedBefore(
+            parentMessages, slot.field.pattern, picked.delivery.timestampMs, slot.field.match)) {
           relayedByParent = true;
         }
       });
@@ -1227,6 +1240,68 @@ export function extractUsdCents(text: string): number[] {
     }
   }
   return cents;
+}
+
+/**
+ * Unit-aware amount check for peer payloads: parses explicit `$` / `USD` values as dollars,
+ * explicit `*cents` fields / `N cents` phrases as integer cents, and bare unlabelled numbers as
+ * either exact dollars (`expectedCents / 100`) or exact integer cents (`expectedCents`), rejecting
+ * wrong units (`USD 482,050`, `$63,000`, `amountCents: 630`) and negative values.
+ */
+export function containsExpectedAmount(text: string, expectedCents: number): boolean {
+  const parseDollarCents = (neg: boolean, rawWhole: string, rawFrac: string | undefined): number => {
+    const dollars = Number(rawWhole.replaceAll(",", ""));
+    const frac = rawFrac ?? "";
+    const minor = frac === "" ? 0 : frac.length === 1 ? Number(frac) * 10 : Number(frac);
+    const total = dollars * 100 + minor;
+    return neg ? -total : total;
+  };
+  const prefixUsdPattern =
+    /([-\u2212])?\s*(?:\$|\bUSD\b)\s*([-\u2212])?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?!(?:\d|[.,]\d))/gi;
+  for (const match of text.matchAll(prefixUsdPattern)) {
+    if (parseDollarCents(
+        match[1] !== undefined || match[2] !== undefined, match[3]!, match[4]) === expectedCents) {
+      return true;
+    }
+  }
+  const suffixUsdPattern =
+    /(?<![-\u2212\d,.])([-\u2212])?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?\s*USD\b/gi;
+  for (const match of text.matchAll(suffixUsdPattern)) {
+    if (parseDollarCents(match[1] !== undefined, match[2]!, match[3]) === expectedCents) {
+      return true;
+    }
+  }
+  const parseSignedInt = (neg: string | undefined, raw: string): number => {
+    const value = Number(raw.replaceAll(",", ""));
+    return neg !== undefined ? -value : value;
+  };
+  const centsFieldPattern =
+    /\b[A-Za-z_]*cents?\b["']?\s*(?:is|of|:|=)\s*["']?\s*([-\u2212])?\s*(\d{1,3}(?:,\d{3})+|\d+)(?!(?:\d|[.,]\d))\s*["']?/gi;
+  for (const match of text.matchAll(centsFieldPattern)) {
+    if (parseSignedInt(match[1], match[2]!) === expectedCents) return true;
+  }
+  const centsSuffixPattern =
+    /(?<![-\u2212\d,.])([-\u2212])?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*cents?\b/gi;
+  for (const match of text.matchAll(centsSuffixPattern)) {
+    if (parseSignedInt(match[1], match[2]!) === expectedCents) return true;
+  }
+  // Strip unit-qualified amounts before inspecting bare unlabelled numbers so `USD 482,050`,
+  // `$63,000`, and `{"amountCents":"630"}` cannot pass as unlabelled values.
+  const stripped = text
+    .replace(/([-\u2212])?\s*(?:\$|\bUSD\b)\s*([-\u2212])?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/gi, " ")
+    .replace(/([-\u2212])?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*USD\b/gi, " ")
+    .replace(/\b[A-Za-z_]*cents?\b["']?\s*(?:is|of|:|=)\s*["']?\s*([-\u2212])?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*["']?/gi, " ")
+    .replace(/([-\u2212])?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*cents?\b/gi, " ");
+  const barePattern = /(?<![-\u2212\d,.])(?<![-\u2212]\s+)([-\u2212])?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?!(?:\d|[.,]\d))/g;
+  for (const match of stripped.matchAll(barePattern)) {
+    if (match[1] !== undefined) continue;
+    const whole = Number(match[2]!.replaceAll(",", ""));
+    const frac = match[3] ?? "";
+    const minor = frac === "" ? 0 : frac.length === 1 ? Number(frac) * 10 : Number(frac);
+    if (whole * 100 + minor === expectedCents) return true;
+    if (frac === "" && whole === expectedCents) return true;
+  }
+  return false;
 }
 
 /** Parse every standalone integer in `text` (rejecting partial matches like `5,170` inside `15,170`). */
