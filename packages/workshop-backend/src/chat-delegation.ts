@@ -160,12 +160,16 @@ export function deriveSpawnedAgentOutcome(
   let terminalError: { message: string; code?: string } | undefined;
   let ignoredCompactionError = false;
   let sawNewerSuccess = false;
+  let sawNewerTaskEvent = false;
 
   for (const msg of storage.chats.list({ prefix, reverse: true })) {
     if (firstHumanSeq !== undefined && msg.sequence >= firstHumanSeq) continue;
-    if (lastSequence === 0) lastSequence = msg.sequence;
+    const isCompactCommand = msg.type === "slashCommand" &&
+        msg.request.id.builtin && msg.request.id.commandId === "compact";
+    if (!isCompactCommand && lastSequence === 0) lastSequence = msg.sequence;
     if (msg.sequence < taskStartSeq) break;
     if (msg.type === "message" && msg.author.type === "agent") {
+      sawNewerTaskEvent = true;
       const trimmed = msg.message.trim();
       if (trimmed !== "") {
         if (lastReplySeq < 0) lastReplySeq = msg.sequence;
@@ -177,13 +181,16 @@ export function deriveSpawnedAgentOutcome(
       if (!sawNewerSuccess && terminalError === undefined) {
         terminalError = { message: msg.message, code: msg.code };
       }
-    } else if (msg.type === "slashCommand" &&
-        msg.request.id.builtin && msg.request.id.commandId === "compact") {
+    } else if (isCompactCommand) {
       // A manual `/compact` turn is workspace maintenance, not part of the automated task:
-      // discard any error recorded immediately after it and keep scanning for the task's outcome.
-      if (!sawNewerSuccess && terminalError !== undefined) {
-        terminalError = undefined;
-        ignoredCompactionError = true;
+      // exclude it (and any contiguous maintenance error/nudge recorded after it when no newer
+      // task message or callback arrived) from the observation watermark and outcome.
+      if (!sawNewerTaskEvent) {
+        lastSequence = 0;
+        if (terminalError !== undefined) {
+          terminalError = undefined;
+          ignoredCompactionError = true;
+        }
       }
     } else if (msg.type === "agentNudge") {
       // When lastAutomatedTaskSeq is recorded (all post-upgrade spawner tasks and delegated
@@ -195,13 +202,16 @@ export function deriveSpawnedAgentOutcome(
         break;
       }
 
-    } else if (context?.lastAutomatedTaskSeq === undefined && !isDelegatedWorker && (
-        msg.type === "agentCallback" ||
-        (msg.type === "message" && !msg.steered && msg.author.type === "gadget"))) {
-      // On legacy pre-upgrade spawner chats (no lastAutomatedTaskSeq), stop at the most recent
-      // automated task boundary so an earlier task's reply is never attached to a newer callback
-      // that failed or was interrupted before producing text.
-      break;
+    } else if (msg.type === "message" || msg.type === "agentCallback" || msg.type === "slashCommand") {
+      sawNewerTaskEvent = true;
+      if (context?.lastAutomatedTaskSeq === undefined && !isDelegatedWorker && (
+          msg.type === "agentCallback" ||
+          (msg.type === "message" && !msg.steered && msg.author.type === "gadget"))) {
+        // On legacy pre-upgrade spawner chats (no lastAutomatedTaskSeq), stop at the most recent
+        // automated task boundary so an earlier task's reply is never attached to a newer callback
+        // that failed or was interrupted before producing text.
+        break;
+      }
     }
 
   }

@@ -2891,7 +2891,10 @@ class OverseerImpl implements AgentHooks {
       await preparation;
     }
     if (!owns()) return;
-    if (liveChat.cancelController.signal.aborted) { finish(); return; }
+    if (liveChat.cancelController.signal.aborted || this.#deletingChats.has(record.chatId)) {
+      finish();
+      return;
+    }
     if (failure && shouldRetryAfterReset(failure) && resumeAttempts < AGENT_RESUME_MAX_ATTEMPTS) {
       this.#resumeErrors.set(record.chatId, failure);
       this.#unregisterRunningAgent(record.chatId, true);

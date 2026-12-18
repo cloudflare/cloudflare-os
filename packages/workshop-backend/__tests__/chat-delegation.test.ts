@@ -2012,6 +2012,85 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
         status: "stopped",
         lastReply: "Initial child result.",
       });
+
+      // Running `/compact` on an already-idle lane (even if compaction fails with an error) must
+      // NOT advance the task-relevant observation sequence or trigger hasUnobservedTaskTransition().
+      const idleCompactId = impl.nextChatId();
+      const tIdle = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: idleCompactId, title: "Idle Compact Watermark", started: tIdle, lastActive: tIdle,
+        parentChatId: parentId, mode: "auto",
+      });
+      impl.storage.chatContext.put({
+        chatId: idleCompactId, bindings: {}, alwaysAvailableCapsuleIds: [],
+        delegation: {
+          parentChatId: parentId, delegationId: "del-idle-compact",
+          initiatorUserId: impl.ownerId!, initiatorModelId: "m",
+        },
+        lastAutomatedTaskSeq: 0,
+      });
+      impl.storage.chats.put({
+        chatId: idleCompactId, sequence: impl.nextChatSequence(idleCompactId),
+        timestamp: impl.getChatTimestamp(),
+        author: { type: "gadget", id: USER.id, name: "Parent" },
+        type: "message", message: "Do work.", fromAgent: { label: "Parent" },
+      });
+      const replySeq = impl.nextChatSequence(idleCompactId);
+      impl.storage.chats.put({
+        chatId: idleCompactId, sequence: replySeq, timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "message", message: "Completed work.",
+      });
+      const beforeCompact = impl.getSpawnedAgentOutcome(idleCompactId);
+      expect(beforeCompact).toEqual({
+        outcome: { status: "idle", lastReply: "Completed work." },
+        sequence: replySeq,
+      });
+
+      impl.storage.chats.put({
+        chatId: idleCompactId, sequence: impl.nextChatSequence(idleCompactId),
+        timestamp: impl.getChatTimestamp(), author: USER, type: "slashCommand",
+        request: { id: { builtin: true, commandId: "compact" }, args: "" },
+      });
+      const afterCompactCmd = impl.getSpawnedAgentOutcome(idleCompactId);
+      expect(afterCompactCmd).toEqual(beforeCompact);
+      expect(hasUnobservedTaskTransition({
+        chatId: idleCompactId, token: "tok-idle-compact", title: "Idle Compact Watermark",
+        taskStartSeq: 0,
+        lastObserved: {
+          sequence: beforeCompact.sequence,
+          disposition: beforeCompact.outcome.status,
+        },
+      }, afterCompactCmd)).toBe(false);
+
+      impl.storage.chats.put({
+        chatId: idleCompactId, sequence: impl.nextChatSequence(idleCompactId),
+        timestamp: impl.getChatTimestamp(), author: AGENT, type: "error",
+        message: "Compaction failed.",
+      });
+      expect(impl.getSpawnedAgentOutcome(idleCompactId)).toEqual(beforeCompact);
+
+      // A subsequent peer wake that fails AFTER an older `/compact` must NOT have its failure or
+      // observation watermark erased by the earlier `/compact`.
+      impl.storage.chats.put({
+        chatId: idleCompactId, sequence: impl.nextChatSequence(idleCompactId),
+        timestamp: impl.getChatTimestamp(),
+        author: { type: "gadget", id: USER.id, name: "Sibling" },
+        type: "message", message: "Peer follow-up", fromAgent: { chatId: 999, label: "Sibling" },
+      });
+      const peerFailSeq = impl.nextChatSequence(idleCompactId);
+      impl.storage.chats.put({
+        chatId: idleCompactId, sequence: peerFailSeq,
+        timestamp: impl.getChatTimestamp(), author: AGENT, type: "error",
+        message: "Peer wake model lookup failed.",
+      });
+      expect(impl.getSpawnedAgentOutcome(idleCompactId)).toEqual({
+        outcome: {
+          status: "failed",
+          error: "Peer wake model lookup failed.",
+          lastReply: "Completed work.",
+        },
+        sequence: peerFailSeq,
+      });
     });
   });
 
