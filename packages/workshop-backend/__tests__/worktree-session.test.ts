@@ -8,7 +8,9 @@ import {
 } from "@gadgets/workshop-shared/code-change";
 import type { GitOid, GitPullHints } from "@gadgets/workshop-shared/gatekeeper";
 import type { OverseerDurableObject } from "../src/overseer.js";
-import { WorktreeSessionImpl, type WorktreeSessionHost } from "../src/worktree-session";
+import {
+  DIFF_BUDGET, WorktreeSessionImpl, type WorktreeSessionHost,
+} from "../src/worktree-session";
 import type { WorktreeTurnAccess } from "../src/agent";
 import { formatUnifiedDiff } from "../src/agent";
 import { assertNotGitlink, WorkspaceGitCache } from "../src/git-cache";
@@ -1089,6 +1091,121 @@ describe("commit and diff", () => {
       errors: [],
     });
   }));
+
+  it("diff() and structuredDiff() stop reading at DIFF_BUDGET and list the rest as notes",
+      () => withImpl(async impl => {
+    addChat(impl, 1);
+    let c1 = await commitFiles(impl, {
+      "a.txt": "aaaa\n", "b.txt": "bbbb\n", "c.txt": "cccc\n", "d.txt": "dddd\n", "e.txt": "eeee\n",
+    });
+    let { session, turn, id } = await createWorktreeSession(impl, 1, c1);
+    for (let name of ["a", "b", "c", "d"]) await session.writeFile(`${name}.txt`, "xxxx\n");
+    // Past the budget, a path whose blob is the same on both sides is unchanged, and a gitlink
+    // change costs no blob read, so both are still reported exactly.
+    await session.writeFile("e.txt", "eeee\n");
+    expect(turn.access.getOverlayFiles(id).get("e.txt")).toBe("eeee\n");
+    await session.setSubmodule("vendor", "2".repeat(40));
+
+    let saved = { ...DIFF_BUDGET };
+    try {
+      // By file count: the first two are read, the rest only listed.
+      DIFF_BUDGET.maxFiles = 2;
+      let byCount = await session.structuredDiff();
+      expect(byCount.files.map(file => file.path)).toEqual(["a.txt", "b.txt"]);
+      expect(byCount.errors.map(error => error.file)).toEqual(["c.txt", "d.txt"]);
+      expect(byCount.submodules).toEqual([{ path: "vendor", newCommitId: "2".repeat(40) }]);
+      for (let error of byCount.errors) expect(error.error).toMatch(/^not diffed: /);
+      expect(await session.diff()).toContain("(cannot diff c.txt: not diffed: ");
+
+      // By text: a.txt's two sides come to 10 characters, which reaches the limit, so nothing
+      // after it is read.
+      DIFF_BUDGET.maxFiles = saved.maxFiles;
+      DIFF_BUDGET.maxTextChars = 10;
+      let byText = await session.structuredDiff();
+      expect(byText.files.map(file => file.path)).toEqual(["a.txt"]);
+      expect(byText.errors.map(error => error.file)).toEqual(["b.txt", "c.txt", "d.txt"]);
+      expect(byText.submodules).toHaveLength(1);
+    } finally {
+      Object.assign(DIFF_BUDGET, saved);
+    }
+
+    // Under the default budget, everything is diffed.
+    let all = await session.structuredDiff();
+    expect(all.files).toHaveLength(4);
+    expect(all.errors).toEqual([]);
+    expect(all.submodules).toHaveLength(1);
+  }));
+
+  it("structuredDiff() past DIFF_BUDGET pulls nothing for the paths it only lists", async () => {
+    // A path past the budget is never read, so its blob is never pulled: a blob that could not
+    // be obtained at all, which fails a diff that reads it (see above), only gets a note.
+    let pulls: GitOid[][] = [];
+    let harness = makeLocalHarness(async (_cache, oids) => {
+      pulls.push(oids);
+      throw new Error("simulated pull outage");
+    });
+    let cache = harness.cache;
+    let base = await cache.writeFilesAsCommit(new Map([["a.txt", "one\n"]]), {
+      parents: [],
+      author: { name: "Alice", email: "alice@example.com" },
+      message: "base",
+      timestamp: new Date(1700000000_000),
+    });
+    let ghostTree = await cache.putFromGatekeeper(7, "tree", treePayload([
+      { mode: "100644", name: "ghost.txt", oid: "ab".repeat(20) },
+    ]));
+    let ghostTarget = await cache.putFromGatekeeper(
+        7, "commit", commitPayload(ghostTree, [], "ghost target"));
+    let session = harness.session(base);
+
+    let saved = { ...DIFF_BUDGET };
+    try {
+      // a.txt sorts first and is read (it is local); the budget is then spent.
+      DIFF_BUDGET.maxFiles = 1;
+      let result = await session.structuredDiff(ghostTarget);
+      expect(result.files.map(file => file.path)).toEqual(["a.txt"]);
+      expect(result.errors).toEqual([
+        { file: "ghost.txt", error: expect.stringMatching(/^not diffed: /) },
+      ]);
+      expect(pulls).toEqual([]);
+    } finally {
+      Object.assign(DIFF_BUDGET, saved);
+    }
+  });
+
+  it("structuredDiff() charges a symlink's target against DIFF_BUDGET", async () => {
+    let harness = makeLocalHarness(async () => {});
+    let cache = harness.cache;
+    let base = await cache.writeFilesAsCommit(new Map([["c.txt", "one\n"]]), {
+      parents: [],
+      author: { name: "Alice", email: "alice@example.com" },
+      message: "base",
+      timestamp: new Date(1700000000_000),
+    });
+    let targetBlob = await cache.putFromGatekeeper(
+        7, "blob", new TextEncoder().encode("t".repeat(20)));
+    let linkTree = await cache.putFromGatekeeper(7, "tree", treePayload([
+      { mode: "120000", name: "a-link", oid: targetBlob },
+      { mode: "120000", name: "b-link", oid: targetBlob },
+    ]));
+    let linkTarget = await cache.putFromGatekeeper(
+        7, "commit", commitPayload(linkTree, [], "links"));
+    let session = harness.session(base);
+
+    let saved = { ...DIFF_BUDGET };
+    try {
+      // a-link's 20-character target alone reaches the limit, so nothing after it is read.
+      DIFF_BUDGET.maxTextChars = 10;
+      let result = await session.structuredDiff(linkTarget);
+      expect(result.errors).toEqual([
+        { file: "a-link", error: `a-link is a symlink to ${"t".repeat(20)}` },
+        { file: "b-link", error: expect.stringMatching(/^not diffed: /) },
+        { file: "c.txt", error: expect.stringMatching(/^not diffed: /) },
+      ]);
+    } finally {
+      Object.assign(DIFF_BUDGET, saved);
+    }
+  });
 
   it("structuredDiff() reports symlinks as errors and gitlinks as submodules",
       () => withImpl(async impl => {
