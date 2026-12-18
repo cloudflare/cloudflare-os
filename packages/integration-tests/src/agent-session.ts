@@ -135,6 +135,10 @@ export interface WorkshopAgentSession extends AsyncDisposable {
    */
   waitForChatCostAccounting(
       chatId: number, modelSteps: number): Promise<{ metadata: AiChatMetadata | undefined; settled: boolean }>;
+  /** Re-snapshot history, workpieces, compactions, usage, and outcome after a continuation settles. */
+  refreshTurnSnapshot(
+      startSequence: number, timeoutMs: number,
+      observedOutcome?: AgentTurnOutcome): Promise<AgentTurnResult>;
   /** Create a committed Gadget on mainline with initial files (without leaving an extra chat). */
   seedGadget(
       title: string, files: Readonly<Record<string, string>>,
@@ -774,6 +778,15 @@ class WorkshopAgentSessionImpl implements WorkshopAgentSession {
 
 
 
+  async refreshTurnSnapshot(
+      startSequence: number, timeoutMs: number,
+      observedOutcome: AgentTurnOutcome = { status: "completed" }): Promise<AgentTurnResult> {
+    const deadline = Date.now() + Math.max(1, timeoutMs);
+    await this.#beforeCancellationDeadline(
+        () => this.#readyForRead(), deadline, "Refreshing turn snapshot timed out");
+    return await this.#snapshot(observedOutcome, startSequence, undefined, deadline, true);
+  }
+
   async waitForChatCostAccounting(
       chatId: number,
       modelSteps: number): Promise<{ metadata: AiChatMetadata | undefined; settled: boolean }> {
@@ -1141,7 +1154,8 @@ class WorkshopAgentSessionImpl implements WorkshopAgentSession {
 
   async #snapshot(
       observedOutcome: AgentTurnOutcome, startSequence: number,
-      endSequence: number | undefined, cancellationDeadline?: number): Promise<AgentTurnResult> {
+      endSequence: number | undefined, cancellationDeadline?: number,
+      skipCostWait = false): Promise<AgentTurnResult> {
     const chatId = this.#chatId;
     if (chatId === undefined) {
       return { outcome: observedOutcome, history: [], compactions: [], workpieces: [], usage: {} };
@@ -1180,7 +1194,8 @@ class WorkshopAgentSessionImpl implements WorkshopAgentSession {
     if (metadata === undefined) throw new Error(`Chat ${chatId} disappeared`);
     const modelSteps = history.filter(
         message => message.type === "message" && message.author.type === "agent").length;
-    if (outcome.status === "completed" && this.#costAccountingTimeoutMs > 0 && modelSteps > 0) {
+    if (!skipCostWait && outcome.status === "completed" &&
+        this.#costAccountingTimeoutMs > 0 && modelSteps > 0) {
       // A catch-up after a reconnect delivers the chat's metadata once for every step it
       // replayed, so one update per step is no longer the right count. A Gateway cost lookup may
       // still be in flight, though, so wait (bounded) for one further update rather than none.

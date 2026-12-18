@@ -41,6 +41,21 @@ const fakes = vi.hoisted(() => {
     getChatHistory: async () => [],
     settleChat: async () => {},
     waitForChatCostAccounting: async () => ({ metadata: undefined, settled: true }),
+    refreshTurnSnapshot: async (startSeq, _timeoutMs, observedOutcome = { status: "completed" }) => {
+      const latest = await session.getChatHistory(1);
+      const effectiveHistory = latest.length > 0 ? latest : history;
+      const err = effectiveHistory.filter(m => m.sequence > startSeq).find(m => m.type === "error");
+      const nextOutcome = err !== undefined && observedOutcome.status !== "timedOut"
+        ? { status: "error" as const, message: err.message }
+        : observedOutcome;
+      return {
+        outcome: nextOutcome,
+        history: effectiveHistory,
+        compactions: [],
+        workpieces,
+        usage: result.usage,
+      };
+    },
     seedGadget: vi.fn(async () => 1),
     readGadgetFiles: async () => ({}),
     readCommitFiles: async () => ({}),
@@ -704,6 +719,63 @@ it("treats failed subagent chat snapshots as infrastructure failures and preserv
         { model: MODEL, trial: 1 }, { signal: undefined, artifacts: {}, setArtifact: () => {} });
     expect(recheckResult.errors ?? []).toHaveLength(0);
     expect(settleCallsForA).toBeGreaterThanOrEqual(2);
+    // When active child chats ran model steps, parent-only `steps` is omitted so cache-break
+    // rates are not computed from parent steps alone over combined parent+child tokens.
+    expect(partialCostResult.usage.metadata?.steps).toBeUndefined();
+
+    // Parent continuation woken by a child callback after runTurn's first idle must be waited for
+    // and refreshed before turn.verify runs.
+    let parentContinuationDone = false;
+    fakes.target.session.listChats = async () => [
+      {
+        id: 1, title: "Parent", started: new Date(1_000),
+        lastActive: new Date(parentContinuationDone ? 5_000 : 2_000), mode: "auto" as const,
+      },
+      {
+        id: 2, title: "Child Worker", started: new Date(1_100),
+        lastActive: new Date(3_000), mode: "auto" as const,
+        ...(parentContinuationDone ? {} : { activeAgent: { type: "agent" as const, id: "a", name: "Bot" } }),
+      },
+    ];
+    fakes.target.session.settleChat = async (chatId) => {
+      if (chatId === 2) parentContinuationDone = true;
+    };
+    fakes.target.session.getChatHistory = async (chatId) => (chatId === 1 && parentContinuationDone
+      ? [
+        {
+          chatId: 1, sequence: 1, timestamp: new Date(1_000),
+          author: { type: "user" as const, id: "u", name: "User" },
+          type: "message" as const, message: "Delegate",
+        },
+        {
+          chatId: 1, sequence: 2, timestamp: new Date(2_000),
+          author: { type: "agent" as const, id: "a", name: "Bot" },
+          type: "message" as const, message: "Interim waiting reply",
+        },
+        {
+          chatId: 1, sequence: 3, timestamp: new Date(5_000),
+          author: { type: "agent" as const, id: "a", name: "Bot" },
+          type: "message" as const, message: "Final synthesized reply after callback",
+        },
+      ]
+      : []);
+    let verifiedFinalMessage = "";
+    const continuationTask: EvalTask = {
+      id: "subagent-parent-continuation",
+      turns: [{
+        prompt: "Delegate",
+        verify: async verifier => {
+          verifiedFinalMessage = verifier.replies.at(-1) ?? "";
+          await verifier.check("saw-continuation", async () => ({
+            pass: verifiedFinalMessage.includes("Final synthesized reply after callback"),
+          }));
+        },
+      }],
+    };
+    const continuationResult = await createWorkshopHarness(continuationTask, ACCESS, IDENTITY).run(
+        { model: MODEL, trial: 1 }, { signal: undefined, artifacts: {}, setArtifact: () => {} });
+    expect(continuationResult.errors ?? []).toHaveLength(0);
+    expect(verifiedFinalMessage).toContain("Final synthesized reply after callback");
   } finally {
 
     fakes.target.session.runTurn = originalRunTurn;
