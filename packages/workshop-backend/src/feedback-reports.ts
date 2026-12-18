@@ -838,7 +838,8 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
    *
    * So `grants` holds only rows a report names, whatever an owner's calls: an owner gives and
    * ends grants without limit, and this table must not grow with them. The same end noted twice
-   * changes nothing the second time.
+   * changes nothing the second time, and an end once stored stays: a grant never goes back to
+   * live, so a call that says it is, made before the end and delivered after, clears nothing.
    */
   noteGrant(ownerId: string, grant: FeedbackReportGrant & { workspaceId?: string },
       reportId?: string, reporterId: string = ownerId): void {
@@ -849,8 +850,9 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
     // A new link is refused while reports are off; an update of the copies reports keep is not.
     if (reportId !== undefined) this.#requireOn();
     if (reportId === undefined) {
-      sql.exec("UPDATE grants SET expires_at = ?, ended_at = ? WHERE id = ? AND owner_id = ?",
-          expiresAt, endedAt, grant.id, owner);
+      sql.exec(
+        `UPDATE grants SET expires_at = ?, ended_at = COALESCE(ended_at, ?)
+         WHERE id = ? AND owner_id = ?`, expiresAt, endedAt, grant.id, owner);
       return;
     }
     let linked = this.ctx.storage.transactionSync(() => {
@@ -864,7 +866,8 @@ export class FeedbackReportsDurableObject extends DurableObject<Cloudflare.Env> 
         `INSERT INTO grants (id, owner_id, scope, workspace_id, expires_at, ended_at)
          VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
-           expires_at = excluded.expires_at, ended_at = excluded.ended_at`,
+           expires_at = excluded.expires_at,
+           ended_at = COALESCE(grants.ended_at, excluded.ended_at)`,
         grant.id, owner, grant.scope, grant.workspaceId ?? null, expiresAt, endedAt);
       sql.exec("UPDATE reports SET grant_id = ? WHERE seq = ?", grant.id, report.seq);
       if (report.grant_id !== null) this.#deleteUnnamedGrants([report.grant_id]);

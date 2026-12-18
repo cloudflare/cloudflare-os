@@ -310,6 +310,20 @@ describe("who may call the grant methods", () => {
     expect(ownGrant(ws)).toStrictEqual(live);
   }));
 
+  it("refuses to read the grant for a collaborator whose access went while the policy was read",
+      () => withWorkspace(async ws => {
+    putOwn(ws, grantOf());
+    await asCollaborator(ws, "build", async client => {
+      let sharing = await ws.impl.getSharingManager();
+      ws.kvGet = async () => {
+        sharing.getEffectiveAccess = () => undefined;
+        return JSON.stringify(ws.config);
+      };
+      expect(await refusalOf(client.getAdminGrant())).toStrictEqual(
+          { code: undefined, message: "You no longer have access to this workspace." });
+    });
+  }));
+
   it("refuses a collaborator who only uses a gadget, with the use-only error",
       () => withWorkspace(async ws => {
     let live = putOwn(ws, grantOf());
@@ -738,6 +752,26 @@ describe("a workspace that is deleted", () => {
     expect(ws.impl.storage.ownerId.get()).toBe(userIdOf(BOB.id));
   }));
 
+  it("stays its owner's, whose grants alone count, when the handoff cannot be stored",
+      () => withWorkspace(async ws => {
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    ws.impl.storage.pendingTransfer.put({
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: false,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    let sharing = await ws.impl.getSharingManager();
+    // Read in the handoff's transaction, after the sharing graph has taken its new root.
+    vi.spyOn(sharing, "listCollaborators").mockImplementation(() => {
+      throw new Error("The write failed.");
+    });
+
+    await expect(ws.impl.completeTransfer(BOB.id)).rejects.toThrow("The write failed.");
+    expect(ws.impl.storage.ownerId.get()).toBe(OWNER_USER_ID);
+    expect(ws.impl.storage.pendingTransfer.get()).not.toBeNull();
+    expect(sharing.getEffectiveAccess(OWNER.id)).toStrictEqual({ role: "build" });
+    expect(sharing.getEffectiveAccess(BOB.id)).toBeUndefined();
+  }));
+
   it("frees the workspace to change hands once its deletion has ended", () => withWorkspace(async ws => {
     await asOwner(ws, client => client.deleteSelf());
     expect(ws.impl.deletionsInProgress).toBe(0);
@@ -831,6 +865,32 @@ describe("a grant given with a feedback report", () => {
         id: grant.id, scope: "workspace", expiresAt: renewed.expiresAt, endedAt: ended.revokedAt,
       });
       expect(await auditRecords()).toStrictEqual(audit);
+    });
+  }));
+
+  it("is told, under the owner who gave it, of the end a transfer of the workspace gave it",
+      () => withWorkspace(async ws => {
+    let store = reportStore(ws);
+    let reportId = await store.file();
+    let grant = await asOwner(ws, client => client.grantAdminAccess({ reportId }));
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    ws.impl.storage.pendingTransfer.put({
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: true,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    // The handoff's own word of the end is lost.
+    store.fail.noteGrant = 1;
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
+    await vi.waitFor(() => expect(store.calls.filter(call => call === "noteGrant")).toHaveLength(2));
+    expect(await store.shown(reportId))
+        .toStrictEqual({ id: grant.id, scope: "workspace", expiresAt: grant.expiresAt });
+
+    // The new owner ends it again, which the report's store hears under the owner it knows.
+    using notifyClosed = new NativeRpcStub<() => void>(() => {});
+    using client = await ws.instance.open(userIdOf(BOB.id), BOB.id, notifyClosed);
+    await client.revokeAdminAccess();
+    expect(await store.shown(reportId)).toStrictEqual({
+      id: grant.id, scope: "workspace", expiresAt: grant.expiresAt, endedAt: ownGrant(ws)!.revokedAt,
     });
   }));
 
