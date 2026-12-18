@@ -3,6 +3,9 @@ import type { ChatTimelineHead, GadgetSnapshotClient } from "@gadgets/workshop-s
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
 import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
 import {
+  type AgentMessageOrigin, type SpawnedAgentOutcome,
+} from "@gadgets/workshop-shared/api";
+import {
   ACCESS_CONFIRMATION_ERROR_CODES, ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ACCOUNT_CACHE_SECONDS,
   ADMIN_GRANT_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, FEEDBACK_REPORT_ERROR_CODES,
   MAX_ADMIN_AUDIT_ARG_LENGTH, SNAPSHOT_SHARING_ERROR_CODES,
@@ -32,19 +35,28 @@ import { keyString } from "@gadgets/typed-storage";
 import type { ListOptions } from "@gadgets/typed-storage";
 import {
   actionBranch, actionLastChangedKey, branchOf, chatChangeClientKey, chatKey, chatKeyPrefix,
-  chatListingSpawnerKey, connectionOrAdminVendorId, connectionVendorId, makeOverseerStorage,
-  observerVerifierSource,
+  chatListingParentKey, chatListingSpawnerKey, connectionOrAdminVendorId, connectionVendorId,
+  makeOverseerStorage, observerVerifierSource,
   STAGING_KEY,
   type ActionRecord, type ActiveAgentRecord, type ApplyError, type AgentSpawnerBindingProps,
   type AutoApproveTagRecord,
   type AiChatAgentContext, type BindingRecord,
   type BlueprintGadgetRecord, type BoundHookRecord, type ChatBindingEntry,
   type ChatChangeBoundaryRecord, type ChatChangeRecord, type ChatFanoutStart, type CompactionCheckpoint,
-  type GadgetRecord, type GatekeeperCaller, type PendingUserUpdate,
+  type GadgetRecord, type GatekeeperCaller, type PeerSenderRecord,
+  type PendingAgentCallRecord, type PendingUserUpdate,
   type GatekeeperClass, type GatekeeperRecord, type ObserverRecord, type OverseerStorage,
   isChatParticipation, type StoredAssistantMessage, type StoredChatMessage, type StoredChatMetadata,
-  type StoredActionDescription, type WorkpieceRecord, type WorktreeRecord,
+  type StoredActionDescription, type TrackedSpawnedTaskRecord, type WorkpieceRecord, type WorktreeRecord,
 } from "./storage-schema/overseer-storage";
+import {
+  AGENTS_BINDING_NAME, boundSpawnedAgentOutcome, deriveSpawnedAgentOutcome,
+  findLegacyHumanTakeoverSeq, hasUnobservedTaskTransition, isTextPendingCall, summarizeQueuedText,
+  validateGrantBindingName,
+  type DecisionSummary, type ResolvedGrantDescriptor, type StagedAgentSpawn,
+  type StagedDelegationBatch, type StagedPeerSend, type WaitForAgentsObservation,
+  type WaitForAgentsOutput,
+} from "./chat-delegation";
 import type { UserAiModelRecord, WorkspaceOutputEntry } from "./storage-schema/user-storage";
 import {
   LISTING_PARTS, type ListingPart, type WorkspaceListing,
@@ -79,7 +91,8 @@ import {
   getGatewayModels,
   type AiGatewayLogRoute,
 } from "./ai-gateway";
-import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME } from "./agent";
+import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, MAX_TOOL_RESULT_CHARS, runAgent, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME } from "./agent";
+
 import { WorktreeSessionImpl } from "./worktree-session";
 import { GitImpl } from "./git-binding";
 import type { WorktreeGitPullHints, WorktreeReplicator } from "@gadgets/workshop-shared/worktree-replica";
@@ -138,7 +151,7 @@ import {
 } from "./fetch-loopback";
 import { UserDurableObject, type UserChatContext } from "./user";
 import type {
-  AgentSpawnerBinding, CallableAgent, SpawnCallableOptions, SpawnedAgent,
+  AgentMessageSender, AgentSpawnerBinding, CallableAgent, SpawnCallableOptions, SpawnedAgent,
 } from "./agent-spawner-binding";
 import { recordAnalytics } from "./analytics";
 import { reportIssue } from "@gadgets/observability/error-reporting";
@@ -237,8 +250,14 @@ import agent from "agent.js";
 
 export default class extends WorkerEntrypoint {
   verify() {}
-  async run(self, restoreForger) {
-    let env = this.env;
+  async run(self, restoreForger, delegator, delegatorMeta) {
+    let env = Object.assign(Object.create(null), this.env);
+    let grantMap = new WeakMap();
+    let provisionalSenders = new WeakMap();
+    let stagedSpawns = [];
+    let stagedSends = [];
+    let nextProvisionalId = 0;
+
     if (restoreForger) {
       // Graft the well-known \`restore\` symbol onto each service-binding stub in env -- for a
       // gadget binding, its \`rpc\` stub -- so the executed code can call
@@ -258,7 +277,120 @@ export default class extends WorkerEntrypoint {
         }
       }
     }
+
+    if (delegator && delegatorMeta) {
+      for (let [name, token] of Object.entries(delegatorMeta.grantTokens || {})) {
+        let value = env[name];
+        if (value && (typeof value === "object" || typeof value === "function")) {
+          grantMap.set(value, token);
+        }
+      }
+
+      // Attach read-only code.snapshot() beside rpc and exports on each Gadget binding in env.
+      for (let [name, value] of Object.entries(env)) {
+        if (value?.rpc?.constructor?.name === "Fetcher") {
+          let gadgetName = name;
+          env[name] = Object.freeze({
+            rpc: value.rpc,
+            exports: value.exports,
+            code: Object.freeze({
+              snapshot: async () => {
+                let snap = await delegator.snapshotGadget(gadgetName);
+                let handle = Object.freeze({ commitId: snap.commitId });
+                grantMap.set(handle, snap.grantToken);
+                return handle;
+              },
+            }),
+          });
+        }
+      }
+
+      // Mount authenticated send-only peer message senders for chat-delegated workers.
+      for (let peerName of delegatorMeta.peerNames || []) {
+        let name = peerName;
+        env[name] = Object.freeze({
+          sendMessage: (text) => {
+            if (typeof text !== "string" || text.length === 0) {
+              throw new TypeError("sendMessage(text) requires a non-empty string.");
+            }
+            stagedSends.push({ bindingName: name, text });
+            return Promise.resolve();
+          },
+        });
+      }
+
+      if (delegatorMeta.canSpawn) {
+        let resolveGrants = (grants) => {
+          let out = {};
+          if (!grants) return out;
+          if (typeof grants !== "object") {
+            throw new TypeError("grants must be an object mapping binding names to capabilities.");
+          }
+          for (let [bindingName, cap] of Object.entries(grants)) {
+            let token = cap && (typeof cap === "object" || typeof cap === "function")
+              ? grantMap.get(cap) : undefined;
+            if (token !== undefined) {
+              out[bindingName] = { kind: "grantToken", token };
+              continue;
+            }
+            let provisionalId = cap && typeof cap === "object"
+              ? provisionalSenders.get(cap) : undefined;
+            if (provisionalId !== undefined) {
+              out[bindingName] = { kind: "provisionalSender", provisionalId };
+              continue;
+            }
+            throw new Error(
+                "Grant " + JSON.stringify(bindingName) + " is not a transferable capability " +
+                "from this execution's env (pass a connected resource from env, " +
+                "await env.<GADGET>.code.snapshot(), or another lane's .sender()).");
+          }
+          return out;
+        };
+
+        let create = (title) => {
+          if (typeof title !== "string" || title.trim().length === 0) {
+            throw new TypeError("env.AGENTS.create(title) requires a non-empty title string.");
+          }
+          let id = ++nextProvisionalId;
+          let started = false;
+          let senderHandle = Object.freeze({ __cfosPeerSender: true });
+          provisionalSenders.set(senderHandle, id);
+          return Object.freeze({
+            sender: () => senderHandle,
+            start: (options) => {
+              if (started) throw new Error("Agent " + JSON.stringify(title) + " was already started.");
+              if (!options || typeof options.prompt !== "string" || options.prompt.trim().length === 0) {
+                throw new TypeError("lane.start({ prompt, grants? }) requires a non-empty prompt string.");
+              }
+              started = true;
+              stagedSpawns.push({
+                provisionalId: id,
+                title: title.trim(),
+                prompt: options.prompt,
+                grants: resolveGrants(options.grants),
+              });
+            },
+          });
+        };
+
+        if (!("AGENTS" in env)) {
+          env.AGENTS = Object.freeze({
+            create,
+            spawn: (title, options) => {
+              let lane = create(title);
+              lane.start(options);
+              return lane;
+            },
+          });
+        }
+      }
+    }
+
     let result = await agent(self, env, this.ctx);
+    if (delegator && (stagedSpawns.length > 0 || stagedSends.length > 0)) {
+      let summary = await delegator.submitBatch({ spawns: stagedSpawns, sends: stagedSends });
+      if (summary) console.log(summary);
+    }
     if (result !== undefined) console.log("Return value:", result);
   }
 }
@@ -441,9 +573,104 @@ type GadgetExportSource = {
   renderMode?: "snapshot";
 };
 
+type CodeModeDelegatorMeta = {
+  grantTokens: Record<string, string>;
+  canSpawn: boolean;
+  peerNames: string[];
+};
+
+type RawStagedGrant =
+  | { kind: "grantToken"; token: string }
+  | { kind: "provisionalSender"; provisionalId: number };
+
+type RawDelegationBatch = {
+  spawns: Array<{
+    provisionalId: number;
+    title: string;
+    prompt: string;
+    grants: Record<string, RawStagedGrant>;
+  }>;
+  sends: Array<{
+    bindingName: string;
+    text: string;
+  }>;
+};
+
 interface CodeModeEntrypoint extends WorkerEntrypoint {
   verify(): void;
-  run(self?: unknown, restoreForger?: NativeRpcStub<RestoreForgerImpl>): Promise<void>;
+  run(
+    self?: unknown,
+    restoreForger?: NativeRpcStub<RestoreForgerImpl>,
+    delegator?: NativeRpcStub<CodeModeDelegatorImpl>,
+    delegatorMeta?: CodeModeDelegatorMeta,
+  ): Promise<void>;
+}
+
+/**
+ * Execution-scoped RPC capability handed to CODE_MODE_HARNESS for snapshotting Gadget code and
+ * submitting staged chat-delegated spawns and peer sends while the execution is still live.
+ */
+class CodeModeDelegatorImpl extends NativeRpcTarget {
+  #impl: OverseerImpl;
+  #chatId: number;
+  #executionId: string;
+  #bindings: Record<string, ChatBindingEntry>;
+  #liveGrants: Map<string, ResolvedGrantDescriptor>;
+  #canSpawn: boolean;
+  #observeHead?: (gadgetId: WorkpieceId) => string | undefined;
+  // Held per executeCode invocation so an outer failure (e.g. trace/log collection timeout after
+  // entrypoint.run) drops the batch cleanly instead of publishing half-failed tool state.
+  #resolvedBatch?: StagedDelegationBatch;
+
+  constructor(
+      impl: OverseerImpl,
+      chatId: number,
+      executionId: string,
+      bindings: Record<string, ChatBindingEntry>,
+      liveGrants: Map<string, ResolvedGrantDescriptor>,
+      canSpawn: boolean,
+      observeHead?: (gadgetId: WorkpieceId) => string | undefined) {
+    super();
+    this.#impl = impl;
+    this.#chatId = chatId;
+    this.#executionId = executionId;
+    this.#bindings = bindings;
+    this.#liveGrants = liveGrants;
+    this.#canSpawn = canSpawn;
+    this.#observeHead = observeHead;
+  }
+
+  async snapshotGadget(bindingName: string): Promise<{ commitId: string; grantToken: string }> {
+    if (!this.#impl.isLiveExecution(this.#chatId, this.#executionId)) {
+      throw new Error("Code execution has ended.");
+    }
+    let snapshot = await this.#impl.snapshotGadgetForCodeMode(
+        this.#chatId, this.#bindings, bindingName, this.#observeHead);
+    let grantToken = crypto.randomUUID();
+    this.#liveGrants.set(grantToken, {
+      kind: "codeSnapshot",
+      gadgetId: snapshot.gadgetId,
+      gadgetTitle: snapshot.gadgetTitle,
+      commitId: snapshot.commitId,
+    });
+    return { commitId: snapshot.commitId, grantToken };
+  }
+
+  submitBatch(raw: RawDelegationBatch): string {
+    if (!this.#impl.isLiveExecution(this.#chatId, this.#executionId)) {
+      throw new Error("Code execution has ended.");
+    }
+    let { batch, summary } = this.#impl.resolveDelegationBatchFromExecution(
+        this.#chatId, this.#liveGrants, this.#canSpawn, raw);
+    this.#resolvedBatch = batch;
+    return summary;
+  }
+
+  consumeResolvedBatch(): StagedDelegationBatch | undefined {
+    let batch = this.#resolvedBatch;
+    this.#resolvedBatch = undefined;
+    return batch;
+  }
 }
 
 interface RestoreForgerEntrypoint extends WorkerEntrypoint {
@@ -482,6 +709,8 @@ class RestoreForgerImpl extends NativeRpcTarget {
 type LiveChatContext = {
   // Abort controller for the running agent.
   cancelController: AbortController;
+  // Message recorded when cancelAgent() aborts the turn (defaults to user stop).
+  stopMessage?: string;
 };
 
 type PreparedChatMessage = {
@@ -814,6 +1043,10 @@ function workpieceSummary(record: WorkpieceRecord, includeUpstream: boolean): Wo
       pinBase: record.pinBase,
       headCommit: record.headCommit,
       baseCommit: record.baseCommit,
+      ...(record.snapshotOfGadgetId !== undefined
+          ? { snapshotOfGadgetId: record.snapshotOfGadgetId } : {}),
+      ...(record.snapshotBindingName !== undefined
+          ? { snapshotBindingName: record.snapshotBindingName } : {}),
     };
   }
   let summary: WorkpieceSummary = {
@@ -843,7 +1076,7 @@ function callerGadgetId(caller: GatekeeperCaller): WorkpieceId | undefined {
   return caller.from === "gadget" || caller.from === "hook" ? caller.gadgetId : undefined;
 }
 
-function actionRecordToLog(record: ActionRecord): ActionLogEntry {
+function actionRecordToLog(record: ActionRecord, storage: OverseerStorage): ActionLogEntry {
   // TODO: ActionRecord and ActionLogEntry are almost identical. The main difference is that
   // ActionRecord includes `action`, which should NOT be provided to the client. We could make
   // the two match more -- just `action` needs to be different.
@@ -854,6 +1087,9 @@ function actionRecordToLog(record: ActionRecord): ActionLogEntry {
   let chatId = record.caller.from === "hook" ? undefined : record.caller.chatId;
   let gadgetId = callerGadgetId(record.caller);
   let origin = {chatId, from: record.caller.from, ...(gadgetId !== undefined ? {gadgetId} : {})};
+  // Delegated lanes are always manual in #autoApprovable(), so never advertise Always approve.
+  let delegatedOrigin = chatId !== undefined &&
+      storage.chatContext.get(chatId)?.delegation !== undefined;
 
   switch (record.type) {
     case "observation": {
@@ -884,7 +1120,8 @@ function actionRecordToLog(record: ActionRecord): ActionLogEntry {
         state: record.state,
         type: "action",
         description: {
-          ...record.description, autoApprovable: record.description.autoApprovable === true,
+          ...record.description,
+          autoApprovable: record.description.autoApprovable === true && !delegatedOrigin,
         },
         resolvedBy: record.resolvedBy,
         autoApproved: record.autoApproved,
@@ -1005,7 +1242,7 @@ function actionHistoryPage(storage: OverseerStorage,
   let more = page.length > ACTION_HISTORY_PAGE_DEFAULT_LIMIT;
   if (more) page.pop();
   return {
-    entries: page.map(actionRecordToLog),
+    entries: page.map(record => actionRecordToLog(record, storage)),
     nextBeforeId: more ? page.at(-1)!.id : undefined,
   };
 }
@@ -1527,9 +1764,21 @@ class OverseerImpl implements AgentHooks {
     }
 
     // Outstanding agent work: see #agentKeepAliveTime for why it is set once and held.
+    // A persisted decision pause suppresses spinning the alarm, whereas an in-memory message
+    // preparation reservation MUST NOT suppress durable recovery across a DO reset.
+    let hasRecoverableCalls = false;
+    let checkedChats = new Set<number>();
+    for (let call of this.storage.pendingAgentCalls.list()) {
+      if (checkedChats.has(call.chatId)) continue;
+      checkedChats.add(call.chatId);
+      if (this.hasDurablyRecoverablePendingCalls(call.chatId)) {
+        hasRecoverableCalls = true;
+        break;
+      }
+    }
     let hasAgentWork = this.#runningAgents.size > 0 ||
         [...this.storage.activeAgents.list()].some(r => this.storage.chatMeta.get(r.chatId)?.activeAgent) ||
-        Array.from(this.storage.pendingAgentCalls.list({ limit: 1 })).length > 0;
+        hasRecoverableCalls;
     if (!hasAgentWork) {
       this.#agentKeepAliveTime = undefined;
     } else {
@@ -2642,13 +2891,18 @@ class OverseerImpl implements AgentHooks {
       await preparation;
     }
     if (!owns()) return;
-    if (liveChat.cancelController.signal.aborted) { finish(); return; }
+    if (liveChat.cancelController.signal.aborted || this.#deletingChats.has(record.chatId)) {
+      finish();
+      return;
+    }
     if (failure && shouldRetryAfterReset(failure) && resumeAttempts < AGENT_RESUME_MAX_ATTEMPTS) {
       this.#resumeErrors.set(record.chatId, failure);
       this.#unregisterRunningAgent(record.chatId, true);
+      this.#scheduleDelegatedRetry(record.chatId, resumeAttempts);
       return;
     }
     this.#resumeErrors.delete(record.chatId);
+    this.#clearDelegatedRetry(record.chatId);
 
     if (!aiModel) {
       // The model is no longer available; we can't resume. Post an error and clear state. Clear
@@ -2684,7 +2938,8 @@ class OverseerImpl implements AgentHooks {
     // user's decision): they then stay steers, read when the agent next runs.
     let meta = this.storage.chatMeta.get(chatId);
     if (meta?.queuedSteers) {
-      let next = turn && !this.#decisionWait(chatId) ? turn : undefined;
+      let next = turn && !this.#decisionWait(chatId) && !this.#deletingChats.has(chatId)
+          ? turn : undefined;
       if (next) meta.activeAgent = next.aiModel.profile;
       this.#logQueuedSteers(meta, !next);
       if (next) {
@@ -2693,10 +2948,122 @@ class OverseerImpl implements AgentHooks {
       }
     }
 
-    if (this.hasPendingAgentCalls(chatId)) {
-      this.drainPendingAgentCalls(chatId);
-    } else {
+    this.#clearDelegatedRetry(chatId);
+    this.#notifySubagentWaiters(chatId);
+    this.#scheduleNextAgentWork(chatId);
+  }
+
+  // Shared post-teardown / post-preparation-release scheduling: resume an approved decision claim
+  // first, and only drain runnable pending calls if the chat is neither active nor paused.
+  #scheduleNextAgentWork(chatId: number): void {
+    if (this.#deletingChats.has(chatId)) return;
+    if (this.storage.activeAgents.get(chatId) !== undefined) {
+
       this.resumeAgentAfterDecision(chatId);
+      if (this.storage.chatMeta.get(chatId)?.activeAgent ||
+          this.storage.activeAgents.get(chatId) !== undefined) {
+        return;
+      }
+    }
+    if (this.hasRunnablePendingAgentCalls(chatId)) {
+      this.drainPendingAgentCalls(chatId);
+    }
+  }
+
+  // Register a durably claimed ActiveAgentRecord and kick #resumeAgent synchronously so
+  // #runningAgents, #liveChats, and restart recovery stay consistent across spawns and idle wakes.
+  #activateClaimedAgent(record: ActiveAgentRecord): void {
+    this.#registerRunningAgent(record.chatId);
+    this.#resumeAgent(record, this.#getLiveChat(record.chatId));
+  }
+
+  #stagedDelegations = new Map<number, StagedDelegationBatch>();
+  #deletingChats = new Set<number>();
+
+  markChatDeleting(chatId: number): void {
+    if (this.#deletingChats.has(chatId)) {
+      throw new Error("Chat is already being deleted.");
+    }
+    this.#deletingChats.add(chatId);
+  }
+
+  isChatDeleting(chatId: number): boolean {
+    return this.#deletingChats.has(chatId);
+  }
+
+  unmarkChatDeleting(chatId: number): void {
+    this.#deletingChats.delete(chatId);
+  }
+  #subagentWaitListeners = new Map<number, Set<() => void>>();
+  #delegatedRetryTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  #delegatedDrainAttempts = new Map<number, number>();
+  #deferredChatEvents: Array<() => void> | null = null;
+
+  deliverOrDeferChatEvent(deliver: () => void): void {
+    if (this.#deferredChatEvents !== null) {
+      this.#deferredChatEvents.push(deliver);
+    } else {
+      deliver();
+    }
+  }
+
+  notifySubagentWaiters(chatId: number): void {
+    this.#notifySubagentWaiters(chatId);
+  }
+
+  #notifySubagentWaiters(chatId: number): void {
+    let listeners = this.#subagentWaitListeners.get(chatId);
+    if (!listeners) return;
+    for (let listener of listeners) listener();
+  }
+
+  #subscribeSubagentWaiter(chatIds: Iterable<number>, listener: () => void): () => void {
+    let ids = [...chatIds];
+    for (let id of ids) {
+      let set = this.#subagentWaitListeners.get(id);
+      if (!set) {
+        set = new Set();
+        this.#subagentWaitListeners.set(id, set);
+      }
+      set.add(listener);
+    }
+    return () => {
+      for (let id of ids) {
+        let set = this.#subagentWaitListeners.get(id);
+        if (!set) continue;
+        set.delete(listener);
+        if (set.size === 0) this.#subagentWaitListeners.delete(id);
+      }
+    };
+  }
+
+  // Break the wait-vs-alarm retry deadlock when a delegated child suffers a retryable lookup
+  // failure while its parent is actively blocked inside waitForAgents: retry with bounded backoff
+  // under the existing AGENT_RESUME_MAX_ATTEMPTS budget rather than waiting for the parent to end.
+  #scheduleDelegatedRetry(chatId: number, attempt: number): void {
+    if (this.#deletingChats.has(chatId)) return;
+    if (this.storage.chatContext.get(chatId)?.delegation === undefined) return;
+    if (this.#runningAgents.size === 0) return;
+    if (this.#delegatedRetryTimers.has(chatId)) return;
+    let delayMs = Math.min(5_000, 250 * 2 ** Math.max(0, attempt - 1));
+    let timer = setTimeout(() => {
+      this.#delegatedRetryTimers.delete(chatId);
+      if (this.#deletingChats.has(chatId) || this.#runningAgents.has(chatId)) return;
+      let record = this.storage.activeAgents.get(chatId);
+      if (record && this.storage.chatMeta.get(chatId)?.activeAgent) {
+        this.#activateClaimedAgent(record);
+      } else if (this.hasRunnablePendingAgentCalls(chatId)) {
+        void this.drainPendingAgentCalls(chatId);
+      }
+    }, delayMs);
+    this.#delegatedRetryTimers.set(chatId, timer);
+  }
+
+  #clearDelegatedRetry(chatId: number): void {
+    let timer = this.#delegatedRetryTimers.get(chatId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.#delegatedRetryTimers.delete(chatId);
     }
   }
 
@@ -2822,7 +3189,7 @@ class OverseerImpl implements AgentHooks {
   #resumeInterruptedAgents(): void {
     if (this.storage.deleting.get()) return;
     for (let record of Array.from(this.storage.activeAgents.list())) {
-      if (this.#runningAgents.has(record.chatId)) continue;
+      if (this.#runningAgents.has(record.chatId) || this.#deletingChats.has(record.chatId)) continue;
       if (!this.storage.chatMeta.get(record.chatId)?.activeAgent) {
         this.resumeAgentAfterDecision(record.chatId);
         continue;
@@ -2845,7 +3212,8 @@ class OverseerImpl implements AgentHooks {
     // After this change has been deployed, we could plausibly remove this block, though it might
     // be nice to keep for consistency purposes.
     for (let thread of Array.from(this.storage.chatMeta.list())) {
-      if (thread.activeAgent && !this.#runningAgents.has(thread.id)) {
+      if (thread.activeAgent && !this.#runningAgents.has(thread.id) &&
+          !this.#deletingChats.has(thread.id)) {
         this.postAgentErrorMessage(thread.id, thread.activeAgent,
             "Agent interrupted due to server restart.");
         // Read again: posting the error logged the turn's steers and marked it failed.
@@ -2920,9 +3288,15 @@ class OverseerImpl implements AgentHooks {
   // changes only to worktrees, since its agent may modify nothing else (see
   // assertMayModifyWorkpiece in agent.ts), and a gadget change there would be credited to it.
   assertChatMayChangeGadget(chatId: number): void {
-    if (this.storage.chatContext.get(chatId)?.spawnerConfig) {
+    let ctx = this.storage.chatContext.get(chatId);
+    if (ctx?.spawnerConfig || ctx?.delegation) {
       throw new Error("A spawned agent's chat can't hold changes to a gadget.");
     }
+  }
+
+  isReadOnlyWorktree(id: WorkpieceId): boolean {
+    let record = this.storage.gadgets.get(id);
+    return record?.type === "worktree" && record.readOnly === true;
   }
 
   // Facet name for the given gadget. The facet name is a storage key, so the default gadget
@@ -3505,7 +3879,7 @@ class OverseerImpl implements AgentHooks {
   // related histories. (Chat docs may still hold content in the gadget's files root, and chats
   // may still pin the gadget; the pins stay because the chat's rows still fold on them. Both are
   // inert because the registry entry -- the enumeration source of truth -- is gone.)
-  async removeWorkpiece(id: WorkpieceId): Promise<void> {
+  async removeWorkpiece(id: WorkpieceId, options?: { localOnly?: boolean }): Promise<void> {
     let record = this.storage.gadgets.get(id);
     if (!record) {
       throw new Error(`No such workpiece: ${id}`);
@@ -3515,7 +3889,7 @@ class OverseerImpl implements AgentHooks {
     let def = this.defaultGadgetId;
     for (let hook of Array.from(this.storage.boundHooks.list())) {
       if ((hook.gadgetId ?? def) === id) {
-        await this.deleteHook(hook.id);
+        await this.deleteHook(hook.id, options);
       }
     }
 
@@ -3538,23 +3912,57 @@ class OverseerImpl implements AgentHooks {
   // chat (stamped or not -- deleting the chat discards its proposed changes, which were never
   // accepted), every worktree belonging to it (an accepted worktree is still this chat's alone;
   // chatId is permanent), and any binding edges still provisional to it.
-  async removeChatWorkpieces(chatId: number): Promise<void> {
+  // Phase 2 helper for deleteChat: complete all fallible hook controller.disable() calls for a
+  // chat's provisional gadgets BEFORE any destructive cleanup begins so a gatekeeper refusal leaves
+  // the entire chat subtree intact for retry.
+  async disableChatHooks(chatId: number): Promise<void> {
+    let pendingIds = new Set(this.listPendingGadgets(chatId).map(g => g.id));
+    if (pendingIds.size === 0) return;
+    let def = this.defaultGadgetId;
+    for (let hook of Array.from(this.storage.boundHooks.list())) {
+      let targetGadgetId = hook.gadgetId ?? def;
+      if (hook.enabled && targetGadgetId !== undefined && pendingIds.has(targetGadgetId)) {
+        await hook.controller.disable();
+        let current = this.storage.boundHooks.get(hook.id);
+        if (current && current.enabled) {
+          this.storage.boundHooks.put({ ...current, enabled: false });
+          this.sessionWatchers.end(`hook:${hook.id}`);
+          stampBindHookAction(this.storage, current.actionId, false);
+        }
+      }
+    }
+  }
+
+  // Returns true if this hook targets a provisional gadget belonging to a chat currently fenced
+  // for deletion (see deleteChat Phase 2 / enableHook / enableHookRecord).
+  isHookTargetDeleting(record: BoundHookRecord): boolean {
+    let gadgetId = record.gadgetId ?? this.defaultGadgetId;
+    if (gadgetId === undefined) return false;
+    let gadget = this.storage.gadgets.get(gadgetId);
+    return gadget?.type === "gadget" &&
+        gadget.pending !== undefined &&
+        this.#deletingChats.has(gadget.pending.chatId);
+  }
+
+  async removeChatWorkpieces(chatId: number, options?: { localOnly?: boolean }): Promise<void> {
     for (let gadget of this.listPendingGadgets(chatId)) {
-      await this.removeWorkpiece(gadget.id);
+      await this.removeWorkpiece(gadget.id, options);
     }
     for (let record of Array.from(this.storage.gadgets.list())) {
       if (record.type === "worktree" && record.chatId === chatId) {
-        await this.removeWorkpiece(record.id);
+        await this.removeWorkpiece(record.id, options);
       }
     }
     this.#deleteBindingEdges(edge => edge.pending?.chatId === chatId);
   }
 
   // Disable (if needed) and delete a bound hook, updating its action-log record to match.
-  async deleteHook(id: number): Promise<void> {
+  // `localOnly: true` is used exclusively by deleteChat's purge phase after disableChatHooks()
+  // and the enableHook deletion fence have already completed all remote disable RPCs.
+  async deleteHook(id: number, options?: { localOnly?: boolean }): Promise<void> {
     let record = this.storage.boundHooks.get(id);
     if (!record) return;
-    if (record.enabled) {
+    if (record.enabled && !options?.localOnly) {
       await record.controller.disable();
     }
     this.storage.boundHooks.delete(record.id);
@@ -3586,7 +3994,8 @@ class OverseerImpl implements AgentHooks {
   // requireLiveHook).
   enableHookRecord(record: BoundHookRecord): void {
     let current = this.storage.boundHooks.get(record.id);
-    if (!current || !this.storage.gatekeepers.get(current.gatekeeperId)) {
+    if (!current || !this.storage.gatekeepers.get(current.gatekeeperId) ||
+        this.isHookTargetDeleting(current)) {
       this.ctx.waitUntil(record.controller.disable().catch(error => {
         this.logger.warn("failed to disable a hook removed while enabling", {
           event: "gatekeeper.hook.enable.compensate.failed",
@@ -3637,14 +4046,26 @@ class OverseerImpl implements AgentHooks {
         (!access || accessIncludesGadget(access, record.id));
 
     let dbSubscriber = {
-      add(record: WorkpieceRecord) {
-        if (published(record)) subscriber.entry(toSummary(record)).catch(unsubscribe);
+      add: (record: WorkpieceRecord) => {
+        if (published(record)) {
+          this.deliverOrDeferChatEvent(() => {
+            subscriber.entry(toSummary(record)).catch(unsubscribe);
+          });
+        }
       },
-      update(_oldRecord: WorkpieceRecord, newRecord: WorkpieceRecord) {
-        if (published(newRecord)) subscriber.entry(toSummary(newRecord)).catch(unsubscribe);
+      update: (_oldRecord: WorkpieceRecord, newRecord: WorkpieceRecord) => {
+        if (published(newRecord)) {
+          this.deliverOrDeferChatEvent(() => {
+            subscriber.entry(toSummary(newRecord)).catch(unsubscribe);
+          });
+        }
       },
-      remove(record: WorkpieceRecord) {
-        if (published(record)) subscriber.removed(record.id).catch(unsubscribe);
+      remove: (record: WorkpieceRecord) => {
+        if (published(record)) {
+          this.deliverOrDeferChatEvent(() => {
+            subscriber.removed(record.id).catch(unsubscribe);
+          });
+        }
       },
     };
 
@@ -4421,7 +4842,7 @@ class OverseerImpl implements AgentHooks {
 
     meta.lastActive = row.timestamp;
     this.storage.chatMeta.put(meta);
-    this.emitChatChangeApplied(row);
+    this.deliverOrDeferChatEvent(() => this.emitChatChangeApplied(row));
     return row;
   }
 
@@ -4812,6 +5233,7 @@ class OverseerImpl implements AgentHooks {
         worktreeCommits: {worktreeId: WorkpieceId, commit: string, previousHead: string}[],
         blueprintMerges: BlueprintMerge[],
         reRoots?: {worktreeId: WorkpieceId, baseCommit: string}[],
+        waitObservations?: WaitForAgentsObservation[],
       },
       usage?: StepUsage, aiGatewayLogId?: string,
       aiGatewayLogRoute?: AiGatewayLogRoute): Promise<boolean> {
@@ -4902,8 +5324,15 @@ class OverseerImpl implements AgentHooks {
       }
     }
 
+    let claimedChildren: ActiveAgentRecord[] = [];
+    let peerSendTargets = new Set<number>();
+    let liveChatAtCommit = this.#liveChats.get(chatId);
+    let stagedBatch = this.#stagedDelegations.get(chatId);
+    this.#stagedDelegations.delete(chatId);
+
+    this.#deferredChatEvents = [];
     try {
-      return this.storage.transaction(() => {
+      let wroteChanges = this.storage.transaction(() => {
         let fresh = this.storage.chatMeta.get(chatId);
         if (!fresh) return false;  // chat deleted during the prefetches
 
@@ -5012,9 +5441,303 @@ class OverseerImpl implements AgentHooks {
           updated.codeBase = codeBase;
           this.storage.chatMeta.put(updated);
         }
+        // Advance waitForAgents observation watermarks atomically with the tool-call transcript.
+        if (step.waitObservations && step.waitObservations.length > 0) {
+          let ctx = this.getChatAgentContext(chatId);
+          if (ctx.pendingSpawnedTasks && ctx.pendingSpawnedTasks.length > 0) {
+            let byChatId = new Map(step.waitObservations.map(obs => [obs.chatId, obs]));
+            let tasks = ctx.pendingSpawnedTasks.map(task => {
+              let obs = byChatId.get(task.chatId);
+              if (!obs) return task;
+              return {
+                ...task,
+                lastObserved: { sequence: obs.sequence, disposition: obs.disposition },
+              };
+            });
+            this.storage.chatContext.put({ ...ctx, pendingSpawnedTasks: tasks });
+          }
+        }
+
+        // Fence staged delegation spawns and peer sends against mid-step Stop/delete/closure while
+        // keeping unrelated completed tool calls and transcript intact.
+        let parentCtx = this.getChatAgentContext(chatId);
+        let fenced = liveChatAtCommit?.cancelController.signal.aborted === true ||
+            this.#deletingChats.has(chatId) ||
+            parentCtx.delegationClosed === true;
+        if (stagedBatch && !fenced && execution) {
+          let parentTitle = fresh.title || `Chat ${chatId}`;
+          let delegationId = parentCtx.delegation?.delegationId ?? crypto.randomUUID();
+          let initiatorUserId = execution.initiatorUserId;
+          let initiatorProfileId = execution.initiator.id;
+          let initiatorModelId = execution.modelId;
+          let modelProfile = fresh.activeAgent ?? author;
+          // Keep display authorship automated while preserving the real human execution principal
+          // on ActiveAgentRecord so #resumeAgent enforces non-owner build access and session lease.
+          let automatedAuthor: AiChatAuthorInfo = {
+            type: "gadget",
+            id: initiatorProfileId,
+            name: parentTitle,
+          };
+          let humanExecutionPrincipal: AiChatAuthorInfo = {
+            type: "user",
+            id: execution.initiator.id,
+            name: execution.initiator.name,
+          };
+          let admissionNotes: string[] = [];
+
+          if (stagedBatch.spawns.length > 0) {
+            // Re-validate explicitly requested gatekeeper grants and peer dependencies to a fixed
+            // point before allocating chats so no worker starts silently missing either a
+            // disconnected gatekeeper or a peer sender whose target was dropped.
+            let droppedIds = new Set<number>();
+            for (let spawn of stagedBatch.spawns) {
+              let unusableGrants: string[] = [];
+              for (let [bindingName, grant] of Object.entries(spawn.grants)) {
+                if (grant.kind === "gatekeeper" &&
+                    (!this.storage.gatekeepers.get(grant.gatekeeperId) ||
+                      !this.gatekeeperUsable(grant.gatekeeperId))) {
+                  unusableGrants.push(bindingName);
+                }
+              }
+              if (unusableGrants.length > 0) {
+                droppedIds.add(spawn.provisionalId);
+                admissionNotes.push(
+                    `Did not spawn ${JSON.stringify(spawn.title)}: granted binding(s) ` +
+                    `${unusableGrants.join(", ")} became unavailable before commit.`);
+              }
+            }
+            let droppedMore = true;
+            while (droppedMore) {
+              droppedMore = false;
+              for (let spawn of stagedBatch.spawns) {
+                if (droppedIds.has(spawn.provisionalId)) continue;
+                let missingPeers: string[] = [];
+                for (let [bindingName, grant] of Object.entries(spawn.grants)) {
+                  if (grant.kind === "provisionalSender" && droppedIds.has(grant.provisionalId)) {
+                    missingPeers.push(bindingName);
+                  }
+                }
+                if (missingPeers.length > 0) {
+                  droppedIds.add(spawn.provisionalId);
+                  droppedMore = true;
+                  admissionNotes.push(
+                      `Did not spawn ${JSON.stringify(spawn.title)}: peer sender(s) ` +
+                      `${missingPeers.join(", ")} targeted an agent that could not be started.`);
+                }
+              }
+            }
+            let admittedSpawns = stagedBatch.spawns.filter(
+                spawn => !droppedIds.has(spawn.provisionalId));
+
+            let provisionalToChatId = new Map<number, { chatId: number; title: string }>();
+            for (let spawn of admittedSpawns) {
+              provisionalToChatId.set(spawn.provisionalId, {
+                chatId: this.nextChatId(),
+                title: spawn.title,
+              });
+            }
+
+            let newTrackedTasks: TrackedSpawnedTaskRecord[] = [];
+            for (let spawn of admittedSpawns) {
+              let allocated = provisionalToChatId.get(spawn.provisionalId)!;
+              let childChatId = allocated.chatId;
+              let timestamp = this.getChatTimestamp();
+              let chatToken = crypto.randomUUID();
+              let childMeta: StoredChatMetadata = {
+                id: childChatId,
+                title: spawn.title,
+                started: timestamp,
+                lastActive: timestamp,
+                chatToken,
+                parentChatId: chatId,
+                mode: "review",
+                notificationsRequireParticipation: true,
+                activeAgent: modelProfile,
+              };
+              this.storage.chatMeta.put(childMeta);
+
+              let childBindings: Record<string, WorkpieceId> = {};
+              let childPeers: Record<string, PeerSenderRecord> = {};
+              for (let [bindingName, grant] of Object.entries(spawn.grants)) {
+                if (grant.kind === "gatekeeper") {
+                  childBindings[bindingName] = grant.gatekeeperId;
+                } else if (grant.kind === "codeSnapshot") {
+                  let worktreeId = this.allocateWorkpieceId();
+                  this.storage.gadgets.put({
+                    type: "worktree",
+                    id: worktreeId,
+                    title: `${grant.gadgetTitle} (snapshot)`,
+                    created: timestamp,
+                    chatId: childChatId,
+                    baseCommit: grant.commitId,
+                    headCommit: grant.commitId,
+                    pinBase: grant.commitId,
+                    readOnly: true,
+                    snapshotOfGadgetId: grant.gadgetId,
+                    snapshotBindingName: bindingName,
+                  });
+                  childBindings[bindingName] = worktreeId;
+                } else if (grant.kind === "provisionalSender") {
+                  let target = provisionalToChatId.get(grant.provisionalId);
+                  if (target && target.chatId !== childChatId) {
+                    childPeers[bindingName] = {
+                      targetChatId: target.chatId,
+                      targetLabel: target.title,
+                      delegationId,
+                    };
+                  }
+                }
+              }
+
+              let taskStartSeq = this.nextChatSequence(childChatId);
+              let childContext: AiChatAgentContext = {
+                chatId: childChatId,
+                bindings: childBindings,
+                alwaysAvailableCapsuleIds: [],
+                delegation: {
+                  parentChatId: chatId,
+                  delegationId,
+                  initiatorUserId,
+                  initiatorProfileId,
+                  initiatorModelId,
+                },
+                lastAutomatedTaskSeq: taskStartSeq,
+                ...(Object.keys(childPeers).length > 0 ? { peerSenders: childPeers } : {}),
+              };
+              this.storage.chatContext.put(childContext);
+
+              this.storage.chats.put({
+                chatId: childChatId,
+                sequence: taskStartSeq,
+                timestamp,
+                author: automatedAuthor,
+                type: "message",
+                message: spawn.prompt,
+              });
+
+              let childRecord: ActiveAgentRecord = {
+                chatId: childChatId,
+                initiatorUserId,
+                modelId: initiatorModelId,
+                initiator: humanExecutionPrincipal,
+                callbackInitiated: false,
+              };
+              this.storage.activeAgents.put(childRecord);
+              claimedChildren.push(childRecord);
+              newTrackedTasks.push({
+                chatId: childChatId,
+                token: chatToken,
+                title: spawn.title,
+                taskStartSeq,
+                delegationId,
+              });
+            }
+
+            if (newTrackedTasks.length > 0) {
+              let freshParentCtx = this.getChatAgentContext(chatId);
+              this.storage.chatContext.put({
+                ...freshParentCtx,
+                pendingSpawnedTasks: [...(freshParentCtx.pendingSpawnedTasks ?? []), ...newTrackedTasks],
+              });
+            }
+          }
+
+          let senderCtx = this.storage.chatContext.get(chatId);
+          // Once a human has taken over a delegated lane, do not relay its follow-up turns into
+          // automated siblings via staged peer sends.
+          let senderTakenOver = senderCtx?.delegation !== undefined &&
+              senderCtx.humanTakeoverOutcome !== undefined;
+          for (let send of senderTakenOver ? [] : stagedBatch.sends) {
+            let targetMeta = this.storage.chatMeta.get(send.targetChatId);
+            let targetCtx = this.storage.chatContext.get(send.targetChatId);
+            if (!targetMeta || this.#deletingChats.has(send.targetChatId)) {
+              admissionNotes.push(
+                  `Peer message to ${JSON.stringify(send.targetLabel)} was not delivered because ` +
+                  `that agent's chat was deleted.`);
+              continue;
+            }
+            if (targetCtx?.delegationClosed === true) {
+              admissionNotes.push(
+                  `Peer message to ${JSON.stringify(send.targetLabel)} was not delivered because ` +
+                  `that agent was stopped or denied.`);
+              continue;
+            }
+            if (targetCtx?.delegation !== undefined && targetCtx.humanTakeoverOutcome !== undefined) {
+              admissionNotes.push(
+                  `Peer message to ${JSON.stringify(send.targetLabel)} was not delivered because ` +
+                  `a human took over that chat.`);
+              continue;
+            }
+            if (targetCtx?.delegation && targetCtx.delegation.delegationId !== send.delegationId) {
+              continue;
+            }
+            // Recipient's own delegation authority governs any idle wake, not the sender's turn.
+            let targetInitiatorUserId = targetCtx?.delegation?.initiatorUserId ?? initiatorUserId;
+            let targetInitiatorModelId = targetCtx?.delegation?.initiatorModelId ?? initiatorModelId;
+            let callId = this.storage.nextAgentCallId.get();
+            this.storage.pendingAgentCalls.put({
+              kind: "text",
+              chatId: send.targetChatId,
+              callId,
+              text: send.text,
+              senderKind: "agent",
+              senderChatId: chatId,
+              senderLabel: parentTitle,
+              sentAt: this.getChatTimestamp(),
+              delegationId: send.delegationId,
+              initiatorUserId: targetInitiatorUserId,
+              initiatorModelId: targetInitiatorModelId,
+            });
+            this.storage.nextAgentCallId.put(callId + 1);
+            peerSendTargets.add(send.targetChatId);
+          }
+
+          if (admissionNotes.length > 0) {
+            // Enqueue as a durable kind:"text" pending call targeting this chat so the live loop
+            // consumes it via takeSteers() (logging it once as steered:true + fromAgent) and a DO
+            // reset before takeSteers() still delivers it without breaking decision boundaries.
+            let callId = this.storage.nextAgentCallId.get();
+            this.storage.pendingAgentCalls.put({
+              kind: "text",
+              chatId,
+              callId,
+              text: admissionNotes.join("\n"),
+              senderKind: "gadget",
+              senderLabel: "Workspace",
+              sentAt: this.getChatTimestamp(),
+              initiatorUserId,
+              initiatorModelId,
+            });
+            this.storage.nextAgentCallId.put(callId + 1);
+          }
+
+        }
+
         return written !== undefined;
       });
+
+      let deferredEvents = this.#deferredChatEvents;
+      this.#deferredChatEvents = null;
+      if (deferredEvents) {
+        for (let deliver of deferredEvents) deliver();
+      }
+      if (claimedChildren.length > 0 || peerSendTargets.size > 0) {
+        this.#updateAlarm();
+        this.#notifySubagentWaiters(chatId);
+        for (let childRecord of claimedChildren) {
+          this.#notifySubagentWaiters(childRecord.chatId);
+          this.#activateClaimedAgent(childRecord);
+        }
+        for (let targetChatId of peerSendTargets) {
+          this.#notifySubagentWaiters(targetChatId);
+          if (this.hasRunnablePendingAgentCalls(targetChatId)) {
+            this.drainPendingAgentCalls(targetChatId);
+          }
+        }
+      }
+      return wroteChanges;
     } catch (err) {
+      this.#deferredChatEvents = null;
       // The transaction rolled the rows back, but the append path already advanced the
       // in-memory caches to reflect them; drop both so later reads rebuild from storage.
       this.#chatContentCache.delete(chatId);
@@ -5062,8 +5785,13 @@ class OverseerImpl implements AgentHooks {
       : Promise<{generation: number, revision: number}> {
     this.getChatMetaOrThrow(chatId);  // fail fast
     this.#validateSubmissionShape(submission);
-    if (changedGadgets(submission.change).some(id => !this.isWorktree(id))) {
-      this.assertChatMayChangeGadget(chatId);
+    for (let id of changedGadgets(submission.change)) {
+      if (this.isReadOnlyWorktree(id)) {
+        throw new Error("Cannot edit a read-only snapshot worktree.");
+      }
+      if (!this.isWorktree(id)) {
+        this.assertChatMayChangeGadget(chatId);
+      }
     }
     this.#validateNonTextChanges(submission.change);
     // Gitlinks are managed only through the Worktree binding, which keeps `.gitmodules` in step
@@ -5207,10 +5935,7 @@ class OverseerImpl implements AgentHooks {
       if (acked !== undefined) {
         return acked;
       }
-      let fresh = this.getChatMetaOrThrow(chatId);
-      if (fresh.activeAgent || this.isPreparingChatMessage(chatId)) {
-        throw new Error(AGENT_RUNNING_ERROR_MESSAGE);
-      }
+      let fresh = this.assertChatNotActive(chatId);
       let freshBase = this.chatCodeBase(fresh);
       if (freshBase.generation !== codeBase.generation) {
         // A merge/revert landed during the prefetches. Re-resolve: the bridge (or a rejection)
@@ -7436,6 +8161,9 @@ class OverseerImpl implements AgentHooks {
   #autoApprovable(record: ActionRecord & {type: "action"}): boolean {
     let chatId = record.caller.from !== "hook" ? record.caller.chatId : undefined;
     let meta = chatId === undefined ? undefined : this.storage.chatMeta.get(chatId);
+    if (chatId !== undefined && this.storage.chatContext.get(chatId)?.delegation !== undefined) {
+      return false;
+    }
     return meta !== undefined && actionBranch(record) !== null &&
         record.description.autoApprovable === true &&
         (this.chatMode(meta) === "auto" || this.#reviewRule(record) !== undefined);
@@ -8004,13 +8732,10 @@ class OverseerImpl implements AgentHooks {
         if (this.#preparingChatMessages.get(chatId) !== done) return;
         this.#preparingChatMessages.delete(chatId);
         resolve();
-        // Calls to the agent that arrived during the preparation were recorded but not kicked
-        // (see deliverAgentCallback); if the preparation didn't end up starting a turn, deliver
-        // them now.
-        if (!this.storage.chatMeta.get(chatId)?.activeAgent && this.hasPendingAgentCalls(chatId)) {
-          this.drainPendingAgentCalls(chatId);
-        } else {
-          this.resumeAgentAfterDecision(chatId);
+        // Calls or approvals that arrived during preparation resume in one shared priority order
+        // (decision resumption first, then runnable queued calls).
+        if (!this.storage.chatMeta.get(chatId)?.activeAgent) {
+          this.#scheduleNextAgentWork(chatId);
         }
       },
     };
@@ -9164,7 +9889,8 @@ class OverseerImpl implements AgentHooks {
     // Nor could one join the branch of a deleted chat, which nothing would accept or discard
     // again (see deleteChat).
     let chatId = caller.from !== "hook" ? caller.chatId : undefined;
-    if (chatId !== undefined && !this.storage.chatMeta.get(chatId)) {
+    if (chatId !== undefined &&
+        (!this.storage.chatMeta.get(chatId) || this.#deletingChats.has(chatId))) {
       throw new Error("This action was blocked because its chat has been deleted.");
     }
 
@@ -10145,6 +10871,9 @@ class OverseerImpl implements AgentHooks {
   }
 
   assertChatNotActive(chatId: number, allowMessagePreparation = false): AiChatMetadata {
+    if (this.#deletingChats.has(chatId)) {
+      throw new Error("Chat is being deleted.");
+    }
     let meta = this.getChatMetaOrThrow(chatId);
     if (meta.activeAgent || !allowMessagePreparation && this.isPreparingChatMessage(chatId)) {
       throw new Error(AGENT_RUNNING_ERROR_MESSAGE);
@@ -10425,16 +11154,25 @@ class OverseerImpl implements AgentHooks {
   steerRunningTurn(chatId: number, userId: string, author: AiChatAuthorInfo,
                    message: string | SlashCommandRequest,
                    {capsules, attachments, formats, focus}: ChatMessageOptions = {}): boolean {
+    if (this.#deletingChats.has(chatId)) {
+      throw new Error("Chat is being deleted.");
+    }
     const isPlainTextMessage = typeof message === "string" && message.trim() !== "" &&
         !capsules?.length && !attachments?.length && !formats?.length;
     const turnTakesSteers = this.#runningAgents.has(chatId) &&
         !this.#liveChats.get(chatId)?.cancelController.signal.aborted;
     if (!isPlainTextMessage || !turnTakesSteers) return false;
     let stampedFocus = this.#stampFocus(chatId, focus);
-    let meta = this.getChatMetaOrThrow(chatId);
-    meta.queuedSteers = [...meta.queuedSteers ?? [], {text: message, author, focus: stampedFocus}];
-    meta.lastActive = this.getChatTimestamp();
-    this.storage.chatMeta.put(meta);
+    this.ctx.storage.transactionSync(() => {
+      let meta = this.getChatMetaOrThrow(chatId);
+      // Freeze any persistent SpawnedAgent.getOutcome() handle and commit the queued steer in the
+      // same transaction so a failed metadata write never leaves the lane cut off from peers.
+      this.freezeOutcomeForHumanTakeover(chatId);
+      meta.queuedSteers = [...meta.queuedSteers ?? [], {text: message, author, focus: stampedFocus}];
+      meta.lastActive = this.getChatTimestamp();
+      this.storage.chatMeta.put(meta);
+    });
+    this.#notifySubagentWaiters(chatId);
     this.recordGadgetAnalytics({
       event_name: "gadget_interaction",
       user_id: userId,
@@ -10489,6 +11227,11 @@ class OverseerImpl implements AgentHooks {
     const attachmentChanges = scratchWorktree && attachmentFiles.size
       ? this.#prepareWorkspaceAttachmentChanges(chatId, scratchWorktree, attachmentFiles) : [];
     meta.lastActive = this.getChatTimestamp();
+    // Capture a permanent pre-human outcome boundary BEFORE setting meta.activeAgent so persistent
+    // SpawnedAgent.getOutcome() handles never expose subsequent human prompts or replies (even on
+    // a newly spawned chat that has had no automated call yet).
+    let frozenOutcomeToStore = prepared.message !== undefined
+        ? this.#computeHumanTakeoverFreeze(chatId) : undefined;
     // A built-in command runs a turn without a prompt: `/compact` compacts and ends.
     let runsAgentTurn = prepared.message !== undefined ||
         prepared.slashCommand?.id.builtin === true;
@@ -10497,6 +11240,18 @@ class OverseerImpl implements AgentHooks {
     }
     try {
       this.ctx.storage.transactionSync(() => {
+        if (frozenOutcomeToStore !== undefined) {
+          let spawnedCtx = this.getChatAgentContext(chatId);
+          this.storage.chatContext.put({
+            ...spawnedCtx,
+            humanTakeoverOutcome: frozenOutcomeToStore,
+          });
+          // End delegated peer delivery atomically at takeover so queued peer text cannot steer
+          // or wake the human-owned conversation.
+          if (spawnedCtx.delegation !== undefined) {
+            this.#discardPendingTextCalls(chatId);
+          }
+        }
         this.storage.chatMeta.put(meta);
         this.#commitPreparedChatMessage(
             chatId, meta.lastActive, userMeta.profile, prepared, capsules, canonicalAttachments,
@@ -10523,11 +11278,99 @@ class OverseerImpl implements AgentHooks {
     });
   }
 
+  // Compute an immutable terminal outcome snapshot for the first human prompt or steer on a
+  // spawned chat. Returns undefined if the chat is not spawned or was already frozen.
+  #computeHumanTakeoverFreeze(chatId: number)
+      : { frozenAtSeq: number; outcome: SpawnedAgentOutcome } | undefined {
+    let ctx = this.storage.chatContext.get(chatId);
+    if (!ctx || (!ctx.spawnerConfig && !ctx.delegation)) return undefined;
+    if (ctx.humanTakeoverOutcome !== undefined) return undefined;
+    // Reuse deriveSpawnedAgentOutcome with ignoreActiveState so human takeover during an active
+    // follow-up or decision pause still preserves all task-scoped automated replies as a terminal
+    // "stopped" snapshot.
+    let minSequence = ctx.lastAutomatedTaskSeq ?? 0;
+    let activeRecord = this.storage.activeAgents.get(chatId);
+    let compactionActive = activeRecord !== undefined &&
+        isCompactionTurn(this.storage.chats.list({ prefix: chatKeyPrefix(chatId), reverse: true }));
+    let hasQueuedWork = this.hasDurablyRecoverablePendingCalls(chatId) ||
+        (this.#pendingCallDrains.has(chatId) && this.hasPendingAgentCalls(chatId)) ||
+        (compactionActive && this.hasPendingAgentCalls(chatId));
+    let decision = this.#decisionSummary(chatId, { minSequence, ignoreCompaction: true });
+    let { outcome } = deriveSpawnedAgentOutcome(
+        this.storage, chatId,
+        compactionActive && decision && decision.pending ? { ...decision, pending: false } : decision,
+        {
+          hasQueuedWork,
+          compactionActive,
+          ignoreActiveState: !compactionActive || hasQueuedWork,
+        });
+    let terminalOutcome: SpawnedAgentOutcome =
+        outcome.status === "running" || outcome.status === "awaiting_decision"
+          ? {
+              status: "stopped",
+              ...("lastReply" in outcome && outcome.lastReply !== undefined
+                ? { lastReply: outcome.lastReply } : {}),
+            }
+          : outcome;
+    // Bound persisted reply text well below DO storage's 2 MB single-value limit so long multi-turn
+    // delegated histories never block human follow-up messages.
+    return {
+      frozenAtSeq: this.nextChatSequencePeek(chatId),
+      outcome: boundSpawnedAgentOutcome(terminalOutcome, MAX_TOOL_RESULT_CHARS),
+    };
+  }
+
+  freezeOutcomeForHumanTakeover(chatId: number): void {
+    let frozen = this.#computeHumanTakeoverFreeze(chatId);
+    if (frozen !== undefined) {
+      let ctx = this.getChatAgentContext(chatId);
+      this.storage.chatContext.put({ ...ctx, humanTakeoverOutcome: frozen });
+      if (ctx.delegation !== undefined) {
+        this.#discardPendingTextCalls(chatId);
+      }
+    }
+  }
+
+  // Mark a chat-delegated worker closed against late-arriving automated peer messages (leaving
+  // explicit human sendChatMessage untouched).
+  #closeDelegatedChat(chatId: number): void {
+    let ctx = this.storage.chatContext.get(chatId);
+    if (ctx?.delegation && !ctx.delegationClosed) {
+      this.storage.chatContext.put({ ...ctx, delegationClosed: true });
+    }
+  }
+
   // Stops the chat's running agent. Its queued steers are dropped: the client that stops puts them
-  // in its draft (see Overseer.stopAgent).
-  cancelAgent(chatId: number) {
+  // in its draft (see Overseer.stopAgent). Also closes delegated lanes against late peer wakes,
+  // discards pending automated text calls, and cascades to materialized chat-spawned child IDs.
+  cancelAgent(
+      chatId: number,
+      options?: {
+        preserveQueuedSteers?: boolean;
+        cascade?: boolean;
+        reason?: string;
+        discardAllPendingCalls?: boolean;
+      }) {
+    this.#stagedDelegations.delete(chatId);
+    this.#clearDelegatedRetry(chatId);
     let meta = this.storage.chatMeta.get(chatId);
-    if (meta?.queuedSteers) {
+    let hadPendingCalls = this.hasPendingAgentCalls(chatId);
+    let hadActiveOrPausedTurn = meta?.activeAgent !== undefined ||
+        this.storage.activeAgents.get(chatId) !== undefined;
+    // Stopping a manual `/compact` maintenance turn must abort compaction without closing an
+    // already-settled delegation or marking the completed automated task as stopped.
+    let cancellingCompaction = hadActiveOrPausedTurn &&
+        isCompactionTurn(this.storage.chats.list({ prefix: chatKeyPrefix(chatId), reverse: true }));
+    let hadTaskTurn = hadActiveOrPausedTurn && !cancellingCompaction;
+    // Close a delegated lane only when it actually had unfinished task work (active, paused, or
+    // queued) so lanes that already settled before Stop retain their completed outcome.
+    if (hadTaskTurn || hadPendingCalls) {
+      this.#closeDelegatedChat(chatId);
+    }
+    let discardedCallCount = options?.discardAllPendingCalls
+        ? this.discardPendingCalls(chatId)
+        : this.#discardPendingTextCalls(chatId);
+    if (!options?.preserveQueuedSteers && meta?.queuedSteers) {
       delete meta.queuedSteers;
       meta.lastActive = this.getChatTimestamp();
       this.storage.chatMeta.put(meta);
@@ -10536,14 +11379,32 @@ class OverseerImpl implements AgentHooks {
     // restart recovery clears any busy marker left without an execution row.
     this.storage.activeAgents.delete(chatId);
     this.#resumeErrors.delete(chatId);
-    // End the turn's decision segment, so approving one of its cards later doesn't resume it. The
-    // boundary tells the model nothing: Continue reruns the turn on the same history, and a new
-    // request arrives as its own prompt.
-    let author = this.storage.chatMeta.get(chatId)?.activeAgent ?? this.#decisionWait(chatId)?.agent;
+    // End the turn's decision segment only when a turn is actually being cancelled or a decision
+    // is still pending without an already-recorded denial; an already-denied idle chat must keep
+    // its denied decision visible.
+    let pendingDecision = this.#decisionWait(chatId);
+    let author = hadTaskTurn
+        ? (this.storage.chatMeta.get(chatId)?.activeAgent ?? pendingDecision?.agent)
+        : (pendingDecision?.pending && !pendingDecision.denied ? pendingDecision.agent : undefined);
     if (author) this.addChatMessages(chatId, author, [{type: "agentNudge"}]);
+    // Record an explicit stop boundary on spawned chats so getOutcome() reports "stopped" when
+    // stopping an active, decision-paused, or discarded queued task.
+    if (hadTaskTurn || discardedCallCount > 0) {
+      let stopBoundary = author
+          ? Math.max(0, this.nextChatSequencePeek(chatId) - 1)
+          : this.nextChatSequencePeek(chatId);
+      this.recordSpawnedStopBoundary(chatId, {
+        stopBoundary,
+        advanceTaskSeq: !hadTaskTurn && discardedCallCount > 0,
+      });
+    }
+
     let ctx = this.#liveChats.get(chatId);
-    if (ctx) {
-      ctx.cancelController.abort(new Error("User requested to stop agent."));
+    if (ctx && !ctx.cancelController.signal.aborted) {
+      if (options?.reason !== undefined) {
+        ctx.stopMessage = options.reason;
+      }
+      ctx.cancelController.abort(new Error(options?.reason ?? "User requested to stop agent."));
     }
     // A retryable lookup has already released its task to the alarm, so no finally is left to
     // clear the busy marker. Stop must finish that handoff synchronously too.
@@ -10557,6 +11418,119 @@ class OverseerImpl implements AgentHooks {
       this.#updateAlarm();
       this.#finishAgentTurn(chatId);
     }
+    this.#notifySubagentWaiters(chatId);
+    if (options?.cascade !== false) {
+      // Materialize child IDs before recursing so nested KV listings never overlap in typed-storage.
+      let childIds = Array.from(
+          this.storage.chatMeta.byListing.get(chatListingParentKey(chatId)),
+          child => child.id);
+      for (let childId of childIds) {
+        // Leave any child lane that a human took over, is compacting, or queued a human steer in
+        // for that lane's own Stop button, while still discarding any queued automated peer work
+        // and closing the delegated lane if unfinished peer work was queued.
+        if (this.isHumanProtectedFromRemoteStop(childId)) {
+          this.stopProtectedQueuedWork(childId, {
+            discardAllPendingCalls: false,
+            closeDelegation: true,
+          });
+          continue;
+        }
+        this.cancelAgent(childId, options);
+      }
+    }
+  }
+
+  // Record an explicit stop boundary on a spawned chat so getOutcome() reports "stopped" instead
+  // of leaking a prior finished task's reply. Freezes any pre-upgrade legacy human takeover before
+  // advancing lastAutomatedTaskSeq so legacy protection cannot be bypassed.
+  recordSpawnedStopBoundary(
+      chatId: number,
+      opts: { stopBoundary: number; advanceTaskSeq: boolean }): void {
+    let agentCtx = this.storage.chatContext.get(chatId);
+    if (!agentCtx || (!agentCtx.spawnerConfig && !agentCtx.delegation)) return;
+    let advancingTaskSeq = opts.advanceTaskSeq && agentCtx.spawnerConfig !== undefined;
+    let legacyTakeover = agentCtx.humanTakeoverOutcome;
+    if (advancingTaskSeq && legacyTakeover === undefined &&
+        agentCtx.lastAutomatedTaskSeq === undefined) {
+      let preUpgradeHumanSeq = findLegacyHumanTakeoverSeq(this.storage, chatId);
+      if (preUpgradeHumanSeq !== undefined) {
+        legacyTakeover = {
+          frozenAtSeq: preUpgradeHumanSeq,
+          outcome: deriveSpawnedAgentOutcome(this.storage, chatId, undefined).outcome,
+        };
+      }
+    }
+    let nextTaskSeq = advancingTaskSeq ? opts.stopBoundary : agentCtx.lastAutomatedTaskSeq;
+    this.storage.chatContext.put({
+      ...agentCtx,
+      ...(legacyTakeover !== undefined ? { humanTakeoverOutcome: legacyTakeover } : {}),
+      ...(nextTaskSeq !== undefined ? { lastAutomatedTaskSeq: nextTaskSeq } : {}),
+      stoppedAtSeq: opts.stopBoundary,
+    });
+  }
+
+  // Discard queued automated work on a human-protected chat (e.g. human `/compact`, human turn, or
+  // queued human steers) without cancelling the human work or altering a frozen takeover outcome.
+  stopProtectedQueuedWork(
+      chatId: number,
+      opts: { discardAllPendingCalls: boolean; closeDelegation: boolean }): void {
+    let discarded = opts.discardAllPendingCalls
+        ? this.discardPendingCalls(chatId)
+        : this.#discardPendingTextCalls(chatId);
+    if (discarded === 0) return;
+    if (opts.closeDelegation) {
+      this.#closeDelegatedChat(chatId);
+    }
+    if (this.storage.chatContext.get(chatId)?.humanTakeoverOutcome === undefined) {
+      this.recordSpawnedStopBoundary(chatId, {
+        stopBoundary: this.nextChatSequencePeek(chatId),
+        advanceTaskSeq: true,
+      });
+    }
+    this.#notifySubagentWaiters(chatId);
+  }
+
+  // Shared guard for remote stop paths (parent Stop cascade and persistent SpawnedAgent.stop()):
+  // protects human-initiated turns, human `/compact` turns, and queued human steers. For
+  // chat-delegated lanes, takeover ends delegation permanently; for persistent Gadget spawner
+  // chats, a later Gadget-initiated turn (`active.initiator.type !== "user"`) remains stoppable
+  // unless human steers are queued.
+  isHumanProtectedFromRemoteStop(chatId: number): boolean {
+    let meta = this.storage.chatMeta.get(chatId);
+    let ctx = this.storage.chatContext.get(chatId);
+    let active = this.storage.activeAgents.get(chatId);
+    if (meta?.queuedSteers?.some(steer => steer.author.type === "user")) return true;
+    if (active !== undefined &&
+        isCompactionTurn(this.storage.chats.list({ prefix: chatKeyPrefix(chatId), reverse: true }))) {
+      return true;
+    }
+    if (ctx?.spawnerConfig !== undefined) {
+      if (active !== undefined) {
+        if (active.initiator.type === "user") return true;
+        // A late human steer promoted into a successor prompt by `#finishAgentTurn` inherits the
+        // previous Gadget initiator for model/billing authority, so check the latest turn boundary.
+        for (let msg of this.storage.chats.list({ prefix: chatKeyPrefix(chatId), reverse: true })) {
+          if (msg.type === "agentCallback") return false;
+          // Automated approval-resumption nudges do not change turn ownership; only a
+          // human-authored Retry/Continue nudge establishes human ownership.
+          if (msg.type === "agentNudge") {
+            if (msg.author.type === "user") return true;
+            continue;
+          }
+          if (isTurnPrompt(msg)) {
+            return msg.author.type === "user" &&
+                (msg.type !== "message" || msg.fromAgent === undefined);
+          }
+        }
+
+        return false;
+      }
+      return ctx.humanTakeoverOutcome !== undefined ||
+          findLegacyHumanTakeoverSeq(this.storage, chatId) !== undefined;
+    }
+
+    return ctx?.humanTakeoverOutcome !== undefined ||
+        findLegacyHumanTakeoverSeq(this.storage, chatId) !== undefined;
   }
 
   // AgentHooks.takeSteers: logs each queued steer at the step boundary where the agent reads it,
@@ -10565,10 +11539,62 @@ class OverseerImpl implements AgentHooks {
   // starts (see prepareChatBindings), so they wait for this one to end, as steers it never read
   // (see #finishAgentTurn).
   takeSteers(chatId: number, holds: (id: WorkpieceId) => boolean): Steer[] {
+    let result: Steer[] = [];
     let meta = this.storage.chatMeta.get(chatId);
-    if (!meta?.queuedSteers) return [];
-    let waiting = meta.queuedSteers.findIndex(({focus}) => focus && !holds(focus.gadgetId));
-    return waiting === 0 ? [] : this.#logQueuedSteers(meta, true, waiting < 0 ? undefined : waiting);
+    if (meta?.queuedSteers) {
+      let waiting = meta.queuedSteers.findIndex(({focus}) => focus && !holds(focus.gadgetId));
+      if (waiting !== 0) {
+        result.push(...this.#logQueuedSteers(meta, true, waiting < 0 ? undefined : waiting));
+      }
+    }
+
+    // Drain any queued automated text messages at this step boundary as steered non-boundary
+    // messages (leaving human queuedSteers untouched and preserving compaction/decision rules).
+    let pendingTexts = [...this.storage.pendingAgentCalls.list({prefix: chatKeyPrefix(chatId)})]
+        .filter(isTextPendingCall);
+    if (pendingTexts.length > 0 && meta) {
+      let chatCtx = this.storage.chatContext.get(chatId);
+      let delegatedTakenOver = chatCtx?.delegation !== undefined &&
+          chatCtx.humanTakeoverOutcome !== undefined;
+      let active = this.storage.activeAgents.get(chatId);
+      let fallbackProfileId = chatCtx?.delegation?.initiatorProfileId ??
+          active?.initiator.id ?? "agent";
+      for (let entry of pendingTexts) {
+        // Drop delegated peer messages once a human has taken over this delegated lane.
+        if (delegatedTakenOver &&
+            (entry.senderKind === "agent" || entry.delegationId !== undefined)) {
+          this.storage.pendingAgentCalls.deleteRecord(entry);
+          continue;
+        }
+        let fromAgent: AgentMessageOrigin = {
+          ...(entry.senderChatId !== undefined ? { chatId: entry.senderChatId } : {}),
+          label: entry.senderLabel,
+          ...(entry.sentAt !== undefined ? { sentAt: entry.sentAt } : {}),
+        };
+        let author: AiChatAuthorInfo = {
+          type: "gadget",
+          id: fallbackProfileId,
+          name: entry.senderLabel,
+        };
+        this.storage.chats.put({
+          chatId,
+          sequence: this.nextChatSequence(chatId),
+          timestamp: this.getChatTimestamp(),
+          author,
+          type: "message",
+          message: entry.text,
+          steered: true,
+          fromAgent,
+        });
+        this.storage.pendingAgentCalls.deleteRecord(entry);
+        result.push({ text: entry.text, fromAgent });
+      }
+      meta.lastActive = this.getChatTimestamp();
+      this.storage.chatMeta.put(meta);
+      this.#updateAlarm();
+      this.#notifySubagentWaiters(chatId);
+    }
+    return result;
   }
 
   // Moves the chat's queued steers, or the first `count` of them, into its log as user messages,
@@ -10622,6 +11648,9 @@ class OverseerImpl implements AgentHooks {
           `* \`${envName}.rpc\` is an RPC stub that points at the main Durable Object instance ` +
           `of the Gadget. Calling a method on the stub invokes the same-named method on the ` +
           `class exported by the Gadget's server.js (read that file to learn the API it offers).\n` +
+          `* \`${envName}.code.snapshot()\` returns an immutable read-only snapshot handle of ` +
+          `this Gadget's current files (pass it in \`grants\` to \`env.AGENTS\` so review agents ` +
+          `can read files without live Gadget RPC access).\n` +
           `* \`${envName}.exports\` exports the Gadget as a file. It implements the ` +
           `\`GadgetExports\` interface as defined below:\n` +
           `\n` +
@@ -10989,7 +12018,7 @@ class OverseerImpl implements AgentHooks {
           event: "agent.run.finished", outcome: "stopped",
           durationMs: Date.now() - startedAt,
         });
-        failure = {message: "The user stopped the agent.", code: "stopped"};
+        failure = {message: liveChat.stopMessage ?? "The user stopped the agent.", code: "stopped"};
         return;
       }
       // A failed model request surfaces as AgentTurnError (pi reports provider failures as data;
@@ -11060,6 +12089,7 @@ class OverseerImpl implements AgentHooks {
           // The gadgets the turn invoked leave the chat's branch, unless something else keeps them
           // there (see branchGadgetIds); the metadata put below says so.
           this.#invokedGadgets.delete(chatId);
+          this.#stagedDelegations.delete(chatId);
           let meta = this.storage.chatMeta.get(chatId);
           if (meta) {
             delete meta.activeAgent;
@@ -11074,6 +12104,10 @@ class OverseerImpl implements AgentHooks {
             this.addChatMessages(chatId, initiator, [{type: "agentNudge"}]);
           }
           let wait = this.#decisionWait(chatId);
+          if (wait?.denied) {
+            this.#closeDelegatedChat(chatId);
+            this.#discardPendingTextCalls(chatId);
+          }
           this.#unregisterRunningAgent(chatId,
               finished && !liveChat.cancelController.signal.aborted && !!meta && !!wait && !wait.denied);
 
@@ -11102,7 +12136,7 @@ class OverseerImpl implements AgentHooks {
     if (!this.ownerId) throw new Error("Workspace has been deleted.");
 
     let meta = this.storage.chatMeta.get(chatId);
-    if (!meta) throw new Error("No such chatId: " + chatId);
+    if (!meta || this.#deletingChats.has(chatId)) throw new Error("No such chatId: " + chatId);
 
     let callId = this.storage.nextAgentCallId.get();
     try {
@@ -11131,10 +12165,61 @@ class OverseerImpl implements AgentHooks {
     // deliver it should the DO die first (see #agentKeepAliveTime).
     this.#updateAlarm();
 
-    // If the agent is running, we can't append to its chat now (that would confuse the turn in
-    // progress); its turn delivers the call when it ends. Likewise a message being prepared:
-    // the reservation's release delivers it. Otherwise deliver it now.
-    if (!meta.activeAgent && !this.isPreparingChatMessage(chatId)) {
+    this.#notifySubagentWaiters(chatId);
+    if (this.hasRunnablePendingAgentCalls(chatId)) {
+      this.drainPendingAgentCalls(chatId);
+    }
+  }
+
+  // Enqueue a plain text message for a spawned agent (called by SpawnedAgent.sendMessage and
+  // AgentMessageSender.sendMessage). Running agents drain it at their next step boundary via
+  // takeSteers; paused agents keep it parked until the decision resolves; idle agents wake.
+  deliverAgentTextMessage(
+      chatId: number,
+      text: string,
+      opts: {
+        senderKind: "agent" | "gadget";
+        senderChatId?: number;
+        senderLabel: string;
+        delegationId?: string;
+        initiatorUserId: string;
+        initiatorModelId: string | null;
+      }): void {
+    if (!this.ownerId) throw new Error("Workspace has been deleted.");
+    let meta = this.storage.chatMeta.get(chatId);
+    if (!meta || this.#deletingChats.has(chatId)) {
+      throw new Error("This agent's chat has been deleted.");
+    }
+    let ctx = this.storage.chatContext.get(chatId);
+    if (ctx?.delegationClosed === true) {
+      throw new Error("This delegated agent has been stopped.");
+    }
+    // End delegated peer delivery at human takeover so incoming peer messages cannot wake or
+    // steer a human-owned delegated chat on its original model.
+    if (ctx?.delegation !== undefined && ctx.humanTakeoverOutcome !== undefined &&
+        (opts.senderKind === "agent" || opts.delegationId !== undefined)) {
+      return;
+    }
+
+    let callId = this.storage.nextAgentCallId.get();
+    this.storage.pendingAgentCalls.put({
+      kind: "text",
+      chatId,
+      callId,
+      text,
+      senderKind: opts.senderKind,
+      ...(opts.senderChatId !== undefined ? { senderChatId: opts.senderChatId } : {}),
+      senderLabel: opts.senderLabel,
+      sentAt: this.getChatTimestamp(),
+      ...(opts.delegationId !== undefined ? { delegationId: opts.delegationId } : {}),
+      initiatorUserId: ctx?.delegation?.initiatorUserId ?? opts.initiatorUserId,
+      initiatorModelId: ctx?.delegation?.initiatorModelId ?? opts.initiatorModelId,
+    });
+    this.storage.nextAgentCallId.put(callId + 1);
+    this.#updateAlarm();
+    this.#notifySubagentWaiters(chatId);
+
+    if (this.hasRunnablePendingAgentCalls(chatId)) {
       this.drainPendingAgentCalls(chatId);
     }
   }
@@ -11145,16 +12230,52 @@ class OverseerImpl implements AgentHooks {
         {prefix: chatKeyPrefix(chatId), limit: 1})).length > 0;
   }
 
-  // Drain every chat that has pending calls and no running turn (a running turn drains its own
-  // at its end). Called from the constructor (fire-and-forget, for wakes of any kind) and from the
-  // alarm handler (awaited, so the alarm's retry covers a failure).
+  // Whether this chat has queued calls that require durable alarm recovery across a DO reset
+  // (excludes chats paused on a persisted decision, but keeps an in-memory message preparation
+  // reservation covered by the backstop alarm).
+  hasDurablyRecoverablePendingCalls(chatId: number): boolean {
+    let meta = this.storage.chatMeta.get(chatId);
+    if (!meta || meta.activeAgent !== undefined) return false;
+    if (this.storage.activeAgents.get(chatId) !== undefined) return false;
+    return this.hasPendingAgentCalls(chatId);
+  }
+
+  // Whether this chat has queued calls eligible to start a turn immediately (neither active, nor
+  // paused on a user decision, nor fenced for deletion, nor currently preparing a human message).
+  hasRunnablePendingAgentCalls(chatId: number): boolean {
+    return !this.#deletingChats.has(chatId) &&
+        !this.isPreparingChatMessage(chatId) &&
+        this.hasDurablyRecoverablePendingCalls(chatId);
+  }
+
+  discardPendingCalls(
+      chatId: number,
+      predicate?: (record: PendingAgentCallRecord) => boolean): number {
+    let discarded = 0;
+    for (let record of this.storage.pendingAgentCalls.list({prefix: chatKeyPrefix(chatId)})) {
+      if (!predicate || predicate(record)) {
+        this.storage.pendingAgentCalls.deleteRecord(record);
+        discarded++;
+      }
+    }
+
+    if (discarded > 0) this.#updateAlarm();
+    return discarded;
+  }
+
+  #discardPendingTextCalls(chatId: number): number {
+    return this.discardPendingCalls(chatId, isTextPendingCall);
+  }
+
+  // Drain every chat that has runnable pending calls (a running or paused turn drains its own
+  // once idle). Called from the constructor and from the alarm handler.
   drainAllPendingAgentCalls(): Promise<void> {
     let chatIds = new Set<number>();
     for (let record of this.storage.pendingAgentCalls.list()) {
       chatIds.add(record.chatId);
     }
     return Promise.all(Array.from(chatIds)
-        .filter(chatId => !this.#runningAgents.has(chatId))
+        .filter(chatId => !this.#runningAgents.has(chatId) && this.hasRunnablePendingAgentCalls(chatId))
         .map(chatId => this.drainPendingAgentCalls(chatId))).then(() => {});
   }
 
@@ -11177,7 +12298,12 @@ class OverseerImpl implements AgentHooks {
     let drain = this.#pendingCallDrains.get(chatId);
     if (!drain) {
       drain = this.#drainPendingAgentCalls(chatId)
-          .finally(() => this.#pendingCallDrains.delete(chatId));
+          .finally(() => {
+            this.#pendingCallDrains.delete(chatId);
+            // Notify waiters AFTER removing the single-flight drain so they never observe a
+            // stale hasQueuedWork === true after a terminal drain error.
+            this.#notifySubagentWaiters(chatId);
+          });
       this.#pendingCallDrains.set(chatId, drain);
     }
     return drain;
@@ -11186,67 +12312,180 @@ class OverseerImpl implements AgentHooks {
   async #drainPendingAgentCalls(chatId: number): Promise<void> {
     let author: AiChatAuthorInfo | undefined;
     try {
-      let [first] = Array.from(this.storage.pendingAgentCalls.list(
-          {prefix: chatKeyPrefix(chatId), limit: 1}));
-      if (!first) return;
-
-      // Resolve the model and profile from the initiator of the first call, so if several calls
-      // are delivered in one turn it is charged to that one. A model that can't be resolved
-      // (deleted since) is final: the calls are still appended, with an error in place of a turn,
-      // so a human sees them and the alarm isn't retrying forever. For that we need the profile
-      // alone; if even that fails, the user DO itself is the problem, which is transient -- the
-      // calls stay recorded and the alarm retries.
-      let user = this.wrapUserDo(this.users.get(this.users.idFromString(first.initiatorUserId)));
-      let userMeta: UserChatContext;
+      let first: PendingAgentCallRecord | undefined;
+      let userMeta: UserChatContext | undefined;
       let modelError: unknown;
-      try {
-        userMeta = await user.getChatContext(first.initiatorModelId);
-      } catch (err) {
-        if (first.initiatorModelId === null) throw err;  // nothing model-related to fall back from
-        modelError = err;
-        userMeta = await user.getChatContext(null);
-      }
-      author = this.gadgetAuthorFor(userMeta.profile);
+      let meta: AiChatMetadata | undefined;
+      let currentCtx: AiChatAgentContext | undefined;
+      let pendingCalls: PendingAgentCallRecord[] = [];
+      for (let resolvePass = 0; resolvePass < 4; resolvePass++) {
+        author = undefined;
+        let [head] = Array.from(this.storage.pendingAgentCalls.list(
+            {prefix: chatKeyPrefix(chatId), limit: 1}));
+        if (!head) return;
+        first = head;
 
-      // getChatContext() waits on the user's Durable Object. A user message may start an agent
-      // while that call is pending, so wait for message preparation to finish and then re-read
-      // chat state. If a turn is running now, its end drains the calls instead.
-      let preparation = this.waitForChatMessagePreparation(chatId);
-      while (preparation) {
-        await preparation;
-        preparation = this.waitForChatMessagePreparation(chatId);
+        // Resolve the model and profile from the initiator of the first call, so if several calls
+        // are delivered in one turn it is charged to that one. A model that can't be resolved
+        // (deleted since) is final: the calls are still appended, with an error in place of a turn,
+        // so a human sees them and the alarm isn't retrying forever. For that we need the profile
+        // alone; if even that fails, the user DO itself is the problem, which is transient -- the
+        // calls stay recorded and the alarm retries.
+        let initialCtx = this.storage.chatContext.get(chatId);
+        if (initialCtx?.delegationClosed === true) {
+          this.#discardPendingTextCalls(chatId);
+          return;
+        }
+        let effectiveInitiatorUserId =
+            initialCtx?.delegation?.initiatorUserId ?? first.initiatorUserId;
+        let effectiveModelId = initialCtx?.delegation?.initiatorModelId ?? first.initiatorModelId;
+
+        let rawUser = this.users.get(this.users.idFromString(effectiveInitiatorUserId));
+        let user = this.wrapUserDo(rawUser);
+        modelError = undefined;
+        try {
+          userMeta = await user.getChatContext(effectiveModelId);
+        } catch (err) {
+          if (effectiveModelId === null) throw err;  // nothing model-related to fall back from
+          modelError = err;
+          userMeta = await user.getChatContext(null);
+        }
+        // Reauthorize non-owner build access OUTSIDE the model-fallback try/catch so a build-access
+        // or observer refusal is handled as a terminal authorization denial rather than retried as
+        // a transient model or drain failure.
+        if (initialCtx?.delegation && this.ownerId && effectiveInitiatorUserId !== this.ownerId) {
+          let authorized = false;
+          try {
+            authorized = Boolean(await this.authorizeCollaborator(
+                userMeta.profile.id, rawUser, { requireBuild: true }));
+          } catch (authErr) {
+            if (shouldRetryAfterReset(authErr)) throw authErr;
+            this.logger.warn("delegated wake rejected: observer/build verification refused", {
+              event: "agent.delegated.wake.unauthorized", chatId, error: authErr,
+            });
+            this.#discardPendingTextCalls(chatId);
+            this.#closeDelegatedChat(chatId);
+            this.#notifySubagentWaiters(chatId);
+            return;
+          }
+          if (!authorized) {
+            this.logger.warn("delegated wake rejected: initiator lost build access", {
+              event: "agent.delegated.wake.unauthorized", chatId,
+            });
+            this.#discardPendingTextCalls(chatId);
+            this.#closeDelegatedChat(chatId);
+            this.#notifySubagentWaiters(chatId);
+            return;
+          }
+        }
+        author = this.gadgetAuthorFor(userMeta.profile);
+
+        // getChatContext() waits on the user's Durable Object. A user message may start an agent
+        // while that call is pending, so wait for message preparation to finish and then re-read
+        // chat state. If a turn is running now, its end drains the calls instead.
+        let preparation = this.waitForChatMessagePreparation(chatId);
+        while (preparation) {
+          await preparation;
+          preparation = this.waitForChatMessagePreparation(chatId);
+        }
+        meta = this.storage.chatMeta.get(chatId);
+        if (!meta || this.#deletingChats.has(chatId)) return;
+        if (meta.activeAgent || this.storage.activeAgents.get(chatId) !== undefined) return;
+        currentCtx = this.storage.chatContext.get(chatId);
+        if (currentCtx?.delegationClosed === true ||
+            (currentCtx?.delegation !== undefined &&
+             currentCtx.humanTakeoverOutcome !== undefined)) {
+          this.#discardPendingTextCalls(chatId);
+          return;
+        }
+
+        // Recheck that the queue head did not change while awaiting getChatContext() (e.g., Stop
+        // discarded a queued text entry leaving a callable RPC under a different user or model).
+        pendingCalls = Array.from(this.storage.pendingAgentCalls.list(
+            {prefix: chatKeyPrefix(chatId)}));
+        if (pendingCalls.length === 0) return;
+        if (pendingCalls[0]!.callId === first.callId) break;
+        if (resolvePass === 3) return;
       }
-      let meta = this.storage.chatMeta.get(chatId);
-      if (!meta) return;  // deleted meanwhile; deleteChat removed the calls too
-      if (meta.activeAgent) return;
+      if (!first || !userMeta || !meta || !author || pendingCalls.length === 0) return;
 
       // Move every recorded call into the chat log. No awaits from here to the turn start, so a
       // crash cannot leave a call half-delivered, and a call recorded after this point waits for
-      // the turn to end. Each call's arguments get an env name, unique in the chat's scope as of
-      // this point in the log, stamped on the message like capsule binding names are.
-      let initiatorUserId = first.initiatorUserId;
+      // the turn to end.
+      let initiatorUserId = currentCtx?.delegation?.initiatorUserId ?? first.initiatorUserId;
       let taken = this.chatScopeNames(chatId);
-      for (let call of Array.from(this.storage.pendingAgentCalls.list(
-          {prefix: chatKeyPrefix(chatId)}))) {
+      let drainedAny = false;
+      let latestSeq = 0;
+      for (let call of pendingCalls) {
         let sequence = this.nextChatSequence(chatId);
-        let bindingName = callArgsBindingName(call.methodName, name => taken.has(name));
-        taken.add(bindingName);
-        // The args go in a separate table (not sent to clients); they were already proven
-        // storable when they were recorded.
-        this.storage.agentCallbackArgs.put({ chatId, sequence, args: call.args });
-        this.storage.chats.put({
-          chatId,
-          sequence,
-          timestamp: this.getChatTimestamp(),
-          author,
+        latestSeq = sequence;
+        drainedAny = true;
+        if (isTextPendingCall(call)) {
+          let fromAgent: AgentMessageOrigin = {
+            ...(call.senderChatId !== undefined ? { chatId: call.senderChatId } : {}),
+            label: call.senderLabel,
+            ...(call.sentAt !== undefined ? { sentAt: call.sentAt } : {}),
+          };
+          let textAuthor: AiChatAuthorInfo = {
+            type: "gadget",
+            id: userMeta.profile.id,
+            name: call.senderLabel,
+          };
+          this.storage.chats.put({
+            chatId,
+            sequence,
+            timestamp: this.getChatTimestamp(),
+            author: textAuthor,
+            type: "message",
+            message: call.text,
+            fromAgent,
+          });
+        } else {
+          let bindingName = callArgsBindingName(call.methodName, name => taken.has(name));
+          taken.add(bindingName);
+          // The args go in a separate table (not sent to clients); they were already proven
+          // storable when they were recorded.
+          this.storage.agentCallbackArgs.put({ chatId, sequence, args: call.args });
+          this.storage.chats.put({
+            chatId,
+            sequence,
+            timestamp: this.getChatTimestamp(),
+            author,
 
-          type: "agentCallback",
-          methodName: call.methodName,
-          argsSummary: call.argsSummary,
-          bindingName,
-        });
+            type: "agentCallback",
+            methodName: call.methodName,
+            argsSummary: call.argsSummary,
+            bindingName,
+          });
+        }
         this.storage.pendingAgentCalls.deleteRecord(call);
       }
+      if (!drainedAny) return;
+      let ctx = this.getChatAgentContext(chatId);
+      // Preserve a pre-upgrade human takeover boundary (message OR Retry nudge) BEFORE setting
+      // lastAutomatedTaskSeq so a post-upgrade callback on a legacy spawner chat cannot disable
+      // the legacy scan and expose human-influenced replies via getOutcome(). Keep a delegated
+      // worker's original task start fixed across idle peer wakes so human takeover preserves
+      // turn-1 findings too.
+      let legacyTakeover: AiChatAgentContext["humanTakeoverOutcome"] | undefined;
+      if (findLegacyHumanTakeoverSeq(this.storage, chatId) !== undefined) {
+        let frozen = deriveSpawnedAgentOutcome(this.storage, chatId, undefined);
+        legacyTakeover = {
+          frozenAtSeq: frozen.sequence,
+          outcome: boundSpawnedAgentOutcome(frozen.outcome, MAX_TOOL_RESULT_CHARS),
+        };
+      }
+      let nextTaskSeq = ctx.delegation !== undefined && ctx.lastAutomatedTaskSeq !== undefined
+          ? ctx.lastAutomatedTaskSeq
+          : latestSeq;
+      let { stoppedAtSeq: _clearedStop, ...restCtx } = ctx;
+      this.storage.chatContext.put({
+        ...restCtx,
+        lastAutomatedTaskSeq: nextTaskSeq,
+        ...(legacyTakeover !== undefined ? { humanTakeoverOutcome: legacyTakeover } : {}),
+      });
+
+
 
       if (modelError !== undefined) {
         this.logger.error("model unavailable for pending agent calls", {
@@ -11254,18 +12493,37 @@ class OverseerImpl implements AgentHooks {
         });
         this.postAgentErrorMessage(chatId, author,
             `Could not start the agent to handle its call(s): ${stringifyError(modelError)}`);
+        this.#notifySubagentWaiters(chatId);
         return;
       }
       if (!userMeta.aiModel) {
         // The spawner has no model: the calls sit in the chat for a human to pick up.
+        this.#notifySubagentWaiters(chatId);
         return;
       }
 
+      this.#delegatedDrainAttempts.delete(chatId);
       meta.activeAgent = userMeta.aiModel.profile;
+      delete meta.lastTurnFailed;
       meta.lastActive = this.getChatTimestamp();
       this.storage.chatMeta.put(meta);
-      this.startAgent(chatId, userMeta.aiModel, author, initiatorUserId,
-                      /* callbackInitiated */ true);
+      if (currentCtx?.delegation) {
+        // Claim the durable ActiveAgentRecord and activate via #activateClaimedAgent so #resumeAgent
+        // holds the non-owner build-session lease through the entire woken inference turn.
+        let wakeRecord: ActiveAgentRecord = {
+          chatId,
+          initiatorUserId,
+          modelId: currentCtx.delegation.initiatorModelId,
+          initiator: userMeta.profile,
+          callbackInitiated: true,
+        };
+        this.storage.activeAgents.put(wakeRecord);
+        this.#activateClaimedAgent(wakeRecord);
+      } else {
+        this.startAgent(chatId, userMeta.aiModel, author, initiatorUserId,
+                        /* callbackInitiated */ true);
+      }
+      this.#notifySubagentWaiters(chatId);
     } catch (err) {
       this.logger.error("failed to deliver pending agent calls", {
         event: "agent.callback.start.failed", error: err, chatId,
@@ -11273,6 +12531,67 @@ class OverseerImpl implements AgentHooks {
       if (author) {
         this.postAgentErrorMessage(chatId, author,
             `Failed to start the agent to handle its pending call(s): ${stringifyError(err)}`);
+      } else if (this.storage.chatContext.get(chatId)?.delegation !== undefined) {
+        let attempt = (this.#delegatedDrainAttempts.get(chatId) ?? 0) + 1;
+        this.#delegatedDrainAttempts.set(chatId, attempt);
+        if (attempt < AGENT_RESUME_MAX_ATTEMPTS) {
+          this.#scheduleDelegatedRetry(chatId, attempt);
+        } else {
+          // Budget exhausted: materialize the pending text call(s) into the chat log before
+          // recording the terminal error so the failed wake is visible as a task event (even if a
+          // human ran `/compact` beforehand) and any waiting parent settles cleanly.
+          this.#delegatedDrainAttempts.delete(chatId);
+          let currentMeta = this.storage.chatMeta.get(chatId);
+          let ctx = this.storage.chatContext.get(chatId);
+          let delegation = ctx?.delegation;
+          if (!currentMeta || this.#deletingChats.has(chatId) ||
+              ctx?.delegationClosed === true || ctx?.humanTakeoverOutcome !== undefined) {
+            this.#discardPendingTextCalls(chatId);
+          } else if (currentMeta.activeAgent !== undefined ||
+              this.storage.activeAgents.get(chatId) !== undefined ||
+              this.waitForChatMessagePreparation(chatId) !== undefined) {
+            // A turn (such as live human `/compact`) or message preparation became active while
+            // the final lookup was in flight: leave queued calls for post-turn draining instead of
+            // appending a peer prompt and error inside the active turn.
+          } else {
+            let fallbackAuthor: AiChatAuthorInfo = {
+              type: "gadget",
+              id: delegation?.initiatorProfileId ?? "agent",
+              name: "Workspace",
+            };
+            let pendingTextCalls = Array.from(
+                this.storage.pendingAgentCalls.list({ prefix: chatKeyPrefix(chatId) }))
+                .filter(isTextPendingCall);
+            this.ctx.storage.transactionSync(() => {
+              for (let call of pendingTextCalls) {
+                let fromAgent: AgentMessageOrigin = {
+                  ...(call.senderChatId !== undefined ? { chatId: call.senderChatId } : {}),
+                  label: call.senderLabel,
+                  ...(call.sentAt !== undefined ? { sentAt: call.sentAt } : {}),
+                };
+                this.storage.chats.put({
+                  chatId,
+                  sequence: this.nextChatSequence(chatId),
+                  timestamp: this.getChatTimestamp(),
+                  author: {
+                    type: "gadget",
+                    id: fallbackAuthor.id,
+                    name: call.senderLabel,
+                  },
+                  type: "message",
+                  message: call.text,
+                  fromAgent,
+                });
+                this.storage.pendingAgentCalls.deleteRecord(call);
+              }
+              this.postAgentErrorMessage(
+                  chatId, fallbackAuthor,
+                  `Failed to wake delegated agent after ${AGENT_RESUME_MAX_ATTEMPTS} attempts: ${stringifyError(err)}`,
+                  "resume_exhausted");
+            });
+            this.#notifySubagentWaiters(chatId);
+          }
+        }
       }
     } finally {
       // The set of pending calls changed (or a turn started): recompute the alarm.
@@ -11446,6 +12765,12 @@ class OverseerImpl implements AgentHooks {
     }
     if (context.scratch !== undefined) taken.add(context.scratch.bindingName);
     taken.add(GIT_BINDING_NAME);
+    if (!context.spawnerConfig && !context.delegation) {
+      taken.add(AGENTS_BINDING_NAME);
+    }
+    for (let peerName of Object.keys(context.peerSenders ?? {})) {
+      taken.add(peerName);
+    }
     for (let msg of chatMessages ?? this.storage.chats.list({prefix: chatKeyPrefix(chatId)})) {
       if (msg.type === "message") {
         for (let capsule of msg.capsules ?? []) {
@@ -11623,11 +12948,18 @@ class OverseerImpl implements AgentHooks {
       // gadget binding in the default list, or an old spawner's frozen env -- so such an entry is
       // renamed rather than dropped, keeping its target reachable. (A chat seeded before the
       // reservation keeps its GIT binding: a seed entry is never renamed.)
-      let isSeedNameTaken = (name: string) => name in seed || name === GIT_BINDING_NAME;
-      if (GIT_BINDING_NAME in seed) {
-        let target = seed[GIT_BINDING_NAME];
-        delete seed[GIT_BINDING_NAME];
-        seed[fallbackBindingName(GIT_BINDING_NAME, isSeedNameTaken)] = target;
+      let reserveAgents = !context.spawnerConfig && !context.delegation;
+      let peerNames = new Set(Object.keys(context.peerSenders ?? {}));
+      let isSeedNameTaken = (name: string) =>
+          name in seed || name === GIT_BINDING_NAME ||
+          (reserveAgents && name === AGENTS_BINDING_NAME) ||
+          peerNames.has(name);
+      for (let reserved of [GIT_BINDING_NAME, ...(reserveAgents ? [AGENTS_BINDING_NAME] : []), ...peerNames]) {
+        if (reserved in seed) {
+          let target = seed[reserved];
+          delete seed[reserved];
+          seed[fallbackBindingName(reserved, isSeedNameTaken)] = target;
+        }
       }
 
       // Fold the ambient resources into the seed, each named by its gatekeeper's suggested
@@ -11658,7 +12990,13 @@ class OverseerImpl implements AgentHooks {
     //   logic into one place. Ideally, there shouldn't be logic outside of agent.ts that is
     //   interpreting tool semantics at all (though making that true will require more refactoring
     //   than just this).
-    let taken = new Set([...Object.keys(seedMap), GIT_BINDING_NAME]);  // (see chatScopeNames)
+    let taken = new Set([
+      ...Object.keys(seedMap),
+      GIT_BINDING_NAME,
+      ...(!context.spawnerConfig && !context.delegation ? [AGENTS_BINDING_NAME] : []),
+      ...Object.keys(context.peerSenders ?? {}),
+    ]);  // (see chatScopeNames)
+
     let nameByTarget = new Map<WorkpieceId, string>();
     for (let [name, target] of Object.entries(seedMap)) {
       if (!nameByTarget.has(target)) nameByTarget.set(target, name);
@@ -11744,7 +13082,7 @@ class OverseerImpl implements AgentHooks {
     // system prompt keeps the list the chat started with; the agent learns of the new resource from
     // a "catalogChange" message instead (see agent.ts). A spawned chat takes in none (see
     // #gadgetReach).
-    if (!context.spawnerConfig) {
+    if (!context.spawnerConfig && !context.delegation) {
       let known = new Set(ambientIds);
       let gained = [...this.storage.gatekeepers.list()]
           .filter(gk => gk.creationSpec.type === "ambient" && !known.has(gk.id))
@@ -11883,8 +13221,8 @@ class OverseerImpl implements AgentHooks {
         result.push({name, target, title: gadget.title, isGadget: true});
         continue;
       }
-      if (gadget?.type === "worktree" &&
-          context.scratch?.worktreeId === gadget.id && gadget.chatId === chatId) {
+      if (gadget?.type === "worktree" && gadget.chatId === chatId &&
+          (context.scratch?.worktreeId === gadget.id || gadget.readOnly === true)) {
         result.push({name, target, title: gadget.title, isGadget: false});
         continue;
       }
@@ -11902,11 +13240,16 @@ class OverseerImpl implements AgentHooks {
       dirty = true;
     }
     if (dirty) {
-      // The work above is async, so the chat could have been deleted meanwhile. Don't resurrect
-      // its per-chat storage: deleteChat is the single cleanup point (see its comment) and
-      // removes chatMeta, so a missing chatMeta means the chat is gone.
+      // The work above is async, so the chat could have been deleted meanwhile. Merge only
+      // binding-owned fields onto a fresh read so concurrent delegation/outcome updates survive.
       if (this.storage.chatMeta.get(chatId)) {
-        this.storage.chatContext.put(context);
+        let fresh = this.getChatAgentContext(chatId);
+        this.storage.chatContext.put({
+          ...fresh,
+          alwaysAvailableCapsuleIds: context.alwaysAvailableCapsuleIds,
+          bindings: context.bindings,
+          alwaysAvailableResources: context.alwaysAvailableResources,
+        });
       }
     }
 
@@ -12774,7 +14117,8 @@ class OverseerImpl implements AgentHooks {
                         initiator: AiChatAuthorInfo, initiatorModelId: string,
                         bindings: Record<string, ChatBindingEntry>,
                         onOutputText?: (delta: string) => void,
-                        worktreeTurn?: WorktreeTurnAccess, stopSignal?: AbortSignal)
+                        worktreeTurn?: WorktreeTurnAccess, stopSignal?: AbortSignal,
+                        observeHead?: (gadgetId: WorkpieceId) => string | undefined)
       : Promise<string> {
     let bytes = new Uint8Array(16);
     crypto.getRandomValues(bytes);
@@ -12842,20 +14186,52 @@ class OverseerImpl implements AgentHooks {
       // First check the code actually starts up. Treat startup errors as total failures.
       await entrypoint.verify();
 
-      // Create the `self` magic object that allows executed code to call back into this
-      // chat thread. Uses the initiator's user ID for model resolution on callbacks.
-      let selfStub = this.ctx.exports.AgentSelfLoopback({props: {
-        overseerId: this.ctx.id.toString(),
-        chatId,
-        initiatorUserId: this.users.idFromName(initiator.id).toString(),
-        initiatorModelId,
-      }});
+      let chatCtx = this.getChatAgentContext(chatId);
+      let isDelegated = chatCtx.delegation !== undefined;
+      // Omit `self` on chat-delegated workers so they cannot export persistent model authority to
+      // a Gadget. Existing regular chats and Gadget spawner runs keep `self` unchanged.
+      let selfStub = isDelegated
+          ? undefined
+          : this.ctx.exports.AgentSelfLoopback({props: {
+            overseerId: this.ctx.id.toString(),
+            chatId,
+            initiatorUserId: this.users.idFromName(initiator.id).toString(),
+            initiatorModelId,
+          }});
+
+      // Mint opaque execution-scoped grant tokens for transferable gatekeeper bindings in env.
+      // Plain object (not Object.create(null)) so Workers RPC structured clone accepts it.
+      let grantTokens: Record<string, string> = {};
+      let liveGrants = new Map<string, ResolvedGrantDescriptor>();
+      // Preserve an existing AGENTS binding on legacy chats (matching env.GIT's convention).
+    let canSpawn = !chatCtx.spawnerConfig && !isDelegated && !(AGENTS_BINDING_NAME in bindings);
+
+      if (canSpawn) {
+        for (let [bindingName, entry] of Object.entries(bindings)) {
+          if (entry.type === "workpiece" && this.storage.gatekeepers.get(entry.id) &&
+              this.gatekeeperUsable(entry.id)) {
+            let token = crypto.randomUUID();
+            grantTokens[bindingName] = token;
+            liveGrants.set(token, { kind: "gatekeeper", gatekeeperId: entry.id });
+          }
+        }
+      }
+      // Do not mount delegated peer senders once a human has taken over the lane.
+      let peerNames = chatCtx.delegation !== undefined && chatCtx.humanTakeoverOutcome !== undefined
+          ? []
+          : Object.keys(chatCtx.peerSenders ?? {});
+      let delegator = new CodeModeDelegatorImpl(
+          this, chatId, executionId, bindings, liveGrants, canSpawn, observeHead);
+      let delegatorMeta: CodeModeDelegatorMeta = { grantTokens, canSpawn, peerNames };
 
       let error: string | undefined;
       try {
-        // The forger is a transient stub argument, so the capability to forge persistent
-        // gadget-restore stubs lives exactly as long as this run() call.
-        await entrypoint.run(selfStub, new RestoreForgerImpl(this, chatId, bindings));
+        // The forger and delegator are transient stub arguments scoped strictly to this run().
+        await entrypoint.run(
+            selfStub,
+            new RestoreForgerImpl(this, chatId, bindings),
+            delegator,
+            delegatorMeta);
       } catch (err) {
         if (err instanceof Error && err.stack) {
           error = err.stack;
@@ -12882,8 +14258,16 @@ class OverseerImpl implements AgentHooks {
 
       if (error !== undefined) {
         log += `\n\nUncaught exception: ${error}`;
-      } else if (log === "") {
-        log = "(function succeeded with no output)";
+      } else {
+        // Merge resolved delegation effects into the step buffer ONLY after the entire executeCode
+        // invocation (including trace/log collection) succeeded cleanly.
+        let resolvedBatch = delegator.consumeResolvedBatch();
+        if (resolvedBatch) {
+          this.mergeStagedDelegationBatch(chatId, resolvedBatch);
+        }
+        if (log === "") {
+          log = "(function succeeded with no output)";
+        }
       }
       // Tell the agent which files a command's result was merged into with conflicts (see
       // WorktreeCommand.submit), naming each worktree as its file tools do.
@@ -12950,7 +14334,9 @@ class OverseerImpl implements AgentHooks {
   // just as a prompt/callback or built-in /compact is the boundary for a new turn. Check connections
   // AND actions together: accepting one kind must not bypass an unanswered request of the other kind.
   // `request` is the latest of the requests still pending.
-  #decisionWait(chatId: number) {
+  #decisionWait(
+      chatId: number,
+      options?: { minSequence?: number; ignoreCompaction?: boolean }) {
     let actionIds: number[] = [];
     let requestIds: string[] = [];
     let connections = false;
@@ -12960,7 +14346,14 @@ class OverseerImpl implements AgentHooks {
     let steered = false;
     let agent: AiChatAuthorInfo | undefined;
     let request: Extract<StoredChatMessage, {type: "connectionRequest" | "webFetchRequest"}> | undefined;
+    let minSequence = options?.minSequence ?? 0;
+    let ignoreCompaction = options?.ignoreCompaction === true;
     for (let msg of this.storage.chats.list({prefix: chatKeyPrefix(chatId), reverse: true})) {
+      if (msg.sequence < minSequence) break;
+      if (ignoreCompaction && msg.type === "slashCommand" &&
+          msg.request.id.builtin && msg.request.id.commandId === "compact") {
+        continue;
+      }
       if (isDecisionBoundary(msg)) break;
       // Null means a committed final response, not an interrupted segment to run again.
       // It also consumed any earlier inline approvals without suspending. A steer the agent read
@@ -13011,6 +14404,7 @@ class OverseerImpl implements AgentHooks {
   // which says what it waits on. The callers that pass no decision are only checking whether a turn
   // can go on, which changes neither.
   resumeAgentAfterDecision(chatId: number, decisionId?: number | string): void {
+    if (this.#deletingChats.has(chatId)) return;
     let meta = this.storage.chatMeta.get(chatId);
     if (meta?.activeAgent) return; // Teardown rechecks after releasing this execution.
     let staysStopped = () => {
@@ -13028,10 +14422,24 @@ class OverseerImpl implements AgentHooks {
         ? wait.actionIds.includes(decisionId) : wait.requestIds.includes(decisionId))) return;
     if (!meta || !wait || wait.denied) {
       this.storage.activeAgents.delete(chatId);
+      if (wait?.denied) {
+        this.#closeDelegatedChat(chatId);
+        this.#discardPendingTextCalls(chatId);
+      }
+      this.#updateAlarm();
+      this.#notifySubagentWaiters(chatId);
       staysStopped();
+      // Preserve existing callable-agent behavior: if a non-text RPC call was parked behind a
+      // paused decision that was then denied, drain it now instead of stranding it.
+      if (meta && this.hasRunnablePendingAgentCalls(chatId)) {
+        void this.drainPendingAgentCalls(chatId);
+      }
       return;
     }
-    if (wait.pending) return; // Still waiting, as the metadata already says.
+    if (wait.pending) {
+      this.#notifySubagentWaiters(chatId);
+      return; // Still waiting, as the metadata already says.
+    }
     if (this.isPreparingChatMessage(chatId)) {
       staysStopped();
       return;
@@ -13046,8 +14454,341 @@ class OverseerImpl implements AgentHooks {
     delete meta.lastTurnFailed;
     meta.lastActive = this.getChatTimestamp();
     this.storage.chatMeta.put(meta);
-    this.#registerRunningAgent(chatId);
-    this.#resumeAgent(record, this.#getLiveChat(chatId));
+    this.#activateClaimedAgent(record);
+    this.#notifySubagentWaiters(chatId);
+  }
+
+  // Snapshot the caller-visible files of one Gadget binding in `bindings` as an immutable Git
+  // commit OID (pinned/provisional chat edits if present, including an intentionally emptied
+  // working tree; otherwise mainline head).
+  async snapshotGadgetForCodeMode(
+      chatId: number,
+      bindings: Record<string, ChatBindingEntry>,
+      bindingName: string,
+      observeHead?: (gadgetId: WorkpieceId) => string | undefined)
+      : Promise<{ gadgetId: WorkpieceId; gadgetTitle: string; commitId: string }> {
+    let entry = bindings[bindingName];
+    if (entry?.type !== "workpiece") {
+      throw new Error(`Binding ${JSON.stringify(bindingName)} is not a Gadget.`);
+    }
+    let record = this.storage.gadgets.get(entry.id);
+    if (record?.type !== "gadget") {
+      throw new Error(`Binding ${JSON.stringify(bindingName)} is not a Gadget.`);
+    }
+    let meta = this.getChatMetaOrThrow(chatId);
+    let pinned = this.chatCodeBase(meta).pins.some(pin => pin.gadgetId === record.id);
+    let snapshotCommitOptions = {
+      message: `Snapshot of ${record.title}`,
+      timestamp: this.getChatTimestamp(),
+      author: { name: "Cloudflare OS", email: "system@cloudflare-os.local" },
+    };
+    // Always mint a parentless commit over only the selected tree so recipients holding `env.GIT`
+    // cannot walk ancestry to older versions or to a newer mainline commit on pinned chats.
+    let unpinnedHead = observeHead?.(record.id) ?? record.commitId;
+    if (!pinned && unpinnedHead !== undefined) {
+      let commitId = await this.gitCache.writeParentlessCommitFromCommit(
+          unpinnedHead, snapshotCommitOptions);
+      return { gadgetId: record.id, gadgetTitle: record.title, commitId };
+    }
+    let content = await this.getCurrentChatContent(chatId, meta);
+    let files = content.get(record.id);
+    if (files === undefined) {
+      if (!pinned && unpinnedHead !== undefined) {
+        let commitId = await this.gitCache.writeParentlessCommitFromCommit(
+            unpinnedHead, snapshotCommitOptions);
+        return { gadgetId: record.id, gadgetTitle: record.title, commitId };
+      }
+      files = new Map();
+    }
+
+    let commitId = await this.gitCache.writeFilesAsCommit(files, {
+      parents: [],
+      ...snapshotCommitOptions,
+    });
+    return { gadgetId: record.id, gadgetTitle: record.title, commitId };
+  }
+
+  // Validate and resolve a batch of chat-originated spawns and peer sends while the executeCode
+  // invocation is live, returning immutable kernel descriptors for merging only if executeCode
+  // succeeds cleanly.
+  resolveDelegationBatchFromExecution(
+      chatId: number,
+      liveGrants: ReadonlyMap<string, ResolvedGrantDescriptor>,
+      canSpawn: boolean,
+      raw: RawDelegationBatch): { batch: StagedDelegationBatch; summary: string } {
+    if (!raw || typeof raw !== "object" || !Array.isArray(raw.spawns) || !Array.isArray(raw.sends)) {
+      throw new Error("Invalid delegation batch.");
+    }
+    let spawns: StagedAgentSpawn[] = [];
+    if (raw.spawns.length > 0) {
+      if (!canSpawn) {
+        throw new Error("This chat cannot spawn additional agents via env.AGENTS.");
+      }
+      let declaredIds = new Set<number>();
+      for (let item of raw.spawns) {
+        if (!item || typeof item !== "object" ||
+            !Number.isInteger(item.provisionalId) || item.provisionalId <= 0) {
+          throw new Error("Each spawned agent requires a unique positive integer provisionalId.");
+        }
+        if (declaredIds.has(item.provisionalId)) {
+          throw new Error(`Duplicate provisionalId ${item.provisionalId} in delegation batch.`);
+        }
+        if (typeof item.title !== "string" || item.title.trim().length === 0) {
+          throw new Error("Each spawned agent requires a non-empty title string.");
+        }
+        if (typeof item.prompt !== "string" || item.prompt.trim().length === 0) {
+          throw new Error("Each spawned agent requires a non-empty prompt string.");
+        }
+        if (!item.grants || typeof item.grants !== "object" || Array.isArray(item.grants)) {
+          throw new Error("Each spawned agent requires a grants object.");
+        }
+        declaredIds.add(item.provisionalId);
+      }
+      for (let item of raw.spawns) {
+        let grants: Record<string, ResolvedGrantDescriptor> = {};
+        for (let [bindingName, rawGrant] of Object.entries(item.grants)) {
+          validateGrantBindingName(bindingName);
+          if (!rawGrant || typeof rawGrant !== "object") {
+            throw new Error(`Invalid grant descriptor for binding ${JSON.stringify(bindingName)}.`);
+          }
+          if (rawGrant.kind === "grantToken") {
+            let resolved = typeof rawGrant.token === "string"
+                ? liveGrants.get(rawGrant.token) : undefined;
+            if (!resolved) {
+              throw new Error(
+                  `Invalid or expired capability grant for binding ${JSON.stringify(bindingName)}.`);
+            }
+            grants[bindingName] = resolved;
+          } else if (rawGrant.kind === "provisionalSender") {
+            if (!Number.isInteger(rawGrant.provisionalId) || !declaredIds.has(rawGrant.provisionalId)) {
+              throw new Error(
+                  `Peer sender for binding ${JSON.stringify(bindingName)} refers to an agent ` +
+                  `that was never started with lane.start().`);
+            }
+            if (rawGrant.provisionalId === item.provisionalId) {
+              throw new Error(
+                  `Agent ${JSON.stringify(item.title)} cannot pass its own peer sender to itself.`);
+            }
+            grants[bindingName] = { kind: "provisionalSender", provisionalId: rawGrant.provisionalId };
+          } else {
+            throw new Error(`Unknown grant kind for binding ${JSON.stringify(bindingName)}.`);
+          }
+        }
+        spawns.push({
+          provisionalId: item.provisionalId,
+          title: item.title.trim(),
+          prompt: item.prompt,
+          grants,
+        });
+      }
+    }
+
+    let sends: StagedPeerSend[] = [];
+    if (raw.sends.length > 0) {
+      let peerSenders = this.getChatAgentContext(chatId).peerSenders ?? {};
+      for (let send of raw.sends) {
+        if (!send || typeof send !== "object" || typeof send.bindingName !== "string" ||
+            typeof send.text !== "string" || send.text.length === 0) {
+          throw new Error("Each peer send requires a bindingName and non-empty text string.");
+        }
+        let peer = peerSenders[send.bindingName];
+        if (!peer) {
+          throw new Error(`Unknown peer sender binding ${JSON.stringify(send.bindingName)}.`);
+        }
+        sends.push({
+          bindingName: send.bindingName,
+          targetChatId: peer.targetChatId,
+          targetLabel: peer.targetLabel,
+          delegationId: peer.delegationId,
+          text: send.text,
+        });
+      }
+    }
+
+    let parts: string[] = [];
+    if (spawns.length > 0) {
+      parts.push(
+          `Queued ${spawns.length} spawned agent(s): ` +
+          spawns.map(s => JSON.stringify(s.title)).join(", ") +
+          `. Call waitForAgents in your next step to collect their outcomes.`);
+    }
+    if (sends.length > 0) {
+      parts.push(
+          `Queued ${sends.length} peer message(s) to: ` +
+          [...new Set(sends.map(s => s.targetLabel))].map(l => JSON.stringify(l)).join(", ") + `.`);
+    }
+    return { batch: { spawns, sends }, summary: parts.join("\n") };
+  }
+
+  mergeStagedDelegationBatch(chatId: number, batch: StagedDelegationBatch): void {
+    let existing = this.#stagedDelegations.get(chatId);
+    if (!existing) {
+      this.#stagedDelegations.set(chatId, batch);
+      return;
+    }
+    let offset = existing.spawns.reduce((max, s) => Math.max(max, s.provisionalId), 0);
+    for (let spawn of batch.spawns) {
+      let shiftedGrants: Record<string, ResolvedGrantDescriptor> = {};
+      for (let [name, grant] of Object.entries(spawn.grants)) {
+        shiftedGrants[name] = grant.kind === "provisionalSender"
+            ? { kind: "provisionalSender", provisionalId: grant.provisionalId + offset }
+            : grant;
+      }
+      existing.spawns.push({
+        ...spawn,
+        provisionalId: spawn.provisionalId + offset,
+        grants: shiftedGrants,
+      });
+    }
+    existing.sends.push(...batch.sends);
+  }
+
+  hasUncommittedDelegationBatch(chatId: number): boolean {
+    let batch = this.#stagedDelegations.get(chatId);
+    return batch !== undefined && (batch.spawns.length > 0 || batch.sends.length > 0);
+  }
+
+  #decisionSummary(
+      chatId: number,
+      options?: { minSequence?: number; ignoreCompaction?: boolean }): DecisionSummary {
+    let wait = this.#decisionWait(chatId, options);
+    if (!wait) return wait;
+    let kind: "webFetch" | "action" | "connection" =
+        wait.connections ? "connection" : wait.actionIds.length > 0 ? "action" : "webFetch";
+    return { kind, pending: wait.pending, denied: wait.denied };
+  }
+
+  getSpawnedAgentOutcome(chatId: number, afterSeq?: number)
+      : { outcome: SpawnedAgentOutcome; sequence: number } {
+    let ctx = this.storage.chatContext.get(chatId);
+    let minSequence = afterSeq ?? ctx?.lastAutomatedTaskSeq ?? 0;
+    let activeRecord = this.storage.activeAgents.get(chatId);
+    let compactionActive = activeRecord !== undefined &&
+        isCompactionTurn(this.storage.chats.list({ prefix: chatKeyPrefix(chatId), reverse: true }));
+    let hasQueuedWork = this.hasDurablyRecoverablePendingCalls(chatId) ||
+        (this.#pendingCallDrains.has(chatId) && this.hasPendingAgentCalls(chatId)) ||
+        (compactionActive && this.hasPendingAgentCalls(chatId));
+    let decision = this.#decisionSummary(chatId, { minSequence, ignoreCompaction: true });
+    return deriveSpawnedAgentOutcome(
+        this.storage, chatId,
+        compactionActive && decision && decision.pending ? { ...decision, pending: false } : decision,
+        { afterSeq, hasQueuedWork, compactionActive });
+  }
+
+  async waitForAgents(
+      chatId: number,
+      tokens: readonly string[] | undefined,
+      mode: "any" | "all",
+      abortSignal: AbortSignal): Promise<{
+        output: WaitForAgentsOutput;
+        observations: WaitForAgentsObservation[];
+      }> {
+    let context = this.getChatAgentContext(chatId);
+    let allTracked = context.pendingSpawnedTasks ?? [];
+    if (allTracked.length === 0) {
+      throw new Error(
+          "This chat has no spawned agents to wait for. Spawn agents with env.AGENTS in " +
+          "executeCode first, then call waitForAgents in your next step.");
+    }
+
+    let selected: TrackedSpawnedTaskRecord[];
+    if (tokens && tokens.length > 0) {
+      let byToken = new Map(allTracked.map(t => [t.token, t]));
+      selected = [];
+      for (let token of new Set(tokens)) {
+        let task = byToken.get(token);
+        if (!task) throw new Error(`Unknown spawned agent token: ${JSON.stringify(token)}`);
+        selected.push(task);
+      }
+    } else {
+      selected = allTracked;
+    }
+
+
+    let targetIds = new Set(selected.map(t => t.chatId));
+    let wake = () => {};
+    let metaWatcher = {
+      add() {},
+      update(_old: StoredChatMetadata, meta: StoredChatMetadata) {
+        if (meta.id === chatId || targetIds.has(meta.id)) wake();
+      },
+      remove(meta: StoredChatMetadata) {
+        if (meta.id === chatId || targetIds.has(meta.id)) wake();
+      },
+    };
+    let onAbort = () => wake();
+    let onNotify = () => wake();
+
+    let watchedIds = new Set<number>([chatId, ...targetIds]);
+    this.storage.chatMeta.subscribe(metaWatcher);
+    let unsubscribeScoped = this.#subscribeSubagentWaiter(watchedIds, onNotify);
+    abortSignal.addEventListener("abort", onAbort);
+    try {
+      for (;;) {
+        let evaluated = selected.map(task => {
+          let current = this.getSpawnedAgentOutcome(task.chatId, task.taskStartSeq);
+          let hasRunnable = this.hasRunnablePendingAgentCalls(task.chatId);
+          return { task, current, hasRunnable };
+        });
+
+        let buildResult = (reason: WaitForAgentsOutput["reason"]) => ({
+          output: {
+            reason,
+            agents: evaluated.map(({ task, current }) => ({
+              token: task.token,
+              chatId: task.chatId,
+              title: task.title,
+              outcome: current.outcome,
+            })),
+          },
+          // Emit observations ONLY for genuinely unobserved transitions so boundWaitForAgentsOutput
+          // prioritizes unseen wakes on successive paginated calls rather than repeating already-seen lanes.
+          observations: evaluated
+              .filter(({ task, current }) => hasUnobservedTaskTransition(task, current))
+              .map(({ task, current }) => ({
+
+                chatId: task.chatId,
+                sequence: current.sequence,
+                disposition: current.outcome.status,
+              })),
+        });
+
+        if (abortSignal.aborted || (this.storage.chatMeta.get(chatId)?.queuedSteers?.length ?? 0) > 0) {
+          return buildResult("steered");
+        }
+
+        // Honor decision interrupts even in mode: "all" once per unobserved decision pause/denial
+        // so a worker waiting on user approval is never hidden behind slower siblings.
+        let anyUnobservedDecision = evaluated.some(({ task, current }) =>
+            (current.outcome.status === "awaiting_decision" ||
+              current.outcome.status === "decision_denied") &&
+            hasUnobservedTaskTransition(task, current));
+        if (anyUnobservedDecision) {
+          return buildResult("settled");
+        }
+
+        // A worker paused on awaiting_decision is NOT terminally settled: once its pause has been
+        // observed, a subsequent wait blocks until the user approves/denies instead of spinning.
+        let isTerminal = (status: SpawnedAgentOutcome["status"]) =>
+            status !== "running" && status !== "awaiting_decision";
+        let allSettled = evaluated.every(
+            ({ current, hasRunnable }) => isTerminal(current.outcome.status) && !hasRunnable);
+        if (mode === "all") {
+          if (allSettled) return buildResult("settled");
+        } else {
+          let anyUnobserved = evaluated.some(({ task, current, hasRunnable }) =>
+              !hasRunnable && hasUnobservedTaskTransition(task, current));
+          if (anyUnobserved) return buildResult("settled");
+          if (allSettled) return buildResult("status");
+        }
+
+        await new Promise<void>(resolve => { wake = resolve; });
+      }
+    } finally {
+      this.storage.chatMeta.unsubscribe(metaWatcher);
+      unsubscribeScoped();
+      abortSignal.removeEventListener("abort", onAbort);
+    }
   }
 
   // --- Connection-request hooks ---
@@ -14506,7 +16247,7 @@ class OverseerImpl implements AgentHooks {
 
   restore(params: OverseerRestoreParams)
       : Fetcher<DurableObject> | Fetcher<RestoreForgerEntrypoint> | Fetcher<Gatekeeper<any>> |
-        WorktreeReplicatorImpl | SpawnedAgentImpl {
+        WorktreeReplicatorImpl | SpawnedAgentImpl | AgentMessageSenderImpl {
     switch (params.type) {
       case "worktreeReplicator":
         this.getWorktreeRecord(params.worktreeId);  // validate it exists
@@ -14540,11 +16281,20 @@ class OverseerImpl implements AgentHooks {
 
       case "spawnedAgent": {
         let {type: _, ...agent} = params;
-        if (!this.storage.chatMeta.get(agent.chatId) ||
-            !this.storage.chatContext.get(agent.chatId)?.spawnerConfig) {
+        let ctx = this.storage.chatContext.get(agent.chatId);
+        if (!this.storage.chatMeta.get(agent.chatId) || (!ctx?.spawnerConfig && !ctx?.delegation)) {
           throw new Error("This agent's chat has been deleted.");
         }
         return new SpawnedAgentImpl(this, agent);
+      }
+
+      case "agentMessageSender": {
+        let {type: _, ...agent} = params;
+        let ctx = this.storage.chatContext.get(agent.chatId);
+        if (!this.storage.chatMeta.get(agent.chatId) || (!ctx?.spawnerConfig && !ctx?.delegation)) {
+          throw new Error("This agent's chat has been deleted.");
+        }
+        return new AgentMessageSenderImpl(this, agent);
       }
 
       default:
@@ -14596,6 +16346,10 @@ type OverseerRestoreParams = {
   // A SpawnedAgent (see AgentSpawnerQueue.spawnAgentHandle). It restores while its chat exists,
   // as the agent's CallableAgent goes on working after its spawner is deleted.
   type: "spawnedAgent";
+} & SpawnedAgentRef) | ({
+  // A send-only AgentMessageSender (see SpawnedAgent.getMessageSender). Restores while its chat
+  // exists without conferring outcome reads or stop().
+  type: "agentMessageSender";
 } & SpawnedAgentRef);
 
 export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
@@ -15730,7 +17484,7 @@ function chatMessageForClient(impl: OverseerImpl, msg: StoredChatMessage,
   if (msg.type === "action") {
     let record = impl.storage.actions.get(msg.actionId);
     if (record) {
-      msg.actionLog = actionRecordToLog(record);
+      msg.actionLog = actionRecordToLog(record, impl.storage);
     }
   }
   return impl.hydrateChatMessageForClient(msg, inlineBytes);
@@ -16628,6 +18382,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   async enableHook(id: number): Promise<void> {
     let record = this.impl.storage.boundHooks.get(id);
     if (!record) throw new Error("Invalid hook ID.");
+    if (this.impl.isHookTargetDeleting?.(record)) {
+      throw new Error("Cannot enable a hook for a chat that is being deleted.");
+    }
 
     if (!record.enabled) {
       let props: GatekeeperHookLoopbackProps = {
@@ -16878,6 +18635,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   // resumeAgentAfterDecision).
   async #decideWebFetchRequest(requestId: string, state: "approved" | "denied"): Promise<void> {
     let msg = this.#findWebFetchRequest(requestId);
+    if (this.impl.isChatDeleting?.(msg.chatId)) {
+      throw new Error("Chat is being deleted.");
+    }
     if (msg.state !== "pending") throw new Error(`Web fetch request is not pending: ${requestId}`);
     msg.state = state;
     msg.timestamp = this.impl.getChatTimestamp();
@@ -16894,12 +18654,13 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let disposed = false;
     subscriber.onRpcBroken(_ => unsubscribe());
 
+    let storage = this.impl.storage;
     let dbSubscriber = {
       add(record: ActionRecord) {
-        subscriber.entry(actionRecordToLog(record)).catch(unsubscribe);
+        subscriber.entry(actionRecordToLog(record, storage)).catch(unsubscribe);
       },
       update(_oldRecord: ActionRecord, newRecord: ActionRecord): void {
-        subscriber.entry(actionRecordToLog(newRecord)).catch(unsubscribe);
+        subscriber.entry(actionRecordToLog(newRecord, storage)).catch(unsubscribe);
       },
       remove(_record: ActionRecord): void {
         // Required by typed-storage's Subscriber interface; actions are append-only today.
@@ -16937,7 +18698,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
             if (disposed) throw new Error("Action subscriber failed during replay");
             let page = [...actions.byLastChanged.list(
                 {...from, end, limit: ACTION_REPLAY_PAGE_SIZE})];
-            await Promise.all(page.map(record => subscriber.entry(actionRecordToLog(record))));
+            await Promise.all(
+                page.map(record => subscriber.entry(actionRecordToLog(record, storage))));
             if (page.length < ACTION_REPLAY_PAGE_SIZE) break;
             from = {startAfter: actionLastChangedKey(page.at(-1)!)};
           }
@@ -16970,7 +18732,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     await this.impl.setChatNotificationsEnabled(this.clientUserId, chatId, enabled, this.clientProfileId);
   }
 
-  async listChats({kind, spawnerId, beforeId, limit}: ChatListOptions = {})
+  async listChats({kind, spawnerId, parentChatId, beforeId, limit}: ChatListOptions = {})
       : Promise<AiChatMetadata[]> {
     validateBeforeId(beforeId);
     if (limit !== undefined && !(Number.isInteger(limit) && limit > 0)) {
@@ -16979,7 +18741,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     // One ranged read: off the collection itself for every chat, off byListing otherwise.
     let chatMeta = this.impl.storage.chatMeta;
     let range = {end: beforeId, reverse: true, limit};
-    let key = spawnerId !== undefined ? chatListingSpawnerKey(spawnerId) : kind;
+    let key = parentChatId !== undefined ? chatListingParentKey(parentChatId)
+        : spawnerId !== undefined ? chatListingSpawnerKey(spawnerId)
+        : kind;
     return [...(key === undefined ? chatMeta.list(range) : chatMeta.byListing.get(key, range))]
         .map(meta => this.impl.chatMetaForClient(meta));
   }
@@ -17086,19 +18850,26 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let impl = this.impl;
     let metaSubscriber = {
       add(record: AiChatMetadata) {
-        subscriber.metadata(impl.chatMetaForClient(record)).catch(unsubscribe);
+        impl.deliverOrDeferChatEvent(() => {
+          subscriber.metadata(impl.chatMetaForClient(record)).catch(unsubscribe);
+        });
       },
       update(oldRecord: AiChatMetadata, newRecord: AiChatMetadata): void {
-        subscriber.metadata(impl.chatMetaForClient(newRecord)).catch(unsubscribe);
+        impl.deliverOrDeferChatEvent(() => {
+          subscriber.metadata(impl.chatMetaForClient(newRecord)).catch(unsubscribe);
+        });
       },
       remove(record: AiChatMetadata): void {
         subscriber.deleted(record.id);
       }
     }
 
+
     let self = this;
     function deliverMessage(record: AiChatMessage) {
-      subscriber.message(chatMessageForClient(self.impl, record)).catch(unsubscribe);
+      impl.deliverOrDeferChatEvent(() => {
+        subscriber.message(chatMessageForClient(self.impl, record)).catch(unsubscribe);
+      });
     }
 
     let msgSubscriber = {
@@ -17248,23 +19019,84 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 
   async deleteChat(chatId: number): Promise<void> {
     let startedAt = Date.now();
-    // The chat's branch is discarded (below): nothing could accept a deleted chat's pending
-    // actions, or show them. Its agent stops first, so that its turn is over before the chat goes.
-    let discarding = await this.#getClientProfile();
-    this.impl.cancelAgent(chatId);
-    await this.impl.waitForAgentIdle(chatId);
+    // Two-phase cascade: fence, stop, and complete every fallible discardBranch() across the
+    // parent and all descendants BEFORE destroying any transcript or worktree, so a gatekeeper
+    // refusal on a later child leaves the entire tree intact for retry.
+    let subtreeIds: number[] = [];
+    let seen = new Set<number>();
+    let queue: number[] = [chatId];
+    try {
+      let discarding = await this.#getClientProfile();
+      // Phase 1a: synchronously collect and fence the entire subtree BEFORE cancelling any turn.
+      // If an overlapping delete already holds any descendant, this fails before any sibling turn
+      // or queued peer message is touched.
+      while (queue.length > 0) {
+        let id = queue.shift()!;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        this.impl.markChatDeleting(id);
+        subtreeIds.push(id);
+        for (let child of Array.from(
+            this.impl.storage.chatMeta.byListing.get(chatListingParentKey(id)))) {
+          if (!seen.has(child.id)) queue.push(child.id);
+        }
+      }
 
-    // Before anything is deleted: a gatekeeper refusing a rejection fails the deletion with the
-    // chat as it was, for the user to retry.
-    await this.impl.discardBranch(chatId, 0, discarding);
+      // Phase 1b: stop each fenced chat non-recursively and wait for it to settle. Because every
+      // chat in subtreeIds is already fenced against commitAgentStep spawns, no new children can
+      // appear while waiting.
+      for (let id of subtreeIds) {
+        this.impl.cancelAgent(id, { preserveQueuedSteers: true, cascade: false });
+        await this.impl.waitForAgentIdle(id);
+      }
 
+
+      // Complete all fallible gatekeeper work (branch discards and hook disables) across the whole
+      // subtree before purging any chat data. Because every chat in subtreeIds is fenced against
+      // new turns, callable RPCs, and submitAction calls, no new branch actions can arrive after
+      // this phase.
+      for (let id of subtreeIds) {
+        await this.impl.discardBranch(id, 0, discarding);
+        await this.impl.disableChatHooks(id);
+      }
+
+      // Purge bottom-up (children first, then parent) using strictly local cleanup.
+      for (let id of subtreeIds.toReversed()) {
+        await this.#purgeDeletedChat(id);
+      }
+
+      this.impl.logger.info("deleted chat", {
+        event: "chat.delete.completed", chatId, durationMs: Date.now() - startedAt,
+      });
+    } finally {
+      for (let id of subtreeIds) {
+        this.impl.unmarkChatDeleting(id);
+      }
+    }
+  }
+
+  async #purgeDeletedChat(chatId: number): Promise<void> {
+    let deletedMeta = this.impl.storage.chatMeta.get(chatId);
     // Delete the chat's workpiece registry footprint: provisional gadgets, all of its worktrees,
     // and provisional binding edges. Its drafts of surviving gadgets stop too, so none keeps
-    // running the discarded code.
-    await this.impl.removeChatWorkpieces(chatId);
+    // running the discarded code. Hook disable RPCs already completed in Phase 2 while enableHook
+    // was fenced, so purge runs strictly local cleanup.
+    await this.impl.removeChatWorkpieces(chatId, { localOnly: true });
+
     this.impl.proposedChangesChanged(chatId);
     this.impl.storage.chatMeta.delete(chatId);
     this.impl.storage.chatContext.delete(chatId);
+    if (deletedMeta?.parentChatId !== undefined) {
+      let parentCtx = this.impl.storage.chatContext.get(deletedMeta.parentChatId);
+      if (parentCtx?.pendingSpawnedTasks?.some(task => task.chatId === chatId)) {
+        let { pendingSpawnedTasks, ...rest } = parentCtx;
+        let remaining = pendingSpawnedTasks.filter(task => task.chatId !== chatId);
+        this.impl.storage.chatContext.put(
+            remaining.length > 0 ? { ...rest, pendingSpawnedTasks: remaining } : rest);
+      }
+    }
+    this.impl.notifySubagentWaiters?.(chatId);
+
     for (let event of Array.from(this.impl.storage.chatNotifications.list({prefix: chatKeyPrefix(chatId)}))) {
       this.impl.storage.chatNotifications.deleteRecord(event);
     }
@@ -17327,15 +19159,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 
     // Clean up all in-memory live state for this chat.
     this.impl.destroyLiveChat(chatId);
-
-    // Again last, once no turn can start in the chat (see deliverAgentCallback), for any action
-    // one submitted since the discard above.
-    await this.impl.discardBranch(chatId, 0, discarding);
-
-    this.impl.logger.info("deleted chat", {
-      event: "chat.delete.completed", chatId, durationMs: Date.now() - startedAt,
-    });
   }
+
+
 
   async stopAgent(chatId: number): Promise<void> {
     this.impl.cancelAgent(chatId);
@@ -17350,6 +19176,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     if (!userMeta.aiModel) {
       throw new Error("No AI model available.");
     }
+    this.impl.freezeOutcomeForHumanTakeover(chatId);
 
     // Error records never reach the model, so a Retry of a turn that exhausted its resume
     // attempts would otherwise repeat it unaware. The attempts count model-lookup failures too,
@@ -18239,9 +20066,10 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
       let [newest] = [...storage.chats.list({prefix, reverse: true, limit: 1})];
       let queuedCalls = [...storage.pendingAgentCalls.list({prefix})].map(call => ({
         callId: call.callId,
-        methodName: call.methodName,
+        ...(call.kind !== undefined ? { kind: call.kind } : {}),
+        methodName: isTextPendingCall(call) ? "sendMessage" : call.methodName,
         initiatorModelId: call.initiatorModelId,
-        argsSummary: call.argsSummary,
+        argsSummary: isTextPendingCall(call) ? summarizeQueuedText(call.text) : call.argsSummary,
       }));
       let pendingActionIds = [...storage.actions.byHistoryFilter.get("pending")]
           .filter(({caller}) => "chatId" in caller && caller.chatId === chatId)
@@ -19507,6 +21335,25 @@ function callableAgent(impl: OverseerImpl, agent: SpawnedAgentRef): CallableAgen
   }}) as unknown as CallableAgent;
 }
 
+/** Send-only peer message capability restored from `agentMessageSender` params. */
+@validateRpc()
+class AgentMessageSenderImpl extends NativeRpcTarget implements AgentMessageSender {
+  constructor(private impl: OverseerImpl, private agent: SpawnedAgentRef) {
+    super();
+  }
+
+  async sendMessage(text: string): Promise<void> {
+    if (text.trim() === "") throw new Error("Message text cannot be empty.");
+    let meta = this.impl.getChatMetaOrThrow(this.agent.chatId);
+    this.impl.deliverAgentTextMessage(this.agent.chatId, text, {
+      senderKind: "gadget",
+      senderLabel: meta.spawnerName ?? "Gadget",
+      initiatorUserId: this.agent.initiatorUserId,
+      initiatorModelId: this.agent.initiatorModelId,
+    });
+  }
+}
+
 /** What a SpawnedAgent's persistent stub restores to (see OverseerRestoreParams). */
 @validateRpc()
 class SpawnedAgentImpl extends NativeRpcTarget implements SpawnedAgent {
@@ -19522,6 +21369,60 @@ class SpawnedAgentImpl extends NativeRpcTarget implements SpawnedAgent {
     // Every chat spawnAgent() creates has one.
     return this.impl.getChatMetaOrThrow(this.agent.chatId).chatToken!;
   }
+
+  async sendMessage(text: string): Promise<void> {
+    if (text.trim() === "") throw new Error("Message text cannot be empty.");
+    let meta = this.impl.getChatMetaOrThrow(this.agent.chatId);
+    this.impl.deliverAgentTextMessage(this.agent.chatId, text, {
+      senderKind: "gadget",
+      senderLabel: meta.spawnerName ?? "Gadget",
+      initiatorUserId: this.agent.initiatorUserId,
+      initiatorModelId: this.agent.initiatorModelId,
+    });
+  }
+
+
+  // Unvalidated so capnweb-validate does not wrap the returned persistent stub in a Proxy that
+  // Workers RPC cannot persist (matches AgentSpawnerQueueImpl.spawnAgentHandle).
+  @skipRpcValidation()
+  async getMessageSender(): Promise<NativeRpcStub<AgentMessageSender>> {
+    if (!this.impl.ownerId) {
+      throw new Error("Workspace has been deleted.");
+    }
+    this.impl.getChatMetaOrThrow(this.agent.chatId);
+    return await this.impl.ctx.restore(
+        { type: "agentMessageSender", ...this.agent } satisfies OverseerRestoreParams);
+  }
+
+  async getOutcome(): Promise<SpawnedAgentOutcome> {
+    if (!this.impl.ownerId) {
+      throw new Error("Workspace has been deleted.");
+    }
+    this.impl.getChatMetaOrThrow(this.agent.chatId);
+    return this.impl.getSpawnedAgentOutcome(this.agent.chatId).outcome;
+  }
+
+  stop(): void {
+    if (!this.impl.ownerId) {
+      throw new Error("Workspace has been deleted.");
+    }
+    this.impl.getChatMetaOrThrow(this.agent.chatId);
+    if (this.impl.isHumanProtectedFromRemoteStop(this.agent.chatId)) {
+      this.impl.stopProtectedQueuedWork(this.agent.chatId, {
+        discardAllPendingCalls: true,
+        closeDelegation: false,
+      });
+      return;
+    }
+    this.impl.cancelAgent(this.agent.chatId, {
+      reason: "Stopped by gadget.",
+      discardAllPendingCalls: true,
+    });
+  }
+
+
+
+
 }
 
 @validateRpc()
@@ -19535,9 +21436,12 @@ class AgentSpawnerQueueImpl extends ApprovalQueueImpl implements AgentSpawnerQue
       this.impl.storage.chatMeta.put(meta);
     }
 
+    let promptSeq = this.impl.nextChatSequence(chatId);
+    let ctx = this.impl.getChatAgentContext(chatId);
+    this.impl.storage.chatContext.put({ ...ctx, lastAutomatedTaskSeq: promptSeq });
     this.impl.storage.chats.put({
       chatId,
-      sequence: this.impl.nextChatSequence(chatId),
+      sequence: promptSeq,
       timestamp: meta.started,
       author,
 

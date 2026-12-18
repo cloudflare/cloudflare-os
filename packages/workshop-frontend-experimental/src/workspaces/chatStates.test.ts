@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AiChatMetadata } from '@gadgets/workshop-shared/api'
 import type { AttentionGroup } from './activity/overview'
-import { chatByOf, chatStatesOf, speakerOf } from './chatStates'
+import { chatByOf, chatStatesOf, parentMapOf, speakerOf } from './chatStates'
 
 const now = Date.now()
 const at = (minutes: number) => new Date(now - minutes * 60_000)
@@ -32,7 +32,29 @@ describe('chatStatesOf', () => {
       [5, 'working', 'Working…'],
     ])
   })
+
+  it('rolls waiting states on hidden spawned child lanes up to the visible parent row', () => {
+    const parentByChatId = parentMapOf([
+      chat(10, 5),
+      chat(11, 2, { parentChatId: 10 }),
+      chat(12, 1, { parentChatId: 11 }),
+    ])
+    expect(parentByChatId.get(11)).toBe(10)
+    expect(parentByChatId.get(12)).toBe(10)
+    const rolled = chatStatesOf({
+      attention: [
+        { key: 'chat:12', place: { kind: 'chat', chatId: 12, title: 'Child' }, blocking: true, since: at(1), asks: [ask(99, 'Fetch URL')] },
+      ],
+      failed: [],
+      reviews: [],
+      working: [{ chatId: 10, title: 'Parent', at: at(2) }],
+      parentByChatId,
+    })
+    expect(rolled.get(10)).toMatchObject({ kind: 'approval', words: 'Needs approval' })
+    expect(rolled.has(12)).toBe(false)
+  })
 })
+
 
 describe('chatByOf and speakerOf', () => {
   const me = { type: 'user', id: 'me', name: 'Me' } as const

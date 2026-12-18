@@ -58,6 +58,7 @@ const fakes = vi.hoisted(() => {
     },
     seedGadget: vi.fn(async () => 1),
     readGadgetFiles: async () => ({}),
+    readCommitFiles: async () => ({}),
     connectedAccount: () => { throw new Error("connectedAccount is not used by this test"); },
     connect: async () => { throw new Error("connect is not used by this test"); },
     enableAmbientGatekeeper: async () => {

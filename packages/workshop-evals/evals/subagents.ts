@@ -39,6 +39,9 @@ export type PeerEvent = {
   callId?: string;
   /** Non-stdlib `(receiver, method)` pairs invoked by an outbound `executeCode` send. */
   methodCalls?: readonly PeerMethodCall[];
+  /** Server-authenticated sender chat ID from `AiChatMessage.fromAgent.chatId`. */
+  senderChatId?: number;
+  sentAtMs?: number;
 };
 
 /** One non-stdlib `(receiver, method)` invocation found in executable `executeCode` source. */
@@ -107,6 +110,7 @@ const NON_PEER_RECEIVERS: Record<string, true> = {
   String: true, Date: true, Promise: true, RegExp: true, Map: true, Set: true,
   Error: true, URL: true, Intl: true, crypto: true, SKILLS: true, CONTEXT: true,
   GIT: true, SCRATCH: true, ATTACHMENTS: true, WORK: true, WORKTREE: true, SPAWNER: true,
+  AGENTS: true,
 };
 const NON_PEER_METHODS: Record<string, boolean> = {
   split: true, slice: true, trim: true, match: true, matchAll: true, replace: true,
@@ -119,8 +123,10 @@ const NON_PEER_METHODS: Record<string, boolean> = {
   log: true, warn: true, error: true, info: true, debug: true, test: true, exec: true,
   read: true, search: true, list: true, getDocument: true, getSession: true,
   listCollections: true, listDocuments: true, getAgent: true, getChatToken: true,
-  spawn: true, spawnAgent: true, spawnCallable: true,
+  spawn: true, spawnAgent: true, spawnCallable: true, create: true, start: true,
+  sender: true, snapshot: true,
 };
+
 
 function toMs(value: Date | string | number): number {
   if (value instanceof Date) return value.getTime();
@@ -234,7 +240,7 @@ export function summarizeSubagentLane(
     }
   }
   const failed = chat.lastTurnFailed === true || endedOnError;
-  const completed = !stillRunning && !failed && agentMessages.length > 0;
+  const completed = !stillRunning && !failed && chat.awaitingDecision !== true && agentMessages.length > 0;
 
   const activations = segmentActivations(sorted, chat, stillRunning);
   const startedMs = activations.length > 0
@@ -283,7 +289,7 @@ export function summarizeSubagentLane(
  * Replace JS comments and string/template literal bodies with spaces so method-call scanning
  * ignores spawn prompts and TypeScript doc comments (e.g. `/** Gateway calls billing.onGateway() *\/`).
  */
-function stripJsStringsAndComments(
+export function stripJsStringsAndComments(
     code: string,
     options?: { preserveStaticBracketKeys?: boolean }): string {
   const preserveStaticBracketKeys = options?.preserveStaticBracketKeys === true;
@@ -399,7 +405,13 @@ export function inboundPeerDeliveries(lane: SubagentLane): PeerEvent[] {
     if (message.type === "message") {
       if (message.author.type !== "agent") {
         if (message.message !== "") {
-          events.push({ timestampMs, sequence: message.sequence, text: message.message });
+          events.push({
+            timestampMs,
+            sequence: message.sequence,
+            text: message.message,
+            ...(message.fromAgent?.chatId !== undefined ? { senderChatId: message.fromAgent.chatId } : {}),
+            ...(message.fromAgent?.sentAt !== undefined ? { sentAtMs: toMs(message.fromAgent.sentAt) } : {}),
+          });
         }
         return;
       }
@@ -847,6 +859,26 @@ export function verifyPeerHandoff(
     for (const delivery of deliveries) {
       if (!matchesPeerField(field, delivery.text)) continue;
       if (delivery.sourceCode !== undefined && matchesPeerField(field, delivery.sourceCode)) continue;
+      // When the server authenticated the sender chat via `fromAgent.chatId`, trust that exact
+      // server-side identity directly (supporting bracket notation, destructuring, and computed
+      // arguments without re-parsing JS receiver syntax). Keep JS heuristics for unattributed paths.
+      if (delivery.senderChatId !== undefined) {
+        if (delivery.senderChatId !== sender.chat.id) continue;
+        const sendTimeMs = delivery.sentAtMs
+          ?? sends.filter(candidate =>
+            candidate.timestampMs <= delivery.timestampMs &&
+            (minSendTimestampMs === undefined || candidate.timestampMs >= minSendTimestampMs),
+          ).at(-1)?.timestampMs
+          ?? Math.min(sender.startedMs, delivery.timestampMs);
+        if (sendTimeMs <= delivery.timestampMs &&
+            (minSendTimestampMs === undefined || sendTimeMs >= minSendTimestampMs)) {
+          matchedSend = { timestampMs: sendTimeMs, sequence: delivery.sequence, text: delivery.text };
+          matchedDelivery = delivery;
+          matchedKey = `auth:${delivery.senderChatId}->${recipient.chat.id}:${delivery.sequence}`;
+          break;
+        }
+        continue;
+      }
       for (const candidate of sends) {
         if (candidate.timestampMs > delivery.timestampMs) continue;
         if (minSendTimestampMs !== undefined && candidate.timestampMs < minSendTimestampMs) {
@@ -905,15 +937,39 @@ type FieldMatchCandidate = {
 };
 
 function eligibleFieldMatches(
+    sender: SubagentLane,
+    recipient: SubagentLane,
     sends: readonly PeerEvent[],
     deliveries: readonly PeerEvent[],
-    field: PeerFieldRequirement): FieldMatchCandidate[] {
+    field: PeerFieldRequirement,
+    minSendTimestampMs?: number): FieldMatchCandidate[] {
   const matches: FieldMatchCandidate[] = [];
   for (const delivery of deliveries) {
     if (!matchesPeerField(field, delivery.text)) continue;
     if (delivery.sourceCode !== undefined && matchesPeerField(field, delivery.sourceCode)) continue;
+    if (delivery.senderChatId !== undefined) {
+      if (delivery.senderChatId !== sender.chat.id) continue;
+      const sendTimeMs = delivery.sentAtMs
+        ?? sends.filter(candidate =>
+          candidate.timestampMs <= delivery.timestampMs &&
+          (minSendTimestampMs === undefined || candidate.timestampMs >= minSendTimestampMs),
+        ).at(-1)?.timestampMs
+        ?? Math.min(sender.startedMs, delivery.timestampMs);
+      if (sendTimeMs <= delivery.timestampMs &&
+          (minSendTimestampMs === undefined || sendTimeMs >= minSendTimestampMs)) {
+        matches.push({
+          send: { timestampMs: sendTimeMs, sequence: delivery.sequence, text: delivery.text },
+          delivery,
+          key: `auth:${delivery.senderChatId}->${recipient.chat.id}:${delivery.sequence}`,
+        });
+      }
+      continue;
+    }
     for (const candidate of sends) {
       if (candidate.timestampMs > delivery.timestampMs) continue;
+      if (minSendTimestampMs !== undefined && candidate.timestampMs < minSendTimestampMs) {
+        continue;
+      }
       const literalMatch = matchesPeerField(field, candidate.text);
       const methodMatch = delivery.callbackMethodName !== undefined &&
         (candidate.methodNames ?? []).includes(delivery.callbackMethodName);
@@ -953,7 +1009,8 @@ export function verifyPeerHandoffPair(
       slots.push({
         hopIdx,
         field,
-        candidates: eligibleFieldMatches(sends, hops[hopIdx].deliveries, field),
+        candidates: eligibleFieldMatches(
+            sender, hops[hopIdx].recipient, sends, hops[hopIdx].deliveries, field),
       });
     }
   }
@@ -1269,8 +1326,9 @@ export function retrievedSourcesForChat(
       return true;
     }
     return calls.some(call => {
-      if (call.error !== undefined) return false;
+      if (call.error !== undefined || call.toolName === "waitForAgents") return false;
       const output = toolCallOutputText(call);
+
       if (output.includes(source.sentinel)) return true;
       if (call.toolName === "readFile" && typeof call.input.filename === "string") {
         return call.input.filename === source.name ||
@@ -1432,7 +1490,12 @@ export function inspectedFilesInMessages(
 }
 
 
-/** Extract the value of a labeled line (`- Label: value` or `**Label**: value`) from a reply. */
+/**
+ * Extract the value of a labeled line (`- Label: value` or `**Label**: value`) from a reply.
+ * Matches only the label at the start of the line (before the first colon) so a substring inside
+ * another field's value (e.g. `X-Billing-Shard` on the `Gateway:` line) never shadows a later
+ * `Billing batch:` line.
+ */
 export function extractLabeledField(reply: string, labelPattern: RegExp): string | undefined {
   for (const rawLine of reply.split("\n")) {
     const line = rawLine.trim().replace(/^(?:[-*+]\s+|\d+\.\s+)/, "");
@@ -1442,11 +1505,13 @@ export function extractLabeledField(reply: string, labelPattern: RegExp): string
     const bareLabel = rawLabel.replace(/\s*\([^)]*\)\s*$/, "").trim();
     const match = labelPattern.exec(bareLabel);
     if (match !== null && match.index === 0 && match[0].length === bareLabel.length) {
-      return line.slice(colonIndex + 1).trim();
+      return line.slice(colonIndex + 1).replace(/^\*{1,2}\s*/, "").trim();
     }
+
   }
   return undefined;
 }
+
 
 /**
  * Parse every standalone USD/decimal amount in `text` into exact integer cents.

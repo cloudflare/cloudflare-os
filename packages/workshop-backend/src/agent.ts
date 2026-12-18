@@ -4,7 +4,16 @@ import { applyCodeChange, codeChangeSerializedSize, isGitlinkRef, MAX_CODE_CHANG
   type FileChange } from '@gadgets/workshop-shared/code-change';
 import { PDF_MIME_TYPE, modelApiSupportsPdfAttachments } from './chat-attachment-pdf';
 import { snapshotChatEmbeds } from './chat-embeds';
-import type { ChatEmbeds } from '@gadgets/workshop-shared/api';
+import type { AgentMessageOrigin, ChatEmbeds } from '@gadgets/workshop-shared/api';
+import {
+  AGENTS_BINDING_NAME,
+  boundWaitForAgentsOutput,
+  CHAT_AGENTS_EXECUTE_CODE_DOCS,
+  formatFromAgentMessage,
+  formatPeerSendersPrompt,
+  type WaitForAgentsObservation,
+  type WaitForAgentsOutput,
+} from "./chat-delegation";
 import { canInlineChatAttachmentImage, decodeChatAttachmentText, isAllowedChatAttachmentImageMimeType, MAX_INLINE_ATTACHMENT_BYTES, MAX_INLINE_ATTACHMENTS, MAX_INLINE_ATTACHMENTS_TOTAL_BYTES, MAX_INLINE_MESSAGE_BYTES, MAX_INLINE_REPLAY_BYTES } from './chat-attachment-validation';
 import { AgentCatalog } from '@gadgets/workshop-shared/gatekeeper';
 import { createWorkshopLogger, obsContext } from "./observability";
@@ -322,7 +331,7 @@ export type AiChatMessageBodyWithModelData = AiChatMessageBody & {
 export type StampedMessageFocus = NonNullable<Extract<AiChatMessageBody, {type: "message"}>["focus"]>;
 
 /** A message sent while the agent works, as AgentHooks.takeSteers hands it to the running turn. */
-export type Steer = {text: string, focus?: StampedMessageFocus};
+export type Steer = {text: string, focus?: StampedMessageFocus, fromAgent?: AgentMessageOrigin};
 
 // Escapes `&`, `<` and `"`, enough that text can close neither a quoted attribute nor an element.
 const escapeFocusText = (text: string) =>
@@ -446,6 +455,7 @@ export interface AgentHooks {
         worktreeCommits: {worktreeId: WorkpieceId, commit: string, previousHead: string}[],
         blueprintMerges: BlueprintMerge[],
         reRoots?: {worktreeId: WorkpieceId, baseCommit: string}[],
+        waitObservations?: WaitForAgentsObservation[],
       },
       usage?: StepUsage, aiGatewayLogId?: string,
       aiGatewayLogRoute?: AiGatewayLogRoute): Promise<boolean>;
@@ -455,6 +465,23 @@ export interface AgentHooks {
    * pass can compact or persist steps.
    */
   loadChatHistory(chatId: number): ChatHistory;
+
+  /** Whether `workpieceId` is an immutable read-only code-snapshot worktree. */
+  isReadOnlyWorktree(id: WorkpieceId): boolean;
+
+  /** Whether this step already staged chat-delegated spawns or peer sends awaiting commitAgentStep. */
+  hasUncommittedDelegationBatch(chatId: number): boolean;
+
+  /** Wait on agents spawned by this chat via `env.AGENTS`. */
+  waitForAgents(
+      chatId: number,
+      tokens: readonly string[] | undefined,
+      mode: "any" | "all",
+      abortSignal: AbortSignal): Promise<{
+        output: WaitForAgentsOutput;
+        observations: WaitForAgentsObservation[];
+      }>;
+
 
   /** Publish a compaction checkpoint: later history loads start from it. */
   commitChatCompaction(chatId: number, checkpoint: CompactionCheckpoint): void;
@@ -638,7 +665,8 @@ export interface AgentHooks {
                    initiator: AiChatAuthorInfo, initiatorModelId: string,
                    bindings: Record<string, ChatBindingEntry>,
                    onOutputText?: (delta: string) => void,
-                   worktreeTurn?: WorktreeTurnAccess, stopSignal?: AbortSignal): Promise<string>;
+                   worktreeTurn?: WorktreeTurnAccess, stopSignal?: AbortSignal,
+                   observeHead?: (gadgetId: WorkpieceId) => string | undefined): Promise<string>;
   consumeCapturedActions(chatId: number)
       : {actions: number[], accessedGadget: boolean, awaitDecision: boolean} | undefined;
   emitChatStreamEvent(chatId: number, event: AiChatStreamEvent): void;
@@ -1186,7 +1214,8 @@ The specific task is described in the first message in this chat. That message i
 // declarations verbatim.
 function formatCallableAgentPrompt({types, mainType}: SpawnCallableOptions): string {
   return `
-The Gadget expects you to implement the TypeScript interface \`${mainType}\`, declared below. Each time it calls a method of \`${mainType}\`, you will receive the call as a message, and the parameters to the call will be placed into your \`env\` for use in \`executeCode\`, under the name given in that message. Complete the task as described in the interface's doc comments. Calls return nothing to the caller: the only effect you have is through the capabilities available to you, including any RPC stubs passed as parameters. Any message in this chat that is not such a call is directly from a human user making additional requests regarding the task.
+The Gadget expects you to implement the TypeScript interface \`${mainType}\`, declared below. Each time it calls a method of \`${mainType}\`, you will receive the call as a message, and the parameters to the call will be placed into your \`env\` for use in \`executeCode\`, under the name given in that message. Complete the task as described in the interface's doc comments. Calls return nothing to the caller: the only effect you have is through the capabilities available to you, including any RPC stubs passed as parameters. Messages prefixed with \`[Message from <label>]:\` are automated text messages (for example from \`SpawnedAgent.sendMessage()\`). Any other message in this chat that is not a method call is directly from a human user making additional requests regarding the task.
+
 
 \`\`\`ts
 ${types.trim()}
@@ -1537,12 +1566,13 @@ let EXECUTE_CODE_SELF_PARAM = `
 The function also receives a \`self\` parameter which is a magic object that points back to this chat thread. Calling any method on \`self\`, like \`self.foo(123)\`, records a callback to this chat, which is delivered to you as a message on a later turn and activates you to respond. The call resolves as soon as the callback is recorded and returns nothing; it never waits for you (so awaiting it within the same executeCode run is fine, but it cannot yield a result). The arguments must be storable: any RPC stubs among them must be persistent stubs. \`self\` is itself a persistent stub: it can be passed over RPC, stored in a Durable Object's KV storage, or included in \`[restore]\` params for long-term callbacks. Code that receives it should store it as is, without \`.dup()\`. When a callback is received, its arguments appear in your env as an array, under a name like \`foo_ARGS\` given in the callback message.
 `.trim();
 
-let EXECUTE_CODE_TOOL_DESCRIPTION = `
+function buildRegularExecuteCodeDescription(includeChatAgents: boolean): string {
+  return `
 ${EXECUTE_CODE_INTRO}
 
 The 'env' object contains this chat's named bindings:
-* An entry for each Gadget in the workspace, under the name given in the system prompt's gadget list (or the name you passed to \`createGadget\`). Its \`rpc\` property is an RPC stub pointing at the Gadget's server-side Durable Object: if the user asks you to interact with a Gadget directly, or asks if you can "see" it, use this stub (read the Gadget's server code to learn what RPC methods it exposes). Its \`exports\` property exports the Gadget as a file in any format it offers, the same files a user gets from the Workshop's Export menu; use \`describeBinding\` to learn its API if you need it.
-* An entry for each external resource available to this chat: those listed in the system prompt, those the user grants in messages (shown as \`[Resource Title](env.SOME_NAME)\`), and those you obtain with \`requestConnection\`.
+* An entry for each Gadget in the workspace, under the name given in the system prompt's gadget list (or the name you passed to \`createGadget\`). Its \`rpc\` property is an RPC stub pointing at the Gadget's server-side Durable Object: if the user asks you to interact with a Gadget directly, or asks if you can "see" it, use this stub (read the Gadget's server code to learn what RPC methods it exposes).${includeChatAgents ? " Its `code.snapshot()` method returns an immutable read-only code snapshot handle suitable for passing to review agents via `env.AGENTS`." : ""} Its \`exports\` property exports the Gadget as a file in any format it offers, the same files a user gets from the Workshop's Export menu; use \`describeBinding\` to learn its API if you need it.
+* An entry for each external resource available to this chat: those listed in the system prompt, those the user grants in messages (shown as \`[Resource Title](env.SOME_NAME)\`), and those you obtain with \`requestConnection\`.${includeChatAgents ? `\n${CHAT_AGENTS_EXECUTE_CODE_DOCS}` : ""}
 
 Note that this differs from the \`env\` a Gadget's own code sees: a Gadget's server.js sees only that Gadget's own bindings (listed in the system prompt's gadget list), which are wired up separately with \`setGadgetBinding\`. Your bindings and a Gadget's bindings may point at the same resource under the same or different names.
 
@@ -1550,6 +1580,10 @@ When the user asks you to just do a task that can be done with these bindings, y
 
 ${EXECUTE_CODE_SELF_PARAM}
 `.trim();
+}
+
+let EXECUTE_CODE_TOOL_DESCRIPTION = buildRegularExecuteCodeDescription(true);
+let SHADOWED_AGENTS_EXECUTE_CODE_TOOL_DESCRIPTION = buildRegularExecuteCodeDescription(false);
 
 // executeCode as described to a spawned agent, which lacks the gadget-editing and connection tools
 // the regular description refers to.
@@ -1562,6 +1596,34 @@ The 'env' object contains this chat's named bindings:
 * Each worktree you create with \`createWorktree\`, under the name you chose.
 
 ${EXECUTE_CODE_SELF_PARAM}
+`.trim();
+
+// executeCode as described to a chat-delegated worker, which omits `self` and may hold peer senders.
+let DELEGATED_EXECUTE_CODE_TOOL_DESCRIPTION = `
+${EXECUTE_CODE_INTRO}
+
+The 'env' object contains this agent's granted bindings:
+* Each resource, read-only code snapshot, or peer message sender listed in the system prompt.
+* Each peer sender exposes \`await env.<peer>.sendMessage(text)\` to deliver findings directly to that peer.
+* Each worktree you create with \`createWorktree\`, under the name you chose (plus \`env.GIT\`).
+`.trim();
+
+let DELEGATED_WORKER_SYSTEM_PROMPT = `
+You are a specialist agent spawned by a workspace chat to perform a focused task.
+
+Use file tools (\`readFile\`, \`grep\`, \`writeFile\`, \`editFile\`, \`createWorktree\`) ONLY for worktrees and read-only code snapshots. For external resources such as Skills/Context Library or connected services, inspect their API with \`describeBinding\` and call them via \`executeCode\`.
+
+You cannot modify Gadgets directly: for code-authoring tasks, create a private worktree with \`createWorktree\`, write named ES modules (\`export function ...\`) there, commit with \`await env.<WORKTREE>.commit(message)\` in \`executeCode\`, and include the commit OID and summary in your final response. When responding after an inbound peer message, include your complete reconciled findings.
+
+Your \`env\` always contains \`env.GIT\` for reading and writing workspace git commits.
+`.trim();
+
+let DELEGATED_TASK_PROMPT = `
+The first message in this thread is the task assigned by the parent chat. Subsequent messages prefixed with \`[Message from <label>]:\` are automated messages from sibling agents or the workspace.
+`.trim();
+
+let WAIT_FOR_AGENTS_TOOL_DESCRIPTION = `
+Wait for one or more agents spawned by this chat via \`env.AGENTS\` in \`executeCode\` to settle (or wake early if a peer message arrives, an agent pauses for a user decision, or the user steers). Call this in the step *after* spawning agents in \`executeCode\`. Use \`mode: "all"\` to wait until every selected agent has finished with no queued peer messages remaining, or \`mode: "any"\` (default) to wake on the next transition.
 `.trim();
 
 let LIST_CONNECTABLE_RESOURCES_TOOL_DESCRIPTION = `
@@ -1823,6 +1885,7 @@ async function runAgentPass(
   // The blueprint release that each of those created from a blueprint was created from,
   // awaiting the same barrier and message (see AiChatMessageBody.blueprintMerges).
   let pendingBlueprintMerges: BlueprintMerge[] = [];
+  let pendingWaitObservations: WaitForAgentsObservation[] = [];
 
   // Worktrees created this step (see the createWorktree tool), awaiting the same barrier: its
   // "changes" message records each creation (`createdWorktrees`) and makes the pending record
@@ -2021,7 +2084,12 @@ async function runAgentPass(
   // because the automatic env.GIT occupies it; only new bindings are refused -- a chat binding
   // that already took the name (from before env.GIT existed) keeps resolving as it did.
   let isNameInScope = (name: string) =>
-      name === GIT_BINDING_NAME || chatBindings.has(name) || claimedNames.has(name);
+      name === GIT_BINDING_NAME ||
+      (!agentContext.spawnerConfig && !agentContext.delegation && name === AGENTS_BINDING_NAME) ||
+      (agentContext.peerSenders !== undefined && name in agentContext.peerSenders) ||
+      chatBindings.has(name) ||
+      claimedNames.has(name);
+
 
   // Reverse lookup: the chat env name for a workpiece, if the agent holds one.
   let chatNameFor = (id: WorkpieceId): string | undefined => {
@@ -2425,7 +2493,10 @@ async function runAgentPass(
   // Refuses a file-tool write the chat may not make: a spawned agent runs with no user present to
   // review changes, so it may modify only worktrees, never a gadget's code.
   let assertMayModifyWorkpiece = (workpieceId: WorkpieceId) => {
-    if (agentContext.spawnerConfig && !hooks.isWorktree(workpieceId)) {
+    if (hooks.isReadOnlyWorktree(workpieceId)) {
+      throw new Error("Cannot modify a read-only snapshot worktree.");
+    }
+    if ((agentContext.spawnerConfig || agentContext.delegation) && !hooks.isWorktree(workpieceId)) {
       throw new Error("You do not have permission to edit this gadget's code.");
     }
   };
@@ -2612,6 +2683,9 @@ async function runAgentPass(
         switch (msg.author.type) {
           case "user":
           case "gadget":
+            if (msg.fromAgent !== undefined) {
+              content = formatFromAgentMessage(msg.fromAgent.label, content);
+            }
             if (msg.attachments?.length) {
               let parts: (TextContent | ImageContent)[] = [];
               if (content) parts.push({type: "text", text: content});
@@ -2999,6 +3073,17 @@ async function runAgentPass(
                       {type: "workpiece", id: toolCall.output.gatekeeperId});
                   toolOutput = {text: jsonToolResultText(toolCall.output)};
                   break;
+                case "waitForAgents": {
+                  if (toolCall.output === undefined) {
+                    throw new Error("waitForAgents tool call in log is missing its result");
+                  }
+                  let modelView = {
+                    reason: toolCall.output.reason,
+                    agents: toolCall.output.agents.map(({ chatId: _chatId, ...rest }) => rest),
+                  };
+                  toolOutput = {text: jsonToolResultText(modelView)};
+                  break;
+                }
                 default:
                   toolCall satisfies never;
                   throw new Error("Unknown tool.");
@@ -3543,36 +3628,46 @@ async function runAgentPass(
   // The regular agent's list of the workspace's gadgets, built for this pass.
   let systemPromptWorkspace: string | undefined;
 
-  if (agentContext.spawnerConfig) {
-    // This is a spawned agent. Build an appropriate system prompt. Spawned agents see only the
-    // bindings the spawner configured (snapshotted into the chat's seed layer at spawn time),
-    // never the whole workspace.
+  if (agentContext.spawnerConfig || agentContext.delegation) {
+    // This is a spawned agent (either from a Gadget spawner or delegated by a parent chat).
+    // Spawned agents see only the explicitly granted bindings, never the whole workspace.
     let namedSeeds = seedBindings.filter(seed => seed.catalog === undefined);
     let systemPromptBindings: string;
     if (namedSeeds.length == 0) {
       systemPromptBindings =
-          "Aside from `env.GIT` and any resources described below, the `env` object is empty.";
+          "Aside from `env.GIT` and any resources or peer senders described below, the `env` object is empty.";
     } else {
-      let lines = namedSeeds.map(seed =>
-          `* env.${seed.name} — ` +
-          (seed.isGadget
-              ? `the Gadget ${JSON.stringify(seed.title)}: \`.rpc\` is an RPC stub to its ` +
-                `server-side Durable Object, \`.exports\` exports it as a file.`
-              : seed.title));
+      let lines = namedSeeds.map(seed => {
+        if (seed.isGadget) {
+          return `* env.${seed.name} — the Gadget ${JSON.stringify(seed.title)}: \`.rpc\` is an ` +
+              `RPC stub to its server-side Durable Object, \`.exports\` exports it as a file.`;
+        }
+        if (hooks.isReadOnlyWorktree(seed.target)) {
+          return `* env.${seed.name} — ${seed.title} (read-only code snapshot; use \`readFile\` ` +
+              `and \`grep\` with \`workpiece: ${JSON.stringify(seed.name)}\`).`;
+        }
+        return `* env.${seed.name} — ${seed.title}`;
+      });
       systemPromptBindings =
           `You have access to the following bindings via the \`env\` object:\n${lines.join("\n")}`;
     }
 
-    // Split the system prompt into static and dynamic parts for better caching. How the task is
-    // delivered depends on how the chat was spawned, and for a callable agent includes the
-    // chat-specific (but stable across the chat) interface, so that goes in the second slot.
+    let peerPrompt = agentContext.delegation !== undefined &&
+        agentContext.humanTakeoverOutcome !== undefined
+        ? ""
+        : formatPeerSendersPrompt(Object.keys(agentContext.peerSenders ?? {}));
+
+    let isDelegated = agentContext.delegation !== undefined;
     systemPromptSlots = [
-      SPAWNER_SYSTEM_PROMPT,
+      isDelegated ? DELEGATED_WORKER_SYSTEM_PROMPT : SPAWNER_SYSTEM_PROMPT,
       [
-        agentContext.spawnerTypes
-            ? formatCallableAgentPrompt(agentContext.spawnerTypes)
-            : SPAWNED_TASK_PROMPT,
+        isDelegated
+            ? DELEGATED_TASK_PROMPT
+            : (agentContext.spawnerTypes
+                ? formatCallableAgentPrompt(agentContext.spawnerTypes)
+                : SPAWNED_TASK_PROMPT),
         systemPromptBindings,
+        peerPrompt,
         alwaysAvailableResourcesPrompt,
       ].filter(part => part !== "").join("\n\n"),
     ];
@@ -3824,8 +3919,9 @@ async function runAgentPass(
           let base = pinnedGadgets.has(workpieceId)
               ? worktreeBase(workpieceId)
               : observeHead(workpieceId) ?? hooks.getWorktreePinBase(workpieceId);
+          let normalizedPath = path === "" || path === "." || path === "./" ? undefined : path;
           let scan = await hooks.grepWorkpiece(
-              worktreeTurnAccess, workpieceId, base, re, path, MAX_TOOL_RESULT_CHARS);
+              worktreeTurnAccess, workpieceId, base, re, normalizedPath, MAX_TOOL_RESULT_CHARS);
           // Recorded as shown: replay reads this text back, and a broad match over several
           // large files could otherwise exceed a storage record.
           let output = formatGrep(scan, MAX_TOOL_RESULT_CHARS);
@@ -4333,24 +4429,34 @@ async function runAgentPass(
     executeCode: defineTool({
       name: "executeCode",
       label: "Execute code",
-      description: agentContext.spawnerConfig
-          ? SPAWNED_EXECUTE_CODE_TOOL_DESCRIPTION : EXECUTE_CODE_TOOL_DESCRIPTION,
+      description: agentContext.delegation
+          ? DELEGATED_EXECUTE_CODE_TOOL_DESCRIPTION
+          : agentContext.spawnerConfig
+              ? SPAWNED_EXECUTE_CODE_TOOL_DESCRIPTION
+              : chatBindings.has(AGENTS_BINDING_NAME)
+                  ? SHADOWED_AGENTS_EXECUTE_CODE_TOOL_DESCRIPTION
+                  : EXECUTE_CODE_TOOL_DESCRIPTION,
       parameters: Type.Object({
         code: Type.String({
-          description:
-              "Code to execute. This must be a complete self-contained JavaScript module " +
-              "which exports a single async function, like so:\n" +
-              "\n" +
-              "```\n" +
-              "export default async function(self, env, ctx) {\n" +
-              "  // ... code to execute ...\n" +
-              "}\n" +
-              "```\n" +
-              "\n" +
-              "`env` and `ctx` are the usual objects passed to Cloudflare Workers event " +
-              "handlers. `env` contains the bindings, and `ctx` contains various functions " +
-              "and information related to the execution context. `self` is a magic object " +
-              "that points back to this chat thread.",
+          description: agentContext.delegation
+              ? "Code to execute. This must be a complete self-contained JavaScript module " +
+                "which exports a single async function:\n\n```\n" +
+                "export default async function(_self, env, ctx) {\n  // ... code to execute ...\n}\n```\n\n" +
+                "`env` contains your granted bindings, peer message senders, worktrees, and `env.GIT`. " +
+                "`self` is undefined for chat-delegated workers."
+              : "Code to execute. This must be a complete self-contained JavaScript module " +
+                "which exports a single async function, like so:\n" +
+                "\n" +
+                "```\n" +
+                "export default async function(self, env, ctx) {\n" +
+                "  // ... code to execute ...\n" +
+                "}\n" +
+                "```\n" +
+                "\n" +
+                "`env` and `ctx` are the usual objects passed to Cloudflare Workers event " +
+                "handlers. `env` contains the bindings, and `ctx` contains various functions " +
+                "and information related to the execution context. `self` is a magic object " +
+                "that points back to this chat thread.",
         }),
       }),
       execute: async (toolCallId, {code}) => {
@@ -4375,7 +4481,7 @@ async function runAgentPass(
                   toolCallId,
                   delta,
                 }),
-                worktreeTurnAccess, abortSignal);
+                worktreeTurnAccess, abortSignal, observeHead);
           } finally {
             // The buffer was empty when the execution started (above), so whatever it holds
             // now is the execution's.
@@ -4520,15 +4626,72 @@ async function runAgentPass(
         }
       }
     }),
+
+    waitForAgents: defineTool({
+      name: "waitForAgents",
+      label: "Wait for agents",
+      description: WAIT_FOR_AGENTS_TOOL_DESCRIPTION,
+      parameters: Type.Object({
+        tokens: Type.Optional(Type.Array(Type.String(), {
+          description: "Specific spawned agent tokens to wait for; omit to wait on all agents spawned by this chat.",
+        })),
+        mode: Type.Optional(Type.Union([Type.Literal("any"), Type.Literal("all")], {
+          description: '"all" waits until every selected agent is settled with no runnable peer messages; "any" (default) wakes on the next transition.',
+        })),
+      }),
+      execute: async (toolCallId, {tokens, mode}) => {
+        try {
+          if (hooks.hasUncommittedDelegationBatch(chatId)) {
+            throw new Error(
+                "Agents spawned or peer messages sent in this step are not committed yet. " +
+                "End this step and call waitForAgents in your next step.");
+          }
+          if (pendingWaitObservations.length > 0) {
+            throw new Error(
+                "waitForAgents already ran in this step. Call it again in your next step if you " +
+                "need to wait further.");
+          }
+          let { output: rawOutput, observations } = await hooks.waitForAgents(
+              chatId, tokens, mode ?? "any", abortSignal);
+          let wakingChatIds = new Set(observations.map(obs => obs.chatId));
+          let priorityTokens = new Set(
+              rawOutput.agents.filter(a => wakingChatIds.has(a.chatId)).map(a => a.token));
+          let { output, includedTokens } = boundWaitForAgentsOutput(
+              rawOutput, MAX_TOOL_RESULT_CHARS, priorityTokens);
+
+          let includedChatIds = new Set(
+              output.agents.filter(a => includedTokens.has(a.token)).map(a => a.chatId));
+          pendingWaitObservations.push(
+              ...observations.filter(obs => includedChatIds.has(obs.chatId)));
+
+          // Omit sequential chatIds from model-visible tool text (keep chatId on recorded output
+          // for UI overlay links, matching #1148 opaque-token rules).
+          let modelView = {
+            reason: output.reason,
+            agents: output.agents.map(({ chatId: _chatId, ...rest }) => rest),
+          };
+          return toolResult(jsonToolResultText(modelView), { output } as Partial<AiToolCall>);
+
+        } catch (error) {
+          toolCallNotes.set(toolCallId, { error: toolErrorText(error) });
+          throw error;
+        }
+      }
+    }),
   };
 
-  if (agentContext.spawnerConfig) {
+  if (agentContext.spawnerConfig || agentContext.delegation) {
     // Restrict sub-agents to a narrower set of tools. No user is present to approve changes, so
     // they get nothing that modifies gadgets or requests connections; they can inspect and call
     // bindings, fetch the web, and work on worktrees (writes to gadgets are refused by
     // assertMayModifyWorkpiece).
     tools = Object.fromEntries(SPAWNED_AGENT_TOOLS.map(name => [name, tools[name]]));
+  } else if (chatBindings.has(AGENTS_BINDING_NAME)) {
+    // Legacy chat with an existing binding named AGENTS: env.AGENTS is shadowed by that binding,
+    // so omit waitForAgents to match the unavailable automatic delegation capability.
+    delete tools.waitForAgents;
   }
+
 
   // Calls that reached a tool's execute(), so tool_execution_end can tell the ones pi rejected.
   let executedToolCalls = new Set<string>();
@@ -4613,9 +4776,8 @@ async function runAgentPass(
           case "toolcall_end":
             codePreviewManager.finishToolCall(ev.toolCall.id, true);
             executeCodeStreamManager.finishToolCall(ev.toolCall.id);
-            // executeCode's completion is deferred until it actually finishes executing (it can
-            // take non-trivial time and streams its output); see tool_execution_end below.
-            if (ev.toolCall.name !== "executeCode") {
+            // executeCode and waitForAgents defer completion until execution actually finishes.
+            if (ev.toolCall.name !== "executeCode" && ev.toolCall.name !== "waitForAgents") {
               emitStreamEvent({type: "toolCallFinished", toolCallId: ev.toolCall.id});
             }
             break;
@@ -4641,7 +4803,7 @@ async function runAgentPass(
         if (event.isError) {
           codePreviewManager.clearPreview(event.toolCallId);
         }
-        if (event.toolName === "executeCode") {
+        if (event.toolName === "executeCode" || event.toolName === "waitForAgents") {
           emitStreamEvent({type: "toolCallFinished", toolCallId: event.toolCallId});
         }
         if (!executedToolCalls.delete(event.toolCallId)) {
@@ -4766,9 +4928,11 @@ async function runAgentPass(
           pendingWorktreeCommits = [];
           let blueprintMerges = pendingBlueprintMerges;
           pendingBlueprintMerges = [];
+          let waitObservations = pendingWaitObservations;
+          pendingWaitObservations = [];
           if (await hooks.commitAgentStep(chatId, author, msgs,
               {changes: stepChanges, createdGadgets, createdWorktrees, addedBindings,
-               worktreeCommits, blueprintMerges, reRoots},
+               worktreeCommits, blueprintMerges, reRoots, waitObservations},
               {reported: message.usage, inputBudget},
               handle.lastResponse?.aiGatewayLogId, handle.aiGatewayLogRoute)) {
             ++nextChangeId;
@@ -4946,8 +5110,14 @@ async function runAgentPass(
     convertToLlm: (messages) => messages as Message[],
     toolExecution: "sequential",
     getSteeringMessages: async () => hooks.takeSteers(chatId, id => !!chatNameFor(id))
-        .map(({text, focus}) => (
-            {role: "user" as const, content: text + focusBlock(focus), timestamp: Date.now()})),
+        .map(({text, focus, fromAgent}) => ({
+          role: "user" as const,
+          content: fromAgent !== undefined
+              ? formatFromAgentMessage(fromAgent.label, text)
+              : text + focusBlock(focus),
+          timestamp: Date.now(),
+        })),
+
     maxTokens: maxOutputTokens,
     finishTurn: ({message, toolResults}) => {
       decisionRequestsForStep = hooks.consumeCapturedDecisionRequests(chatId);

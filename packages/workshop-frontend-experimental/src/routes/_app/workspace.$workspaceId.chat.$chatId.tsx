@@ -86,6 +86,22 @@ function WorkspaceChat() {
         navigate({ to: '/workspace/$workspaceId', params: { workspaceId }, search: { open: carryAside(preferences, router.state.location.search.open, { workspaceId }) } })
       }
       onOpenAgent={(agentKey) => navigate({ to: '/workspace/$workspaceId/agent/$agentKey', params: { workspaceId, agentKey } })}
+      onOpenChat={(targetChatId, targetTitle) =>
+        navigate({
+          to: '/workspace/$workspaceId/chat/$chatId',
+          params: { workspaceId, chatId: targetChatId },
+          search: {
+            open: carryAside(
+              preferences,
+              router.state.location.search.open,
+              { workspaceId, chatId: targetChatId },
+            ),
+          },
+          ...(targetTitle ? { state: { chatTitle: targetTitle } } : {}),
+        })
+      }
+
+
       // To its workspace's page, which lists what is left, in the deleted chat's place in the history.
       onDeleted={() => {
         setChatPinned(preferences, { key: recentChatKey(workspaceId, chatId), title: '' }, false)

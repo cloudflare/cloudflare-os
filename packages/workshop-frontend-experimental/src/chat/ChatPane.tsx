@@ -11,6 +11,8 @@ import type { AddableService } from '@/connections/connectionChoices'
 import type { CreationAction } from '@/connections/ApproveCreation'
 import { KeepChangesCard } from '@/blocks/KeepChangesCard'
 import { LiveRows } from '@/blocks/LiveRows'
+import { SpawnedLanesCard, type SpawnedLaneSummary } from '@/blocks/SpawnedLanesCard'
+import { ArrowLeft01Icon } from '@/components/icons'
 import { MessageBubble } from '@/blocks/MessageBubble'
 import { MessageList, type MessageListHandle } from '@/blocks/MessageList'
 import { UserMessage } from '@/blocks/UserMessage'
@@ -67,6 +69,8 @@ export type ChatPaneProps = {
   onOpenWorkspace: () => void
   /** Goes to the page of the agent whose run the chat is, by its key. */
   onOpenAgent?: (agentKey: string) => void
+  /** Opens another chat in the same workspace (a spawned child lane or this lane's parent chat). */
+  onOpenChat?: (chatId: number, title?: string) => void
   /** Opens the chat's settings, from its title. */
   onOpenSettings?: () => void
   /** At the far end of its header: the library's button, to show what its workspace has made beside it (`LibraryPicker`). */
@@ -129,7 +133,8 @@ const keptOutput = (items: readonly ChatItem[], changes: ProposedChanges, gadget
   outputOf(items, gadgetId)
     ?? { kind: 'output', id: 0, key: `keep-${gadgetId}`, workpieceId: gadgetId, title: title ?? 'Untitled', type: 'gadget', draft: changes.created.some((made) => made.gadgetId === gadgetId) }
 
-export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, onOpenAgent, onOpenSettings, headerEnd, onOpenAttachment, onOpenOutput, onOpenFocus, outputHref, onSetUpConnection, onAlwaysApprove, onApproveCreation, onDeleted }: ChatPaneProps) => {
+export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, onOpenAgent, onOpenChat, onOpenSettings, headerEnd, onOpenAttachment, onOpenOutput, onOpenFocus, outputHref, onSetUpConnection, onAlwaysApprove, onApproveCreation, onDeleted }: ChatPaneProps) => {
+
   const { chat, actions } = useChatSession(workspaceId, chatId)
   // What the viewer is looking at in the gadget beside the chat, which the next message can say.
   const viewing = useViewing(workspaceId, chatId)
@@ -420,6 +425,29 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   // The header and the composer are drawn again only for what they show. The chat renders for
   // every piece of a reply that streams in, and they are most of what it would draw again then.
   const ready = chat.status === 'ready'
+  const parentChatId = ready ? chat.parentChatId : undefined
+  const openChat = useHandler((targetChatId: number, targetTitle?: string) => onOpenChat?.(targetChatId, targetTitle))
+  const spawnedLanes = useMemo((): SpawnedLaneSummary[] => {
+    if (chat.status !== 'ready' || chat.children.length === 0) return []
+    return chat.children.map((child): SpawnedLaneSummary => {
+      const pendingCount = child.pendingActions ?? 0
+      const needsApproval = child.awaitingDecision === true || pendingCount > 0
+      const status: SpawnedLaneSummary['status'] = needsApproval
+        ? 'needs_approval'
+        : child.activeAgent !== undefined
+          ? 'running'
+          : child.lastTurnFailed
+            ? 'failed'
+            : 'idle'
+
+      const detail = pendingCount > 0
+        ? `${pendingCount} pending ${pendingCount === 1 ? 'approval' : 'approvals'}`
+        : child.awaitingDecision
+          ? 'Waiting on your decision'
+          : undefined
+      return { chatId: child.id, title: child.title, status, detail }
+    })
+  }, [chat])
   const openSettings = useHandler(() => onOpenSettings?.())
   const openWorkspace = useHandler(onOpenWorkspace)
   // The agent whose run it is, by what the header shows of it, so that each update does not draw it again.
@@ -512,7 +540,25 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
           {/* Under the conversation, so what an answer produced is never left behind by what is said
               after it. These come and go, each in a row that opens and closes around it. */}
           <LiveRows>
+            {parentChatId !== undefined && onOpenChat && (
+              <LiveRows.Row key="parent-chat">
+                <button
+                  type="button"
+                  onClick={() => openChat(parentChatId)}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-kumo-subtle hover:bg-kumo-tint hover:text-kumo-default focus-visible:ring-2 focus-visible:ring-kumo-ring"
+                >
+                  <ArrowLeft01Icon aria-hidden="true" className="size-3.5" />
+                  Back to parent chat
+                </button>
+              </LiveRows.Row>
+            )}
+            {spawnedLanes.length > 0 && onOpenChat && (
+              <LiveRows.Row key="spawned-lanes">
+                <SpawnedLanesCard lanes={spawnedLanes} onOpenLane={openChat} />
+              </LiveRows.Row>
+            )}
             {chat.pinned.map((item) => (
+
               <LiveRows.Row key={item.key}>
                 <ChatItemView item={item} disclosure={disclosure} handlers={handlers} restricted={restricted} />
               </LiveRows.Row>

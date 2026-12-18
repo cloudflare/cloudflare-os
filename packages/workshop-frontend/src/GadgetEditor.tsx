@@ -1368,7 +1368,10 @@ export default function GadgetEditor() {
   const spawnedByChatIdRef = useRef<ReadonlyMap<number, boolean> | null>(null)
   const [chatKindsKey, setChatKindsKey] = useState<string | null>(null)
   const handleChatListChange = useCallback((chats: readonly AiChatMetadata[]) => {
-    const spawnedByChatId = new Map(chats.map(chat => [chat.id, !!chat.spawnerName] as const))
+    const spawnedByChatId = new Map(
+      chats.map(chat => [chat.id, !!chat.spawnerName || chat.parentChatId !== undefined] as const),
+    )
+
     spawnedByChatIdRef.current = spawnedByChatId
     setChatKindsKey([...spawnedByChatId].map(([chatId, spawned]) => `${chatId}${spawned ? 's' : ''}`)
       .toSorted().join())

@@ -26,7 +26,9 @@ import { SharedAppPane } from './SharedAppPane'
 import { ShareWorkspaceDialog } from './ShareWorkspaceDialog'
 import { shareStanding } from './sharingRules'
 import { useSharing } from './useSharing'
+import { parentMapOf } from './chatStates'
 import { WorkspaceChatList } from './WorkspaceChatList'
+
 import { WorkspaceLibraryList } from './WorkspaceLibraryList'
 import { WorkspaceMemberList } from './WorkspaceMemberList'
 import { WorkspaceOptionsTab } from './WorkspaceOptionsTab'
@@ -161,12 +163,19 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
   const gadgetsWaiting = useWorkspaceSummaries().workspaces.get(workspaceId)?.waiting.length ?? 0
   const chats = useWorkspaceChats(workspaceId)
   const actionsWaiting = agents.state.status === 'ready' ? agents.state.actionsWaiting : undefined
-  const chatsWaiting = chats.status === 'ready'
-    ? new Set(chats.chats.filter(({ id, awaitingDecision }) => awaitingDecision || actionsWaiting?.has(id)).map(({ id }) => id))
-    : undefined
   // Everything that waits on a decision, wherever it was asked for, and the runs that failed, on the
   // chats' tab, which lists them all first.
   const activity = useWorkspaceActivity(workspaceId)
+  const activityChats = activity.state.status === 'ready' ? activity.state.chats : undefined
+  const parentByChatId = parentMapOf(activityChats ?? [])
+  const chatsWaiting = chats.status === 'ready'
+    ? new Set(
+      (activityChats ?? chats.chats)
+        .filter(({ id, awaitingDecision }) => awaitingDecision || actionsWaiting?.has(id))
+        .map(({ id }) => parentByChatId.get(id) ?? id),
+    )
+    : undefined
+
   const builds = workspace !== undefined && workspace.role !== 'use'
   const failedRuns = wanting.filter(({ run }) => run.status === 'failed').map(({ agent, run }) => ({ chatId: run.chatId, title: run.title, agent: agent.name, at: run.lastActive }))
   // What waits outside any chat is the automations' to list, which ask it, not the chats'.

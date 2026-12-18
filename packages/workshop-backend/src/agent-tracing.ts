@@ -13,9 +13,9 @@ import { obsContext } from "./observability";
 
 type Attributes = Record<string, string | number | boolean | undefined>;
 
-// A spawned chat runs as a separate subagent.
+// A spawned chat (from an agent spawner or another chat) runs as a separate subagent.
 function agentName(context: AiChatAgentContext): string {
-  return context.spawnerConfig ? "workshop-subagent" : "workshop-agent";
+  return context.spawnerConfig || context.delegation ? "workshop-subagent" : "workshop-agent";
 }
 
 function agentAttributes(name: string, gadgetId: string, chatId: number): Attributes {

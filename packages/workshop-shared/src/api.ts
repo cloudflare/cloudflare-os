@@ -4262,18 +4262,20 @@ export type AdminWorkspaceDiagnostics = {
   nextAlarm?: Date;
 };
 
-/** One call made on a chat's callable agent that is not in the chat yet, as
- * AdminChatState.queuedCalls lists it. Its arguments, which its caller wrote, are shown only as
+/** One call or text message queued for a chat's agent that is not in the chat yet, as
+ * AdminChatState.queuedCalls lists it. Its payload, which its caller wrote, is shown only as
  * `argsSummary`. */
 export type AdminQueuedAgentCall = {
   /** Its id, unique in the workspace. A chat's calls reach it in id order. */
   callId: number;
-  /** The method called on the agent. */
+  /** Entry kind; absent on RPC records (treated as `"rpc"`). */
+  kind?: "rpc" | "text";
+  /** The method called on the agent (or `"sendMessage"` for queued text messages). */
   methodName: string;
   /** The model the call's turn is to run on. Null when the agent's spawner names none. */
   initiatorModelId: string | null;
-  /** A short summary of the call's arguments. Its caller wrote them, so it is present only when
-   * the call ran under a grant. */
+  /** A short summary of the call's arguments or message text. Its caller wrote them, so it is
+   * present only when the call ran under a grant. */
   argsSummary?: string;
 };
 
@@ -7433,6 +7435,12 @@ export type AiChatMetadata = {
   spawnedByGadgetId?: WorkpieceId;
 
   /**
+   * If this chat was spawned directly by another workspace chat via `env.AGENTS`, that parent
+   * chat's ID. Absent on top-level chats and Gadget spawner runs.
+   */
+  parentChatId?: number;
+
+  /**
    * Present while the agent's turn is stopped on a decision only a user can make: an action it
    * asked to wait for, a connection request, or a restricted web fetch, still pending. Derived
    * server-side from the chat's log and delivered on metadata updates; never submitted by clients.
@@ -7534,22 +7542,88 @@ export function isAgentRun(meta: Pick<AiChatMetadata, "spawnerId" | "spawnerName
   return meta.spawnerId !== undefined || meta.spawnerName !== undefined;
 }
 
+/**
+ * Whether a chat was spawned directly by another workspace chat via `env.AGENTS`. Chat-spawned
+ * runs are accessible from their parent chat and via `?agent=<chatId>` without appearing in the
+ * top-level Chats list or the Gadget Agents tab.
+ */
+export function isChatSpawnedAgent(meta: Pick<AiChatMetadata, "parentChatId">): boolean {
+  return meta.parentChatId !== undefined;
+}
+
 /** Which chats Overseer.listChats() lists, and how many at a time. */
 export type ChatListOptions = {
   /**
    * Only agents' runs (`"runs"`) or only the chats people have (`"chats"`), as isAgentRun()
-   * tells them apart. Absent: both.
+   * tells them apart (excluding chat-spawned agents). Absent: all chats.
    */
   kind?: "runs" | "chats";
 
   /** Only the runs this agent spawner started, whatever `kind` says. */
   spawnerId?: WorkpieceId;
 
+  /** Only agents spawned directly by this parent chat, whatever `kind` says. */
+  parentChatId?: number;
+
   /** Only chats with ids below this one: the last id of the page before, for the next. */
   beforeId?: number;
 
   /** At most this many chats, a positive integer; a page with fewer is the last. Absent: all. */
   limit?: number;
+};
+
+/**
+ * Current or settled outcome of one spawned agent's assigned task, returned by
+ * `SpawnedAgent.getOutcome()` and the `waitForAgents` tool.
+ */
+export type SpawnedAgentOutcome =
+  | {
+    /** The agent is actively executing a turn. */
+    status: "running";
+  }
+  | {
+    /** The agent completed its turn and is idle. */
+    status: "idle";
+    /** Final assistant text reply for the task, if any. */
+    lastReply?: string;
+  }
+  | {
+    /** The agent paused waiting on a user decision. */
+    status: "awaiting_decision";
+    /** Which kind of decision is pending. */
+    kind: "webFetch" | "action" | "connection";
+    /** Last assistant text written before pausing, if any. */
+    lastReply?: string;
+  }
+  | {
+    /** A user denied the agent's pending decision. */
+    status: "decision_denied";
+    /** Last assistant text written before denial, if any. */
+    lastReply?: string;
+  }
+  | {
+    /** The agent was stopped before finishing. */
+    status: "stopped";
+    /** Last assistant text written before stopping, if any. */
+    lastReply?: string;
+  }
+  | {
+    /** The agent's turn ended with an error. */
+    status: "failed";
+    /** Error summary explaining why the turn failed. */
+    error: string;
+    /** Last assistant text written before the error, if any. */
+    lastReply?: string;
+  };
+
+/** Attribution for a message delivered directly from another agent or gadget via `sendMessage()`. */
+export type AgentMessageOrigin = {
+  /** Originating chat ID when sent by a server-authenticated peer agent. */
+  chatId?: number;
+  /** Human-readable display label of the sender. */
+  label: string;
+  /** Timestamp when the sender enqueued this message, when recorded. */
+  sentAt?: Date;
 };
 
 /**
@@ -7968,6 +8042,13 @@ export type AiChatMessageBody = {
    * admin's write), when the agent next runs.
    */
   steered?: true;
+
+  /**
+   * Present when this message was delivered directly from another agent or gadget via
+   * `sendMessage()`. Mid-turn deliveries also set `steered: true` so turn and decision boundaries
+   * remain intact; idle wakes omit `steered` to prompt a fresh turn.
+   */
+  fromAgent?: AgentMessageOrigin;
 } | {
   /**
    * A slash command exactly as requested by the client, retained for display and never included in
@@ -8800,6 +8881,43 @@ export type AiToolCall = {
 
   /** The new gatekeeper workpiece; replay re-binds it rather than creating again. */
   output?: {gatekeeperId: WorkpieceId};
+} | {
+  /**
+   * Wait for one or more agents spawned by this chat via `env.AGENTS` to settle, or wake early on
+   * an inbound peer message, user decision pause, or user steer. Returns the recorded outcomes
+   * directly on replay.
+   */
+  toolName: "waitForAgents";
+  input: {
+    /** Specific spawned agent chat tokens to wait on; omit to wait on all tracked agents spawned by this chat. */
+    tokens?: string[];
+    /**
+     * `"all"` waits until every selected agent is settled with no runnable pending messages;
+     * `"any"` (default) returns as soon as any selected agent records a new transition.
+     */
+    mode?: "any" | "all";
+  };
+  /** Recorded snapshot returned when the wait completed; replay returns it without re-waiting. */
+  output?: {
+    /**
+     * Why the wait returned: `"settled"` when the waited agents reached a new settled or decision
+     * state, `"steered"` when interrupted by a user steer or stop, or `"status"` when all selected
+     * agents were already settled with no new transitions.
+     */
+    reason: "settled" | "steered" | "status";
+
+    /** Outcomes of each tracked agent included in the wait. */
+    agents: Array<{
+      /** Opaque chat token of the spawned agent. */
+      token: string;
+      /** Chat ID of the spawned agent, used by the parent chat UI to open the overlay. */
+      chatId: number;
+      /** Human-readable title assigned when the agent was spawned. */
+      title: string;
+      /** Current or settled outcome of the spawned agent's task. */
+      outcome: SpawnedAgentOutcome;
+    }>;
+  };
 });
 
 // TODO: Extend AiToolCall for code-mode tool calls.
@@ -9446,7 +9564,15 @@ export type WorktreeSummary = {
 
   /** The commit the worktree was created at. Immutable; informational. */
   baseCommit: string;
+
+  /** If this worktree is a read-only code snapshot of a gadget, that gadget's workpiece ID. */
+  snapshotOfGadgetId?: WorkpieceId;
+
+  /** If this worktree is a read-only code snapshot granted to a chat, its granted env binding name. */
+  snapshotBindingName?: string;
 };
+
+
 
 /** Callback interface used to receive workpiece-list updates. See Overseer.subscribeToWorkpieces(). */
 export interface WorkpiecesSubscriber {

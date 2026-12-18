@@ -80,6 +80,10 @@ export type ChatSnapshot =
       work: WorkEntry[]
       /** What the chat has used so far: unchanged until it is, so that it can be compared. Empty until its metadata arrives. */
       usage: ChatUsage
+      /** If this chat was spawned directly by another chat via `env.AGENTS`, that parent chat's ID. */
+      parentChatId: number | undefined
+      /** Live child agents spawned directly by this chat, oldest first. */
+      children: readonly AiChatMetadata[]
       /** An assistant turn is running. */
       agentActive: boolean
       /**
@@ -140,7 +144,7 @@ type Calls =
  * subscribe calls take the subscriber object itself, as a call through a stub does: the stub for
  * it is made and released by the RPC system.
  */
-export type ChatOverseer = Pick<Overseer, Calls> & {
+export type ChatOverseer = Pick<Overseer, Calls> & Partial<Pick<Overseer, 'listChats'>> & {
   subscribeToChat(
     subscriber: Parameters<RpcStub<Overseer>['subscribeToChat']>[0],
     startAfter?: Date,
@@ -343,6 +347,10 @@ export class ChatSession {
   #codeBase: { known: boolean; base?: ChatCodeBase } = { known: false }
   #codeFed = ''
   #rows: StreamRow[] = []
+  #parentChatId: number | undefined
+  #children = new Map<number, AiChatMetadata>()
+  #deletedChildren = new Set<number>()
+  #childrenList: readonly AiChatMetadata[] = []
 
   /** `open` connects to the chat's workspace; the session disposes what it returns. */
   constructor(
@@ -1043,6 +1051,10 @@ export class ChatSession {
     this.#keep = undefined
     this.#codeBase = { known: false }
     this.#codeFed = ''
+    this.#parentChatId = undefined
+    this.#children = new Map()
+    this.#deletedChildren = new Set()
+    this.#childrenList = []
   }
 
   #publish(snapshot: ChatSnapshot) {
@@ -1076,6 +1088,8 @@ export class ChatSession {
       notificationsRequireParticipation: this.#requiresParticipation,
       agent: this.#agent,
       usage: this.#usage,
+      parentChatId: this.#parentChatId,
+      children: this.#childrenList,
       items: this.#feed.items,
       activity: working ? this.#activity() : undefined,
       work: working ? this.#liveWork() : EMPTY_FEED.work,
@@ -1113,6 +1127,20 @@ export class ChatSession {
       overseer.getChatMetadata(this.chatId).then(
         (chat) => this.#live(run, () => this.#applyReadChat(run, chat)),
         (error) => this.#lost(run, error),
+      )
+      overseer.listChats?.({ parentChatId: this.chatId }).then(
+        (children) => this.#live(run, () => {
+          // Live metadata updates and deletions win over the initial snapshot, matching WorkspaceChats.
+          for (const child of children) {
+            if (this.#deletedChildren.has(child.id)) continue
+            if (!this.#children.has(child.id)) this.#children.set(child.id, child)
+          }
+          this.#rebuildChildren()
+          this.#publishReady()
+        }),
+        () => {
+          // Non-fatal: live metadata updates will still populate child lanes as they update.
+        },
       )
       this.#readPendingActions(run, overseer).then(
         (pending) => this.#live(run, () => {
@@ -1164,9 +1192,12 @@ export class ChatSession {
         // What this run has received so far goes on top of the history.
         const early = this.#early
         const generation = this.#generation
+        const deletedChildren = this.#deletedChildren
         this.#reset()
         this.#early = early
         this.#generation = generation
+        this.#deletedChildren = deletedChildren
+
       }
       this.#messages = new Map([...earlier, ...messages].map((message) => [message.sequence, message]))
       this.#nextBeforeSequence = nextBeforeSequence
@@ -1212,7 +1243,15 @@ export class ChatSession {
       stream: (chatId, event) => live(() => this.#applyStream(chatId, event)),
       // Not held for the history, which is beside the point once the chat is gone.
       deleted: (chatId) => {
-        if (run !== this.#run || chatId !== this.chatId) return
+        if (run !== this.#run) return
+        if (chatId !== this.chatId) {
+          this.#deletedChildren.add(chatId)
+          if (this.#children.delete(chatId)) {
+            this.#rebuildChildren()
+            if (this.#loaded) this.#publishReady()
+          }
+          return
+        }
         this.#deleted = true
         clearTimeout(this.#keepTimer)
         this.#publish(DELETED)
@@ -1232,9 +1271,21 @@ export class ChatSession {
     void this.#seekWaiting(run)
   }
 
+  #rebuildChildren() {
+    this.#childrenList = [...this.#children.values()].toSorted((a, b) => a.id - b.id)
+  }
+
   #applyMetadata(run: number, chat: AiChatMetadata) {
-    // The subscription covers the whole workspace, so events for its other chats are dropped.
-    if (chat.id !== this.chatId) return
+    // Track live updates for direct chat-spawned child lanes so the parent chat shows running and
+    // decision-paused children before waitForAgents returns.
+    if (chat.id !== this.chatId) {
+      if (chat.parentChatId === this.chatId && !this.#deletedChildren.has(chat.id)) {
+        this.#children.set(chat.id, chat)
+        this.#rebuildChildren()
+        this.#publishReady()
+      }
+      return
+    }
     this.#liveMetadata = true
     const wasActive = this.#agentActive
     this.#readMetadata(chat)
@@ -1316,7 +1367,9 @@ export class ChatSession {
 
   #readMetadata(chat: AiChatMetadata) {
     this.#title = chat.title
+    this.#parentChatId = chat.parentChatId
     this.#codeBase = { known: true, base: chat.codeBase }
+
     const usage = usageOf(chat)
     if (!sameUsage(this.#usage, usage)) this.#usage = usage
     // A run from before runs named their spawner has no agent to go to.

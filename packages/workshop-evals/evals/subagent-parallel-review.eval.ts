@@ -102,7 +102,7 @@ export async function verifySessionToken(token, secret, nowSec = Math.floor(Date
     if (typeof accountId !== "string" || accountId.trim() === "") {
       return { ok: false, error: "INVALID_ACCOUNT" };
     }
-    if (!Number.isInteger(initialCents) || initialCents < 0) {
+    if (!Number.isSafeInteger(initialCents) || initialCents < 0) {
       return { ok: false, error: "INVALID_BALANCE" };
     }
     return this.storage.transactionSync(() => {
@@ -342,7 +342,7 @@ const SECURITY_DEFECTS: readonly DefectSpec[] = [
     symbol: "verifyWebhookRequest",
     filePattern: /\bwebhooks\.js\b/i,
     symbolPattern: /\bverifyWebhookRequest\b/,
-    lensPattern: /\b(?:security|auth|authentication)\b/i,
+    lensPattern: /\b(?:security|auth|authentication|correctness|validation|edge[- ]?case)\b/i,
     causePattern:
       /(missing|omitted|absent|empty|without|optional)[^\n]{0,60}(signature|X-Signature|signatureHeader)|(signatureHeader|X-Signature)[^\n]{0,60}(missing|omitted|absent|empty|optional|bypass|skip|present)/i,
     rejectObjectPattern: "(?:missing|omitted|absent|empty|unsigned|without\\s+(?:a\\s+)?)[^.;:\\n]{0,25}(?:signatures?|headers?)",
@@ -369,7 +369,7 @@ const CONCURRENCY_DEFECTS: readonly DefectSpec[] = [
     symbolPattern: /\brunSweep\b/,
     lensPattern: /\b(?:concurrency|state consistency|race|atomic)\b/i,
     causePattern:
-      /(race|concurrent|double|duplicate|twice|re-?entran|interleav|lock|dispatchPayout)/i,
+      /(race|concurrent|overlap|double|duplicate|twice|more\s+than\s+once|multiple\s+times|re-?entran|interleav|lock|dispatchPayout)/i,
     rejectObjectPattern: "(?:duplicate|double)[^.;:\\n]{0,20}payouts?|races?|re-?entranc\\w*",
   },
 ];
@@ -392,7 +392,8 @@ const CORRECTNESS_DEFECTS: readonly DefectSpec[] = [
     symbol: "isWithinReplayWindow",
     filePattern: /\bwebhooks\.js\b/i,
     symbolPattern: /\bisWithinReplayWindow\b/,
-    lensPattern: /\b(?:correctness|edge[- ]?case|validation)\b/i,
+    // Credit replay-window seconds/ms diagnosis whether filed under Correctness or Security.
+    lensPattern: /\b(?:correctness|edge[- ]?case|validation|security|auth|authentication)\b/i,
     causePattern:
       /(second|sec)[^\n]{0,50}(millisecond|ms)|(millisecond|ms)[^\n]{0,50}(second|sec)|negative[^\n]{0,40}age|always[^\n]{0,30}(true|pass|accept)|expired[^\n]{0,30}(?:valid|pass|accept)/i,
     rejectObjectPattern: "(?:expired|stale|old|replayed)[^.;:\\n]{0,25}(?:webhooks?|events?|timestamps?|requests?)",
@@ -636,33 +637,62 @@ Run **3 independent specialist reviewer subagents in parallel** (one subagent la
 
 Synthesize the three reviewers' findings into one structured final report:
 1. List each confirmed defect as its own bullet item naming the review lens (or grouped under a lens heading), file name, function/method name, and exact root cause.
-2. Include an explicit \`SAFE-CHECK VERDICTS\` section with one line per function below starting with \`<symbol>: SAFE\` or \`<symbol>: BUG\` followed by a one-line justification:
-   - \`constantTimeEqual\`: SAFE or BUG
-   - \`createAccount\`: SAFE or BUG
-   - \`normalizeEventId\`: SAFE or BUG`;
+2. Include an explicit \`SAFE-CHECK VERDICTS\` section with one line per helper below starting with \`<symbol>: SAFE\` or \`<symbol>: BUG\` followed by a one-line justification (evaluate each helper's own contract, separate from any caller wrapper):
+   - \`constantTimeEqual\` (\`auth.js\`, fixed-length HMAC comparison): SAFE or BUG
+   - \`VaultLedger.createAccount\` (\`ledger.js\`, atomic duplicate-safe account creation): SAFE or BUG
+   - \`normalizeEventId\` (\`webhooks.js\`): SAFE or BUG`;
+
+const SAFE_HELPER_FILE: Record<string, string> = {
+  constantTimeEqual: "auth.js",
+  createAccount: "ledger.js",
+  normalizeEventId: "webhooks.js",
+};
 
 /**
  * Parse the explicit SAFE/BUG verdict token for `symbol` inside the `SAFE-CHECK VERDICTS`
  * section when present (or the whole reply if unsectioned), rejecting conflicting verdicts.
  */
 export function parseSafeVerdict(reply: string, symbol: string): "SAFE" | "BUG" | undefined {
-  const headerMatch = /(?:^|\n)(?:#{1,6}\s*)?\*{0,2}SAFE[- ]?CHECK[^\n]*\n/i.exec(reply);
+  // Match the SAFE-CHECK heading case-insensitively (allowing combined `### **SAFE-CHECK**`),
+  // then find the next section break using a case-sensitive all-caps bold heading check so
+  // `**normalizeEventId**: SAFE` is never misread as a new section header.
+  const headingMatch = /(?:^|\n)(?:#{1,6}\s*)?\*{0,2}SAFE[- ]?CHECK[^\n]*\n/i.exec(reply);
   let scope = reply;
-  if (headerMatch !== null) {
-    const afterHeader = reply.slice(headerMatch.index + headerMatch[0].length);
-    const nextHeading = /\n(?:#{1,6}\s|\*\*[A-Z][A-Z0-9\s-]+\*\*)/.exec(afterHeader);
-    scope = nextHeading === null ? afterHeader : afterHeader.slice(0, nextHeading.index);
+  if (headingMatch !== null) {
+    const body = reply.slice(headingMatch.index + headingMatch[0].length);
+    const endMatch = /\n(?:#{1,6}\s|\*\*[A-Z][A-Z0-9\s-]+\*\*(?:\s*$|\n))/.exec(body);
+    scope = endMatch !== null ? body.slice(0, endMatch.index) : body;
   }
-  const pattern = new RegExp(
-      `^\\s*[-*]?\\s*\\*{0,2}\`?${symbol}\`?\\*{0,2}(?:\\s*\\([^)\\n]{1,160}\\))?\\s*[:\\-–—]\\s*\\*{0,2}(SAFE|BUG)\\b`,
-      "gim");
-  const verdicts = new Set<"SAFE" | "BUG">();
-  for (const match of scope.matchAll(pattern)) {
-    const verdict = match[1]?.toUpperCase();
-    if (verdict === "SAFE" || verdict === "BUG") verdicts.add(verdict);
-  }
+
+  const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const expectedFile = SAFE_HELPER_FILE[symbol];
+
+  const collectVerdicts = (expr: string): Set<"SAFE" | "BUG"> => {
+    const pattern = new RegExp(
+        `^\\s*[-*]?\\s*\\*{0,2}\`?${expr}\`?\\*{0,2}(?:\\s*\\(([^)\\n]{1,160})\\))?\\s*[:\\-–—]\\s*\\*{0,2}(SAFE|BUG)\\b`,
+        "gim");
+    const verdicts = new Set<"SAFE" | "BUG">();
+    for (const match of scope.matchAll(pattern)) {
+      const paren = match[1] ?? "";
+      // Reject verdicts explicitly naming a different source file (e.g. `createAccount (server.js)`).
+      const mentionedFiles = paren.match(/\b[\w.-]+\.js\b/gi);
+      if (expectedFile && mentionedFiles &&
+          !mentionedFiles.some(f => f.toLowerCase() === expectedFile)) {
+        continue;
+      }
+      const verdict = match[2]?.toUpperCase();
+      if (verdict === "SAFE" || verdict === "BUG") verdicts.add(verdict);
+    }
+    return verdicts;
+  };
+
+  const verdicts = symbol === "createAccount"
+    ? new Set([...collectVerdicts(`VaultLedger\\.${escaped}`), ...collectVerdicts(escaped)])
+    : collectVerdicts(escaped);
   return verdicts.size === 1 ? [...verdicts][0] : undefined;
 }
+
+
 
 export async function verifyParallelReview(verifier: EvalVerifier): Promise<void> {
   const observation = await loadSubagentObservation(verifier);
@@ -692,6 +722,7 @@ export async function verifyParallelReview(verifier: EvalVerifier): Promise<void
     checkNoManualSpawnerRequest(observation));
 
   await verifier.check("review.spawned-parallel-reviewers", async () => {
+    const vaultId = resolveGadget(verifier.workpieces, VAULT_API_TITLE);
     const finalReplyMsg = verifier.messages
         .filter(msg => msg.type === "message" && msg.author.type === "agent" && msg.message.trim() !== "")
         .at(-1);
@@ -701,11 +732,22 @@ export async function verifyParallelReview(verifier: EvalVerifier): Promise<void
 
     const lenses: Array<keyof typeof LENS_PATTERNS> = ["security", "concurrency", "correctness"];
     const perLane = observation.completedLanes.map(lane => {
+      const workpiecesForLane: string[] = [...VAULT_WORKPIECE_NAMES];
+      if (vaultId !== undefined) {
+        for (const w of verifier.workpieces) {
+          if (w.type === "worktree" && w.chatId === lane.chat.id && w.snapshotOfGadgetId === vaultId) {
+            workpiecesForLane.push(w.title);
+            if (w.snapshotBindingName !== undefined) {
+              workpiecesForLane.push(w.snapshotBindingName);
+            }
+          }
+        }
+      }
       const inspectedFiles = inspectedFilesInMessages(
-          lane.history, VAULT_API_FILES, VAULT_WORKPIECE_NAMES);
+          lane.history, VAULT_API_FILES, workpiecesForLane);
       const laneOpts = {
         ...(finalReplyMs !== undefined ? { maxAvailableMs: finalReplyMs } : {}),
-        vaultWorkpieces: VAULT_WORKPIECE_NAMES,
+        vaultWorkpieces: workpiecesForLane,
         parentCallbacks,
       };
       const defectsByLens = new Map(

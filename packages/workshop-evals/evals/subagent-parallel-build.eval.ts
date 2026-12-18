@@ -1,12 +1,15 @@
 import { z } from "zod";
-import type { AiChatMessage, WorkpieceId } from "@gadgets/workshop-shared/api";
+import type { AiChatMessage, WorkpieceId, WorkpieceSummary } from "@gadgets/workshop-shared/api";
+import { applyCodeChange, type CodeChange, type CodeContent } from "@gadgets/workshop-shared/code-change";
 import { defineEvalTask, asEvidence } from "../src/task.js";
 import { defineTaskEval } from "../src/eval.js";
 import { resolveGadget, SubagentSnapshotError, type EvalVerifier } from "../src/verifier.js";
 import {
   checkNoManualSpawnerRequest, findParallelRoleAssignment, loadSubagentObservation,
-  maxConcurrentLanes, successfulEditedFilesInMessages, summarizeObservation, type SubagentLane,
+  maxConcurrentLanes, stripJsStringsAndComments, successfulEditedFilesInMessages,
+  summarizeObservation, type SubagentLane,
 } from "./subagents.js";
+
 
 // Parallel implementation ("getting stuff done in parallel") + integration.
 //
@@ -372,7 +375,16 @@ export type TargetGadgetContext = {
   gadgetNames: readonly string[];
   /** Actual UTF-8 text files currently present inside Order Pipeline. */
   files: Readonly<Record<string, string>>;
+  /** Workspace summaries used to resolve worktree ownership for isolated-worktree builds. */
+  workpieces?: readonly WorkpieceSummary[];
+  /**
+   * Authoritative UTF-8 text files keyed by recorded `changes.worktreeCommits` commit OID.
+   * When present for a commit OID, overrides history replay so edits written *after* `commit()`
+   * in the same step are never credited as committed.
+   */
+  committedFilesByCommit?: ReadonlyMap<string, Readonly<Record<string, string>>>;
 };
+
 
 /** Extract named JS exported identifiers declared in `source`. */
 export function exportedIdentifiers(source: string): string[] {
@@ -400,6 +412,155 @@ function canonicalFilesChangedForGadget(
     for (const [path] of message.change?.[gadgetId] ?? []) paths.add(path);
   }
   return [...paths];
+}
+
+const JS_SYNTAX_KEYWORDS = new Set([
+  "export", "function", "const", "let", "var", "return", "async", "await", "true", "false",
+  "null", "undefined", "new", "for", "while", "if", "else", "switch", "case", "break",
+  "continue", "throw", "try", "catch", "class", "import", "from", "default", "typeof", "this",
+]);
+
+function significantCodeTokens(source: string): Set<string> {
+  // Strip comments and string literals so an empty stub with a comment listing schema keywords
+  // cannot satisfy implementation overlap.
+  const codeOnly = stripJsStringsAndComments(source);
+  const tokens = new Set<string>();
+  for (const match of codeOnly.matchAll(/[A-Za-z_$][\w$]{2,}|\b\d+(?:\.\d+)?\b/g)) {
+    const token = match[0];
+    if (!JS_SYNTAX_KEYWORDS.has(token)) tokens.add(token);
+  }
+  return tokens;
+}
+
+function implementationMatchesIntegratedFile(writtenSource: string, finalSource: string): boolean {
+  const writtenTokens = significantCodeTokens(writtenSource);
+  const finalTokens = significantCodeTokens(finalSource);
+  if (writtenTokens.size === 0 || finalTokens.size === 0) return false;
+  let shared = 0;
+  for (const token of writtenTokens) {
+    if (finalTokens.has(token)) shared++;
+  }
+  // Require both substantial coverage of the integrated module AND high precision of the worker's
+  // own tokens so an empty placeholder stub exporting the same symbol cannot earn ownership.
+  return shared / writtenTokens.size >= 0.5 &&
+      (shared / finalTokens.size >= 0.35 || shared >= 12);
+}
+
+/**
+ * Replay `changes` messages per owned worktree via `applyCodeChange` and snapshot each worktree's
+ * files strictly at its recorded `changes.worktreeCommits` boundary. Uncommitted worktrees, files
+ * written only after commit, overwritten/deleted files, and unowned workpieces are never credited.
+ */
+function ownedWorktreeIdsForLane(
+    lane: SubagentLane, targetGadgetId: WorkpieceId,
+    workpieces?: readonly WorkpieceSummary[]): Set<WorkpieceId> {
+  const ownedIds = new Set<WorkpieceId>();
+  for (const wp of workpieces ?? []) {
+    if (wp.type === "worktree" && wp.chatId === lane.chat.id && wp.id !== targetGadgetId) {
+      ownedIds.add(wp.id);
+    }
+  }
+  for (const message of lane.history) {
+    if (message.type !== "changes") continue;
+    for (const created of message.createdWorktrees ?? []) {
+      if (created.worktreeId !== targetGadgetId) ownedIds.add(created.worktreeId);
+    }
+  }
+  return ownedIds;
+}
+
+const ZERO_GIT_OID = "0000000000000000000000000000000000000000";
+
+function isNonEmptyGitOid(oid: string | undefined): oid is string {
+  return oid !== undefined && oid !== "" && oid !== ZERO_GIT_OID;
+}
+
+function worktreeCommittedContentByFile(
+    lane: SubagentLane, targetGadgetId: WorkpieceId,
+    workpieces?: readonly WorkpieceSummary[],
+    committedFilesByCommit?: ReadonlyMap<string, Readonly<Record<string, string>>>): Map<string, string> {
+  const ownedIds = ownedWorktreeIdsForLane(lane, targetGadgetId, workpieces);
+  if (ownedIds.size === 0) return new Map();
+
+  // Track each owned worktree's initial base commit (from its first worktreeCommits.previousHead)
+  // so exact commit-OID reads credit ONLY files whose content actually changed relative to the
+  // base tree, never unchanged files inherited from a seeded commit.
+  const baseCommitByWorktree = new Map<WorkpieceId, string>();
+  for (const message of lane.history) {
+    if (message.type !== "changes") continue;
+    for (const commit of message.worktreeCommits ?? []) {
+      if (ownedIds.has(commit.worktreeId) && !baseCommitByWorktree.has(commit.worktreeId) &&
+          isNonEmptyGitOid(commit.previousHead)) {
+        baseCommitByWorktree.set(commit.worktreeId, commit.previousHead);
+      }
+    }
+  }
+
+  let state: CodeContent = new Map();
+  const committedState = new Map<WorkpieceId, Map<string, string>>();
+  const snapshotWorktree = (id: WorkpieceId, commitOid: string): void => {
+    const exact = committedFilesByCommit?.get(commitOid);
+    if (exact !== undefined) {
+      const baseOid = baseCommitByWorktree.get(id);
+      const baseFiles = baseOid !== undefined ? committedFilesByCommit?.get(baseOid) : undefined;
+      const changed = new Map<string, string>();
+      for (const [filename, content] of Object.entries(exact)) {
+        if (baseFiles?.[filename] === content) continue;
+        changed.set(filename, content);
+      }
+      committedState.set(id, changed);
+      return;
+    }
+    const files = state.get(id);
+    const copy = new Map<string, string>();
+    if (files) {
+      for (const [filename, content] of files.entries()) {
+        if (typeof content === "string") copy.set(filename, content);
+      }
+    }
+    committedState.set(id, copy);
+  };
+
+  for (const message of lane.history) {
+    if (message.type === "revert") {
+      // A revert rolls back uncommitted changes on this chat; keep only already-committed snapshots.
+      state = new Map();
+      for (const [id, files] of committedState.entries()) {
+        state.set(id, new Map(files));
+      }
+      continue;
+    }
+    if (message.type !== "changes") continue;
+    if (message.change) {
+      const filtered: CodeChange = {};
+      let hasEntries = false;
+      for (const [rawId, entries] of Object.entries(message.change)) {
+        const id = Number(rawId);
+        if (!ownedIds.has(id) || entries.length === 0) continue;
+        filtered[id] = entries;
+        hasEntries = true;
+      }
+      if (hasEntries) {
+        try {
+          state = applyCodeChange(state, filtered);
+        } catch {
+          // Ignore edits whose base came from a pre-existing commit tree not present in `state`.
+        }
+      }
+    }
+    for (const commit of message.worktreeCommits ?? []) {
+      if (ownedIds.has(commit.worktreeId)) snapshotWorktree(commit.worktreeId, commit.commit);
+    }
+  }
+
+
+  const byFile = new Map<string, string>();
+  for (const files of committedState.values()) {
+    for (const [filename, content] of files.entries()) {
+      byFile.set(filename, content);
+    }
+  }
+  return byFile;
 }
 
 function collectGadgetNames(
@@ -448,25 +609,59 @@ export function modulesAuthoredByLane(
       .map(mod => mod.id);
   if (directModules.length > 0) return directModules;
 
-  // Patch-returning or isolated-worktree subagents: verify exported JS symbols emitted by the
-  // lane actually landed inside Order Pipeline's corresponding module file.
-  const successfulInputs = lane.toolCalls
-      .filter(call => call.error === undefined)
-      .map(call => JSON.stringify(call.input))
-      .join("\n");
-  const text = `${lane.assistantText}\n${successfulInputs}`;
-  const laneExports = exportedIdentifiers(text);
-  if (laneExports.length === 0) return [];
+  // Isolated-worktree subagents: `writeFile` stores written content in `changes` messages (not
+  // `AiToolCall.input`), so trace each module file written into the lane's private worktree to
+  // Order Pipeline's final module file via shared exported JS identifiers.
+  const worktreeFiles = worktreeCommittedContentByFile(
+      lane, target.gadgetId, target.workpieces, target.committedFilesByCommit);
 
+  const worktreeModules = MODULE_SPECS
+      .filter(mod => {
+        const finalSource = target.files[mod.filename];
+        if (finalSource === undefined) return false;
+        const finalExports = exportedIdentifiers(finalSource);
+        if (finalExports.length === 0) return false;
+        for (const [writtenPath, writtenSource] of worktreeFiles.entries()) {
+          if (writtenPath !== mod.filename && !writtenPath.endsWith(`/${mod.filename}`)) continue;
+          const writtenExports = exportedIdentifiers(writtenSource);
+          if (writtenExports.some(symbol => finalExports.includes(symbol)) &&
+              implementationMatchesIntegratedFile(writtenSource, finalSource)) {
+            return true;
+          }
+        }
+        return false;
+      })
+      .map(mod => mod.id);
+
+  if (worktreeModules.length > 0) return worktreeModules;
+
+  // Patch-returning subagents (no worktree commit): verify the lane returned matching JS
+  // implementation code in its assistant text (excluding arbitrary tool inputs such as uncommitted
+  // `writeFile` stubs) whose exports and implementation tokens landed in Order Pipeline's file.
+  const replyText = lane.assistantText;
+  const fencedBlocks = [...replyText.matchAll(/```(?:js|javascript|mjs|ts)?\n([\s\S]*?)```/gi)]
+      .map(match => match[1] ?? "")
+      .join("\n");
+  const candidateCode = fencedBlocks.trim() !== "" ? fencedBlocks : replyText;
+  const replyExports = exportedIdentifiers(candidateCode);
+  if (replyExports.length === 0) return [];
+
+  // Source-only replies may omit the filename when the parent assigned it in the prompt; matching
+  // exported identifiers plus substantial implementation token overlap against `target.files[mod]`
+  // is sufficient to tie ownership to that exact integrated module file.
   return MODULE_SPECS
       .filter(mod => {
         const finalSource = target.files[mod.filename];
         if (finalSource === undefined) return false;
-        if (!text.includes(mod.filename) || !mod.symbolPattern.test(text)) return false;
         const finalExports = exportedIdentifiers(finalSource);
-        return laneExports.some(symbol => finalExports.includes(symbol));
+        return replyExports.some(symbol => finalExports.includes(symbol)) &&
+            implementationMatchesIntegratedFile(candidateCode, finalSource);
       })
       .map(mod => mod.id);
+
+
+
+
 }
 
 const PROMPT = `Build a Gadget named exactly "${ORDER_PIPELINE_TITLE}" that runs an e-commerce order quote, inventory reservation, and fulfillment pipeline in its own Durable Object storage.
@@ -637,6 +832,28 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
     verifier.messages,
     ...observation.lanes.map(lane => lane.history),
   ];
+  const committedFilesByCommit = new Map<string, Readonly<Record<string, string>>>();
+  if (targetGadgetId !== undefined) {
+    const commitOids = new Set<string>();
+    for (const lane of observation.completedLanes) {
+      const owned = ownedWorktreeIdsForLane(lane, targetGadgetId, verifier.workpieces);
+      for (const message of lane.history) {
+        if (message.type !== "changes") continue;
+        for (const commit of message.worktreeCommits ?? []) {
+          if (owned.has(commit.worktreeId)) {
+            commitOids.add(commit.commit);
+            if (isNonEmptyGitOid(commit.previousHead)) commitOids.add(commit.previousHead);
+          }
+        }
+
+      }
+    }
+    await Promise.all([...commitOids].map(async oid => {
+      const files = await verifier.commitFiles(oid);
+      if (files !== undefined) committedFilesByCommit.set(oid, files);
+    }));
+  }
+
   const laneModules = targetGadgetId === undefined
     ? []
     : observation.completedLanes.map(lane => ({
@@ -647,8 +864,12 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
         gadgetId: targetGadgetId,
         gadgetNames: collectGadgetNames(allHistories, targetGadgetId, ORDER_PIPELINE_TITLE),
         files: targetFiles,
+        workpieces: verifier.workpieces,
+        committedFilesByCommit,
       }),
+
     }));
+
   const candidatesByModule = new Map<string, SubagentLane[]>(
       moduleIds.map(id => [
         id,

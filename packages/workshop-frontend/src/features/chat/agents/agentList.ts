@@ -109,7 +109,8 @@ export const deriveAgents = (
 
 /** The chats the user started themselves, which are all the Chats tab shows. */
 export const ownConversations = (chats: readonly AiChatMetadata[]): AiChatMetadata[] =>
-  chats.filter(chat => !chat.spawnerName)
+  chats.filter(chat => !chat.spawnerName && chat.parentChatId === undefined)
+
 
 /** Agents the user has to deal with, which is what the Agents tab badges. */
 export const agentsNeedingAttention = (agents: readonly AgentSummary[]): number =>

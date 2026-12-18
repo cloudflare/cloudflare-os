@@ -7,7 +7,7 @@ import { attentionOf, reviewsOf, workingOf } from './activity/overview'
 import { useUnreadPreviews } from './activity/useUnreadPreviews'
 import type { useWorkspaceActivity } from './activity/useWorkspaceActivity'
 import { ChatListView } from './ChatListView'
-import { chatStatesOf, type FailedRun } from './chatStates'
+import { chatStatesOf, parentMapOf, type FailedRun } from './chatStates'
 import type { WorkspaceChatsState } from './useWorkspaceChats'
 
 export type WorkspaceChatListProps = {
@@ -45,9 +45,17 @@ export const WorkspaceChatList = ({ workspaceId, chats, onOpenChat, chatHref, bu
   // People's chats as `chats` keeps them, and the agents' runs as the activity reads them.
   const all = chats.status === 'ready' ? [...chats.chats, ...(ready?.chats.filter(isAgentRun) ?? [])] : []
 
+  const parentByChatId = parentMapOf(ready?.chats ?? [])
   const attention = builds && ready ? attentionOf(ready) : []
   const reviews = builds ? reviewsOf(all) : []
-  const states = chatStatesOf({ attention, failed: builds ? failed : [], reviews, working: workingOf(all) })
+  const states = chatStatesOf({
+    attention,
+    failed: builds ? failed : [],
+    reviews,
+    working: workingOf(all),
+    parentByChatId,
+  })
+
   const unreadOf = (id: number) => (builds ? notifications.rows.get(id)?.unreadMessageCount ?? 0 : 0)
   const unread = all.filter(({ id }) => unreadOf(id) > 0).map(({ id }) => `${id}:${unreadOf(id)}`).join(',')
   const previews = useUnreadPreviews(workspaceId, unread)

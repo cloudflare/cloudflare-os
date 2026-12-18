@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ChatSnapshot } from '@/chat/ChatSession'
 import type { ChatItem, OutputItem, UserItem } from '@/chat/chatItems'
 import type { OutputSummary } from '@gadgets/workshop-shared/api'
-import { asideItemFor, carriedOpen, chatAsideItems, formatAsideRef, itemPageId, keptVersion, parseAsideRef, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, workspaceAsideItems } from './asideItems'
+import { asideItemFor, carriedOpen, chatAsideItems, chatSnapshotAsideItems, formatAsideRef, itemPageId, keptVersion, parseAsideRef, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, workspaceAsideItems } from './asideItems'
 
 const output = (id: number, workpieceId: number, title: string): OutputItem => ({
   kind: 'output', id, key: `output:${id}`, workpieceId, title, type: 'gadget', draft: false,
@@ -12,7 +12,7 @@ const user = (id: number, sentAt?: Date, files: string[] = []): UserItem => ({
   attachments: files.map((name) => ({ id: name, name, mimeType: 'text/plain', size: 1 })),
 })
 const ready = (items: ChatItem[], pinned: OutputItem[] = []): ChatSnapshot => ({
-  status: 'ready', title: undefined, notificationsRequireParticipation: false, agent: undefined, usage: {}, items, pinned, activity: undefined, work: [], agentActive: false, waiting: [],
+  status: 'ready', title: undefined, notificationsRequireParticipation: false, agent: undefined, usage: {}, parentChatId: undefined, children: [], items, pinned, activity: undefined, work: [], agentActive: false, waiting: [],
   sendError: undefined, keep: undefined, actionError: undefined, hasEarlier: false, loadingEarlier: false, historyError: undefined,
 })
 
@@ -127,6 +127,23 @@ describe('workspaceAsideItems', () => {
       ['7', 'Report', wednesday],
       ['9', 'App', tuesday],
     ])
+  })
+
+  it('includes granted read-only snapshot worktrees for the chat as openable worktree outputs', () => {
+    const snapshots = chatSnapshotAsideItems('w', 3, [
+      { id: 14, type: 'worktree', title: 'Vault API snapshot', baseCommit: 'abc', headCommit: 'abc', pinBase: 'abc', chatId: 3, snapshotOfGadgetId: 7 },
+      { id: 15, type: 'worktree', title: 'Other chat snapshot', baseCommit: 'abc', headCommit: 'abc', pinBase: 'abc', chatId: 4, snapshotOfGadgetId: 7 },
+      { id: 16, type: 'worktree', title: 'Regular chat worktree', baseCommit: 'abc', headCommit: 'abc', pinBase: 'abc', chatId: 3 },
+    ])
+    expect(snapshots).toEqual([{
+      key: '14',
+      title: 'Vault API snapshot',
+      kind: 'output',
+      output: { workspaceId: 'w', workpieceId: 14, type: 'worktree', chatId: 3 },
+    }])
+    const items = workspaceAsideItems('w', 3, [summary('w', 7, 'Vault API', monday)], snapshots)
+    expect(items).toContainEqual(snapshots[0])
+    expect(asideItemFor('w', { kind: 'output', workpieceId: 14 }, 3, items)).toEqual(snapshots[0])
   })
 })
 

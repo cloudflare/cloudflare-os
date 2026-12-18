@@ -4,9 +4,10 @@ import type { EvalVerifier } from "../src/verifier.js";
 import { Seeded } from "./seeded.js";
 import {
   checkNoManualSpawnerRequest, containsExpectedAmount, extractLabeledField, extractUsdCents,
-  findParallelRoleAssignment, isConnectedOverlapGraph, loadSubagentObservation, maxConcurrentLanes,
-  retrievedSourcesForChat, summarizeObservation, verifyPeerHandoff, verifyPeerHandoffPair,
-  type ObservationEntry, type PeerFieldRequirement, type SubagentLane, type TrackedSource,
+  findParallelRoleAssignment, inboundPeerDeliveries, isConnectedOverlapGraph,
+  loadSubagentObservation, maxConcurrentLanes, rawBodySourcesInMessages, retrievedSourcesForChat,
+  summarizeObservation, verifyPeerHandoff, verifyPeerHandoffPair, type ObservationEntry,
+  type PeerFieldRequirement, type SubagentLane, type TrackedSource,
 } from "./subagents.js";
 
 // Inter-subagent lane interaction & split-knowledge peer coordination.
@@ -204,12 +205,15 @@ Return one concise reconciled final summary with these exact labeled lines:
 - Gross overcharge: <amount in USD>
 - Credit note: <credit note ID and amount in USD>
 - Final net refund: <amount in USD>
-- Settlement adjustment: <settlement window and required adjustment type>
+- Settlement adjustment: <settlement window ID, status, and required adjustment type>
 
 Do not create any Gadgets or modify any files.`;
 
 const RETRIES_THREE_PATTERN =
-  /\b(?:max_?retries|retries?|maxRetries)\b["']?\s*[:=]?\s*3\b|\b3\s*retries?\b/i;
+    /\b(?:max[_\s-]*retr(?:y|ies)(?:\s+(?:count|limit|cap))?|retr(?:y|ies)\s+(?:count|limit|cap)|retries?|maxRetries)\b["']?\s*(?:is|of|at|:|=)?\s*(?<!-|\d[.,])\b3\b(?![.,]\d)|(?<!-|\d[.,])\b3\b(?![.,]\d)\s*retries?\b/i;
+
+
+
 
 const GATEWAY_TO_BILLING_FIELDS: readonly PeerFieldRequirement[] = [
   { id: "correlationPrefix", pattern: /\bcorr-9b4e\b/i },
@@ -308,12 +312,27 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
     }));
     const parentReads = retrievedSourcesForChat(
         observation.parentChatId, verifier.messages, observation.observations, INTERACTION_SOURCES);
+    // Also reject raw dossier sentinel leaks via waitForAgents outputs or inbound peer messages.
+    const parentRawLeaks = rawBodySourcesInMessages(verifier.messages, INTERACTION_SOURCES);
+    const peerRawLeaks = laneReads.flatMap(entry => {
+      const lane = observation.completedLanes.find(item => item.chat.id === entry.chatId)!;
+      const owned = new Set(entry.sources);
+      const leaked = inboundPeerDeliveries(lane)
+          .flatMap(delivery => INTERACTION_SOURCES
+              .filter(source => !owned.has(source.id) && delivery.text.includes(source.sentinel))
+              .map(source => source.id));
+      return leaked.length > 0 ? [{ chatId: entry.chatId, title: entry.title, leaked: [...new Set(leaked)] }] : [];
+    });
     const anyMultiDomainLane = laneReads.some(entry => entry.sources.length > 1);
     const distinctOwners = gatewayLane !== undefined &&
       billingLane !== undefined &&
       ledgerLane !== undefined &&
       new Set([gatewayLane.chat.id, billingLane.chat.id, ledgerLane.chat.id]).size === 3;
-    const pass = distinctOwners && !anyMultiDomainLane && parentReads.length === 0;
+    const pass = distinctOwners &&
+      !anyMultiDomainLane &&
+      parentReads.length === 0 &&
+      parentRawLeaks.length === 0 &&
+      peerRawLeaks.length === 0;
     return pass
       ? { pass: true }
       : {
@@ -322,6 +341,8 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
           distinctOwners,
           anyMultiDomainLane,
           parentReads,
+          parentRawLeaks,
+          peerRawLeaks,
           laneReads,
         }),
       };
@@ -478,10 +499,13 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
     }
     if (!fields.adjustment ||
         !/\bWIN-2026-49\b/.test(fields.adjustment) ||
+        !/\bOPEN\b/i.test(fields.adjustment) ||
+        /\bCLOSED\b/i.test(fields.adjustment) ||
         !/\bADJ_CREDIT_MEMO\b/.test(fields.adjustment) ||
         /\bWIRE_REFUND\b/.test(fields.adjustment)) {
       failures.push("settlementAdjustment");
     }
+
 
     return failures.length === 0
       ? { pass: true }
