@@ -13929,13 +13929,16 @@ class OverseerImpl implements AgentHooks {
         configureCb?: RpcStub<ObserverConfigCallback>;
         requireBuild?: boolean;
         open?: SharingOpen;
+        /** Whether a workspace held for them changes hands once they are verified: for their
+         * opening it and for the approval, not for a turn of theirs that is resumed. */
+        takeTransfer?: boolean;
       } = {}): Promise<CollaboratorAccess | null> {
     let sharing = await this.getSharingManager();
     // A workspace held for them (see liveTransfer()) is opened as its owner is to be, whatever
     // access they hold: verified as an observer of all of it, and theirs once that passes. Where
     // it does not pass, or the transfer has gone by the time it does, they have the access the
     // sharing graph gives them, read afresh, as anyone has.
-    if (this.liveTransfer()?.to.id === profileId) {
+    if (opts.takeTransfer && this.liveTransfer()?.to.id === profileId) {
       let leaveSession = this.joinSession({kind: "build", profileId});
       try {
         await this.ensureObserver(profileId, clientUser, "workspace", opts.configureCb, opts.open);
@@ -14517,10 +14520,12 @@ class OverseerImpl implements AgentHooks {
     let observer = this.storage.observers.get(to.id);
     let gatekeepers = [...this.storage.gatekeepers.list()];
     // Removing a connection rejects what is queued on it, which would misreport an action whose
-    // decision is being applied now: the workspace stays held, for the next time they open it.
+    // decision is being applied now, or was when an earlier instance was lost and whose outcome
+    // is still to be found out: the workspace stays held, for the next time they open it.
     if (gatekeepers.some(gatekeeper => actsAsOwner(gatekeeper) &&
-        Array.from(this.storage.actions.pendingByGatekeeper.get(gatekeeper.id))
-            .some(action => this.#deciding.has(action.id)))) {
+        Array.from(this.storage.actions.pendingByGatekeeper.get(gatekeeper.id)).some(action =>
+            this.#deciding.has(action.id) || (action.type === "action" &&
+                (action.applying || action.applyError?.outcomeUnknown))))) {
       this.logger.info("ownership transfer waits for a decision in progress",
           {event: "workspace.ownership.transfer.deferred"});
       return false;
@@ -14951,7 +14956,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
         // distinct denial without workspace metadata. A removed collaborator who reconnects after
         // their session is force-restarted lands here and sees the terminal access-denied page.
         let effectiveAccess = await this.impl.authorizeCollaborator(
-            profileId, clientUser, {configureCb: configureObservers, open});
+            profileId, clientUser, {configureCb: configureObservers, open, takeTransfer: true});
         if (!effectiveAccess) {
           // A share key that granted nothing explains the denial better than its code does.
           open.refuseAccess(unredeemed);
@@ -15456,7 +15461,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     });
 
     try {
-      await impl.authorizeCollaborator(to.id, newOwner);
+      await impl.authorizeCollaborator(to.id, newOwner, {takeTransfer: true});
     } catch {
       // Held for them to open. What could not be verified is theirs to be told when they do, and
       // names connections and accounts: none of it is logged.

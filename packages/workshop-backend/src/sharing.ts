@@ -352,6 +352,8 @@ export class SharingManager {
       moved.push(taken);
     }
     this.ownerProfileId = to;
+    // A record the previous owner was left with, as by a key redeemed before they owned it.
+    this.storage.collaborators.delete(from.id);
     if (keep) {
       let record: CollaboratorRecord = {profile: from, addedBy: []};
       this.#grantEdge(record, to, {role: "build"});
@@ -398,6 +400,8 @@ export class SharingManager {
     fetchProfile: () => Promise<AiChatAuthorInfo>;
   }): Promise<UnredeemedShareKey | undefined> {
     let hash = await hashShareKey(opts.rawKey);
+    // The workspace may have become theirs while the key was hashed: an owner has no record.
+    if (opts.profileId === this.ownerProfileId) return undefined;
     let keyRecord = this.storage.shareKeys.get(hash);
     if (!keyRecord) return "unknown";
     let transfers = this.#transfers;
