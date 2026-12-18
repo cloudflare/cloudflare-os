@@ -219,31 +219,87 @@ export function createWorkshopHarness(
         runError = error instanceof Error ? error : new Error(String(error));
       }
 
-      const childSnapshots: Array<{ chat: AiChatMetadata; history: AiChatMessage[] }> = [];
+      const childSnapshots: Array<{
+        chat: AiChatMetadata;
+        history: AiChatMessage[];
+        costSettled: boolean;
+      }> = [];
       let subagentSnapshotError: Error | undefined;
       if (opened !== undefined) {
         const session = opened.session;
         const parentChatId = history[0]?.chatId;
         if (parentChatId !== undefined) {
           try {
+            // Phase 1 (mandatory): settle every child chat through active turns and callback
+            // drains, re-verify none is still active, and read final histories.
             await withTimeout((async () => {
-              const allChats = await session.listChats();
-              const childChats = allChats
+              let allChats = await session.listChats();
+              let childChats = allChats
                   .filter(chat => chat.id !== parentChatId)
                   .toSorted((a, b) => a.id - b.id);
+              if (childChats.length > 0) {
+                if (typeof session.settleChat === "function") {
+                  await Promise.all(childChats.map(chat => session.settleChat(chat.id, {
+                    stop: chat.activeAgent !== undefined,
+                    timeoutMs: 10_000,
+                  })));
+                } else {
+                  const stillRunning = childChats.find(chat => chat.activeAgent !== undefined);
+                  if (stillRunning !== undefined) {
+                    throw new Error(
+                        `Subagent chat #${stillRunning.id} was still active during snapshot`);
+                  }
+                }
+                allChats = await session.listChats();
+                childChats = allChats
+                    .filter(chat => chat.id !== parentChatId)
+                    .toSorted((a, b) => a.id - b.id);
+                const stillActive = childChats.find(chat => chat.activeAgent !== undefined);
+                if (stillActive !== undefined) {
+                  throw new Error(
+                      `Subagent chat #${stillActive.id} remained active after settle during snapshot`);
+                }
+              }
               const childHistories = await Promise.all(
                   childChats.map(chat => session.getChatHistory(chat.id)));
               childChats.forEach((chat, index) => {
                 const childHistory = childHistories[index];
-                if (childHistory !== undefined) childSnapshots.push({ chat, history: childHistory });
+                if (childHistory !== undefined) {
+                  childSnapshots.push({
+                    chat,
+                    history: childHistory,
+                    costSettled: measureHistory(childHistory).modelTurns <= 0,
+                  });
+                }
               });
             })(), 15_000, "Reading subagent chat snapshots timed out");
+
+            // Phase 2 (best-effort, separate budget): wait for Gateway cost accounting on active
+            // children so an accounting timeout omits aggregate cost instead of discarding valid
+            // transcripts and tokens.
+            if (childSnapshots.length > 0 &&
+                typeof session.waitForChatCostAccounting === "function") {
+              await Promise.all(childSnapshots.map(async snapshot => {
+                if (snapshot.costSettled) return;
+                const modelTurns = measureHistory(snapshot.history).modelTurns;
+                try {
+                  const waited = await withTimeout(
+                      session.waitForChatCostAccounting(snapshot.chat.id, modelTurns),
+                      10_000, "Waiting for subagent cost accounting timed out");
+                  if (waited.metadata !== undefined) snapshot.chat = waited.metadata;
+                  snapshot.costSettled = waited.settled;
+                } catch {
+                  snapshot.costSettled = false;
+                }
+              }));
+            }
           } catch (error) {
             // Discard partial snapshots and mark the trial as an infrastructure failure while
             // preserving any earlier runError.
             childSnapshots.length = 0;
             subagentSnapshotError = error instanceof Error ? error : new Error(String(error));
           }
+
         }
         try {
           await opened[Symbol.asyncDispose]();
@@ -281,19 +337,19 @@ export function createWorkshopHarness(
       } else if (childSnapshots.length > 0) {
         // Only publish an aggregated cost/token total when the parent and every child chat that
         // ran a model step reported that field; partial sums would treat missing chats as zero.
-        const activeChildChats = childSnapshots
-            .filter(({ history: childHistory }) => measureHistory(childHistory).modelTurns > 0)
-            .map(({ chat }) => chat);
+        const activeChildren = childSnapshots
+            .filter(({ history: childHistory }) => measureHistory(childHistory).modelTurns > 0);
         const aggregateField = (
-            key: string, pick: (chat: AiChatMetadata) => number | undefined) => {
+            key: string,
+            pick: (child: { chat: AiChatMetadata; costSettled: boolean }) => number | undefined) => {
           const parentValue = usageMetadata[key];
           if (typeof parentValue !== "number") {
             delete usageMetadata[key];
             return;
           }
           let total = parentValue;
-          for (const chat of activeChildChats) {
-            const value = pick(chat);
+          for (const child of activeChildren) {
+            const value = pick(child);
             if (value === undefined) {
               delete usageMetadata[key];
               return;
@@ -302,12 +358,15 @@ export function createWorkshopHarness(
           }
           usageMetadata[key] = total;
         };
-        aggregateField("observedCumulativeChatCostUsd", chat => chat.totalCost);
-        aggregateField("cumulativePromptTokens", chat => chat.promptTokens);
-        aggregateField("cumulativeCacheReadTokens", chat => chat.cacheReadTokens);
-        aggregateField("cumulativeCacheWriteTokens", chat => chat.cacheWriteTokens);
+        aggregateField(
+            "observedCumulativeChatCostUsd",
+            child => (child.costSettled ? child.chat.totalCost : undefined));
+        aggregateField("cumulativePromptTokens", child => child.chat.promptTokens);
+        aggregateField("cumulativeCacheReadTokens", child => child.chat.cacheReadTokens);
+        aggregateField("cumulativeCacheWriteTokens", child => child.chat.cacheWriteTokens);
         usageMetadata.subagentChats = childSnapshots.length;
       }
+
 
       const events: TranscriptEvent[] = toTranscriptEvents(history);
       if (unrecordedPrompt !== undefined) {

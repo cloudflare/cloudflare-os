@@ -39,6 +39,8 @@ const fakes = vi.hoisted(() => {
     listActions: async () => ({ entries: [] }),
     listChats: async () => [],
     getChatHistory: async () => [],
+    settleChat: async () => {},
+    waitForChatCostAccounting: async () => ({ metadata: undefined, settled: true }),
     seedGadget: vi.fn(async () => 1),
     readGadgetFiles: async () => ({}),
     connectedAccount: () => { throw new Error("connectedAccount is not used by this test"); },
@@ -379,6 +381,8 @@ it("treats failed subagent chat snapshots as infrastructure failures and preserv
   const originalRunTurn = fakes.target.session.runTurn;
   const originalListChats = fakes.target.session.listChats;
   const originalGetChatHistory = fakes.target.session.getChatHistory;
+  const originalSettleChat = fakes.target.session.settleChat;
+  const originalWaitCost = fakes.target.session.waitForChatCostAccounting;
   fakes.target.session.runTurn = vi.fn(async (): Promise<AgentTurnResult> => ({
     outcome: { status: "completed" },
     history: [{
@@ -561,11 +565,130 @@ it("treats failed subagent chat snapshots as infrastructure failures and preserv
     }));
     expect(hasInfrastructureFailure(timeoutCompleteFile!.assertionResults[0]!)).toBe(false);
 
-  } finally {
+    // A still-running child chat that cannot be settled during snapshot must fail the snapshot
+    // (SubagentSnapshotError) so live child histories are never cached as complete.
+    const runningChildMeta = {
+      id: 2,
+      title: "Still running lane",
+      started: new Date("2026-12-01T10:00:01Z"),
+      lastActive: new Date("2026-12-01T10:00:05Z"),
+      mode: "auto" as const,
+      activeAgent: { type: "agent" as const, id: "agent", name: "agent" },
+    };
+    fakes.target.session.runTurn = vi.fn(async (): Promise<AgentTurnResult> => ({
+      outcome: { status: "timedOut", message: "turn timed out" },
+      history: [{
+        chatId: 1,
+        sequence: 1,
+        timestamp: new Date("2026-12-01T10:00:00Z"),
+        author: { type: "user", id: "user-1", name: "User" },
+        type: "message",
+        message: "Delegate",
+      }],
+      compactions: [],
+      workpieces: [],
+      usage: { observedCumulativeChatCostUsd: 0.01 },
+    }));
+    fakes.target.session.listChats = vi.fn(async () => [
+      {
+        id: 1,
+        title: "Parent",
+        started: new Date("2026-12-01T10:00:00Z"),
+        lastActive: new Date("2026-12-01T10:00:05Z"),
+        mode: "auto" as const,
+      },
+      runningChildMeta,
+    ]);
+    fakes.target.session.settleChat = vi.fn(async () => {});
+    let activeChildCaught: unknown;
+    try {
+      await createWorkshopHarness(failingTask, ACCESS, IDENTITY).run({ model: MODEL, trial: 1 }, {
+        signal: undefined,
+        artifacts: {},
+        setArtifact: () => {},
+      });
+    } catch (error) {
+      activeChildCaught = error;
+    }
+    const activeChildRun = getHarnessRunFromError(activeChildCaught);
+    expect(activeChildRun?.errors).toContainEqual(expect.objectContaining({
+      name: "SubagentSnapshotError",
+    }));
 
+    // An idle multi-step child whose cost accounting has not settled must omit the aggregate
+    // `observedCumulativeChatCostUsd` instead of caching a partial cost sum.
+    fakes.target.session.runTurn = vi.fn(async (): Promise<AgentTurnResult> => ({
+      outcome: { status: "completed" },
+      history: [{
+        chatId: 1,
+        sequence: 1,
+        timestamp: new Date("2026-12-01T10:00:00Z"),
+        author: { type: "agent", id: "agent", name: "agent" },
+        type: "message",
+        message: "Done.",
+      }],
+      compactions: [],
+      workpieces: [],
+      usage: { observedCumulativeChatCostUsd: 0.01, cumulativePromptTokens: 1000 },
+    }));
+    fakes.target.session.listChats = vi.fn(async () => [
+      {
+        id: 1,
+        title: "Parent",
+        started: new Date("2026-12-01T10:00:00Z"),
+        lastActive: new Date("2026-12-01T10:00:05Z"),
+        mode: "auto" as const,
+        totalCost: 0.01,
+        promptTokens: 1000,
+      },
+      {
+        id: 2,
+        title: "Two-step child with partial cost",
+        started: new Date("2026-12-01T10:00:01Z"),
+        lastActive: new Date("2026-12-01T10:00:04Z"),
+        mode: "auto" as const,
+        totalCost: 0.005,
+        promptTokens: 1200,
+      },
+    ]);
+    fakes.target.session.getChatHistory = vi.fn(async id => (id === 2
+      ? [
+        {
+          chatId: 2, sequence: 1, timestamp: new Date("2026-12-01T10:00:02Z"),
+          author: { type: "agent" as const, id: "agent", name: "agent" },
+          type: "message" as const, message: "Step 1",
+        },
+        {
+          chatId: 2, sequence: 2, timestamp: new Date("2026-12-01T10:00:03Z"),
+          author: { type: "agent" as const, id: "agent", name: "agent" },
+          type: "message" as const, message: "Step 2",
+        },
+      ]
+      : []));
+    fakes.target.session.waitForChatCostAccounting = vi.fn(async () => ({
+      metadata: undefined,
+      settled: false,
+    }));
+    const partialCostTask: EvalTask = {
+      id: "subagent-partial-child-cost",
+      turns: [{
+        prompt: "Delegate",
+        verify: async verifier => {
+          await verifier.check("ok", async () => ({ pass: true }));
+        },
+      }],
+    };
+    const partialCostResult = await createWorkshopHarness(partialCostTask, ACCESS, IDENTITY).run(
+        { model: MODEL, trial: 1 }, { signal: undefined, artifacts: {}, setArtifact: () => {} });
+    expect(partialCostResult.usage.metadata?.observedCumulativeChatCostUsd).toBeUndefined();
+    expect(partialCostResult.usage.metadata?.cumulativePromptTokens).toBe(2200);
+  } finally {
     fakes.target.session.runTurn = originalRunTurn;
     fakes.target.session.listChats = originalListChats;
     fakes.target.session.getChatHistory = originalGetChatHistory;
+    fakes.target.session.settleChat = originalSettleChat;
+    fakes.target.session.waitForChatCostAccounting = originalWaitCost;
+
   }
 });
 

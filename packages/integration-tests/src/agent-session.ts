@@ -124,6 +124,17 @@ export interface WorkshopAgentSession extends AsyncDisposable {
   listActions(options?: ActionListOptions): Promise<ActionHistoryPage>;
   listChats(): Promise<AiChatMetadata[]>;
   getChatHistory(chatId: number): Promise<AiChatMessage[]>;
+  /**
+   * Wait (bounded) for `chatId` to settle through any active turn or callback drain via
+   * `Overseer.waitForAgent()`, optionally calling `stopAgent(chatId)` first.
+   */
+  settleChat(chatId: number, options: { stop?: boolean; timeoutMs: number }): Promise<void>;
+  /**
+   * Wait (bounded) for Gateway cost-accounting updates to catch up with `modelSteps` recorded
+   * agent turns on `chatId`, returning `{ settled: false }` if charges are still pending.
+   */
+  waitForChatCostAccounting(
+      chatId: number, modelSteps: number): Promise<{ metadata: AiChatMetadata | undefined; settled: boolean }>;
   /** Create a committed Gadget on mainline with initial files (without leaving an extra chat). */
   seedGadget(
       title: string, files: Readonly<Record<string, string>>,
@@ -353,11 +364,11 @@ class ChatSubscriber extends RpcTarget implements AiChatSubscriber {
   // Per chat: the newest agent message, and how many arrived since the last recorded step.
   readonly #agentMessages = new Map<number, { sequence: number; unrecorded: number }>();
   readonly #steps = new Map<number, StepUsage[]>();
-  #costWaiter: {
+  readonly #costWaiters = new Set<{
     chatId: number;
     minimumUpdates: number;
     resolve: (metadata: AiChatMetadata | undefined) => void;
-  } | undefined;
+  }>();
 
   streamGeneration(_generation: number): void {}
   metadata(chat: AiChatMetadata): void {
@@ -369,10 +380,11 @@ class ChatSubscriber extends RpcTarget implements AiChatSubscriber {
       this.#costUpdates.set(chat.id, this.costUpdateCount(chat.id) + 1);
     }
     this.observer?.metadata(chat, this.latestSequence(chat.id));
-    const waiter = this.#costWaiter;
-    if (waiter !== undefined && waiter.chatId === chat.id &&
-        this.costUpdateCount(chat.id) >= waiter.minimumUpdates) {
-      waiter.resolve(chat);
+    for (const waiter of Array.from(this.#costWaiters)) {
+      if (waiter.chatId === chat.id && this.costUpdateCount(chat.id) >= waiter.minimumUpdates) {
+        this.#costWaiters.delete(waiter);
+        waiter.resolve(chat);
+      }
     }
   }
   deleted(_chatId: number): void {}
@@ -436,15 +448,20 @@ class ChatSubscriber extends RpcTarget implements AiChatSubscriber {
     const current = this.#metadata.get(chatId);
     if (this.costUpdateCount(chatId) >= minimumUpdates) return current;
     const settled = Promise.withResolvers<AiChatMetadata | undefined>();
-    this.#costWaiter = { chatId, minimumUpdates, resolve: settled.resolve };
-    const timer = setTimeout(() => settled.resolve(this.#metadata.get(chatId)), timeoutMs);
+    const waiter = { chatId, minimumUpdates, resolve: settled.resolve };
+    this.#costWaiters.add(waiter);
+    const timer = setTimeout(() => {
+      this.#costWaiters.delete(waiter);
+      settled.resolve(this.#metadata.get(chatId));
+    }, timeoutMs);
     try {
       return await settled.promise;
     } finally {
       clearTimeout(timer);
-      if (this.#costWaiter?.resolve === settled.resolve) this.#costWaiter = undefined;
+      this.#costWaiters.delete(waiter);
     }
   }
+
 }
 
 class WorkpieceSubscriber extends RpcTarget implements WorkpiecesSubscriber {
@@ -739,6 +756,45 @@ class WorkshopAgentSessionImpl implements WorkshopAgentSession {
     await this.#readyForRead();
     return loadAllChatHistory(before => this.#workspace.getChatHistory(chatId, before));
   }
+
+  async settleChat(
+      chatId: number, options: { stop?: boolean; timeoutMs: number }): Promise<void> {
+    await this.#readyForRead();
+    if (options.stop) {
+      await this.#workspace.stopAgent(chatId);
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.#workspace.waitForAgent(chatId),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+              () => reject(new Error(`Waiting for chat #${chatId} to settle timed out`)),
+              options.timeoutMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+
+  async waitForChatCostAccounting(
+      chatId: number,
+      modelSteps: number): Promise<{ metadata: AiChatMetadata | undefined; settled: boolean }> {
+    await this.#readyForRead();
+    if (modelSteps <= 0 || this.#costAccountingTimeoutMs <= 0) {
+      return { metadata: this.#chatSubscriber.latestMetadata(chatId), settled: true };
+    }
+    const minimumUpdates = this.#reconnectedDuringTurn
+      ? this.#chatSubscriber.costUpdateCount(chatId) + 1
+      : modelSteps;
+    const metadata = await this.#chatSubscriber.waitForCostUpdates(
+        chatId, minimumUpdates, this.#costAccountingTimeoutMs);
+    const settled = this.#chatSubscriber.costUpdateCount(chatId) >= minimumUpdates;
+    return { metadata, settled };
+  }
+
 
   async seedGadget(
       title: string, files: Readonly<Record<string, string>>,

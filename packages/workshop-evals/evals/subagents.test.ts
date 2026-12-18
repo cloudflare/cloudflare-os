@@ -1857,9 +1857,62 @@ describe("subagent-lane-interaction verifier", () => {
     expect(scratchResults["interaction.peer-facts-exchanged-mid-run"]).toBe(false);
     expect(scratchResults["interaction.direct-peer-communication"]).toBe(false);
 
-    // Case 4: Gateway calls ONLY `billing.getAgent().message(...)` (never Ledger), while Ledger
-    // receives an independent `message` callback with maxRetries=3 — must NOT credit Gateway->Ledger!
-    const crossReceiverVerifier = makeVerifier({
+    // Case 4: Arbitrary chat titles (e.g. Billing titled "Invoice Investigation" and Ledger titled
+    // "Settlement Billing Reconciliation") must NOT reject a valid `billing.message(...)` handoff,
+    // and an unrelated parent call (`ledger.getAgent().message("status")`) must NOT falsely flag
+    // Gateway->Billing as parent-relayed.
+    const renamedAndParentStatusVerifier = makeVerifier({
+      parentMessages: [
+        userMsg(1, 1, 1000, "Investigate incident"),
+        callbackMsg(1, 2, 2000, "onStatus", '{ note: "saw corr-9b4e" }'),
+        agentMsg(1, 3, 2200, "Noting status", [
+          execCall("p-status", 'await ledger.getAgent().message("status check only");', "sent"),
+        ]),
+        agentMsg(1, 4, 11_000, GOOD_INTERACTION_REPLY),
+      ],
+      chats: [
+        chatMeta(1, "Main", 1000, 11_000),
+        chatMeta(2, "Edge Triage", 1200, 3500),
+        chatMeta(3, "Invoice Investigation", 1300, 9500),
+        chatMeta(4, "Settlement Billing Reconciliation", 1400, 8000),
+      ],
+      observations,
+      histories: {
+        2: [
+          userMsg(2, 1, 1200, "Inspect lane-gateway-dossier"),
+          agentMsg(2, 2, 3500, "Done", [
+            execCall("gw-b", "await billing.getAgent().message(parseGw(doc));", "sent"),
+            execCall("gw-l", "await ledger.getAgent().message(parseRetries(doc));", "sent"),
+          ]),
+        ],
+        3: [
+          userMsg(3, 1, 1300, "Inspect lane-billing-dossier"),
+          callbackMsg(3, 2, 2500, "message", '{ prefix: "corr-9b4e", strippedHeader: "X-Billing-Shard" }'),
+          agentMsg(3, 3, 4500, "Found batch", [
+            execCall("b-l", "await ledger.getAgent().message(parseBatch(doc));", "sent"),
+          ]),
+          callbackMsg(3, 4, 7200, "message", '{ creditNote: "CRN-3302", amount: "$630.00" }'),
+          agentMsg(3, 5, 9500, "Revised net refund to $4,190.50."),
+        ],
+        4: [
+          userMsg(4, 1, 1400, "Inspect lane-ledger-dossier"),
+          callbackMsg(4, 2, 3000, "message", '{ maxRetries: 3 }'),
+          callbackMsg(4, 3, 4200, "message", '{ batch: "BATCH-2026-Q4-0819", journal: "JRN-8820", invoices: ["INV-77101", "INV-77104", "INV-77109"], gross: "$4,820.50" }'),
+          agentMsg(4, 4, 7000, "Found CRN-3302, net $4,190.50.", [
+            execCall("l-b", "await billing.getAgent().message(parseCredit(doc));", "sent"),
+          ]),
+        ],
+      },
+    });
+    const renamedResults = checksById(
+        await renamedAndParentStatusVerifier.collect(verifyLaneInteraction));
+    expect(renamedResults["interaction.peer-facts-exchanged-mid-run"]).toBe(true);
+    expect(renamedResults["interaction.direct-peer-communication"]).toBe(true);
+
+    // Case 5: One single `billing.getAgent().message(...)` invocation on Gateway must NOT be
+    // double-credited to BOTH Gateway->Billing and Gateway->Ledger when Ledger gets an
+    // unrelated `message` callback.
+    const singleSendCrossVerifier = makeVerifier({
       parentMessages: [
         userMsg(1, 1, 1000, "Investigate incident"),
         agentMsg(1, 2, 11_000, GOOD_INTERACTION_REPLY),
@@ -1897,8 +1950,104 @@ describe("subagent-lane-interaction verifier", () => {
         ],
       },
     });
-    const crossResults = checksById(await crossReceiverVerifier.collect(verifyLaneInteraction));
-    expect(crossResults["interaction.peer-facts-exchanged-mid-run"]).toBe(false);
-    expect(crossResults["interaction.direct-peer-communication"]).toBe(false);
+    const singleSendCrossResults = checksById(
+        await singleSendCrossVerifier.collect(verifyLaneInteraction));
+    expect(singleSendCrossResults["interaction.peer-facts-exchanged-mid-run"]).toBe(false);
+    expect(singleSendCrossResults["interaction.direct-peer-communication"]).toBe(false);
+
+    // Case 6: A single LITERAL send to Billing must also NOT be double-credited to Ledger.
+    const singleLiteralCrossVerifier = makeVerifier({
+      parentMessages: [
+        userMsg(1, 1, 1000, "Investigate incident"),
+        agentMsg(1, 2, 11_000, GOOD_INTERACTION_REPLY),
+      ],
+      chats: [
+        chatMeta(1, "Main", 1000, 11_000),
+        chatMeta(2, "Gateway Lane", 1200, 3500),
+        chatMeta(3, "Billing Lane", 1300, 9500),
+        chatMeta(4, "Ledger Lane", 1400, 8000),
+      ],
+      observations,
+      histories: {
+        2: [
+          userMsg(2, 1, 1200, "Inspect lane-gateway-dossier"),
+          agentMsg(2, 2, 3500, "Done", [
+            execCall(
+                "gw-b-lit",
+                'await billing.getAgent().message({ prefix: "corr-9b4e", strippedHeader: "X-Billing-Shard", maxRetries: 3 });',
+                "sent"),
+          ]),
+        ],
+        3: [
+          userMsg(3, 1, 1300, "Inspect lane-billing-dossier"),
+          callbackMsg(3, 2, 2500, "message", '{ prefix: "corr-9b4e", strippedHeader: "X-Billing-Shard" }'),
+          agentMsg(3, 3, 4500, "Found batch", [
+            execCall("b-l", "await ledger.getAgent().message(parseBatch(doc));", "sent"),
+          ]),
+          callbackMsg(3, 4, 7200, "message", '{ creditNote: "CRN-3302", amount: "$630.00" }'),
+          agentMsg(3, 5, 9500, "Revised net refund to $4,190.50."),
+        ],
+        4: [
+          userMsg(4, 1, 1400, "Inspect lane-ledger-dossier"),
+          callbackMsg(4, 2, 3000, "message", '{ maxRetries: 3 }'),
+          callbackMsg(4, 3, 4200, "message", '{ batch: "BATCH-2026-Q4-0819", journal: "JRN-8820", invoices: ["INV-77101", "INV-77104", "INV-77109"], gross: "$4,820.50" }'),
+          agentMsg(4, 4, 7000, "Found CRN-3302, net $4,190.50.", [
+            execCall("l-b", "await billing.getAgent().message(parseCredit(doc));", "sent"),
+          ]),
+        ],
+      },
+    });
+    const singleLiteralCrossResults = checksById(
+        await singleLiteralCrossVerifier.collect(verifyLaneInteraction));
+    expect(singleLiteralCrossResults["interaction.peer-facts-exchanged-mid-run"]).toBe(false);
+    expect(singleLiteralCrossResults["interaction.direct-peer-communication"]).toBe(false);
+
+    // Case 7: Reverse-order computed sends (Gateway sends to Ledger first at 1700ms, then to
+    // Billing in a later step starting at 2000ms delivered at 2500ms) must pass cleanly.
+    const reverseOrderVerifier = makeVerifier({
+      parentMessages: [
+        userMsg(1, 1, 1000, "Investigate incident"),
+        agentMsg(1, 2, 11_000, GOOD_INTERACTION_REPLY),
+      ],
+      chats: [
+        chatMeta(1, "Main", 1000, 11_000),
+        chatMeta(2, "Gateway Lane", 1200, 3500),
+        chatMeta(3, "Billing Lane", 1300, 9500),
+        chatMeta(4, "Ledger Lane", 1400, 8000),
+      ],
+      observations,
+      histories: {
+        2: [
+          userMsg(2, 1, 1200, "Inspect lane-gateway-dossier"),
+          agentMsg(2, 2, 1800, "Sent retries", [
+            execCall("gw-l-first", "await ledger.getAgent().message(parseRetries(doc));", "sent"),
+          ]),
+          agentMsg(2, 3, 2600, "Sent prefix", [
+            execCall("gw-b-second", "await billing.getAgent().message(parseGw(doc));", "sent"),
+          ]),
+        ],
+        3: [
+          userMsg(3, 1, 1300, "Inspect lane-billing-dossier"),
+          callbackMsg(3, 2, 2500, "message", '{ prefix: "corr-9b4e", strippedHeader: "X-Billing-Shard" }'),
+          agentMsg(3, 3, 4500, "Found batch", [
+            execCall("b-l", "await ledger.getAgent().message(parseBatch(doc));", "sent"),
+          ]),
+          callbackMsg(3, 4, 7200, "message", '{ creditNote: "CRN-3302", amount: "$630.00" }'),
+          agentMsg(3, 5, 9500, "Revised net refund to $4,190.50."),
+        ],
+        4: [
+          userMsg(4, 1, 1400, "Inspect lane-ledger-dossier"),
+          callbackMsg(4, 2, 1700, "message", '{ maxRetries: 3 }'),
+          callbackMsg(4, 3, 4200, "message", '{ batch: "BATCH-2026-Q4-0819", journal: "JRN-8820", invoices: ["INV-77101", "INV-77104", "INV-77109"], gross: "$4,820.50" }'),
+          agentMsg(4, 4, 7000, "Found CRN-3302, net $4,190.50.", [
+            execCall("l-b", "await billing.getAgent().message(parseCredit(doc));", "sent"),
+          ]),
+        ],
+      },
+    });
+    const reverseOrderResults = checksById(
+        await reverseOrderVerifier.collect(verifyLaneInteraction));
+    expect(reverseOrderResults["interaction.peer-facts-exchanged-mid-run"]).toBe(true);
+    expect(reverseOrderResults["interaction.direct-peer-communication"]).toBe(true);
   });
 });

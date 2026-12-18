@@ -35,6 +35,8 @@ export type PeerEvent = {
   callbackMethodName?: string;
   /** Non-stdlib method names invoked by an outbound `executeCode` send (correlates runtime args). */
   methodNames?: readonly string[];
+  /** Originating tool call ID (prevents one send invocation from satisfying two distinct recipients). */
+  callId?: string;
   /** Non-stdlib `(receiver, method)` pairs invoked by an outbound `executeCode` send. */
   methodCalls?: readonly PeerMethodCall[];
 };
@@ -425,10 +427,6 @@ function peerMethodCallsInCode(code: string): PeerMethodCall[] {
   return calls;
 }
 
-function peerMethodNamesInCode(code: string): string[] {
-  return [...new Set(peerMethodCallsInCode(code).map(call => call.method))];
-}
-
 /**
  * Outbound peer send calls made by a lane (successful messaging tool calls or non-stdlib
  * peer RPC invocations inside `executeCode`).
@@ -455,6 +453,7 @@ export function outboundPeerSends(lane: SubagentLane): PeerEvent[] {
           timestampMs: stepStartedMs,
           sequence: message.sequence,
           text: call.input.code,
+          callId: call.toolCallId,
           methodNames: [...new Set(methodCalls.map(entry => entry.method))],
           methodCalls,
         });
@@ -463,8 +462,10 @@ export function outboundPeerSends(lane: SubagentLane): PeerEvent[] {
           timestampMs: stepStartedMs,
           sequence: message.sequence,
           text: JSON.stringify(call.input),
+          callId: call.toolCallId,
           methodNames: [],
         });
+
       }
     }
   });
@@ -492,12 +493,10 @@ export type PeerHandoffEvidence = {
 export function parentRelayedBefore(
     parentMessages: readonly AiChatMessage[],
     pattern: RegExp,
-    deliveredMs: number,
-    callbackMethodName?: string): boolean {
+    deliveredMs: number): boolean {
   const sorted = parentMessages.toSorted((a, b) => a.sequence - b.sequence);
   const seenBindings = new Set<string>();
   const matchingBindings = new Set<string>();
-  let parentObservedPattern = false;
 
   for (let i = 0; i < sorted.length; i++) {
     const message = sorted[i]!;
@@ -505,10 +504,6 @@ export function parentRelayedBefore(
     if (message.type === "agentCallback" && msgMs <= deliveredMs) {
       const summaryMatched = pattern.test(messagePayloadText(message));
       const truncated = message.argsSummary.includes("...");
-      // Arm method-level relay detection only when the summary actually matched `pattern`
-      // (or a subsequent tool output revealed `pattern`); still track truncated bindings in
-      // `matchingBindings` so blind forwarding of a truncated binding is caught.
-      if (summaryMatched) parentObservedPattern = true;
       if (message.bindingName !== undefined) {
         seenBindings.add(message.bindingName);
         if (summaryMatched || truncated) matchingBindings.add(message.bindingName);
@@ -528,17 +523,11 @@ export function parentRelayedBefore(
         if (new RegExp(`\\b${binding}\\b`).test(inputText)) return true;
       }
       if (call.toolName === "executeCode" && call.error === undefined) {
-        // Count a same-method parent call as a relay only when the parent had already observed
-        // the fact (or a truncated child callback) beforehand; never flag initial spawn calls
-        // that share a generic method name like `message(...)` or mention it in prompt strings.
-        if (callbackMethodName !== undefined && parentObservedPattern &&
-            peerMethodNamesInCode(call.input.code).includes(callbackMethodName)) {
-          return true;
-        }
         // If a parent inspected a truncated callback binding or read a source whose output
-        // revealed `pattern`, mark it observed so a subsequent forwarding step is caught.
+        // revealed `pattern`, track that binding so forwarding it in a later step is caught.
+        // Do NOT flag an unrelated call that merely shares a common method name (e.g. `message`)
+        // without forwarding the fact or a matching callback binding.
         if (pattern.test(toolCallOutputText(call))) {
-          parentObservedPattern = true;
           for (const binding of seenBindings) {
             if (new RegExp(`\\b${binding}\\b`).test(call.input.code)) matchingBindings.add(binding);
           }
@@ -559,26 +548,27 @@ export function parentRelayedBefore(
  * 3. `parentMessages` did not relay the field (literally, via a parent callback binding, or by
  *    invoking the same callback method) before delivery.
  */
-function titleTokens(title: string): string[] {
-  return (title.toLowerCase().match(/[a-z0-9]{4,}/g) ?? [])
-      .filter(token => token !== "lane" && token !== "agent" && token !== "specialist" && token !== "peer");
-}
-
-function receiverTargetsOtherPeer(
-    receiver: string,
-    recipientTitle: string,
-    otherPeerTitles: readonly string[]): boolean {
-  const lower = receiver.toLowerCase();
-  const recipientTokens = new Set(titleTokens(recipientTitle));
-  for (const token of recipientTokens) {
-    if (lower.includes(token)) return false;
-  }
-  for (const otherTitle of otherPeerTitles) {
-    for (const token of titleTokens(otherTitle)) {
-      if (!recipientTokens.has(token) && lower.includes(token)) return true;
+function sendKeysForMatch(
+    candidate: PeerEvent,
+    callbackMethodName: string | undefined,
+    excludeKeys: ReadonlySet<string> | undefined): string[] {
+  const prefix = candidate.callId ?? `seq:${candidate.sequence}`;
+  if (candidate.methodCalls !== undefined && candidate.methodCalls.length > 0) {
+    const matching = callbackMethodName !== undefined
+      ? candidate.methodCalls
+          .map((entry, idx) => ({ entry, idx }))
+          .filter(({ entry }) => entry.method === callbackMethodName)
+      : candidate.methodCalls.map((entry, idx) => ({ entry, idx }));
+    const keys: string[] = [];
+    for (const { entry, idx } of matching) {
+      const key = `${prefix}:${entry.receiver}.${entry.method}#${idx}`;
+      if (excludeKeys === undefined || !excludeKeys.has(key)) keys.push(key);
     }
+    return keys;
   }
-  return false;
+
+  const key = `${prefix}:send`;
+  return excludeKeys !== undefined && excludeKeys.has(key) ? [] : [key];
 }
 
 export function verifyPeerHandoff(
@@ -586,52 +576,61 @@ export function verifyPeerHandoff(
     recipient: SubagentLane,
     fields: readonly PeerFieldRequirement[],
     parentMessages: readonly AiChatMessage[],
-    otherPeerTitles: readonly string[] = []): PeerHandoffEvidence {
+    claimedSendKeys?: Set<string>): PeerHandoffEvidence {
   const sends = outboundPeerSends(sender);
   const deliveries = inboundPeerDeliveries(recipient);
   const missingFields: string[] = [];
   let earliestSentMs: number | null = null;
   let latestDeliveredMs: number | null = null;
   let relayedByParent = false;
+  // Within one directed hop (same sender -> same recipient), multiple fields may share the same
+  // invocation; across DIFFERENT hops from the same sender, `claimedSendKeys` ensures both
+  // literal and computed invocations cannot satisfy two distinct recipients at once.
+  const hopKeys = new Set<string>();
 
   for (const field of fields) {
     let matchedSend: PeerEvent | undefined;
     let matchedDelivery: PeerEvent | undefined;
+    let matchedKey: string | undefined;
     for (const delivery of deliveries) {
       if (!field.pattern.test(delivery.text)) continue;
       if (delivery.sourceCode !== undefined && field.pattern.test(delivery.sourceCode)) continue;
-      const send = sends.find(candidate =>
-        candidate.timestampMs <= delivery.timestampMs && (
-          field.pattern.test(candidate.text) ||
-          (delivery.callbackMethodName !== undefined && (
-            candidate.methodCalls !== undefined
-              ? candidate.methodCalls.some(call =>
-                call.method === delivery.callbackMethodName &&
-                !receiverTargetsOtherPeer(call.receiver, recipient.chat.title, otherPeerTitles))
-              : (candidate.methodNames ?? []).includes(delivery.callbackMethodName)
-          ))
-        ));
-      if (send !== undefined) {
-        matchedSend = send;
-        matchedDelivery = delivery;
-        break;
+      for (const candidate of sends) {
+        if (candidate.timestampMs > delivery.timestampMs) continue;
+        const literalMatch = field.pattern.test(candidate.text);
+        const methodMatch = delivery.callbackMethodName !== undefined &&
+          (candidate.methodNames ?? []).includes(delivery.callbackMethodName);
+        if (!literalMatch && !methodMatch) continue;
+        const methodFilter = methodMatch ? delivery.callbackMethodName : undefined;
+        const availableKeys = sendKeysForMatch(candidate, methodFilter, claimedSendKeys);
+        const reusableKey = availableKeys[0] ??
+          sendKeysForMatch(candidate, methodFilter, undefined).find(key => hopKeys.has(key));
+        if (reusableKey !== undefined) {
+          matchedSend = candidate;
+          matchedDelivery = delivery;
+          matchedKey = reusableKey;
+          break;
+        }
       }
+      if (matchedSend !== undefined) break;
     }
-    if (matchedSend === undefined || matchedDelivery === undefined) {
+    if (matchedSend === undefined || matchedDelivery === undefined || matchedKey === undefined) {
       missingFields.push(field.id);
       continue;
     }
+    hopKeys.add(matchedKey);
     earliestSentMs = earliestSentMs === null
       ? matchedSend.timestampMs
       : Math.min(earliestSentMs, matchedSend.timestampMs);
     latestDeliveredMs = latestDeliveredMs === null
       ? matchedDelivery.timestampMs
       : Math.max(latestDeliveredMs, matchedDelivery.timestampMs);
-    if (parentRelayedBefore(
-        parentMessages, field.pattern, matchedDelivery.timestampMs,
-        matchedDelivery.callbackMethodName)) {
+    if (parentRelayedBefore(parentMessages, field.pattern, matchedDelivery.timestampMs)) {
       relayedByParent = true;
     }
+  }
+  if (claimedSendKeys !== undefined) {
+    for (const key of hopKeys) claimedSendKeys.add(key);
   }
 
   return {
@@ -642,6 +641,33 @@ export function verifyPeerHandoff(
     relayedByParent,
   };
 }
+
+/**
+ * Evaluate two directed hops from the same sender with disjoint outbound send invocations,
+ * trying both evaluation orders so earlier/later delivery ordering never fails greedily.
+ */
+export function verifyPeerHandoffPair(
+    sender: SubagentLane,
+    first: { recipient: SubagentLane; fields: readonly PeerFieldRequirement[] },
+    second: { recipient: SubagentLane; fields: readonly PeerFieldRequirement[] },
+    parentMessages: readonly AiChatMessage[]): [PeerHandoffEvidence, PeerHandoffEvidence] {
+  const forwardClaimed = new Set<string>();
+  const firstFwd = verifyPeerHandoff(
+      sender, first.recipient, first.fields, parentMessages, forwardClaimed);
+  const secondFwd = verifyPeerHandoff(
+      sender, second.recipient, second.fields, parentMessages, forwardClaimed);
+  if (firstFwd.ok && secondFwd.ok) return [firstFwd, secondFwd];
+
+  const reverseClaimed = new Set<string>();
+  const secondRev = verifyPeerHandoff(
+      sender, second.recipient, second.fields, parentMessages, reverseClaimed);
+  const firstRev = verifyPeerHandoff(
+      sender, first.recipient, first.fields, parentMessages, reverseClaimed);
+  if (firstRev.ok && secondRev.ok) return [firstRev, secondRev];
+  return [firstFwd, secondFwd];
+}
+
+
 
 function laneIntervals(
     lane: Pick<SubagentLane, "startedMs" | "endedMs"> & { activations?: readonly ActivationInterval[] }):
