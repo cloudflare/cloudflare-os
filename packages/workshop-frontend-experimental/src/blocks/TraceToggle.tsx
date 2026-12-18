@@ -33,7 +33,8 @@ export const TraceToggle = ({ label, open, onToggle, controls, disabled, animate
           'flex min-h-8 max-w-full items-center ps-3 pe-2.5 text-sm/5 font-medium text-kumo-subtle',
         )}
       >
-        <span className="truncate">{label}</span>
+        {/* Wrapped, not cut short: with nothing to open, this is all that names what the step did. */}
+        <span className="min-w-0 wrap-anywhere">{label}</span>
       </div>
     )
   }

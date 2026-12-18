@@ -309,6 +309,33 @@ it('keeps a reader at the end there as a reply takes over from the live output a
   expect(fromEnd()).toBeLessThanOrEqual(1)
 })
 
+it('keeps a card under the reply clear of it as the reply takes over while another card joins', async () => {
+  const live = (draft: boolean, second: boolean) => (
+    <>
+      {/* Always there, as the turn is: the reply's draft goes from it. */}
+      <div data-live-turn="">{draft && <div style={{ height: 200 }}>reply</div>}</div>
+      <LiveRows>
+        <LiveRows.Row key="output:1" id="output:1">{card}</LiveRows.Row>
+      </LiveRows>
+      {/* Laid out at its full height before the list has it open, as an output card is. */}
+      {second && <div style={{ height: 80 }}>Second card</div>}
+    </>
+  )
+  act(() => root.render(<MessageList messages={[row('user:1', 1)]}>{live(true, false)}</MessageList>))
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  const reply = { id: 'assistant:2', sequence: 2, content: <div><div data-shown-already="" style={{ height: 200 }}>reply</div><div style={{ height: 34 }}>Copy</div></div> }
+  act(() => root.render(<MessageList messages={[row('user:1', 1), reply]}>{live(false, true)}</MessageList>))
+  const first = container.querySelector<HTMLElement>('[data-live-row="output:1"]')!
+  let worst = 0
+  for (let frame = 0; frame < 30; frame++) {
+    // The reply's words, which show past its row while that is still opening.
+    const words = anchor('assistant:2').querySelector('[data-shown-already]')!
+    worst = Math.max(worst, words.getBoundingClientRect().bottom - first.getBoundingClientRect().top)
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+  }
+  expect(worst).toBeLessThanOrEqual(1)
+})
+
 it('pins a message sent while a card is still coming in', async () => {
   const list = createRef<MessageListHandle>()
   act(() => root.render(<MessageList ref={list} messages={long}>{twoCards(false)}</MessageList>))

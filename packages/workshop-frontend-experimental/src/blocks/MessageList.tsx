@@ -38,6 +38,9 @@ export type MessageListHandle = {
 // scrolled to: one that comes later is not taken for it.
 const SEND_WINDOW_MS = 30_000
 
+// The live output's `gap-2`: what each thing in it takes besides its own height.
+const LIVE_GAP = 8
+
 /**
  * Lets a row arrive: it opens from nothing to its height, pushing what is below it down
  * gradually, while what is in it animates in (see Arrival.css). The row is marked for as long as
@@ -118,12 +121,20 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
   // What was there when the list was first shown: the conversation as it was found.
   const found = useRef<Set<string | number>>(undefined)
   const liveRef = useRef<HTMLDivElement>(null)
-  // The live output's height as last laid out, so that a change can tell what it gave up.
-  const liveHeight = useRef(0)
+  // What was in the live output as last laid out, and the room each took, so that a change can tell what
+  // that gave up. Only what was there counts: a card that came in the same change has yet to open.
+  const liveRooms = useRef<Element[]>([])
+  const liveRoom = useRef(0)
+  // The room those take, with the gaps between them, as they are laid out now.
+  const roomOf = (elements: Element[]) => {
+    const heights = elements.map((element) => (element.isConnected ? element.getBoundingClientRect().height : 0)).filter((height) => height > 0)
+    return heights.reduce((sum, height) => sum + height, 0) + LIVE_GAP * Math.max(0, heights.length - 1)
+  }
   useLayoutEffect(() => {
     const live = liveRef.current!
     const measure = () => {
-      liveHeight.current = live.getBoundingClientRect().height
+      liveRooms.current = [...live.children]
+      liveRoom.current = roomOf(liveRooms.current)
     }
     measure()
     const watch = new ResizeObserver(measure)
@@ -140,9 +151,12 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
     }
     let pinId: string | undefined
     // What the live output gave up in this change, for the row that took over from it.
-    const liveNow = liveRef.current?.getBoundingClientRect().height ?? 0
-    let gaveUp: number | undefined = liveHeight.current - liveNow
-    liveHeight.current = liveNow
+    let gaveUp: number | undefined = liveRoom.current - roomOf(liveRooms.current)
+    const live = liveRef.current
+    if (live) {
+      liveRooms.current = [...live.children]
+      liveRoom.current = roomOf(liveRooms.current)
+    }
     const arrivals: Arrival[] = []
     for (const { id, sequence } of messages) {
       // Earlier history paged in, or a row that took its place among older ones, has not just arrived.
