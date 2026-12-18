@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { Badge, Button, Input, Loader, Table, useKumoToastManager } from '@cloudflare/kumo'
 import { ArrowsClockwise, ArrowsLeftRight } from '@phosphor-icons/react'
 import type { RpcStub } from 'capnweb'
@@ -7,6 +7,7 @@ import {
   ADMIN_GRANT_ERROR_CODES,
   getAdminAccessErrorCode,
   getAdminGrantErrorCode,
+  MAX_ADMIN_AUDIT_ARG_LENGTH,
   type AdminApi,
   type AdminContentRequest,
   type AdminWorkspaceQuery,
@@ -38,6 +39,13 @@ const queryFor = ({ owner, query }: Filter, cursor?: string): AdminWorkspaceQuer
 //
 // A later approval whose answer never came may have replaced the held transfer all the same, so
 // who the workspace is held for is then `unconfirmed`, and no recipient is named.
+// Whether `request` was made of `workspace` under the owner the directory lists for it now. A
+// request names its owner as an audit record does, which keeps an id over
+// MAX_ADMIN_AUDIT_ARG_LENGTH as its start and a digest. Such an owner is taken to be the same: a
+// held transfer shown that has lapsed costs less than a live one hidden.
+const namesOwner = (request: AdminContentRequest, { owner }: AdminWorkspaceRecord) =>
+  request.workspaceOwner === owner.id || owner.id.length > MAX_ADMIN_AUDIT_ARG_LENGTH
+
 type RequestsUnderWay = {
   waiting?: AdminContentRequest
   held?: AdminContentRequest
@@ -54,7 +62,7 @@ const requestsOf = (workspace: AdminWorkspaceRecord, requests: AdminContentReque
   // without its answer being known.
   const decided = latestFirst.find((made) => made.transfer !== undefined &&
     (made.state === 'failed' || (made.state === 'approved' && made.transfer.completed !== undefined)))
-  if (decided?.workspaceOwner !== workspace.owner.id) return { ...(waiting && { waiting }) }
+  if (!decided || !namesOwner(decided, workspace)) return { ...(waiting && { waiting }) }
   return {
     ...(waiting && { waiting }),
     ...(decided.state === 'failed' ? { unconfirmed: decided } : !decided.transfer?.completed && { held: decided }),
@@ -140,7 +148,9 @@ const resultsToast = (results: TransferResult[]) => {
 export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOutcomesChange }: {
   admin: RpcStub<AdminApi>
   outcomes: TransferOutcomes
-  onOutcomesChange: (outcomes: TransferOutcomes) => void
+  /** Takes what to remember next, or how to get it from what is remembered now, as a state
+   * setter does: a listing that answers late updates what is held then, not what was. */
+  onOutcomesChange: Dispatch<SetStateAction<TransferOutcomes>>
   /** The signed-in admin, by canonical user id, once confirmed. */
   userId: string | undefined
   /** Whether the signed-in admin is a super admin; undefined from a backend that does not say. */
@@ -177,6 +187,17 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
   // The listing in force, which a page asked for under an earlier one must not be added to.
   const listing = useRef(0)
 
+  // The directory has caught up with a transfer once it lists the workspace under an owner other
+  // than the one it was taken from: the guard on its row goes for good, so that a later transfer
+  // back to that owner is not mistaken for the directory lagging.
+  const retireMoved = (rows: AdminWorkspaceRecord[]) => onOutcomesChange((held) => {
+    const caughtUp = rows.filter((row) => held.moved[row.id] && held.moved[row.id].from !== row.owner.id)
+    if (caughtUp.length === 0) return held
+    const moved = { ...held.moved }
+    for (const row of caughtUp) delete moved[row.id]
+    return { ...held, moved }
+  })
+
   useEffect(() => {
     let stale = false
     const current = ++listing.current
@@ -189,6 +210,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
         if (stale) return
         setWorkspaces(page.workspaces)
         setNextCursor(page.nextCursor)
+        retireMoved(page.workspaces)
       },
       (err: unknown) => {
         if (stale) return
@@ -248,6 +270,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
       // A search or a reload began meanwhile: this page belongs to the listing it replaced.
       if (listing.current !== current) return
       setWorkspaces((held) => [...held ?? [], ...page.workspaces])
+      retireMoved(page.workspaces)
       setNextCursor(page.nextCursor)
     } catch (err) {
       if (listing.current !== current) return
@@ -322,14 +345,14 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
       came.push({ workspace, newOwner, failed: true, owned: false, text: 'Not attempted.' })
     }
     setAsking(null)
-    onOutcomesChange({
+    onOutcomesChange((held) => ({
       results: came,
       moved: {
-        ...moved,
+        ...held.moved,
         ...Object.fromEntries(came.filter((result) => result.owned)
           .map(({ workspace, newOwner: to }) => [workspace.id, { from: workspace.owner.id, to }])),
       },
-    })
+    }))
     toasts.add(resultsToast(came))
     reload()
     return undefined
@@ -351,7 +374,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
         <section className={CARD} aria-labelledby={resultsHeadingId}>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h3 id={resultsHeadingId} className="text-lg font-semibold text-kumo-strong">Last transfer</h3>
-            <Button variant="secondary" size="sm" onClick={() => onOutcomesChange({ ...outcomes, results: null })}>
+            <Button variant="secondary" size="sm" onClick={() => onOutcomesChange((held) => ({ ...held, results: null }))}>
               Dismiss
             </Button>
           </div>

@@ -189,6 +189,25 @@ describe('AdminWorkspacesPanel', () => {
     await click(button('Refresh'))
     expect(container.textContent).not.toContain('Transferred to alice@example.test')
     expect(buttons('Transfer Launch tracker')).toHaveLength(1)
+    // Given back to the owner it was taken from, by someone else, it is not marked again.
+    admin.listWorkspaces.mockResolvedValue({ workspaces: [LAUNCH] })
+    await click(button('Refresh'))
+    expect(container.textContent).not.toContain('Transferred to alice@example.test')
+    expect(buttons('Transfer Launch tracker')).toHaveLength(1)
+  })
+
+  it('shows a transfer held for a workspace whose owner’s id a request keeps only in part', async () => {
+    const owner = { id: `${'o'.repeat(300)}@example.test`, name: 'Long' }
+    await render(fakeAdmin([workspace(STANDUP.id, STANDUP.title, { owner })], [
+      transferRequest({
+        id: 'request-2', workspaceId: STANDUP.id, state: 'approved',
+        // As an audit record keeps an id that long: its start, and a digest.
+        workspaceOwner: `${owner.id.slice(0, 200)}#0123456789abcdef`,
+        transfer: { newOwner: 'alice@example.test', keepPreviousOwner: false, completed: false },
+      }),
+    ]))
+
+    expect(container.textContent).toContain('Waiting for alice@example.test to open it')
   })
 
   it('asks for nothing until a new owner and a reason are given', async () => {
