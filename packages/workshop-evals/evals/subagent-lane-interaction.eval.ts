@@ -6,7 +6,8 @@ import {
   checkNoManualSpawnerRequest, extractLabeledField, extractUsdCents, findParallelRoleAssignment,
   inboundPeerDeliveries, isConnectedOverlapGraph, loadSubagentObservation, maxConcurrentLanes,
   rawBodySourcesInMessages, retrievedSourcesForChat, summarizeObservation, verifyPeerHandoff,
-  type ObservationEntry, type PeerFieldRequirement, type SubagentLane, type TrackedSource,
+  verifyPeerHandoffPair, type ObservationEntry, type PeerFieldRequirement, type SubagentLane,
+  type TrackedSource,
 } from "./subagents.js";
 
 // Inter-subagent lane interaction & split-knowledge peer coordination.
@@ -339,22 +340,26 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
       };
   });
 
-  const handoffs = gatewayLane !== undefined && billingLane !== undefined && ledgerLane !== undefined
+  const gatewayPair = gatewayLane !== undefined && billingLane !== undefined && ledgerLane !== undefined
+    ? verifyPeerHandoffPair(
+        gatewayLane,
+        { recipient: billingLane, fields: GATEWAY_TO_BILLING_FIELDS },
+        { recipient: ledgerLane, fields: GATEWAY_TO_LEDGER_FIELDS },
+        parentHistory)
+    : undefined;
+  const handoffs = gatewayPair !== undefined && billingLane !== undefined && ledgerLane !== undefined
     ? {
-      gatewayToBilling: verifyPeerHandoff(
-          gatewayLane, billingLane, GATEWAY_TO_BILLING_FIELDS, parentHistory,
-          [gatewayLane.chat.title, ledgerLane.chat.title]),
-      gatewayToLedger: verifyPeerHandoff(
-          gatewayLane, ledgerLane, GATEWAY_TO_LEDGER_FIELDS, parentHistory,
-          [gatewayLane.chat.title, billingLane.chat.title]),
+      gatewayToBilling: gatewayPair[0],
+      gatewayToLedger: gatewayPair[1],
       billingToLedger: verifyPeerHandoff(
-          billingLane, ledgerLane, BILLING_TO_LEDGER_FIELDS, parentHistory,
-          [gatewayLane.chat.title, billingLane.chat.title]),
+          billingLane, ledgerLane, BILLING_TO_LEDGER_FIELDS, parentHistory),
       ledgerToBilling: verifyPeerHandoff(
-          ledgerLane, billingLane, LEDGER_TO_BILLING_FIELDS, parentHistory,
-          [gatewayLane.chat.title, ledgerLane.chat.title]),
+          ledgerLane, billingLane, LEDGER_TO_BILLING_FIELDS, parentHistory),
     }
     : undefined;
+
+
+
 
 
   await verifier.check("interaction.peer-facts-exchanged-mid-run", async () => {
