@@ -1,4 +1,4 @@
-import type { ElementType, KeyboardEvent, ReactElement, ReactNode } from 'react'
+import { useId, type ElementType, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { Menu } from '@cloudflare/kumo/primitives/menu'
 import { cn } from '@cloudflare/kumo/utils'
 import { Button, type ButtonProps } from '../Button'
@@ -49,30 +49,40 @@ const moveBetween = (event: KeyboardEvent<HTMLElement>, reversed: boolean) => {
  * A button for what cannot be taken back, which asks first: the question grows out of the
  * button in place, as a menu does (`DropdownMenu`), keeping the corner of it that `side` and
  * `align` say, with what it will do, and Cancel beside the button that does it, at that side. Cancel, Escape or a click
- * anywhere else puts the question away and does nothing.
+ * anywhere else puts the question away and does nothing. The question names its two buttons as a
+ * group, and what it will do describes the button that does it, so that neither is only seen.
  */
-export const ConfirmMenu = ({ title, description, confirmLabel, onConfirm, triggerVariant = 'danger', triggerClassName, side = 'top', align = 'end', disabled = false, ...trigger }: ConfirmMenuProps) => (
-  <DropdownMenu
-    {...trigger}
-    triggerVariant={triggerVariant}
-    // Not to be opened while what it would do is under way, or would not be let.
-    triggerClassName={cn(triggerClassName, disabled && 'pointer-events-none opacity-50')}
-    side={side}
-    align={align}
-    inPlace
-    raised
-  >
-    <div className="flex w-80 max-w-full flex-col p-3 pt-2.5">
-      <p className="px-1.5 font-medium text-kumo-default">{title}</p>
-      {description && <p className="mt-1 px-1.5 text-sm leading-normal text-kumo-subtle">{description}</p>}
-      {/* At the side the question keeps the trigger's corner at, with Cancel nearest it, where the
-          trigger was: a second click where the first was asks nothing. Cancel stays first all the
-          same, for the keyboard, which starts at the first. */}
-      <div className={cn('mt-5 flex gap-2', align === 'end' ? 'flex-row-reverse justify-start' : 'justify-start')} onKeyDown={(event) => moveBetween(event, align === 'end')}>
-        {/* Items of the menu, so that the arrow keys go between them, and either closes it. */}
-        <Menu.Item render={(props) => <Button {...props}>Cancel</Button>} />
-        <Menu.Item onClick={onConfirm} render={(props) => <Button {...props} variant="danger">{confirmLabel}</Button>} />
+export const ConfirmMenu = ({ title, description, confirmLabel, onConfirm, triggerVariant = 'danger', triggerClassName, side = 'top', align = 'end', disabled = false, ...trigger }: ConfirmMenuProps) => {
+  const titleId = useId()
+  const descriptionId = useId()
+  return (
+    <DropdownMenu
+      {...trigger}
+      triggerVariant={triggerVariant}
+      // Not to be opened while what it would do is under way, or would not be let.
+      triggerClassName={cn(triggerClassName, disabled && 'pointer-events-none opacity-50')}
+      side={side}
+      align={align}
+      inPlace
+      raised
+    >
+      <div className="flex w-80 max-w-full flex-col p-3 pt-2.5">
+        <p id={titleId} className="px-1.5 font-medium text-kumo-default">{title}</p>
+        {description && <p id={descriptionId} className="mt-1 px-1.5 text-sm leading-normal text-kumo-subtle">{description}</p>}
+        {/* At the side the question keeps the trigger's corner at, with Cancel nearest it, where the
+            trigger was: a second click where the first was asks nothing. Cancel stays first all the
+            same, for the keyboard, which starts at the first. */}
+        <div role="group" aria-labelledby={titleId} className={cn('mt-5 flex gap-2', align === 'end' ? 'flex-row-reverse justify-start' : 'justify-start')} onKeyDown={(event) => moveBetween(event, align === 'end')}>
+          {/* Items of the menu, so that the arrow keys go between them, and either closes it. */}
+          <Menu.Item render={(props) => <Button {...props}>Cancel</Button>} />
+          <Menu.Item
+            onClick={onConfirm}
+            render={(props) => (
+              <Button {...props} variant="danger" aria-describedby={description ? `${titleId} ${descriptionId}` : titleId}>{confirmLabel}</Button>
+            )}
+          />
+        </div>
       </div>
-    </div>
-  </DropdownMenu>
-)
+    </DropdownMenu>
+  )
+}

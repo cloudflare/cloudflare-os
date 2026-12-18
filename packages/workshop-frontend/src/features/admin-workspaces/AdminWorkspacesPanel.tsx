@@ -147,7 +147,8 @@ const LOST_REPLY = 'Not confirmed: the reply never came, so it may have gone thr
 const resultOf = (workspace: AdminWorkspaceRecord, request: AdminContentRequest, newOwner: string): TransferResult => {
   const result = (text: string, failed = false, owned = false) => ({ workspace, newOwner, text, failed, owned })
   switch (request.state) {
-    case 'pending': return result('Waiting for a super admin to approve it.')
+    // What came of asking: a decision on it later is said where it is made.
+    case 'pending': return result('Submitted for a super admin to approve.')
     case 'denied': return result('Not transferred: another admin denied the request.', true)
     case 'expired': return result(`Not transferred: the request ran out. ${request.error ?? ''}`.trim(), true)
     // A workspace's refusal, or an answer that never came, after which it may have changed hands.

@@ -24,7 +24,7 @@ export const transferConsequences = (transfer: NonNullable<AdminContentRequest['
   'A transfer of it still waiting for another new owner to open it is replaced. ' +
   'Admins’ access to its content follows its owner: the workspace’s own grant ends, the previous owner’s account-wide grant stops covering it and the new owner’s covers it, and a grant an approval gave stays until it runs out. ' +
   (transfer.keepPreviousOwner
-    ? 'The previous owner stays as a collaborator who can edit.'
+    ? 'The previous owner stays as a collaborator who can edit, and may have to confirm their accounts when they next open it.'
     : 'The previous owner loses access, and the share links they made and every copy of anyone’s link stop working.')
 
 /** What came of a decision, as the log says it once the decision has settled. */
@@ -85,7 +85,7 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
           ? `admins can read its content for ${ADMIN_GRANT_LIFETIME_SECONDS / 3600} hours.`
           : approved.transfer.completed
             ? `${approved.transfer.newOwner} now owns it.`
-            : `it becomes ${approved.transfer.newOwner}’s once they open it and confirm their accounts, within ${ADMIN_TRANSFER_LIFETIME_SECONDS / 3600} hours. It is not in their list until then, so send them its link: ${window.location.origin}/workspace/${approved.workspaceId}`
+            : `it becomes ${approved.transfer.newOwner}’s once they open it and confirm their accounts, within ${ADMIN_TRANSFER_LIFETIME_SECONDS / 3600} hours. A decision under way in it holds the change up, so if it is still not theirs after that, they open it again. It is not in their list until then, so send them its link: ${window.location.origin}/workspace/${approved.workspaceId}`
         // "failed" also covers a reply lost after the workspace may have given the grant, so this
         // rules nothing out, and the server's error says which it was.
         outcome = approved.state === 'failed'

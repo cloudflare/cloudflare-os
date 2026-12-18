@@ -255,7 +255,7 @@ describe('AdminWorkspacesPanel', () => {
     await ask('alice@example.test', 'Request transfer')
 
     expect(addToast).toHaveBeenLastCalledWith({
-      title: 'Asked to transfer Launch tracker', description: 'Waiting for a super admin to approve it.',
+      title: 'Asked to transfer Launch tracker', description: 'Submitted for a super admin to approve.',
       variant: 'success',
     })
   })
@@ -507,7 +507,8 @@ describe('AdminWorkspacesPanel', () => {
     expect(addToast).toHaveBeenLastCalledWith(expect.objectContaining({
       title: 'Approved: Launch tracker',
       description: 'It becomes alice@example.test’s once they open it and confirm their accounts, within ' +
-        `24 hours. It is not in their list until then, so send them its link: ${window.location.origin}/workspace/ws-launch`,
+        '24 hours. A decision under way in it holds the change up, so if it is still not theirs after that, ' +
+        `they open it again. It is not in their list until then, so send them its link: ${window.location.origin}/workspace/ws-launch`,
     }))
   })
 
@@ -804,6 +805,13 @@ describe('AdminWorkspacesPanel', () => {
     await click(button('Refresh'))
     expect(container.textContent).toContain('Transferred to alice@example.test')
     expect(buttons('Transfer Long owner')).toEqual([])
+  })
+
+  it('says a previous owner who stays may have to confirm their accounts', async () => {
+    await render(fakeAdmin([LAUNCH]))
+    await click(button('Transfer Launch tracker'))
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain(
+      'Owen stays as a collaborator who can edit, and may have to confirm their accounts when they next open it.')
   })
 
   it('lets any admin deny a pending transfer', async () => {

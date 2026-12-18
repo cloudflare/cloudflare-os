@@ -146,7 +146,7 @@ export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, supe
               <li>{recipient} can open, share and delete each workspace.</li>
               <li>
                 {previousOwner === 'keep'
-                  ? `Everyone keeps their access, ${from} included.`
+                  ? `Everyone keeps their access. ${from === 'their owners' ? 'Their owners stay' : `${from} stays`} as a collaborator who can edit, and may have to confirm their accounts when they next open it.`
                   : `Everyone but ${from} keeps their access.`}
               </li>
               {previousOwner === 'remove' && (

@@ -33,7 +33,7 @@ export const transferConsequences = (transfer: NonNullable<AdminContentRequest['
   'A transfer of it still waiting for another new owner to open it is replaced. ' +
   'Admins’ access to its content follows its owner: the workspace’s own grant ends, the previous owner’s account-wide grant stops covering it and the new owner’s covers it, and a grant an approval gave stays until it runs out. ' +
   (transfer.keepPreviousOwner
-    ? 'The previous owner stays as a collaborator who can edit.'
+    ? 'The previous owner stays as a collaborator who can edit, and may have to confirm their accounts when they next open it.'
     : 'The previous owner loses access, and the share links they made and every copy of anyone’s link stop working.')
 
 /**
@@ -49,8 +49,9 @@ export const transferOutcome = ({ state, transfer, workspaceId }: AdminContentRe
     : transfer.completed
       ? `${transfer.newOwner} now owns it.`
       : `It becomes ${transfer.newOwner}’s once they open it and confirm their accounts, within ` +
-        `${ADMIN_TRANSFER_LIFETIME_SECONDS / 3600} hours. It is not in their list until then, so ` +
-        `send them its link: ${window.location.origin}/workspace/${workspaceId}`
+        `${ADMIN_TRANSFER_LIFETIME_SECONDS / 3600} hours. A decision under way in it holds the ` +
+        'change up, so if it is still not theirs after that, they open it again. It is not in ' +
+        `their list until then, so send them its link: ${window.location.origin}/workspace/${workspaceId}`
 
 /**
  * Approve and Deny for a pending request to read a workspace's content without its owner, or to
