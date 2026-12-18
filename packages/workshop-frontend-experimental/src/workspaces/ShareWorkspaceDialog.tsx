@@ -147,7 +147,6 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
   ])
   const removal = useRemoval({ session, people: [user, ...(standing ? [standing.owner] : []), ...collaborators] })
   const [removingResource, setRemovingResource] = useState<ProtectedResource>()
-  const navigate = useNavigate()
   const resourcesBackRef = useRef<HTMLButtonElement>(null)
   const mainCloseRef = useRef<HTMLButtonElement>(null)
   const loadRemovingChats = useCallback(
@@ -631,11 +630,6 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
         onDeleteChat={async (chat) => {
           if (connection?.blocked()) throw new Error('Not connected. Try again once it’s back.')
           await deleteChat(chat.id)
-        }}
-        onOpenChat={(chat) => {
-          onClose()
-          // The whole chat, where what it changed can be kept before it is deleted.
-          void navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId, chatId: chat.id } })
         }}
         onConfirm={async () => {
           if (connection?.blocked()) throw new Error('Not connected. Try again once it’s back.')

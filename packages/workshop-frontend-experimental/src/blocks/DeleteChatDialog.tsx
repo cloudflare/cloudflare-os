@@ -51,12 +51,21 @@ export const lossLines = ({ newGadgets, unkept, workingCopies, pendingActions, a
   ...(agentWorking ? ['The agent’s work in progress (it stops)'] : []),
 ]
 
-// What the dialog holds, which is only there while it is open: what it read, and why the last try
-// failed, start over each time.
-const DeleteChatContent = ({ title, loadLosses, onConfirm, onOpenChat, pending, run }: Omit<DeleteChatDialogProps, 'open' | 'onOpenChange'> & {
+export type DeleteChatPanelProps = Omit<DeleteChatDialogProps, 'open' | 'onOpenChange'> & {
+  /** Whether the deletion, or anything else the dialog around it is doing, is still in flight. */
   pending: boolean
+  /** Runs the deletion as the dialog around it runs what it does (`usePending`). */
   run: (action: () => ActionResult) => void
-}) => {
+  /** Goes back to what the dialog around it showed before, in place of closing it. */
+  onCancel?: () => void
+}
+
+/**
+ * The confirmation DeleteChatDialog holds, for a dialog that asks about deleting a chat in place of
+ * what it shows, rather than in another over it. Only there while it is shown: what it read, and
+ * why the last try failed, start over each time.
+ */
+export const DeleteChatPanel = ({ title, loadLosses, onConfirm, onOpenChat, pending, run, onCancel }: DeleteChatPanelProps) => {
   const [losses, setLosses] = useState<ChatDeletionLosses>()
   const [unknown, setUnknown] = useState<string>()
   const [problem, setProblem] = useState<string>()
@@ -122,7 +131,9 @@ const DeleteChatContent = ({ title, loadLosses, onConfirm, onOpenChat, pending, 
         <div className="flex flex-wrap items-center justify-end gap-2">
           {keepable && onOpenChat && <Button variant="ghost" className="me-auto" disabled={pending} onClick={onOpenChat}>Open chat</Button>}
           {unknown && <Button variant="ghost" className="me-auto" disabled={pending} onClick={check}>Check again</Button>}
-          <Dialog.Close render={(props) => <Button {...props} disabled={pending}>Cancel</Button>} />
+          {onCancel
+            ? <Button disabled={pending} onClick={onCancel}>Cancel</Button>
+            : <Dialog.Close render={(props) => <Button {...props} disabled={pending}>Cancel</Button>} />}
           {/* Not until what else goes is known, or couldn't be. */}
           <Button variant="danger" disabled={pending || (!losses && !unknown)} onClick={confirm}>
             {pending ? 'Deleting…' : 'Delete chat'}
@@ -145,7 +156,7 @@ export const DeleteChatDialog = ({ open, onOpenChange, ...deletion }: DeleteChat
     // Not put away while it is being done.
     <Dialog open={open} onOpenChange={(next) => { if (!pending) onOpenChange(next) }}>
       {/* Mounted again each time it opens, so what it read starts over; drawn as it was while it closes. */}
-      <DeleteChatContent {...deletion} pending={pending} run={(action) => { if (!pending) run(action) }} />
+      <DeleteChatPanel {...deletion} pending={pending} run={(action) => { if (!pending) run(action) }} />
     </Dialog>
   )
 }

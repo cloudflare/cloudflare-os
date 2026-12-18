@@ -24,15 +24,15 @@ afterEach(() => {
 })
 
 const NOTHING = { newGadgets: [], unkept: [], workingCopies: [], pendingActions: 0, agentWorking: false }
-// Reads the chat it is given at once, as the workspace's reader does, so one called without a chat throws.
-const loadChatLosses = ({ id }: AffectedChat) => Promise.resolve(id === 0 ? NOTHING : NOTHING)
+// Reads the chat it is given at once, as the workspace's reader does, so one called without a chat
+// throws. Chat 4 changed a gadget nobody kept, which a chat's own dialog would offer to open it for.
+const loadChatLosses = ({ id }: AffectedChat) => Promise.resolve({ ...NOTHING, unkept: id === 4 ? ['Budget'] : [] })
 
 const render = (
   chats: () => Promise<readonly AffectedChat[]>,
   onConfirm = vi.fn<() => Promise<void>>(async () => {}),
   onDeleteChat = vi.fn<(chat: AffectedChat) => Promise<void>>(async () => {}),
 ) => {
-  const onOpenChat = vi.fn<(chat: AffectedChat) => void>()
   act(() => root.render(
     <RemoveResourceDialog
       open
@@ -42,10 +42,9 @@ const render = (
       onConfirm={onConfirm}
       loadChatLosses={loadChatLosses}
       onDeleteChat={onDeleteChat}
-      onOpenChat={onOpenChat}
     />,
   ))
-  return { onConfirm, onDeleteChat, onOpenChat }
+  return { onConfirm, onDeleteChat }
 }
 
 it('removes the resource once no chat has read from it', async () => {
@@ -93,15 +92,21 @@ it('deletes each chat in the way from there, asking first, then offers the remov
   expect(onConfirm).toHaveBeenCalledOnce()
 })
 
-it('goes back to the chats in the way when a chat’s confirmation is cancelled', async () => {
+it('asks about a chat in the dialog’s place, with no way to it, and goes back to the list when cancelled', async () => {
   const { onDeleteChat } = render(async () => [{ id: 4, title: 'Triage' }])
 
   await userEvent.click(page.getByRole('button', { name: 'Delete Triage' }))
   await expect.element(page.getByRole('button', { name: 'Delete chat' })).toBeEnabled()
-  await userEvent.click(page.getByRole('button', { name: 'Cancel' }).last())
+  // One dialog, now asking about the chat.
+  expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+  await expect.element(page.getByRole('dialog', { name: 'Delete “Triage”?' })).toBeVisible()
+  await expect.element(page.getByText('Changes you haven’t kept to Budget')).toBeVisible()
+  await expect.element(page.getByRole('button', { name: 'Open chat' })).not.toBeInTheDocument()
+  await expect.element(page.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+  await userEvent.click(page.getByRole('button', { name: 'Cancel' }))
 
   await expect.element(page.getByRole('heading', { name: 'Delete “Triage”?' })).not.toBeInTheDocument()
-  await expect.element(page.getByRole('button', { name: 'Delete Triage' })).toBeVisible()
+  await expect.element(page.getByRole('button', { name: 'Delete Triage' })).toHaveFocus()
   expect(onDeleteChat).not.toHaveBeenCalled()
 })
 

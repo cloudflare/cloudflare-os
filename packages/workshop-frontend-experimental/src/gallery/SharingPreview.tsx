@@ -364,7 +364,7 @@ const ResourceRemovalPreview = () => {
       : { newGadgets: [], unkept: [], workingCopies: [], pendingActions: 0, agentWorking: false }
   )), [])
   return (
-    <Section title="RemoveResourceDialog (removes a protected resource only once no chat has read from it; where some have, lists them to be deleted first, each asked about on its own, and turns to the removal once none is left, as chats are never deleted along with it)">
+    <Section title="RemoveResourceDialog (removes a protected resource only once no chat has read from it; where some have, lists them to be deleted first, each asked about in its place, and turns to the removal once none is left, as chats are never deleted along with it)">
       {Object.entries(RESOURCE_REMOVALS).map(([key, { label }]) => (
         <Button key={key} onClick={() => { deleted.current.clear(); setShown(key) }}>{label}</Button>
       ))}
@@ -380,10 +380,6 @@ const ResourceRemovalPreview = () => {
             deleted.current.add(chat.id)
             say(`deleted chat ${chat.id}`)
           })}
-          onOpenChat={(chat) => {
-            say(`opened chat ${chat.id}`)
-            setShown(undefined)
-          }}
           onConfirm={() => later(() => {
             if (props.failing) throw new Error('The connection is busy: try again.')
             say('removed cloudflare/cloudflare-os')

@@ -1,4 +1,4 @@
-import { useCallback, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { Tooltip, useKumoToastManager } from '@cloudflare/kumo'
 import { ChatCircle, Info, ShieldCheck, Trash } from '@phosphor-icons/react'
@@ -11,7 +11,7 @@ import {
 } from '@gadgets/workshop-shared/api'
 import { GatekeeperIcon } from './components/GatekeeperIcon'
 import { readChatDeletion } from './features/chat-deletion/chatDeletion'
-import { DeleteChatDialog } from './features/chat-deletion/DeleteChatDialog'
+import { DeleteChatPanel } from './features/chat-deletion/DeleteChatDialog'
 import { WorkshopButton, WorkshopIconButton } from './components/WorkshopControls'
 import type { VendorBranding } from './useVendorBranding'
 
@@ -85,8 +85,8 @@ type ConnectionDeletion = {
  * Given `deletion`, each connection can be deleted from the workspace once confirmed in its row,
  * except an ambient one: the workspace provisions it again from the owner's account on its next
  * open. Chats keep what they read, so while any read through a connection its row lists them
- * to be deleted first, each asked about on its own (DeleteChatDialog), and turns to the deletion
- * once none is left; chats are never deleted along with it.
+ * to be deleted first, each asked about in the row's place (DeleteChatPanel), and turns to the
+ * deletion once none is left; chats are never deleted along with it.
  */
 export const ProtectedResourceList = ({
   requirements,
@@ -111,23 +111,23 @@ export const ProtectedResourceList = ({
    * `onDeleted` drops the row. Focus still in the row has moved to the next row's control, or the
    * previous one's; with none left it is still in the dropped row, for the dialog to place. Focus
    * the user moved elsewhere meanwhile stays there. `onFocusLost` places focus that a collapsed
-   * confirmation took with its row: the only one a failed refresh leaves. `onOpenChat` opens a
-   * chat that stands in the way, where its changes can be accepted before it is deleted.
+   * confirmation took with its row: the only one a failed refresh leaves.
    */
   deletion?: {
     overseer: RpcStub<Overseer>
     onDeleted: (gatekeeperId: WorkpieceId) => void
     onFocusLost: () => void
-    onOpenChat: (chatId: number) => void
   }
 }) => {
   const toasts = useKumoToastManager()
   // The row expanded to confirm its deletion, at most one at a time.
   const [confirmation, setConfirmation] = useState<ConnectionDeletion | null>(null)
   const [deleting, setDeleting] = useState(false)
-  // A chat in the way whose deletion is being asked about, over the dialog.
+  // A chat in the way whose deletion is being asked about, in the row's confirmation.
   const [chatToDelete, setChatToDelete] = useState<Pick<AiChatMetadata, 'id' | 'title'> | null>(null)
   const [chatDeleting, setChatDeleting] = useState(false)
+  // The chat's row to come back to from its question, which is gone if it was deleted.
+  const returnToChatRef = useRef<number | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const rowTextId = useId()
@@ -192,8 +192,7 @@ export const ProtectedResourceList = ({
       setChatDeleting(false)
       return
     }
-    toasts.add({ title: 'Chat deleted.', variant: 'success' })
-    // Gone from the row at once; the check again says whether anything else still reads from it.
+    // Gone from the row at once, which says it was deleted; the check again says whether anything else still reads from it.
     flushSync(() => {
       setChatDeleting(false)
       setChatToDelete(null)
@@ -201,8 +200,6 @@ export const ProtectedResourceList = ({
         ? { ...current, chats: current.chats.filter(chat => chat.id !== chatId) }
         : current)
     })
-    // Its trigger went with it: back to the row's confirmation.
-    panelRef.current?.focus()
     try {
       using gatekeeper = deletion.overseer.getGatekeeperById(requirement.gatekeeperId)
       const chats = await gatekeeper.listChatsUsing()
@@ -213,8 +210,24 @@ export const ProtectedResourceList = ({
     }
   }
 
+  // Asking about a chat, focus goes to its question; back from it, to its row, or the first left
+  // once it was deleted, or the confirmation once none is.
+  useEffect(() => {
+    const panel = panelRef.current
+    if (chatToDelete) {
+      panel?.querySelector<HTMLButtonElement>('button:enabled')?.focus()
+      return
+    }
+    const chatId = returnToChatRef.current
+    if (chatId === null) return
+    returnToChatRef.current = null
+    const row = panel?.querySelector<HTMLButtonElement>(`[data-chat-id="${chatId}"]`) ?? panel?.querySelector<HTMLButtonElement>('[data-chat-id]')
+    ;(row ?? panel)?.focus()
+  }, [chatToDelete])
+
   const collapse = () => {
     if (!confirmation || deleting) return
+    setChatToDelete(null)
     const { gatekeeperId } = confirmation.requirement
     flushSync(() => setConfirmation(null))
     const control = controlOf(gatekeeperId)
@@ -256,9 +269,13 @@ export const ProtectedResourceList = ({
 
   // Escape collapses the confirmation rather than closing the dialog around it.
   const handlePanelKeyDown = (event: KeyboardEvent) => {
-    // A chat's own confirmation, over the dialog, puts itself away.
-    if (event.key !== 'Escape' || chatToDelete) return
+    if (event.key !== 'Escape') return
     event.stopPropagation()
+    // A chat's question goes back to the chats in the way.
+    if (chatToDelete) {
+      if (!chatDeleting) setChatToDelete(null)
+      return
+    }
     collapse()
   }
 
@@ -330,70 +347,79 @@ export const ProtectedResourceList = ({
         aria-describedby={`${rowTextId}-confirm-description`}
         className="mt-2 space-y-2 border-t border-kumo-line px-1 pt-3 pb-1 text-[12px] leading-4 text-kumo-subtle outline-none [overflow-wrap:anywhere]"
       >
-        <p id={`${rowTextId}-confirm-title`} className="text-[13px] leading-5 font-medium text-kumo-default">
-          {blocked ? `Can’t delete ${requirement.resourceTitle} yet` : `Delete ${requirement.resourceTitle}?`}
-        </p>
-        <p id={`${rowTextId}-confirm-description`} aria-live="polite">
-          {chats === 'loading'
-            ? 'Checking which chats use this connection…'
-            : chats === 'failed'
-              ? 'Couldn’t check which chats use this connection.'
-              : blocked
-                ? `${one ? 'This chat contains' : `These ${chats.length} chats contain`} data from it. Delete ${one ? 'it' : 'them'} first, then delete the connection.`
-                : 'People you add will no longer need to verify access to this resource. Gadgets and agents will no longer be able to read data from this resource.'}
-        </p>
-        {blocked && (
-          <ul aria-label="Chats to delete first" className="max-h-40 space-y-0.5 overflow-y-auto overscroll-contain rounded-lg bg-kumo-tint p-1">
-            {chats.map(chat => (
-              <li key={chat.id}>
-                <button
-                  type="button"
-                  onClick={() => setChatToDelete(chat)}
-                  aria-label={`Delete ${chat.title || 'Untitled chat'}`}
-                  className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-start text-[13px] leading-5 text-kumo-default hover:bg-kumo-elevated focus-visible:ring-2 focus-visible:ring-kumo-ring focus-visible:outline-none"
-                >
-                  <ChatCircle size={14} className="shrink-0 text-kumo-subtle" aria-hidden />
-                  <span className="min-w-0 flex-1 truncate">{chat.title || 'Untitled chat'}</span>
-                  <span aria-hidden className="flex shrink-0 items-center gap-1 text-[12px] text-kumo-danger">
-                    <Trash size={12} />
-                    Delete
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <div className="flex items-center justify-end gap-2 pt-1">
-          {blocked ? (
-            <WorkshopButton onClick={collapse}>Cancel</WorkshopButton>
-          ) : chats === 'failed' ? (
-            <>
-              <WorkshopButton onClick={collapse}>Cancel</WorkshopButton>
-              <WorkshopButton tone="primary" onClick={() => void loadChats(requirement)}>Try again</WorkshopButton>
-            </>
-          ) : (
-            <>
-              <WorkshopButton onClick={collapse} disabled={deleting}>Cancel</WorkshopButton>
-              <WorkshopButton
-                tone="danger"
-                onClick={() => void handleDelete()}
-                disabled={deleting || !Array.isArray(chats)}
-                className="min-w-[64px]"
-              >
-                {deleting ? 'Deleting...' : 'Delete'}
-              </WorkshopButton>
-            </>
-          )}
-        </div>
-        {chatToDelete && deletion && (
-          <DeleteChatDialog
+        {chatToDelete ? (
+          <DeleteChatPanel
+            key={chatToDelete.id}
             title={chatToDelete.title}
+            titleId={`${rowTextId}-confirm-title`}
+            descriptionId={`${rowTextId}-confirm-description`}
             loadLosses={loadChatLosses}
             isDeleting={chatDeleting}
-            onOpenChange={open => { if (!open) setChatToDelete(null) }}
+            onCancel={() => setChatToDelete(null)}
             onConfirm={() => void handleDeleteChat()}
-            onOpenChat={() => deletion.onOpenChat(chatToDelete.id)}
           />
+        ) : (
+          <>
+            <p id={`${rowTextId}-confirm-title`} className="text-[13px] leading-5 font-medium text-kumo-default">
+              {blocked ? `Can’t delete ${requirement.resourceTitle} yet` : `Delete ${requirement.resourceTitle}?`}
+            </p>
+            <p id={`${rowTextId}-confirm-description`} aria-live="polite">
+              {chats === 'loading'
+                ? 'Checking which chats use this connection…'
+                : chats === 'failed'
+                  ? 'Couldn’t check which chats use this connection.'
+                  : blocked
+                    ? `${one ? 'This chat contains' : `These ${chats.length} chats contain`} data from it. Delete ${one ? 'it' : 'them'} first, then delete the connection.`
+                    : 'People you add will no longer need to verify access to this resource. Gadgets and agents will no longer be able to read data from this resource.'}
+            </p>
+            {blocked && (
+              <ul aria-label="Chats to delete first" className="max-h-40 space-y-0.5 overflow-y-auto overscroll-contain rounded-lg bg-kumo-tint p-1">
+                {chats.map(chat => (
+                  <li key={chat.id}>
+                    <button
+                      type="button"
+                      data-chat-id={chat.id}
+                      onClick={() => {
+                        returnToChatRef.current = chat.id
+                        setChatToDelete(chat)
+                      }}
+                      aria-label={`Delete ${chat.title || 'Untitled chat'}`}
+                      className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-start text-[13px] leading-5 text-kumo-default hover:bg-kumo-elevated focus-visible:ring-2 focus-visible:ring-kumo-ring focus-visible:outline-none"
+                    >
+                      <ChatCircle size={14} className="shrink-0 text-kumo-subtle" aria-hidden />
+                      <span className="min-w-0 flex-1 truncate">{chat.title || 'Untitled chat'}</span>
+                      <span aria-hidden className="flex shrink-0 items-center gap-1 text-[12px] text-kumo-danger">
+                        <Trash size={12} />
+                        Delete
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-1">
+              {blocked ? (
+                <WorkshopButton onClick={collapse}>Cancel</WorkshopButton>
+              ) : chats === 'failed' ? (
+                <>
+                  <WorkshopButton onClick={collapse}>Cancel</WorkshopButton>
+                  <WorkshopButton tone="primary" onClick={() => void loadChats(requirement)}>Try again</WorkshopButton>
+                </>
+              ) : (
+                <>
+                  <WorkshopButton onClick={collapse} disabled={deleting}>Cancel</WorkshopButton>
+                  <WorkshopButton
+                    tone="danger"
+                    onClick={() => void handleDelete()}
+                    disabled={deleting || !Array.isArray(chats)}
+                    className="min-w-[64px]"
+                  >
+                    {deleting ? 'Deleting...' : 'Delete'}
+                  </WorkshopButton>
+                </>
+              )}
+            </div>
+          </>
         )}
       </div>
     )

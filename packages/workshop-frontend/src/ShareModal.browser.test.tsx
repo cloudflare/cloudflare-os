@@ -293,7 +293,7 @@ it('lists a chat that read through the connection meanwhile in place of deleting
   expect(removals).toBe(0)
 })
 
-it('deletes each chat in the way from the row, asking first, then offers the connection’s deletion', async () => {
+it('deletes each chat in the way from the row, asking there, then offers the connection’s deletion', async () => {
   let chats: ChatUsing[] = [chat(11, 'New research'), chat(12, 'Triage')]
   let removals = 0
   renderModal(FROZEN_LINK, true, {}, [DOC_REQUIREMENT], {
@@ -304,12 +304,21 @@ it('deletes each chat in the way from the row, asking first, then offers the con
   await openResources()
   await userEvent.click(page.getByRole('button', { name: 'Delete Q3 planning from workspace' }))
   const blocked = page.getByRole('group', { name: 'Can’t delete Q3 planning yet' })
+  await expect.element(blocked.getByRole('button', { name: 'Delete Triage' })).toBeVisible()
+
+  // Cancelled, the chats in the way come back, focus on the one asked about.
+  await userEvent.click(blocked.getByRole('button', { name: 'Delete Triage' }))
+  const asking = page.getByRole('group', { name: 'Delete “Triage”?' })
+  await expect.element(asking.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+  await userEvent.keyboard('{Escape}')
+  await expect.element(blocked.getByRole('button', { name: 'Delete Triage' })).toHaveFocus()
 
   await userEvent.click(blocked.getByRole('button', { name: 'Delete New research' }))
-  await expect.element(page.getByRole('heading', { name: 'Delete “New research”?' })).toBeVisible()
+  await expect.element(page.getByRole('group', { name: 'Delete “New research”?' }).getByRole('button', { name: 'Delete chat' })).toBeEnabled()
+  expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
   await userEvent.click(page.getByRole('button', { name: 'Delete chat' }))
   await expect.element(blocked.getByRole('button', { name: 'Delete New research' })).not.toBeInTheDocument()
-  await expect.element(blocked).toHaveFocus()
+  await expect.element(blocked.getByRole('button', { name: 'Delete Triage' })).toHaveFocus()
 
   await userEvent.click(blocked.getByRole('button', { name: 'Delete Triage' }))
   await userEvent.click(page.getByRole('button', { name: 'Delete chat' }))
