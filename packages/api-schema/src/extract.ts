@@ -23,7 +23,7 @@ import {
 } from "typescript/ast";
 import {
   type BooleanLiteralType, type Checker, type Diagnostic, ElementFlags, formatDiagnostics, IndexKind,
-  type IntersectionType, type NodeHandle, type NumberLiteralType, type Program, type Project,
+  type FormatDiagnosticsHost, type IntersectionType, type NodeHandle, type NumberLiteralType, type Program, type Project,
   type RawCompilerOptions, type Signature, type StringLiteralType, type Symbol, SymbolFlags,
   type TupleTypeReference, type Type, TypeFlags, TypeFormatFlags, type UnionType, API,
 } from "typescript/sync";
@@ -206,8 +206,15 @@ function configReader(): API {
   });
 }
 
+/** Paths as the diagnostics name them, relative to this process's directory. */
+const FORMAT_HOST: FormatDiagnosticsHost = {
+  getCanonicalFileName: (name) => name,
+  getCurrentDirectory: () => process.cwd(),
+  getNewLine: () => "\n",
+};
+
 function formatSome(diagnostics: readonly Diagnostic[]): string {
-  const shown = formatDiagnostics(diagnostics.slice(0, 10), compilerIn(process.cwd()));
+  const shown = formatDiagnostics(diagnostics.slice(0, 10), FORMAT_HOST);
   return diagnostics.length > 10 ? `${shown}... and ${diagnostics.length - 10} more` : shown;
 }
 
