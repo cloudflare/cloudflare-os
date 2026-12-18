@@ -63,6 +63,18 @@ export const useMessageScroll = () => {
   const viewHeight = useRef<number | undefined>(undefined)
   // Brief one-shot scroll when the reader explicitly opens a disclosure near the bottom of the live area.
   const followDisclosureUntil = useRef(0)
+  // What opened it: the follow stops short of taking that out of view, as what it opened is read from there.
+  const followFrom = useRef<Element | undefined>(undefined)
+  // How far a follow goes: to the end, but never so far that what was clicked leaves the top of the view.
+  const followTop = (scroll: HTMLElement, content: HTMLElement) => {
+    let top = endTop(scroll, content)
+    const from = followFrom.current
+    if (from?.isConnected) {
+      const limit = scroll.scrollTop + from.getBoundingClientRect().top - scroll.getBoundingClientRect().top - headerInset(scroll) - 8
+      top = Math.min(top, limit)
+    }
+    return Math.max(scroll.scrollTop, top)
+  }
 
   const syncAtBottom = useCallback(() => {
     const scroll = scrollRef.current
@@ -149,10 +161,14 @@ export const useMessageScroll = () => {
     if (!scroll || !content) return
     syncMinHeight()
     if (performance.now() < followDisclosureUntil.current) {
-      // Down only: with a prompt pinned, the end of the reply may be above the bottom of the view.
-      scroll.scrollTop = Math.max(scroll.scrollTop, endTop(scroll, content))
-      capture()
-      return
+      // Down only: with a prompt pinned, the end of the reply may be above the bottom of the view. Where
+      // there is nowhere to go, the view is not set, which would stop a smooth scroll on its way.
+      const top = followTop(scroll, content)
+      if (top > scroll.scrollTop + 0.5) {
+        scroll.scrollTop = top
+        capture()
+        return
+      }
     }
     if (holdPin.current && pinnedAnchor.current !== undefined) {
       const anchorEl = content.querySelector<HTMLElement>(`[data-message-anchor="${CSS.escape(pinnedAnchor.current)}"]`)
@@ -232,23 +248,38 @@ export const useMessageScroll = () => {
    * When the reader is near the bottom and explicitly opens a disclosure in the live output (such
    * as Keep changes details), scroll the opened card into view once without enabling auto-follow.
    */
-  const revealLiveDisclosure = useCallback(() => {
+  const revealLiveDisclosure = useCallback((trigger?: Element) => {
     const scroll = scrollRef.current
     const content = contentRef.current
     if (!scroll || !content) return
     if (endTop(scroll, content) - scroll.scrollTop > REJOIN_THRESHOLD) return
     holdPin.current = false
+    followFrom.current = trigger
     followDisclosureUntil.current = performance.now() + 500
     requestAnimationFrame(() => {
       const el = scrollRef.current
       const inner = contentRef.current
       if (!el || !inner || performance.now() >= followDisclosureUntil.current) return
       el.scrollTo({
-        top: Math.max(el.scrollTop, endTop(el, inner)),
+        top: followTop(el, inner),
         behavior: reducedMotion ? 'instant' : 'smooth',
       })
     })
   }, [reducedMotion])
+
+  /**
+   * Something joined the end of the conversation (a card to keep changes, one an answer produced): a
+   * reader at the end is taken down with it as it opens, so it does not open under the composer. One
+   * reading further up is left there, and a sent prompt held at the top moves only as far as it must.
+   */
+  const followArrival = useCallback(() => {
+    const scroll = scrollRef.current
+    const content = contentRef.current
+    if (!scroll || !content) return
+    if (endTop(scroll, content) - scroll.scrollTop > AT_BOTTOM_THRESHOLD) return
+    followFrom.current = undefined
+    followDisclosureUntil.current = performance.now() + 500
+  }, [])
 
   /** `MessageScroll.keepPlace`: what the reader sees stays where it is as something above it changes height. */
   const keepPlace = useCallback((change: number, at: Element) => {
@@ -302,5 +333,5 @@ export const useMessageScroll = () => {
   // Preserve React-driven replacements before paint; observers cover subsequent layout changes.
   useLayoutEffect(reconcile)
 
-  return { scrollRef, contentRef, atBottom, scrollToBottom, pinTurnTop, reconcile, revealLiveDisclosure, keepPlace }
+  return { scrollRef, contentRef, atBottom, scrollToBottom, pinTurnTop, reconcile, revealLiveDisclosure, followArrival, keepPlace }
 }

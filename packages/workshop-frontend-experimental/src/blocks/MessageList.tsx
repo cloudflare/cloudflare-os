@@ -85,7 +85,7 @@ const markArriving = (row: Element, under?: Element | null, gaveUp?: number) => 
 
 /** A chat-specific, page-windowed list. Fetching and durable message state belong to the caller. */
 export const MessageList = ({ messages, children, history, streaming, ref }: MessageListProps) => {
-  const { scrollRef, contentRef, atBottom, scrollToBottom, pinTurnTop, reconcile, revealLiveDisclosure, keepPlace } = useMessageScroll()
+  const { scrollRef, contentRef, atBottom, scrollToBottom, pinTurnTop, reconcile, revealLiveDisclosure, followArrival, keepPlace } = useMessageScroll()
   // When the viewer last sent a message, until it is the conversation's: only theirs is scrolled to, never
   // a message someone else sent while they were reading.
   const pendingPin = useRef<number | undefined>(undefined)
@@ -186,15 +186,20 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
   useEffect(() => {
     const observer = new MutationObserver((changes) => {
       for (const { addedNodes } of changes) {
-        for (const node of addedNodes) if (node instanceof Element) markArriving(node)
+        for (const node of addedNodes) {
+          if (!(node instanceof Element)) continue
+          markArriving(node)
+          followArrival()
+        }
       }
     })
     observer.observe(liveRef.current!, { childList: true })
     return () => observer.disconnect()
-  }, [])
+  }, [followArrival])
   // Opening a disclosure near the bottom of the live output brings its opened content into view once.
   const onLivePress = (event: ReactMouseEvent) => {
-    if (event.target instanceof Element && event.target.closest('[aria-expanded]')) revealLiveDisclosure()
+    const trigger = event.target instanceof Element ? event.target.closest('[aria-expanded]') : null
+    if (trigger) revealLiveDisclosure(trigger)
   }
   const { hasMore, loading, error, onLoadEarlier } = history ?? {}
   useEffect(() => {

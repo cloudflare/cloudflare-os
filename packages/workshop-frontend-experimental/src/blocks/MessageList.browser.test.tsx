@@ -166,6 +166,43 @@ it('leaves a reader further up where they are when the view gets shorter', async
   expect(Math.abs(scroller().scrollTop - top)).toBeLessThanOrEqual(1)
 })
 
+// A trace in the live output that opens to more than the view holds.
+const LongTrace = () => {
+  const [open, setOpen] = useState(false)
+  return (
+    <div>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>Thought</button>
+      {open && <div style={{ height: 1500 }}>Reasoning</div>}
+    </div>
+  )
+}
+
+it('opens a long trace at the end under its summary, which stays in view', async () => {
+  act(() => root.render(<MessageList messages={long}><LongTrace /></MessageList>))
+  await vi.waitFor(() => expect(fromEnd()).toBeLessThanOrEqual(1))
+  press('Thought')
+  await new Promise((resolve) => setTimeout(resolve, 700))
+  const summary = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Thought')!
+  expect(summary.getBoundingClientRect().top).toBeGreaterThanOrEqual(scroller().getBoundingClientRect().top)
+  expect(summary.getBoundingClientRect().bottom).toBeLessThanOrEqual(scroller().getBoundingClientRect().bottom)
+})
+
+it('takes a reader at the end down with a card that joins it, as the one to keep changes does', async () => {
+  act(() => root.render(<MessageList messages={long}><LiveRows>{null}</LiveRows></MessageList>))
+  await vi.waitFor(() => expect(fromEnd()).toBeLessThanOrEqual(1))
+  // The observer that marks what joins is set up after the first paint.
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  act(() => root.render(
+    <MessageList messages={long}>
+      <LiveRows>
+        <LiveRows.Row key="keep">{card}</LiveRows.Row>
+      </LiveRows>
+    </MessageList>,
+  ))
+  await new Promise((resolve) => setTimeout(resolve, 700))
+  expect(fromEnd()).toBeLessThanOrEqual(1)
+})
+
 it('scrolls a newly sent user message to the top and does not auto-follow streaming growth', async () => {
   const list = createRef<MessageListHandle>()
   act(() => root.render(<MessageList ref={list} messages={long}><div style={{ height: 40 }}>idle</div></MessageList>))
