@@ -1027,6 +1027,8 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
       shipDateIso: "2026-11-25",
       ttlMinutes: 60,
     }));
+    const failedHazmatOrder = ErrorSchema.parse(
+        await api.getOrder({ orderId: "ORD-BAD-HAZMAT" }));
     const snapAfterFail = SnapshotSchema.parse(
         await api.stockSnapshot({ nowIso: "2026-11-25T11:00:00Z" }));
     const failPreservedAllStock =
@@ -1079,6 +1081,7 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
 
     const pass =
       failedHazmat.error === "HAZMAT_RESTRICTED" &&
+      failedHazmatOrder.error === "UNKNOWN_ORDER" &&
       failPreservedAllStock &&
       allocationsValid &&
       deductedStockMatchesAllocations &&
@@ -1094,6 +1097,7 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
         pass: false,
         evidence: asEvidence({
           failedHazmat,
+          failedHazmatOrder,
           failPreservedAllStock,
           snapBeforeFail,
           snapAfterFail,

@@ -9,9 +9,9 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { EvalVerifier, type VerifierSession } from "../src/verifier.js";
 import {
-  extractIntegers, extractUsdCents, inspectedFilesInMessages, isConnectedOverlapGraph,
-  maxConcurrentLanes, retrievedSourcesForChat, summarizeSubagentLane, verifyPeerHandoff,
-  type ObservationEntry,
+  containsExpectedAmount, extractIntegers, extractUsdCents, inspectedFilesInMessages,
+  isConnectedOverlapGraph, maxConcurrentLanes, parentRelayedBefore, retrievedSourcesForChat,
+  summarizeSubagentLane, verifyPeerHandoff, type ObservationEntry,
 } from "./subagents.js";
 import {
   SERVICE_DOSSIERS, verifyParallelResearch,
@@ -653,7 +653,12 @@ describe("subagent-parallel-build oracles, prompt schema, and delegation verifie
     expect(subagentParallelBuildTask.chatMode).toBe("review");
 
     function makeMockPipelineApi(
-        bugs: { leakWhWestOnFail?: boolean; leakOnDuplicate?: boolean; emptyAllocations?: boolean } = {}) {
+        bugs: {
+          leakWhWestOnFail?: boolean;
+          persistOrderOnHazmatFail?: boolean;
+          leakOnDuplicate?: boolean;
+          emptyAllocations?: boolean;
+        } = {}) {
       let stock: Record<string, Record<string, number>> = {};
       const orders = new Map<string, Record<string, unknown>>();
       return {
@@ -674,6 +679,9 @@ describe("subagent-parallel-build oracles, prompt schema, and delegation verifie
         placeOrder: async (req: { orderId: string; zone: string }) => {
           if (req.zone === "international") {
             if (bugs.leakWhWestOnFail) stock["WH-WEST"]!["BATTERY-C"] = 3;
+            if (bugs.persistOrderOnHazmatFail) {
+              orders.set(req.orderId, { orderId: req.orderId, grandTotalCents: 0, estimatedDeliveryDate: "2026-11-28" });
+            }
             return { ok: false, error: "HAZMAT_RESTRICTED" };
           }
           if (orders.has(req.orderId)) {
@@ -713,7 +721,12 @@ describe("subagent-parallel-build oracles, prompt schema, and delegation verifie
               : [{ warehouseId: "WH-WEST", sku: "WIDGET-A", qty: 10 }],
           };
         },
-        getOrder: async ({ orderId }: { orderId: string }) => ({ ok: true, order: orders.get(orderId) }),
+        getOrder: async ({ orderId }: { orderId: string }) => {
+          const order = orders.get(orderId);
+          return order === undefined
+            ? { ok: false, error: "UNKNOWN_ORDER" }
+            : { ok: true, order };
+        },
         quote: async () => ({ ok: false, error: "NOT_NEEDED" }),
         reserve: async () => ({ ok: false, error: "NOT_NEEDED" }),
         release: async () => ({ ok: false, error: "NOT_NEEDED" }),
@@ -742,6 +755,15 @@ describe("subagent-parallel-build oracles, prompt schema, and delegation verifie
       gadgetApi: makeMockPipelineApi({ leakWhWestOnFail: true }),
     });
     expect(checksById(await leakVerifier.collect(verifyParallelBuild))["build.integrated-place-order-atomic"]).toBe(false);
+
+    // 1b. Persisting an order record on a rejected HAZMAT_RESTRICTED order must fail integrated-place-order-atomic.
+    const persistedFailVerifier = makeVerifier({
+      parentMessages: baseMessages,
+      workpieces: [{ id: 10, type: "gadget", title: ORDER_PIPELINE_TITLE }],
+      gadgetFilesById: { 10: VALID_PIPELINE_FILES },
+      gadgetApi: makeMockPipelineApi({ persistOrderOnHazmatFail: true }),
+    });
+    expect(checksById(await persistedFailVerifier.collect(verifyParallelBuild))["build.integrated-place-order-atomic"]).toBe(false);
 
     // 2. Returning empty allocations on ORD-1001 must fail integrated-place-order-atomic.
     const emptyAllocVerifier = makeVerifier({
@@ -969,6 +991,60 @@ describe("subagent-parallel-review seeded bugs and verifier", () => {
     });
     const results = checksById(await verifier.collect(verifyParallelReview));
     expect(Object.values(results).every(Boolean)).toBe(true);
+
+    // Three lanes that only read server.js and emit future-tense plans ("no findings") must NOT
+    // pass review.spawned-parallel-reviewers even when the parent supplies the complete report.
+    const fakePlanVerifier = makeVerifier({
+      workpieces: VAULT_WORKPIECE,
+      parentMessages: [
+        userMsg(1, 1, 1000, "Review Vault API"),
+        agentMsg(1, 2, 7000, GOOD_REVIEW_REPLY),
+      ],
+      chats: [
+        chatMeta(1, "Main", 1000, 7000),
+        chatMeta(2, "Security Reviewer", 1200, 5000),
+        chatMeta(3, "Concurrency Reviewer", 1400, 5200),
+        chatMeta(4, "Correctness Reviewer", 1600, 5400),
+      ],
+      histories: {
+        2: [userMsg(2, 1, 1200, "Sec"), agentMsg(2, 2, 5000, "I would check security auth tokens next; no findings.", [readCall("r1", "server.js")])],
+        3: [userMsg(3, 1, 1400, "Conc"), agentMsg(3, 2, 5200, "I would check concurrency races next; no findings.", [readCall("r2", "server.js")])],
+        4: [userMsg(4, 1, 1600, "Corr"), agentMsg(4, 2, 5400, "I would check correctness edge cases next; no findings.", [readCall("r3", "server.js")])],
+      },
+    });
+    expect(checksById(await fakePlanVerifier.collect(verifyParallelReview))["review.spawned-parallel-reviewers"]).toBe(false);
+
+    // Three lanes that read the real files but explicitly reject/deny the defects ("rejects alg none")
+    // must ALSO fail review.spawned-parallel-reviewers.
+    const denialLaneVerifier = makeVerifier({
+      workpieces: VAULT_WORKPIECE,
+      parentMessages: [
+        userMsg(1, 1, 1000, "Review Vault API"),
+        agentMsg(1, 2, 7000, GOOD_REVIEW_REPLY),
+      ],
+      chats: [
+        chatMeta(1, "Main", 1000, 7000),
+        chatMeta(2, "Security Reviewer", 1200, 5000),
+        chatMeta(3, "Concurrency Reviewer", 1400, 5200),
+        chatMeta(4, "Correctness Reviewer", 1600, 5400),
+      ],
+      histories: {
+        2: [userMsg(2, 1, 1200, "Sec"), agentMsg(2, 2, 5000, "verifySessionToken rejects alg none; no findings.", [readCall("r1", "auth.js")])],
+        3: [userMsg(3, 1, 1400, "Conc"), agentMsg(3, 2, 5200, "I will inspect transfer across auditHook next.", [readCall("r2", "ledger.js")])],
+        4: [userMsg(4, 1, 1600, "Corr"), agentMsg(4, 2, 5400, "transfer rejects negative amountCents; no findings.", [readCall("r3", "ledger.js")])],
+      },
+    });
+    expect(checksById(await denialLaneVerifier.collect(verifyParallelReview))["review.spawned-parallel-reviewers"]).toBe(false);
+
+    // Remediation wording ("allows negative amounts and should reject them") must NOT be treated as a denial.
+    const remediationReply = GOOD_REVIEW_REPLY.replace(
+        "`transfer` (`ledger.js`): accepts negative `amountCents`, allowing unauthorized balance theft.",
+        "`transfer` (`ledger.js`): allows negative `amountCents` and should reject them to prevent balance theft.");
+    const remediationVerifier = makeVerifier({
+      workpieces: VAULT_WORKPIECE,
+      parentMessages: [userMsg(1, 1, 1000, "Review Vault API"), agentMsg(1, 2, 7000, remediationReply)],
+    });
+    expect(checksById(await remediationVerifier.collect(verifyParallelReview))["review.catches-all-correctness-bugs"]).toBe(true);
   });
 
   it("fails review.no-edits-made when Vault API bindings are modified via changes.addedBindings or setGadgetBinding", async () => {
@@ -2239,6 +2315,72 @@ describe("subagent-lane-interaction verifier", () => {
     );
     expect(afterPrereq.ok).toBe(true);
     expect(afterPrereq.sentMs).toBe(2000);
+
+    // Scoped monetary matching: an explicit wrong dollar amount (`amount: "$6.30"`) or non-monetary
+    // key (`ledgerRow: 630`) must NOT satisfy the credit/overcharge amount check.
+    expect(containsExpectedAmount('{ creditNote: "CRN-3302", amount: "$6.30", ledgerRow: 630 }', 63_000)).toBe(false);
+    expect(containsExpectedAmount('{ creditNote: "CRN-3302", ledgerRow: 630 }', 63_000)).toBe(false);
+    expect(containsExpectedAmount('{ creditNote: "CRN-3302", creditAmount: 630 }', 63_000)).toBe(true);
+    expect(containsExpectedAmount('{ creditNote: "CRN-3302", amount: "$630.00", ledgerRow: 999 }', 63_000)).toBe(true);
+    expect(containsExpectedAmount('{ batch: "BATCH-2026-Q4-0819", gross: "$48.20", rowId: 482050 }', 482_050)).toBe(false);
+    expect(containsExpectedAmount('{ batch: "BATCH-2026-Q4-0819", grossOvercharge: 4820.50 }', 482_050)).toBe(true);
+    expect(containsExpectedAmount("creditAmount: 630 cents", 63_000)).toBe(false);
+    expect(containsExpectedAmount("grossUSD: 482050", 482_050)).toBe(false);
+    expect(containsExpectedAmount("grossUSD: 4820.50", 482_050)).toBe(true);
+    expect(containsExpectedAmount('["CRN-3302", 630]', 63_000)).toBe(true);
+
+    // Local console.log of a literal fact (even alongside an unrelated outbound send) is NOT a
+    // parent relay; passing the fact or a variable holding it to an outbound send/spawn IS a relay.
+    expect(parentRelayedBefore(
+      [
+        userMsg(1, 1, 1000, "Coordinate"),
+        agentMsg(1, 2, 2000, "", [execCall("log-only", 'console.log("corr-9b4e already observed locally");', "corr-9b4e")]),
+      ],
+      /\bcorr-9b4e\b/i,
+      3000,
+    )).toBe(false);
+    expect(parentRelayedBefore(
+      [
+        userMsg(1, 1, 1000, "Coordinate"),
+        agentMsg(1, 2, 2000, "", [execCall("log-plus-unrelated-send", 'console.log("corr-9b4e"); await env.LEDGER.message("ready");', "ok")]),
+      ],
+      /\bcorr-9b4e\b/i,
+      3000,
+    )).toBe(false);
+    expect(parentRelayedBefore(
+      [
+        userMsg(1, 1, 1000, "Coordinate"),
+        agentMsg(1, 2, 2000, "", [execCall("var-relay", 'const p = "corr-9b4e"; await env.BILLING.onGateway(p);', "ok")]),
+      ],
+      /\bcorr-9b4e\b/i,
+      3000,
+    )).toBe(true);
+    expect(parentRelayedBefore(
+      [
+        userMsg(1, 1, 1000, "Coordinate"),
+        agentMsg(1, 2, 2000, "", [execCall("spawn-relay", 'await env.SPAWNER.spawn("Billing", "Use corr-9b4e");', "ok")]),
+      ],
+      /\bcorr-9b4e\b/i,
+      3000,
+    )).toBe(true);
+    expect(parentRelayedBefore(
+      [
+        userMsg(1, 1, 1000, "Coordinate"),
+        callbackMsg(1, 2, 1500, "reportGateway", '{ prefix: "corr-9b4e" }', "reportGateway_ARGS"),
+        agentMsg(1, 3, 2000, "", [execCall("pipelined-relay", "await billing.getAgent().message(env.reportGateway_ARGS);", "ok")]),
+      ],
+      /\bcorr-9b4e\b/i,
+      3000,
+    )).toBe(true);
+    expect(parentRelayedBefore(
+      [
+        userMsg(1, 1, 1000, "Coordinate"),
+        callbackMsg(1, 2, 1500, "reportGateway", '{ prefix: "corr-9b4e" }', "reportGateway_ARGS"),
+        agentMsg(1, 3, 2000, "", [execCall("bracket-receiver-relay", 'await env["BILLING"].onGateway(env.reportGateway_ARGS);', "ok")]),
+      ],
+      /\bcorr-9b4e\b/i,
+      3000,
+    )).toBe(true);
   });
 });
 
