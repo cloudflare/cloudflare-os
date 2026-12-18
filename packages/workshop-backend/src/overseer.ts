@@ -16,6 +16,7 @@ import {
   type AdminWorkspaceMethod, type AdminWorkspaceView, type AdminWriteAction, type AdminWriteArgs,
   type AdminWriteRecord, type ObserverBindingPathStep,
   type PreflightConnectionReport, type PreflightResult, type PreflightShareResult,
+  type PreflightConnectOptions, type PreflightConnectResult,
   type AgentSpawnerEnvEntry, type AgentSpawnerInfo,
   type ChatAccessRequirement, type ChatAttachmentInfo, type ChatListOptions, type WaitingAsk, type WorkspaceSummary,
   type AdminGrantRecord, type FeedbackReportContext,
@@ -150,7 +151,7 @@ import { checkUsageAndBalance } from "./ai-gateway-billing/limits/usage-checker"
 import { normalizeAgentCatalog } from "./agent-catalog";
 import { refreshCachedBalance } from "./ai-gateway-billing/cloudflare/connection-service";
 import { mapLimit } from "@gadgets/gatekeeper-kit/observers";
-import { preflightMatcher } from "./share-preflight.js";
+import { isMissingMethod, isPreflightEmail, preflightMatcher } from "./share-preflight.js";
 import {
   SharingManager, SharingCaller, accessIncludesGadget, accessIncludesLiveGadget,
   type UnredeemedShareKey,
@@ -527,13 +528,6 @@ type CreationChoice = {
 // says which. A facet is viewed through this derived shape to call the one it implements.
 type ApplyingGatekeeperFacet = Fetcher<Gatekeeper<any> &
     Required<Pick<Gatekeeper<any>, "applyActions" | "applyAction" | "stageActions">>>;
-
-// Whether `error` is how Workers RPC refuses a member the gatekeeper does not implement, such as an
-// optional one of Gatekeeper's.
-function isMissingMethod(error: unknown, name: string): boolean {
-  return error instanceof TypeError &&
-      error.message === `The RPC receiver does not implement the method "${name}".`;
-}
 
 function defaultBlueprintBindingTitle(record: GatekeeperRecord, bindingName?: string): string {
   return record.resourceTitle || bindingName || "Connection";
@@ -14488,7 +14482,7 @@ class OverseerImpl implements AgentHooks {
     }
     // Password accounts can have non-email usernames. Keep them for static warnings, but
     // return unknown for live checks rather than rejecting the whole batch.
-    let candidates = new Set(emails.filter(e => /^[^@\s,;:]+@[^@.\s,;:]+\.[^@\s,;:]+$/.test(e)));
+    let candidates = new Set(emails.filter(isPreflightEmail));
     // Each connection can fan out into several provider requests. Limit concurrent probes;
     // queued connections still share the same deadline.
     let connections = await mapLimit(scope.gatekeepers, 4, async (gk): Promise<PreflightConnectionReport> => {
@@ -14522,6 +14516,73 @@ class OverseerImpl implements AgentHooks {
       }
     });
     return { connections };
+  }
+
+  // Advisory check before connecting a candidate resource to the workspace or a gadget.
+  // Owns collaborator scoping (owner exempt, viewOnly excluded, transitive gadgetsReaching()
+  // included) and reuses preflightMatcher() for live provider audiences.
+  async preflightConnect(
+      opts: PreflightConnectOptions,
+      clientUser: Pick<DurableObjectStub<UserDurableObject>, "describeResourceAccessFor">)
+      : Promise<PreflightConnectResult> {
+    let sharing = await this.getSharingManager();
+    let collaborators = sharing.listCollaborators();
+    let reaching = opts.gadgetId !== undefined && collaborators.some(({ access }) => access.role === "use")
+      ? this.gadgetsReaching(opts.gadgetId)
+      : undefined;
+    let affected = collaborators.filter(({ access }) =>
+      access.role === "build" || (reaching !== undefined && reaching.some(id => accessIncludesLiveGadget(access, id))),
+    );
+    if (opts.assumeOwnerOnly) {
+      return { ownerOnly: true, blocked: affected.map(c => c.profile), unknown: [] };
+    }
+    if (!opts.resource) {
+      throw new Error("preflightConnect requires either resource or assumeOwnerOnly: true");
+    }
+
+    let hasEmailCandidate = affected.some(({ profile }) => isPreflightEmail(profile.id.trim().toLowerCase()));
+    let described: Awaited<ReturnType<typeof clientUser.describeResourceAccessFor>>;
+    try {
+      described = await withTimeout(
+        clientUser.describeResourceAccessFor(opts.resource.accountId, opts.resource.resourceUrl, { skipLiveAccess: !hasEmailCandidate }),
+        5_000,
+        "Connect preflight timed out.",
+      );
+    } catch (error) {
+      this.logger.warn("Could not describe candidate resource access", {
+        event: "sharing.preflight_connect.failed",
+        error: error instanceof Error ? error.name : typeof error,
+      });
+      return { ownerOnly: false, blocked: [], unknown: affected.map(c => c.profile) };
+    }
+
+    if (described.resource?.ownerOnly) {
+      return { ownerOnly: true, blocked: affected.map(c => c.profile), unknown: [] };
+    }
+    if (!affected.length) return { ownerOnly: false, blocked: [], unknown: [] };
+    if (!described.access) {
+      return { ownerOnly: false, blocked: [], unknown: affected.map(c => c.profile) };
+    }
+
+    let evaluate = preflightMatcher(described.access, []);
+    let blocked: AiChatAuthorInfo[] = [];
+    let unknown: AiChatAuthorInfo[] = [];
+    let shareUrl: string | undefined;
+    for (let { profile } of affected) {
+      let normalized = profile.id.trim().toLowerCase();
+      if (!isPreflightEmail(normalized)) {
+        unknown.push(profile);
+        continue;
+      }
+      let verdict = evaluate(normalized);
+      if (verdict.status === "denied") {
+        blocked.push(profile);
+        shareUrl ??= verdict.resources?.[0]?.url;
+      } else if (verdict.status === "unknown") {
+        unknown.push(profile);
+      }
+    }
+    return { ownerOnly: false, blocked, unknown, ...(shareUrl ? { shareUrl } : {}) };
   }
 
   // Render the observer verification failures as one line per binding, naming the connection and the
@@ -17743,6 +17804,10 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     return this.impl.preflightShare(recipientEmails, grant, this.#clientUser.id.toString());
   }
 
+  async preflightConnect(opts: PreflightConnectOptions): Promise<PreflightConnectResult> {
+    return this.impl.preflightConnect(opts, this.#clientUser);
+  }
+
   async addCollaborator(username: string, grant: CollaboratorGrant, note?: string)
       : Promise<CollaboratorInfo | null> {
     if (grant !== "workspace" && grant.mode === "view") await this.impl.requireSnapshotSharing();
@@ -18219,6 +18284,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   async listCollaborators(): Promise<CollaboratorInfo[]> { this.#deny(); }
   async preflightShare(_recipientEmails: string[], _grant: CollaboratorGrant)
       : Promise<PreflightShareResult> { this.#deny(); }
+  async preflightConnect(_opts: PreflightConnectOptions): Promise<PreflightConnectResult> { this.#deny(); }
   async addCollaborator(_username: string, _grant: CollaboratorGrant, _note?: string)
       : Promise<CollaboratorInfo | null> { this.#deny(); }
   async removeCollaborator(_profileId: string, _keepUsers: string[], _gadgetId?: WorkpieceId,

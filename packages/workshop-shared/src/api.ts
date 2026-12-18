@@ -7320,6 +7320,15 @@ export interface Overseer extends RpcTarget {
   preflightShare(recipientEmails: string[], grant: CollaboratorGrant): Promise<PreflightShareResult>;
 
   /**
+   * Which existing collaborators would be blocked if a connection were added to this workspace
+   * (or to one target workpiece and any that transitively reach it)? Pass `resource` to check a
+   * concrete URL through the user's account, or `assumeOwnerOnly: true` when the caller has
+   * already verified in the vendor catalog that the type is `ownerOnly` and has no URL yet.
+   * Advisory only: observer verification remains authoritative.
+   */
+  preflightConnect(opts: PreflightConnectOptions): Promise<PreflightConnectResult>;
+
+  /**
    * Share this workspace, or one of its gadgets (see CollaboratorGrant), with another user: invite
    * them as a collaborator by username/email, or grant an existing one more access. The caller must
    * be the owner or a "build" collaborator, since only their grants confer anything.
@@ -10396,6 +10405,39 @@ export type PreflightConnectionReport = {
 /** The advisory results of Overseer.preflightShare(). */
 export type PreflightShareResult = {
   connections: PreflightConnectionReport[];
+};
+
+/** Options for Overseer.preflightConnect(). */
+export type PreflightConnectOptions = {
+  /** Gadget being bound; omitted when connecting to the workspace / chat. */
+  gadgetId?: WorkpieceId;
+  /** Concrete candidate resource for a live ACL check (or `ownerOnly` resolution from the URL). */
+  resource?: { accountId: number; resourceUrl: string };
+  /**
+   * Caller already verified in the vendor catalog that the resource type is `ownerOnly` and
+   * has no `accountId`/`resourceUrl` yet (e.g. a pending connection request card). Returns all
+   * in-scope collaborators as `blocked` with no provider RPCs.
+   */
+  assumeOwnerOnly?: boolean;
+};
+
+/** The advisory results of Overseer.preflightConnect(). */
+export type PreflightConnectResult = {
+  /**
+   * True when the candidate resource type is statically `ownerOnly` (cannot be shared), even
+   * when no collaborators are currently in scope so the UI can warn upfront in solo workspaces.
+   */
+  ownerOnly: boolean;
+  /**
+   * Existing collaborators who would be locked out if this resource is connected.
+   * For live checks, matches each collaborator's Workshop email against provider grants (same
+   * advisory approximation as `preflightShare()`; observer verification remains authoritative).
+   */
+  blocked: AiChatAuthorInfo[];
+  /** Existing collaborators in scope whose access could not be determined. */
+  unknown: AiChatAuthorInfo[];
+  /** Best-effort HTTPS link to review/share access at the provider when `!ownerOnly`. */
+  shareUrl?: string;
 };
 
 /** Information about a single collaborator, returned by list/add operations. */
