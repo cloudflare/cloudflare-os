@@ -411,6 +411,9 @@ export function makeUserStorage(storage: DurableObjectStorage) {
       createdAt: <Date | null>null,
       // Epoch ms of the session start the directory last took (0 = none). See #syncDirectory().
       directoryLoginAt: 0,
+      // Expiring epoch ms until which newly created workspaces may eagerly capture Library thumbnails
+      // without waiting for their first visit to `/library` (0 = inactive / classic-only user).
+      thumbnailDemandUntil: 0,
     }
   });
 }
