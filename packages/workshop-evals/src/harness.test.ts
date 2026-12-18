@@ -776,6 +776,45 @@ it("treats failed subagent chat snapshots as infrastructure failures and preserv
         { model: MODEL, trial: 1 }, { signal: undefined, artifacts: {}, setArtifact: () => {} });
     expect(continuationResult.errors ?? []).toHaveLength(0);
     expect(verifiedFinalMessage).toContain("Final synthesized reply after callback");
+
+    // When only the verifier's observation read fails (throwing SubagentSnapshotError), the harness
+    // must still record SubagentSnapshotError AND capture healthy child trajectories for diagnosis.
+    fakes.target.session.listChats = async () => [
+      { id: 1, title: "Main", started: new Date(1_000), lastActive: new Date(2_000), mode: "auto" },
+      { id: 2, title: "Worker Lane", started: new Date(1_100), lastActive: new Date(1_900), mode: "auto" },
+    ];
+    fakes.target.session.getChatHistory = async (chatId) => (chatId === 2
+      ? [{
+        chatId: 2, sequence: 1, timestamp: new Date(1_800),
+        author: { type: "agent" as const, id: "a", name: "Bot" },
+        type: "message" as const, message: "Worker diagnostic evidence",
+      }]
+      : []);
+    const obsFailTask: EvalTask = {
+      id: "subagent-obs-fail-keeps-child-trajectory",
+      turns: [{
+        prompt: "Delegate",
+        verify: async () => {
+          const { SubagentSnapshotError } = await import("./verifier.js");
+          throw new SubagentSnapshotError("listActions failed");
+        },
+      }],
+    };
+    let obsFailCaught: unknown;
+    try {
+      await createWorkshopHarness(obsFailTask, ACCESS, IDENTITY).run(
+          { model: MODEL, trial: 1 }, { signal: undefined, artifacts: {}, setArtifact: () => {} });
+    } catch (error) {
+      obsFailCaught = error;
+    }
+    const obsFailRun = getHarnessRunFromError(obsFailCaught);
+    expect(obsFailRun?.errors).toContainEqual({
+      name: "SubagentSnapshotError",
+      message: "listActions failed",
+    });
+    expect(obsFailRun?.session.events).toContainEqual(expect.objectContaining({
+      content: expect.stringContaining("Worker diagnostic evidence"),
+    }));
   } finally {
 
     fakes.target.session.runTurn = originalRunTurn;
