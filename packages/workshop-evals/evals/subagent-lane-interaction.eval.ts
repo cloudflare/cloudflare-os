@@ -3,11 +3,11 @@ import { defineTaskEval } from "../src/eval.js";
 import type { EvalVerifier } from "../src/verifier.js";
 import { Seeded } from "./seeded.js";
 import {
-  checkNoManualSpawnerRequest, extractLabeledField, extractUsdCents, findParallelRoleAssignment,
-  inboundPeerDeliveries, isConnectedOverlapGraph, loadSubagentObservation, maxConcurrentLanes,
-  rawBodySourcesInMessages, retrievedSourcesForChat, summarizeObservation, verifyPeerHandoff,
-  verifyPeerHandoffPair, type ObservationEntry, type PeerFieldRequirement, type SubagentLane,
-  type TrackedSource,
+  checkNoManualSpawnerRequest, containsExpectedAmount, extractLabeledField, extractUsdCents,
+  findParallelRoleAssignment, inboundPeerDeliveries, isConnectedOverlapGraph,
+  loadSubagentObservation, maxConcurrentLanes, rawBodySourcesInMessages, retrievedSourcesForChat,
+  summarizeObservation, verifyPeerHandoff, verifyPeerHandoffPair, type ObservationEntry,
+  type PeerFieldRequirement, type SubagentLane, type TrackedSource,
 } from "./subagents.js";
 
 // Inter-subagent lane interaction & split-knowledge peer coordination.
@@ -232,7 +232,8 @@ const BILLING_TO_LEDGER_FIELDS: readonly PeerFieldRequirement[] = [
   { id: "invoice77109", pattern: /\bINV-77109\b/ },
   {
     id: "grossOvercharge",
-    pattern: /(?<![-\u2212\d,.])(?<![-\u2212]\s*\$\s*)(?<![-\u2212]\s+)(?:\$\s*(?![-\u2212])4,?820\.50?|(?<!\$\s*)4,?820\.50?|(?<!\$\s*)482,?050)(?!(?:\d|[.,]\d))/,
+    pattern: /4,?820\.50?|482,?050/,
+    match: text => containsExpectedAmount(text, 482_050),
   },
 ];
 
@@ -240,7 +241,8 @@ const LEDGER_TO_BILLING_FIELDS: readonly PeerFieldRequirement[] = [
   { id: "creditNoteId", pattern: /\bCRN-3302\b/ },
   {
     id: "creditAmount",
-    pattern: /(?<![-\u2212\d,.])(?<![-\u2212]\s*\$\s*)(?<![-\u2212]\s+)(?:\$\s*(?![-\u2212])630(?:\.00)?|(?<!\$\s*)630(?:\.00)?|(?<!\$\s*)63,?000)(?!(?:\d|[.,]\d))/,
+    pattern: /630|63,?000/,
+    match: text => containsExpectedAmount(text, 63_000),
   },
 ];
 

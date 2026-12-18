@@ -155,12 +155,14 @@ export function createWorkshopHarness(
               const innerTimeoutPaddingMs = 5_000;
               let continuationSettled = false;
               let sawContinuationWork = initialChats.some(chat => chat.activeAgent !== undefined);
+              let passStartedWithActive = sawContinuationWork;
               let continuationPhase: "settle" | "list" = "settle";
               try {
                 let tracked = initialChats;
                 let quiescent = false;
                 while (!quiescent) {
                   const hasActive = tracked.some(chat => chat.activeAgent !== undefined);
+                  passStartedWithActive = hasActive;
                   if (hasActive) sawContinuationWork = true;
                   const passDeadline = sawContinuationWork
                     ? continuationDeadline
@@ -182,29 +184,31 @@ export function createWorkshopHarness(
                       "Delegated parent and child chats did not settle within the turn budget",
                       signal);
                   continuationPhase = "list";
+                  const listDeadline = Math.min(passDeadline, Date.now() + 10_000);
                   let next: AiChatMetadata[];
                   try {
                     next = await beforeDeadline(
-                        () => settleSession.listChats(), passDeadline,
-                        "Delegated chat discovery exceeded the turn budget", signal);
+                        () => settleSession.listChats(), listDeadline,
+                        "Delegated chat discovery exceeded the list deadline", signal);
                   } catch (listErr) {
-                    // If an idle-window re-list expired before the real agent turn budget, probe
-                    // once: if an agent actually started, switch to continuationDeadline and keep
-                    // settling rather than prematurely terminating a healthy turn.
+                    // A transient post-settle listChats() stall should retry once inside the
+                    // remaining pass/turn budget instead of aborting a healthy run.
+                    const retryCeiling = Math.max(passDeadline, continuationDeadline);
                     if (listErr instanceof EvalDeadlineError && !signal?.aborted &&
-                        passDeadline < continuationDeadline && Date.now() < continuationDeadline) {
-                      const probe = await beforeDeadline(
+                        Date.now() < retryCeiling) {
+                      next = await beforeDeadline(
                           () => settleSession.listChats(),
-                          Math.min(continuationDeadline, Date.now() + 5_000),
-                          "Checking active chat status after idle re-list timeout",
+                          Math.min(retryCeiling, Date.now() + 5_000),
+                          "Retrying delegated chat discovery after transient list stall",
                           signal);
-                      if (probe.some(chat => chat.activeAgent !== undefined)) {
+                      if (next.some(chat => chat.activeAgent !== undefined)) {
                         sawContinuationWork = true;
-                        tracked = probe;
+                        tracked = next;
                         continue;
                       }
+                    } else {
+                      throw listErr;
                     }
-                    throw listErr;
                   }
                   const afterSig = chatQuiescenceSignature(next);
                   const stillActive = next.some(chat => chat.activeAgent !== undefined);
@@ -223,13 +227,15 @@ export function createWorkshopHarness(
                 }
                 continuationSettled = true;
               } catch (error) {
-                // Distinguish a genuine agent timeout from an RPC stall: if the deadline fired
-                // before any continuation work was observed, or while re-listing chats AFTER
-                // settleChat() already returned, probe live chat status under a separate 5s bound
-                // and only classify as AgentTimeout when a chat is actually still active.
-                let isAgentContinuationTimeout = sawContinuationWork && continuationPhase === "settle";
+                // Distinguish a genuine agent timeout from an RPC stall: only assume AgentTimeout
+                // without probing when the stalled settle pass actually started with an active
+                // agent. If all chats were idle when the stalled pass started (or the stall hit
+                // listChats() after settleChat() returned), probe live chat status first.
+                let isAgentContinuationTimeout =
+                    passStartedWithActive && continuationPhase === "settle" &&
+                    Date.now() >= continuationDeadline;
                 if (error instanceof EvalDeadlineError && !signal?.aborted &&
-                    !isAgentContinuationTimeout) {
+                    !isAgentContinuationTimeout && Date.now() >= continuationDeadline) {
                   try {
                     const probe = await beforeDeadline(
                         () => settleSession.listChats(),
