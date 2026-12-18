@@ -94,6 +94,19 @@ const CHANGES: Record<string, { files: CodeBrowserFile[]; before: Record<string,
   },
 }
 
+// The picture the tip jar is listed with, which is not text, so it is shown as a picture.
+const BLUEPRINT_PICTURE = `data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200"><rect width="320" height="200" rx="20" fill="#fff4e8"/>' +
+  '<rect x="110" y="46" width="100" height="112" rx="14" fill="#f6821f"/><rect x="124" y="30" width="72" height="24" rx="8" fill="#d96a0b"/>' +
+  '<text x="160" y="116" font-family="sans-serif" font-size="34" font-weight="700" fill="#fff" text-anchor="middle">$</text></svg>',
+)}`
+const BLUEPRINT_FILE: CodeBrowserProps['file'] = {
+  status: 'preview',
+  preview: { kind: 'image', url: BLUEPRINT_PICTURE },
+  details: '18KB',
+  onDownload: () => {},
+}
+
 const Live = ({ frame, className }: Pick<CodeBrowserProps, 'frame' | 'className'>) => {
   const [shown, setShown] = useState('client.js')
   const [comparing, setComparing] = useState<string>()
@@ -108,7 +121,7 @@ const Live = ({ frame, className }: Pick<CodeBrowserProps, 'frame' | 'className'
       files={{ status: 'ready', files }}
       shown={path}
       onShow={setShown}
-      file={text === undefined ? { status: 'other', message: 'It isn’t text, so it isn’t shown here.' } : { status: 'text', text }}
+      file={text === undefined ? BLUEPRINT_FILE : { status: 'text', text }}
       before={before === undefined ? undefined : { status: 'text', text: before }}
       history={{ commits: { status: 'ready', commits: HISTORY }, comparing, onCompare: setComparing }}
       note="Kept 12 min ago"

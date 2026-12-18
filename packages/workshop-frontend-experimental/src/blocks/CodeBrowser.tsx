@@ -15,6 +15,7 @@ import { changeLabel, CodeChangeList, CodeFileTree, editLabel, type CodeFileEdit
 import { CodeFileStrip } from './CodeFileStrip'
 import { CodeIconButton } from './CodeIconButton'
 import { CodeQuickOpen } from './CodeQuickOpen'
+import { FileView, type FileShown } from './FileView'
 
 // The editor and its languages load the first time code is shown: they are most of what it weighs.
 const CodeEditor = lazy(() => import('@/components/CodeEditor').then((module) => ({ default: module.CodeEditor })))
@@ -86,7 +87,9 @@ export type CodeBrowserProps = {
   file:
     | { status: 'loading' }
     | { status: 'text'; text: string }
-    /** It has no text to show, and why. */
+    /** It is not text, so it is shown as what it is: a picture, a PDF, a document; its size in `details`. */
+    | { status: 'preview'; preview: FileShown; details: string; onDownload: () => void }
+    /** It has nothing to show, and why. */
     | { status: 'other'; message: string }
     | { status: 'failed'; message: string }
   /**
@@ -308,6 +311,7 @@ export const CodeBrowser = ({
 
   const copy = (text: string) => navigator.clipboard.writeText(text).then(() => setCopied('copied'), () => setCopied('failed'))
   const download = () => {
+    if (file.status === 'preview') return file.onDownload()
     if (file.status !== 'text' || !name) return
     const url = URL.createObjectURL(new Blob([file.text], { type: 'text/plain' }))
     const link = Object.assign(document.createElement('a'), { href: url, download: name })
@@ -583,7 +587,7 @@ export const CodeBrowser = ({
                   {lines ? (lines.from === lines.to ? `Copy link to line ${lines.from}` : `Copy link to lines ${lines.from}–${lines.to}`) : 'Copy link to file'}
                 </DropdownMenu.Item>
               )}
-              <DropdownMenu.Item icon={Download01Icon} disabled={file.status !== 'text'} onSelect={download}>Download</DropdownMenu.Item>
+              <DropdownMenu.Item icon={Download01Icon} disabled={file.status !== 'text' && file.status !== 'preview'} onSelect={download}>Download</DropdownMenu.Item>
             </DropdownMenu>
           </header>
 
@@ -617,6 +621,10 @@ export const CodeBrowser = ({
                   />
                 </Suspense>
               )
+            ) : file.status === 'preview' ? (
+              <div key={shown} className="flex h-full flex-col">
+                <FileView name={name} details={file.details} onDownload={file.onDownload} {...file.preview} />
+              </div>
             ) : file.status === 'other' ? (
               <Notice>{file.message}</Notice>
             ) : file.status === 'failed' ? (
@@ -638,6 +646,7 @@ export const CodeBrowser = ({
             <span className="ms-auto flex min-w-0 items-center gap-3">
               {file.status === 'text' && language && <span className={cn('hidden shrink-0', !drafting && '@md:inline')}>{CODE_LANGUAGE_NAMES[language]}</span>}
               {file.status === 'text' && status && !showMarkdown && <span className={cn('hidden shrink-0 tabular-nums', !drafting && '@sm:inline')}>{plural(status.lines, 'line')}</span>}
+              {file.status === 'preview' && <span className={cn('hidden shrink-0 tabular-nums', !drafting && '@sm:inline')}>{file.details}</span>}
               {draft ? <DraftStatus editing={draft} note={note} /> : live ? <LiveStatus editing={live} note={note} /> : note && !comparing && <span className="truncate">{note}</span>}
             </span>
           </footer>

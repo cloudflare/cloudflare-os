@@ -80,6 +80,23 @@ export const useFilePreview = (file: AsideFile | undefined): FileState => {
   const name = info?.name ?? file?.name ?? 'File'
   const mimeType = info?.mimeType ?? file?.mimeType ?? ''
   const size = info?.size ?? file?.size ?? 0
+  const shown = useShownBytes({ name, mimeType }, bytes)
+
+  if (!file) return { status: 'loading' }
+  if (!bytes) {
+    if (current?.error !== undefined) return { status: 'failed', message: current.error }
+    return chatId === undefined && !inline ? { status: 'unreachable' } : { status: 'loading' }
+  }
+  if (!shown) return { status: 'loading' }
+  return { status: 'ready', file: { name, mimeType, size }, preview: shown, download: () => saveBytes(bytes, name) }
+}
+
+/**
+ * How to show a file's bytes (`previewOf`), with an address for them where the browser shows them:
+ * nothing until there are bytes, and until their address is made, which comes with the render after.
+ */
+export const useShownBytes = (file: { name: string; mimeType: string }, bytes: Uint8Array | undefined): ShownFile | undefined => {
+  const { name, mimeType } = file
   const preview = useMemo(() => bytes && previewOf({ name, mimeType }, bytes), [bytes, name, mimeType])
 
   // An address for the bytes, for as long as they are shown. An object URL is of the app's own
@@ -99,17 +116,8 @@ export const useFilePreview = (file: AsideFile | undefined): FileState => {
     return () => URL.revokeObjectURL(url)
   }, [bytes, type])
 
-  if (!file) return { status: 'loading' }
-  if (!bytes) {
-    if (current?.error !== undefined) return { status: 'failed', message: current.error }
-    return chatId === undefined && !inline ? { status: 'unreachable' } : { status: 'loading' }
-  }
-  if (!preview) return { status: 'loading' }
-  const download = () => saveBytes(bytes, name)
-  const shown = { name, mimeType, size }
-  if (isDrawnKind(preview.kind)) return { status: 'ready', file: shown, preview: { kind: preview.kind, bytes, mimeType }, download }
-  if (preview.kind === 'markdown' || preview.kind === 'text' || preview.kind === 'none') return { status: 'ready', file: shown, preview, download }
-  // Waiting for its address, which comes with the next render.
-  if (address?.bytes !== bytes) return { status: 'loading' }
-  return { status: 'ready', file: shown, preview: { kind: preview.kind, url: address.url }, download }
+  if (!bytes || !preview) return undefined
+  if (isDrawnKind(preview.kind)) return { kind: preview.kind, bytes, mimeType }
+  if (preview.kind === 'markdown' || preview.kind === 'text' || preview.kind === 'none') return preview
+  return address?.bytes === bytes ? { kind: preview.kind, url: address.url } : undefined
 }

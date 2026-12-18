@@ -43,7 +43,7 @@ const stateOf = (file: CodeFile, read: FileAtCommit | undefined, change: FileCha
   if (content === undefined) return file.change === 'removed' ? { status: 'text', text: '' } : { status: 'failed', message: 'It isn’t in the chat’s version of the code.' }
   // A submodule the chat set, which the listing still has as whatever was there before.
   if (isGitlinkRef(content)) return { status: 'other', message: SUBMODULE }
-  return typeof content === 'string' ? { status: 'text', text: content } : { status: 'other', message: 'It isn’t text, so there’s nothing in it to show.' }
+  return typeof content === 'string' ? { status: 'text', text: content } : { status: 'bytes', blob: content }
 }
 
 /**

@@ -23,6 +23,7 @@ import { chatCodeCommits } from '@/gadgets/chatCodeFiles'
 import { historyEntry } from '@/gadgets/codeHistory'
 import { GadgetCodeView } from '@/gadgets/GadgetCodeView'
 import { useChatGadgetCode } from '@/gadgets/useChatGadgetCode'
+import { useCodeFile } from '@/gadgets/useCodeFile'
 import { GadgetSettingsPane } from '@/gadgets/GadgetSettingsPane'
 import { useGadgetExports } from '@/gadgets/useGadgetExports'
 import { DEFAULT_GADGET_SETTINGS_TAB, type GadgetSettingsTab } from '@/gadgets/GadgetSettingsView'
@@ -554,6 +555,7 @@ const WorktreeContent = ({ worktree }: { worktree: AsideOutput }) => {
     active: pending && comparing === undefined,
   })
   const shown = pending && comparing === undefined ? inChat : code
+  const viewed = useCodeFile(workspaceId, shown.shown, shown.file)
   return (
     <WorktreeView
       changes={changes.status === 'ready'
@@ -565,9 +567,12 @@ const WorktreeContent = ({ worktree }: { worktree: AsideOutput }) => {
       files={shown.files}
       shown={shown.shown}
       onShow={show}
-      file={shown.file}
+      file={viewed.file}
       before={shown.before}
-      onRetry={shown.retry}
+      onRetry={() => {
+        shown.retry()
+        viewed.retry()
+      }}
       note={pending ? ONLY_IN_CHAT : undefined}
     />
   )

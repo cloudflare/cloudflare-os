@@ -1,9 +1,11 @@
 /* eslint-disable react/react-in-jsx-scope */
 // Markdown that changed, in Chromium: read as it reads or as its source, and its change one more
-// choice where it was changed, even while a past version is compared.
+// choice where it was changed, even while a past version is compared. And a file that is not text,
+// shown as what it is.
 
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
 import { CodeBrowser, type CodeBrowserProps } from './CodeBrowser'
 import '@/styles.css'
 
@@ -63,4 +65,30 @@ it('reads Markdown in a past version that is compared, not only its change', asy
   await vi.waitFor(() => expect(chosen()).toBe('Changes'))
   choose('Preview')
   await vi.waitFor(() => expect(read()).toBe('new'))
+})
+
+it('shows a file that is not text as what it is, even as a change, and saves it from its menu', async () => {
+  const onDownload = vi.fn<() => void>()
+  const picture = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>')}`
+  root.render(
+    <CodeBrowser
+      files={{ status: 'ready', files: [{ path: 'art/smiley.png', change: 'added' }] }}
+      shown="art/smiley.png"
+      onShow={() => {}}
+      file={{ status: 'preview', preview: { kind: 'image', url: picture }, details: '2.6KB', onDownload }}
+      before={{ status: 'loading' }}
+      history={{ commits: { status: 'ready', commits: [{ id: 'c1', summary: 'Add a smiley' }] }, comparing: 'c1', onCompare: () => {} }}
+    />,
+  )
+  await vi.waitFor(() => expect(container.querySelector('img[alt="smiley.png"]')?.getAttribute('src')).toBe(picture))
+  expect(container.querySelector('footer')?.textContent).toContain('2.6KB')
+  await userEvent.click(container.querySelector<HTMLButtonElement>('button[aria-label="More for smiley.png"]')!)
+  const download = await vi.waitFor(() => {
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((each) => each.textContent === 'Download')
+    expect(item).toBeDefined()
+    expect(item!.getAttribute('aria-disabled')).not.toBe('true')
+    return item!
+  })
+  await userEvent.click(download)
+  expect(onDownload).toHaveBeenCalledOnce()
 })

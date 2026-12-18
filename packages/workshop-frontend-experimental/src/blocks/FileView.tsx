@@ -3,13 +3,8 @@ import { Markdown } from '@gadgets/ui'
 import { DrawnPreview, type DrawnPreviewKind } from './file-preview/DrawnPreview'
 import { PaneNotice } from './PaneNotice'
 
-export type FileViewProps = {
-  /** The file's name, which also names what is shown for assistive technology. */
-  name: string
-  /** What else is known of it, such as its type and size, for when it is not shown. */
-  details?: string
-  onDownload: () => void
-} & (
+/** What a file is shown as. */
+export type FileShown =
   /** Shown by the browser from `url`, which holds the file's bytes. */
   | { kind: 'image' | 'audio' | 'video'; url: string }
   | { kind: 'markdown' | 'text'; text: string }
@@ -17,7 +12,14 @@ export type FileViewProps = {
   | { kind: DrawnPreviewKind; bytes: Uint8Array; mimeType: string }
   /** Not something that can be shown here. */
   | { kind: 'none' }
-)
+
+export type FileViewProps = {
+  /** The file's name, which also names what is shown for assistive technology. */
+  name: string
+  /** What else is known of it, such as its type and size, for when it is not shown. */
+  details?: string
+  onDownload: () => void
+} & FileShown
 
 /** A file, shown as what it is: an image, a PDF, a recording, a video, a document, a deck, a sheet, text. */
 export const FileView = (props: FileViewProps) => {
