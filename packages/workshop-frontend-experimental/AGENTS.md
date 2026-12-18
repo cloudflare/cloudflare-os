@@ -342,8 +342,8 @@ nothing for code alone), each app they change with its format's icon and how man
 written, plain and tested), opened beside the chat from its row, and what else they make, give and
 bring in (`chat/keepChanges.ts`, plain and tested), each gadget named and drawn as the workspace
 has it (`useGadgetTitles`) where the conversation does not. Keep waits while edits typed beside the
-chat are on their way (`KeepAsk.sending`), as it would leave them out (as do Deny and "Keep and
-switch to Auto", which keep too), and brings in what was kept
+chat are on their way (`KeepAsk.sending`), as it would leave them out (as do Deny and "Keep, and
+auto-keep from now on", which keep too), and brings in what was kept
 elsewhere first where that has moved on, unless that leaves conflicts. Each keep is marked in the
 conversation, as a discard is, naming what it kept where the conversation made it ("You kept
 changes to “Tip Jar”", or how many apps).
@@ -371,8 +371,11 @@ card draws what was answered, as it closes too. An action decided after its turn
 say stays among the turn's cards where it waited (`toChatFeed`), rather than moving up out of them,
 and what its answer takes off its card (the buttons, the notes) folds shut.
 
-In Review, the question has "Keep and switch to Auto" under it ("Approve and…" where it asks about
-actions), quieter than the answers, which does both at once, with no second question
+In Review, the question has "Keep, and auto-keep from now on" under it ("Approve, and auto-approve
+from now on" where it asks about actions), a button of its own on its own line (an outlined pill with
+Auto's flash), quieter than the answers, which does both at once, with no second question. It says
+what goes ahead by itself, the chat's changes (the composer's Changes: Auto), as "switch to Auto"
+alone was read as the model, and as part of the line of notes it was not seen as a button
 (`ChatSession.keepAlways`, which switches only once they are kept, and not over a mode chosen meanwhile): the prompt to go
 to Auto comes where the user is keeping changes, not before. A chat in Auto keeps its changes itself
 at the end of each turn, so where it asks, it is for a reason. Most often an action the organization

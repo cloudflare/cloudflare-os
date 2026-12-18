@@ -3,7 +3,7 @@ import { useIsPresent } from 'motion/react'
 import { Collapsible } from '@cloudflare/kumo/primitives/collapsible'
 import { Loader } from '@cloudflare/kumo'
 import { cn } from '@cloudflare/kumo/utils'
-import { ArrowDown01Icon, ArrowUpRight01Icon, GitMergeIcon, SecurityCheckIcon } from '@/components/icons'
+import { ArrowDown01Icon, ArrowUpRight01Icon, FlashIcon, GitMergeIcon, SecurityCheckIcon } from '@/components/icons'
 import { Button, ConfirmMenu } from '@gadgets/ui'
 import { Card } from '@/components/Card'
 import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
@@ -286,23 +286,21 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
                     </span>
                   </Collapsible.Trigger>
                 </h3>
-                {(notes.length > 0 || onKeepAlways) && (
-                  <span className="-mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 text-sm text-kumo-subtle">
-                    {/* One run of words, which wraps as words do. */}
-                    {notes.length > 0 && <span className={cn(onKeepAlways && "after:ms-1.5 after:content-['·']")}>{notes.join(' · ')}</span>}
-                    {onKeepAlways && (
-                      // Said in full, as it is done at once: it answers the question too.
-                      <Button
-                        variant="ghost"
-                        className="-ms-2 h-6 px-2 text-sm font-normal text-kumo-subtle not-data-disabled:hover:text-kumo-default"
-                        title={waits ?? 'From now on this chat goes ahead, asking only where your organization requires it.'}
-                        disabled={pending || waits !== undefined}
-                        onClick={() => answer('keep', onKeepAlways)}
-                      >
-                        {onDeny ? 'Approve and switch to Auto' : 'Keep and switch to Auto'}
-                      </Button>
-                    )}
-                  </span>
+                {notes.length > 0 && <span className="-mt-0.5 text-sm text-kumo-subtle">{notes.join(' · ')}</span>}
+                {onKeepAlways && (
+                  // A button of its own under the question, quieter than the answers, saying in full
+                  // what it does at once: it answers the question too, and what goes ahead from now on
+                  // is the chat's changes (the composer's Changes: Auto), not its model.
+                  <Button
+                    variant="ghost"
+                    className="mt-1.5 h-7 w-fit gap-1.5 rounded-full px-2.5 text-sm font-normal text-kumo-subtle ring-1 ring-kumo-line not-data-disabled:hover:bg-kumo-tint not-data-disabled:hover:text-kumo-default"
+                    title={waits ?? 'From now on this chat goes ahead, asking only where your organization requires it. Change it back in the composer’s Changes menu.'}
+                    disabled={pending || waits !== undefined}
+                    onClick={() => answer('keep', onKeepAlways)}
+                  >
+                    <FlashIcon aria-hidden="true" weight="bold" className="size-3.5 shrink-0" />
+                    {onDeny ? 'Approve, and auto-approve from now on' : 'Keep, and auto-keep from now on'}
+                  </Button>
                 )}
               </div>
             </div>
