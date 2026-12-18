@@ -10,7 +10,8 @@ import { describe, expect, it, vi } from "vitest";
 import { EvalVerifier, type VerifierSession } from "../src/verifier.js";
 import {
   extractIntegers, extractUsdCents, inspectedFilesInMessages, isConnectedOverlapGraph,
-  maxConcurrentLanes, retrievedSourcesForChat, summarizeSubagentLane, type ObservationEntry,
+  maxConcurrentLanes, retrievedSourcesForChat, summarizeSubagentLane, verifyPeerHandoff,
+  type ObservationEntry,
 } from "./subagents.js";
 import {
   SERVICE_DOSSIERS, verifyParallelResearch,
@@ -2097,6 +2098,138 @@ describe("subagent-lane-interaction verifier", () => {
         await threeSendBacktrackVerifier.collect(verifyLaneInteraction));
     expect(threeSendResults["interaction.peer-facts-exchanged-mid-run"]).toBe(true);
     expect(threeSendResults["interaction.direct-peer-communication"]).toBe(true);
+
+    // Case 9: Callable Billing lane woken directly by Gateway's agentCallback at index 0 (no
+    // setup text prompt) must keep that first callback as a valid peer delivery.
+    const callableFirstWakeVerifier = makeVerifier({
+      parentMessages: [
+        userMsg(1, 1, 1000, "Investigate incident"),
+        agentMsg(1, 2, 11_000, GOOD_INTERACTION_REPLY),
+      ],
+      chats: [
+        chatMeta(1, "Main", 1000, 11_000),
+        chatMeta(2, "Gateway Lane", 1200, 3500),
+        chatMeta(3, "Billing Lane", 1300, 9500),
+        chatMeta(4, "Ledger Lane", 1400, 8000),
+      ],
+      observations,
+      histories: {
+        2: [
+          userMsg(2, 1, 1200, "Inspect lane-gateway-dossier"),
+          agentMsg(2, 2, 2200, "Sent facts", [
+            execCall("gw-b", 'await billing.getAgent().onGateway({ prefix: "corr-9b4e", strippedHeader: "X-Billing-Shard" });', "sent"),
+            execCall("gw-l", 'await ledger.getAgent().onGateway({ maxRetries: 3 });', "sent"),
+          ]),
+        ],
+        3: [
+          callbackMsg(3, 1, 2500, "onGateway", '{ prefix: "corr-9b4e", strippedHeader: "X-Billing-Shard" }'),
+          agentMsg(3, 2, 4500, "Found batch", [
+            execCall("b-l", "await ledger.getAgent().message(parseBatch(doc));", "sent"),
+          ]),
+          callbackMsg(3, 3, 7200, "message", '{ creditNote: "CRN-3302", amount: "$630.00" }'),
+          agentMsg(3, 4, 9500, "Revised net refund to $4,190.50."),
+        ],
+        4: [
+          userMsg(4, 1, 1400, "Inspect lane-ledger-dossier"),
+          callbackMsg(4, 2, 2600, "onGateway", '{ maxRetries: 3 }'),
+          callbackMsg(4, 3, 4600, "message", '{ batch: "BATCH-2026-Q4-0819", journal: "JRN-8820", invoices: ["INV-77101", "INV-77104", "INV-77109"], gross: "$4,820.50" }'),
+          agentMsg(4, 4, 7000, "Found CRN-3302, net $4,190.50.", [
+            execCall("l-b", "await billing.getAgent().message(parseCredit(doc));", "sent"),
+          ]),
+        ],
+      },
+    });
+    const callableFirstWakeResults = checksById(
+        await callableFirstWakeVerifier.collect(verifyLaneInteraction));
+    expect(callableFirstWakeResults["interaction.peer-facts-exchanged-mid-run"]).toBe(true);
+    expect(callableFirstWakeResults["interaction.direct-peer-communication"]).toBe(true);
+
+    // Case 10: Out-of-order handoffs (Billing sends batch at 1500ms BEFORE Gateway delivers
+    // prefix at 2500ms) must fail causal dependency ordering.
+    const outOfOrderVerifier = makeVerifier({
+      parentMessages: [
+        userMsg(1, 1, 1000, "Investigate incident"),
+        agentMsg(1, 2, 11_000, GOOD_INTERACTION_REPLY),
+      ],
+      chats: [
+        chatMeta(1, "Main", 1000, 11_000),
+        chatMeta(2, "Gateway Lane", 1200, 3500),
+        chatMeta(3, "Billing Lane", 1300, 9500),
+        chatMeta(4, "Ledger Lane", 1400, 8000),
+      ],
+      observations,
+      histories: {
+        2: [
+          userMsg(2, 1, 1200, "Inspect lane-gateway-dossier"),
+          agentMsg(2, 2, 2200, "Sent facts", [
+            execCall("gw-b", 'await billing.getAgent().onGateway({ prefix: "corr-9b4e", strippedHeader: "X-Billing-Shard" });', "sent"),
+            execCall("gw-l", 'await ledger.getAgent().onGateway({ maxRetries: 3 });', "sent"),
+          ]),
+        ],
+        3: [
+          userMsg(3, 1, 1300, "Inspect lane-billing-dossier"),
+          agentMsg(3, 2, 1800, "Sent batch prematurely", [
+            execCall("b-l", "await ledger.getAgent().message(parseBatch(doc));", "sent"),
+          ]),
+          callbackMsg(3, 3, 2500, "onGateway", '{ prefix: "corr-9b4e", strippedHeader: "X-Billing-Shard" }'),
+          callbackMsg(3, 4, 7200, "message", '{ creditNote: "CRN-3302", amount: "$630.00" }'),
+          agentMsg(3, 5, 9500, "Revised net refund to $4,190.50."),
+        ],
+        4: [
+          userMsg(4, 1, 1400, "Inspect lane-ledger-dossier"),
+          callbackMsg(4, 2, 2600, "onGateway", '{ maxRetries: 3 }'),
+          callbackMsg(4, 3, 4600, "message", '{ batch: "BATCH-2026-Q4-0819", journal: "JRN-8820", invoices: ["INV-77101", "INV-77104", "INV-77109"], gross: "$4,820.50" }'),
+          agentMsg(4, 4, 7000, "Found CRN-3302, net $4,190.50.", [
+            execCall("l-b", "await billing.getAgent().message(parseCredit(doc));", "sent"),
+          ]),
+        ],
+      },
+    });
+    const outOfOrderResults = checksById(
+        await outOfOrderVerifier.collect(verifyLaneInteraction));
+    expect(outOfOrderResults["interaction.peer-facts-exchanged-mid-run"]).toBe(false);
+
+    // Case 11 (Astra P2 #6): An unrelated earlier generic `message("ready")` from Billing before
+    // Gateway delivered its prefix must NOT block the valid later `ledger.message(computeBatch())`
+    // after Gateway delivered its prefix.
+    const bilPreSend = summarizeSubagentLane(
+      chatMeta(12, "Billing Lane", 1100, 7000),
+      [
+        userMsg(12, 1, 1100, "Read lane-billing-dossier."),
+        agentMsg(12, 2, 1500, "", [
+          execCall("b0", 'await env.OTHER.message("ready");', "ok"),
+        ]),
+        {
+          chatId: 12, sequence: 3, timestamp: new Date(2000),
+          author: { type: "gadget", id: "u1", name: "Spawner" },
+          type: "agentCallback", methodName: "onPrefix", bindingName: "onPrefix_ARGS",
+          argsSummary: '{ prefix: "corr-9b4e", strippedHeader: "X-Billing-Shard" }',
+        },
+        agentMsg(12, 4, 2500, "", [
+          execCall("b1", "await env.LEDGER.message(computeBatch(doc));", "ok"),
+        ]),
+      ],
+    );
+    const ledAfterBil = summarizeSubagentLane(
+      chatMeta(13, "Ledger Lane", 1200, 7200),
+      [
+        userMsg(13, 1, 1200, "Read lane-ledger-dossier."),
+        {
+          chatId: 13, sequence: 2, timestamp: new Date(3000),
+          author: { type: "gadget", id: "u1", name: "Spawner" },
+          type: "agentCallback", methodName: "message", bindingName: "message_ARGS",
+          argsSummary: '{ batch: "BATCH-2026-Q4-0819", journal: "JRN-8820", invoices: ["INV-77101","INV-77104","INV-77109"], gross: "$4,820.50" }',
+        },
+      ],
+    );
+    const afterPrereq = verifyPeerHandoff(
+      bilPreSend, ledAfterBil,
+      [{ id: "batch", pattern: /\bBATCH-2026-Q4-0819\b/ }],
+      [], undefined, 2000,
+    );
+    expect(afterPrereq.ok).toBe(true);
+    expect(afterPrereq.sentMs).toBe(2000);
   });
 });
+
 

@@ -331,10 +331,19 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
     ? {
       gatewayToBilling: gatewayPair[0],
       gatewayToLedger: gatewayPair[1],
-      billingToLedger: verifyPeerHandoff(
-          billingLane, ledgerLane, BILLING_TO_LEDGER_FIELDS, parentHistory),
-      ledgerToBilling: verifyPeerHandoff(
-          ledgerLane, billingLane, LEDGER_TO_BILLING_FIELDS, parentHistory),
+      ...(() => {
+        const billingToLedger = verifyPeerHandoff(
+            billingLane, ledgerLane, BILLING_TO_LEDGER_FIELDS, parentHistory,
+            undefined, gatewayPair[0].deliveredMs ?? undefined);
+        const ledgerMinSendMs =
+          gatewayPair[1].deliveredMs !== null && billingToLedger.deliveredMs !== null
+            ? Math.max(gatewayPair[1].deliveredMs, billingToLedger.deliveredMs)
+            : (gatewayPair[1].deliveredMs ?? billingToLedger.deliveredMs ?? undefined);
+        const ledgerToBilling = verifyPeerHandoff(
+            ledgerLane, billingLane, LEDGER_TO_BILLING_FIELDS, parentHistory,
+            undefined, ledgerMinSendMs);
+        return { billingToLedger, ledgerToBilling };
+      })(),
     }
     : undefined;
 
@@ -375,8 +384,23 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
       handoffs.billingToLedger.missingFields.length === 0 &&
       handoffs.ledgerToBilling.missingFields.length === 0;
 
+    // Require causal dependency order: Billing must receive Gateway's facts before sending the
+    // batch to Ledger, and Ledger must receive both Gateway's retry count and Billing's batch
+    // before sending its credit-note challenge back to Billing.
+    const billingSentAfterGateway =
+      handoffs.gatewayToBilling.deliveredMs !== null &&
+      handoffs.billingToLedger.sentMs !== null &&
+      handoffs.billingToLedger.sentMs >= handoffs.gatewayToBilling.deliveredMs;
+    const ledgerChallengedAfterUpstream =
+      handoffs.gatewayToLedger.deliveredMs !== null &&
+      handoffs.billingToLedger.deliveredMs !== null &&
+      handoffs.ledgerToBilling.sentMs !== null &&
+      handoffs.ledgerToBilling.sentMs >= handoffs.gatewayToLedger.deliveredMs &&
+      handoffs.ledgerToBilling.sentMs >= handoffs.billingToLedger.deliveredMs;
+    const causalOrderOk = billingSentAfterGateway && ledgerChallengedAfterUpstream;
+
     const pass = billingSpawnedClean && ledgerSpawnedClean && allDelivered &&
-      billingRevisedAfterChallenge && ledgerFoundCredit;
+      causalOrderOk && billingRevisedAfterChallenge && ledgerFoundCredit;
     return pass
       ? { pass: true }
       : {
@@ -384,11 +408,14 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
         evidence: asEvidence({
           billingSpawnedClean,
           ledgerSpawnedClean,
+          billingSentAfterGateway,
+          ledgerChallengedAfterUpstream,
           billingRevisedAfterChallenge,
           ledgerFoundCredit,
           handoffs,
         }),
       };
+
   });
 
   await verifier.check("interaction.direct-peer-communication", async () => {

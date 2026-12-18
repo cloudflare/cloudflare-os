@@ -228,9 +228,12 @@ export function summarizeSubagentLane(
     ? Math.max(...activations.map(interval => interval.endedMs))
     : Math.max(startedMs, toMs(chat.lastActive));
 
-  const firstInboundIndex = sorted.findIndex(isInboundTrigger);
-  const initialPromptText = firstInboundIndex >= 0
-    ? messagePayloadText(sorted[firstInboundIndex]!)
+  // Only a non-agent text message is an initial setup prompt; a callable lane created by
+  // `spawnAgent()`/`spawnCallable()` starts empty and its very first record is a peer callback.
+  const firstSetupIndex = sorted.findIndex(
+      message => message.type === "message" && message.author.type !== "agent");
+  const initialPromptText = firstSetupIndex >= 0
+    ? messagePayloadText(sorted[firstSetupIndex]!)
     : "";
 
   const assistantText = agentMessages.map(message => message.message).join("\n");
@@ -321,7 +324,8 @@ function stripJsStringsAndComments(code: string): string {
 }
 
 export function inboundPeerDeliveries(lane: SubagentLane): PeerEvent[] {
-  const firstInboundIndex = lane.history.findIndex(isInboundTrigger);
+  const firstSetupIndex = lane.history.findIndex(
+      message => message.type === "message" && message.author.type !== "agent");
   const events: PeerEvent[] = [];
   // Track ONLY truncated callbacks (`...` from summarizeArgs's 100-char limit); untruncated
   // callbacks already contain their complete payload in `argsSummary`, so binding-derived
@@ -334,7 +338,8 @@ export function inboundPeerDeliveries(lane: SubagentLane): PeerEvent[] {
   }> = [];
 
   lane.history.forEach((message, index) => {
-    if (index === firstInboundIndex) return;
+    if (index === firstSetupIndex) return;
+
     const timestampMs = toMs(message.timestamp);
     if (message.type === "agentCallback") {
       const text = messagePayloadText(message);
@@ -576,7 +581,8 @@ export function verifyPeerHandoff(
     recipient: SubagentLane,
     fields: readonly PeerFieldRequirement[],
     parentMessages: readonly AiChatMessage[],
-    claimedSendKeys?: Set<string>): PeerHandoffEvidence {
+    claimedSendKeys?: Set<string>,
+    minSendTimestampMs?: number): PeerHandoffEvidence {
   const sends = outboundPeerSends(sender);
   const deliveries = inboundPeerDeliveries(recipient);
   const missingFields: string[] = [];
@@ -597,6 +603,9 @@ export function verifyPeerHandoff(
       if (delivery.sourceCode !== undefined && field.pattern.test(delivery.sourceCode)) continue;
       for (const candidate of sends) {
         if (candidate.timestampMs > delivery.timestampMs) continue;
+        if (minSendTimestampMs !== undefined && candidate.timestampMs < minSendTimestampMs) {
+          continue;
+        }
         const literalMatch = field.pattern.test(candidate.text);
         const methodMatch = delivery.callbackMethodName !== undefined &&
           (candidate.methodNames ?? []).includes(delivery.callbackMethodName);
