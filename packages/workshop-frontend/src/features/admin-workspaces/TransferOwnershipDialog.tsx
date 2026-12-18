@@ -19,11 +19,14 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
  * `onRequest` makes the requests and resolves once they are made, with what is wrong with the new
  * owner when that is why none could be: the dialog then stays open and says so beside the field.
  */
-export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, changed, superAdmin, onCancel, onRequest }: {
+export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, ineligible, changed, superAdmin, onCancel, onRequest }: {
   workspaces: AdminWorkspaceRecord[]
   /** What waits on these workspaces is not known now, as while it is read again or after that
    * failed: nothing is asked for until it is, since `heldFor` may be missing someone. */
   unconfirmed: boolean
+  /** The ids of those among `workspaces` that can no longer be transferred, as a request came to
+   * wait on each or it changed hands since this opened: nothing is asked for while there is one. */
+  ineligible: ReadonlySet<string>
   /** What waits on these workspaces was found changed as this was last asked for, which was not
    * carried out: the list above shows it as it is now, to be asked for again. */
   changed: boolean
@@ -58,7 +61,7 @@ export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, chan
 
   const request = async () => {
     setSubmitted(true)
-    if (newOwner === '' || reasonError || unconfirmed) return
+    if (newOwner === '' || reasonError || unconfirmed || ineligible.size > 0) return
     setBusy(true)
     try {
       setRefused(await onRequest({
@@ -102,6 +105,12 @@ export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, chan
                   {owners.length > 1 && <span className="text-kumo-subtle"> · from {workspace.owner.name}</span>}
                 </span>
                 <span className="block font-mono text-xs text-kumo-subtle break-all">{workspace.id}</span>
+                {ineligible.has(workspace.id) && (
+                  <span className="block text-sm text-kumo-danger break-words">
+                    A request is now waiting on this workspace, or it has changed hands, so it
+                    can&rsquo;t be transferred.
+                  </span>
+                )}
                 {heldFor[workspace.id] !== undefined && (
                   <span className="block text-sm text-kumo-warning break-words">
                     {atOnce ? 'This replaces' : 'Once approved, this replaces'}{' '}
@@ -185,7 +194,13 @@ export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, chan
             </ul>
           </section>
 
-          {changed && !unconfirmed && !busy && (
+          {ineligible.size > 0 && !unconfirmed && !busy && (
+            <p role="alert" className="text-sm text-kumo-danger">
+              {ineligible.size === 1 ? 'One of these workspaces' : `${ineligible.size} of these workspaces`}{' '}
+              can no longer be transferred, so nothing can be asked for. Close this and choose again.
+            </p>
+          )}
+          {changed && ineligible.size === 0 && !unconfirmed && !busy && (
             <p role="alert" className="text-sm text-kumo-danger">
               What is waiting on these workspaces changed since this opened, so nothing was asked
               for. Check the list above, then ask again.
@@ -199,7 +214,7 @@ export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, chan
           )}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" disabled={busy} onClick={onCancel}>Cancel</Button>
-            <Button type="submit" variant="primary" loading={busy} disabled={unconfirmed && !busy}>
+            <Button type="submit" variant="primary" loading={busy} disabled={(unconfirmed || ineligible.size > 0) && !busy}>
               {atOnce ? 'Transfer' : 'Request transfer'}
             </Button>
           </div>

@@ -576,8 +576,12 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
                     refocus.current = true
                     // Through what the admin page keeps, so that the tab lists again if it was
                     // left and come back to while the decision was on its way.
+                    // The owner it left is the request's: the directory's row may be older or
+                    // newer than the queue, and gives that owner's whole id only where it is theirs.
                     const listedOwner = shown.find((workspace) => workspace.id === request.workspaceId)?.owner.id
-                    onOutcomesChange((held) => transferDecided(held, approved, listedOwner))
+                    const from = listedOwner !== undefined && sameOwner(request.workspaceOwner, listedOwner)
+                      ? listedOwner : undefined
+                    onOutcomesChange((held) => transferDecided(held, approved, from))
                     reload()
                   }}
                 />
@@ -780,6 +784,10 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
             return recipient !== undefined ? [[workspace.id, recipient]] : unconfirmed ? [[workspace.id, null]] : []
           }))}
           unconfirmed={!requestsReady || !listed}
+          // One a request came to wait on, or that changed hands, since the dialog opened.
+          ineligible={new Set(asking.filter((workspace) =>
+            requestsOf(workspace, requests).waiting !== undefined || movedTo(workspace) !== undefined)
+            .map((workspace) => workspace.id))}
           changed={changed}
           superAdmin={superAdmin}
           onCancel={() => {

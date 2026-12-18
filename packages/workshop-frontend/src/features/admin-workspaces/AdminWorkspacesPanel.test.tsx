@@ -859,6 +859,51 @@ describe('AdminWorkspacesPanel', () => {
     expect(described).toContain('It replaces the transfer waiting for erin@example.test to open it.')
   })
 
+  it('asks for nothing from a dialog left open once a request waits on one of its workspaces', async () => {
+    const admin = fakeAdmin([LAUNCH, STANDUP], [transferRequest()])
+    let answer!: (request: AdminContentRequest) => void
+    admin.approveOwnershipTransfer.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    await render(admin)
+    await click(button(APPROVE))
+    await click(button('Transfer Standup notes'))
+
+    // The approval settles, and the list read again shows a content request waiting on Standup notes.
+    admin.listContentAccessRequests.mockResolvedValue([transferRequest({
+      id: 'request-9', workspaceId: STANDUP.id, workspaceTitle: STANDUP.title, transfer: undefined,
+    })])
+    await act(async () => answer(transferRequest({
+      state: 'approved', transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true, completed: true },
+    })))
+    const dialog = document.body.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain('can no longer be transferred, so nothing can be asked for')
+    await type(field('New owner'), 'bob@example.test')
+    await type(field<HTMLTextAreaElement>('Reason'), 'Its owner moved teams')
+    expect(button('Transfer').disabled).toBe(true)
+    await act(async () => { dialog?.querySelector('form')?.requestSubmit() })
+    expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
+  })
+
+  it('guards an approved workspace by the owner its request names, not the one an older row shows', async () => {
+    // The directory's row is behind: it shows Owen, and the request moves it from Dana to Erin.
+    const admin = fakeAdmin([LAUNCH], [])
+    admin.listContentAccessRequests.mockResolvedValueOnce([transferRequest({
+      workspaceOwner: 'dana@example.test', transfer: { newOwner: 'erin@example.test', keepPreviousOwner: true },
+    })])
+    admin.approveOwnershipTransfer.mockResolvedValue(transferRequest({
+      workspaceOwner: 'dana@example.test', state: 'approved',
+      transfer: { newOwner: 'erin@example.test', keepPreviousOwner: true, completed: true },
+    }))
+    await render(admin)
+    // The directory then catches up as far as Dana, whom the approval takes it from.
+    admin.listWorkspaces.mockResolvedValue({
+      workspaces: [workspace(LAUNCH.id, LAUNCH.title, { owner: { id: 'dana@example.test', name: 'Dana' } })],
+    })
+    await click(button('Approve the transfer of Launch tracker (ws-launch) to erin@example.test'))
+    await click(button('Refresh'))
+    expect(container.textContent).toContain('Transferred to erin@example.test')
+    expect(buttons('Transfer Launch tracker')).toEqual([])
+  })
+
   it('lets any admin deny a pending transfer', async () => {
     const admin = await render(
       fakeAdmin([LAUNCH], [transferRequest()]), { userId: 'dave@example.test', superAdmin: false })
