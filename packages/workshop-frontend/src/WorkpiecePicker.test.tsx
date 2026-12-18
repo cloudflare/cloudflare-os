@@ -10,8 +10,8 @@ import WorkpiecePicker from './WorkpiecePicker'
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const GADGETS: GadgetSummary[] = [
-  { id: 1, type: 'gadget', title: 'Hooked' },
-  { id: 2, type: 'gadget', title: 'Ordinary' },
+  { id: 1, urlId: 'url-1', type: 'gadget', title: 'Hooked' },
+  { id: 2, urlId: 'url-2', type: 'gadget', title: 'Ordinary' },
 ]
 
 // `role="img"` is what makes the label reachable; a bare span would be named nothing.

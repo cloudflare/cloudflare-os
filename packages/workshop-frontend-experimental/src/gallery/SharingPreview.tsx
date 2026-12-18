@@ -9,6 +9,7 @@ import type {
   ObserverBindingPathStep,
   ShareLinkInfo,
   UserDirectoryRecord,
+  WorkpiecesSubscriber,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
@@ -145,6 +146,12 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
     changeDefaultShareLink: (_linkId: string, grant: CollaboratorGrant) => later(() => {
       own = linkFor(grant)
       return { key: 'preview-key', linkId: 'link', affected: [] }
+    }),
+    // Lists the checklist, whose link id its link names it by.
+    subscribeToWorkpieces: (subscriber: WorkpiecesSubscriber) => later(() => {
+      void subscriber.entry({ ...CHECKLIST, urlId: '7c0ffee07C0FFEE07c0ffe', type: 'gadget' })
+      void subscriber.ready()
+      return { [Symbol.dispose]: () => {} }
     }),
     onRpcBroken: () => {},
     [Symbol.dispose]: () => {},

@@ -24,12 +24,12 @@ import { recentChatKey } from '@/workspaces/recentChats'
  */
 export const Route = createFileRoute('/_app/workspace/$workspaceId/chat/$chatId')({
   params: {
-    parse: ({ workspaceId, chatId }) => {
+    parse: ({ chatId }) => {
       const id = Number(chatId)
       if (!Number.isSafeInteger(id) || id < 0) throw notFound()
-      return { workspaceId, chatId: id }
+      return { chatId: id }
     },
-    stringify: ({ workspaceId, chatId }) => ({ workspaceId, chatId: String(chatId) }),
+    stringify: ({ chatId }) => ({ chatId: String(chatId) }),
   },
   validateSearch: (search: Record<string, unknown>): { open?: string; at?: string } => {
     const open = validateAsideParam(search.open)

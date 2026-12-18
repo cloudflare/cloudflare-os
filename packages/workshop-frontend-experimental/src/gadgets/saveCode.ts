@@ -1,14 +1,9 @@
-import { RpcTarget, type RpcStub } from 'capnweb'
-import { MAX_READ_FILES_PER_CALL, type FileAtCommit, type Overseer, type WorkpieceSummary, type WorkpiecesSubscriber } from '@gadgets/workshop-shared/api'
+import { MAX_READ_FILES_PER_CALL, type FileAtCommit, type Overseer } from '@gadgets/workshop-shared/api'
+import { findGadget, type ListingOverseer } from '@/aside/gadgetLink'
 import { conflictsWith, editedLine, rebase, toChange, type CodeDraft, type DraftBefore } from './codeDrafts'
 
-/**
- * The part of a workspace's Overseer a save uses, and the lease that must be disposed. The
- * subscribe call takes the subscriber object itself, as a call through a stub does.
- */
-export type SavingOverseer = Pick<Overseer, 'getChatMetadata' | 'newChat' | 'setChatTitle' | 'submitCodeChange' | 'mergeChanges' | 'revertChanges' | 'readFilesAtCommit'> & {
-  subscribeToWorkpieces(subscriber: Parameters<RpcStub<Overseer>['subscribeToWorkpieces']>[0]): ReturnType<Overseer['subscribeToWorkpieces']>
-} & Disposable
+/** The part of a workspace's Overseer a save uses, its listing among it, and the lease that must be disposed. */
+export type SavingOverseer = Pick<Overseer, 'getChatMetadata' | 'newChat' | 'setChatTitle' | 'submitCodeChange' | 'mergeChanges' | 'revertChanges' | 'readFilesAtCommit'> & ListingOverseer & Disposable
 
 export type SaveCodeOptions = {
   gadgetId: number
@@ -37,38 +32,12 @@ export type SaveResult =
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-// Hears the workspace's workpieces once over, for one gadget's head.
-class HeadReader extends RpcTarget implements WorkpiecesSubscriber {
-  #found: { commitId?: string } | undefined
-  constructor(private readonly gadgetId: number, private readonly done: (found: { commitId?: string } | undefined) => void) {
-    super()
-  }
-
-  entry(summary: WorkpieceSummary) {
-    if (summary.id === this.gadgetId && summary.type === 'gadget') this.#found = { commitId: summary.commitId }
-  }
-
-  removed() {}
-
-  ready() {
-    this.done(this.#found)
-  }
-}
-
-/** The gadget's head as it is now, read through a subscription let go of once it has said. */
+/** The gadget's head as it is now, read from the workspace's listing. */
 const readHead = async (overseer: SavingOverseer, gadgetId: number) => {
-  let heard!: (found: { commitId?: string } | undefined) => void
-  const found = new Promise<{ commitId?: string } | undefined>((resolve) => { heard = resolve })
-  const lease = overseer.subscribeToWorkpieces(new HeadReader(gadgetId, heard))
-  try {
-    // A subscription that fails says so, rather than leaving the head unheard of for ever.
-    const head = await Promise.race([found, lease.then(() => found)])
-    if (!head) throw new Error('It’s no longer there.')
-    if (!head.commitId) throw new Error('It’s still waiting in a chat. Keep that chat’s changes to edit it here.')
-    return head.commitId
-  } finally {
-    void lease.then((made) => made[Symbol.dispose](), () => {})
-  }
+  const head = await findGadget(overseer, ({ id }) => id === gadgetId)
+  if (!head) throw new Error('It’s no longer there.')
+  if (!head.commitId) throw new Error('It’s still waiting in a chat. Keep that chat’s changes to edit it here.')
+  return head.commitId
 }
 
 const beforeOf = (file: FileAtCommit): DraftBefore =>

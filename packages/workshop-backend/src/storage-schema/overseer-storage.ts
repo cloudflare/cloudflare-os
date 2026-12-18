@@ -227,6 +227,8 @@ export type BindingRecord = {
 export type GadgetRecord = {
   type: "gadget";
   id: WorkpieceId;
+  /** The gadget's id in links to it: GadgetSummary.urlId, made by newUrlId() (url-ids-kv.ts). */
+  urlId: string;
   title: string;
   created: Date;
 
@@ -1560,6 +1562,8 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       //       ActionRecord.heldForReview.
       //  12 = every connection has a creationSpec (see migrateToCreationSpecs() in
       //       overseer-migrations.ts).
+      //  13 = the workspace has a `urlId`, and every gadget a GadgetRecord.urlId (see
+      //       migrateToUrlIds() in overseer-migrations.ts).
       version: 0,
 
       // The workspace title. (Each chat, gatekeeper, and gadget has its own title, elsewhere.)
@@ -1568,6 +1572,15 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // How to draw the workspace's icon (WorkspaceMetadata.look), as someone set it. Absent until
       // someone does.
       look: <WorkspaceLook | undefined>undefined,
+
+      // The workspace's id in its address: WorkspaceMetadata.urlId, made by newUrlId()
+      // (url-ids-kv.ts) when the workspace is, or by the version-13 migration. Empty before then.
+      urlId: "",
+
+      // The url ids URL_IDS has no entry for yet: `urlId` and gadgets' (GadgetRecord.urlId), each
+      // put here in the write that makes it and taken out once its entry is written (see
+      // OverseerImpl.publishUrlIds()), so that none is lost to a restart in between.
+      unpublishedUrlIds: [] as string[],
 
       // If present, this gadget was migrated from version zero, when a workspace had only one
       // gadget. Many stored records that normally contain a `gadgetId` might be missing it; they
@@ -1782,6 +1795,11 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
           // bindingName, so two chats can each have a worktree named REPO without conflict.
           byBindingName(record: WorkpieceRecord) {
             return record.bindingName ?? null;
+          },
+          // Finds the gadget a link names (see GadgetRecord.urlId). Worktrees have no link, and
+          // gadgets stored before version 13 none until its migration gives them one.
+          byUrlId(record: WorkpieceRecord) {
+            return record.type === "gadget" ? record.urlId ?? null : null;
           }
         }
       }),

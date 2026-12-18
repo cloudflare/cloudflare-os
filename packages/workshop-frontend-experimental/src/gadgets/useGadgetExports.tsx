@@ -4,6 +4,7 @@ import type { PaneStatusProps } from '@/blocks/PaneStatus'
 import { UpdateFileDialog } from '@/blocks/UpdateFileDialog'
 import { TextField } from '@gadgets/ui'
 import type { AsideOutput } from '@/aside/asideItems'
+import { overseerFor } from '@/aside/gadgetLink'
 import { ConnectResource } from '@/connections/SetUpConnection'
 import { saveStream } from '@/files/saveStream'
 import { rememberSavedExport } from '@/prefs/savedExports'
@@ -39,24 +40,25 @@ const menuChoices = (choices: ExportChoices | undefined): MenuChoices | undefine
  * (`dialogs`).
  * Everyone it is shown to may export it, as the backend lets whoever can use it; only those who
  * may build in its workspace (`saves`) are offered saving it to their accounts, as in the old app.
+ * One come to by its link alone is exported through that link (`overseerFor`).
  */
 export const useGadgetExports = (gadget: AsideOutput | undefined, title: string, { saves }: { saves: boolean }) => {
   const { api } = useApi()
   const notice = useConnectionNotice()
-  // The API each call opens the workspace with, read when it is made.
+  // The API each call opens the workspace, or the gadget's link, with, read when it is made.
   const latestApi = useRef(api)
   latestApi.current = api
   // Likewise the preferences the file a save made is kept in, which are each connection's.
   const preferences = usePreferences()
   const latestPreferences = useRef(preferences)
   latestPreferences.current = preferences
-  const key = gadget?.type === 'gadget' ? `${gadget.workspaceId}/${gadget.workpieceId}/${gadget.chatId}/${saves}` : undefined
+  const key = gadget?.type === 'gadget' ? `${gadget.workspaceId}/${gadget.workpieceId}/${gadget.urlId ?? ''}/${gadget.chatId}/${saves}` : undefined
   const [current, setCurrent] = useState<{ key?: string; exports?: GadgetExports }>({})
   if (current.key !== key) {
     const exports = gadget && key
       ? new GadgetExports(() => {
           // Disposed by hand: `using` is not lowered for every browser this runs in.
-          const overseer = latestApi.current.openWorkspace(gadget.workspaceId)
+          const overseer = overseerFor(latestApi.current, gadget)
           const stub = overseer.getGadget(gadget.workpieceId)
           const handle: ExportGadget = {
             getExportFormats: (chatId) => stub.getExportFormats(chatId),

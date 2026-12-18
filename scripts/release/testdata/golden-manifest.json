@@ -1506,6 +1506,11 @@
           "type": "kv_namespace"
         },
         {
+          "name": "URL_IDS",
+          "namespace_id": "$KV_URL_IDS_ID",
+          "type": "kv_namespace"
+        },
+        {
           "bucket_name": "$R2_BLUEPRINT_CONTENT_NAME",
           "name": "BLUEPRINT_CONTENT",
           "type": "r2_bucket"

@@ -3,7 +3,7 @@ import type { RpcStub } from 'capnweb'
 import type { AiChatMetadata, Overseer, WorkpieceSummary, WorkpiecesSubscriber } from '@gadgets/workshop-shared/api'
 import { lossLines, readChatDeletion, type ChatDeletionLosses } from './chatDeletion'
 
-const gadget = (id: number, title: string, chatId?: number): WorkpieceSummary => ({ id, type: 'gadget', title, ...(chatId === undefined ? {} : { chatId }) })
+const gadget = (id: number, title: string, chatId?: number): WorkpieceSummary => ({ id, type: 'gadget', urlId: `url-${id}`, title, ...(chatId === undefined ? {} : { chatId }) })
 const worktree = (id: number, title: string, chatId: number): WorkpieceSummary =>
   ({ id, type: 'worktree', title, chatId, pinBase: 'a', headCommit: 'a', baseCommit: 'a' }) as unknown as WorkpieceSummary
 

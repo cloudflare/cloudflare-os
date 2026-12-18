@@ -1,4 +1,4 @@
-import { MAX_FOCUS_ANCHOR_LENGTH, type GadgetLook, type OutputSummary } from '@gadgets/workshop-shared/api'
+import { isUrlId, MAX_FOCUS_ANCHOR_LENGTH, type GadgetLook, type OutputSummary } from '@gadgets/workshop-shared/api'
 import type { ChatOutline } from '@/chat/useChatSession'
 import type { ChatAttachment, OutputFormat } from '@/chat/chatItems'
 
@@ -12,6 +12,12 @@ export type AsideOutput = {
   look?: GadgetLook
   /** The chat it is shown from: it is shown with the changes proposed there. */
   chatId?: number
+  /**
+   * Its url id (`GadgetSummary.urlId`), where it was come to by a link to it alone (see
+   * `gadgetLinkOfPath`): it is opened through that link (`openGadget`), and nothing of the rest
+   * of its workspace is opened, whatever else of it the viewer holds.
+   */
+  urlId?: string
 }
 
 /** Something that can be shown in the aside, or as a page of its own. */
@@ -140,6 +146,24 @@ export const parseItemPageId = (id: string): { workspaceId: string; ref: AsideRe
   const found = /^(.+?)-(\d+|file-.+)$/.exec(id)
   const ref = found && parseAsideRef(found[2])
   return found && ref ? { workspaceId: found[1], ref } : undefined
+}
+
+/**
+ * The gadget a link page (`/gadget/<urlId>`, the whole path) opens alone, as its link names it,
+ * at the same address in this app and the old one, which both hand it out: its url id
+ * (`GadgetSummary.urlId`, `isUrlId`), fixed for the gadget's life, which says nothing
+ * of its workspace. Nothing where the path is no link page, malformed escapes included. Only link
+ * pages take these: an item's page (`/app/`, `/library/`) takes an item's id instead.
+ */
+export const gadgetLinkOfPath = (pathname: string) => {
+  const page = /^\/gadget\/([^/]+)\/?$/.exec(pathname)
+  if (!page) return undefined
+  try {
+    const id = decodeURIComponent(page[1])
+    return isUrlId(id) ? id : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /**
