@@ -356,6 +356,7 @@ export const ConnectResource = ({
   const [frame, setFrame] = useState<{ accountId: number; frame: Frame } | { accountId: number; problem: string }>()
   const [collect, setCollect] = useState<{ collect: () => Promise<string> }>()
   const [ready, setReady] = useState(false)
+  const [readyTick, setReadyTick] = useState(0)
   const [previewUrl, setPreviewUrl] = useState<string>()
   useEffect(() => {
     if (!open || create || save || lockResourceType || !ready || !collect) {
@@ -368,7 +369,7 @@ export const ConnectResource = ({
       () => { if (current) setPreviewUrl(undefined) },
     )
     return () => { current = false }
-  }, [open, create, save, lockResourceType, ready, collect])
+  }, [open, create, save, lockResourceType, ready, readyTick, collect])
   const candidateUrl = previewUrl ?? resourceUrl
   const ownerOnlyNotice = useWorkspaceConnectWarning({
     workspaceId,
@@ -474,7 +475,10 @@ export const ConnectResource = ({
             if (flow) openConnectWindow(flow)
             return true
           }}
-          onReady={setReady}
+          onReady={(next) => {
+            setReady(next)
+            if (next) setReadyTick((tick) => tick + 1)
+          }}
           onCollect={(next) => setCollect(next && { collect: next })}
         />
       )}

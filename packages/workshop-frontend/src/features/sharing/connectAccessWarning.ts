@@ -24,6 +24,7 @@ export const useOverseerConnectWarning = ({ overseer, viewerId, enabled, ownerOn
   resourceKind?: string
 }): ConnectNotice | undefined => {
   const [notice, setNotice] = useState<ConnectNotice>()
+  const [recheck, setRecheck] = useState(0)
 
   const accountId = resource?.accountId
   const resourceUrl = resource?.resourceUrl
@@ -44,7 +45,16 @@ export const useOverseerConnectWarning = ({ overseer, viewerId, enabled, ownerOn
       () => { if (current) setNotice(undefined) },
     )
     return () => { current = false }
-  }, [overseer, viewerId, active, accountId, resourceUrl, gadgetId, serviceName, resourceKind])
+  }, [overseer, viewerId, active, accountId, resourceUrl, gadgetId, serviceName, resourceKind, recheck])
+
+  // Re-check when returning to the tab while a shareable warning is shown (e.g. after sharing in Google).
+  const hasShareAction = Boolean(active && notice?.action)
+  useEffect(() => {
+    if (!hasShareAction) return
+    const onFocus = () => setRecheck((n) => n + 1)
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [hasShareAction])
 
   const staticNotice = enabled && ownerOnly && viewerId
     ? connectNotice({ ownerOnly: true, blocked: [], unknown: [] }, viewerId, { gadget: gadgetId !== undefined, serviceName, resourceKind })

@@ -64,6 +64,7 @@ export const useWorkspaceConnectWarning = ({ workspaceId, enabled, ownerOnly, re
   const { api, user, reconnecting } = useApi()
   const viewerId = user?.id
   const [notice, setNotice] = useState<ConnectNotice>()
+  const [recheck, setRecheck] = useState(0)
 
   const accountId = resource?.accountId
   const resourceUrl = resource?.resourceUrl
@@ -81,7 +82,16 @@ export const useWorkspaceConnectWarning = ({ workspaceId, enabled, ownerOnly, re
       () => { if (current) setNotice(undefined) },
     )
     return () => { current = false }
-  }, [api, viewerId, reconnecting, workspaceId, active, accountId, resourceUrl, gadgetId, serviceName, resourceKind])
+  }, [api, viewerId, reconnecting, workspaceId, active, accountId, resourceUrl, gadgetId, serviceName, resourceKind, recheck])
+
+  // Re-check when returning to the tab while a shareable warning is shown (e.g. after sharing in Google).
+  const hasShareAction = Boolean(active && notice?.action)
+  useEffect(() => {
+    if (!hasShareAction) return
+    const onFocus = () => setRecheck((n) => n + 1)
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [hasShareAction])
 
   const staticNotice = enabled && ownerOnly && viewerId
     ? connectNotice({ ownerOnly: true, blocked: [], unknown: [] }, viewerId, { gadget: gadgetId !== undefined, serviceName, resourceKind })

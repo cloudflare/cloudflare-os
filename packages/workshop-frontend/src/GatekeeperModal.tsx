@@ -399,6 +399,7 @@ export default function GatekeeperModal({
   const [configuratorLoading, setConfiguratorLoading] = useState(false)
   const [configuratorError, setConfiguratorError] = useState<string | null>(null)
   const [configuratorSelectionReady, setConfiguratorSelectionReady] = useState<boolean | null>(null)
+  const [configuratorReadyTick, setConfiguratorReadyTick] = useState(0)
   const [dialogMinHeight, setDialogMinHeight] = useState(0)
   const headerRef = useRef<HTMLDivElement>(null)
   const footerRef = useRef<HTMLDivElement>(null)
@@ -483,7 +484,7 @@ export default function GatekeeperModal({
       () => { if (current) setPreviewResourceUrl(undefined) },
     )
     return () => { current = false }
-  }, [open, editMode, configuratorSelectionReady, configuratorFrameState])
+  }, [open, editMode, configuratorSelectionReady, configuratorReadyTick, configuratorFrameState])
   const candidateResourceUrl = previewResourceUrl ?? effectiveInitialResourceUrl
   const matchedResource = candidateResourceUrl && selectedConnection?.resources
     ? (() => {
@@ -1349,7 +1350,10 @@ export default function GatekeeperModal({
                     error={configuratorError}
                     disabled={needsAccount && !selectedAccount}
                     onCollectResourceUrlChange={handleConfiguratorCollectResourceUrlChange}
-                    onSelectionReadyChange={setConfiguratorSelectionReady}
+                    onSelectionReadyChange={(next) => {
+                      setConfiguratorSelectionReady(next)
+                      if (next) setConfiguratorReadyTick(tick => tick + 1)
+                    }}
                     onEnsureResources={configuratorFrameState
                       ? patterns => requestAccountResources(
                         authenticatedApi, toasts, configuratorFrameState.accountId, patterns)

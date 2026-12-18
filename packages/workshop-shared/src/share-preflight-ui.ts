@@ -48,7 +48,7 @@ const STATUS_ORDER: Record<PreflightResourceStatus, number> = {
   unknown: 2,
 }
 
-const safeShareUrl = (url: string | undefined): string | undefined => {
+export const safeShareUrl = (url: string | undefined): string | undefined => {
   if (!url) return undefined
   try {
     const parsed = new URL(url)

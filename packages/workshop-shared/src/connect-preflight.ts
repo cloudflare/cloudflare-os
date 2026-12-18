@@ -1,5 +1,6 @@
 import type { RpcStub } from 'capnweb'
 import type { Overseer, PreflightConnectOptions, PreflightConnectResult } from './api.js'
+import { safeShareUrl } from './share-preflight-ui.js'
 
 export type { PreflightConnectResult }
 
@@ -74,11 +75,12 @@ export const connectNotice = (
     : result.blocked.length === 1
       ? names[0]!
       : 'They'
+  const shareUrl = safeShareUrl(result.shareUrl)
   return {
     title: `${subject} can’t open this ${resourceNoun(resourceKind)}`,
     description: `${pronoun} won’t be able to ${gadget ? 'use this gadget live' : 'open this workspace'} until it’s shared.`,
-    ...(result.shareUrl
-      ? { action: { label: serviceName ? `Share in ${serviceName}` : 'Share', url: result.shareUrl } }
+    ...(shareUrl
+      ? { action: { label: serviceName ? `Share in ${serviceName}` : 'Share', url: shareUrl } }
       : {}),
   }
 }

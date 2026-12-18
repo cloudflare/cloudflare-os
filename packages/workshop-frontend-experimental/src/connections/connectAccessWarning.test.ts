@@ -48,6 +48,17 @@ describe('connectAccessWarning', () => {
       action: { label: 'Share in Google', url: shareUrl },
     })
   })
+
+  it('drops non-http(s) shareUrl values from the action button', () => {
+    expect(connectNotice(
+      { ownerOnly: false, blocked: [profile('bob', 'Bob')], unknown: [], shareUrl: 'javascript:alert(1)' },
+      'ada',
+      { serviceName: 'Google', resourceKind: 'Google Sheet' },
+    )).toEqual({
+      title: 'Bob can’t open this sheet',
+      description: 'Bob won’t be able to open this workspace until it’s shared.',
+    })
+  })
 })
 
 const overseerAnswering = (result: PreflightConnectResult) => {
