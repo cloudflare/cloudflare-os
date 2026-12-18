@@ -929,18 +929,27 @@ describe("a grant given with a feedback report", () => {
         .toStrictEqual({ id: grant.id, scope: "workspace", expiresAt: grant.expiresAt });
 
     // It is still owed, and the alarm is set to tell it again.
-    expect(ws.impl.storage.ownerAdminGrantGiver.get()).toBe(OWNER.id);
+    expect(ws.impl.storage.owedGrantEnd.get()).toMatchObject({ owner: OWNER.id, grant: { id: grant.id } });
     expect(await ws.state.storage.getAlarm()).not.toBeNull();
     store.fail.noteGrant = 1;
     await expect(ws.impl.deliverGrantEnd()).rejects.toThrow();
-    expect(ws.impl.storage.ownerAdminGrantGiver.get()).toBe(OWNER.id);
+    expect(ws.impl.storage.owedGrantEnd.get()).toMatchObject({ owner: OWNER.id, grant: { id: grant.id } });
+
+    // A grant its new owner gives meanwhile leaves the end of the earlier one owed.
+    {
+      using notifyClosed = new NativeRpcStub<() => void>(() => {});
+      using client = await ws.instance.open(userIdOf(BOB.id), BOB.id, notifyClosed);
+      store.fail.noteGrant = 1;
+      expect((await client.grantAdminAccess()).id).not.toBe(grant.id);
+    }
+    expect(ws.impl.storage.owedGrantEnd.get()).toMatchObject({ owner: OWNER.id, grant: { id: grant.id } });
 
     // The alarm's next try reaches the store, which hears it under the owner it knows the grant by.
     await ws.impl.runAlarmTasks();
     expect(await store.shown(reportId)).toStrictEqual({
-      id: grant.id, scope: "workspace", expiresAt: grant.expiresAt, endedAt: ownGrant(ws)!.revokedAt,
+      id: grant.id, scope: "workspace", expiresAt: grant.expiresAt, endedAt: expect.any(Date),
     });
-    expect(ws.impl.storage.ownerAdminGrantGiver.get()).toBeNull();
+    expect(ws.impl.storage.owedGrantEnd.get()).toBeNull();
     let told = store.calls.length;
     await ws.impl.deliverGrantEnd();
     expect(store.calls).toHaveLength(told);
@@ -985,7 +994,7 @@ describe("a grant given with a feedback report", () => {
     let told = store.calls.length;
     await ws.impl.deliverGrantEnd();
     expect(store.calls).toHaveLength(told);
-    expect(ws.impl.storage.ownerAdminGrantGiver.get()).toBeNull();
+    expect(ws.impl.storage.owedGrantEnd.get()).toBeNull();
   }));
 
   it("renews the live grant for a second report, which then shows it too, and keeps it as the last",

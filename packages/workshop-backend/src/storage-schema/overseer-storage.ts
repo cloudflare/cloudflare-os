@@ -1625,11 +1625,12 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // where such a spawner runs on the owner's.
       legacySpawnerUserId: <string | null>null,
 
-      // The profile id of the owner whose grant `ownerAdminGrant` was, while the feedback reports
-      // are still owed the end a transfer of the workspace gave it: they know the grant under that
-      // owner, so its end is told to them under it (see OverseerImpl.deliverGrantEnd()). Null once
-      // they have it, the grant has run out, or the next grant replaces it.
-      ownerAdminGrantGiver: <string | null>null,
+      // The grant of the workspace's own that a transfer of the workspace ended, with the profile
+      // id of the owner it was given under, while the feedback reports are still owed that end:
+      // they know the grant under that owner, so its end is told to them under it (see
+      // OverseerImpl.deliverGrantEnd()). Kept apart from `ownerAdminGrant`, which the next grant
+      // replaces. Null once they have it or the grant has run out.
+      owedGrantEnd: <{owner: string; grant: AdminAccessGrant} | null>null,
 
       // A random string, created on the workspace's first agent turn, that leads the
       // project-specific part of the agent's system prompt, so nobody without that prompt can

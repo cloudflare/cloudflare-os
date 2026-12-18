@@ -705,11 +705,23 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
   // crypto.randomUUID()s, so a string of any other length names none, and is never used as a
   // storage key.
   #storedContentRequest(id: string, transfer?: boolean): AdminContentRequest {
-    let request = id.length === 36 ? this.storage.contentAccessRequests.get(id) : undefined;
+    let request = this.#findRequest(id);
     if (!request || (transfer !== undefined && (request.transfer !== undefined) !== transfer)) {
       throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotFound);
     }
     return request;
+  }
+
+  // Where requests of `request`'s kind are stored: transfers apart from content requests (see
+  // `transferRequests`).
+  #requestsLike({transfer}: AdminContentRequest) {
+    return transfer ? this.storage.transferRequests : this.storage.contentAccessRequests;
+  }
+
+  // The request stored under `id`, of either kind.
+  #findRequest(id: string): AdminContentRequest | undefined {
+    if (id.length !== 36) return undefined;
+    return this.storage.contentAccessRequests.get(id) ?? this.storage.transferRequests.get(id);
   }
 
   // Appends `actor`'s step `method` of `request` to the deployment-wide audit log. Throws when it
@@ -730,7 +742,9 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
   // #sweepContentRequest()). Returns those still stored, as they now stand: one read of them all.
   #sweepContentRequests(): AdminContentRequest[] {
     let now = Date.now();
-    return [...this.storage.contentAccessRequests.list()].flatMap(request => {
+    let stored =
+        [...this.storage.contentAccessRequests.list(), ...this.storage.transferRequests.list()];
+    return stored.flatMap(request => {
       let swept = this.#sweepContentRequest(request, now);
       return swept ? [swept] : [];
     });
@@ -761,8 +775,8 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
     } else if (resolvedAt + RESOLVED_CONTENT_REQUEST_KEPT_MS <= now) {
       swept = undefined;
     }
-    if (swept === undefined) this.storage.contentAccessRequests.delete(request.id);
-    else if (swept !== request) this.storage.contentAccessRequests.put(swept);
+    if (swept === undefined) this.#requestsLike(request).delete(request.id);
+    else if (swept !== request) this.#requestsLike(request).put(swept);
     return swept;
   }
 
@@ -784,7 +798,7 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
       }
       await this.#recordContentRequest(request,
           request.transfer ? "requestOwnershipTransfer" : "requestContentAccess", actor);
-      this.storage.contentAccessRequests.put(request);
+      this.#requestsLike(request).put(request);
     });
   }
 
@@ -799,7 +813,7 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
       } else {
         // Each id is read and swept alone, so a page's lookup costs a read per id, not the backlog.
         requests = [...new Set(query.ids)].flatMap(id => {
-          let stored = id.length === 36 ? this.storage.contentAccessRequests.get(id) : undefined;
+          let stored = this.#findRequest(id);
           let swept = stored && this.#sweepContentRequest(stored, now);
           return swept ? [swept] : [];
         });
@@ -860,7 +874,7 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
       }
       let approved: AdminContentRequest =
           { ...request, state: "approved", resolvedBy: actor.admin, resolvedAt: new Date() };
-      this.storage.contentAccessRequests.put(approved);
+      this.#requestsLike(approved).put(approved);
       return approved;
     });
   }
@@ -883,14 +897,14 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
         let { error: _lost, ...claimed } = request;
         let confirmed = answered({ ...claimed, state: "approved" });
         if (!confirmed) return request;
-        this.storage.contentAccessRequests.put(confirmed);
+        this.#requestsLike(confirmed).put(confirmed);
         return confirmed;
       }
       if (!awaitsWorkspace(request)) return request;
       let settled: AdminContentRequest = answered(request) ?? { ...request, state: "failed",
           error: cutAdminAuditText("error" in result ? result.error : "The workspace's answer " +
               "was not one to this kind of request.", MAX_ADMIN_AUDIT_ARG_LENGTH) };
-      this.storage.contentAccessRequests.put(settled);
+      this.#requestsLike(settled).put(settled);
       return settled;
     });
   }
@@ -909,7 +923,7 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
           transfer ? "denyOwnershipTransfer" : "denyContentAccess", actor);
       // Under the tail nothing else can have moved the request while its record was appended, so
       // it is not read again.
-      this.storage.contentAccessRequests.put(
+      this.#requestsLike(request).put(
           { ...request, state: "denied", resolvedBy: actor.admin, resolvedAt: new Date() });
     });
   }
