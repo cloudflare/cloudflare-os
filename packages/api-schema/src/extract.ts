@@ -1010,9 +1010,10 @@ class Facts {
    * is read from their syntax, where it holds its links as written: the checker gives `{@link
    * Result.id | the id}` as `the id`. A member with no comment of its own, or no tags, or one tagged
    * `@inheritDoc`, takes its base type's member's before its own, which the checker does only for a
-   * comment, and only through `extends`.
+   * comment, and only through `extends`. A base member whose docs are being read below on `path`
+   * (a class can implement an interface that extends it) has none.
    */
-  *#docsOf(symbol: Symbol): APIRequestGenerator<SymbolDocs> {
+  *#docsOf(symbol: Symbol, path: ReadonlySet<number> = new Set()): APIRequestGenerator<SymbolDocs> {
     const known = this.#docs.get(symbol.id);
     if (known) return known;
     const declarations = symbol.declarations.filter((d) => !LIB_FILE.test(d.path) && !this.#isRuntime(d));
@@ -1033,6 +1034,8 @@ class Facts {
     let comment = ownComment;
     let tags = ownTags;
     if (inheritComment || inheritTags) {
+      const below = new Set([...path, symbol.id]);
+      const docsOf = (base: Symbol) => below.has(base.id) ? given(NO_DOCS) : this.#docsOf(base, below);
       // As tsc's language service: per declaration, the first base member not taken already, and
       // for tags, the first declared once.
       const commentBases = new Set<number>();
@@ -1041,14 +1044,14 @@ class Facts {
         const commentBase = inheritComment ? bases.find((base) => !commentBases.has(base.id)) : undefined;
         if (commentBase) {
           commentBases.add(commentBase.id);
-          const inherited = (yield* this.#docsOf(commentBase)).comment;
+          const inherited = (yield* docsOf(commentBase)).comment;
           if (inherited) comment = comment ? `${inherited}\n${comment}` : inherited;
         }
         for (const base of inheritTags ? bases : []) {
           if (tagBases.has(base.id)) continue;
           tagBases.add(base.id);
           if (base.declarations.length !== 1) continue;
-          tags = [...(yield* this.#docsOf(base)).tags, ...tags];
+          tags = [...(yield* docsOf(base)).tags, ...tags];
           break;
         }
       }
@@ -1118,6 +1121,8 @@ function baseTypeNodes(member: Node): Node[] {
 function* given<T>(value: T): Generator<never, T, unknown> {
   return value;
 }
+
+const NO_DOCS: SymbolDocs = { comment: "", tags: [] };
 
 /** The tag asking for a base type's docs as well as a member's own. */
 const INHERIT_DOC = new Set(["inheritDoc", "inheritdoc"]);

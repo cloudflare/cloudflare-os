@@ -422,6 +422,17 @@ export class Impl extends Root implements Base {
     expect(shapes.Labelled).toMatchObject({ propertyDocs: { label: { doc: "The label.\n@secret" } } });
   });
 
+  test("a member that is its own base, through an interface extending the class that implements it, inherits nothing", () => {
+    const { services } = extract(`export class Api implements Contract {
+  ping(): void {}
+  /** Mine. */
+  pong(): void {}
+}
+interface Contract extends Api {}
+`);
+    expect(services.Api!.methods.map((method) => [method.name, method.doc])).toEqual([["ping", ""], ["pong", "Mine."]]);
+  });
+
   test("a non-method member is a property, an optional method still a method", () => {
     const { services } = extract(`export interface Sub { ping(): void; }
 export interface Api { a(): void; b?(): void; readonly c: string; d?: Sub | null; get e(): number; }
