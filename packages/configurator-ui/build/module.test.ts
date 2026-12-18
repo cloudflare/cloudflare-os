@@ -1,8 +1,10 @@
+import { join, relative } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { transpileConfiguratorModule } from "./module.ts";
 
-const options = { fileName: "test-ui.tsx", sourceBase: "app:///gatekeeper/test/configurator", frontendReporting: false };
+const options = { path: "test-ui.tsx", sourceBase: "app:///gatekeeper/test/configurator", frontendReporting: false };
 
 describe("transpileConfiguratorModule", () => {
   it("defines the module's default export, with JSX through the runtime's globals", () => {
@@ -31,6 +33,17 @@ describe("transpileConfiguratorModule", () => {
     runInNewContext(script, frameGlobal);
     expect((frameGlobal.__gadgetsConfiguratorModule as () => unknown)())
       .toEqual({ placeholder: "Search…", icon: "📁" });
+  });
+
+  it("names the file a syntax error is in by its path", () => {
+    const path = join(import.meta.dirname, "broken-ui.tsx");
+    let message = "";
+    try {
+      transpileConfiguratorModule("export default {\n  render: () => <div>,\n};\n", { ...options, path });
+    } catch (error) {
+      message = stripVTControlCharacters(String(error));
+    }
+    expect(message).toContain(`${relative(process.cwd(), path)}:2:`);
   });
 
   // The module runs alone in the frame: anything it imports besides the runtime would not resolve.

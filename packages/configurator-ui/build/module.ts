@@ -1,3 +1,4 @@
+import { basename, resolve } from "node:path";
 import { typescriptApi } from "@gadgets/scripts/typescript-api";
 import { formatDiagnosticsWithColorAndContext, JsxEmit, ModuleKind, ScriptTarget } from "typescript/sync";
 import { CONFIGURATOR_MODULE_GLOBAL } from "../src/runtime/moduleGlobal.ts";
@@ -13,8 +14,8 @@ export type ConfiguratorModule = {
 
 /** How to transpile a {@link ConfiguratorModule}. */
 export type ConfiguratorModuleOptions = {
-  /** The `.tsx` file's name, which diagnostics and the source map refer to. */
-  fileName: string;
+  /** The `.tsx` file's path, which diagnostics name; its base name names the module and its source map's source. */
+  path: string;
   /** Where the module and its original source are named in stack traces. */
   sourceBase: string;
   /** Whether the deployment collects frontend errors, which adds a source map. */
@@ -57,8 +58,9 @@ const MODULE_SCRIPT_LINE_OFFSET = 1;
  */
 export const transpileConfiguratorModule = (
   source: string,
-  { fileName, sourceBase, frontendReporting }: ConfiguratorModuleOptions,
+  { path, sourceBase, frontendReporting }: ConfiguratorModuleOptions,
 ): ConfiguratorModule => {
+  const fileName = basename(path);
   const api = typescriptApi();
   const output = api.transpileModule(source, {
     compilerOptions: {
@@ -71,7 +73,8 @@ export const transpileConfiguratorModule = (
       sourceMap: frontendReporting,
       inlineSources: frontendReporting,
     },
-    fileName,
+    // Absolute, since the compiler takes a bare name to be at the file system's root.
+    fileName: resolve(path),
     reportDiagnostics: true,
   });
   if (output.diagnostics?.length) {
