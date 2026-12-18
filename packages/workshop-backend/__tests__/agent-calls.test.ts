@@ -717,6 +717,74 @@ describe("durable agent calls", () => {
     expect(() => impl.restore(params)).toThrow(/chat has been deleted/);
   }));
 
+  it("stop() drops queued calls even mid-drain so the agent does not start, keeping the chat",
+      () => freshImpl(async impl => {
+    impl.ownerId = OWNER_USER_ID;
+    fakeUsers(impl);
+    let started = false;
+    impl.startAgent = () => { started = true; };
+    let binding = await spawnerBinding(impl);
+
+    using spawned = await binding.spawnAgent("Review", SPAWNER_TYPES);
+    let [meta] = [...impl.storage.chatMeta.list()];
+
+    // Gate getChatContext after spawnAgent so drainPendingAgentCalls pauses mid-drain.
+    let release = gatedFakeUsers(impl);
+    await impl.deliverAgentCallback(meta.id, "review", [1], OWNER_USER_ID, "m");
+    expect([...impl.storage.pendingAgentCalls.list()]).toHaveLength(1);
+
+    let stopPromise = spawned.stop();
+    // Wait until the RPC reaches stopSpawnedAgent() and clears pendingAgentCalls before releasing
+    // the in-flight drain.
+    while ([...impl.storage.pendingAgentCalls.list()].length > 0) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    release();
+    await stopPromise;
+    expect([...impl.storage.pendingAgentCalls.list()]).toEqual([]);
+    expect(started).toBe(false);
+    expect(messages(impl)).toEqual([]);
+    expect(await spawned.getChatToken()).toBe(meta.chatToken);
+  }));
+
+  it("stop() aborts a running turn with a gadget reason and is idempotent when idle or deleted",
+      () => freshImpl(async impl => {
+    impl.ownerId = OWNER_USER_ID;
+    fakeUsers(impl);
+    let binding = await spawnerBinding(impl);
+
+    using spawned = await binding.spawnAgent("Review", SPAWNER_TYPES);
+    let [meta] = [...impl.storage.chatMeta.list()];
+
+    // Idempotent when already idle.
+    await spawned.stop();
+
+    // Simulate a running turn + a queued call that must not restart it.
+    meta.activeAgent = MODEL;
+    impl.storage.chatMeta.put(meta);
+    impl.storage.pendingAgentCalls.put({
+      chatId: meta.id, callId: 0, methodName: "review", args: [2], argsSummary: "[2]",
+      initiatorUserId: OWNER_USER_ID, initiatorModelId: "m",
+    });
+    let cancelArgs: unknown[] = [];
+    let origCancel = impl.cancelAgent.bind(impl);
+    impl.cancelAgent = (chatId: number, reason?: string) => {
+      cancelArgs.push([chatId, reason]);
+      origCancel(chatId, reason);
+    };
+    impl.startAgent = () => { throw new Error("must not restart"); };
+
+    await spawned.stop();
+    expect(cancelArgs).toEqual([[meta.id, "Agent stopped by gadget."]]);
+    expect(impl.storage.chatMeta.get(meta.id).activeAgent).toBeUndefined();
+    expect([...impl.storage.pendingAgentCalls.list()]).toEqual([]);
+
+    // Idempotent even after the chat is deleted.
+    impl.storage.chatMeta.delete(meta.id);
+    impl.storage.chatContext.delete(meta.id);
+    await spawned.stop();
+  }));
+
   it("calls recorded before a restart are delivered when the DO is next constructed", async () => {
     let name = `agent-calls-restart-${++doCounter}`;
     let userId!: string;

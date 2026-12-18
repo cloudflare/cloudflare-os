@@ -10618,7 +10618,7 @@ class OverseerImpl implements AgentHooks {
 
   // Stops the chat's running agent. Its queued steers are dropped: the client that stops puts them
   // in its draft (see Overseer.stopAgent).
-  cancelAgent(chatId: number) {
+  cancelAgent(chatId: number, reason = "User requested to stop agent.") {
     let meta = this.storage.chatMeta.get(chatId);
     if (meta?.queuedSteers) {
       delete meta.queuedSteers;
@@ -10636,7 +10636,7 @@ class OverseerImpl implements AgentHooks {
     if (author) this.addChatMessages(chatId, author, [{type: "agentNudge"}]);
     let ctx = this.#liveChats.get(chatId);
     if (ctx) {
-      ctx.cancelController.abort(new Error("User requested to stop agent."));
+      ctx.cancelController.abort(new Error(reason));
     }
     // A retryable lookup has already released its task to the alarm, so no finally is left to
     // clear the busy marker. Stop must finish that handoff synchronously too.
@@ -10650,6 +10650,23 @@ class OverseerImpl implements AgentHooks {
       this.#updateAlarm();
       this.#finishAgentTurn(chatId);
     }
+  }
+
+  // Stops a spawned agent chat from a gadget holding its SpawnedAgent handle: drops any queued
+  // calls not yet delivered (before cancelling, so the turn's teardown does not drain them into a
+  // fresh turn), cancels any running turn, and waits until the chat is idle. Idempotent if the
+  // chat is already idle or has been deleted.
+  async stopSpawnedAgent(chatId: number): Promise<void> {
+    for (let call of Array.from(this.storage.pendingAgentCalls.list(
+        {prefix: chatKeyPrefix(chatId)}))) {
+      this.storage.pendingAgentCalls.deleteRecord(call);
+    }
+    if (!this.storage.chatMeta.get(chatId)) {
+      this.#updateAlarm();
+      return;
+    }
+    this.cancelAgent(chatId, "Agent stopped by gadget.");
+    await this.waitForAgentIdle(chatId);
   }
 
   // AgentHooks.takeSteers: logs each queued steer at the step boundary where the agent reads it,
@@ -11313,14 +11330,17 @@ class OverseerImpl implements AgentHooks {
       if (!meta) return;  // deleted meanwhile; deleteChat removed the calls too
       if (meta.activeAgent) return;
 
+      let pending = Array.from(this.storage.pendingAgentCalls.list(
+          {prefix: chatKeyPrefix(chatId)}));
+      if (pending.length === 0) return;  // cleared while awaiting getChatContext (e.g. stop())
+
       // Move every recorded call into the chat log. No awaits from here to the turn start, so a
       // crash cannot leave a call half-delivered, and a call recorded after this point waits for
       // the turn to end. Each call's arguments get an env name, unique in the chat's scope as of
       // this point in the log, stamped on the message like capsule binding names are.
       let initiatorUserId = first.initiatorUserId;
       let taken = this.chatScopeNames(chatId);
-      for (let call of Array.from(this.storage.pendingAgentCalls.list(
-          {prefix: chatKeyPrefix(chatId)}))) {
+      for (let call of pending) {
         let sequence = this.nextChatSequence(chatId);
         let bindingName = callArgsBindingName(call.methodName, name => taken.has(name));
         taken.add(bindingName);
@@ -19765,6 +19785,10 @@ class SpawnedAgentImpl extends NativeRpcTarget implements SpawnedAgent {
   getChatToken(): string {
     // Every chat spawnAgent() creates has one.
     return this.impl.getChatMetaOrThrow(this.agent.chatId).chatToken!;
+  }
+
+  async stop(): Promise<void> {
+    await this.impl.stopSpawnedAgent(this.agent.chatId);
   }
 }
 

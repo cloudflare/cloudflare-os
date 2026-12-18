@@ -73,6 +73,16 @@ export interface SpawnedAgent extends RpcTarget {
    * `main(gadget, host)`).
    */
   getChatToken(): string;
+
+  /**
+   * Stops the agent if it is currently running and discards any calls queued for it that have not
+   * yet been delivered. Resolves once the agent is idle.
+   *
+   * Idempotent: a no-op if the agent is already idle or its chat has been deleted. Does not delete
+   * the chat, so its history remains viewable via `getChatToken()` and further calls on
+   * `getAgent()` can still start a new turn.
+   */
+  stop(): Promise<void>;
 }
 
 export type SpawnCallableOptions = {
