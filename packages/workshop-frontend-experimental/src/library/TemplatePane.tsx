@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { useNavigate, useRouter } from '@tanstack/react-router'
+import { formatAsideRef } from '@/aside/asideItems'
 import { useConnections } from '@/connections/useConnections'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
@@ -37,6 +39,8 @@ export type TemplatePaneProps = {
  */
 export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack, onMade }: TemplatePaneProps) => {
   const { state, setStars } = useTemplates()
+  const navigate = useNavigate()
+  const router = useRouter()
   const { state: connections } = useConnections()
   const connection = useConnectionNotice()
   const [using, setUsing] = useState(false)
@@ -52,7 +56,20 @@ export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack,
   const hold = listed && templateHold(listed)
   const madeIn = hold?.kind === 'workspace' ? hold.workspaceId : undefined
   // The gadget it was made from, whose connections it says something of. One made before that was recorded names none.
-  const madeFrom = listed?.source?.type === 'workspace' ? listed.source.gadgetId : undefined
+  const source = listed?.source?.type === 'workspace' ? listed.source : undefined
+  const madeFrom = source?.gadgetId
+  // Where it was made, named on its page and gone to from there, with the gadget it was made from
+  // open beside, where that is known.
+  const madeInPage = (workspaceId: string) => ({
+    to: '/workspace/$workspaceId',
+    params: { workspaceId },
+    search: { open: madeFrom === undefined ? undefined : formatAsideRef({ kind: 'output', workpieceId: madeFrom }) },
+  } as const)
+  const madeInLink = source && {
+    title: source.workspaceTitle,
+    href: router.buildLocation(madeInPage(source.workspaceId)).href,
+    onOpen: () => void navigate(madeInPage(source.workspaceId)),
+  }
   // Deleted, or taken out of the library, there is nothing here to show: back to the templates.
   const owner = useTemplateOwner(madeIn, { onRemoved: onBack })
   // Someone else's that the user saved, as by starring it, is theirs to take out again. One the
@@ -85,6 +102,7 @@ export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack,
         }}
         connected={connected}
         owner={hold && {
+          madeIn: madeInLink,
           onEdit: madeIn ? (edits) => owner.edit(templateId, edits, madeFrom) : undefined,
           prepareScreenshot: templateScreenshot,
           readConnections: madeIn && madeFrom !== undefined ? () => templateStore.connections({ workspaceId: madeIn, workpieceId: madeFrom }) : undefined,

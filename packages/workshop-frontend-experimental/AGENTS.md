@@ -1103,6 +1103,9 @@ offered only where `isBlueprintFeatured()` says it can be; the templates are rea
 changed, as the featured are the organization's own. A template of the user's with no workspace
 to change it from (`templateHold`: one whose workspace is gone, which the page says, or one they
 uploaded) has Delete alone, which takes it out of their account (`deleteOrphanedBlueprint()`).
+One of theirs whose workspace is there names it under its title, "Made in" it, a link to it with
+the gadget it was made from open beside (`BlueprintSource`, `formatAsideRef`): the way back the old
+Workshop's more menu had, and what tells apart two of the same name, as demos often are.
 Starring someone else's saves it to the user's library (`setBlueprintPinned()` does), where it
 stays once unstarred, so the more menu of one they saved (`Template.saved`, and not one the
 organization features, which is listed either way) ends in Remove from library
