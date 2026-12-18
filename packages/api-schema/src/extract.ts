@@ -13,14 +13,15 @@
 //
 // The compiler is TypeScript's own (tsgo) through its API (`typescript/sync`), which serves the
 // program and its checker from a child process: every query is a round trip, so the walk reads the
-// checker's answers through `Facts`, which fetches them ahead in batches, and asks for a
-// declaration's syntax only where its kind and file do not settle the question.
+// checker's answers through `Facts`, which fetches them ahead in batches. The API's own docs are read
+// from its declarations' syntax, which holds their links as written.
 
 import { dirname, resolve } from "node:path";
 import { serverFS } from "typescript/fs";
 import {
-  canHaveModifiers, isArrayLiteralExpression, isIdentifier, isJSDocParameterTag, isJSDocText, isNewExpression,
-  isNumericLiteral, isParameterDeclaration, isVariableDeclaration, type JSDocComment, type Node, type NodeArray,
+  canHaveModifiers, isArrayLiteralExpression, isClassLikeDeclaration, isConstructorDeclaration, isIdentifier,
+  isInterfaceDeclaration, isJSDocParameterTag, isJSDocText, isNewExpression, isNumericLiteral, isParameterDeclaration,
+  isVariableDeclaration, type JSDocComment, type Node, type NodeArray,
   type NumericLiteral, SyntaxKind,
 } from "typescript/ast";
 import {
@@ -1001,36 +1002,86 @@ class Facts {
 
   *#fetchDocs(symbols: readonly Symbol[]): APIRequestGenerator<void> {
     const wanted = symbols.filter((symbol) => !this.#docs.has(symbol.id) && this.#start(`docs:${symbol.id}`));
-    yield* all(...wanted.map((symbol) => this.#fetchDoc(symbol)));
+    yield* all(...wanted.map((symbol) => this.#docsOf(symbol)));
   }
 
   /**
-   * The symbol's docs. The checker gives a link as plain text (`{@link Result.id | the id}` as `the
-   * id`), so a comment the API's own declarations carry is read from their syntax, where it holds its
-   * links as written.
+   * A symbol's docs, as tsc's language service gives them. A comment the API's own declarations carry
+   * is read from their syntax, where it holds its links as written: the checker gives `{@link
+   * Result.id | the id}` as `the id`. A member with no comment of its own, or no tags, or one tagged
+   * `@inheritDoc`, takes its base type's member's before its own, which the checker does only for a
+   * comment, and only through `extends`.
    */
-  *#fetchDoc(symbol: Symbol): APIRequestGenerator<void> {
-    const [comment, tags] = yield* all(symbol.getDocumentationComment.gen(this.#checker), symbol.getJsDocTags.gen(this.#checker));
-    const own = comment ? symbol.declarations.filter((d) => !LIB_FILE.test(d.path) && !this.#isRuntime(d)) : [];
-    const declarations = yield* all(...own.map((declaration) => declaration.resolve.gen(this.#project)));
-    this.#docs.set(symbol.id, { comment: linkedComment(declarations) ?? comment, tags });
+  *#docsOf(symbol: Symbol): APIRequestGenerator<SymbolDocs> {
+    const known = this.#docs.get(symbol.id);
+    if (known) return known;
+    const declarations = symbol.declarations.filter((d) => !LIB_FILE.test(d.path) && !this.#isRuntime(d));
+    if (!declarations.length) {
+      const [comment, tags] = yield* all(symbol.getDocumentationComment.gen(this.#checker), symbol.getJsDocTags.gen(this.#checker));
+      const docs = { comment, tags };
+      this.#docs.set(symbol.id, docs);
+      return docs;
+    }
+    const [nodes, ownTags] = yield* all(
+      all(...declarations.map((declaration) => declaration.resolve.gen(this.#project))),
+      symbol.getJsDocTags.gen(this.#checker),
+    );
+    const ownComment = commentOf(nodes);
+    const inheritDoc = ownTags.some((tag) => INHERIT_DOC.has(tag.name));
+    const inheritComment = !ownComment || inheritDoc;
+    const inheritTags = ownTags.length === 0 || inheritDoc;
+    let comment = ownComment;
+    let tags = ownTags;
+    if (inheritComment || inheritTags) {
+      // As tsc's language service: per declaration, the first base member not taken already, and
+      // for tags, the first declared once.
+      const commentBases = new Set<number>();
+      const tagBases = new Set<number>();
+      for (const bases of yield* this.#basesOf(symbol.name, nodes)) {
+        const commentBase = inheritComment ? bases.find((base) => !commentBases.has(base.id)) : undefined;
+        if (commentBase) {
+          commentBases.add(commentBase.id);
+          const inherited = (yield* this.#docsOf(commentBase)).comment;
+          if (inherited) comment = comment ? `${inherited}\n${comment}` : inherited;
+        }
+        for (const base of inheritTags ? bases : []) {
+          if (tagBases.has(base.id)) continue;
+          tagBases.add(base.id);
+          if (base.declarations.length !== 1) continue;
+          tags = [...(yield* this.#docsOf(base)).tags, ...tags];
+          break;
+        }
+      }
+    }
+    const docs = { comment, tags };
+    this.#docs.set(symbol.id, docs);
+    return docs;
+  }
+
+  /**
+   * For each of a member's declarations, the members named `name` of the types its class or
+   * interface extends or implements, in the order written.
+   */
+  *#basesOf(name: string, declarations: readonly (Node | undefined)[]): APIRequestGenerator<Symbol[][]> {
+    const nodes = declarations.map((declaration) => declaration ? baseTypeNodes(declaration) : []);
+    const types = nodes.some((list) => list.length) ? yield* this.#checker.getTypeAtLocation.gen(nodes.flat()) : [];
+    const members = yield* all(...types.map((type) => this.#checker.getPropertyOfType.gen(type, name)));
+    let next = 0;
+    return nodes.map((list) => members.slice(next, next += list.length).filter((member) => member !== undefined));
   }
 }
 
 /**
- * The comment the declarations carry, its links (`{@link}`, `{@linkcode}`, `{@linkplain}`) as written,
- * or undefined when it has none: the checker's then reads the same, and covers a comment inherited
- * from a base type, which the declarations do not carry.
+ * The comment the declarations carry, each distinct one on its own line, its links (`{@link}`,
+ * `{@linkcode}`, `{@linkplain}`) as written.
  */
-function linkedComment(declarations: readonly (Node | undefined)[]): string | undefined {
+function commentOf(declarations: readonly (Node | undefined)[]): string {
   const parts: string[] = [];
-  let linked = false;
   for (const comment of declarations.flatMap((declaration) => declaration ? ownComments(declaration) : [])) {
-    linked ||= !comment.every(isJSDocText);
     const text = comment.map((part) => isJSDocText(part) ? part.text : part.getText()).join("");
     if (text && !parts.includes(text)) parts.push(text);
   }
-  return linked ? parts.join("\n") : undefined;
+  return parts.join("\n");
 }
 
 /**
@@ -1048,11 +1099,28 @@ function ownComments(declaration: Node): NodeArray<JSDocComment>[] {
   return comments;
 }
 
+/**
+ * The types an instance member's class or interface extends or implements, in order, as written; none
+ * for a static member, which a base's instance type does not hold.
+ */
+function baseTypeNodes(member: Node): Node[] {
+  if (canHaveModifiers(member) && member.getModifiers()?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword)) {
+    return [];
+  }
+  // A constructor's parameter declares a property of the constructor's class.
+  const container = isConstructorDeclaration(member.parent) ? member.parent.parent : member.parent;
+  if (!isInterfaceDeclaration(container) && !isClassLikeDeclaration(container)) return [];
+  return (container.heritageClauses ?? []).flatMap((clause) => [...clause.types]);
+}
+
 /** A step that asks nothing and answers `value`. */
 // eslint-disable-next-line require-yield -- it answers without a round trip.
 function* given<T>(value: T): Generator<never, T, unknown> {
   return value;
 }
+
+/** The tag asking for a base type's docs as well as a member's own. */
+const INHERIT_DOC = new Set(["inheritDoc", "inheritdoc"]);
 
 /** TypeScript's own declaration files. */
 const LIB_FILE = /[\\/]lib\.[\w.-]+\.d\.ts$/;

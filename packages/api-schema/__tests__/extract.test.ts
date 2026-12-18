@@ -320,6 +320,108 @@ describe("members, tags and streams", () => {
     return extractSchema({ entry, compilerOptions: STRICT, entryName: "Api", constants: [] });
   };
 
+  // As tsc's language service gives them: the checker inherits only a comment, and only through `extends`.
+  test("a member without a comment or tags of its own, or tagged @inheritDoc, takes its base member's", () => {
+    const { services, shapes } = extract(`interface Base {
+  /**
+   * Replaces it.
+   * @mutates
+   */
+  replace(): void;
+  /** Reads. @deprecated use other */
+  read(): void;
+  /** Base tagged. @mutates */
+  tagged(): void;
+  /** Base inherit. @secret */
+  inherit(): void;
+}
+interface Other {
+  /** From other. @secret */
+  replace(): void;
+  /** Only other. @mutates */
+  other(): void;
+}
+interface Mid extends Base { replace(): void; }
+interface Overloaded {
+  /** One way. @mutates */
+  pick(by: string): void;
+  /** Another. */
+  pick(by: number): void;
+}
+interface Single {
+  /** Single pick. @secret */
+  pick(by: string | number): void;
+}
+interface Named {
+  /** The name. @secret */
+  name: string;
+}
+interface Label {
+  /** The label. @secret */
+  label: string;
+}
+interface Labelled extends Label { label: string; }
+interface Labelled extends Label { label: string; }
+export interface Api extends Mid, Other, Overloaded, Single {
+  replace(): void;
+  read(): void;
+  /** Mine. */
+  tagged(): void;
+  /** Mine, and more. @inheritDoc */
+  inherit(): void;
+  other(): void;
+  pick(by: string | number): void;
+  impl(): Impl;
+  named(): NamedValue;
+  labelled(): Labelled;
+}
+class NamedValue implements Named {
+  constructor(public name: string) {}
+}
+class Root {
+  /** Static root. @mutates */
+  static make(): void {}
+  /** Instance root. */
+  make(): void {}
+}
+export class Impl extends Root implements Base {
+  /** Static. */
+  static make(): void {}
+  make(): void {}
+  replace(): void {}
+  read() {}
+  tagged() {}
+  inherit() {}
+}
+`);
+    const docs = (name: string) => Object.fromEntries(services[name]!.methods.map((method) => [method.name, method.doc]));
+    expect(docs("Api")).toEqual({
+      impl: "",
+      inherit: "Base inherit.\nMine, and more.\n@secret\n@inheritDoc",
+      labelled: "",
+      named: "",
+      other: "Only other.\n@mutates",
+      // The comment of the first base that has the member; the tags of the first that declares it once.
+      pick: "One way.\nAnother.\n@secret",
+      read: "Reads.\n@deprecated use other",
+      replace: "Replaces it.\n@mutates",
+      tagged: "Mine.\n@mutates",
+    });
+    expect(services.Api!.methods.find((method) => method.name === "replace")!.mutates).toBe(true);
+    expect(services.Api!.methods.find((method) => method.name === "read")!.deprecated).toBe("use other");
+    expect(docs("Impl")).toEqual({
+      inherit: "Base inherit.\n@secret",
+      make: "Instance root.",
+      read: "Reads.\n@deprecated use other",
+      replace: "Replaces it.\n@mutates",
+      tagged: "Base tagged.\n@mutates",
+    });
+    // A constructor's parameter declares its class's property, which takes the property it implements.
+    expect(shapes.NamedValue).toMatchObject({ propertyDocs: { name: { doc: "The name.\n@secret" } } });
+    // Declared twice, by a merged interface, but inherited once.
+    expect(shapes.Labelled).toMatchObject({ propertyDocs: { label: { doc: "The label.\n@secret" } } });
+  });
+
   test("a non-method member is a property, an optional method still a method", () => {
     const { services } = extract(`export interface Sub { ping(): void; }
 export interface Api { a(): void; b?(): void; readonly c: string; d?: Sub | null; get e(): number; }
@@ -448,7 +550,7 @@ export type Config = {
     });
   });
 
-  test("links in docs as written, only from the block that documents, and a doc inherited from a base type as the checker gives it", () => {
+  test("links in docs as written, only from the block that documents, inherited ones too", () => {
     const { services, shapes } = extract(`interface Base {
   /** Closes; see {@link Api.open}. */
   close(): void;
@@ -484,8 +586,7 @@ export type Config = {
       + "@deprecated use {@link Api.close | close}");
     expect(open!.params[0]!.doc).toBe("Which {@linkplain Config | config}.");
     expect(open!.deprecated).toBe("use {@link Api.close | close}");
-    // Inherited, so the checker's: it gives a link as plain text.
-    expect(close!.doc).toBe("Closes; see Api.open.");
+    expect(close!.doc).toBe("Closes; see {@link Api.open}.");
     expect(shapes.Config).toMatchObject({ doc: "Holds a {@link Config.token}." });
     expect((shapes.Config as Extract<ApiShape, { kind: "object" }>).propertyDocs).toEqual({
       token: { doc: "Matches {@link Config.name}." },
