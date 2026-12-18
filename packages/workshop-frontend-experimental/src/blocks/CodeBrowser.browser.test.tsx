@@ -1,0 +1,66 @@
+/* eslint-disable react/react-in-jsx-scope */
+// Markdown that changed, in Chromium: read as it reads or as its source, and its change one more
+// choice where it was changed, even while a past version is compared.
+
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { CodeBrowser, type CodeBrowserProps } from './CodeBrowser'
+import '@/styles.css'
+
+let container: HTMLDivElement
+let root: Root
+
+beforeEach(() => {
+  container = document.body.appendChild(document.createElement('div'))
+  container.style.height = '600px'
+  root = createRoot(container)
+})
+
+afterEach(() => {
+  root.unmount()
+  container.remove()
+})
+
+const render = (change: 'added' | 'modified', props: Partial<CodeBrowserProps> = {}) => root.render(
+  <CodeBrowser
+    files={{ status: 'ready', files: [{ path: 'notes.md', change }] }}
+    shown="notes.md"
+    onShow={() => {}}
+    file={{ status: 'text', text: '# Notes\n\nThe **new** plan.\n' }}
+    before={{ status: 'text', text: change === 'added' ? '' : '# Notes\n\nThe old plan.\n' }}
+    {...props}
+  />,
+)
+
+const choices = () => [...container.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Show it"] [role="radio"]')]
+const choose = (label: string) => choices().find((each) => each.textContent === label)!.click()
+const chosen = () => choices().find((each) => each.getAttribute('aria-checked') === 'true')?.textContent
+// The Markdown as it reads: its words, with none of its marks.
+const read = () => container.querySelector('strong')?.textContent
+
+it('reads Markdown that was added, its source a click away, with no change to show apart from it', async () => {
+  render('added')
+  await vi.waitFor(() => expect(read()).toBe('new'))
+  expect(choices().map((each) => each.textContent)).toEqual(['Preview', 'Code'])
+  choose('Code')
+  await vi.waitFor(() => expect(container.querySelector('.cm-editor')).not.toBeNull())
+  expect(read()).toBeUndefined()
+})
+
+it('shows Markdown that was changed as its change, and as it reads or its source from there', async () => {
+  render('modified')
+  await vi.waitFor(() => expect(chosen()).toBe('Changes'))
+  expect(choices().map((each) => each.textContent)).toEqual(['Preview', 'Code', 'Changes'])
+  choose('Preview')
+  await vi.waitFor(() => expect(read()).toBe('new'))
+  choose('Changes')
+  await vi.waitFor(() => expect(chosen()).toBe('Changes'))
+  expect(read()).toBeUndefined()
+})
+
+it('reads Markdown in a past version that is compared, not only its change', async () => {
+  render('modified', { history: { commits: { status: 'ready', commits: [{ id: 'c1', summary: 'Plan' }] }, comparing: 'c1', onCompare: () => {} } })
+  await vi.waitFor(() => expect(chosen()).toBe('Changes'))
+  choose('Preview')
+  await vi.waitFor(() => expect(read()).toBe('new'))
+})

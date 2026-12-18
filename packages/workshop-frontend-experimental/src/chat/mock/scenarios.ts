@@ -542,9 +542,10 @@ const worktree: Scenario = {
         'src/rates.test.ts': "import { expect, it } from 'vitest'\nimport { convert } from './rates'\n\nit('rounds to the cent', () => {\n  expect(convert(10, 1.23456)).toBe(12.35)\n})\n",
         'src/index.ts': "export * from './rates'\n",
         'README.md': '# Rates\n\nCurrency conversion for the expenses tool.\n',
+        'docs/rounding.md': '# Rounding\n\nEvery conversion rounds **to the cent**, half away from zero:\n\n| Amount | Rate | Converted |\n| --- | --- | --- |\n| 10 | 1.23456 | 12.35 |\n| 3 | 0.3333 | 1.00 |\n\nThe test in `src/rates.test.ts` holds it there.\n',
         'package.json': '{\n  "name": "rates",\n  "type": "module"\n}\n',
       },
-      changed: ['src/rates.ts', 'src/rates.test.ts'],
+      changed: ['src/rates.ts', 'src/rates.test.ts', 'docs/rounding.md'],
       commits: [
         { message: 'Round conversions to the cent', minutesAgo: 3 },
         { message: 'Add a test for rounding', minutesAgo: 5 },

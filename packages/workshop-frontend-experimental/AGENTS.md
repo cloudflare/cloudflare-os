@@ -2508,7 +2508,10 @@ history (`useCodeHistory`, `getCommitLog()`) lists each time the code was kept; 
 only what changed then, each file as a diff from the commit before (`@codemirror/merge`, unified
 first, or side by side for as long as the file is shown), with what was compared over it and the way back. Reads are
 kept by commit, which never changes (`gadgets/codeReads`). A gadget's first commit, which it was
-made with and is empty, is not listed.
+made with and is empty, is not listed. Markdown is never only a diff: it is read (Preview) with its
+source a click away (Code), and where it was changed its change is a third choice (Changes), which
+it opens on, compared or not; one that was added opens read, as its change would only be its
+source. A file asked for whole while a past version is compared does not wait on that version.
 
 A gadget's code is edited in one of two ways, by where it is shown (`GadgetCodeView`), both with
 the same file actions: what is typed, and its files made (a `/` in the name makes folders),

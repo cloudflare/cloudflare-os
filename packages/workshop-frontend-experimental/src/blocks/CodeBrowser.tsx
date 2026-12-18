@@ -231,7 +231,8 @@ const DraftStatus = ({ editing, note }: { editing: CodeBrowserDraft & { blocked?
  *
  * Its history goes back through each time the code was kept; choosing one lists only what changed
  * then, each file as the change to it, in one column or, where there is room, two. Markdown is
- * shown as it reads, with its source a click away. Where it is narrow, as beside a chat, the files
+ * shown as it reads, with its source a click away, and where it was changed its change one more
+ * (Preview, Code, Changes); one that was added is read, as its change would only be its source. Where it is narrow, as beside a chat, the files
  * are not a tree but a row of pills along the top of the code (`CodeFileStrip`).
  *
  * Where it can be edited (`editing`), the code is typed in and its files changed from the tree. As
@@ -285,7 +286,12 @@ export const CodeBrowser = ({
   const comparing = history?.comparing
   const commits = history?.commits.status === 'ready' ? history.commits.commits : []
   const compared = comparing ? commits.find(({ id }) => id === comparing) : undefined
-  const asDiff = (comparing !== undefined || !whole) && shownFile?.change !== undefined && before?.status === 'text' && file.status === 'text'
+  // Markdown is read, its source a click away, and its change one more where it was changed; one
+  // that was added has no change to show but its source.
+  const readable = language === 'markdown' && shownFile?.change !== 'removed'
+  const markdownChange = readable && shownFile?.change === 'modified'
+  const asDiff = (readable ? markdownChange && !whole : comparing !== undefined || !whole)
+    && shownFile?.change !== undefined && before?.status === 'text' && file.status === 'text'
   // What changed, apart from the rest, where it is not a past version that is compared.
   const changed = comparing === undefined ? list.filter(({ change }) => change !== undefined) : []
   const markdown = language === 'markdown' && !asDiff && file.status === 'text'
@@ -494,8 +500,20 @@ export const CodeBrowser = ({
                 </span>
               )}
             </h3>
-            {markdown && (
-              <Segmented label="Show it" value={source ? 'code' : 'preview'} options={[{ value: 'preview', label: 'Preview' }, { value: 'code', label: 'Code' }]} onChange={(value) => setSource(value === 'code')} />
+            {readable && file.status === 'text' && (
+              <Segmented
+                label="Show it"
+                value={asDiff ? 'changes' : source ? 'code' : 'preview'}
+                options={[
+                  { value: 'preview', label: 'Preview' },
+                  { value: 'code', label: 'Code' },
+                  ...(markdownChange ? [{ value: 'changes' as const, label: 'Changes' }] : []),
+                ]}
+                onChange={(value) => {
+                  setWhole(value !== 'changes')
+                  setSource(value === 'code')
+                }}
+              />
             )}
             {asDiff && (
               <span className="hidden @3xl:flex">
@@ -552,7 +570,7 @@ export const CodeBrowser = ({
                 <span className="min-w-0 flex-1">Go to line</span>
                 <span className="text-sm text-kumo-subtle">⌃G</span>
               </DropdownMenu.Item>
-              {comparing === undefined && shownFile?.change !== undefined && shownFile.change !== 'removed' && (
+              {comparing === undefined && shownFile?.change !== undefined && shownFile.change !== 'removed' && !readable && (
                 <DropdownMenu.Item icon={GitCompareIcon} onSelect={() => setWhole(!whole)}>
                   <span className="min-w-0 flex-1">Show the change</span>
                   {!whole && <Tick02Icon aria-label="On" weight="bold" className="size-4" />}
@@ -570,7 +588,7 @@ export const CodeBrowser = ({
           </header>
 
           <div className="relative min-h-0 flex-1">
-            {file.status === 'text' && (asDiff || !comparing || before === undefined) ? (
+            {file.status === 'text' && (asDiff || !comparing || before?.status !== 'loading') ? (
               showMarkdown ? (
                 <div key={shown} className="appears h-full overflow-y-auto">
                   <div className="mx-auto max-w-3xl px-8 py-7 text-base text-kumo-default">
