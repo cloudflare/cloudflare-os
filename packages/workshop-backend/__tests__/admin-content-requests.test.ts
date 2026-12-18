@@ -74,8 +74,11 @@ async function request(overrides: Partial<AdminContentRequest> = {}): Promise<Ad
   return made;
 }
 
-const stored = (id: string) =>
-  harness.inDo(admin => harness.storageOf(admin).contentAccessRequests.get(id));
+// The stored request `id`, of either kind: a transfer is kept apart from the content requests.
+const stored = (id: string) => harness.inDo(admin => {
+  const storage = harness.storageOf(admin);
+  return storage.contentAccessRequests.get(id) ?? storage.transferRequests.get(id);
+});
 
 const grantRecords = () =>
   harness.appended.filter((record): record is AdminGrantRecord => record.kind === "grant");
@@ -385,6 +388,26 @@ describe("a transfer request", () => {
       { method: "denyOwnershipTransfer", transfer: made.transfer },
     ]);
     expect(await stored(made.id)).toMatchObject({ state: "denied", resolvedBy: OTHER_ADMIN });
+  });
+
+  it("is kept where a Worker from before transfers reads no request, through every step", async () => {
+    const made = await transferRequest();
+    const kept = () => harness.inDo(admin => {
+      const storage = harness.storageOf(admin);
+      return {
+        content: storage.contentAccessRequests.get(made.id)?.state,
+        transfer: storage.transferRequests.get(made.id)?.state,
+      };
+    });
+    expect(await kept()).toStrictEqual({ content: undefined, transfer: "pending" });
+    // The workspace still takes one request at a time, of either kind.
+    expect(await codeOf(request({ workspaceId: made.workspaceId })))
+        .toBe(ADMIN_GRANT_ERROR_CODES.requestPending);
+
+    await harness.inDo(admin => admin.claimContentAccess(made.id, actor(OTHER_ADMIN), true));
+    expect(await kept()).toStrictEqual({ content: undefined, transfer: "approved" });
+    await harness.inDo(admin => admin.settleContentAccess(made.id, { completed: true }));
+    expect(await kept()).toStrictEqual({ content: undefined, transfer: "approved" });
   });
 
   it("is not a content access request, nor one a transfer", async () => {

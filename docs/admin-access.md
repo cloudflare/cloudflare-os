@@ -907,9 +907,11 @@ workspace about 100 ms after it answers, and an operation can throw partway.
 An admin can ask for a workspace to be given a new owner, for when its owner has left or handed
 the work on. It is the one admin action that gives someone a workspace. A transfer a super
 admin asks for takes effect at once, and any other admin's waits for a super admin to approve
-it: the rule that applies to reading content without the owner. A transfer is requested, listed, approved and denied through the same store (`AdminContentRequest`,
+it: the rule that applies to reading content without the owner. A transfer is requested, listed, approved and denied as such a request is (`AdminContentRequest`,
 whose `transfer` says to whom, and whether the previous owner stays): see
-[Asking for content without the owner](#asking-for-content-without-the-owner). What differs:
+[Asking for content without the owner](#asking-for-content-without-the-owner). It is stored in a
+collection of its own, so that a Worker from before transfers, run again after a rollback,
+never finds one among the content requests and approves it as one. What differs:
 
 - **The write switch bounds it, not the level.** A request, its approval and the workspace's part
   are refused `writesOff` unless `ADMIN_WORKSPACE_WRITES` is `on`. A denial is not: it only ends a

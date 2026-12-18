@@ -121,8 +121,9 @@ them:
   cannot widen them. The cap fails closed (any value that is not a level is `off`), and an invalid
   floor falls back to 90 days. Admins choose a level and a retention within them;
   `adminAccessPolicy()` holds the choice inside them wherever it is enforced.
-- An admin gives a workspace a new owner through a request a super admin approves, kept in the
-  store that holds content access requests (`AdminContentRequest.transfer`) and bounded by
+- An admin gives a workspace a new owner through a request a super admin approves, made and
+  decided as a content access request is (`AdminContentRequest.transfer`) but stored apart
+  (`transferRequests`), so that a Worker from before transfers never reads one, and bounded by
   `ADMIN_WORKSPACE_WRITES`. The workspace holds an approved transfer (`pendingTransfer`) until
   its new owner passes observer verification, and only then changes hands
   (`OverseerImpl.completeTransfer()`). See "Transferring a workspace" in
