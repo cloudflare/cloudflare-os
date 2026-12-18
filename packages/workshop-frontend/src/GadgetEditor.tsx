@@ -18,7 +18,7 @@ import {
 } from '@phosphor-icons/react'
 import { RpcStub, RpcTarget } from 'capnweb'
 import { useAuthenticatedApi } from './AuthContext'
-import { useReportOpenProject } from './features/sidebar/SidebarDataProvider'
+import { useReportOpenProject, useSidebarData } from './features/sidebar/SidebarDataProvider'
 import { useConnectionLost, useRpcStub } from './RpcContext'
 import UserMenu from './components/UserMenu'
 
@@ -1380,6 +1380,10 @@ export default function GadgetEditor() {
   const spawnedByChatIdRef = useRef<ReadonlyMap<number, boolean> | null>(null)
   const [chatKindsKey, setChatKindsKey] = useState<string | null>(null)
   const reportOpenProject = useReportOpenProject()
+  // As the sidebar titles it; a workspace that is only a chat is in no project.
+  const { model: sidebarModel } = useSidebarData()
+  const projectTitle = [...sidebarModel.pinned, ...sidebarModel.projects]
+    .find(entry => entry.workspace.id === id)?.title
   const handleChatListChange = useCallback((chats: readonly AiChatMetadata[]) => {
     if (id) reportOpenProject(id, chats)
     const spawnedByChatId = new Map(chats.map(chat => [chat.id, !!chat.spawnerName] as const))
@@ -2442,6 +2446,9 @@ export default function GadgetEditor() {
                   onConsumeConsoleLogs={consumeConsoleLogs}
                   onDiscardConsoleLogs={discardConsoleLogs}
                   constrainChatWidth
+                  // The sidebar lists and opens the chats.
+                  chrome="header"
+                  projectTitle={projectTitle}
                   onChatCountChange={handleChatCountChange}
                   onChatListChange={handleChatListChange}
                   onAgentActiveChange={handleAgentActiveChange}

@@ -164,6 +164,10 @@ vi.mock('./useActions', () => ({ useActions: () => ({ pending: [] }), useActionE
 vi.mock('./errorReporting', () => ({ reportIssue: () => {} }))
 // Feedback reports on, as the deployment and the user's flag say (see useFeedbackReportsShown()).
 vi.mock('./features/feedback-reports/useFeedbackReportsShown', () => ({ useFeedbackReportsShown: () => true }))
+vi.mock('./features/sidebar/SidebarDataProvider', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./features/sidebar/SidebarDataProvider')>(),
+  useSidebarData: () => ({ model: { pinned: [], projects: [] } }),
+}))
 vi.mock('./features/blueprint-updates/useBlueprintUpdateAvailable', () => ({
   useBlueprintUpdateAvailable: () => false,
 }))

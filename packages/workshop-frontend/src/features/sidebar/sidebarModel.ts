@@ -273,8 +273,14 @@ export const buildSidebarModel = (inputs: SidebarInputs): SidebarModel => {
     const runIds = knownRuns.get(workspace.id)
     const chatHeads = [...heads.values()].filter((head) => !runIds?.has(head.chatId))
     const kept = outputs?.get(workspace.id) ?? []
+    // A builder downgraded to use while on the page keeps its id but loses the chats it reported.
+    const open = openProject?.workspaceId === workspace.id && workspace.role !== 'use'
+      ? openProject : undefined
 
-    if (!isProject({ workspace, hasKeptGadget: kept.length > 0, chatCount: chatHeads.length })) {
+    // The open workspace's own list is complete, where the feed may hold only some of its chats;
+    // the workspace page has no other list of them.
+    const chatCount = open ? open.chats.length : chatHeads.length
+    if (!isProject({ workspace, hasKeptGadget: kept.length > 0, chatCount })) {
       const chat = chatHeads[0] && chatFromHead(chatHeads[0], workspace.lastActive, currentUserId)
       chats.push({
         workspace,
@@ -285,9 +291,6 @@ export const buildSidebarModel = (inputs: SidebarInputs): SidebarModel => {
       continue
     }
 
-    // A builder downgraded to use while on the page keeps its id but loses the chats it reported.
-    const open = openProject?.workspaceId === workspace.id && workspace.role !== 'use'
-      ? openProject : undefined
     let projectChats: SidebarChat[]
     let runs: SidebarRuns | undefined
     if (open) {

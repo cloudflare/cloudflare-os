@@ -210,6 +210,17 @@ describe('buildSidebarModel', () => {
     expect(a.attention.waiting).toBe(3)
   })
 
+  it('makes the open workspace a project by its own chat list, which the feed may lack', () => {
+    const model = buildSidebarModel(inputs({
+      workspaces: [workspace('a')],
+      heads: [head('a', 1)],
+      openProject: { workspaceId: 'a', chats: [meta(1), meta(2, { spawnerId: 9, spawnerName: 'Triage' })] },
+    }))
+    expect(model.chats).toEqual([])
+    expect(model.projects[0].chats.map((c) => c.chatId)).toEqual([1])
+    expect(model.projects[0].runs?.count).toBe(1)
+  })
+
   it('ignores the open project\'s chats once the user can only use it', () => {
     const model = buildSidebarModel(inputs({
       workspaces: [workspace('a', { owner: ANA, role: 'use' })],

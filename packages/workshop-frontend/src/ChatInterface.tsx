@@ -21,7 +21,6 @@ import {
   useContext,
   type ComponentPropsWithoutRef,
   type ReactNode,
-  type PointerEvent as ReactPointerEvent,
 } from "react";
 import { reportIssue } from './errorReporting'
 import {
@@ -2479,10 +2478,15 @@ interface ChatInterfaceProps {
   onViewActivity?: (view: ActivityView) => void;
   // The previews offered of what has changes waiting, and what opens one beside the chat.
   connectionPreviews?: { offered: readonly ConnectionPreview[]; onOpen: (preview: ConnectionPreview) => void };
-  sidebarMode?: boolean;
-  sidebarWidth?: number;
-  onSidebarResize?: (width: number) => void;
-  renderExtraTab?: () => React.ReactNode;
+  // What is drawn around the transcript and composer. "list" (the default): the workspace's chat
+  // list when no chat is selected, and over a chat a header with Back to the list, the chat's title,
+  // rename and delete. "header": the host lists and navigates the chats, so there is no list (with no
+  // chat selected, only the new-chat composer, centred) and the header's Back only returns to
+  // `returnChatId`'s chat. "none": no header either, for a host that titles the chat itself. The chat
+  // list is subscribed to and reported in every case.
+  chrome?: "list" | "header" | "none";
+  // The project the chat is in, shown read-only under the new-chat composer.
+  projectTitle?: string;
   // The workpieces any chat proposes changes to (see AiChatMetadata.proposedChangeWorkpieces).
   onAnyChatProposedChangesChange?: (workpieceIds: readonly WorkpieceId[]) => void;
   // The chats with requests or code changes waiting to be accepted, for the Activity page's
@@ -2704,10 +2708,8 @@ function ChatInterface({
   autoApproval,
   onViewActivity,
   connectionPreviews,
-  sidebarMode,
-  sidebarWidth = 280,
-  onSidebarResize,
-  renderExtraTab,
+  chrome = "list",
+  projectTitle,
   onAnyChatProposedChangesChange,
   onChatsWithChangesChange,
   onSelectedChatProposedChangesChange,
@@ -2884,45 +2886,6 @@ function ChatInterface({
   const [availableModels, setAvailableModels] = useState<AiChatAuthorInfo[]>(() => getCachedModels(userId));
   const [selectedModel, setSelectedModel] = useState<string | null>(null);
   const [modelsLoading, setModelsLoading] = useState(true);
-  const [sidebarActiveTab, setSidebarActiveTab] = useState<
-    "chat" | "connections"
-  >("chat");
-  const [isSidebarResizing, setIsSidebarResizing] = useState(false);
-
-  // Sidebar resize handling.
-  //
-  // We use Pointer Events with setPointerCapture rather than global mousemove/
-  // mouseup listeners. The gadget runs in an iframe; if the user drags the
-  // resize handle and the cursor crosses into the iframe, the iframe captures
-  // mouse events and the parent window never receives mouseup. The drag would
-  // then "stick" to the cursor even after release. Pointer capture routes all
-  // pointermove/pointerup events to the handle until release, regardless of
-  // what's under the cursor — including iframes.
-  const handleSidebarPointerDown = useCallback(
-    (e: ReactPointerEvent<HTMLDivElement>) => {
-      e.preventDefault();
-      e.currentTarget.setPointerCapture(e.pointerId);
-      setIsSidebarResizing(true);
-    },
-    [],
-  );
-  const handleSidebarPointerMove = useCallback(
-    (e: ReactPointerEvent<HTMLDivElement>) => {
-      if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-      const newWidth = Math.max(200, Math.min(500, e.clientX));
-      onSidebarResize?.(newWidth);
-    },
-    [onSidebarResize],
-  );
-  const handleSidebarPointerUp = useCallback(
-    (e: ReactPointerEvent<HTMLDivElement>) => {
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-      setIsSidebarResizing(false);
-    },
-    [],
-  );
 
   const indexActionMessage = (msg: AiChatMessage) => {
     if (msg.type !== "action") return;
@@ -3009,17 +2972,6 @@ function ChatInterface({
     }
   };
 
-  // Apply page-level cursor + user-select only while a resize is in progress.
-  useEffect(() => {
-    if (!isSidebarResizing) return;
-    document.body.style.userSelect = "none";
-    document.body.style.cursor = "col-resize";
-    return () => {
-      document.body.style.userSelect = "";
-      document.body.style.cursor = "";
-    };
-  }, [isSidebarResizing]);
-
   // Refs for accessing current values in subscriber callbacks
   const selectedChatIdRef = useRef<number | null>(null);
   const codeChatId = codeChatIdProp === undefined ? selectedChatId : codeChatIdProp;
@@ -3095,7 +3047,7 @@ function ChatInterface({
 
   // The list's relative times ("11m", "Yesterday") have to move on in a workspace where nothing
   // else changes, so the list keeps a minute clock while it, or an agent's screen, is showing.
-  const listShowing = sidebarMode === true || selectedChatId === null || agentScreen !== null;
+  const listShowing = (chrome === "list" && selectedChatId === null) || agentScreen !== null;
   const [listClock, setListClock] = useState(() => new Date());
   useEffect(() => {
     if (!listShowing) return;
@@ -3207,18 +3159,6 @@ function ChatInterface({
     if (chatListReady) onChatsWithChangesChangeRef.current?.(withChanges);
     // oxlint-disable-next-line exhaustive-deps -- withChanges is covered by its key.
   }, [withChangesKey, chatListReady]);
-
-  // In sidebar mode, auto-select the most recent chat when none is selected.
-  useEffect(() => {
-    if (
-      sidebarMode &&
-      selectedChatId === null &&
-      chatListReady &&
-      chatList.length > 0
-    ) {
-      onNavigateToChatRef.current(chatList[0].id, { replace: true });
-    }
-  }, [sidebarMode, selectedChatId, chatListReady, chatList]);
 
   // Get messages for selected chat (filter out any undefined slots in sparse array)
   // Memoized to prevent creating new array on every render
@@ -3395,7 +3335,6 @@ function ChatInterface({
     currentRowBuffer !== null && currentRowBuffer.rows.some(row => row.submission !== undefined);
 
   const provisionalToolCalls = currentProvisionalState?.toolCalls ?? [];
-  const useConstrainedChatWidth = sidebarMode || constrainChatWidth;
 
   const codeStreamingActiveFile = codeChatId !== null
     ? provisionalRef.current.get(codeChatId)?.activeEditingFile
@@ -4131,7 +4070,6 @@ function ChatInterface({
     setExpandedErrors(new Set());
     setIsLoadingEarlier(false);
     setIsEditingTitle(false);
-    setSidebarActiveTab("chat");
   }, [selectedChatId]);
 
 
@@ -5835,7 +5773,44 @@ function ChatInterface({
     );
   };
 
-  // ─── sidebar list content (reused in both modes) ──────────────────────────
+  // Attachments and pending resource operations belong to this workspace's composer.
+  const newChatComposer = (
+    <ChatComposer
+      key={workspaceId}
+      overseer={overseer}
+      ownsWorkspace={ownsWorkspace}
+      createCapsuleGatekeeper={(accountId, url) =>
+        newCapsuleGatekeeper(overseer, accountId, url)
+      }
+      getOverseer={getOverseer}
+      deferToReplacementSession
+      onSend={handleNewChatSend}
+      focusOffer={focusForChat(unusedPaneFocus, null)}
+      onFocusOfferUsed={onFocusOfferUsed}
+      latestFocusOffer={latestFocusOffer}
+      isAgentActive={false}
+      models={availableModels}
+      selectedModel={selectedModel === null ? null : { id: selectedModel }}
+      modelsLoading={modelsLoading}
+      onModelChange={handleModelChange}
+      mode={{
+        mode: startMode,
+        restricted: restricted === true,
+        onModeChange: setNewChatModeChoice,
+      }}
+      showThinkingTraces={showThinkingTraces}
+      onToggleThinkingTraces={toggleShowThinkingTraces}
+      minRows={chrome === "list" ? 2 : 3}
+      autoFocus={chrome !== "list"}
+      newChat
+      project={projectTitle === undefined ? undefined : { title: projectTitle }}
+      draftUpdateBanner={stagingBar ? <>{workspaceTray}{stagingBar}</> : workspaceTray}
+      draftStorageKey={currentUser && workspaceId
+        ? composerDraftStorageKey(currentUser.id, `workspace:${workspaceId}:new`)
+        : undefined}
+    />
+  );
+
   const chatListPanel = (
     <div className="flex-1 flex flex-col min-h-0">
       {/* Chat list header — Chats and Agents as peers */}
@@ -5941,9 +5916,7 @@ function ChatInterface({
                     className={`group flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-[background-color] duration-150 ease-out ${
                       isRenaming
                         ? "cursor-default bg-kumo-base ring-1 ring-kumo-ring/40"
-                        : sidebarMode && chat.id === selectedChatId
-                          ? "cursor-pointer bg-kumo-recessed"
-                          : "cursor-pointer hover:bg-kumo-tint"
+                        : "cursor-pointer hover:bg-kumo-tint"
                     }`}
                   >
                     <div className="flex-1 min-w-0">
@@ -5980,7 +5953,6 @@ function ChatInterface({
                               e.stopPropagation();
                               onNavigateToChat(chat.id);
                             }}
-                            aria-current={sidebarMode && chat.id === selectedChatId ? "true" : undefined}
                             className="-my-1 min-w-0 cursor-pointer truncate rounded-sm py-1 text-left text-[13px] leading-[18px] font-medium tracking-[-0.25px] text-kumo-default focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-kumo-contrast"
                           >
                             {chat.title}
@@ -6091,40 +6063,8 @@ function ChatInterface({
           horizontal padding, so the wrapper just adds the top divider; no
           extra p-4 (which would shrink the input vs. the in-chat composer). */}
       <div className="flex-shrink-0 border-t border-kumo-line">
-        <div className={useConstrainedChatWidth ? "mx-auto w-full max-w-[920px]" : ""}>
-          {/* Attachments and pending resource operations belong to this workspace's composer. */}
-          <ChatComposer
-            key={workspaceId}
-            overseer={overseer}
-            ownsWorkspace={ownsWorkspace}
-            createCapsuleGatekeeper={(accountId, url) =>
-              newCapsuleGatekeeper(overseer, accountId, url)
-            }
-            getOverseer={getOverseer}
-            deferToReplacementSession
-            onSend={handleNewChatSend}
-            focusOffer={focusForChat(unusedPaneFocus, null)}
-            onFocusOfferUsed={onFocusOfferUsed}
-            latestFocusOffer={latestFocusOffer}
-            isAgentActive={false}
-            models={availableModels}
-            selectedModel={selectedModel === null ? null : { id: selectedModel }}
-            modelsLoading={modelsLoading}
-            onModelChange={handleModelChange}
-            mode={{
-              mode: startMode,
-              restricted: restricted === true,
-              onModeChange: setNewChatModeChoice,
-            }}
-            showThinkingTraces={showThinkingTraces}
-            onToggleThinkingTraces={toggleShowThinkingTraces}
-            minRows={2}
-            newChat
-            draftUpdateBanner={stagingBar ? <>{workspaceTray}{stagingBar}</> : workspaceTray}
-            draftStorageKey={currentUser && workspaceId
-              ? composerDraftStorageKey(currentUser.id, `workspace:${workspaceId}:new`)
-              : undefined}
-          />
+        <div className={constrainChatWidth ? "mx-auto w-full max-w-[920px]" : ""}>
+          {newChatComposer}
           {/* Reserve the same height as the token/cost row to avoid layout shift. */}
           <div aria-hidden className="min-h-[1rem]" />
         </div>
@@ -6134,33 +6074,8 @@ function ChatInterface({
 
   // ─── main render ─────────────────────────────────────────────────────────────
   return (
-    <div
-      className={`flex h-full bg-kumo-base ${sidebarMode ? "flex-row" : "flex-col"}`}
-    >
-      {/* ── Sidebar mode: conversations list on the left ───────────────────── */}
-      {sidebarMode && (
-        <>
-          <div
-            className="flex flex-col border-r border-kumo-line flex-shrink-0"
-            style={{ width: sidebarWidth }}
-          >
-            {chatListPanel}
-          </div>
-          {/* Resize handle */}
-          <div
-            className="w-1 flex-shrink-0 bg-kumo-line hover:bg-kumo-brand cursor-col-resize transition-colors relative touch-none"
-            onPointerDown={handleSidebarPointerDown}
-            onPointerMove={handleSidebarPointerMove}
-            onPointerUp={handleSidebarPointerUp}
-            onPointerCancel={handleSidebarPointerUp}
-          >
-            {/* Widened only to the right: the chat list's scrollbar sits just left of the handle. */}
-            <div className="absolute inset-y-0 left-0 -right-2" />
-          </div>
-        </>
-      )}
-
-      {/* ── Detail pane: an agent's runs, a chat, or (outside sidebar mode) the list ──── */}
+    <div className="flex h-full flex-col bg-kumo-base">
+      {/* ── An agent's runs, a chat, or with none selected the list or the new-chat composer ── */}
       {selectedAgent ? (
         <AgentRunsPane
           agent={selectedAgent}
@@ -6174,63 +6089,33 @@ function ChatInterface({
             setAgentScreen(null);
             onNavigateToChat(chatId);
           }}
-          // In sidebar mode the agent list is still on screen, so the pane needs no way back.
-          onBack={sidebarMode ? undefined : () => setAgentScreen(null)}
+          onBack={() => setAgentScreen(null)}
           activityLineOf={activityLineOf}
         />
-      ) : !sidebarMode && selectedChatId === null ? (
-        chatListPanel
-      ) : selectedChatId !== null ? (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          {/* Tab bar — in sidebar mode, show Chat / Connections tabs */}
-          {sidebarMode && (
-            <div className="flex h-12 flex-shrink-0 items-center gap-5 border-b border-kumo-line px-4">
-              <button
-                type="button"
-                onClick={() => setSidebarActiveTab("chat")}
-                className={`relative flex h-full cursor-pointer items-center text-[13px] leading-[18px] tracking-[-0.25px] transition-colors ${
-                  sidebarActiveTab === "chat"
-                    ? "font-medium text-kumo-default after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-kumo-contrast/70"
-                    : "font-normal text-kumo-subtle hover:text-kumo-default"
-                }`}
-              >
-                Chat
-              </button>
-              <button
-                type="button"
-                onClick={() => setSidebarActiveTab("connections")}
-                className={`relative flex h-full cursor-pointer items-center text-[13px] leading-[18px] tracking-[-0.25px] transition-colors ${
-                  sidebarActiveTab === "connections"
-                    ? "font-medium text-kumo-default after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:rounded-full after:bg-kumo-contrast/70"
-                    : "font-normal text-kumo-subtle hover:text-kumo-default"
-                }`}
-              >
-                Connections
-              </button>
+      ) : selectedChatId === null ? (
+        chrome === "list" ? chatListPanel : (
+          // Placed as the new-chat page places its composer.
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="flex min-h-full w-full flex-col items-center justify-center px-6 pb-[14vh] pt-10">
+              <div className="w-full max-w-[720px]">{newChatComposer}</div>
             </div>
-          )}
-
-          {/* Connections tab content */}
-          {sidebarMode &&
-            sidebarActiveTab === "connections" &&
-            renderExtraTab && (
-              <div className="flex-1 overflow-auto">{renderExtraTab()}</div>
-            )}
-
-          {/* Chat content — hidden when connections tab is active in sidebar mode */}
-          {(!sidebarMode || sidebarActiveTab === "chat") && (
+          </div>
+        )
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <>
-              {/* Chat sub-header — hidden in sidebar mode (list is always visible) */}
-              {!sidebarMode && (
+              {chrome !== "none" && (
                 <div className="flex h-12 flex-shrink-0 items-center justify-between gap-2 border-b border-kumo-line px-4">
-                  <WorkshopIconButton
-                    onClick={() => onNavigateToChat(null)}
-                    className="!h-8 !w-8 flex-shrink-0"
-                    title={backLabel}
-                    aria-label={backLabel}
-                  >
-                    <CaretLeft size={14} />
-                  </WorkshopIconButton>
+                  {(chrome === "list" || returnChat) && (
+                    <WorkshopIconButton
+                      onClick={() => onNavigateToChat(null)}
+                      className="!h-8 !w-8 flex-shrink-0"
+                      title={backLabel}
+                      aria-label={backLabel}
+                    >
+                      <CaretLeft size={14} />
+                    </WorkshopIconButton>
+                  )}
 
                   {isEditingTitle ? (
                     <div className="flex items-center gap-1 flex-1 min-w-0">
@@ -6312,7 +6197,7 @@ function ChatInterface({
                     loadingEarlier={isLoadingEarlier}
                     loadEarlier={handleShowEarlierMessages}
                     onUnreadNavigation={handleUnreadNavigation}
-                    className={`flex flex-col px-3 pt-5 sm:px-6 sm:pt-8 ${pendingConsoleLogCount > 0 ? "pb-16" : "pb-8"} ${useConstrainedChatWidth ? "mx-auto w-full max-w-[920px]" : ""}`}
+                    className={`flex flex-col px-3 pt-5 sm:px-6 sm:pt-8 ${pendingConsoleLogCount > 0 ? "pb-16" : "pb-8"} ${constrainChatWidth ? "mx-auto w-full max-w-[920px]" : ""}`}
                   >
                     {isLoadingEarlier && (
                       <div className="mx-auto mb-6 text-[12px] leading-4 font-medium text-kumo-inactive">
@@ -7204,8 +7089,8 @@ function ChatInterface({
               </div>
 
               {/* ── Bottom: input, update state, and cost ──────────────── */}
-              <div className={`flex-shrink-0 bg-kumo-base ${sidebarMode ? "" : "border-t border-kumo-line"}`}>
-                <div className={useConstrainedChatWidth ? "mx-auto w-full max-w-[920px]" : ""}>
+              <div className="flex-shrink-0 border-t border-kumo-line bg-kumo-base">
+                <div className={constrainChatWidth ? "mx-auto w-full max-w-[920px]" : ""}>
                   {/* Remount all transient composer state when the conversation changes. */}
                   <ChatComposer
                     key={`${workspaceId}:${selectedChatId}`}
@@ -7288,9 +7173,8 @@ function ChatInterface({
                 </div>
               </div>
             </>
-          )}
         </div>
-      ) : null}
+      )}
 
       {/* An accept came back stale: mainline advanced past this chat's pins, so the changes can
           only land after merging the gadget's current version into the chat first. */}
