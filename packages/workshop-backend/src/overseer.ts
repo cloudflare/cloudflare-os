@@ -4035,14 +4035,26 @@ class OverseerImpl implements AgentHooks {
         (!access || accessIncludesGadget(access, record.id));
 
     let dbSubscriber = {
-      add(record: WorkpieceRecord) {
-        if (published(record)) subscriber.entry(toSummary(record)).catch(unsubscribe);
+      add: (record: WorkpieceRecord) => {
+        if (published(record)) {
+          this.deliverOrDeferChatEvent(() => {
+            subscriber.entry(toSummary(record)).catch(unsubscribe);
+          });
+        }
       },
-      update(_oldRecord: WorkpieceRecord, newRecord: WorkpieceRecord) {
-        if (published(newRecord)) subscriber.entry(toSummary(newRecord)).catch(unsubscribe);
+      update: (_oldRecord: WorkpieceRecord, newRecord: WorkpieceRecord) => {
+        if (published(newRecord)) {
+          this.deliverOrDeferChatEvent(() => {
+            subscriber.entry(toSummary(newRecord)).catch(unsubscribe);
+          });
+        }
       },
-      remove(record: WorkpieceRecord) {
-        if (published(record)) subscriber.removed(record.id).catch(unsubscribe);
+      remove: (record: WorkpieceRecord) => {
+        if (published(record)) {
+          this.deliverOrDeferChatEvent(() => {
+            subscriber.removed(record.id).catch(unsubscribe);
+          });
+        }
       },
     };
 
@@ -11338,7 +11350,30 @@ class OverseerImpl implements AgentHooks {
         let stopBoundary = author
             ? Math.max(0, this.nextChatSequencePeek(chatId) - 1)
             : this.nextChatSequencePeek(chatId);
-        this.storage.chatContext.put({ ...agentCtx, stoppedAtSeq: stopBoundary });
+        // When stopping an unstarted queued text task on a Gadget spawner chat, advance
+        // lastAutomatedTaskSeq to the stop boundary so getOutcome() does not return the previous
+        // finished task's reply for the task that never ran. Freeze any pre-upgrade human takeover
+        // boundary first so advancing lastAutomatedTaskSeq cannot disable legacy protection.
+        let advancingTaskSeq = !hadActiveOrPausedTurn && discardedTextCount > 0 &&
+            agentCtx.spawnerConfig !== undefined;
+        let legacyTakeover = agentCtx.humanTakeoverOutcome;
+        if (advancingTaskSeq && legacyTakeover === undefined &&
+            agentCtx.lastAutomatedTaskSeq === undefined) {
+          let preUpgradeHumanSeq = findLegacyHumanTakeoverSeq(this.storage, chatId);
+          if (preUpgradeHumanSeq !== undefined) {
+            legacyTakeover = {
+              frozenAtSeq: preUpgradeHumanSeq,
+              outcome: deriveSpawnedAgentOutcome(this.storage, chatId, undefined).outcome,
+            };
+          }
+        }
+        let nextTaskSeq = advancingTaskSeq ? stopBoundary : agentCtx.lastAutomatedTaskSeq;
+        this.storage.chatContext.put({
+          ...agentCtx,
+          ...(legacyTakeover !== undefined ? { humanTakeoverOutcome: legacyTakeover } : {}),
+          ...(nextTaskSeq !== undefined ? { lastAutomatedTaskSeq: nextTaskSeq } : {}),
+          stoppedAtSeq: stopBoundary,
+        });
       }
     }
 

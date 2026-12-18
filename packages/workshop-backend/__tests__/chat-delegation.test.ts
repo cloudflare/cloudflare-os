@@ -1308,7 +1308,9 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
           spawnerId: 11, spawnerName: "Queued", creatorUserId: impl.ownerId!, modelId: "m",
           bindings: {},
         },
-        lastAutomatedTaskSeq: 1,
+        // Point lastAutomatedTaskSeq at the finished first task (seq 0) to prove cancelling an
+        // unstarted queued second task does NOT leak the first task's reply.
+        lastAutomatedTaskSeq: 0,
         bindings: {},
       });
       impl.storage.chats.put({

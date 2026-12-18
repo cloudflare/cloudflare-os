@@ -34,9 +34,10 @@ export const ChatOptionsTab = ({ workspaceId, chatId, title, onDeleted }: ChatOp
   const row = notifications.rows.get(chatId)
   const requireParticipation = chat.status === 'ready' && chat.notificationsRequireParticipation
   const spawnedCount = chat.status === 'ready' ? chat.children.length : 0
-  const deleteCopy = spawnedCount > 0
-    ? `What was said in it and its ${spawnedCount === 1 ? 'spawned lane' : `${spawnedCount} spawned lanes`} goes for everyone in the workspace, with any changes not kept. What it made stays in the library. This can’t be undone.`
-    : 'What was said in it goes for everyone in the workspace, with any changes it hasn’t kept. What it made stays in the library. This can’t be undone.'
+  const spawnedPhrase = spawnedCount > 0
+    ? `its ${spawnedCount === 1 ? 'spawned lane' : `${spawnedCount} spawned lanes`}`
+    : 'any spawned lanes'
+  const deleteCopy = `What was said in it and ${spawnedPhrase} goes for everyone in the workspace, with any changes not kept. What it made stays in the library. This can’t be undone.`
   const { enabled, override } = notificationsOf(row, requireParticipation)
   const unread = (row?.unreadMessageCount ?? 0) > 0
 
@@ -82,9 +83,7 @@ export const ChatOptionsTab = ({ workspaceId, chatId, title, onDeleted }: ChatOp
       <SettingsCard>
         <SettingRow
           title="Delete chat"
-          description={spawnedCount > 0
-            ? `What was said in it and its ${spawnedCount === 1 ? 'spawned lane' : `${spawnedCount} spawned lanes`} goes for everyone in the workspace. What it made stays in the library. This can’t be undone.`
-            : 'What was said in it goes for everyone in the workspace. What it made stays in the library. This can’t be undone.'}
+          description={`What was said in it and ${spawnedPhrase} goes for everyone in the workspace. What it made stays in the library. This can’t be undone.`}
         >
           <ConfirmMenu
             label="Delete chat"
