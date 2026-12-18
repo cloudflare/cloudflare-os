@@ -111,6 +111,7 @@ import DetailsRail, { RAIL_TOGGLE_ATTRIBUTE } from './features/details-rail/Deta
 import { useDetailsRailOpen } from './features/details-rail/detailsRailPrefs'
 import ProjectCard from './features/details-rail/ProjectCard'
 import { linkIsLive, useProjectSharing } from './features/details-rail/useProjectSharing'
+import { useSidebarSharingVersion } from './features/sidebar/WorkspaceActionsProvider'
 import TitlePresence, { othersHere } from './features/workspace/TitlePresence'
 import ShareButton from './features/workspace/ShareButton'
 import BranchCard from './features/details-rail/BranchCard'
@@ -739,11 +740,12 @@ export default function GadgetEditor() {
   }, [pendingActions])
   // A use-only session's GadgetUseView subscribes for itself.
   const presence = usePresence(isUseOnly ? null : overseerStub)
-  // Read again as someone arrives, who may have just redeemed a share link. A use collaborator
-  // may not list who has access.
+  // Read again as a share dialog closes, this page's or the sidebar's, and as someone arrives, who
+  // may have just redeemed a share link. A use collaborator may not list who has access.
+  const sidebarSharingVersion = useSidebarSharingVersion(id)
   const sharing = useProjectSharing(
     metadata !== null && !isUseOnly ? overseerStub : null,
-    `${sharingVersion}|${presence.map(p => `${p.user.id}:${p.role}`).toSorted().join()}`,
+    `${sharingVersion}|${sidebarSharingVersion}|${presence.map(p => `${p.user.id}:${p.role}`).toSorted().join()}`,
   )
   // What the bindings of the visible gadgets (and so the rail's gatekeepers and background agents)
   // may have changed with: the gadgets and their commits, the chat's proposed changes, its runs.
@@ -950,6 +952,18 @@ export default function GadgetEditor() {
       })
     },
   })
+  // A use collaborator's page shows a gadget even with no `w`; naming it in the URL is what lets
+  // the sidebar highlight that gadget's row.
+  useEffect(() => {
+    if (!isUseOnly || id === undefined || urlWorkpieceId !== null || selectedGadgetId === null) return
+    navigate({
+      to: '/workspace/$id',
+      params: { id },
+      search: (prev: Record<string, unknown>) => withWorkpiece(prev, selectedGadgetId),
+      hash: true,
+      replace: true,
+    })
+  }, [isUseOnly, id, urlWorkpieceId, selectedGadgetId, navigate])
   const {
     uiFocus: gadgetFocus, paneFocus: gadgetPaneFocus, latestOfferId: gadgetLatestOffer, onFocusOpened,
     onWorkpieceSelected, onWorkspaceChange: forgetPaneFocus,

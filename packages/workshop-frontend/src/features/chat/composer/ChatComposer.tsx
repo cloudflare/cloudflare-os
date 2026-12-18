@@ -825,12 +825,11 @@ export const ChatComposer = ({
         onDiscard={onDiscardConsoleLogs}
       />
 
-      {/* Prompt card. Brighter than the page surface (kumo-control vs kumo-base) and gently lifted
-          with a soft neutral shadow so the composer reads as a distinct surface instead of blending
-          into the canvas; the lift intensifies a touch on focus. */}
+      {/* Prompt card. Brighter than the page surface (kumo-control vs kumo-base) and edged with a
+          hairline, which darkens on focus; no shadow, as nothing else on the page has one. */}
       <div
         ref={promptCardRef}
-        className="relative overflow-visible rounded-2xl bg-kumo-control shadow-md ring ring-kumo-hairline shadow-black/4 transition-shadow duration-150 ease-out focus-within:shadow-lg"
+        className="relative overflow-visible rounded-2xl bg-kumo-control ring ring-kumo-hairline transition-shadow duration-150 ease-out focus-within:ring-kumo-line"
         onDragEnter={handleAttachmentDragEnter}
         onDragOver={handleAttachmentDragOver}
         onDragLeave={handleAttachmentDragLeave}
@@ -1082,9 +1081,9 @@ export const ChatComposer = ({
           />
         )}
 
-        {/* Footer row: add, voice typing, and options left; project, mode, model and send right. In the
-            narrowest pane the right side, which the model name gives way to first, cannot fit
-            beside the left with both Stop and Send showing, so it wraps to a line of its own. */}
+        {/* Footer row: add, voice typing, and options left; project, mode, model and send right.
+            Beside an open pane the right side cannot fit beside the left without cutting the
+            project and model names to a few letters, so it wraps to a line of its own. */}
         <div className="flex flex-wrap items-center justify-between gap-1.5 px-3 pb-1.5">
           <div className="flex shrink-0 items-center gap-1.5">
             <ComposerAddMenu
@@ -1153,7 +1152,7 @@ export const ChatComposer = ({
           </div>
 
           {/* Right actions */}
-          <div className="ml-auto flex min-w-0 flex-1 basis-[13rem] items-center justify-end gap-1.5">
+          <div className="ml-auto flex min-w-0 flex-1 basis-[20rem] items-center justify-end gap-1.5">
               {project && <ComposerProjectPicker {...project} />}
               {mode && <ComposerModeSelector {...mode} />}
               <ComposerModelSelector

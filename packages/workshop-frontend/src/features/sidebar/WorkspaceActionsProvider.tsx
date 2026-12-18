@@ -25,6 +25,10 @@ export type WorkspaceActions = {
 
 const WorkspaceActionsContext = createContext<WorkspaceActions | null>(null)
 
+// How many times a share dialog opened from the sidebar has closed, by workspace id, so the open
+// workspace's page can read again who has access after a share it didn't open itself.
+const SharingVersionsContext = createContext<Readonly<Record<string, number>>>({})
+
 /**
  * Owns the sidebar's workspace and chat actions and the dialogs they open (share, delete, leave),
  * the same RPCs the classic workspace list made.
@@ -38,6 +42,7 @@ export const WorkspaceActionsProvider = ({ children }: { children: ReactNode }) 
   const [chatDeleteTarget, setChatDeleteTarget] = useState<SidebarChat | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [share, setShare] = useState<{ overseer: RpcStub<Overseer>; metadata: Workspace; chat?: { title: string } } | null>(null)
+  const [sharingVersions, setSharingVersions] = useState<Readonly<Record<string, number>>>({})
 
   const shareRef = useRef(share)
   shareRef.current = share
@@ -53,6 +58,10 @@ export const WorkspaceActionsProvider = ({ children }: { children: ReactNode }) 
     shareRequest.current++
     share?.overseer[Symbol.dispose]()
     setShare(null)
+    if (share) {
+      const workspaceId = share.metadata.id
+      setSharingVersions(versions => ({ ...versions, [workspaceId]: (versions[workspaceId] ?? 0) + 1 }))
+    }
   }
 
   const withOverseer = async (workspaceId: string, call: (overseer: RpcStub<Overseer>) => Promise<void>) => {
@@ -142,7 +151,7 @@ export const WorkspaceActionsProvider = ({ children }: { children: ReactNode }) 
   const leaving = deleteTarget?.workspace.owner !== undefined
   return (
     <WorkspaceActionsContext.Provider value={actions}>
-      {children}
+      <SharingVersionsContext.Provider value={sharingVersions}>{children}</SharingVersionsContext.Provider>
       <DeleteConfirmationDialog
         open={deleteTarget !== null}
         onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}
@@ -186,4 +195,13 @@ export const useWorkspaceActions = (): WorkspaceActions => {
   const actions = useContext(WorkspaceActionsContext)
   if (!actions) throw new Error('useWorkspaceActions must be used inside WorkspaceActionsProvider')
   return actions
+}
+
+/**
+ * Bumped whenever a share dialog the sidebar opened for `workspaceId` closes. Zero outside
+ * WorkspaceActionsProvider.
+ */
+export const useSidebarSharingVersion = (workspaceId: string | undefined): number => {
+  const versions = useContext(SharingVersionsContext)
+  return workspaceId === undefined ? 0 : versions[workspaceId] ?? 0
 }

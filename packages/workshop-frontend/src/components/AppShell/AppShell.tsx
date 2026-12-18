@@ -73,10 +73,11 @@ const AppShell = ({ children }: { children: React.ReactNode }) => {
     <SidebarCollapseContext.Provider value={sidebarCollapse}>
       <SidebarDataProvider>
         <div className="flex h-full min-h-0 w-full overflow-hidden bg-kumo-base">
+          {/* Around the page too, which reads again who has access after the sidebar's share dialog. */}
           <WorkspaceActionsProvider>
             <Sidebar collapsed={collapsed} onToggleCollapsed={toggleCollapsed} pageOwnsToggle={pageToggles > 0} />
+            <main className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">{children}</main>
           </WorkspaceActionsProvider>
-          <main className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">{children}</main>
           <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
           <UpdateAvailableNotice />
         </div>

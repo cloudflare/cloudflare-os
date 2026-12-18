@@ -108,7 +108,7 @@ import {
 } from "./components/chat/slash-command-catalog";
 import GatekeeperModal from "./GatekeeperModal";
 import { GatekeeperIcon } from "./components/GatekeeperIcon";
-import { formatOf, FORMAT_ICONS } from "./components/format/formats";
+import { formatOf, FORMAT_ICONS, GENERIC_OUTPUT } from "./components/format/formats";
 import { FormatMiniature } from "./components/format/FormatVisuals";
 import { HookToggle, hookToggleFailureToast } from "./components/HookToggle";
 import { IncompleteDescriptionNotice, isDescriptionIncomplete } from "./components/IncompleteDescriptionNotice";
@@ -295,7 +295,9 @@ type CreatedWorkpieceCardInfo = {
 // preview; opening it lands on its code.
 function describeCreatedWorkpiece(created: CreatedWorkpieceCardInfo): string {
   if (created.type === "worktree") return "Worktree · Click to open its code";
-  const noun = formatOf(created.output).noun;
+  // A gadget of no particular format is a gadget, not the format filter's generic "App".
+  const format = formatOf(created.output);
+  const noun = format === GENERIC_OUTPUT ? "Gadget" : format.noun;
   return created.isPending
     ? `New ${noun.toLowerCase()} · Click to preview`
     : `${noun} · Click to open`;

@@ -28,8 +28,13 @@ function parseIntParam(value: unknown): number | undefined {
   return undefined
 }
 
+// Keyed by the workspace, so moving to another one (a sidebar row, say) remounts the page instead
+// of letting children run their effects for the new chat against the old workspace's stub, which
+// the page has already disposed.
+const WorkspacePage = () => <GadgetEditor key={Route.useParams().id} />
+
 export const Route = createFileRoute('/workspace/$id')({
-  component: GadgetEditor,
+  component: WorkspacePage,
   validateSearch: (search: Record<string, unknown>): GadgetSearch => ({
     chat: typeof search.chat === 'number' ? search.chat
       : typeof search.chat === 'string' ? Number(search.chat) || undefined
