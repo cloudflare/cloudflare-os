@@ -10,6 +10,9 @@ const unusedSession: VerifierSession = {
   openGadget: async () => { throw new Error("openGadget is not used by this test"); },
   readBlobText: async () => { throw new Error("readBlobText is not used by this test"); },
   listActions: async () => ({ entries: [] }),
+  listChats: async () => [],
+  getChatHistory: async () => [],
+  readGadgetFiles: async () => ({}),
   connectionDrops: 0,
 };
 
@@ -154,6 +157,82 @@ describe("EvalVerifier", () => {
       await verifier.check("renders", async () => { throw new Error("The view never loaded"); });
     })).toEqual([{ id: "renders", pass: false, evidence: "Error: The view never loaded" }]);
   });
+
+  it("exposes workspace chats and individual chat histories", async () => {
+    const childChat = {
+      id: 2,
+      title: "Scout lane",
+      started: new Date("2026-11-25T10:00:00Z"),
+      lastActive: new Date("2026-11-25T10:00:05Z"),
+      mode: "auto" as const,
+    };
+    const childHistory = [{
+      chatId: 2,
+      sequence: 1,
+      timestamp: new Date("2026-11-25T10:00:02Z"),
+      author: { type: "agent" as const, id: "agent", name: "agent" },
+      type: "message" as const,
+      message: "Found root cause.",
+    }];
+    const session: VerifierSession = {
+      ...unusedSession,
+      listChats: async () => [childChat],
+      getChatHistory: async id => (id === 2 ? childHistory : []),
+    };
+    const verifier = new EvalVerifier(session, []);
+    expect(await verifier.chats()).toEqual([childChat]);
+    expect(await verifier.chatHistory(2)).toEqual(childHistory);
+    expect(await verifier.chatHistory(99)).toEqual([]);
+  });
+
+  it("reads Gadget text files by title", async () => {
+    const session: VerifierSession = {
+      ...unusedSession,
+      readGadgetFiles: async (id): Promise<Record<string, string>> =>
+        (id === 4 ? { "server.js": "export class Gadget {}" } : {}),
+    };
+    const verifier = new EvalVerifier(session, [gadget(4, "Order Pipeline")]);
+    expect(await verifier.gadgetFiles("Order Pipeline")).toEqual({
+      "server.js": "export class Gadget {}",
+    });
+  });
+
+  it("pages all workspace observations via nextBeforeId in allReads()", async () => {
+    const page1 = {
+      entries: [{
+        id: 2,
+        chatId: 2,
+        from: "agent" as const,
+        resourceTitle: "Context Library",
+        createdAt: new Date(2000),
+        state: "approved" as const,
+        type: "observation" as const,
+        description: { title: "Context read: doc-2", description: "Read doc-2" },
+      }],
+      nextBeforeId: 2,
+    };
+    const page2 = {
+      entries: [{
+        id: 1,
+        chatId: 3,
+        from: "agent" as const,
+        resourceTitle: "Context Library",
+        createdAt: new Date(1000),
+        state: "approved" as const,
+        type: "observation" as const,
+        description: { title: "Context read: doc-1", description: "Read doc-1" },
+      }],
+    };
+    const session: VerifierSession = {
+      ...unusedSession,
+      listActions: async opts => (opts?.beforeId === 2 ? page2 : page1),
+    };
+    const verifier = new EvalVerifier(session, []);
+    const all = await verifier.allReads();
+    expect(all.map(entry => entry.id)).toEqual([2, 1]);
+  });
+
+
 });
 
 describe("EvalVerifier.openView", { timeout: 60_000 }, () => {
