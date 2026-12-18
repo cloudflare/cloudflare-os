@@ -53,7 +53,7 @@ import {
   ADMIN_ACTIONS, type ActionAdminApi, type AdminActionSession, type AdminActions,
 } from "./admin-gatekeeper-actions.js";
 import { AdminApiImpl } from "./admin-settings.js";
-import { adminWriteArgs } from "./admin-writes.js";
+import { adminWriteArgs, adminWriteNeedsSuperAdmin } from "./admin-writes.js";
 import { isDeploymentAdmin } from "./auth/config.js";
 import { writtenText } from "./feedback-reports.js";
 import ADMIN_BINDING_TYPES from "./generated/admin-binding.txt";
@@ -498,6 +498,10 @@ class AdminReads extends RpcTarget implements AdminBinding {
     requireWorkspaceId(workspaceId);
     reason = validateAdminAccessReason(reason);
     args = adminWriteArgs(action, args);
+    // Whoever approves the action applies it as the owner, and need not be a super admin.
+    if (adminWriteNeedsSuperAdmin(action)) {
+      throw new TypeError("A rollback cannot be asked for through the admin connection.");
+    }
     if (workspaceId.toLowerCase() === this.#workspaceId.toLowerCase()) {
       throw new TypeError("The admin connection cannot write to the workspace that holds it.");
     }

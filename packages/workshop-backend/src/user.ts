@@ -1295,6 +1295,48 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     await this.#armExpirySweep();
   }
 
+  /**
+   * Called by a workspace about to be rolled back (OverseerImpl.scheduleRollback()): drops
+   * everything held of its chats, since the chat ids and sequences it follows are about to go
+   * back. That is each chat's read positions, its place among the recent chats, the user's mute
+   * of it and the tombstone of a deleted one, with the notifications queued for them. The listing
+   * is kept, and each chat is tracked afresh from what the workspace next sends of it. A delivery
+   * in flight is of a message about to be discarded, so the listing's lifetime ends here as it
+   * does when the listing is removed: what was begun under it commits nothing to a chat tracked
+   * afresh (see #processChat()).
+   */
+  async forgetWorkspaceUnread(workspaceId: string): Promise<void> {
+    let admission = this.#unreadWorkspaces.get(workspaceId);
+    if (admission) {
+      admission.abort();
+      this.#unreadWorkspaces.set(workspaceId, new AbortController());
+    }
+    this.#forgetUnreadWorkspace(workspaceId);
+    await this.#armExpirySweep();
+  }
+
+  /**
+   * Called by a workspace this user owns as it is about to be rolled back
+   * (OverseerImpl.scheduleRollback()): records when, for workspaceRolledBackAt(). Throws for a
+   * workspace this account does not list as its own, so that no rollback goes unrecorded.
+   * Reachable only over the Workshop's Durable Object binding.
+   */
+  async recordWorkspaceRollback(workspaceId: string): Promise<void> {
+    let listing = this.storage.gadgets.get(workspaceId);
+    if (!listing || listing.owner) throw new Error("This account does not own that workspace.");
+    this.storage.workspaceRollbacks.put({workspaceId, at: new Date()});
+  }
+
+  /**
+   * When the workspace was last rolled back, or null if it never was: what its Overseer cannot
+   * know of itself, since a rollback puts back everything it stores. Asked only by
+   * OverseerImpl.usableAdminGrants(), over the Workshop's Durable Object binding; it reads one
+   * value and writes nothing.
+   */
+  async workspaceRolledBackAt(workspaceId: string): Promise<Date | null> {
+    return this.storage.workspaceRollbacks.get(workspaceId)?.at ?? null;
+  }
+
   #forgetUnreadWorkspace(workspaceId: string): void {
     let cursors = [...this.#readCursors.values()].filter(cursor => cursor.workspaceId === workspaceId);
     this.ctx.storage.transactionSync(() => {
@@ -2030,6 +2072,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   async deleteWorkspace(id: string): Promise<void> {
     this.storage.gadgets.delete(id);
     this.storage.outputs.byWorkspace.delete(id);
+    this.storage.workspaceRollbacks.delete(id);
     this.#forgetUnreadWorkspace(id);
   }
 

@@ -685,6 +685,14 @@ export type BoundHookRecord = {
   callback: NativeRpcStub<RpcTarget>;
   description: HookDescription;
   enabled: boolean;
+
+  /**
+   * A random identity given when the hook is bound, which the initiator its service fires it
+   * through carries (see OverseerDurableObject.startHook()). An id is not enough to name a hook
+   * for good: a rollback gives the ids of the hooks it discards out again. Absent on a hook
+   * bound before hooks had one.
+   */
+  binding?: string;
 };
 
 /** A user opt-in to auto-approve actions carrying a given `actionKind` on a given gatekeeper, in
@@ -2052,6 +2060,15 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
             return record.state.type === "staged" ? record.state.uploadedAt : null;
           },
         },
+      }),
+
+      // The identity each workpiece and chat was allocated with: a random string beside the id
+      // that names it, under "workpiece:<id>" or "chat:<id>", which every persistent handle to
+      // it carries (see OverseerImpl.identityOf()). An id alone does not name a thing for good: a
+      // rollback puts the counters back, so the ids of what it discards are given out again.
+      // New, so no version bump: one allocated before has none, and neither do its handles.
+      identities: collection<{key: string; identity: string}>()({
+        primaryKey: "key",
       }),
 
       // Non-owner collaborators' observer identities, reserved at their first admission and kept,

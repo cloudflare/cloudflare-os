@@ -2085,6 +2085,69 @@ describe("source authorization and removal", () => {
     else expect(await cursor(fixture)).toBeUndefined();
   });
 
+  it("tracks a deleted chat afresh once a workspace about to be rolled back has its unread state forgotten", async () => {
+    const fixture = await setup();
+    await fixture.user.messageArrived(fixture.workspaceId, 1, progress(9));
+    await fixture.user.messageArrived(fixture.workspaceId, 1, null);
+    // Deleted: the account takes no more of it.
+    await fixture.user.messageArrived(fixture.workspaceId, 1, progress(10));
+    expect(await cursor(fixture)).toMatchObject({deleted: true});
+
+    await fixture.user.forgetWorkspaceUnread(fixture.workspaceId);
+
+    expect(await cursor(fixture)).toBeUndefined();
+    // The listing stays: only what was read of the workspace's chats is forgotten.
+    expect(await fixture.user.getWorkspace(fixture.workspaceId)).toMatchObject({title: "Workspace"});
+    // The chat is back as it was earlier, behind what the account last saw of it.
+    await fixture.user.messageArrived(fixture.workspaceId, 1, progress(4));
+    const tracked = await cursor(fixture);
+    expect(tracked).toMatchObject({unreadCount: 1, latestVisibleSequence: 4});
+    expect(tracked).not.toHaveProperty("deleted");
+  });
+
+  it("commits nothing from a delivery in flight once a workspace about to be rolled back has its unread state forgotten", async () => {
+    const fixture = await setup(); const {workspaceId} = fixture;
+    // While an alert for a message the rollback discards is being delivered: the reset, and the
+    // chat back as it was earlier, tracked afresh before that delivery returns.
+    using publish = vi.spyOn(UserDurableObject.prototype, "publishNotification").mockResolvedValue(undefined)
+      .mockImplementationOnce(async function (this: UserDurableObject) {
+        await this.forgetWorkspaceUnread(workspaceId);
+        await this.messageArrived(workspaceId, 1, progress(4));
+      });
+    await fixture.user.messageArrived(workspaceId, 1, {...progress(9), notifications: [event(9)]});
+    await vi.waitFor(() => expect(publish.mock.settledResults[0]?.type).toBe("fulfilled"));
+
+    // Its sequence is not checked into the fresh cursor, which would count every alert of the
+    // restored chat up to it as sent.
+    const tracked = await cursor(fixture);
+    expect(tracked).toMatchObject({latestVisibleSequence: 4, notifiedThroughSequence: 3});
+    expect(tracked).not.toHaveProperty("notifiedEventIds");
+    const next = event(5);
+    await fixture.user.messageArrived(workspaceId, 1, {...progress(5), notifications: [next]});
+    await drained(fixture);
+    expect(publish.mock.calls.at(-1)![0]).toMatchObject({id: next.id});
+  });
+
+  it("records a rollback of a workspace the user owns, and of no other", async () => {
+    const fixture = await setup(); const {reader} = await addReader(fixture);
+    expect(await fixture.user.workspaceRolledBackAt(fixture.workspaceId)).toBeNull();
+    const before = Date.now();
+
+    await fixture.user.recordWorkspaceRollback(fixture.workspaceId);
+
+    expect((await fixture.user.workspaceRolledBackAt(fixture.workspaceId))!.getTime()).toBeGreaterThanOrEqual(before);
+    // A collaborator's account records none, nor one that does not list the workspace. Called
+    // on the instance: a refusal thrown across the stub is also reported as uncaught.
+    await runInDurableObject(reader, instance =>
+      expect(instance.recordWorkspaceRollback(fixture.workspaceId)).rejects.toThrow("does not own that workspace"));
+    await runInDurableObject(fixture.user, instance =>
+      expect(instance.recordWorkspaceRollback("elsewhere")).rejects.toThrow("does not own that workspace"));
+    expect(await reader.workspaceRolledBackAt(fixture.workspaceId)).toBeNull();
+    // It goes with the workspace's listing.
+    await fixture.user.workspaceRemoved(fixture.workspaceId);
+    expect(await fixture.user.workspaceRolledBackAt(fixture.workspaceId)).toBeNull();
+  });
+
   it.each(["thread", "workspace", "all"] as const)("does not carry a %s read into a new workspace admission", async action => {
     const fixture = await setup(); const {reader, owner} = await addReader(fixture);
     const notifying = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();

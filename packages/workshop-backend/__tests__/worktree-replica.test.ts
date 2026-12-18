@@ -42,7 +42,7 @@ const step = (impl: Impl, id: number, path: string, set: string) =>
     createdWorktrees: [], addedBindings: [], worktreeCommits: [], blueprintMerges: []});
 // The WorktreeReplicator a gatekeeper keeps, restored after the execution it came from ended.
 const mounted = (impl: Impl, worktreeId: number): Promise<Replicator & Disposable> =>
-  impl.ctx.restore({type: "worktreeReplicator", worktreeId});
+  impl.getWorktreeReplicator(worktreeId) as Promise<Replicator & Disposable>;
 // Fetch `want` through the stub and list the pack's objects.
 async function transfer(worktree: Pick<Replicator, "gitPull">, want: string, haves?: string[]) {
   using pulled = await worktree.gitPull([want], {commitHistory: {kind: "full"}, haves});
@@ -102,6 +102,25 @@ async function mergeOnHead(impl: Impl, id: number, ids: number[]) {
 }
 
 describe("mounted worktree Git fetches", () => {
+  it("reaches only the worktree its handle was made for", () => within(async (impl, f) => {
+    let id = f.tree.id;
+    let identity = impl.identityOf("workpiece", id);
+    expect(identity).toEqual(expect.any(String));
+    // What a kept handle restores by: the worktree's id, and the identity that id was given.
+    let kept = {type: "worktreeReplicator" as const, worktreeId: id, identity};
+    expect(() => impl.restore(kept)).not.toThrow();
+
+    // A rollback discarded that worktree, and another has been given its id.
+    impl.storage.identities.put({key: `workpiece:${id}`, identity: crypto.randomUUID()});
+    expect(() => impl.restore(kept)).toThrow(`No such worktree: ${id}`);
+    // Nor does a handle that carries no identity, from before they carried one: the worktree
+    // it was made for had none.
+    expect(() => impl.restore({type: "worktreeReplicator", worktreeId: id}))
+        .toThrow(`No such worktree: ${id}`);
+    impl.storage.identities.delete(`workpiece:${id}`);
+    expect(() => impl.restore({type: "worktreeReplicator", worktreeId: id})).not.toThrow();
+  }));
+
   it("serves the worktree's Git head after its execution ended", () => within(async (impl, f) => {
     await step(impl, f.tree.id, "a.txt", "committed");
     const head = await commitOnHead(impl, f.tree.id, [["a.txt", "committed"]]);

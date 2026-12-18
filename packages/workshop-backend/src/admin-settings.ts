@@ -23,6 +23,7 @@ import type { OverseerDurableObject } from './overseer.js';
 import type { FeedbackReportsDurableObject } from './feedback-reports.js';
 import { type AdminSettingActor, type AdminWorkspaceViewTerms, adminAccessPolicy, adminAuditStatsDays, adminListLimit, adminSettingChange, adminViewLifetimeMs, adminWorkspaceWritesEnabled, feedbackReportsEnabled, lowerAdminWorkspaceAccess, maxAdminWorkspaceAccess, minAdminAuditRetentionDays, redactAdminAuditArgs, validateAdminAccessReason, type AdminGrantActor, auditOwnerId, cutAdminAuditText, minFeedbackReportRetentionDays, namedUser, type AdminCaller, adminAgentOf } from './admin-access.js';
 import { isDeploymentAdmin, isSuperAdmin } from './auth/config.js';
+import { adminWriteNeedsSuperAdmin } from './admin-writes.js';
 import { bundledBlueprintsManifestVersion, installBundledBlueprints } from './bundled-blueprints.js';
 import { BUNDLED_BLUEPRINTS } from './generated/bundled-blueprints.js';
 import { type DeployServiceInstall, NO_ANSWER, type VersionAnswer, deployServiceInstall, deploymentUpdateStatus, fetchLatestRelease, updateCheckDue } from './deployment-updates.js';
@@ -2011,7 +2012,8 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
   }
 
   /** The one caller of OverseerDurableObject.applyAdminWrite(), which validates the call, checks
-   * the admin and the switch again in its own environment, and records the write before it runs. */
+   * the admin, the switch and, for a rollback, the super admin again in its own environment, and
+   * records the write before it runs. */
   async writeWorkspace(workspaceId: string, action: AdminWriteAction, args: AdminWriteArgs,
                        reason: string): Promise<void> {
     if (!isDeploymentAdmin(this.env, this.adminUserId)) {
@@ -2019,6 +2021,12 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     }
     if (!adminWorkspaceWritesEnabled(this.env)) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.writesOff);
+    }
+    // Never through the admin connection, whoever its owner is: the write would be made for
+    // whoever approved its action, who need not be a super admin.
+    if (adminWriteNeedsSuperAdmin(action) &&
+        (this.via === "gatekeeper" || !isSuperAdmin(this.env, this.adminUserId))) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.superAdminRequired);
     }
     let id: DurableObjectId;
     try {

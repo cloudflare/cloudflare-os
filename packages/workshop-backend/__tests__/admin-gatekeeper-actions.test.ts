@@ -256,6 +256,7 @@ describe("the action set", () => {
   it("counts as final the refusals the Admin API makes before it writes anything", () => {
     expect([...TERMINAL_REFUSALS].toSorted()).toEqual([
       ADMIN_ACCESS_ERROR_CODES.writesOff, ADMIN_ACCESS_ERROR_CODES.workspaceNotFound,
+      ADMIN_ACCESS_ERROR_CODES.superAdminRequired,
       FEEDBACK_REPORT_ERROR_CODES.off, FEEDBACK_REPORT_ERROR_CODES.notFound,
       FEEDBACK_REPORT_ERROR_CODES.threadFull, FEEDBACK_REPORT_ERROR_CODES.assigned,
     ].toSorted());
@@ -378,9 +379,14 @@ describe("through the facet", () => {
       session.writeWorkspace(workspaceId, "restartWorkspace", {}, REASON),
       session.writeWorkspace(workspaceId.toUpperCase(), "restartWorkspace", {}, REASON),
       session.writeWorkspace("Roadmap", "restartWorkspace", {}, REASON),
+      // A rollback is a super admin's own: whoever approved it here need not be one.
+      session.writeWorkspace(TARGET, "rollbackWorkspace", {to: "2026-01-31T12:00:00Z"}, REASON),
     ]) {
       expect(await rejection(refused)).toBeInstanceOf(TypeError);
     }
+    expect((await rejection(session.writeWorkspace(
+        TARGET, "rollbackWorkspace", {to: "2026-01-31T12:00:00Z"}, REASON))).message)
+        .toBe("A rollback cannot be asked for through the admin connection.");
     expect((await rejection(session.writeWorkspace(workspaceId, "restartWorkspace", {}, REASON)))
         .message).toBe("The admin connection cannot write to the workspace that holds it.");
     expect(queue.submitted).toEqual([]);

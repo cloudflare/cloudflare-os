@@ -57,13 +57,15 @@ export type AdminActionSession = ActionSession<AdminActions>;
 /**
  * The coded refusals after which an action can never apply: the Admin API makes each before it
  * writes anything, and the action is not run again, even once what refused it has passed. For a
- * write, writes are off or the id names no workspace; for a write to a feedback report, the
+ * write, writes are off, the id names no workspace, or it is a rollback, which the Admin API
+ * makes for no one through the connection; for a write to a feedback report, the
  * deployment takes no feedback reports (an action queued before that changed), there is no such
  * report, its thread is full of the connection's entries, or another admin holds it.
  */
 export const TERMINAL_REFUSALS: ReadonlySet<string> = new Set([
   ADMIN_ACCESS_ERROR_CODES.writesOff,
   ADMIN_ACCESS_ERROR_CODES.workspaceNotFound,
+  ADMIN_ACCESS_ERROR_CODES.superAdminRequired,
   FEEDBACK_REPORT_ERROR_CODES.off,
   FEEDBACK_REPORT_ERROR_CODES.notFound,
   FEEDBACK_REPORT_ERROR_CODES.threadFull,
@@ -126,6 +128,8 @@ function card(title: string, rendered: ReturnType<typeof buildDescription>): Act
 const WRITE_TITLES: Record<AdminWriteAction, (workspaceId: string) => string> = {
   stopAgent: workspaceId => `Stop an agent in workspace ${workspaceId}`,
   restartWorkspace: workspaceId => `Restart workspace ${workspaceId}`,
+  // Never queued: the connection takes no rollback (see AdminBinding.writeWorkspace()).
+  rollbackWorkspace: workspaceId => `Roll back workspace ${workspaceId}`,
 };
 
 // A write to a feedback report's thread: the report it is made on and what it says, both shown.

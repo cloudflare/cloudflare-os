@@ -630,7 +630,9 @@ describe("durable agent calls", () => {
     expect(started).toEqual([]);
 
     // The call resolves once recorded; the drain then appends it and starts the agent.
-    await impl.deliverAgentCallback(meta.id, "composeEmail", ["a@example.com"], OWNER_USER_ID, "m");
+    // As the stub does: with the identity the chat was allocated with.
+    await impl.deliverAgentCallback(meta.id, "composeEmail", ["a@example.com"], OWNER_USER_ID, "m",
+        impl.identityOf("chat", meta.id));
     await waitFor(() => started.length > 0);
     expect([...impl.storage.chats.list()]).toMatchObject([{
       chatId: meta.id, type: "agentCallback", methodName: "composeEmail",
@@ -650,7 +652,8 @@ describe("durable agent calls", () => {
 
     await binding.spawnCallable("Drafts", SPAWNER_TYPES);
     let [meta] = [...impl.storage.chatMeta.list()];
-    await impl.deliverAgentCallback(meta.id, "composeEmail", ["a@example.com"], OWNER_USER_ID, null);
+    await impl.deliverAgentCallback(meta.id, "composeEmail", ["a@example.com"], OWNER_USER_ID, null,
+        impl.identityOf("chat", meta.id));
     await waitFor(() => pendingCalls(impl).length === 0);
 
     expect(callbackNames(impl)).toEqual([["composeEmail", "composeEmail_ARGS"]]);
@@ -709,6 +712,7 @@ describe("durable agent calls", () => {
     let [meta] = [...impl.storage.chatMeta.list()];
     let params = {
       type: "spawnedAgent", chatId: meta.id, initiatorUserId: OWNER_USER_ID, initiatorModelId: "m",
+      identity: impl.identityOf("chat", meta.id),
     };
     expect(impl.restore(params).getChatToken()).toBe(meta.chatToken);
 

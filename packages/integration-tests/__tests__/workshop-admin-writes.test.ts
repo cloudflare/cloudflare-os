@@ -17,7 +17,8 @@ import {
 // A second deployment admin, whom the redeploy that ends this file removes from ADMINS.
 const SECOND_ADMIN = "grace";
 const REASON = "The owner asked support to clear this up";
-const { workspaceNotFound, writesOff } = ADMIN_ACCESS_ERROR_CODES;
+const { workspaceNotFound, writesOff, superAdminRequired, rollbackOutOfRange } =
+    ADMIN_ACCESS_ERROR_CODES;
 
 type Loose = Record<string, (...args: unknown[]) => Promise<unknown>>;
 
@@ -43,7 +44,8 @@ beforeAll(async () => {
     gatekeepers: [],
     patchWorkshop: config => {
       config.vars = {
-        ...config.vars, ADMINS: [ADMIN_USERNAME, SECOND_ADMIN], ADMIN_WORKSPACE_WRITES: "on",
+        ...config.vars, ADMINS: [ADMIN_USERNAME, SECOND_ADMIN], SUPER_ADMINS: [ADMIN_USERNAME],
+        ADMIN_WORKSPACE_WRITES: "on",
       };
     },
   });
@@ -284,6 +286,37 @@ it("refuses a workspace that is gone, without bringing it back", async () => {
       .toBe(workspaceNotFound);
   expect(await writeRecords(id)).toEqual([]);
   expect(await tables()).toEqual(before);
+});
+
+it("lets only a super admin roll a workspace back, and records a rollback it then refuses",
+    async () => {
+  using stack = new DisposableStack();
+  const { ws, id } = await seededWorkspace(stack, "writesrollback");
+  let broken = false;
+  ws.onRpcBroken(() => { broken = true; });
+  const to = new Date(Date.now() - 5 * 60 * 1000);
+
+  // An admin who is no super admin is refused, and so is an instant that names no zone, each
+  // before anything is recorded.
+  expect(await codeOf(second.writeWorkspace(id, "rollbackWorkspace", { to: to.toISOString() }, REASON)))
+      .toBe(superAdminRequired);
+  await expect(admin.writeWorkspace(id, "rollbackWorkspace", { to: "2026-01-31T12:00:00" }, REASON))
+      .rejects.toThrow(/ISO 8601/);
+  expect(await writeRecords(id)).toEqual([]);
+
+  // A super admin's is recorded, its instant as Date.toISOString() writes it however it was
+  // typed, and then refused: the workspace was made after that time.
+  const typed = to.toISOString().replace("Z", "+00:00");
+  expect(await codeOf(admin.writeWorkspace(id, "rollbackWorkspace", { to: typed }, REASON)))
+      .toBe(rollbackOutOfRange);
+  expect(await writeRecords(id)).toMatchObject([
+    { method: "rollbackWorkspace", args: { to: to.toISOString() }, reason: REASON },
+  ]);
+
+  // No restore was asked for, so nothing restarted: the owner's session is as it was.
+  await settle();
+  expect(broken).toBe(false);
+  expect(await actionLog(ws)).toEqual([]);
 });
 
 it("refuses every write once a redeploy leaves ADMIN_WORKSPACE_WRITES unset", async () => {
