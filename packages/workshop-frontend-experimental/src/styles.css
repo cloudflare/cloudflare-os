@@ -37,11 +37,11 @@
    geometry is worked out from this (`Composer.css`). Here rather than on the composer, as its
    menu's popup, which is drawn outside it, has a copy of one. */
 :root {
-  --composer-button: 1.875rem;
+  --composer-button: 2.125rem;
 }
 @media (max-width: 767px) {
   :root {
-    --composer-button: 2.25rem;
+    --composer-button: 2.375rem;
   }
 }
 
@@ -106,6 +106,90 @@
 }
 :root[data-motion='off'] .jiggle {
   animation: none;
+}
+
+/* Prismatic glass pill (Library's Explore button): translucent optical glass with a top specular
+   highlight and a delicate 1px chromatic bevel ring that shifts gently on hover. */
+@property --prism-angle {
+  syntax: "<angle>";
+  initial-value: 125deg;
+  inherits: false;
+}
+.prism-button {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background:
+    radial-gradient(92% 58% at 50% 4%, var(--prism-specular) 0%, transparent 72%),
+    radial-gradient(54% 105% at 8% 58%, color-mix(in oklch, var(--prism-cyan) 12%, transparent) 0%, transparent 66%),
+    radial-gradient(54% 105% at 92% 58%, color-mix(in oklch, var(--prism-magenta) 12%, transparent) 0%, transparent 66%),
+    radial-gradient(46% 80% at 52% 106%, color-mix(in oklch, var(--prism-amber) 10%, transparent) 0%, transparent 64%),
+    linear-gradient(180deg, var(--prism-glass-top) 0%, var(--prism-glass-mid) 52%, var(--prism-glass-bot) 100%);
+  backdrop-filter: blur(14px) saturate(1.7);
+  box-shadow:
+    inset 0 1px 0.5px var(--prism-specular),
+    inset 0 -1px 1.5px var(--prism-specular-soft),
+    inset 2.5px 0 5px -1px color-mix(in oklch, var(--prism-cyan) 18%, transparent),
+    inset -2.5px 0 5px -1px color-mix(in oklch, var(--prism-magenta) 17%, transparent),
+    -2px 1.5px 8px -4px color-mix(in oklch, var(--prism-cyan) 24%, transparent),
+    2px 1.5px 8px -4px color-mix(in oklch, var(--prism-magenta) 22%, transparent),
+    0 2px 6px -3px color-mix(in oklch, var(--prism-violet) 16%, transparent),
+    0 1px 2px var(--prism-shadow-ambient);
+  transition: box-shadow 260ms ease, transform 180ms ease;
+}
+/* Masked prismatic bevel ring: 1px translucent glass edge with delicate chromatic refraction. */
+.prism-button::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: conic-gradient(
+    from var(--prism-angle),
+    var(--prism-edge) 0deg,
+    color-mix(in oklch, var(--prism-cyan) 48%, var(--prism-edge)) 44deg,
+    color-mix(in oklch, var(--prism-violet) 46%, var(--prism-edge)) 98deg,
+    color-mix(in oklch, var(--prism-magenta) 46%, var(--prism-edge)) 152deg,
+    var(--prism-edge) 196deg,
+    color-mix(in oklch, var(--prism-amber) 44%, var(--prism-edge)) 244deg,
+    color-mix(in oklch, var(--prism-mint) 44%, var(--prism-edge)) 298deg,
+    color-mix(in oklch, var(--prism-cyan) 46%, var(--prism-edge)) 336deg,
+    var(--prism-edge) 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  opacity: 0.78;
+  transition: --prism-angle 480ms ease, opacity 220ms ease;
+}
+.prism-button:hover:not([data-disabled]) {
+  box-shadow:
+    inset 0 1px 0.5px var(--prism-specular),
+    inset 0 -1px 1.5px var(--prism-specular-soft),
+    inset 2.5px 0 5.5px -1px color-mix(in oklch, var(--prism-cyan) 22%, transparent),
+    inset -2.5px 0 5.5px -1px color-mix(in oklch, var(--prism-magenta) 21%, transparent),
+    -2px 2px 10px -4px color-mix(in oklch, var(--prism-cyan) 30%, transparent),
+    2px 2px 10px -4px color-mix(in oklch, var(--prism-magenta) 28%, transparent),
+    0 2.5px 8px -3px color-mix(in oklch, var(--prism-violet) 20%, transparent),
+    0 1px 2px var(--prism-shadow-ambient);
+}
+.prism-button:hover:not([data-disabled])::before {
+  --prism-angle: 162deg;
+  opacity: 0.96;
+}
+.prism-button:active:not([data-disabled]) {
+  transform: scale(0.99);
+}
+.prism-button:focus-visible {
+  outline: 2px solid var(--color-kumo-focus);
+  outline-offset: 2px;
+}
+:root[data-motion='off'] .prism-button,
+:root[data-motion='off'] .prism-button::before {
+  transition: none;
 }
 /* While one is dragged, whatever the pointer is over, it is holding the workspace. */
 :root[data-pin-dragging],

@@ -7,7 +7,7 @@
 @property --composer-field-height {
   syntax: '<length>';
   inherits: true;
-  initial-value: 24px;
+  initial-value: 26px;
 }
 
 /* `--composer-slot` is the room the end slot takes, with the gap before the buttons: set from its
@@ -16,8 +16,8 @@
 /* One clock drives the shell, text reveal and curved path. The horizontal cubic
    and vertical arc steer the visible field around the buttons in both directions. */
 .composer {
-  --composer-line-height: 24px;
-  /* Everything is placed around the buttons (`--composer-button`: 30px, and 36px on a narrow
+  --composer-line-height: 26px;
+  /* Everything is placed around the buttons (`--composer-button`: 34px, and 38px on a narrow
      screen), which sit 6px in from the field's edges. */
   /* Where the inline message starts: clear of the button at the start. */
   --composer-start: calc(var(--composer-button) + 12px);
@@ -26,8 +26,8 @@
   --composer-sweep: calc(var(--composer-open) * var(--composer-open) * var(--composer-open));
   --composer-lift: calc(32px * var(--composer-open) * (1 - var(--composer-open)));
   /* On one line it is as tall as a button and the room around it. Opened, the field is over the
-     buttons: a line's height and 10px more than the field itself. */
-  height: calc(var(--composer-button) + 12px + var(--composer-open) * (var(--composer-field-height) - var(--composer-line-height) + 30px));
+     buttons: a line's height and 8px more than the field itself. */
+  height: calc(var(--composer-button) + 12px + var(--composer-open) * (var(--composer-field-height) - var(--composer-line-height) + 34px));
   transition:
     --composer-open 220ms cubic-bezier(0.2, 0, 0.2, 1),
     --composer-field-height 180ms ease-out,
@@ -65,9 +65,14 @@
   max-height: calc(6 * var(--composer-line-height));
 }
 
-/* Its placeholder, in the quiet colour of any other. */
+/* Its placeholder, in the quiet colour of any other. While dictating, overridden in CSS rather
+   than through the editor's placeholder prop, which re-renders its selection and steals focus. */
 .composer .composer-draft > [data-billow-caret][data-billow-placeholder]::before {
   color: var(--text-color-kumo-subtle);
+}
+
+.composer .composer-draft[data-dictating] > [data-billow-caret][data-billow-placeholder]::before {
+  content: var(--composer-placeholder, '');
 }
 
 /* A pill's place at the start of the draft (`Chip.css`), in the draft and in the copies that

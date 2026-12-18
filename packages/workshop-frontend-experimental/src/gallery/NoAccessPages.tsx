@@ -81,7 +81,6 @@ const Frame = () => {
       onGoHome={() => {}}
       library={nowhere}
       workspacesPage={nowhere}
-      automationsPage={nowhere}
       connectionsPage={nowhere}
       settingsPage={nowhere}
       onSignOut={() => {}}

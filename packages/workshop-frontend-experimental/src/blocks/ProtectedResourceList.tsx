@@ -15,6 +15,8 @@ export type ProtectedResourceItem = {
   service: { name: string; logoUrl?: string; color?: string }
   /** Said in place of the service's name. */
   detail?: string
+  /** The whole of what `detail` shortens, shown over it. */
+  detailInFull?: string
 }
 
 /**
@@ -35,19 +37,20 @@ export type ProtectedResourceListProps = {
 }
 
 const Resource = ({
-  item: { key, title, url, removable = true, service, detail },
+  item: { key, title, url, removable = true, service, detail, detailInFull },
   onRemove,
 }: {
   item: ProtectedResourceItem
   onRemove?: (key: string) => void
 }) => {
   const href = webUrl(url)
+  const shown = <span className="truncate text-sm text-kumo-subtle">{detail ?? service.name}</span>
   const row = (
     <>
       <ServiceLogo name={service.name} src={service.logoUrl} color={service.color} small />
       <span className="flex min-w-0 flex-1 flex-col leading-snug">
         <span className="truncate font-medium text-kumo-default">{title}</span>
-        <span className="truncate text-sm text-kumo-subtle">{detail ?? service.name}</span>
+        {detailInFull ? <Tooltip content={detailInFull}>{shown}</Tooltip> : shown}
       </span>
     </>
   )

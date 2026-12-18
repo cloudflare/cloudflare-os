@@ -122,4 +122,72 @@ describe('WorkspaceHooksFeed', () => {
     await flush()
     expect(nextDispose).toHaveBeenCalledTimes(1)
   })
+
+  it('publishes a retryable failure while nothing is known and clears it once a snapshot arrives', async () => {
+    vi.useFakeTimers()
+    let fail = true
+    const conn = connection(() => (fail ? Promise.reject(new Error('Hooks unavailable')) : Promise.resolve({ [Symbol.dispose]: () => {} })))
+    const store = new WorkspaceHooksFeed()
+    store.start(conn)
+    await flush()
+
+    expect(store.getSnapshot()).toMatchObject({
+      known: false,
+      failure: { message: 'Hooks unavailable' },
+    })
+
+    fail = false
+    store.getSnapshot().failure!.retry()
+    expect(conn.subscribe).toHaveBeenCalledTimes(2)
+
+    await conn.server().snapshot([{ workspaceId: 'a', hooks: [hook(1)] }])
+    expect(store.getSnapshot().known).toBe(true)
+    expect(store.getSnapshot().failure).toBeUndefined()
+    expect(idsOf(store)).toEqual({ a: [1] })
+    store.stop()
+    vi.useRealTimers()
+  })
+
+  it('keeps failure.retry working even after an automatic backoff retry has started', async () => {
+    vi.useFakeTimers()
+    let calls = 0
+    const pendingSecond = Promise.withResolvers<Disposable>()
+    const conn = connection(() => {
+      calls++
+      if (calls === 1) return Promise.reject(new Error('Hooks unavailable'))
+      if (calls === 2) return pendingSecond.promise
+      return Promise.resolve({ [Symbol.dispose]: () => {} })
+    })
+    const store = new WorkspaceHooksFeed()
+    store.start(conn)
+    await flush()
+
+    const retry = store.getSnapshot().failure!.retry
+    // Let the automatic backoff timer fire while attempt #2 stays pending.
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(conn.subscribe).toHaveBeenCalledTimes(2)
+
+    // Clicking the previously published retry button still starts a fresh attempt.
+    retry()
+    expect(conn.subscribe).toHaveBeenCalledTimes(3)
+    await conn.server().snapshot([{ workspaceId: 'a', hooks: [hook(1)] }])
+    expect(store.getSnapshot().known).toBe(true)
+    expect(store.getSnapshot().failure).toBeUndefined()
+    store.stop()
+    vi.useRealTimers()
+  })
+
+  it('clears a prior session failure when start() connects to a new backend', async () => {
+    const failed = connection(() => Promise.reject(new Error('Offline')))
+    const store = new WorkspaceHooksFeed()
+    store.start(failed)
+    await flush()
+    expect(store.getSnapshot().failure?.message).toBe('Offline')
+
+    const pending = Promise.withResolvers<Disposable>()
+    const next = connection(() => pending.promise)
+    store.start(next)
+    expect(store.getSnapshot().failure).toBeUndefined()
+    store.stop()
+  })
 })

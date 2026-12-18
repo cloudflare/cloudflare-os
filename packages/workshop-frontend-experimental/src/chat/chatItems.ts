@@ -49,6 +49,8 @@ export type ToolEntry =
       sections: ToolSection[]
       /** Still being written or run. */
       running?: boolean
+      /** A live `createGadget` call, which becomes an `OutputItem` card on commit rather than a trace step. */
+      creation?: boolean
     }
   | { type: 'observation'; key: string; label: string; resource?: ResourceLink; description: string; fields: ActionField[] }
 
@@ -354,7 +356,7 @@ export type ChatFeed = {
   /** Every closed turn in full, and the open turn's rows. */
   items: ChatItem[]
   /** The steps taken since the last message in the conversation, oldest first. */
-  work: ToolEntry[]
+  work: TraceEntry[]
   /** The open turn's artefacts, then what people did to its changes since its last row. */
   pinned: Array<ArtefactItem | DividerItem>
 }
@@ -704,7 +706,7 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
   // What people did to the changes since the turn's last row; shown after `pinned` unless more follows.
   let acts: DividerItem[] = []
   // The steps since the last message. They are never rows: the next message leaves them behind.
-  let work: ToolEntry[] = []
+  let work: TraceEntry[] = []
   // When a person last sent something, or the agent last said something: where its next reply's work began.
   let workBegan: number | undefined
 
@@ -867,6 +869,10 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
             ...created,
             format,
           })))
+        }
+        // Keep reasoning from a step whose calls were all creations so what was shown live stays in history.
+        if (reasoning) {
+          work.push(emitStep<ThinkingEntry>(`thinking:${id}`, [reasoning], () => ({ type: 'thinking', text: reasoning })))
         }
         break
       }

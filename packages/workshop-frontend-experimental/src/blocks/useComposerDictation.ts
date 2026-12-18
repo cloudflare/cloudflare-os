@@ -11,28 +11,29 @@ export type ComposerDictation = {
   /** Whether this browser can do it with what is said kept on the device. Where it cannot, nothing is offered. */
   supported: boolean
   state: DictationState
-  /** It cannot be started or added from for now, as while the draft is being sent. */
+  /** It is under way: getting ready, listening or finishing, while the draft is written by it. */
+  active: boolean
+  /** It cannot be started for now, as while the draft is being sent. */
   disabled: boolean
-  /** The words that wait to be added, as they would be: none while there are none. */
+  /** The words heard so far, as they are written in the draft meanwhile: none while there are none. */
   said: string
-  /** There is something of it to show: that it is listening, the words that wait, or what it has to say. */
-  shown: boolean
-  /** The microphone: starts listening, or stops; pressed again while the browser finishes, it adds what is shown at once. */
+  /** The microphone: starts listening, or stops; pressed again while the browser finishes, it keeps what is shown at once. */
   onToggle: () => void
-  /** Stops listening and takes the words that are shown, for whoever adds them to the draft. */
+  /** Stops listening, keeping what was heard once the browser has finished, as the microphone does. */
+  onStop: () => void
+  /** Stops listening and gives back the words that are shown, for whoever keeps them in the draft. */
   take: () => string
-  /** Adds the words that are shown to the draft. */
-  onAdd: () => void
-  /** Stops listening and puts away the words, and what it had to say. */
-  onDiscard: () => void
+  /** Puts away what it had to say. */
+  clearNotice: () => void
 }
 
 /**
- * Dictation for one composer (`Dictation`), where the browser can do it: what is said waits
- * apart from the draft until it is added, which `onWords` does. It keeps to what the browser has
- * settled on while the draft takes no words (`disabled`), and lets go as the composer goes.
+ * Dictation for one composer (`Dictation`), where the browser can do it: what is heard is the
+ * draft's as it is heard, and the words to keep are handed to `onWords` as it stops. It keeps
+ * to what the browser has settled on while the draft takes no words (`disabled`), and lets go as
+ * the composer goes.
  */
-export const useComposerDictation = ({ disabled, onWords }: { disabled: boolean; onWords: (words: string) => void }): ComposerDictation => {
+export const useComposerDictation = ({ disabled, onWords }: { disabled: boolean; onWords: (words: string, requested: boolean) => void }): ComposerDictation => {
   const add = useHandler(onWords)
   const [dictation] = useState(() => {
     const Recognition = localRecognition()
@@ -45,23 +46,25 @@ export const useComposerDictation = ({ disabled, onWords }: { disabled: boolean;
   }, [dictation, disabled])
   useEffect(() => () => dictation?.discard(), [dictation])
 
-  const said = dictatedWords(state)
   const take = () => dictation?.take() ?? ''
   return {
     supported: dictation !== undefined,
     state,
+    active: state.status !== 'idle',
     disabled,
-    said,
-    shown: state.status === 'listening' || state.status === 'finishing' || said !== '' || state.notice !== undefined,
+    said: dictatedWords(state),
     onToggle: () => {
       if (!dictation || disabled) return
       if (state.status === 'listening') dictation.finish()
-      else if (state.status === 'finishing') add(take())
+      else if (state.status === 'finishing') add(take(), true)
       else if (state.status === 'idle') void dictation.start()
       else dictation.pause()
     },
+    onStop: () => {
+      if (state.status === 'listening') dictation?.finish()
+      else if (state.status !== 'finishing') dictation?.pause()
+    },
     take,
-    onAdd: () => add(take()),
-    onDiscard: () => dictation?.discard(),
+    clearNotice: () => dictation?.clearNotice(),
   }
 }

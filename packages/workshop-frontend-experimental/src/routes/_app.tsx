@@ -61,6 +61,7 @@ import { useGhostChats, type GhostChat } from '@/workspaces/useGhostChats'
 import { isWorkspaceMuted } from '@/workspaces/workspaceMute'
 import { RecentChatsProvider } from '@/workspaces/RecentChatsProvider'
 import { useLiveWorkspace } from '@/workspaces/useLiveWorkspace'
+import { useRecordVisit } from '@/workspaces/useFrequentVisits'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { chatTitle } from '@/workspaces/chatList'
@@ -187,7 +188,6 @@ const AppFrame = () => {
   const templatesPage = useMatch({ from: '/_app/library/templates/', shouldThrow: false })
   const templatePage = useMatch({ from: '/_app/library/templates/$templateId', shouldThrow: false })
   const workspacesPage = useMatch({ from: '/_app/workspaces', shouldThrow: false })
-  const automationsPage = useMatch({ from: '/_app/automations', shouldThrow: false })
   const gatekeeperAppPage = useMatch({ from: '/_app/apps/$appId', shouldThrow: false })
   const connectionsPage = useMatch({ from: '/_app/connections', shouldThrow: false })
   const settingsPage = useMatch({ from: '/_app/settings', shouldThrow: false })
@@ -198,6 +198,13 @@ const AppFrame = () => {
   const pageItem = itemPage && parseItemPageId(itemPage.params.itemId)
   // The workspace that is open, whose title and the viewer's role in it are kept live.
   useLiveWorkspace(workspaceId ?? pageItem?.workspaceId)
+  useRecordVisit(
+    pageItem?.ref.kind === 'output'
+      ? { kind: 'output', workspaceId: pageItem.workspaceId, workpieceId: pageItem.ref.workpieceId }
+      : workspaceId !== undefined
+        ? { kind: 'workspace', workspaceId }
+        : undefined,
+  )
 
   // Beside a chat, a chat that is still to be made, or a workspace's own page: which is named.
   const besideOf: { workspaceId: string; open: string | undefined } | undefined = chatPage
@@ -215,6 +222,13 @@ const AppFrame = () => {
   const pageChatId = itemPage?.search.chat
   const shownFrom = besideRef ?? (pageItem && pageChatId !== undefined ? { workspaceId: pageItem.workspaceId, chatId: pageChatId } : undefined)
   const named = besideOf && parseAsideRef(besideOf.open)
+  // Record outputs opened beside a chat or workspace (`?open=`) too so apps, docs, sheets, and
+  // slides build visit frecency alongside workspaces rather than only on standalone `/app/<id>`.
+  useRecordVisit(
+    besideOf && named?.kind === 'output'
+      ? { kind: 'output', workspaceId: besideOf.workspaceId, workpieceId: named.workpieceId }
+      : undefined,
+  )
   const library = useChatLibrary(shownFrom)
   const { items, known } = library
   const sharedLibrary = useMemo(
@@ -250,7 +264,14 @@ const AppFrame = () => {
   const up = () => {
     if (!pageItem) return
     if (pageChatId !== undefined) return void navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId: pageItem.workspaceId, chatId: pageChatId } })
-    if (router.state.location.state.fromLibrary) return void navigate({ to: '/library' })
+    if (router.state.location.state.fromLibrary) {
+      const fromTab = router.state.location.state.fromLibraryTab
+      const fromQuery = router.state.location.state.fromLibraryQuery
+      const search = fromTab || fromQuery
+        ? { ...(fromTab ? { tab: fromTab } : {}), ...(fromQuery ? { q: fromQuery } : {}) }
+        : undefined
+      return void navigate({ to: '/library', search })
+    }
     void navigate({ to: '/workspace/$workspaceId', params: { workspaceId: pageItem.workspaceId }, search: { tab: 'library' } })
   }
 
@@ -655,7 +676,7 @@ const AppFrame = () => {
         waiting: totalGadgetAsks(summaries),
         onOpen: () => {
           leaveSidebar()
-          void navigate({ to: '/library' })
+          void navigate({ to: '/library', state: { resetLibrarySearch: Date.now() } })
         },
       }}
       workspacesPage={{
@@ -663,13 +684,6 @@ const AppFrame = () => {
         onOpen: () => {
           leaveSidebar()
           void navigate({ to: '/workspaces' })
-        },
-      }}
-      automationsPage={{
-        current: automationsPage !== undefined,
-        onOpen: () => {
-          leaveSidebar()
-          void navigate({ to: '/automations' })
         },
       }}
       connectionsPage={{
@@ -815,7 +829,7 @@ const AppFrame = () => {
           // On the pages the sidebar goes to. Those further in have their way up already, such as
           // a chat's workspace crumb, or an item's own back button.
           // The settings' list of parts is one of them; a part has its way back to the list.
-          button: [homePage, workspacePage, libraryPage, workspacesPage, automationsPage, connectionsPage, feedbackPage?.search.report === undefined ? feedbackPage : undefined, settingsPage?.search.section === undefined ? settingsPage : undefined].some((match) => match !== undefined),
+          button: [homePage, workspacePage, libraryPage, workspacesPage, connectionsPage, feedbackPage?.search.report === undefined ? feedbackPage : undefined, settingsPage?.search.section === undefined ? settingsPage : undefined].some((match) => match !== undefined),
         }}
         status={status}
         aside={pageItem ? undefined : asideElement}

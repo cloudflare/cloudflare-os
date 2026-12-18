@@ -147,16 +147,18 @@ export const MessageBlocksPreview = () => {
           <UserMessage parts={[{ type: 'text', text: 'What should we do with this?' }]} focus={{ title: 'Slides', look: { icon: 'slides', color: 'purple' }, spot: { label: 'Slide 3' } }} />
         </Column>
       </Section>
-      <Section title="Message details (a click on the message shows a bubble under it of what there is to know about it, folding to their first line before they leave: a reply that took no steps, one with steps to open, one's own message, another person's, one not read yet; a click or the chevron puts them away; the brain button on a reply that took steps shows them above it, apart from the details)">
+      <Section title="Message details (assistant replies show inline prose with direct footer action buttons, tooltips, and an outlined details panel; user bubbles open details on click; steps appear above a reply when thinking is shown)">
         <Column>
           <AssistantMessage
             text="I’ll build a personal Jira dashboard."
+            onMarkUnread={() => say('mark unread')}
             details={{ ...of('no-trace'), ...messageInfo({ sender: 'Mock Model Fast', sentAt: SENT, reply: true }) }}
           />
           <AssistantMessage
             text={'The chart now covers **twelve weeks**:\n\n- the window is a constant in `chart.tsx`\n- the worker already returned twelve'}
+            onMarkUnread={() => say('mark unread')}
             details={{ ...of('details'), ...messageInfo({ sender: 'Mock Model', sentAt: SENT, reply: true }) }}
-            thinking={{ ...of('thinking'), content: thinkingOf({ steps: TRACE, toggledSteps: open, onToggleStep: toggle }) }}
+            thinking={{ open: true, content: thinkingOf({ steps: TRACE, toggledSteps: open, onToggleStep: toggle }) }}
           />
           <UserMessage
             parts={[{ type: 'text', text: 'Make it dark' }]}

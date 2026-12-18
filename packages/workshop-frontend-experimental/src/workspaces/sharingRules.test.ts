@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
+import { failedPreflightReport, summarizeSharePreflight } from '@gadgets/workshop-shared/share-preflight-ui'
 import type {
   AffectedCollaborator,
   AiChatAuthorInfo,
@@ -280,5 +281,103 @@ describe('resourceTree', () => {
       ['agentSpawner:20', 'Agent that Launch checklist can start'],
       ['agentSpawner:22', 'Agent that Launch checklist can start'],
     ])
+  })
+})
+
+describe('summarizeSharePreflight', () => {
+  const entries = [
+    { item: { key: '1', title: 'Q4 Forecast' }, isPrivate: false, gatekeeperIds: [1] },
+    { item: { key: '2', title: 'Gmail' }, isPrivate: true, gatekeeperIds: [2] },
+    { item: { key: '3', title: '#eng' }, isPrivate: false, gatekeeperIds: [3] },
+  ]
+
+  it('orders private, then denied (with shareUrl), then unknown, and sets canRecheck', () => {
+    const summary = summarizeSharePreflight(entries, {
+      connections: [
+        { gatekeeperId: 1, recipients: [{ recipient: 'bob@example.com', result: { status: 'denied', resources: [{ url: 'https://docs.google.com/spreadsheets/d/1' }] } }] },
+        { gatekeeperId: 2, recipients: [{ recipient: 'bob@example.com', result: { status: 'denied' } }] },
+        { gatekeeperId: 3, recipients: [{ recipient: 'bob@example.com', result: { status: 'unknown' } }] },
+      ],
+    })
+
+    expect(summary.warnings).toEqual([
+      { key: '2', title: 'Gmail', status: 'private' },
+      {
+        key: '1', title: 'Q4 Forecast', status: 'denied', shareUrl: 'https://docs.google.com/spreadsheets/d/1',
+        recipients: { denied: ['bob@example.com'], unknown: [] },
+      },
+      { key: '3', title: '#eng', status: 'unknown', recipients: { denied: [], unknown: ['bob@example.com'] } },
+    ])
+    expect(summary.allAllowed).toBe(false)
+    expect(summary.canRecheck).toBe(true)
+    expect(summary.checkedCount).toBe(3)
+    // Private and denied stop a share; unknown only adds a note.
+    expect(summary.blockingCount).toBe(2)
+  })
+
+  it('names who each resource locks out and who it could not verify, a denial outranking an unknown', () => {
+    const summary = summarizeSharePreflight([entries[0]!], {
+      connections: [{
+        gatekeeperId: 1,
+        recipients: [
+          { recipient: 'bob@example.com', result: { status: 'denied' } },
+          { recipient: 'carol@example.com', result: { status: 'unknown' } },
+          { recipient: 'dan@example.com', result: { status: 'allowed' } },
+        ],
+      }],
+    })
+
+    expect(summary.warnings).toEqual([{
+      key: '1', title: 'Q4 Forecast', status: 'denied',
+      recipients: { denied: ['bob@example.com'], unknown: ['carol@example.com'] },
+    }])
+    expect(summary.blockingCount).toBe(1)
+  })
+
+  it('counts nothing as blocking when every warning is only unverified', () => {
+    const summary = summarizeSharePreflight([entries[2]!], {
+      connections: [{ gatekeeperId: 3, recipients: [{ recipient: 'bob@example.com', result: { status: 'unknown' } }] }],
+    })
+
+    expect(summary.warnings.map(({ status }) => status)).toEqual(['unknown'])
+    expect(summary.blockingCount).toBe(0)
+  })
+
+  it('marks allAllowed when every non-ambient connection returns allowed, ignoring ambient unknown', () => {
+    const shareable = [
+      ...entries.filter((e) => !e.isPrivate),
+      { item: { key: '4', title: 'Scheduled Tasks' }, isPrivate: false, ambient: true, gatekeeperIds: [4] },
+    ]
+    const summary = summarizeSharePreflight(shareable, {
+      connections: [
+        { gatekeeperId: 1, recipients: [{ recipient: 'bob@example.com', result: { status: 'allowed' } }] },
+        { gatekeeperId: 3, recipients: [{ recipient: 'bob@example.com', result: { status: 'allowed' } }] },
+        { gatekeeperId: 4, recipients: [{ recipient: 'bob@example.com', result: { status: 'unknown' } }] },
+      ],
+    })
+
+    expect(summary.warnings).toEqual([])
+    expect(summary.allAllowed).toBe(true)
+    expect(summary.canRecheck).toBe(false)
+    expect(summary.checkedCount).toBe(2)
+  })
+
+  it('drops non-http(s) shareUrl values and turns failedPreflightReport into unknown warnings', () => {
+    const unsafe = summarizeSharePreflight([entries[0]!], {
+      connections: [{
+        gatekeeperId: 1,
+        recipients: [{ recipient: 'bob@example.com', result: { status: 'denied', resources: [{ url: 'javascript:alert(1)' }] } }],
+      }],
+    })
+    expect(unsafe.warnings[0]?.shareUrl).toBeUndefined()
+
+    const failed = summarizeSharePreflight(entries, failedPreflightReport(entries, ['Bob@Example.com']))
+    expect(failed.warnings.map(({ key, status }) => [key, status])).toEqual([
+      ['2', 'private'],
+      ['1', 'unknown'],
+      ['3', 'unknown'],
+    ])
+    expect(failed.warnings[1]?.recipients).toEqual({ denied: [], unknown: ['bob@example.com'] })
+    expect(failed.blockingCount).toBe(1)
   })
 })

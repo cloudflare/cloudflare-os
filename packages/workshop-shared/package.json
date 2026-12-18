@@ -15,6 +15,10 @@
       "types": "./src/connect-preflight.ts",
       "import": "./src/connect-preflight.ts"
     },
+    "./share-preflight-ui": {
+      "types": "./src/share-preflight-ui.ts",
+      "import": "./src/share-preflight-ui.ts"
+    },
     "./feature-flags": {
       "types": "./src/feature-flags.ts",
       "import": "./src/feature-flags.ts"

@@ -1,16 +1,15 @@
 import { useState, type ReactNode } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
-import { CardAction, EditableTitle, LinkButton } from '@gadgets/ui'
+import { EditableTitle, LinkButton } from '@gadgets/ui'
 import { ContextMenu } from '@/components/ContextMenu'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import type { WorkspaceLook } from '@/prefs/preferenceFields'
 import { ChatsPausedMark } from './ChatsPausedMark'
 import { PinTrigger, type PinSource } from './pinDrag'
-import { SidebarPinMark, type SidebarPinning } from './SidebarPinning'
-import { MemberAvatars, type ListedMember } from './MemberAvatars'
-import { StarButton } from './StarButton'
-import { UnreadDot } from './UnreadDot'
+import type { SidebarPinning } from './SidebarPinning'
+import type { ListedMember } from './MemberAvatars'
 import { WorkspaceMoreItems, hasWorkspaceMoreItems, type WorkspaceMoreActions, type WorkspaceMoreMenuProps } from './WorkspaceMoreMenu'
+import { workspaceName } from './workspaceName'
 
 export type WorkspaceCardProps = {
   workspaceLabel: string
@@ -45,47 +44,40 @@ export type WorkspaceCardProps = {
   onSelect: () => void
 }
 
-const CARD = 'flex flex-1 flex-col justify-between gap-8 rounded-3xl p-4 text-left text-base'
-const HIGHLIGHT = 'group-hover:bg-kumo-contrast/5 group-has-focus-visible:bg-kumo-contrast/5 group-data-popup-open:bg-kumo-contrast/5'
+const TILE = 'flex flex-1 flex-col items-center gap-2.5 rounded-2xl px-2 pt-4 pb-3 text-center transition-colors'
 
 /**
- * One workspace on the Workspaces page, as a card: its icon, and under it its title, on two lines
- * at most, then on one line when it was last active, after a dot while it has anything unread and a mark while its chats are not kept up to date and one while it is pinned to the sidebar, and, at its end, who has access to it. Pointed at, its star shows in its corner; a starred
- * one keeps its star. Right-clicked, or pressed and held on a touch screen, it has its more menu
- * (`WorkspaceMoreItems`). Renamed from there, its title is typed where it is, and the card opens
- * nothing until that is done.
+ * One workspace on the Workspaces page, as a tile: its icon (with corner badges while unread or
+ * paused) over its title on two lines at most. Right-clicked, or pressed and held on a touch
+ * screen, it has its more menu (`WorkspaceMoreItems`).
  */
-export const WorkspaceCard = ({ workspaceLabel, workspaceLook, title, time, members, memberCount, starred, onStarredChange, href, unread, chatsPaused, removal, sidebar, more, pin, onSelect }: WorkspaceCardProps) => {
+export const WorkspaceCard = ({ workspaceLabel, workspaceLook, title, starred, onStarredChange, href, unread, chatsPaused, removal, sidebar, more, pin, onSelect }: WorkspaceCardProps) => {
   const [renaming, setRenaming] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const { onRename, ...actions } = more ?? {}
   const editing = renaming && onRename !== undefined
-  const items = { href, onOpen: onSelect, ...actions, onRename: onRename && (() => setRenaming(true)), onMarkRead: unread?.onMarkRead, removal, sidebar }
+  const items = { href, ...actions, onRename: onRename && (() => setRenaming(true)), onMarkRead: unread?.onMarkRead, removal, sidebar, star: { starred, onStarredChange } }
   const content = (name: ReactNode) => (
     <>
-      <span data-pin-icon className="flex shrink-0"><WorkspaceIcon label={workspaceLabel} {...workspaceLook} /></span>
-      <span className="flex min-w-0 flex-col gap-1 leading-snug">
+      <span data-pin-icon className="relative flex shrink-0">
+        <WorkspaceIcon label={workspaceLabel} {...workspaceLook} large />
+        {chatsPaused && <ChatsPausedMark unnamed className="absolute -top-1 -right-1 rounded-full bg-kumo-tint" />}
+        {unread && (
+          <span aria-hidden="true" className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-kumo-brand ring-2 ring-kumo-tint" />
+        )}
+      </span>
+      <span className="flex w-full min-w-0 flex-col items-center leading-snug">
         {name}
-        {/* As tall as the pictures whether or not they are known yet, so that the title does not move when they are. */}
-        <span className="flex h-5 items-center justify-between gap-2">
-          <span className="flex min-w-0 items-center gap-1.5">
-            {unread && <UnreadDot />}
-            {chatsPaused && <ChatsPausedMark />}
-            {sidebar?.pinned && <SidebarPinMark />}
-            <span className="truncate text-sm text-kumo-subtle">{time}</span>
-          </span>
-          {members && members.length > 0 && <MemberAvatars members={members} count={memberCount} small />}
-        </span>
       </span>
     </>
   )
+  const hasMenu = hasWorkspaceMoreItems(items)
   const card = (
-    <div className="group relative flex flex-col rounded-3xl bg-kumo-tint [-webkit-touch-callout:none]">
+    <div className="group relative flex flex-col rounded-2xl [-webkit-touch-callout:none] hover:bg-kumo-contrast/5 has-focus-visible:bg-kumo-contrast/5 data-popup-open:bg-kumo-contrast/5 has-data-popup-open:bg-kumo-contrast/5">
       {editing ? (
-        <div className={CARD}>
+        <div className={TILE}>
           {content(
-            // Where the title was, as wide as the card: the field's own room is taken from its sides.
-            <EditableTitle value={title} onRename={onRename} onEnd={() => setRenaming(false)} autoFocus aria-label="Title" placeholder="Untitled workspace" className="-mx-2.5 -my-1 block w-[calc(100%+1.25rem)] max-w-none font-medium text-kumo-default" />,
+            <EditableTitle value={title} onRename={onRename} onEnd={() => setRenaming(false)} autoFocus aria-label="Title" placeholder="Untitled workspace" className="w-full max-w-none text-center text-sm/snug font-medium text-kumo-default" />,
           )}
         </div>
       ) : (
@@ -93,23 +85,17 @@ export const WorkspaceCard = ({ workspaceLabel, workspaceLook, title, time, memb
           <LinkButton
             href={href}
             onClick={onSelect}
+            aria-label={workspaceName({ title, unread: unread !== undefined, chatsPaused })}
             data-result
-            // The whole card opens the workspace, apart from the buttons over it.
-            // Focused, it is drawn as pointed at, all of it, rather than ringed short of its star.
-            className={cn(CARD, HIGHLIGHT, 'outline-none')}
+            className={cn(TILE, 'outline-none')}
           >
-            {content(<span className="line-clamp-2 font-medium wrap-anywhere text-kumo-default">{title}</span>)}
+            {content(<span className="line-clamp-2 w-full text-sm/snug font-medium wrap-anywhere text-kumo-default">{title}</span>)}
           </LinkButton>
         </PinTrigger>
       )}
-      <span className="absolute top-2 right-2 flex">
-        <CardAction shown={starred}>
-          <StarButton title={title} starred={starred} onStarredChange={onStarredChange} />
-        </CardAction>
-      </span>
     </div>
   )
-  if (!hasWorkspaceMoreItems(items)) return card
+  if (!hasMenu) return card
   return (
     // Not while it is being renamed, when a right-click is the field's own.
     <ContextMenu trigger={card} aria-label={`${title}, options`} open={menuOpen} onOpenChange={(open) => setMenuOpen(open && !editing)}>

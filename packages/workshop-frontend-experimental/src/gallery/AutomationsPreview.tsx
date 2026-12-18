@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { AUTOMATION_EXAMPLES } from '@/automations/AutomationsView'
+import { AUTOMATION_EXAMPLES } from '@/automations/startDrafts'
 import type { AutomationDetails } from '@/blocks/automationDetails'
 import { OutsideAsksRow } from '@/automations/OutsideAsksRow'
 import { AutomationRow } from '@/blocks/AutomationRow'

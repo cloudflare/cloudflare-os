@@ -104,11 +104,13 @@ describe('decoding', () => {
     await server().updated({
       starredOutputs: JSON.stringify([{ workspaceId: 'w', workpieceId: 2 }, { workspaceId: 'w', workpieceId: 'x' }]),
       workspaceStars: JSON.stringify(['b', 3, 'a']),
+      starOrder: JSON.stringify(['workspace:a', 7, 'app:w/2']),
     })
     expect(store.getSnapshot()).toEqual({
       ...EMPTY,
       starredOutputs: [{ workspaceId: 'w', workpieceId: 2 }],
       workspaceStars: ['b', 'a'],
+      starOrder: ['workspace:a', 'app:w/2'],
     })
   })
 

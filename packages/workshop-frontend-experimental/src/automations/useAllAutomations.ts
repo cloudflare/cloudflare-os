@@ -5,11 +5,10 @@ import { automationsOf, type Automation } from './automations'
 import { WorkspaceHooksFeed } from './WorkspaceHooksFeed'
 
 /** Every workspace's automations, as far as the account knows them. */
-export type AllAutomationsState = {
-  /** Until the account has said, nothing is known. */
-  status: 'loading' | 'ready'
-  automations: Automation[]
-}
+export type AllAutomationsState =
+  | { /** Until the account has said, nothing is known. */ status: 'loading'; automations: Automation[] }
+  | { status: 'ready'; automations: Automation[] }
+  | { status: 'failed'; automations: Automation[]; message: string; retry: () => void }
 
 // A switch turned, shown so while the hook is the one it was turned over: the next the account
 // says of it tells whether the workspace kept it.
@@ -43,10 +42,11 @@ export const useAllAutomations = () => {
       const turn = turned.get(automation.key)
       return turn && turn.over === automation.hook ? { ...automation, hook: { ...automation.hook, enabled: turn.enabled } } : automation
     })
-  const state: AllAutomationsState = {
-    status: hooks.known ? 'ready' : 'loading',
-    automations,
-  }
+  const state: AllAutomationsState = hooks.known
+    ? { status: 'ready', automations }
+    : hooks.failure
+      ? { status: 'failed', automations, ...hooks.failure }
+      : { status: 'loading', automations }
 
   const turn = (key: string, value: Turned | undefined) => setTurned((current) => {
     const next = new Map(current)

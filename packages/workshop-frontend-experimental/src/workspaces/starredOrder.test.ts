@@ -33,14 +33,21 @@ describe('workspace stars', () => {
     return { store, server: () => listeners.at(-1)! }
   }
 
-  it('puts the latest starred first, and takes one out as it is unstarred', async () => {
+  it('puts the latest starred first, dismisses auto-fill when removed, and clears dismissal when re-added', async () => {
     const { store, server } = started()
     await server().updated({})
     setWorkspaceStarred(store, 'a', true)
     setWorkspaceStarred(store, 'b', true)
     expect(store.getSnapshot().workspaceStars).toEqual(['b', 'a'])
+    expect(store.getSnapshot().starOrder).toEqual(['workspace:a', 'workspace:b'])
+
     setWorkspaceStarred(store, 'b', false)
     expect(store.getSnapshot().workspaceStars).toEqual(['a'])
+    expect(store.getSnapshot().starOrder).toEqual(['workspace:a'])
+    expect(store.getSnapshot().dismissedAutoShortcuts).toEqual(['workspace:b'])
+
+    setWorkspaceStarred(store, 'b', true)
+    expect(store.getSnapshot().dismissedAutoShortcuts).toEqual([])
   })
 
   it('reorders those listed, keeping one that is not after them', async () => {

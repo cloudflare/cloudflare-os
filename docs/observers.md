@@ -1211,7 +1211,9 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   admission re-verifies the choice and clears the mark, or an admission replaces the account;
   either write sends the part again, now empty. An admission refused by
   a definitive denial (the account gone, or `addObserver()` or `verifyObserverAccess()` refusing
-  it; any `addObserver()` throw counts, since gatekeepers don't tell a refusal from an outage)
+  it; any `addObserver()` throw counts, since gatekeepers don't tell a refusal from an outage,
+  except one the runtime raised for the call itself: a reset or lost connection that its one retry
+  did not recover, or load shedding, which answers nothing)
   marks a choice with a watermark `denied` the same way, unless another admission published the
   choice while the refused pass verified (the pass then runs again; see Races); a success that
   landed earlier, as while the call waited on an account prompt, does not shield the refusal,

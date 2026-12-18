@@ -40,7 +40,7 @@ export const ComposerProblem = ({ message, onDismiss }: {
           // and the button reaches 1px further above its row than below to keep its place.
           action={<Banner.Action variant="ghost" icon={<Cancel01Icon weight="bold" />} aria-label="Dismiss" onClick={onDismiss} shape="circle" className="-mt-[3px] -mb-px" />}
           // The icon's own box is one line tall; the text and the button need to be held to the top.
-          className="items-start rounded-[21px] pt-[11px] pb-[9px] ps-4 pe-2 [&>div]:items-start"
+          className="items-start rounded-[23px] pt-[11px] pb-[9px] ps-4 pe-2 [&>div]:items-start"
         />}
       </div>
     </motion.div>

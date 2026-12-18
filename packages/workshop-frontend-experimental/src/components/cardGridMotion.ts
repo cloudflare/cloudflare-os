@@ -2,7 +2,7 @@ import { isMotionOff, motionCurve } from '@gadgets/ui'
 import { arrowPlace, isArrowKey, nearestSlot, type Slot } from './cardGridLayout'
 
 /** A group as the motion knows it: its cards' keys, and how to put them in another order, if it can. */
-export type CardMotionGroup = { key: string; cards: string[]; reorder?: (keys: string[]) => void }
+export type CardMotionGroup = { key: string; cards: string[]; reorder?: (keys: string[], movedKey?: string) => void }
 
 // As `GroupedListMotion` moves its rows: this long, on a spring that barely overshoots, a finger
 // picking a card up once held this long unless it has moved further than SLOP, a mouse once it has
@@ -235,7 +235,7 @@ export class CardGridMotion {
   private move(group: CardMotionGroup, key: string, to: number) {
     const keys = group.cards.filter((other) => other !== key)
     keys.splice(to, 0, key)
-    group.reorder?.(keys)
+    group.reorder?.(keys, key)
     return keys
   }
 

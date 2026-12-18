@@ -536,6 +536,28 @@ export interface UserPreferencesSubscriber extends RpcTarget {
   updated(preferences: UserPreferences): Promise<void>;
 }
 
+/** The most targets a user's account tracks visit frecency for (see `AuthenticatedApi.listFrequentVisits()`). */
+export const MAX_FREQUENT_VISITS = 64;
+
+/**
+ * A workspace or library output whose visits the user's account tracks for frecency ranking
+ * (see `AuthenticatedApi.recordVisit()` and `AuthenticatedApi.listFrequentVisits()`).
+ */
+export type VisitTarget =
+  | { kind: "workspace"; workspaceId: string }
+  | { kind: "output"; workspaceId: string; workpieceId: WorkpieceId };
+
+/**
+ * One entry returned by `AuthenticatedApi.listFrequentVisits()`: the visited target along with its
+ * exponentially decayed visit score as of the read and the last time the user visited it.
+ */
+export type FrequentVisit = VisitTarget & {
+  /** Exponentially decayed visit score (higher means visited more frequently and/or recently). */
+  score: number;
+  /** When the user last visited this target. */
+  lastVisited: Date;
+};
+
 /**
  * When listing gatekeeper vendors or connected accounts, you can filter to only vendors/accounts
  * that support certain features. This type specifies the filter.
@@ -1419,6 +1441,21 @@ export interface AuthenticatedApi extends RpcTarget {
    * Dispose of the returned stub to unsubscribe. If the connection drops, subscribe again.
    */
   subscribeToPreferences(subscriber: RpcStub<UserPreferencesSubscriber>): Promise<RpcStub<{}>>;
+
+  /**
+   * Record that the user visited `target` (a workspace or one of its library outputs), folding it
+   * into the target's exponentially decayed visit score in the user's account. Targets not listed
+   * in the account (or workspaces the user can only use an app of) are ignored, and repeated visits
+   * to the same target within a short cooldown are coalesced so reloads do not inflate its rank.
+   */
+  recordVisit(target: VisitTarget): Promise<void>;
+
+  /**
+   * The workspaces and library outputs the user visits most frequently, ranked highest decayed
+   * score first. Targets no longer listed in the account are omitted. `limit` is clamped to
+   * `[0, MAX_FREQUENT_VISITS]` and defaults to 20.
+   */
+  listFrequentVisits(limit?: number): Promise<FrequentVisit[]>;
 
   /**
    * The deployment's standard output formats, the built-in blueprints this instance ships with and

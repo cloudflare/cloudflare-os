@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { BlueprintOutput, OutputSummary } from '@gadgets/workshop-shared/api'
 import { narrowList } from '@gadgets/ui'
-import { libraryList, outputKey } from './libraryList'
+import { libraryList } from './libraryList'
 
 const NOW = new Date(2026, 10, 12, 15)
 const hoursAgo = (hours: number) => new Date(NOW.getTime() - hours * 60 * 60 * 1000)
@@ -28,8 +28,8 @@ const OUTPUTS = [
   output('Cutover', 'Atlas', { output: WORKFLOW, owner: { type: 'user', id: 'grace', name: 'Grace Hopper' }, lastActive: hoursAgo(2) }),
   output('Retro', 'Notes', { output: DOCUMENT, lastActive: hoursAgo(1) }),
 ]
-// Offered in this order, with nothing made as a presentation or a spreadsheet yet; the dashboard is starred.
-const spec = libraryList(OUTPUTS, [PRESENTATION, DOCUMENT, SPREADSHEET], new Set([outputKey(OUTPUTS[1])]))
+// Offered in this order, with nothing made as a presentation or a spreadsheet yet.
+const spec = libraryList(OUTPUTS, [PRESENTATION, DOCUMENT, SPREADSHEET])
 const options = (facet: string) => spec.filters!.filter((filter) => filter.facet === facet).map(({ id, label }) => [id, label])
 const titles = (outputs: OutputSummary[]) => outputs.map(({ title }) => title)
 const left = (query: string, ...ids: string[]) =>
@@ -47,12 +47,7 @@ describe('libraryList', () => {
   })
 
   it('has no filters for types while apps are all there is', () => {
-    expect(libraryList([output('Dashboard', 'Jira')], [], new Set()).filters!.some(({ facet }) => facet === 'type')).toBe(false)
-  })
-
-  it('narrows to the starred, whatever else is asked for', () => {
-    expect(left('', 'starred')).toEqual(['Dashboard'])
-    expect(left('', 'starred', 'type:document')).toEqual([])
+    expect(libraryList([output('Dashboard', 'Jira')], []).filters!.some(({ facet }) => facet === 'type')).toBe(false)
   })
 
   it('narrows to a type, taking types as alternatives, and one with no format as an app', () => {
@@ -64,7 +59,7 @@ describe('libraryList', () => {
   it('has a filter for each workspace by title, once there is more than one', () => {
     expect(options('workspace')).toEqual([['workspace:atlas', 'Atlas'], ['workspace:jira', 'Jira'], ['workspace:notes', 'Notes']])
     expect(left('', 'workspace:notes', 'workspace:jira')).toEqual(['Review', 'Dashboard', 'Retro'])
-    expect(libraryList(OUTPUTS.filter(({ workspaceId }) => workspaceId === 'notes'), [], new Set()).filters!.some(({ facet }) => facet === 'workspace')).toBe(false)
+    expect(libraryList(OUTPUTS.filter(({ workspaceId }) => workspaceId === 'notes'), []).filters!.some(({ facet }) => facet === 'workspace')).toBe(false)
   })
 
   it('finds an output by what it is, the workspace it is in, and who shared it', () => {
@@ -81,5 +76,20 @@ describe('libraryList', () => {
       ['Documents', ['Retro', 'Review']],
       ['Workflows', ['Cutover']],
     ])
+  })
+
+  it('keeps custom apps separate from a declared format whose id is also "app"', () => {
+    const CUSTOM_APP_FORMAT: BlueprintOutput = { id: 'app', noun: 'Ledger', plural: 'Ledgers', icon: 'table' }
+    const mixed = [
+      output('Plain App', 'Jira'),
+      output('Q3 Ledger', 'Finance', { output: CUSTOM_APP_FORMAT }),
+    ]
+    const mixedSpec = libraryList(mixed, [CUSTOM_APP_FORMAT])
+    expect(mixedSpec.filters!.filter((f) => f.facet === 'type').map(({ id, label }) => [id, label])).toEqual([
+      ['type:app', 'Apps'],
+      ['type:format:app', 'Ledgers'],
+    ])
+    expect(titles(narrowList(mixed, { query: '', searchText: mixedSpec.searchText, filters: mixedSpec.filters!.filter(({ id }) => id === 'type:app') }))).toEqual(['Plain App'])
+    expect(titles(narrowList(mixed, { query: '', searchText: mixedSpec.searchText, filters: mixedSpec.filters!.filter(({ id }) => id === 'type:format:app') }))).toEqual(['Q3 Ledger'])
   })
 })

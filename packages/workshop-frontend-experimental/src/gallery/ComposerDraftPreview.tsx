@@ -4,10 +4,11 @@ import { Composer } from '@/blocks/Composer'
 import type { ComposerCommand } from '@/blocks/composerCommand'
 import { ComposerAttachmentTray } from '@/blocks/ComposerAttachmentTray'
 import { ComposerDictationButton } from '@/blocks/ComposerDictationButton'
-import { ComposerDictationLine } from '@/blocks/ComposerDictationLine'
+import { ComposerDictationNotice } from '@/blocks/ComposerDictationNotice'
 import type { DraftFocus } from '@/blocks/composerDraft'
 import { DICTATION_READY, type DictationState, type DictationStatus } from '@/blocks/dictation'
 import type { AttachmentUpload, ComposerAttachment, ComposerUploads } from '@/blocks/useComposerAttachments'
+import { ComposerWaveformPreview } from './ComposerWaveformPreview'
 import { Section } from './Section'
 
 const MB = 1024 * 1024
@@ -91,16 +92,10 @@ const MICROPHONES: { status: DictationStatus; disabled?: boolean; says: string }
   { status: 'idle', disabled: true, says: 'While a message is sent' },
 ]
 
-// What dictation shows over the draft, in each of the ways it can.
-const SAID: { says: string; state: DictationState }[] = [
-  { says: 'Listening, nothing heard yet', state: { status: 'listening', final: '', interim: '' } },
-  { says: 'Settled words, then the latest guess', state: { status: 'listening', final: 'Book a room for the offsite', interim: ' on Tuesday after' } },
-  {
-    says: 'More than three lines, which scroll with the last said in view',
-    state: { status: 'listening', final: 'Book a room for the offsite on Tuesday afternoon, somewhere with a whiteboard and enough seats for twelve. Ask the team which hour suits them, and move the planning review if it is in the way. Then send round what was decided, with the room and the time,', interim: ' and a note about lunch' },
-  },
-  { says: 'Stopped by itself, with why, the settled words kept', state: { status: 'idle', final: 'Book a room for the offsite', interim: '', notice: { text: 'Voice typing was blocked. Check the microphone permission in your browser.', problem: true } } },
-  { says: 'A language pack is in', state: { status: 'idle', final: '', interim: '', notice: { text: DICTATION_READY, problem: false } } },
+// What dictation has to say for itself over the draft.
+const NOTICES: { says: string; notice: DictationState['notice'] }[] = [
+  { says: 'Stopped by itself, with why', notice: { text: 'Voice typing was blocked. Check the microphone permission in your browser.', problem: true } },
+  { says: 'A language pack is in', notice: { text: DICTATION_READY, problem: false } },
 ]
 
 const HEARD = 'Book a room for the offsite on Tuesday afternoon.'.split(' ')
@@ -234,30 +229,33 @@ export const ComposerDraftPreview = () => {
           <p role="status" className="text-sm text-kumo-subtle">{sent}</p>
         </div>
       </Section>
-      <Section title="Composer (dictating: the microphone before the send button, only where the browser can keep what is said on the device. What is said waits in a line over the draft, the settled words then the latest guess, quieter; pressing the microphone again adds it after the draft’s words once the browser has finished, the tick adds it at once, the cross or Escape puts it away, and sending takes it with the draft. Here a made-up recognizer stands in for the browser’s)">
+      <Section title="Composer (dictating: the microphone in Send’s place until anything is written, only where the browser can keep what is said on the device. What is heard is written in the draft as it is heard; pressing the microphone again, or Escape, keeps it once the browser has finished, as one change to undo, and sending takes it with the draft. Here a made-up recognizer stands in for the browser’s)">
         <div className="flex w-full flex-col gap-3">
           <DictatingComposer onSend={(text) => setDictated(`Preview: sent “${text}”.`)} />
           <p role="status" className="text-sm text-kumo-subtle">{dictated}</p>
         </div>
       </Section>
+      <Section title="ComposerWaveform (what dictation draws along the foot of the composer while it listens: dithered pixels rising as loud as each band of pitch is, the lowest in the middle, over what it plays by itself, at random. The sliders change how it is drawn; it talks by itself, or draws your microphone)">
+        <ComposerWaveformPreview />
+      </Section>
       <Section title="Composer (what the viewer is looking at in a gadget beside it: a pill at the start of the draft, with what is at the spot in its card, which goes with the message so that “this” means something to the agent. It follows the viewer as they move about, each move a new offer; taken off, it stays off until the next; it goes with one message, with words that steer the agent too, and is not offered to the one after; it is no reason to send by itself, is not kept with the draft, and steps aside for a skill, which goes alone. The buttons are the viewer going somewhere in the gadget)">
         <ViewingComposer />
       </Section>
-      <Section title="ComposerDictationButton (the microphone: ready; turning while the browser gets ready, fetches a language pack, or finishes; filled while it listens, with a ring going out from it unless motion is off; and off while a message is sent)">
+      <Section title="ComposerDictationButton (the microphone: ready; turning while the browser gets ready, fetches a language pack, or finishes; a stop button while it listens; and off while a message is sent)">
         {MICROPHONES.map(({ status, disabled = false, says }) => (
           <div key={says} className="flex items-center gap-2 pe-4">
-            <ComposerDictationButton status={status} disabled={disabled} onToggle={() => {}} onCancel={() => {}} className="size-(--composer-button) [&>svg]:size-[calc(var(--composer-button)*0.47)]" />
+            <ComposerDictationButton status={status} disabled={disabled} onToggle={() => {}} onStop={() => {}} className="size-(--composer-button) [&>svg]:size-[calc(var(--composer-button)*0.47)]" />
             <span className="text-sm text-kumo-subtle">{says}</span>
           </div>
         ))}
       </Section>
-      <Section title="ComposerDictationLine (what was said, over the draft, with the ways to add it or put it away; and what dictation has to say for itself)">
+      <Section title="ComposerDictationNotice (what dictation has to say for itself, over the draft: why it stopped, or that it is ready)">
         <div className="flex w-full flex-col gap-3">
-          {SAID.map(({ says, state }, index) => (
+          {NOTICES.map(({ says, notice }, index) => (
             <div key={says} className="flex flex-col gap-1">
               <span className="text-sm text-kumo-subtle">{says}</span>
-              <div className="overflow-hidden rounded-[21px] bg-kumo-elevated pb-2 ring-1 ring-kumo-line">
-                <ComposerDictationLine id={`gallery-said-${index}`} shown state={state} disabled={false} onAdd={() => {}} onDiscard={() => {}} />
+              <div className="overflow-hidden rounded-[21px] bg-kumo-elevated pb-3 ring-1 ring-kumo-line">
+                <ComposerDictationNotice id={`gallery-notice-${index}`} notice={notice} />
               </div>
             </div>
           ))}

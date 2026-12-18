@@ -1,7 +1,7 @@
 import { createFileRoute, useNavigate, useRouter } from '@tanstack/react-router'
 import { WorkspacesPane } from '@/workspaces/WorkspacesPane'
 
-/** All the user's workspaces, the starred ones first. */
+/** All the user's workspaces. */
 export const Route = createFileRoute('/_app/workspaces')({
   component: Workspaces,
 })
@@ -16,7 +16,6 @@ function Workspaces() {
       // A workspace is made by the first message of a chat started on the home page.
       onNewWorkspace={() => navigate({ to: '/' })}
       onNewChat={(workspace) => navigate({ to: '/', search: { workspace } })}
-      onOpenSettings={(workspaceId) => navigate({ to: '/workspace/$workspaceId', params: { workspaceId }, search: { tab: 'settings' } })}
     />
   )
 }
