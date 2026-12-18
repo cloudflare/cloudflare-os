@@ -67,13 +67,15 @@ export type NewChatPaneProps = {
   sendingHeader?: ReactNode
   /** Greet with this and the composer in the middle of the page until the first message is sent. */
   greeting?: string
+  /** Shown in place of the mascot and greeting when starting a chat in an existing workspace. */
+  workspaceHero?: ChatStartProps['workspaceHero']
   /**
    * The format the first message asks for something as (a Document, a Spreadsheet, …), which the
    * composer starts with, and the way to start with none after all.
    */
   format?: StartFormat & { onRemove: () => void }
-  /** The workspace the conversation starts in, where that is still to choose, under the greeting's composer. */
-  workspace?: ChatStartProps['workspace']
+  /** Starred workspaces and library items shown under the composer on the bare start page. */
+  shortcuts?: ChatStartProps['shortcuts']
   /**
    * Starts the conversation with its first message and the files it carries, each as it is in
    * the workspace it starts in where it was uploaded there already, `formats` saying where the
@@ -120,7 +122,7 @@ export type NewChatPaneProps = {
  * is made for it as its composer is first pointed at or written in, so that its commands are
  * read by the time they are looked for, and never for a page that is only seen.
  */
-export const NewChatPane = ({ header, sendingHeader = header, greeting, format, workspace, start, onStarted, startIn, listCommands, ensureWorkspace, madeWorkspaceId, initialText, draftKey, storageBytes }: NewChatPaneProps) => {
+export const NewChatPane = ({ header, sendingHeader = header, greeting, workspaceHero, format, shortcuts, start, onStarted, startIn, listCommands, ensureWorkspace, madeWorkspaceId, initialText, draftKey, storageBytes }: NewChatPaneProps) => {
   const model = useDefaultModel()
   // What the viewer is looking at in a gadget beside the page, which the first message can say
   // where it starts in that gadget's workspace.
@@ -243,7 +245,7 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, format, 
   if (greeting !== undefined && !pending) {
     return (
       <StartLayout header={header}>
-        <ChatStart ref={composer} greeting={greeting} notice={storage} onSend={send} initialDraft={unsent} draftKey={draftKey} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={composerFormat} viewing={viewing} uploads={uploads?.composer} problem={composerProblem} workspace={workspace} addActions={addActions} links={links?.draft} endSlot={modelPicker} autoFocus />
+        <ChatStart ref={composer} greeting={greeting} workspaceHero={workspaceHero} notice={storage} onSend={send} initialDraft={unsent} draftKey={draftKey} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={composerFormat} viewing={viewing} uploads={uploads?.composer} problem={composerProblem} shortcuts={shortcuts} addActions={addActions} links={links?.draft} endSlot={modelPicker} autoFocus />
         {startIn !== undefined && <AddConnection workspaceId={startIn} open={adding.open} start={adding.start} onOpenChange={changeAdding} to="this chat" onAdded={onAdded} />}
         {linkForm}
       </StartLayout>

@@ -229,7 +229,9 @@ export const AsidePane = (props: AsidePaneProps) => {
   )
   const stands: 'none' | 'changes' | 'current' = !made.templates || made.templates.length === 0 ? 'none' : made.templates.some(({ changes }) => changes) ? 'changes' : 'current'
   const templateId = made.templates?.[0]?.id
-  const share = builds && (
+  const shareDisabledReason = snapshot.pendingChatId !== undefined ? 'Keep this gadget in chat first' : undefined
+  const canShare = builds && snapshot.title !== undefined
+  const share = canShare && !shareDisabledReason && (
     <>
       {page && (
         <ShareWorkspaceDialog
@@ -383,9 +385,10 @@ export const AsidePane = (props: AsidePaneProps) => {
     onOpenSettings: openSettings,
     onViewCode: readsCode ? () => setCode({ ...codeHere, key: item.key, open: !viewingCode }) : undefined,
     viewingCode,
-    onInvite: builds && page ? () => setInviting(true) : undefined,
+    onInvite: canShare && page ? () => setInviting(true) : undefined,
+    shareDisabledReason,
     // Up to date, there is nothing to release: what is left to do with it is send people its link.
-    template: builds ? { stands, copy, onOpen: stands === 'current' && templateId ? () => void copyLink(router.buildLocation({ to: '/library/templates/$templateId', params: { templateId } }).href) : () => setCreating(true) } : undefined,
+    template: canShare ? { stands, copy, onOpen: stands === 'current' && templateId ? () => void copyLink(router.buildLocation({ to: '/library/templates/$templateId', params: { templateId } }).href) : () => setCreating(true) } : undefined,
     narrow,
   }
 

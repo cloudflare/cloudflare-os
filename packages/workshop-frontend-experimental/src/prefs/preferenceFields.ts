@@ -16,6 +16,12 @@ export const MAX_STARRED_OUTPUTS = 200
 /** The most workspaces `AppPreferences.workspaceStars` holds. */
 export const MAX_WORKSPACE_STARS = 200
 
+/** The most shortcuts `AppPreferences.starOrder` holds: every starred workspace and output. */
+export const MAX_STAR_ORDER = MAX_WORKSPACE_STARS + MAX_STARRED_OUTPUTS
+
+/** The most auto-suggested shortcuts `AppPreferences.dismissedAutoShortcuts` remembers hiding. */
+export const MAX_DISMISSED_AUTO_SHORTCUTS = 100
+
 /** The most chats `AppPreferences.pinnedChats` holds. */
 export const MAX_PINNED_CHATS = 20
 
@@ -108,12 +114,24 @@ export type AppPreferences = {
    */
   starredOutputs: OutputRef[]
   /**
-   * The workspaces the user starred on the Workspaces page, by their ids, in the order they put
-   * them, the latest starred first: apart from those pinned to the sidebar, which is the account's
-   * (`pinned`). One that is not listed is kept, as it may only not have been read yet. At most
-   * MAX_WORKSPACE_STARS.
+   * The workspaces the user starred, by their ids, in the order they were starred, the latest
+   * starred first: apart from those pinned to the sidebar, which is the account's (`pinned`). One
+   * that is not listed is kept, as it may only not have been read yet. At most MAX_WORKSPACE_STARS.
    */
   workspaceStars: string[]
+  /**
+   * The order the user put their shortcuts on the home page in, starred workspaces and outputs
+   * among each other, each by its key (`prefs/pinKeys.ts`). What is starred that is not here was
+   * starred since, so it comes after; what is here that is not starred is passed over. At most
+   * MAX_STAR_ORDER.
+   */
+  starOrder: string[]
+  /**
+   * Keys (`prefs/pinKeys.ts`) the user dismissed from auto-populated home page shortcuts so they
+   * do not reappear as suggestions. Explicitly starring a key clears its dismissal. At most
+   * MAX_DISMISSED_AUTO_SHORTCUTS, newest first.
+   */
+  dismissedAutoShortcuts: string[]
   /** The chats the user pinned to the top of the sidebar's recent chats, the latest pinned first. At most MAX_PINNED_CHATS. */
   pinnedChats: PinnedChat[]
   /** The apps the user pinned to the sidebar, in the order they were pinned. At most MAX_PINNED_APPS. */
@@ -134,6 +152,8 @@ export const EMPTY_PREFERENCES: AppPreferences = {
   savedExports: {},
   starredOutputs: [],
   workspaceStars: [],
+  starOrder: [],
+  dismissedAutoShortcuts: [],
   pinnedChats: [],
   pinnedApps: [],
   pinOrder: [],
@@ -203,6 +223,8 @@ export const decodePreferences = (stored: StoredPreferences): AppPreferences => 
   savedExports: entriesOf(parse(stored.savedExports), isSavedExport),
   starredOutputs: listOf(parse(stored.starredOutputs), isOutputRef),
   workspaceStars: listOf(parse(stored.workspaceStars), isString),
+  starOrder: listOf(parse(stored.starOrder), isString),
+  dismissedAutoShortcuts: listOf(parse(stored.dismissedAutoShortcuts), isString),
   pinnedChats: listOfFound(parse(stored.pinnedChats), pinnedChatOf),
   pinnedApps: listOfFound(parse(stored.pinnedApps), pinnedAppOf),
   pinOrder: listOf(parse(stored.pinOrder), isString),

@@ -4,7 +4,7 @@ import { EditableTitle, LinkButton } from '@gadgets/ui'
 import { ContextMenu } from '@/components/ContextMenu'
 import { LibraryMoreItems, type LibraryMoreActions } from './LibraryMoreMenu'
 import { PinTrigger, type PinSource } from './pinDrag'
-import { SidebarPinMark, type SidebarPinning } from './SidebarPinning'
+import type { SidebarPinning } from './SidebarPinning'
 import { WaitingBadge } from './WaitingBadge'
 
 export type FileListItemProps = {
@@ -46,7 +46,6 @@ export const FileListItem = ({ title, icon, time, href, onSelect, more, waiting 
     <>
       <span data-pin-icon className="flex shrink-0 text-kumo-default [&>svg]:size-5">{icon}</span>
       {name}
-      {sidebar?.pinned && <SidebarPinMark />}
       {waiting > 0 && <WaitingBadge count={waiting} />}
       {time && <span className={cn('shrink-0 text-kumo-subtle', waiting > 0 && 'max-md:hidden')}>{time}</span>}
     </>
@@ -88,7 +87,7 @@ export const FileListItem = ({ title, icon, time, href, onSelect, more, waiting 
   return (
     // Not while it is being renamed, when a right-click is the field's own.
     <ContextMenu trigger={row} aria-label={`${title}, options`} open={menuOpen} onOpenChange={(open) => setMenuOpen(open && !renaming)}>
-      <LibraryMoreItems href={href} onOpen={onSelect} {...more} onRename={onRename && (() => setRenaming(true))} sidebar={sidebar} />
+      <LibraryMoreItems href={href} {...more} onRename={onRename && (() => setRenaming(true))} sidebar={sidebar} />
     </ContextMenu>
   )
 }

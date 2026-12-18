@@ -1,9 +1,10 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { animate, motion, useMotionValue, type AnimationPlaybackControls, type MotionValue } from 'motion/react'
 import { cn } from '@cloudflare/kumo/utils'
 import { isMotionOff, motionTransition } from '@gadgets/ui'
 import type { FormatIconName } from '@/components/FormatIcon'
+import { Delete02Icon } from '@/components/icons'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import { appPinKey, workspacePinKey } from '@/prefs/pinKeys'
 import type { OutputRef, WorkspaceLook } from '@/prefs/preferenceFields'
@@ -29,8 +30,10 @@ export type PinSource = {
   key: string
   /** What follows the pointer: its icon, as its tile draws it. */
   ghost: ReactNode
-  /** A tile of the pinned area: put in another place among them, or unpinned outside them. */
+  /** A tile of a drop zone: put in another place among them, moved to another zone, or removed outside them. */
   pinned?: boolean
+  /** The zone (`PinZone.id`) this tile was picked up from, when dragging an existing tile. */
+  sourceZone?: string
   /** Where it is taken from is swiped leftward too (`useSwipeAction`), so a press that moves that way is the swipe's (`gestureOf`). */
   swipes?: boolean
   /** The icon a copy of lifts off and flies back to: the pointer, where there is none. */
@@ -46,28 +49,41 @@ export type PinSource = {
 export type PinDragResult = 'pinned' | 'back' | 'gone'
 
 /**
- * Something being dragged: whether it is over the pinned area and the place it would take there,
- * and once let go of, how it ended. `alreadyPinned` is whether the area had it as it was picked up,
- * as it was not a tile: the area neither takes it nor opens for it, which stays so while it settles.
+ * Something being dragged: whether it is over a drop zone (`over`, `overZone`) and the place it
+ * would take there, and once let go of, how it ended (`result`, `landedZone`). `alreadyPinned` is
+ * true when every mounted zone already has it and it was not picked up from a tile.
  */
-export type PinDrag = PinSource & { over: boolean; at: number; alreadyPinned: boolean; result?: PinDragResult }
+export type PinDrag = PinSource & {
+  over: boolean
+  overZone?: string
+  /** Set while hovering over another drop zone that already holds `key`, so releasing preserves the source. */
+  occupiedZone?: string
+  at: number
+  alreadyPinned: boolean
+  result?: PinDragResult
+  landedZone?: string
+}
 
-/** Where a drag is let go of to pin what it drags: the sidebar's pinned area, or each of the gallery's (`usePinZone`). */
+/** Where a drag is let go of to pin/shortcut what it drags: the sidebar's pinned area, the start page's shortcuts, or each of the gallery's (`usePinZone`). */
 export type PinZone = {
+  /** Identifies this zone among mounted drop zones (e.g. `'sidebar'`, `'start'`). */
+  id?: string
   /** Whether the area has a tile of `key` (`PinSource.key`). */
   has: (key: string) => boolean
   /** Where `source` let go of at (`x`, `y`) would go: over the area, at a place among its tiles, or not over it. */
   place: (source: PinSource, x: number, y: number) => { over: boolean; at: number }
   /** Pins `source` at the place `at`, or moves the tile it is there. */
   drop: (source: PinSource, at: number) => void
-  /** Unpins the tile `source` is, let go of outside the area. */
+  /** Unpins the tile `source` is, let go of outside every area. */
   unpin: (source: PinSource) => void
   /** The icon of the tile of `key`, once it is there, which a drop flies into. */
   tileIcon: (key: string) => Element | null
 }
 
+type RegisteredPinZone = PinZone & { id: string }
+type PinHoverTarget = { contains: (x: number, y: number) => boolean; onHover: (hovering: boolean) => void }
 type Start = (event: ReactPointerEvent, source: PinSource) => void
-type PinDragState = { drag?: PinDrag; start: Start; zones: Set<PinZone> }
+type PinDragState = { drag?: PinDrag; start: Start; zones: Set<RegisteredPinZone>; hoverTargets: Set<PinHoverTarget> }
 
 const PinDragContext = createContext<PinDragState | undefined>(undefined)
 
@@ -86,6 +102,8 @@ const centreOf = (element: Element): Point => {
   return { x: box.left + box.width / 2, y: box.top + box.height / 2 }
 }
 
+const isFromZone = (source: PinSource) => source.sourceZone !== undefined || source.pinned === true
+
 const swallow = (click: MouseEvent) => {
   click.preventDefault()
   click.stopPropagation()
@@ -95,7 +113,7 @@ const swallow = (click: MouseEvent) => {
  * How a drag goes, from a press on what it is of (`start`): it moves `ghost`, says where it is by
  * `show`, and is let go of over one of `zones`.
  */
-const dragging = (ghost: Ghost, zones: Set<PinZone>, show: (drag: PinDrag | undefined) => void) => {
+const dragging = (ghost: Ghost, zones: Set<RegisteredPinZone>, hoverTargets: Set<PinHoverTarget>, show: (drag: PinDrag | undefined) => void) => {
   const { x, y, scale, opacity } = ghost
   let flight: AnimationPlaybackControls | undefined
   let stop: (() => void) | undefined
@@ -120,30 +138,52 @@ const dragging = (ghost: Ghost, zones: Set<PinZone>, show: (drag: PinDrag | unde
     flight = animate(0, 1, { ...motionTransition(FLIGHT), onUpdate: place, onComplete: done })
   }
 
-  // The area it is over, if any, and its place there.
-  const dropAt = (source: PinDrag, point: Point) => {
-    if (!source.alreadyPinned) {
-      for (const zone of zones) {
-        const place = zone.place(source, point.x, point.y)
-        if (place.over) return { ...place, zone }
-      }
-    }
-    return { over: false, at: 0, zone: undefined }
+  // The area a tile is in, by its explicit `sourceZone` or by finding whichever zone holds it.
+  const homeOf = (source: PinSource) => {
+    if (source.sourceZone) return [...zones].find((zone) => zone.id === source.sourceZone)
+    return source.pinned ? [...zones].find((zone) => zone.has(source.key)) : undefined
   }
-  // The area a tile is in.
-  const homeOf = (key: string) => [...zones].find((zone) => zone.has(key))
+
+  // The area it is over, if any, and its place there. Hit-test every zone before checking
+  // duplicates so dropping a tile on another zone that already holds it preserves the source
+  // instead of treating the drop as outside every zone.
+  const dropAt = (source: PinSource, point: Point) => {
+    for (const zone of zones) {
+      const place = zone.place(source, point.x, point.y)
+      if (!place.over) continue
+      const ownZone = source.sourceZone === zone.id || (source.sourceZone === undefined && source.pinned === true && zone.has(source.key))
+      if (!ownZone && zone.has(source.key)) return { over: false, at: 0, zone: undefined, occupied: zone }
+      return { ...place, zone, occupied: undefined }
+    }
+    return { over: false, at: 0, zone: undefined, occupied: undefined }
+  }
+
+  const updateHovers = (point?: Point) => {
+    for (const target of hoverTargets) {
+      target.onHover(point !== undefined && target.contains(point.x, point.y))
+    }
+  }
 
   const start: Start = (event, source) => {
     if (event.button !== 0 || event.pointerType === 'touch' || stop || settle) return
     const icon = source.from ?? null
-    const home = source.pinned ? homeOf(source.key) : undefined
+    const fromZone = isFromZone(source)
+    const home = homeOf(source)
+    const normalized: PinSource = home && !source.sourceZone ? { ...source, sourceZone: home.id } : source
     const { pointerId, clientX: startX, clientY: startY } = event
     let moving = false
     let pointer: Point = { x: startX, y: startY }
     let lifting = true
-    let current: PinDrag = { ...source, over: false, at: 0, alreadyPinned: false }
+    let current: PinDrag = { ...normalized, over: false, at: 0, alreadyPinned: false }
     const update = (next: PinDrag) => {
-      if (next.over === current.over && next.at === current.at && next.result === current.result) return
+      if (
+        next.over === current.over
+        && next.overZone === current.overZone
+        && next.occupiedZone === current.occupiedZone
+        && next.at === current.at
+        && next.result === current.result
+        && next.landedZone === current.landedZone
+      ) return
       current = next
       show(next)
     }
@@ -154,7 +194,7 @@ const dragging = (ghost: Ghost, zones: Set<PinZone>, show: (drag: PinDrag | unde
       if (!moving) {
         const dx = pointer.x - startX
         const dy = pointer.y - startY
-        if (source.swipes) {
+        if (normalized.swipes) {
           const gesture = gestureOf(dx, dy)
           if (gesture === undefined) return
           if (gesture === 'swipe') return stop?.()
@@ -165,10 +205,11 @@ const dragging = (ghost: Ghost, zones: Set<PinZone>, show: (drag: PinDrag | unde
         // A copy of the icon lifts off it and floats to the pointer.
         const origin = icon ? centreOf(icon) : pointer
         opacity.set(1)
-        const held: PinDrag = { ...source, over: false, at: 0, alreadyPinned: !source.pinned && homeOf(source.key) !== undefined }
-        const { over, at } = dropAt(held, pointer)
-        current = { ...held, over, at }
+        const alreadyPinned = !fromZone && zones.size > 0 && [...zones].every((zone) => zone.has(normalized.key))
+        const { over, at, zone, occupied } = dropAt(normalized, pointer)
+        current = { ...normalized, over, overZone: zone?.id, occupiedZone: occupied?.id, at, alreadyPinned }
         show(current)
+        updateHovers(pointer)
         fly(() => origin, () => pointer, [1, LIFT], () => {
           lifting = false
         })
@@ -178,8 +219,9 @@ const dragging = (ghost: Ghost, zones: Set<PinZone>, show: (drag: PinDrag | unde
         x.set(pointer.x)
         y.set(pointer.y)
       }
-      const { over, at } = dropAt(current, pointer)
-      update({ ...current, over, at })
+      updateHovers(pointer)
+      const { over, at, zone, occupied } = dropAt(current, pointer)
+      update({ ...current, over, overZone: zone?.id, occupiedZone: occupied?.id, at })
     }
 
     const end = (drop: boolean) => (last: PointerEvent | KeyboardEvent) => {
@@ -195,12 +237,17 @@ const dragging = (ghost: Ghost, zones: Set<PinZone>, show: (drag: PinDrag | unde
       setTimeout(() => removeEventListener('click', swallow, { capture: true }))
 
       const at = drop && last instanceof PointerEvent ? dropAt(current, { x: last.clientX, y: last.clientY }) : undefined
-      const result: PinDragResult = at?.over ? 'pinned' : at && source.pinned ? 'gone' : 'back'
-      at?.zone?.drop(source, at.at)
-      if (result === 'gone') home?.unpin(source)
+      const result: PinDragResult = at?.over ? 'pinned' : at && fromZone && !at.occupied ? 'gone' : 'back'
+      // When releasing without moving after a preview shifted a centered row, commit the previewed
+      // slot rather than the re-measured post-shift slot.
+      const commitAt = at?.over && last instanceof PointerEvent && at.zone?.id === current.overZone && last.clientX === pointer.x && last.clientY === pointer.y
+        ? current.at
+        : at?.at ?? 0
+      at?.zone?.drop(normalized, commitAt)
+      if (result === 'gone') home?.unpin(normalized)
       // Into the area it was let go of over, or back to the one it was a tile of.
       const into = at?.zone ?? home
-      update({ ...current, result })
+      update({ ...current, result, landedZone: at?.zone?.id, occupiedZone: at?.occupied?.id })
 
       const finish = () => {
         settle = undefined
@@ -218,7 +265,7 @@ const dragging = (ghost: Ghost, zones: Set<PinZone>, show: (drag: PinDrag | unde
       }
       // Into its tile, which may only be there from the next frame, or back where it was taken from.
       const target = () => {
-        const tile = result === 'pinned' || source.pinned ? into?.tileIcon(source.key) : icon?.isConnected ? icon : null
+        const tile = result === 'pinned' || fromZone ? into?.tileIcon(normalized.key) : icon?.isConnected ? icon : null
         return tile ? centreOf(tile) : from
       }
       requestAnimationFrame(() => fly(() => from, target, [scale.get(), 1], finish))
@@ -236,6 +283,7 @@ const dragging = (ghost: Ghost, zones: Set<PinZone>, show: (drag: PinDrag | unde
       removeEventListener('pointercancel', cancel)
       removeEventListener('keydown', cancel, { capture: true })
       document.documentElement.removeAttribute('data-pin-dragging')
+      updateHovers(undefined)
       stop = undefined
     }
   }
@@ -259,22 +307,33 @@ const dragging = (ghost: Ghost, zones: Set<PinZone>, show: (drag: PinDrag | unde
  */
 export const PinDragProvider = ({ children }: { children: ReactNode }) => {
   const [drag, setDrag] = useState<PinDrag>()
-  const [zones] = useState(() => new Set<PinZone>())
+  const [zones] = useState(() => new Set<RegisteredPinZone>())
+  const [hoverTargets] = useState(() => new Set<PinHoverTarget>())
   const x = useMotionValue(0)
   const y = useMotionValue(0)
   const scale = useMotionValue(1)
   const opacity = useMotionValue(1)
   // Made once: what it moves and shows stays the same from one render to the next.
-  const [drags] = useState(() => dragging({ x, y, scale, opacity }, zones, setDrag))
+  const [drags] = useState(() => dragging({ x, y, scale, opacity }, zones, hoverTargets, setDrag))
   useEffect(() => drags.dispose, [drags])
-  const value = useMemo<PinDragState>(() => ({ drag, start: drags.start, zones }), [drag, drags, zones])
+  const value = useMemo<PinDragState>(() => ({ drag, start: drags.start, zones, hoverTargets }), [drag, drags, zones, hoverTargets])
+
+  const willRemove = Boolean(drag && !drag.result && isFromZone(drag) && !drag.over && drag.occupiedZone === undefined)
 
   return (
     <PinDragContext.Provider value={value}>
       {children}
       {drag && createPortal(
         <motion.div aria-hidden="true" className="pointer-events-none fixed top-0 left-0 z-50" style={{ x, y, opacity }}>
-          <motion.div className="-translate-x-1/2 -translate-y-1/2" style={{ scale }}>
+          <motion.div className="relative -translate-x-1/2 -translate-y-1/2" style={{ scale }}>
+            <span
+              className={cn(
+                'absolute -top-6 left-1/2 -translate-x-1/2 text-kumo-subtle transition-[opacity,transform] duration-150 motion-reduce:transition-none',
+                willRemove ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-1 scale-75 opacity-0',
+              )}
+            >
+              <Delete02Icon className="size-3.5" />
+            </span>
             <span className={cn('flex transition-[filter] duration-300', drag.result ? 'drop-shadow-none' : 'jiggle drop-shadow-lg')}>{drag.ghost}</span>
           </motion.div>
         </motion.div>,
@@ -330,13 +389,16 @@ export const PinTrigger = ({ source, children }: { source?: Omit<PinSource, 'fro
 /** Makes `zone` where what is dragged to be pinned is let go of while it is mounted, as it was last given. */
 export const usePinZone = (zone: PinZone) => {
   const zones = useContext(PinDragContext)?.zones
+  const fallbackId = useId()
+  const zoneId = zone.id ?? fallbackId
   const latest = useRef(zone)
   useEffect(() => {
     latest.current = zone
   })
   useEffect(() => {
     if (!zones) return
-    const registered: PinZone = {
+    const registered: RegisteredPinZone = {
+      id: zoneId,
       has: (...args) => latest.current.has(...args),
       place: (...args) => latest.current.place(...args),
       drop: (...args) => latest.current.drop(...args),
@@ -347,5 +409,43 @@ export const usePinZone = (zone: PinZone) => {
     return () => {
       zones.delete(registered)
     }
-  }, [zones])
+  }, [zones, zoneId])
+}
+
+/**
+ * Spring-loaded hover action during a pin drag: hovering the dragged icon over the returned `ref`
+ * for `delay` ms triggers `onTrigger` (for example, navigating to `/` when hovering the Home button)
+ * without interrupting the drag.
+ */
+export const usePinHover = (onTrigger: (() => void) | undefined, delay = 380) => {
+  const hoverTargets = useContext(PinDragContext)?.hoverTargets
+  const ref = useRef<HTMLSpanElement>(null)
+  const [hovering, setHovering] = useState(false)
+  const latest = useRef(onTrigger)
+  useEffect(() => {
+    latest.current = onTrigger
+  })
+  useEffect(() => {
+    if (!hoverTargets) return
+    const target: PinHoverTarget = {
+      contains: (x, y) => {
+        const box = ref.current?.getBoundingClientRect()
+        return box !== undefined && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom
+      },
+      onHover: (next) => setHovering((current) => (current === next ? current : next)),
+    }
+    hoverTargets.add(target)
+    return () => {
+      hoverTargets.delete(target)
+      setHovering(false)
+    }
+  }, [hoverTargets])
+  useEffect(() => {
+    if (!hovering || !latest.current) return
+    const timer = setTimeout(() => {
+      latest.current?.()
+    }, delay)
+    return () => clearTimeout(timer)
+  }, [hovering, delay])
+  return { ref, hovering }
 }

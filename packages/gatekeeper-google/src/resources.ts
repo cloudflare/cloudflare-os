@@ -56,6 +56,7 @@ export const GMAIL_RESOURCE: SupportedResource = {
  */
 export const GOOGLE_GROUP_RESOURCE: SupportedResource = {
   id: "group",
+  hasAccessDescription: true,
   urlPattern: "https://groups.google.com/a/:domain/g/:name",
   title: "Google Group",
   description:
@@ -90,6 +91,7 @@ const fileIcon = (color: string, mark: string): AvatarImage => ({
  */
 export const GOOGLE_DOC_RESOURCE: SupportedResource = {
   id: "document",
+  hasAccessDescription: true,
   urlPattern: "https://docs.google.com/document/d/:docId/*",
   title: "Google Doc",
   icon: fileIcon("#4285f4", "M8 11h8v1.5H8zm0 3h8v1.5H8zm0 3h5v1.5H8z"),
@@ -108,6 +110,7 @@ export const GOOGLE_DOC_RESOURCE: SupportedResource = {
  */
 export const GOOGLE_SHEETS_RESOURCE: SupportedResource = {
   id: "spreadsheet",
+  hasAccessDescription: true,
   urlPattern: "https://docs.google.com/spreadsheets/d/:spreadsheetId/*",
   title: "Google Spreadsheet",
   icon: fileIcon("#0f9d58", "M8 11h3.25v2.5H8zm4.75 0H16v2.5h-3.25zM8 15h3.25v2.5H8zm4.75 0H16v2.5h-3.25z"),
@@ -125,6 +128,7 @@ export const GOOGLE_SHEETS_RESOURCE: SupportedResource = {
 /** A single Google Slides presentation. */
 export const GOOGLE_SLIDES_RESOURCE: SupportedResource = {
   id: "presentation",
+  hasAccessDescription: true,
   urlPattern: "https://docs.google.com/presentation/d/:presentationId/*",
   title: "Google Slides Presentation",
   icon: fileIcon("#f4b400", "M8 11.5h8V17H8z"),
@@ -147,7 +151,10 @@ export const GOOGLE_CALENDAR_RESOURCE: SupportedResource = {
   title: "Google Calendar",
   description:
       "Read one selected calendar, a colleague's included, and manage it where your account can " +
-      "edit it; add access=read to the URL's query for a connection that only reads. To find times " +
+      "edit it; add access=read to the URL's query for a connection that only reads. For a colleague's " +
+      "calendar, request their URL-encoded email as calendarId, not primary, e.g. " +
+      "https://calendar.google.com/calendar/alex%40example.com/?access=read. Ask for their " +
+      "email if unclear. Omit access=read for delegated editing. To find times " +
       "across people, request one connection using " +
       "https://calendar.google.com/calendar/primary/?availability=allVisible&access=read (leave " +
       "out access=read if you will also create the event), then call checkAvailability once with " +
@@ -250,6 +257,7 @@ export const BIGQUERY_RESOURCE: SupportedResource = {
  */
 export const GOOGLE_DRIVE_RESOURCE: SupportedResource = {
   id: "drive",
+  hasAccessDescription: true,
   urlPattern: DRIVE_CARD,
   title: "Google Drive",
   description:
@@ -273,6 +281,7 @@ export const GOOGLE_DRIVE_RESOURCE: SupportedResource = {
  */
 export const GOOGLE_DRIVE_FOLDER_RESOURCE: SupportedResource = {
   id: "drive-folder",
+  hasAccessDescription: true,
   urlPattern: "https://drive.google.com/drive/folders/:folderId",
   title: "Google Drive Folder",
   description:
@@ -296,6 +305,7 @@ export const GOOGLE_DRIVE_FOLDER_RESOURCE: SupportedResource = {
  */
 export const GOOGLE_DRIVE_FILE_RESOURCE: SupportedResource = {
   id: "drive-file",
+  hasAccessDescription: true,
   urlPattern: "https://drive.google.com/file/d/:fileId/view",
   title: "Google Drive File",
   description:

@@ -9,7 +9,7 @@ import { FormatIcon } from '@/components/FormatIcon'
 import { GroupedList } from '@/components/GroupedList'
 import { APP, libraryList, outputDetail, outputKey, outputTitle, outputWorkspace } from '@/library/libraryList'
 import type { WorkspaceLooksById } from '@/workspaces/useWorkspaceLooks'
-import { withStar, withStarOrder } from '@/library/libraryStars'
+import { withStar } from '@/library/libraryStars'
 import { useReport } from './previewState'
 import { Section } from './Section'
 
@@ -73,20 +73,14 @@ export const LibraryListPreview = () => {
   const all = previewOutputs(now)
   const [stars, setStars] = useState(() => [all[4], all[0]].map(outputKey))
   const starredKeys = new Set(stars)
-  const list = useListView('gallery-library', libraryList(all, FORMATS, starredKeys))
+  const list = useListView('gallery-library', libraryList(all, FORMATS))
   const shown = list.narrow(all)
-  const shownByKey = new Map(shown.map((output) => [outputKey(output), output]))
-  const starred = stars.flatMap((key) => shownByKey.get(key) ?? [])
   const timeOf = (output: OutputSummary) => formatActivity(list.order.at(output))
-  const groups = [
-    ...(starred.length > 0 ? [{ key: 'starred', label: 'Starred', entries: starred.map((output) => ({ value: output, time: timeOf(output) })) }] : []),
-    ...list.arrange(shown.filter((output) => !starredKeys.has(outputKey(output)))).map(({ key, label, entries }) => ({
-      key: `${list.order.id}:${key}`,
-      label,
-      entries: entries.map(({ value, time }) => ({ value, time: time ?? timeOf(value) })),
-    })),
-  ]
-  const reorderStarred = list.narrowed ? undefined : (order: string[]) => setStars(withStarOrder(stars, order))
+  const groups = list.arrange(shown).map(({ key, label, entries }) => ({
+    key: `${list.order.id}:${key}`,
+    label,
+    entries: entries.map(({ value, time }) => ({ value, time: time ?? timeOf(value) })),
+  }))
   const propsOf = (output: OutputSummary) => ({
     title: outputTitle(output),
     icon: output.output?.icon,
@@ -130,7 +124,6 @@ export const LibraryListPreview = () => {
                       key,
                       label,
                       rows: entries.map(({ value, time }) => ({ key: outputKey(value), content: <LibraryRow {...propsOf(value)} detail={outputDetail(value)} time={time} /> })),
-                      onReorder: key === 'starred' ? reorderStarred : undefined,
                     }))}
                   />
                 )
@@ -140,8 +133,7 @@ export const LibraryListPreview = () => {
                     groups={groups.map(({ key, label, entries }) => ({
                       key,
                       label,
-                      cards: entries.map(({ value, time }) => ({ key: outputKey(value), content: <LibraryCard {...propsOf(value)} kind={(value.output ?? APP).noun} workspace={{ ...outputWorkspace(value, PREVIEW_LOOKS), href: `#${value.workspaceId}`, onSelect: () => say(`open the workspace ${value.workspaceTitle || 'Untitled'}`) }} owner={value.owner ?? { name: 'Ada Lovelace', you: true }} time={time} /> })),
-                      onReorder: key === 'starred' ? reorderStarred : undefined,
+                      cards: entries.map(({ value, time }) => ({ key: outputKey(value), content: <LibraryCard {...propsOf(value)} variant="card" kind={(value.output ?? APP).noun} workspace={{ ...outputWorkspace(value, PREVIEW_LOOKS), href: `#${value.workspaceId}`, onSelect: () => say(`open the workspace ${value.workspaceTitle || 'Untitled'}`) }} owner={value.owner ?? { name: 'Ada Lovelace', you: true }} time={time} /> })),
                     }))}
                   />
                 )}

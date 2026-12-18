@@ -11,6 +11,9 @@ import type {
   BlueprintOutput,
   BlueprintPublicInfo,
   ChatMode,
+  GadgetFocus,
+  GatekeeperVendorInfo,
+  ObserverBindingNeed,
 } from '@gadgets/workshop-shared/api'
 import type { ActionField, ActionKind } from '@gadgets/workshop-shared/gatekeeper'
 
@@ -108,6 +111,8 @@ export type ActionOptions = {
   /** The agent's turn is suspended until someone decides. */
   awaitDecision?: boolean
   resource?: { title?: string; url?: string }
+  /** Which item of a multi-item connection this action changes (`ActionDescription.location`). */
+  location?: GadgetFocus
   /** It creates something in one of the user's accounts (`ActionLogEntry.creation`). */
   creation?: true
   /** The connection it goes through, where it is not the Jira board's. */
@@ -131,6 +136,7 @@ export const action = ({
   incomplete,
   awaitDecision,
   resource = {},
+  location,
   creation,
   gatekeeperId,
   applyError,
@@ -145,6 +151,7 @@ export const action = ({
       title,
       description,
       fields,
+      ...(location ? { location } : {}),
       implementsRevert: false,
       descriptionIsComplete: incomplete ? undefined : true,
       awaitDecision,
@@ -388,6 +395,15 @@ export type Scenario = {
    * it waits.
    */
   doc?: { gatekeeperId: number; title: string; paragraphs: string[] }
+  /** Extra connections the workspace lists (beyond `doc`), for service/resource-type logos in chat. */
+  connections?: ObserverBindingNeed[]
+  /**
+   * Gatekeeper-rendered static HTML cards served on demand by `MockOverseer.renderActionCard()`,
+   * keyed by action title (never stored on `ActionDescription`).
+   */
+  actionCards?: Record<string, string>
+  /** Vendors the mock API advertises, for resolving connection and resource-type logos. */
+  vendors?: GatekeeperVendorInfo[]
   gadgetAsks?: { gadgetId: number; connection: { name: string; target: number; resourceTitle: string; vendorId?: string }; waiting: ActionLogEntry[] }
   /**
    * The workspace's other chats, which its overview and lists show and which open to what was

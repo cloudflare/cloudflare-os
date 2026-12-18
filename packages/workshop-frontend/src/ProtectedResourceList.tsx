@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import { Tooltip, useKumoToastManager } from '@cloudflare/kumo'
 import { Info, ShieldCheck, Trash } from '@phosphor-icons/react'
 import type { RpcStub } from 'capnweb'
+import { preflightSectionCopy, type PreflightResourceStatus } from '@gadgets/workshop-shared/share-preflight-ui'
 import {
   ADMIN_CONNECTION_ID,
   type AiChatMetadata, type ObserverBindingNeed, type ObserverBindingPathStep, type Overseer,
@@ -87,15 +88,19 @@ export const ProtectedResourceList = ({
   requirements,
   failed,
   vendorBranding,
-  privateResourceKeys,
+  statusByKey,
   gadget = false,
   deletion,
 }: {
   requirements: ObserverBindingNeed[]
   failed: boolean
   vendorBranding: ReadonlyMap<string, VendorBranding>
-  /** Resource identities statically private to the owner's account (`ownerOnly`). */
-  privateResourceKeys?: ReadonlySet<string>
+  /**
+   * What the access check says of each resource identity: statically private to the owner's
+   * account (`ownerOnly`), or, for whoever is being added, without access or unverified. A resource
+   * not in it is listed with the rest.
+   */
+  statusByKey?: ReadonlyMap<string, PreflightResourceStatus>
   /** True when showing a single gadget's resources rather than a whole workspace's. */
   gadget?: boolean
   /**
@@ -124,11 +129,13 @@ export const ProtectedResourceList = ({
   // may be in flight there, and it must stay where focus and the outcome can reach it. The list
   // keeps its place in the tree either way, so React doesn't remount the row focus is in.
   const rows = failed ? (confirmation ? [confirmation.requirement] : []) : requirements
-  const privateRows = rows.filter(requirement => privateResourceKeys?.has(protectedResourceIdentity(requirement)))
-  const otherRows = rows.filter(requirement => !privateResourceKeys?.has(protectedResourceIdentity(requirement)))
-  const displayed = [...privateRows, ...otherRows]
-  const privateCount = countDistinctResources(privateRows)
-  const otherCount = countDistinctResources(otherRows)
+  const statusOf = (requirement: ObserverBindingNeed) => statusByKey?.get(protectedResourceIdentity(requirement))
+  const copy = preflightSectionCopy(gadget)
+  const sections = (['private', 'denied', 'unknown'] as const)
+    .map(status => ({ key: status, ...copy[status], rows: rows.filter(requirement => statusOf(requirement) === status) }))
+    .filter(section => section.rows.length > 0)
+  const otherRows = rows.filter(requirement => statusOf(requirement) === undefined)
+  const displayed = [...sections.flatMap(section => section.rows), ...otherRows]
 
   const controlOf = (gatekeeperId: WorkpieceId) => listRef.current?.querySelector<HTMLElement>(
     `li[data-gatekeeper-id="${gatekeeperId}"] [data-resource-control]`)
@@ -392,27 +399,23 @@ export const ProtectedResourceList = ({
         </p>
       )}
       {(!failed || rows.length > 0) && (
-        <div ref={listRef} className={privateRows.length > 0 ? 'space-y-4' : undefined}>
-          {privateRows.length > 0 && (
-            <section aria-label="Private" className="space-y-1.5">
+        <div ref={listRef} className={sections.length > 0 ? 'space-y-4' : undefined}>
+          {sections.map(section => (
+            <section key={section.key} aria-label={section.title} className="space-y-1.5">
               <div className="px-1">
                 <h3 className="text-[13px] leading-5 font-medium text-kumo-default">
-                  Private <span className="font-normal text-kumo-subtle">({privateCount})</span>
+                  {section.title} <span className="font-normal text-kumo-subtle">({countDistinctResources(section.rows)})</span>
                 </h3>
-                <p className="text-[12px] leading-4 text-kumo-subtle">
-                  {gadget
-                    ? 'These resources prevent other people from using this gadget live.'
-                    : 'These resources prevent other people from opening this workspace.'}
-                </p>
+                <p className="text-[12px] leading-4 text-kumo-subtle">{section.description}</p>
               </div>
-              {renderBranches(buildTree(privateRows))}
+              {renderBranches(buildTree(section.rows))}
             </section>
-          )}
+          ))}
           {otherRows.length > 0 && (
-            <div className={privateRows.length > 0 ? 'space-y-1.5' : undefined}>
-              {privateRows.length > 0 && (
+            <div className={sections.length > 0 ? 'space-y-1.5' : undefined}>
+              {sections.length > 0 && (
                 <h3 className="px-1 text-[13px] leading-5 font-medium text-kumo-default">
-                  Other protected resources <span className="font-normal text-kumo-subtle">({otherCount})</span>
+                  Other protected resources <span className="font-normal text-kumo-subtle">({countDistinctResources(otherRows)})</span>
                 </h3>
               )}
               {renderBranches(buildTree(otherRows))}

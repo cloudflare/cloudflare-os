@@ -1,23 +1,31 @@
-/* The microphone while it listens: a ring that goes out from it, as sound does. With motion off
-   nothing goes out; the microphone is filled, in the colour of something under way, either way. */
-.composer-mic[data-listening]::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  width: 1rem;
-  height: 1rem;
-  margin: auto;
-  border: 1px solid currentColor;
-  border-radius: 9999px;
-  opacity: 0.45;
-  pointer-events: none;
-  animation: composer-mic-ring 1.2s cubic-bezier(0, 0, 0.2, 1) infinite;
+/* The microphone and Send take each other's place as the draft gets its first words and loses its
+   last: the one coming in grows out of a little smaller as it fades in. */
+.composer-swap-in {
+  animation: composer-swap-in 160ms cubic-bezier(0.2, 0, 0, 1);
 }
 
-@keyframes composer-mic-ring {
-  75%, 100% { transform: scale(2); opacity: 0; }
+@keyframes composer-swap-in {
+  from { opacity: 0; scale: 0.7; }
 }
 
-:root[data-motion='off'] .composer-mic[data-listening]::after {
-  display: none;
+:root[data-motion='off'] .composer-swap-in {
+  animation: none;
+}
+
+/* Along the foot of the composer while dictation listens (`ComposerWaveform`), across all of its
+   width, which it fades out towards its ends itself. It fades in as it starts and out as it stops,
+   a little stronger in light mode (`--waveform-light-opacity`). */
+.composer-waveform {
+  left: 0;
+  width: 100%;
+  opacity: 0;
+  transition: opacity 300ms;
+}
+
+.composer-waveform[data-active] {
+  opacity: var(--waveform-opacity);
+}
+
+:root:not([data-mode='dark']) .composer-waveform[data-active] {
+  opacity: var(--waveform-light-opacity);
 }

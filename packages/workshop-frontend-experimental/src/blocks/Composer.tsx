@@ -1,9 +1,10 @@
-import { useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react'
 import { documentLength } from '@/billow'
 import { BillowEditor, type BillowEditorHandle } from '@/billow/react'
 import { ArrowUp02Icon, StopIcon } from '@/components/icons'
 import { Button } from '@gadgets/ui'
 import { useHandler } from '@/hooks/useHandler'
+import { useLastingValue } from '@/hooks/useLastingValue'
 import { useUnsentWork } from '@/hooks/unsentWork'
 import { forgetKeptDraftIf, keptDraftIsOwn, keptDraftRevision, readKeptDraft, writeKeptDraft } from '@/prefs/keptDrafts'
 import { byRecentUse, recordCommandUse } from '@/prefs/recentCommands'
@@ -13,8 +14,9 @@ import { ComposerAttachmentTray } from './ComposerAttachmentTray'
 import type { ComposerCommand } from './composerCommand'
 import { ComposerConnectionLines, type ComposerConnection } from './ComposerConnectionLines'
 import { ComposerDictationButton } from './ComposerDictationButton'
-import { ComposerDictationLine } from './ComposerDictationLine'
+import { ComposerDictationNotice } from './ComposerDictationNotice'
 import { ComposerFocusLine } from './ComposerFocusLine'
+import { ComposerWaveform } from './ComposerWaveform'
 import {
   appendedText, dictatedText, draftAfterSent, draftAllowed, draftCommand, draftConnections, draftFormat, draftFromKept, draftIsEmpty, draftOf, draftPills,
   focusSpoken,
@@ -30,6 +32,7 @@ import { linkEndedAt, linksIn } from './draftLinks'
 import { leadingCommand } from './slashCommands'
 import { attachmentsLabel, holdsDraft, uploadProblem, useComposerAttachments, type ComposerUploads } from './useComposerAttachments'
 import { useComposerAttachmentDrop } from './useComposerAttachmentDrop'
+import type { DictationStatus } from './dictation'
 import { useComposerDictation } from './useComposerDictation'
 import '@/billow/styles.css'
 import './Composer.css'
@@ -166,6 +169,18 @@ export type ComposerProps = {
 // A button in the field: smaller than a Button, with an icon to match (`--composer-button`).
 const COMPOSER_BUTTON = 'size-(--composer-button) [&>svg]:size-[calc(var(--composer-button)*0.47)]'
 
+// What the draft says while dictation writes it and has written nothing yet, once it has taken a
+// while (`DICTATING_SAID_AFTER`), so that what is over at once does not flash up: nothing while it
+// listens, which the waveform along its foot says.
+const DICTATING: Record<DictationStatus, string> = {
+  idle: '',
+  starting: 'Starting voice typing…',
+  downloading: 'Downloading the language pack…',
+  listening: '',
+  finishing: 'Finishing…',
+}
+const DICTATING_SAID_AFTER = 700
+
 // The draft's text, and the copies of it that measure it: 16px at least on a phone, which zooms
 // in on a field with smaller text when it is focused. Its lines are as tall as a pill and the
 // room round it, so that a line with one is no taller than a line without.
@@ -182,6 +197,16 @@ const apply = (field: BillowEditorHandle<DraftRegistry>, { draft, move }: DraftC
 
 // What tells one format from another, as far as the draft shows it.
 const formatKey = (format: DraftFormat | undefined) => format && `${format.template ? 'template' : 'format'}:${format.icon}:${format.noun}`
+
+// `base` with `said` appended as a single normalized trailing string node, for live dictation
+// previews and keeping only the settled words on this device.
+const withPreview = (base: DraftDocument, said: string): DraftDocument => {
+  if (!said) return base
+  const [added] = dictatedText(base, said).replacement
+  if (!added) return base
+  const last = base.at(-1)
+  return typeof last === 'string' ? [...base.slice(0, -1), `${last}${added}`] : [...base, added]
+}
 
 /**
  * Starts inline, then lifts the growing message above the actions when it wraps. What the draft
@@ -245,15 +270,9 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
   const { attachments, addFiles, removeAttachment, clearAttachments } = useComposerAttachments(initialDraft?.files, uploads)
   // A file still on its way up holds the draft, as one that did not get there does until it is taken off.
   const filesHeld = attachments.some(holdsDraft)
-  // What is said waits apart from the draft until it is added, after its words.
-  const dictation = useComposerDictation({ disabled: sending, onWords: (said) => addDictated(said) })
+  // What is said is written in the draft as it is heard, and what is kept of it once it stops.
+  const dictation = useComposerDictation({ disabled: sending, onWords: (said, requested) => keepDictated(said, requested) })
   const dictatedId = useId()
-  // Writing, not speaking: the microphone folds away once words are typed, until the draft is
-  // empty again. A draft that was spoken into keeps it, for whoever pauses and goes on speaking.
-  const [spoken, setSpoken] = useState(false)
-  if (!spoken && (dictation.state.status !== 'idle' || dictation.said !== '')) setSpoken(true)
-  else if (spoken && words === '' && dictation.state.status === 'idle' && dictation.said === '') setSpoken(false)
-  const micAway = words !== '' && !spoken
   // What a reload would lose: its words, said or written, its files and the connections made for it, or a message on its way.
   useUnsentWork(words !== '' || dictation.said !== '' || attachments.length > 0 || ready.length > 0 || sending)
   const addDraftFiles = (files: FileList | File[]) => {
@@ -277,7 +296,7 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
     // Only as it opens: where the focus is after that is the user's.
   }, [])
   // The message ends where the end slot begins, whatever width it is drawn at.
-  const hasSlot = endSlot !== undefined || dictation.supported
+  const hasSlot = endSlot !== undefined
   useLayoutEffect(() => {
     const field = editorRef.current
     const slot = slotRef.current
@@ -307,6 +326,19 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
   const canSend = !sending && !connecting && !filesHeld && !filesRefused && !connectionsRefused &&
     (stop ? canSteer : !!command || hasWords || attachments.length > 0 || ready.length > 0 || startsAs !== undefined)
   const showSend = !stop || canSteer
+  // Until anything is written, or given to send, the microphone is where Send would be, which has
+  // nothing to send yet; once there is, the writer has chosen to type. It stays while it is under way,
+  // so that it can be stopped, though what it hears is something to send.
+  const nothingToSend = !words && !command && attachments.length === 0 && ready.length === 0 && startsAs === undefined
+  const showMic = dictation.supported && (nothingToSend || dictation.active)
+  const dictatingSays = useLastingValue(DICTATING[dictation.state.status], DICTATING_SAID_AFTER)
+  // The one in Send's place is drawn coming in only once it has taken the other's, not as the composer opens.
+  const [micWas, setMicWas] = useState(showMic)
+  const [swapped, setSwapped] = useState(false)
+  if (micWas !== showMic) {
+    setMicWas(showMic)
+    setSwapped(true)
+  }
   // Why the draft cannot go as it is, where that is for what it holds rather than for want of words.
   const refusal = (() => {
     if (sending) return undefined
@@ -324,22 +356,44 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
   const { recentCommands } = usePreferencesSnapshot()
   const ordered = useMemo(() => byRecentUse(commands, recentCommands), [commands, recentCommands])
 
+  // While dictating, the draft is what it was as that started (`dictationBase`) with what is
+  // heard so far after its words, rewritten as more is heard and as the browser changes its guess,
+  // none of which is anything to undo. What is kept of it once it stops is then one change, made
+  // from the draft as it was, as if typed at once.
+  const dictationBase = useRef<DraftDocument>(undefined)
+  const dictationSaid = useRef('')
+  const dictationSettled = useRef('')
+  dictationSaid.current = dictation.said
+  dictationSettled.current = dictation.state.final.trim()
+
   // Changes the draft from outside it. A browser gives an editor the focus as its cursor is
   // placed, which a change does: the field knows it is not being gone to (`changing`), and
   // whatever had the focus has it back, unless the draft is where to carry on (`focus`), which
-  // then has the focus first, with its cursor where it was.
+  // then has the focus first, with its cursor where it was. While dictating, external changes
+  // apply to the draft underneath the preview (`dictationBase`) and rebase the preview on top,
+  // so that e.g. stopping the agent never loses a queued steer.
   const changing = useRef(false)
-  const change = (focus: boolean, make: (field: BillowEditorHandle<DraftRegistry>) => void) => {
+  const rebasing = useRef(false)
+  const change = (focus: boolean, make: (field: BillowEditorHandle<DraftRegistry>) => void, raw = false) => {
     const field = editor.current
     if (!field) return
     const had = document.activeElement
+    const rebase = !raw && dictationBase.current !== undefined
     changing.current = true
+    if (rebase) rebasing.current = true
     try {
       if (focus) field.focus()
+      if (rebase && dictationSaid.current) field.replaceDocument(dictationBase.current!, { history: 'preserve', selection: 'end' })
       make(field)
+      if (rebase) {
+        dictationBase.current = field.getDocument()
+        if (dictationSaid.current) field.replaceDocument(withPreview(dictationBase.current, dictationSaid.current), { history: 'preserve', selection: 'end' })
+      }
     } finally {
+      rebasing.current = false
       changing.current = false
     }
+    if (rebase) keep(withPreview(dictationBase.current!, dictationSettled.current))
     if (focus || had === document.activeElement) return
     // Where nothing had it, nothing has it again: not the draft, for a change that was not made in it.
     if (had instanceof HTMLElement && had !== document.body) had.focus({ preventScroll: true })
@@ -374,27 +428,54 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
     field.replaceRange(range, replacement)
   })
 
-  // Adds what was said after the draft's words, which is then where to carry on.
-  const addDictated = (said: string) => {
-    if (!said) return editor.current?.focus()
-    change(true, (field) => {
-      const { range, replacement } = dictatedText(field.getDocument(), said)
-      field.replaceRange(range, replacement)
-    })
+  const keepDictated = (said: string, requested = false) => {
+    const base = dictationBase.current
+    dictationBase.current = undefined
+    const onMic = document.activeElement instanceof HTMLElement && 'dictationButton' in document.activeElement.dataset
+    // Return focus to the draft after an explicit stop, or when the microphone itself held focus
+    // and kept words will swap it away for Send; leave focus alone otherwise.
+    change(requested || (said !== '' && onMic), (field) => {
+      rebasing.current = true
+      try {
+        if (base) field.replaceDocument(base, { history: 'preserve', selection: 'end' })
+        if (!said) return
+        const { range, replacement } = dictatedText(field.getDocument(), said)
+        field.replaceRange(range, replacement)
+      } finally {
+        rebasing.current = false
+      }
+      keep(field.getDocument())
+    }, true)
   }
+  useLayoutEffect(() => {
+    const field = editor.current
+    if (!field) return
+    if (!dictation.active) {
+      // It stopped with nothing to keep, as what it guessed and took back.
+      if (dictationBase.current) keepDictated('')
+      return
+    }
+    const base = dictationBase.current ??= field.getDocument()
+    change(false, (editing) => editing.replaceDocument(withPreview(base, dictation.said), { history: 'preserve', selection: 'end' }), true)
+    // Keep only settled words on this device while listening; interim guesses are never persisted.
+    keep(withPreview(base, dictationSettled.current))
+    // The latest heard in view, however long it has got.
+    const scroller = fieldRef.current
+    if (scroller) scroller.scrollTop = scroller.scrollHeight
+  }, [dictation.active, dictation.said, dictation.state.final])
 
-  // The draft as it goes: what was said and still waits is in it first, so that a message that
-  // does not go keeps it.
+  // The draft as it goes: what is being said is kept in it first, so that a message that does not
+  // go keeps it.
   const withSaid = () => {
-    if (!dictation.said) return draft
-    addDictated(dictation.take())
+    if (!dictation.active) return draft
+    keepDictated(dictation.take(), true)
     return editor.current?.getDocument() ?? draft
   }
 
   useImperativeHandle(ref, () => ({
     focus: () => editor.current?.focus(),
     addConnection: (connection, replacing) => {
-      const current = editor.current?.getDocument() ?? []
+      const current = dictationBase.current ?? editor.current?.getDocument() ?? []
       const had = current.find((node) => typeof node !== 'string' && node.itemType === 'connection' && node.data.key === connection.key)
       if (had && typeof had !== 'string') {
         given.set(connection.key, connection)
@@ -433,21 +514,22 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
   useLayoutEffect(() => {
     const field = editor.current
     if (!field) return
-    const current = field.getDocument()
+    const current = dictationBase.current ?? field.getDocument()
     const had = draftFormat(current)?.data
     if (startsKey !== followed.current) {
       followed.current = startsKey
       told.current = undefined
-      const pill = draftFormat(current)
       if (formatKey(had) === startsKey) return
       // One chosen in place of the draft's is the one it had all along, so that undoing what was
       // written since does not bring the other back; one chosen where it had none is a step of
       // its own to undo. One taken away is not a step: it goes once the message that had it has
       // gone, which leaves nothing to undo.
-      change(false, () => {
-        if (starts && pill) field.updateItem(pill.id, starts)
-        else if (starts) apply(field, withPill(current, asPill({ itemType: 'format', data: starts })))
-        else if (pill) apply(field, withoutPill(current, pill.id), 'preserve')
+      change(false, (editing) => {
+        const doc = editing.getDocument()
+        const pill = draftFormat(doc)
+        if (starts && pill) editing.updateItem(pill.id, starts)
+        else if (starts) apply(editing, withPill(doc, asPill({ itemType: 'format', data: starts })))
+        else if (pill) apply(editing, withoutPill(doc, pill.id), 'preserve')
       })
       return
     }
@@ -516,7 +598,9 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
     const previous = shown.current
     shown.current = next
     setDraft(next)
-    keep(next)
+    if (!rebasing.current) keep(dictationBase.current ? withPreview(dictationBase.current, dictationSettled.current) : next)
+    // Written in, what dictation had to say is old news.
+    if (!changing.current) dictation.clearNotice()
     // The first thing written in it.
     if (draftIsEmpty(previous) && !draftIsEmpty(next)) onCommandsWanted?.()
     const key = about.current
@@ -666,17 +750,7 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
           />
           {/* Said to a screen reader while it is off, as its line goes with its button. */}
           <span role="status" className="sr-only">{offered && !including ? `The agent won’t see ${focusSpoken(offered)}` : ''}</span>
-          <ComposerDictationLine
-            id={dictatedId}
-            shown={dictation.shown}
-            state={dictation.state}
-            disabled={dictation.disabled}
-            onAdd={dictation.onAdd}
-            onDiscard={() => {
-              dictation.onDiscard()
-              editor.current?.focus()
-            }}
-          />
+          <ComposerDictationNotice id={dictatedId} notice={dictation.state.notice} />
         </div>
         {/* What the draft holds besides its words, and what the agent will see beside it, said as
             they change: its pills are out of the cursor's reach, and the line over it further
@@ -690,7 +764,7 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
         <div
           ref={editorRef}
           data-expanded={expanded || undefined}
-          data-two-actions={(stop && showSend) || undefined}
+          data-two-actions={(stop && (showSend || showMic)) || undefined}
           className="composer relative"
         >
           <div className="composer-editor absolute overflow-clip">
@@ -703,13 +777,16 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
               // Enter sends, and Shift with it is a new line. Not while an IME is composing,
               // which the editor sees to.
               enterBehavior="submit"
-              readOnly={sending}
+              // Nor while dictating, which writes it meanwhile.
+              readOnly={sending || dictation.active}
               // What is being sent keeps the focus, to carry on from once it has gone: a field
               // that cannot be written in is otherwise one a browser takes the focus from.
               tabIndex={0}
               placeholder="Ask anything…"
+              data-dictating={dictation.active || undefined}
+              style={dictation.active && dictatingSays ? { '--composer-placeholder': JSON.stringify(dictatingSays) } as CSSProperties : undefined}
               aria-label="Message"
-              aria-describedby={[pills.length > 0 && removalHint, including && focusHint, dictation.shown && dictatedId].filter(Boolean).join(' ') || undefined}
+              aria-describedby={[pills.length > 0 && removalHint, including && focusHint, dictation.state.notice && dictatedId].filter(Boolean).join(' ') || undefined}
               // A phone's keyboard then labels its return key for sending, which Enter does.
               enterKeyHint="send"
               data-expanded={expanded || undefined}
@@ -732,10 +809,16 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
               }}
               onSubmit={() => formRef.current?.requestSubmit()}
               onBeforeEditorKeyDown={(event) => {
-                // Escape puts away what was said and not yet added.
-                if (event.key === 'Escape' && dictation.shown) {
+                // While dictating, which leaves it read only, Escape stops, and Enter sends what is
+                // being said with the draft, as ever.
+                if (dictation.active && event.key === 'Escape') {
                   event.preventDefault()
-                  return dictation.onDiscard()
+                  return dictation.onStop()
+                }
+                if (dictation.active && event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault()
+                  if (!event.repeat) formRef.current?.requestSubmit()
+                  return
                 }
                 // Before the key does anything, so that what is typed right after a key that
                 // moved the cursor is typed in the words.
@@ -785,6 +868,7 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
             <ComposerDraftCopy draft={draft} />
           </div>
           <ComposerPillTooltip field={fieldRef} draft={draft} />
+          <ComposerWaveform active={dictation.state.status === 'listening'} heard={dictation.said} />
           <div className="absolute bottom-1.5 left-1.5 flex">
             <ComposerAddMenu
               anchorRef={formRef}
@@ -803,20 +887,18 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
             {hasSlot && (
               <div ref={slotRef} className="flex min-w-0 items-center gap-1">
                 {endSlot}
-                {dictation.supported && (
-                  // Folded to nothing rather than taken out, so that it slides away and back, the
-                  // message's edge following it (`--composer-slot`), and out of reach while away.
-                  <div
-                    data-away={micAway || undefined}
-                    inert={micAway}
-                    className="group/mic grid grid-cols-[1fr] opacity-100 transition-[grid-template-columns,margin,opacity] duration-200 ease-out data-away:-ms-1 data-away:grid-cols-[0fr] data-away:opacity-0 motion-reduce:transition-none"
-                  >
-                    <div className="min-w-0 group-data-away/mic:overflow-hidden">
-                      <ComposerDictationButton status={dictation.state.status} disabled={dictation.disabled} onToggle={dictation.onToggle} onCancel={dictation.onDiscard} className={COMPOSER_BUTTON} />
-                    </div>
-                  </div>
-                )}
               </div>
+            )}
+            {showMic && (
+              <ComposerDictationButton
+                status={dictation.state.status}
+                disabled={dictation.disabled}
+                onToggle={dictation.onToggle}
+                onStop={dictation.onStop}
+                // Send's look where it stands for it; before Stop it steps back, as Send does beside it.
+                variant={stop ? 'ghost' : 'secondary'}
+                className={`${COMPOSER_BUTTON} ${swapped ? 'composer-swap-in' : ''}`}
+              />
             )}
             {stop && (
               <Button
@@ -839,13 +921,13 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
                 className={COMPOSER_BUTTON}
               />
             )}
-            {showSend && (
+            {!showMic && showSend && (
               <Button
                 type="submit"
                 icon={<ArrowUp02Icon weight="bold" />}
                 aria-label="Send"
                 disabled={!canSend}
-                className={COMPOSER_BUTTON}
+                className={`${COMPOSER_BUTTON} ${swapped && dictation.supported ? 'composer-swap-in' : ''}`}
               />
             )}
           </div>

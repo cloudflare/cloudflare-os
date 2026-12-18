@@ -18,6 +18,7 @@ import type { ActionResult } from '@/blocks/usePending'
 import { useDevMode } from '@/hooks/useDevMode'
 import { useThinkingDisplay } from '@/hooks/useThinkingDisplay'
 import type { ActionItem, AssistantItem, ChatAttachment, ChatItem, ConnectionItem, ItemFocus, MessagePart, NoticeItem, OutputItem, UserItem } from './chatItems'
+import { actionRequestKey, cardShownKeys, isCardExpanded, toggleCardExpanded } from './cardShown'
 import { useOpenKeys, type DisclosureStore } from './DisclosureStore'
 import { isThinkingShown, thinkingKeys, toggleThinking } from './thinkingShown'
 
@@ -51,6 +52,19 @@ export type ChatItemHandlers = {
    * draws it (`hasGadgetUi`, or the item the action names); nothing where it does not.
    */
   previewOf?: (action: ActionItem) => (() => void) | undefined
+  /**
+   * Service or resource-type mark for each workspace connection ID, for action card headers.
+   * Absent or missing IDs fall back to the generic shield icon.
+   */
+  actionServices?: ReadonlyMap<number, { name: string; logoUrl?: string }>
+  /** On-demand gatekeeper card preview state for a pending action (availability, loaded HTML or failure, default open). */
+  actionCardOf?: (item: ActionItem) => {
+    available: boolean
+    html?: string
+    error?: string
+    onRetry?: () => void
+    defaultOpen: boolean
+  } | undefined
   /** Approves it; one that creates something (`ActionItem.creation`) asks first where. */
   onApprove: (action: ActionItem) => ActionResult
   onDeny: (actionId: number) => ActionResult
@@ -85,8 +99,10 @@ export type ChatItemViewProps = {
   item: ChatItem
   disclosure: DisclosureStore
   handlers: ChatItemHandlers
-  /** The workspace has read restricted data, which changes how an approval is presented. */
+  /** The workspace has read restricted data, which skips previews and shows waiting requests verbatim. */
   restricted?: boolean
+  /** Holds off mounting card/sidebar previews while workspace restriction metadata is still loading. */
+  suppressPreview?: boolean
   /** The chat is in Auto, so an action it waits on is one its organization requires approval for. */
   automatic?: boolean
   /** The row carries on from the message before it, or is carried on by the one after (`continuesRun`). */
@@ -104,18 +120,40 @@ const NOTICE_ICONS: Record<NoticeItem['notice'], SystemRowProps['icon']> = {
   unknown: 'info',
 }
 
+// Extracts one plain summary line from trusted gatekeeper prose for a sidebar-preview tile.
+const sidebarSummaryHeadline = (description: string, fallbackTitle: string): string => {
+  const firstLine = description.split(/\r?\n/).map((line) => line.trim()).find((line) => line.length > 0)
+  if (!firstLine) return fallbackTitle
+  const plain = firstLine
+    .replace(/^#+\s+/, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, '$2')
+    .replace(/(^|[^\w])([*_])(?=\S)(.+?)(?<=\S)\2(?=[^\w]|$)/g, '$1$3')
+    .replace(/\.$/, '')
+    .trim()
+  return plain || fallbackTitle
+}
+
 /**
  * One row of the conversation, as the block for its kind. Memoized: items keep their identity
  * while a reply streams in, so the conversation above it is not rendered again for every piece of
  * text that arrives.
  */
-export const ChatItemView = memo(function ChatItemView({ item, disclosure, handlers, restricted, automatic, joinsAbove, joinsBelow, tracedWhileShown }: ChatItemViewProps) {
+export const ChatItemView = memo(function ChatItemView({ item, disclosure, handlers, restricted, suppressPreview, automatic, joinsAbove, joinsBelow, tracedWhileShown }: ChatItemViewProps) {
   // A reply's row also remembers whether how it came about was shown or put away, and which steps behind it
   // were opened or put away, for when its details are shown.
   const thinking = thinkingKeys(item.key)
-  const open = useOpenKeys(disclosure, item.kind === 'assistant' ? [item.key, thinking.shown, thinking.hidden, ...item.trace.map(({ key }) => key)] : [item.key])
-  const isOpen = open.has(item.key)
-  const toggle = () => disclosure.toggle(item.key)
+  const actionRequest = item.kind === 'action' ? actionRequestKey(item.actionId) : undefined
+  const actionCardKeys = item.kind === 'action' ? cardShownKeys(item.actionId) : undefined
+  const watchedKeys = item.kind === 'assistant'
+    ? [item.key, thinking.shown, thinking.hidden, ...item.trace.map(({ key }) => key)]
+    : actionRequest && actionCardKeys
+      ? [actionRequest, actionCardKeys.shown, actionCardKeys.hidden]
+      : [item.key]
+  const open = useOpenKeys(disclosure, watchedKeys)
+  const isOpen = open.has(actionRequest ?? item.key)
+  const toggle = () => disclosure.toggle(actionRequest ?? item.key)
   const joins = { above: joinsAbove, below: joinsBelow }
   const devMode = useDevMode()
   // How a reply came about is above it unless it was put away, or, where thinking is hidden, until
@@ -200,7 +238,38 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
       const onPreview = handlers.previewOf?.(item)
       // Named by the item where that is what opens, as a folder's title is on each of its files' changes.
       const resource = onPreview && item.location ? { title: item.location.label } : item.resource
-      const request = { title: item.title, description: item.description, resource: resource && { ...resource, onOpen: onPreview }, fields: item.fields, open: isOpen, onToggle: toggle }
+      const service = item.gatekeeperId === undefined ? undefined : handlers.actionServices?.get(item.gatekeeperId)
+      const cardPreview = handlers.actionCardOf?.(item)
+      const hasCardPreview = cardPreview?.available === true
+      const cardDefault = cardPreview?.defaultOpen === true
+      const cardOpen = hasCardPreview && actionCardKeys ? isCardExpanded(open, actionCardKeys, cardDefault) : undefined
+      const onCardToggle = hasCardPreview && actionCardKeys ? () => toggleCardExpanded(disclosure, actionCardKeys, cardDefault) : undefined
+      const sidebarPreview = item.state === 'pending' && !item.kept && !item.goesAhead && !hasCardPreview && onPreview
+        ? {
+            headline: sidebarSummaryHeadline(item.description, item.title),
+            detail: resource?.title,
+            onOpen: onPreview,
+          }
+        : undefined
+      const request = {
+        title: item.title,
+        description: item.description,
+        resource: resource && { ...resource, onOpen: onPreview },
+        service,
+        fields: item.fields,
+        hasCardPreview,
+        cardHtml: cardPreview?.html,
+        cardError: cardPreview?.error,
+        onCardRetry: cardPreview?.onRetry,
+        cardOpen,
+        onCardToggle,
+        sidebarPreview,
+        // Suppress previews across every state when restricted or while live policy is loading,
+        // while reserving the sensitive-data approval warning banner for actions awaiting decision.
+        suppressPreview: suppressPreview === true || restricted === true,
+        open: isOpen,
+        onToggle: toggle,
+      }
       if (item.state !== 'pending') {
         return <ActionCard {...request} state={item.state} resolution={item.resolution ?? ''} />
       }

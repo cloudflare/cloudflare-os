@@ -1101,6 +1101,11 @@ describe("gateway model reasoning levels", () => {
     }
   });
 
+  it("disables Gemma 4's default thinking on quick requests", async () => {
+    expect(await parsed(GEMMA, { thinking: false, cacheRetention: "none" })).toEqual(
+        completionsBody(GEMMA, { chat_template_kwargs: { enable_thinking: false } }));
+  });
+
   // The one exception: with a level set, Inkling 2 Small's descriptor has pi's level map, whose
   // "off" pi sends whenever it is given no effort.
   it("sends Inkling 2 Small its off effort on a quick request once a level is set", async () => {

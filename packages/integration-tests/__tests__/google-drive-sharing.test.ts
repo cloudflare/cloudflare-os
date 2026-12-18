@@ -11,6 +11,7 @@
 import type { RpcStub } from "capnweb";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import type { AuthenticatedApi, Overseer } from "@gadgets/workshop-shared/api";
+import type { DriveSharing } from "../../gatekeeper-google/src/drive-types.js";
 import { startHarness, type Harness } from "../src/harness.js";
 import {
   SCRIPTED_MODEL_ID, scriptedModelRouter, type ChatCompletionStep, type RoutedScriptedModel,
@@ -209,6 +210,49 @@ it.concurrent("a share is shown pending, reaches Google only when approved, and 
     expect.objectContaining({ type: "user", role: "reader", emailAddress: address }),
   ]);
   expect(google.requests.filter(request => request === post)).toHaveLength(1);
+
+  // Exercise the real facet RPC. The bound file and its recorded read need only one ACL lookup.
+  const get = `GET www.googleapis.com/drive/v3/files/${fileId}/permissions`;
+  const before = google.requests.filter(request => request === get).length;
+  const report = await ws.preflightShare([address, "other@example.com", "constructor", "__proto__"], "workspace");
+  expect(report.connections).toContainEqual({
+    gatekeeperId: state.connectionIds.get("DRIVE"),
+    recipients: [
+      { recipient: address, result: { status: "allowed" } },
+      { recipient: "other@example.com", result: { status: "denied", resources: [{ url: fileUrl(fileId) }] } },
+      { recipient: "constructor", result: { status: "unknown" } },
+      { recipient: "__proto__", result: { status: "unknown" } },
+    ],
+  });
+  expect(google.requests.filter(request => request === get)).toHaveLength(before + 1);
+});
+
+it.concurrent("preflights a live gadget against a file read through account-wide Drive", async () => {
+  using owner = await googleUser("drivepreflight");
+  const fileId = `doc-${owner.username}`;
+  google.driveFile(fileId);
+  await askDrive(owner.username, "POST", `files/${fileId}/permissions?fields=id`, {
+    type: "user", role: "reader", emailAddress: "reader@example.com",
+  });
+  await google.grant(harness, owner.api, owner.account, owner.username, [WRITES]);
+  using ws = await owner.api.newWorkspace();
+  using gadget = await ws.createGadget("Reader", undefined, "READER");
+  using drive = await ws.newGatekeeper(owner.account.id, "https://drive.google.com/drive/my-drive?access=write");
+  if (!drive) throw new Error("Drive is not connected");
+  const gatekeeperId = await drive.getId();
+  await gadget.bind("DRIVE", gatekeeperId);
+  const grant = { gadgetId: await gadget.getId() };
+  const recipient = "other@example.com";
+  const check = () => ws.preflightShare([recipient], grant);
+  expect((await check()).connections).toContainEqual({
+    gatekeeperId, recipients: [{ recipient, result: { status: "unknown" } }],
+  });
+  // No file is bound. Only the recorded read supplies the file ID to the gatekeeper.
+  using session = await drive.openSession() as RpcStub<DriveSharing>;
+  await session.listAccess(fileId);
+  expect((await check()).connections).toContainEqual({
+    gatekeeperId, recipients: [{ recipient, result: { status: "denied", resources: [{ url: fileUrl(fileId) }] } }],
+  });
 });
 
 it.concurrent("a move waits for its approval and then lands", async () => {

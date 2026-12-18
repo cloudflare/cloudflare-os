@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { AiChatMessage } from '@gadgets/workshop-shared/api'
 import { continuesRun, outOfCreditsAt, toChatFeed, type ChatFeed, type ChatItem } from './chatItems'
+import { DisclosureStore } from './DisclosureStore'
+import { cardShownKeys, isCardExpanded, toggleCardExpanded } from './cardShown'
 import recordedDevChat from './fixtures/dev-chat.json'
 import { readFixture } from './fixtures/readFixture'
 import { MockOverseer } from './mock/MockOverseer'
@@ -783,6 +785,32 @@ describe('toChatFeed', () => {
         { kind: 'user', text: 'First message from startConversation', from: undefined },
         { kind: 'user', text: 'Second message, sent live', from: undefined },
       ])
+    })
+  })
+
+  describe('action turn grouping and preview toggle persistence', () => {
+    it('tracks turn identity across loadEarlier and preserves explicit preview choices when defaults flip', () => {
+      const first = action({ title: 'Create Story 1' })
+      const second = action({ title: 'Create Story 2' })
+      const nextTurn = action({ title: 'Create Story 3' })
+
+      // Before loadEarlier, `second` has no prior user message so its turnId is `'start'`.
+      const tailOnly = toChatFeed(history([second], 5), viewer)
+      const [secondBefore] = only(tailOnly, 'action')
+      expect(secondBefore.turnId).toBe('start')
+
+      // Viewer explicitly collapses `second`.
+      const disclosure = new DisclosureStore()
+      const keys = cardShownKeys(secondBefore.actionId)
+      toggleCardExpanded(disclosure, keys, true)
+      expect(isCardExpanded({ has: disclosure.isOpen }, keys, true)).toBe(false)
+
+      // Prepending user messages groups `first` and `second` in the first turn and `nextTurn` in the second.
+      const full = toChatFeed(history([user('draft tickets'), first, second, user('one more'), nextTurn]), viewer, tailOnly)
+      const cards = only(full, 'action')
+      expect(cards.map(({ turnId }) => turnId)).toEqual(['0', '0', '3'])
+      // Explicit collapse on `second` holds even after its default flips to false.
+      expect(isCardExpanded({ has: disclosure.isOpen }, keys, false)).toBe(false)
     })
   })
 })

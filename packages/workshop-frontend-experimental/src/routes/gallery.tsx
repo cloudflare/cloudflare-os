@@ -13,11 +13,11 @@ import type { ComposerConnection } from '@/blocks/ComposerConnectionLines'
 import { ComposerAttachmentTray } from '@/blocks/ComposerAttachmentTray'
 import { ChatListItem } from '@/blocks/ChatListItem'
 import { ChatStart } from '@/blocks/ChatStart'
+import { shortcutKey, type StartShortcut, type StartShortcutChoice } from '@/blocks/StartShortcuts'
 import type { ComposerAttachment } from '@/blocks/useComposerAttachments'
 import { Avatar, Banner, Button, ConfirmMenu, DropdownMenu, type DropdownMenuProps, MemberListItem, Switch, Tabs as PageTabs, Tag } from '@gadgets/ui'
 import { WorkspaceIconPicker } from '@/blocks/WorkspaceIconPicker'
 import { WorkspaceListItem } from '@/blocks/WorkspaceListItem'
-import type { WorkspacePickerProps } from '@/blocks/WorkspacePicker'
 import { MessageBubble } from '@/blocks/MessageBubble'
 import { Sidebar, type SidebarActions, type SidebarChat, type SidebarPin, type SidebarWorkspace } from '@/blocks/Sidebar'
 import { LibraryRow } from '@/blocks/LibraryRow'
@@ -139,7 +139,7 @@ const previewChats: SidebarChat[] = [
 const unlistedChat = chatIn(slides, { id: 'slides:1', title: 'First outline', preview: 'Here’s a first pass at the outline.' })
 
 // More than fit in the menu, one with a look of its own and one with a title too long for the button.
-const pickerWorkspaces: WorkspacePickerProps['workspaces'] = [
+const pickerWorkspaces: Array<{ id: string; label: string; title: string; look?: WorkspaceLook }> = [
   ...previewWorkspaces.map(({ id, workspaceLabel, title }) => ({ id, label: workspaceLabel, title })),
   { id: 'paris', label: 'CA', title: 'Create a new slideshow about the history of Paris and its many bridges', look: { shape: 'rocket', color: 'blue' } },
   { id: 'roadmap', label: 'QR', title: 'Quarterly roadmap' },
@@ -543,7 +543,6 @@ const SidebarPage = () => {
                     connections={[{ name: 'Google' }, { name: 'Linear' }, { name: 'Cloudflare' }]}
                     library={{ current: sidebarPage === 'library', onOpen: () => setSidebarPage('library'), waiting: 3 }}
                     workspacesPage={{ current: sidebarPage === 'workspaces', onOpen: () => setSidebarPage('workspaces') }}
-                    automationsPage={{ current: sidebarPage === 'automations', onOpen: () => setSidebarPage('automations') }}
                     connectionsPage={{ current: sidebarPage === 'connections', onOpen: () => setSidebarPage('connections') }}
                     // The user's own menu has the settings, reporting feedback and signing out.
                     settingsPage={{ current: sidebarPage === 'settings', onOpen: () => setSidebarPage('settings') }}
@@ -616,7 +615,36 @@ const ComposerPage = () => {
       : `Preview: sent ${files.length} ${files.length === 1 ? 'attachment' : 'attachments'}${text ? ` with “${text}”` : ''}${given}.`)
     return true
   }
-  const [startWorkspace, setStartWorkspace] = useState<string>()
+  const [shortcutCatalog] = useState<Array<{ shortcut: StartShortcut; choice: StartShortcutChoice }>>(() => [
+    ...pickerWorkspaces.slice(0, 4).map((workspace, index) => ({
+      shortcut: {
+        kind: 'workspace' as const,
+        workspace: {
+          id: workspace.id,
+          title: workspace.title,
+          workspaceLabel: workspace.label,
+          workspaceLook: workspace.look,
+          unread: index === 0,
+          attention: index === 1 ? '1 chat needs you' : undefined,
+          href: `#workspace-${workspace.id}`,
+        },
+      },
+      choice: { kind: 'workspace' as const, key: workspacePinKey(workspace.id), label: workspace.title, workspaceLabel: workspace.label, workspaceLook: workspace.look },
+    })),
+    {
+      shortcut: { kind: 'app' as const, app: { id: appPinKey({ workspaceId: 'notes', workpieceId: 1 }), title: 'Q3 platform review', icon: 'fileText', href: '#app-1' } },
+      choice: { kind: 'app' as const, key: appPinKey({ workspaceId: 'notes', workpieceId: 1 }), label: 'Q3 platform review', icon: 'fileText' },
+    },
+    {
+      shortcut: { kind: 'app' as const, app: { id: appPinKey({ workspaceId: 'budget', workpieceId: 2 }), title: 'Budget 2026', icon: 'table', waiting: 1, href: '#app-2' } },
+      choice: { kind: 'app' as const, key: appPinKey({ workspaceId: 'budget', workpieceId: 2 }), label: 'Budget 2026', icon: 'table' },
+    },
+    {
+      shortcut: { kind: 'app' as const, app: { id: appPinKey({ workspaceId: 'paris', workpieceId: 3 }), title: 'Launch deck', icon: 'presentation', href: '#app-3' } },
+      choice: { kind: 'app' as const, key: appPinKey({ workspaceId: 'paris', workpieceId: 3 }), label: 'Launch deck', icon: 'presentation' },
+    },
+  ])
+  const [shortcutKeys, setShortcutKeys] = useState<string[]>(() => shortcutCatalog.slice(0, 4).map(({ shortcut }) => shortcutKey(shortcut)))
   const [startsWithFormat, setStartsWithFormat] = useState(true)
   const [sendFailed, setSendFailed] = useState(true)
   const [working, setWorking] = useState(true)
@@ -651,13 +679,23 @@ const ComposerPage = () => {
           <Composer onSend={previewSend} addActions={addActions} commandsLoading />
         </div>
       </Section>
-      <Section title="ChatStart (the home page, before the first message; under the composer, the workspace the chat starts in: a new one until another is chosen from the menu, where typing narrows them; a slash offers the user’s skills, from the Library, as there is no workspace yet to list them)">
-        <div className="flex h-[32rem] w-full rounded-3xl bg-kumo-base">
+      <Section title="ChatStart (the home page, before the first message; under the composer, the user’s starred workspaces and library items as a drag/keyboard-reorderable shortcut grid ending in a subtle + picker)">
+        <div className="flex h-[36rem] w-full rounded-3xl bg-kumo-base">
           <ChatStart
             greeting="Hello Ada, what should we do today?"
             onSend={previewSend}
             commands={previewCommands.filter(({ kind }) => kind === 'skill')}
-            workspace={{ workspaces: pickerWorkspaces, value: startWorkspace, onValueChange: setStartWorkspace }}
+            shortcuts={{
+              shortcuts: shortcutKeys.flatMap((key) => shortcutCatalog.find(({ shortcut }) => shortcutKey(shortcut) === key)?.shortcut ?? []),
+              addable: shortcutCatalog.filter(({ shortcut }) => !shortcutKeys.includes(shortcutKey(shortcut))).map(({ choice }) => choice),
+              onSelect: (shortcut) => setMenuAction(`Preview: opened shortcut “${shortcut.kind === 'workspace' ? shortcut.workspace.title : shortcut.app.title}”.`),
+              onAdd: (key, at) => setShortcutKeys((current) => {
+                const rest = current.filter((other) => other !== key)
+                return at === undefined ? [...rest, key] : [...rest.slice(0, at), key, ...rest.slice(at)]
+              }),
+              onRemove: (shortcut) => setShortcutKeys((current) => current.filter((key) => key !== shortcutKey(shortcut))),
+              onReorder: setShortcutKeys,
+            }}
           />
         </div>
       </Section>
