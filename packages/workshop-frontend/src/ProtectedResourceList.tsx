@@ -210,8 +210,9 @@ export const ProtectedResourceList = ({
       const chats = await gatekeeper.listChatsUsing()
       setConfirmation(current => current?.requirement === requirement && Array.isArray(current.chats) ? { ...current, chats } : current)
     } catch (error) {
-      // What is listed stands; deleting the connection is refused if a chat still reads from it.
+      // What is listed may be out of date: it says so, with the way to check again.
       console.error('Failed to check chats using connection:', error)
+      setConfirmation(current => current?.requirement === requirement ? { ...current, chats: 'failed' } : current)
     }
   }
 

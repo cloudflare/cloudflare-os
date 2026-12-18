@@ -345,6 +345,24 @@ it('leaves a chat asked about behind when another connection’s deletion is sta
   expect(deleted).toEqual([])
 })
 
+it('offers to check again when the check after deleting a chat in the way fails', async () => {
+  let calls = 0
+  renderModal(FROZEN_LINK, true, {}, [DOC_REQUIREMENT], {
+    listChatsUsing: async () => {
+      if (++calls > 1) throw new Error('offline')
+      return [chat(11, 'New research')]
+    },
+  })
+  await openResources()
+  await userEvent.click(page.getByRole('button', { name: 'Delete Q3 planning from workspace' }))
+  await userEvent.click(page.getByRole('button', { name: 'Delete New research' }))
+  await userEvent.click(page.getByRole('button', { name: 'Delete chat' }))
+
+  await expect.element(page.getByText('Couldn’t check which chats use this connection.')).toBeVisible()
+  await expect.element(page.getByRole('button', { name: 'Try again' })).toBeVisible()
+  await expect.element(confirmButton('Q3 planning')).not.toBeInTheDocument()
+})
+
 it('waits for the chat list before deleting, and keeps Cancel in view of a long one', async () => {
   previousViewport = { width: window.innerWidth, height: window.innerHeight }
   await page.viewport(320, 640)
