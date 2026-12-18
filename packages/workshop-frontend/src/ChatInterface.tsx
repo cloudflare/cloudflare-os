@@ -5802,7 +5802,6 @@ function ChatInterface({
       }}
       showThinkingTraces={showThinkingTraces}
       onToggleThinkingTraces={toggleShowThinkingTraces}
-      minRows={chrome === "list" ? 2 : 3}
       autoFocus={chrome !== "list"}
       newChat
       project={projectTitle === undefined ? undefined : { title: projectTitle }}
@@ -6067,8 +6066,6 @@ function ChatInterface({
       <div className="flex-shrink-0 border-t border-kumo-line">
         <div className={constrainChatWidth ? "mx-auto w-full max-w-[920px]" : ""}>
           {newChatComposer}
-          {/* Reserve the same height as the token/cost row to avoid layout shift. */}
-          <div aria-hidden className="min-h-[1rem]" />
         </div>
       </div>
     </div>
@@ -7090,7 +7087,7 @@ function ChatInterface({
                 )}
               </div>
 
-              {/* ── Bottom: input, update state, and cost ──────────────── */}
+              {/* ── Bottom: input, update state, and cost (under the composer) ── */}
               <div className="flex-shrink-0 border-t border-kumo-line bg-kumo-base">
                 <div className={constrainChatWidth ? "mx-auto w-full max-w-[920px]" : ""}>
                   {/* Remount all transient composer state when the conversation changes. */}
@@ -7132,6 +7129,7 @@ function ChatInterface({
                     queuedSteers={queuedSteers?.map((steer) => steer.text)}
                     showThinkingTraces={showThinkingTraces}
                     onToggleThinkingTraces={toggleShowThinkingTraces}
+                    usage={currentChatMetadata ?? undefined}
                     draftStorageKey={currentUser && workspaceId && selectedChatId !== null
                       ? composerDraftStorageKey(
                           currentUser.id,
@@ -7161,17 +7159,6 @@ function ChatInterface({
                     })()}
                   />
 
-                  {/* Token / cost summary. */}
-                  <div className="-mt-1 flex min-h-[1.25rem] items-start justify-end gap-4 px-4 pb-1 font-mono text-[11px] leading-4 text-kumo-inactive">
-                    {currentChatMetadata?.totalTokens != null && (
-                      <span>
-                        {currentChatMetadata.totalTokens.toLocaleString()} tokens
-                      </span>
-                    )}
-                    {currentChatMetadata?.totalCost != null && (
-                      <span>${currentChatMetadata.totalCost.toFixed(4)}</span>
-                    )}
-                  </div>
                 </div>
               </div>
             </>

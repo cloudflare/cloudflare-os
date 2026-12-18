@@ -5,9 +5,9 @@ import { act, useRef, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { RpcStub } from "capnweb";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Overseer, SlashCommandChoice } from "@gadgets/workshop-shared/api";
+import type { OutputFormatOffer, Overseer, SlashCommandChoice } from "@gadgets/workshop-shared/api";
 import { invalidateSlashCommandCatalog } from "../../../components/chat/slash-command-catalog";
-import ComposerAddMenu from "./ComposerAddMenu";
+import ComposerAddMenu, { type ComposerAddMenuFormats } from "./ComposerAddMenu";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 Element.prototype.scrollIntoView ??= () => {};
@@ -30,6 +30,7 @@ const Harness = ({
   anchorTop = 500,
   catalogVersion = 0,
   chatExists = true,
+  formats,
   getOverseer,
   onAddConnection = () => {},
   onSelectSkill,
@@ -39,6 +40,7 @@ const Harness = ({
   anchorTop?: number;
   catalogVersion?: number;
   chatExists?: boolean;
+  formats?: ComposerAddMenuFormats;
   getOverseer: () => RpcStub<Overseer>;
   onAddConnection?: () => void;
   onSelectSkill: (choice: SlashCommandChoice) => void;
@@ -68,6 +70,7 @@ const Harness = ({
         anchorRef={anchorRef}
         catalogVersion={catalogVersion}
         chatExists={chatExists}
+        formats={formats}
         getOverseer={getOverseer}
         skillSelected={skillSelected}
         onAddConnection={onAddConnection}
@@ -126,6 +129,47 @@ describe("ComposerAddMenu", () => {
     });
     await waitFor(() => document.querySelectorAll('[role="option"]').length === 1);
     expect(document.body.textContent).toContain("Review   writing");
+  });
+
+  it("offers the deployment's formats beside files and gatekeepers, and finds them by name", async () => {
+    const doc = {
+      blueprintId: "doc",
+      output: { noun: "Doc", icon: "file-text" },
+    } as unknown as OutputFormatOffer;
+    const sheet = {
+      blueprintId: "sheet",
+      output: { noun: "Sheet", icon: "table" },
+    } as unknown as OutputFormatOffer;
+    const onSelect = vi.fn<(format: OutputFormatOffer) => void>();
+    const getOverseer = () => ({
+      listSlashCommands: async () => [connectedSkill],
+    } as unknown as RpcStub<Overseer>);
+    const host = await mount(
+      <Harness
+        getOverseer={getOverseer}
+        formats={{ offers: [doc, sheet], creating: null, onSelect }}
+        onSelectSkill={() => {}}
+      />,
+    );
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!.click());
+    await waitFor(() => document.querySelectorAll('[role="option"]').length === 5);
+    const options = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+    expect(options().map((option) => option.textContent)).toEqual([
+      "Upload files or photos",
+      "Add a gatekeeper",
+      "DocFormat",
+      "SheetFormat",
+      expect.stringContaining("Review   writing"),
+    ]);
+
+    const search = document.querySelector<HTMLInputElement>('[aria-label="Search skills"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(search, "she");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await waitFor(() => options().length === 1);
+    await act(async () => options()[0].click());
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(sheet);
   });
 
   it.each([

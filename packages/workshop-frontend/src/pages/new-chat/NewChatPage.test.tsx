@@ -8,9 +8,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const testState = vi.hoisted(() => {
   const listModels = vi.fn<() => Promise<never[]>>(async () => []);
   const newWorkspace = vi.fn<() => never>();
+  // The page loads the deployment's formats for the composer's `+` menu.
+  const listOutputFormats = vi.fn<() => Promise<never[]>>(async () => []);
   return {
     addToast: vi.fn<(toast: unknown) => void>(),
-    authenticatedApi: { listModels, newWorkspace },
+    authenticatedApi: { listModels, listOutputFormats, newWorkspace },
     currentUser: { id: "user-a", name: "User A" },
     listModels,
     navigate: vi.fn<(options: unknown) => void>(),

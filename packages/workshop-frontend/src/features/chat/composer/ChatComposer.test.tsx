@@ -170,6 +170,22 @@ describe("ChatComposer", () => {
     await act(async () => speech.dispatchEvent(new Event("end")));
   };
 
+  // The prompt's line holds no send button until there is something to send.
+  it("offers Send only once there is something to send", async () => {
+    const onSend = vi.fn<Parameters<typeof ChatComposer>[0]["onSend"]>();
+    const textarea = await renderDictationComposer({ onSend });
+    const send = () => container!.querySelector<HTMLButtonElement>('[aria-label="Send message"]');
+    expect(send()).toBeNull();
+
+    await typeText(textarea, "  ");
+    expect(send()).toBeNull();
+    await typeText(textarea, "Plan a trip");
+    expect(send()!.disabled).toBe(false);
+    await act(async () => send()!.click());
+    expect(onSend).toHaveBeenCalledWith("Plan a trip", null, expect.anything());
+    expect(send()).toBeNull();
+  });
+
   it("shows speech apart from the draft and adds it when the user stops", async () => {
     vi.stubGlobal("webkitSpeechRecognition", TestSpeechRecognition);
     const onSend = vi.fn<Parameters<typeof ChatComposer>[0]["onSend"]>();

@@ -20,32 +20,33 @@
   --text-lg--line-height: 1.75rem;
 
   /* ===== KUMO SEMANTIC COLOR OVERRIDES =====
-     Near-neutral, barely-warm greys for every surface, border, and neutral text. The brand orange
-     is reserved for *intent only* (active item, links, primary action, focus) so it actually pops.
-     This is the single biggest lever between a "consumer/playground" feel and an enterprise one. */
+     The light theme is the power UI's: white surfaces, black text, and neutral greys for the
+     tints, hairlines and text that is deliberately secondary. Kumo's own base is already white,
+     but its overlay (menus) is not, and its default text is a dark grey. The brand orange is
+     reserved for *intent only* (active item, links, primary action, focus) so it actually pops. */
 
-  /* Background tokens — near-white neutrals with a faint warm undertone */
-  --color-kumo-base: #fcfcfb;
-  --color-kumo-elevated: #f8f8f7;
-  --color-kumo-tint: #f3f3f1;
-  --color-kumo-overlay: #fbfbfa;
-  --color-kumo-recessed: #efeeec;
+  /* Background tokens. One white base surface; tint and fill are the hover and selected greys. */
+  --color-kumo-base: #ffffff;
+  --color-kumo-elevated: #f8f8f8;
+  --color-kumo-tint: #f3f3f3;
+  --color-kumo-overlay: #ffffff;
+  --color-kumo-recessed: #efefef;
   --color-kumo-control: #ffffff;
-  --color-kumo-contrast: #14110f;
-  --color-kumo-fill: #e8e7e4;
-  --color-kumo-fill-hover: #dededb;
-  --color-kumo-interact: #cac8c3;
+  --color-kumo-contrast: #111111;
+  --color-kumo-fill: #e8e8e8;
+  --color-kumo-fill-hover: #dedede;
+  --color-kumo-interact: #c9c9c9;
 
   /* Brand — warm orange accent (intent only) */
   --color-kumo-brand: #ff4801;
   --color-kumo-brand-hover: #e03f00;
 
   /* Border / line tokens — neutral hairlines */
-  --color-kumo-line: #1411100f;
-  --color-kumo-ring: #cac8c3;
+  --color-kumo-line: #00000012;
+  --color-kumo-ring: #c9c9c9;
 
   /* Chat surface tokens */
-  --color-kumo-bubble-user: #f1f0ee;
+  --color-kumo-bubble-user: #f3f3f3;
 
   /* Status tints — keep functional colors, warm the tints */
   --color-kumo-info: oklch(62.3% 0.214 259.815);
@@ -62,13 +63,13 @@
   --color-kumo-arrow-edge: var(--color-kumo-line);
   --color-kumo-arrow-stroke: transparent;
 
-  /* Text color tokens — near-neutral greys (faint warm undertone, no brown) */
-  --text-color-kumo-default: #1c1a18;
-  --text-color-kumo-default-hover: #100f0d;
+  /* Text color tokens. Black for text; subtle and inactive are the greys of secondary text. */
+  --text-color-kumo-default: #000000;
+  --text-color-kumo-default-hover: #000000;
   --text-color-kumo-inverse: #ffffff;
-  --text-color-kumo-strong: #100f0d;
-  --text-color-kumo-subtle: oklch(52% 0.006 60);
-  --text-color-kumo-inactive: oklch(66% 0.005 60);
+  --text-color-kumo-strong: #000000;
+  --text-color-kumo-subtle: oklch(52% 0 0);
+  --text-color-kumo-inactive: oklch(66% 0 0);
   --text-color-kumo-brand: #ff4801;
   --text-color-kumo-link: #ff4801;
   --text-color-kumo-success: oklch(72.3% 0.219 149.579);
@@ -78,9 +79,9 @@
   /* ===== CUSTOM BRAND TOKENS (for direct use alongside Kumo tokens) ===== */
   --color-accent-100: #ff4801;
   --color-accent-200: #ff7038;
-  --color-background-100: #fcfcfb;
-  --color-background-200: #f8f8f7;
-  --color-background-300: #f3f3f1;
+  --color-background-100: #ffffff;
+  --color-background-200: #f8f8f8;
+  --color-background-300: #f3f3f3;
   --color-foreground-100: #100f0d;
   --color-foreground-200: #100f0d;
   --color-foreground-300: #1c1a18;

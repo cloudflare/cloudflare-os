@@ -18,7 +18,8 @@ import {
   PlusIcon,
   ScrollIcon,
 } from "@phosphor-icons/react";
-import type { SlashCommandChoice } from "@gadgets/workshop-shared/api";
+import type { OutputFormatOffer, SlashCommandChoice } from "@gadgets/workshop-shared/api";
+import { FormatGlyph } from "../../../components/format/FormatVisuals";
 import { isImeComposing } from "../../../keyboardEvent";
 import { filterSlashCommandCatalog } from "./slash-commands/slashCommandInput";
 import {
@@ -35,11 +36,22 @@ type MenuLayout = {
   width: number;
 };
 
+/**
+ * The deployment's standard formats, offered as rows that name one in the message. `creating` is
+ * the blueprint id of one being instantiated (see useOutputFormats), whose row shows it is busy.
+ */
+export type ComposerAddMenuFormats = {
+  offers: readonly OutputFormatOffer[];
+  creating: string | null;
+  onSelect: (format: OutputFormatOffer) => void;
+};
+
 type ComposerAddMenuProps = {
   anchorRef: RefObject<HTMLElement | null>;
   catalogVersion?: number;
   chatExists: boolean;
   disabled?: boolean;
+  formats?: ComposerAddMenuFormats;
   getOverseer: OverseerSource;
   skillSelected?: boolean;
   onAddConnection: () => void;
@@ -51,6 +63,7 @@ type ComposerAddMenuProps = {
 type MenuItem =
   | { kind: "upload"; key: string }
   | { kind: "connection"; key: string }
+  | { kind: "format"; key: string; format: OutputFormatOffer }
   | { kind: "skill"; key: string; choice: SlashCommandChoice };
 
 function menuLayout(anchor: HTMLElement): MenuLayout {
@@ -80,6 +93,7 @@ export default function ComposerAddMenu({
   catalogVersion = 0,
   chatExists,
   disabled = false,
+  formats,
   getOverseer,
   skillSelected = false,
   onAddConnection,
@@ -115,17 +129,28 @@ export default function ComposerAddMenu({
     return filterSlashCommandCatalog(offerable, query);
   }, [catalog, chatExists, query, skillsAvailable]);
 
+  const matchingFormats = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return (formats?.offers ?? []).filter((format) =>
+      format.output.noun.toLowerCase().includes(needle));
+  }, [formats?.offers, query]);
+
   const items = useMemo<MenuItem[]>(() => [
     ...(!hasQuery ? [
       { kind: "upload" as const, key: "upload" },
       { kind: "connection" as const, key: "connection" },
     ] : []),
+    ...matchingFormats.map((format) => ({
+      kind: "format" as const,
+      key: `format:${format.blueprintId}`,
+      format,
+    })),
     ...skills.map((choice) => ({
       kind: "skill" as const,
       key: slashCommandKey(choice.selection),
       choice,
     })),
-  ], [hasQuery, skills]);
+  ], [hasQuery, matchingFormats, skills]);
 
   const close = (restoreFocus = true) => {
     setOpen(false);
@@ -135,12 +160,14 @@ export default function ComposerAddMenu({
 
   const activate = (item: MenuItem | undefined) => {
     if (!item) return;
+    if (item.kind === "format" && formats?.creating != null) return;
     close(false);
     if (item.kind === "upload") onUpload();
     else if (item.kind === "connection") {
       triggerRef.current?.focus();
       onAddConnection();
     }
+    else if (item.kind === "format") formats?.onSelect(item.format);
     else onSelectSkill(item.choice);
   };
 
@@ -281,7 +308,9 @@ export default function ComposerAddMenu({
         ref={listRef}
         id={listboxId}
         role="listbox"
-        aria-label="Files, gatekeepers, and skills"
+        aria-label={formats?.offers.length
+          ? "Files, gatekeepers, formats, and skills"
+          : "Files, gatekeepers, and skills"}
         aria-busy={loading}
         tabIndex={skillsAvailable ? undefined : -1}
         onKeyDown={skillsAvailable ? undefined : handleKeyDown}
@@ -291,6 +320,43 @@ export default function ComposerAddMenu({
       >
         {items.map((item, index) => {
           const active = index === activeIndex;
+          // A rule sets each kind of row apart from the kind before it.
+          const separator = index > 0 && items[index - 1].kind !== item.kind &&
+            !(items[index - 1].kind === "upload" && item.kind === "connection") && (
+            <div role="separator" className="mx-2 my-1 border-t border-kumo-line/70" />
+          );
+          if (item.kind === "format") {
+            const busy = formats?.creating === item.format.blueprintId;
+            return (
+              <Fragment key={item.key}>
+                {separator}
+                <button
+                  id={`${listboxId}-option-${index}`}
+                  data-index={index}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  aria-disabled={formats?.creating != null}
+                  tabIndex={-1}
+                  className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-kumo-default transition-colors ${active ? "bg-kumo-tint" : "hover:bg-kumo-tint/70"}`}
+                  onPointerMove={() => setActiveIndex(index)}
+                  onClick={() => activate(item)}
+                >
+                  <span className="inline-flex size-4 shrink-0 items-center justify-center">
+                    <FormatGlyph
+                      output={item.format.output}
+                      size="md"
+                      className={busy ? "animate-pulse" : undefined}
+                    />
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">
+                    {busy ? "Creating…" : item.format.output.noun}
+                  </span>
+                  <span className="shrink-0 text-[11.5px] text-kumo-inactive">Format</span>
+                </button>
+              </Fragment>
+            );
+          }
           if (item.kind !== "skill") {
             const upload = item.kind === "upload";
             const Icon = upload ? PaperclipIcon : PlugIcon;
@@ -316,9 +382,7 @@ export default function ComposerAddMenu({
           const choice = item.choice;
           return (
             <Fragment key={item.key}>
-              {!hasQuery && index === 2 && (
-                <div role="separator" className="mx-2 my-1 border-t border-kumo-line/70" />
-              )}
+              {separator}
               <button
                 id={`${listboxId}-option-${index}`}
                 data-index={index}
@@ -376,7 +440,7 @@ export default function ComposerAddMenu({
         aria-label="Add to chat"
         aria-haspopup="dialog"
         aria-expanded={open}
-        className="group flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg text-kumo-inactive transition-[background-color,color,transform] duration-150 ease-out hover:bg-kumo-tint hover:text-kumo-subtle focus-visible:bg-kumo-tint focus-visible:text-kumo-subtle focus-visible:outline-none active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-40 sm:h-8 sm:w-8"
+        className="group flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-kumo-subtle transition-[background-color,color,transform] duration-150 ease-out hover:bg-kumo-tint hover:text-kumo-default focus-visible:bg-kumo-tint focus-visible:text-kumo-default focus-visible:outline-none active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-40"
         onClick={() => {
           if (!open) onOpen?.();
           setOpen((current) => !current);

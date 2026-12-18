@@ -3,7 +3,7 @@
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AiChatAuthorInfo } from "@gadgets/workshop-shared/api";
 import { ComposerModelSelector, type SelectedModel } from "./ComposerModelSelector";
 
@@ -23,7 +23,11 @@ afterEach(() => {
   container = null;
 });
 
-function render(selectedModel: SelectedModel, loading = false): HTMLDivElement {
+function render(
+  selectedModel: SelectedModel,
+  loading = false,
+  thinking?: { shown: boolean; onToggle: () => void },
+): HTMLDivElement {
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -33,6 +37,7 @@ function render(selectedModel: SelectedModel, loading = false): HTMLDivElement {
       selectedModel={selectedModel}
       loading={loading}
       onModelChange={() => {}}
+      thinking={thinking}
     />,
   ));
   return container;
@@ -69,5 +74,23 @@ describe("ComposerModelSelector", () => {
 
   it("shows \"No agent\" once the models have loaded and none is selected", () => {
     expect(renderTriggerLabel(null)).toBe("No agent");
+  });
+
+  // The composer's thinking toggle lives under the models, since it is about what the model shows.
+  it("offers showing the model's thinking as a checked item under the models", async () => {
+    const onToggle = vi.fn<() => void>();
+    const rendered = render({ id: "claude-opus-5-5" }, false, { shown: true, onToggle });
+    const trigger = rendered.querySelector<HTMLButtonElement>('[aria-label="Select model"]')!;
+    await act(async () => {
+      trigger.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      trigger.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      trigger.click();
+    });
+    const toggle = document.querySelector<HTMLElement>('[role="menuitemcheckbox"]')!;
+
+    expect(toggle.textContent).toBe("Show thinking");
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await act(async () => toggle.click());
+    expect(onToggle).toHaveBeenCalledOnce();
   });
 });

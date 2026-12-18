@@ -29,8 +29,9 @@ const TAB_BUTTON = [
 
 /**
  * The pane's tabs, drawn as an editor's, as the pane's top row beside the chat's title bar and as
- * tall: the active one on the base surface with stronger text, joined to what is under it; each
- * with its `⋯` menu (if it has one) and a closing `×`, both shown on hover. Opening a tab's menu,
+ * tall, all on the one base surface: the active one with stronger text, joined to what is under it
+ * by leaving out the hairline the others stand on; each with its `⋯` menu (if it has one) and a
+ * closing `×`, both shown on hover. Opening a tab's menu,
  * either way, brings the tab to the front, so what it offers is about what is shown. The strip
  * scrolls sideways and keeps the active tab in view.
  */
@@ -56,7 +57,7 @@ const PaneTabStrip = ({ tabs, activeKey, renaming, onSelect, onClose, onRename, 
   return (
     // Tabs and filler carry the bottom hairline themselves, so the active tab can leave it out and
     // join the content under it.
-    <div className="flex h-11 shrink-0 items-stretch bg-kumo-elevated">
+    <div className="flex h-11 shrink-0 items-stretch bg-kumo-base">
       {leading && (
         <div className="flex shrink-0 items-center gap-0.5 border-r border-b border-kumo-line px-2">{leading}</div>
       )}
@@ -72,7 +73,7 @@ const PaneTabStrip = ({ tabs, activeKey, renaming, onSelect, onClose, onRename, 
               className={[
                 'group/tab relative flex max-w-[240px] shrink-0 items-center gap-1.5 border-r border-b border-kumo-line pr-1.5 pl-3 text-[13px]',
                 active
-                  ? 'border-b-transparent bg-kumo-base text-kumo-strong'
+                  ? 'border-b-transparent text-kumo-strong'
                   : 'text-kumo-subtle hover:text-kumo-default data-[popup-open]:text-kumo-default',
               ].join(' ')}
             >

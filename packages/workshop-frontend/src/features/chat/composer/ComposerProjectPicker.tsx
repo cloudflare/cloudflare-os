@@ -1,5 +1,6 @@
 import { Combobox } from "@cloudflare/kumo";
 import { CaretDown } from "@phosphor-icons/react";
+import { composerChooserClass, composerChooserTriggerClass } from "./composerChooser";
 
 /** A project a new chat can start in: a workspace, by id, under the title the sidebar shows. */
 export type ComposerProjectOption = { id: string; title: string };
@@ -19,8 +20,7 @@ export type ComposerProject =
 
 const NO_PROJECT = { id: "", title: "No project" } as const;
 
-const triggerClass =
-  "inline-flex h-10 min-w-0 max-w-[110px] flex-shrink items-center gap-1.5 rounded-lg px-2 text-[14px] leading-5 text-kumo-subtle sm:h-8 sm:max-w-[200px] sm:text-[13px]";
+const triggerClass = `max-w-[200px] flex-shrink ${composerChooserClass}`;
 
 export const ComposerProjectPicker = (project: ComposerProject) => {
   if (!("onProjectChange" in project)) {
@@ -47,16 +47,12 @@ export const ComposerProjectPicker = (project: ComposerProject) => {
     >
       <Combobox.Trigger
         aria-label={`Project: ${current.title}`}
-        className={`group cursor-pointer transition-[background-color,color] duration-150 ease-out hover:bg-kumo-tint hover:text-kumo-default focus-visible:bg-kumo-tint focus-visible:text-kumo-default focus-visible:outline-none data-[popup-open]:bg-kumo-tint data-[popup-open]:text-kumo-default ${triggerClass}`}
+        className={`${triggerClass} ${composerChooserTriggerClass}`}
       >
         <span className="min-w-0 truncate">{current.title}</span>
-        <CaretDown
-          size={12}
-          weight="bold"
-          className="flex-shrink-0 text-kumo-inactive transition-transform duration-150 ease-out group-data-[popup-open]:rotate-180"
-        />
+        <CaretDown size={10} weight="bold" className="flex-shrink-0 opacity-60" />
       </Combobox.Trigger>
-      <Combobox.Content align="end" className="w-72 text-[13px]">
+      <Combobox.Content align="start" className="w-72 text-[13px]">
         <Combobox.Input placeholder="Search projects" className="text-[13px]" />
         <Combobox.Empty>No project matches.</Combobox.Empty>
         <Combobox.List>

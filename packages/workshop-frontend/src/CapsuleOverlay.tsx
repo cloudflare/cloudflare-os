@@ -24,6 +24,11 @@ export interface CapsuleOverlayProps {
    * with that line rather than above the whole composer.
    */
   lineOffset?: number
+  /**
+   * Where the panel spans across, relative to the positioning parent's left edge, when that parent
+   * is narrower than the box the panel belongs to (the composer's prompt sits between buttons).
+   */
+  span?: { left: number; width: number }
 }
 
 // Minimum URL length to trigger showing the overlay (show once the scheme is complete).
@@ -40,7 +45,7 @@ const OVERLAY_VIEWPORT_MARGIN = 24
 // Below this the panel is more frustrating than useful, so it is allowed to overflow instead.
 const MIN_OVERLAY_HEIGHT = 160
 
-export default function CapsuleOverlay({ url, onSelectAccount, onRefine, onDismiss, activeIndex, onItems, activateRef, lineOffset }: CapsuleOverlayProps) {
+export default function CapsuleOverlay({ url, onSelectAccount, onRefine, onDismiss, activeIndex, onItems, activateRef, lineOffset, span }: CapsuleOverlayProps) {
   const { authenticatedApi } = useAuthenticatedApi()
   const overlayRef = useRef<HTMLDivElement>(null)
   const footerRef = useRef<HTMLParagraphElement>(null)
@@ -86,7 +91,10 @@ export default function CapsuleOverlay({ url, onSelectAccount, onRefine, onDismi
     <div
       ref={overlayRef}
       className={`themed-floating-shadow ${styles.capsuleOverlay} ${ready ? '' : 'invisible'}`}
-      style={lineOffset === undefined ? undefined : {bottom: lineOffset}}
+      style={{
+        ...(lineOffset === undefined ? {} : {bottom: lineOffset}),
+        ...(span && {left: span.left, width: Math.min(420, span.width), maxWidth: span.width}),
+      }}
     >
       <ResourcePicker
         authenticatedApi={authenticatedApi}

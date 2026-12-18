@@ -31,6 +31,7 @@ import {
   syncSelectedModel,
 } from "../../modelSelection";
 import { useDocumentTitle } from "../../useDocumentTitle";
+import { useOutputFormats } from "../../components/format/useOutputFormats";
 
 /**
  * A new chat: the composer, centred on an empty page, with the project, mode and model it starts
@@ -47,6 +48,7 @@ export const NewChatPage = ({ prompt, project }: { prompt?: string; project?: st
   const userId = isCurrentUserConfirmed ? currentUser?.id : undefined;
   const navigate = useNavigate();
   const toasts = useKumoToastManager();
+  const formats = useOutputFormats();
   const { model: sidebar } = useSidebarData();
 
   // The projects a chat can be started in, as the sidebar orders and titles them. A "use"
@@ -284,9 +286,8 @@ export const NewChatPage = ({ prompt, project }: { prompt?: string; project?: st
           }}
           mode={{ mode, restricted, onModeChange: setModeChoice }}
           newChat
-          offerFormats
+          formats={formats}
           autoFocus
-          minRows={3}
           seedText={composerSeed?.text}
           seedNonce={composerSeed?.nonce}
           draftStorageKey={draftKey(projectId)}

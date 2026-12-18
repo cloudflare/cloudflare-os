@@ -29,7 +29,7 @@ export const ComposerDictationButton = ({ status, disabled, onToggle, onCancel }
         type="button"
         shape="square"
         variant="ghost"
-        className="group relative !h-10 !w-10 shrink-0 sm:!h-8 sm:!w-8"
+        className="group relative !size-8 shrink-0 !rounded-md"
         disabled={disabled}
         aria-label={label}
         title={label}
@@ -43,7 +43,7 @@ export const ComposerDictationButton = ({ status, disabled, onToggle, onCancel }
             weight={listening ? "fill" : "regular"}
             className={listening
               ? "relative z-10 text-kumo-danger"
-              : "text-kumo-inactive group-hover:text-kumo-subtle group-focus-visible:text-kumo-subtle"}
+              : "text-kumo-subtle group-hover:text-kumo-default group-focus-visible:text-kumo-default"}
           />
         )}
         onClick={onToggle}

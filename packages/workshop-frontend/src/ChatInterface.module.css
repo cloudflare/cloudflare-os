@@ -20,8 +20,11 @@
 .markdownContent h3:first-child { margin-top: 0; }
 
 .markdownContent code {
-  background-color: var(--color-kumo-tint);
-  color: var(--color-kumo-brand);
+  /* A grey wash of the text color rather than a fixed grey, so code stays visible on any
+     surface it lands on (a user bubble is tint already), in both themes. It takes the text's
+     own color: black in a reply, the grey of a thought. */
+  background-color: color-mix(in srgb, currentColor 8%, transparent);
+  color: inherit;
   padding: 0.15em 0.4em;
   border-radius: 4px;
   font-family: var(--font-mono, monospace);
@@ -34,7 +37,7 @@
 }
 
 .markdownContent pre {
-  background-color: var(--color-kumo-elevated);
+  background-color: var(--color-kumo-tint);
   border: 1px solid var(--color-kumo-line);
   border-radius: 8px;
   padding: 10px 44px 10px 12px;
@@ -173,8 +176,8 @@
 .observationMarkdown { line-height: 1.5; }
 .observationMarkdown p { margin: 0.2em 0; display: inline; }
 .observationMarkdown code {
-  background-color: var(--color-kumo-tint);
-  color: var(--color-kumo-brand);
+  background-color: color-mix(in srgb, currentColor 8%, transparent);
+  color: inherit;
   padding: 0.1em 0.3em;
   border-radius: 3px;
   font-family: var(--font-mono, monospace);

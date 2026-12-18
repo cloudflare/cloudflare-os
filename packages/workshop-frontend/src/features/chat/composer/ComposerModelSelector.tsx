@@ -1,6 +1,7 @@
 import { DropdownMenu } from "@cloudflare/kumo";
 import { CaretDown, Check } from "@phosphor-icons/react";
 import type { AiChatAuthorInfo } from "@gadgets/workshop-shared/api";
+import { composerChooserClass, composerChooserTriggerClass } from "./composerChooser";
 
 /**
  * The composer's model, or null for "No agent". `name` labels it when `models` doesn't offer it,
@@ -17,25 +18,31 @@ type ComposerModelSelectorProps = {
    */
   loading?: boolean;
   onModelChange: (modelId: string | null) => void;
+  /** Whether the transcript shows the model's thinking, offered as a toggle under the models. */
+  thinking?: { shown: boolean; onToggle: () => void };
 };
+
+const itemClass =
+  "!h-auto rounded-md !px-2 !py-1.5 text-[12px] leading-4 font-normal text-kumo-default transition-colors data-highlighted:bg-kumo-tint";
 
 export const ComposerModelSelector = ({
   models,
   selectedModel,
   loading = false,
   onModelChange,
+  thinking,
 }: ComposerModelSelectorProps) => {
   if (loading && selectedModel == null) {
     return (
       <span
         role="status"
         aria-label="Loading models"
-        className="inline-flex h-10 items-center gap-1.5 px-2 sm:h-8"
+        className={composerChooserClass}
       >
         {/* The trigger's own box and caret, so only the label changes when the models arrive.
             The bar stays hidden for the first 200ms, which a load on a healthy connection beats. */}
         <span className="h-2 w-16 animate-pulse rounded-full bg-kumo-tint opacity-0 [animation-delay:200ms]" />
-        <CaretDown size={12} weight="bold" className="flex-shrink-0 text-kumo-inactive opacity-50" />
+        <CaretDown size={10} weight="bold" className="flex-shrink-0 opacity-40" />
       </span>
     );
   }
@@ -51,26 +58,23 @@ export const ComposerModelSelector = ({
         render={
           <button
             type="button"
-            className="group inline-flex h-10 min-w-0 max-w-[110px] cursor-pointer items-center gap-1.5 rounded-lg px-2 text-[14px] leading-5 text-kumo-subtle transition-[background-color,color,transform] duration-150 ease-out hover:bg-kumo-tint hover:text-kumo-default focus-visible:bg-kumo-tint focus-visible:text-kumo-default focus-visible:outline-none active:scale-[0.97] data-[popup-open]:bg-kumo-tint data-[popup-open]:text-kumo-default sm:h-8 sm:max-w-[240px] sm:text-[13px]"
+            className={`max-w-[240px] ${composerChooserClass} ${composerChooserTriggerClass}`}
             aria-label="Select model"
+            title={selectedModelLabel}
           >
             <span className="min-w-0 truncate">{selectedModelLabel}</span>
-            <CaretDown
-              size={12}
-              weight="bold"
-              className="flex-shrink-0 text-kumo-inactive transition-transform duration-150 ease-out group-data-[popup-open]:rotate-180"
-            />
+            <CaretDown size={10} weight="bold" className="flex-shrink-0 opacity-60" />
           </button>
         }
       />
-      <DropdownMenu.Content className="themed-floating-shadow-lg !z-[1100] !min-w-[190px] rounded-2xl border border-kumo-line/70 bg-kumo-base p-1">
+      <DropdownMenu.Content className="themed-floating-shadow-lg !z-[1100] !min-w-[190px] rounded-lg border border-kumo-line/70 bg-kumo-base p-1">
         {models.map((model) => {
           const active = selectedModel?.id === model.id;
           return (
             <DropdownMenu.Item
               key={model.id}
               onClick={() => onModelChange(model.id)}
-              className="!h-auto rounded-xl !px-2 !py-1.5 text-[12px] leading-4 font-normal tracking-[-0.15px] text-kumo-subtle transition-colors data-highlighted:bg-kumo-tint/70 data-highlighted:text-kumo-default"
+              className={itemClass}
             >
               <span className="min-w-0 flex-1">
                 <span className="block truncate">{model.name}</span>
@@ -93,7 +97,7 @@ export const ComposerModelSelector = ({
         <div className="my-1 border-t border-kumo-line/70" />
         <DropdownMenu.Item
           onClick={() => onModelChange(null)}
-          className="!h-auto rounded-xl !px-2 !py-1.5 text-[12px] leading-4 font-normal tracking-[-0.15px] text-kumo-subtle transition-colors data-highlighted:bg-kumo-tint/70 data-highlighted:text-kumo-default"
+          className={itemClass}
         >
           <span className="min-w-0 flex-1 truncate">No agent</span>
           {selectedModel == null && (
@@ -104,6 +108,19 @@ export const ComposerModelSelector = ({
             />
           )}
         </DropdownMenu.Item>
+        {thinking && (
+          <>
+            <div className="my-1 border-t border-kumo-line/70" />
+            <DropdownMenu.CheckboxItem
+              checked={thinking.shown}
+              onCheckedChange={thinking.onToggle}
+              // Kumo draws the check at the item's left edge, in the padding this leaves for it.
+              className={`${itemClass} !pl-7`}
+            >
+              Show thinking
+            </DropdownMenu.CheckboxItem>
+          </>
+        )}
       </DropdownMenu.Content>
     </DropdownMenu>
   );

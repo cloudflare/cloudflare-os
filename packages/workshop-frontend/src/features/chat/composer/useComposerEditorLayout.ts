@@ -5,6 +5,8 @@ import type { ComposerMirrorHandle } from "./inline-items/ComposerMirror";
 type UseComposerEditorLayoutOptions = {
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   wrapperRef: RefObject<HTMLDivElement | null>;
+  /** The box the URL overlay spans across, wider than the wrapper the prompt's buttons flank. */
+  overlayAnchorRef?: RefObject<HTMLElement | null>;
   mirrorRef: RefObject<ComposerMirrorHandle | null>;
   text: string;
   activeTextOffset: number | undefined;
@@ -15,6 +17,7 @@ type UseComposerEditorLayoutOptions = {
 export const useComposerEditorLayout = ({
   textareaRef,
   wrapperRef,
+  overlayAnchorRef,
   mirrorRef,
   text,
   activeTextOffset,
@@ -22,6 +25,8 @@ export const useComposerEditorLayout = ({
   maxRows,
 }: UseComposerEditorLayoutOptions) => {
   const [urlLineOffset, setUrlLineOffset] = useState<number>();
+  // Where the overlay's anchor sits across the wrapper, which positions the overlay.
+  const [urlOverlaySpan, setUrlOverlaySpan] = useState<{ left: number; width: number }>();
   const activeTextOffsetRef = useRef(activeTextOffset);
   const measureUrlLineOffsetRef = useRef<() => void>(() => {});
   activeTextOffsetRef.current = activeTextOffset;
@@ -38,11 +43,18 @@ export const useComposerEditorLayout = ({
       setUrlLineOffset(undefined);
       return;
     }
-    const wrapperBottom = wrapper.getBoundingClientRect().bottom;
+    const wrapperRect = wrapper.getBoundingClientRect();
     setUrlLineOffset(Math.max(
       CAPSULE_OVERLAY_GAP,
-      wrapperBottom - textTop + CAPSULE_OVERLAY_GAP,
+      wrapperRect.bottom - textTop + CAPSULE_OVERLAY_GAP,
     ));
+    const anchorRect = overlayAnchorRef?.current?.getBoundingClientRect();
+    setUrlOverlaySpan((previous) => {
+      if (!anchorRect) return undefined;
+      const left = anchorRect.left - wrapperRect.left;
+      if (previous?.left === left && previous.width === anchorRect.width) return previous;
+      return { left, width: anchorRect.width };
+    });
   };
   measureUrlLineOffsetRef.current = measureUrlLineOffset;
 
@@ -88,5 +100,5 @@ export const useComposerEditorLayout = ({
     measureUrlLineOffset();
   }, [activeTextOffset, text]);
 
-  return { resizeTextarea, syncMirrorScroll, urlLineOffset };
+  return { resizeTextarea, syncMirrorScroll, urlLineOffset, urlOverlaySpan };
 };

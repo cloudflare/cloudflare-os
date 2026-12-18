@@ -1,5 +1,6 @@
 import type { RefObject } from 'react'
 import { DropdownMenu } from '@cloudflare/kumo'
+import { Megaphone } from '@phosphor-icons/react'
 import { MENU_ITEM } from '../../components/menuStyles'
 import { useReportFeedback, type ReportFeedbackContext } from './ReportFeedbackHost'
 import { useFeedbackReportsShown } from './useFeedbackReportsShown'
@@ -21,6 +22,7 @@ export const ReportFeedbackItem = ({ context = HOME, opener }: {
   if (!useFeedbackReportsShown()) return null
   return (
     <DropdownMenu.Item onClick={() => reportFeedback(context, opener.current)} className={MENU_ITEM}>
+      <Megaphone size={14} />
       Report feedback
     </DropdownMenu.Item>
   )

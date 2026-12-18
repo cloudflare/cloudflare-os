@@ -10,8 +10,8 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import { DropdownMenu, useKumoToastManager } from "@cloudflare/kumo";
-import { Brain, DotsThree, File as FileIcon } from "@phosphor-icons/react";
+import { Button, Tooltip, useKumoToastManager } from "@cloudflare/kumo";
+import { ArrowElbowDownLeft, File as FileIcon, Stop } from "@phosphor-icons/react";
 import { RpcStub } from "capnweb";
 import type {
   AiChatAuthorInfo,
@@ -33,8 +33,7 @@ import CapsuleOverlay from "../../../CapsuleOverlay";
 import type { SelectableItem } from "../../../ResourcePicker";
 import GatekeeperModal from "../../../GatekeeperModal";
 import { formatIconDataUrl } from "../../../components/format/formatIconImage";
-import ComposerFormatMenuItems from "../../../components/format/ComposerFormatMenuItems";
-import { WorkshopIconButton } from "../../../components/WorkshopControls";
+import type { OutputFormats } from "../../../components/format/useOutputFormats";
 import { handlePickerKeyDown } from "../../../pickerNavigation";
 import { useAuthenticatedApi } from "../../../AuthContext";
 import { useVendorBranding } from "../../../useVendorBranding";
@@ -106,9 +105,9 @@ export const ChatComposer = ({
   onConsumeConsoleLogs = () => "",
   onDiscardConsoleLogs = () => {},
   newChat = false,
-  offerFormats = false,
+  formats,
   autoFocus = false,
-  minRows = 2,
+  minRows = 1,
   seedText,
   seedNonce,
   draftStorageKey,
@@ -119,6 +118,7 @@ export const ChatComposer = ({
   queuedSteers,
   showThinkingTraces = true,
   onToggleThinkingTraces,
+  usage,
 }: {
   createCapsuleGatekeeper: (
     accountId: number,
@@ -172,13 +172,14 @@ export const ChatComposer = ({
   onDiscardConsoleLogs?: () => void;
   newChat?: boolean;
   /**
-   * Whether the composer offers the deployment's standard formats. A chosen format rides along as
-   * an instruction on the message; it does not change which workspace is created. Only meaningful
-   * with `newChat`, since a format names something to build rather than something to say.
+   * The deployment's standard formats (see useOutputFormats), offered in the `+` menu. A chosen
+   * format rides along as an instruction on the message; it does not change which workspace is
+   * created. Only meaningful with `newChat`, since a format names something to build rather than
+   * something to say.
    */
-  offerFormats?: boolean;
+  formats?: OutputFormats;
   autoFocus?: boolean;
-  /** Minimum number of textarea rows at rest. Defaults to 2. */
+  /** Minimum number of textarea rows at rest. Defaults to 1. */
   minRows?: number;
   /** Optional starter text to drop into the composer (e.g. a gatekeeper app's prompt). Applied
    * whenever `seedNonce` changes, so the same text can be re-seeded by bumping the nonce. */
@@ -200,10 +201,8 @@ export const ChatComposer = ({
   queuedSteers?: readonly string[];
   showThinkingTraces?: boolean;
   onToggleThinkingTraces?: () => void;
-  /** Show the "Pre-approve actions" menu item (only when there are uncovered candidates). */
-  /** Open the pre-approval dialog (owned by the parent). */
-  /** Called after a gatekeeper is connected via the attach flow, so the parent can refresh the
-   * pre-approval catalog and proactively offer to pre-approve its actions. */
+  /** What the chat has used so far, shown at the end of the line under the composer. */
+  usage?: { totalTokens?: number; totalCost?: number };
 }) => {
   const toasts = useKumoToastManager();
   const {
@@ -351,9 +350,11 @@ export const ChatComposer = ({
     resizeTextarea,
     syncMirrorScroll,
     urlLineOffset,
+    urlOverlaySpan,
   } = useComposerEditorLayout({
     textareaRef: composerTextareaRef,
     wrapperRef,
+    overlayAnchorRef: promptCardRef,
     mirrorRef,
     text: inputValue,
     activeTextOffset: activeUrl?.start,
@@ -730,10 +731,6 @@ export const ChatComposer = ({
   const formatTokensRef = useRef(formatTokens);
   formatTokensRef.current = formatTokens;
 
-  // A format is only context on the message, so it coexists with everything else the composer can
-  // carry, including a slash command ("/writing-review turn this into a Doc").
-  const canChooseFormat = offerFormats;
-
   // Inserted at the caret, like a capsule, so the noun lands in the sentence that needs it.
   const chooseFormat = async (format: OutputFormatOffer) => {
     const logo = await formatIconDataUrl(format.output.icon);
@@ -793,6 +790,8 @@ export const ChatComposer = ({
     (attachment) => attachment.uploadState !== "ready",
   );
   const messageText = appendDictatedText(inputValue, dictatedText);
+  const hasContent = messageText.trim().length > 0 || selectedSlashCommand !== null ||
+    pendingAttachments.length > 0;
   const canSend = !isSending && !isAgentActive && !isBlocked &&
     (messageText.trim().length > 0 || selectedSlashCommand !== null || hasReadyAttachment) &&
     !hasUnreadyAttachment && !isCreatingResource;
@@ -805,7 +804,7 @@ export const ChatComposer = ({
     // captured-log floating chip with z-10, the textarea/mirror with z-[1])
     // so they can't paint on top of body-level portaled popovers like the
     // model picker dropdown opening above the composer.
-    <div className="relative isolate px-2 py-2 sm:px-4 sm:py-4">
+    <div className="relative isolate px-2 pb-1 pt-2 sm:px-4 sm:pt-3">
       <input
         ref={attachmentInputRef}
         type="file"
@@ -825,29 +824,28 @@ export const ChatComposer = ({
         onDiscard={onDiscardConsoleLogs}
       />
 
-      {/* Prompt card. Brighter than the page surface (kumo-control vs kumo-base) and edged with a
-          hairline, which darkens on focus; no shadow, as nothing else on the page has one. */}
+      {/* Prompt card: one line at rest, `+` before the prompt and send, stop and the microphone
+          after it, so the buttons sit on the last line as the prompt grows. Edged with a hairline,
+          which darkens on focus; no shadow, as nothing else on the page has one. */}
       <div
         ref={promptCardRef}
-        className="relative overflow-visible rounded-2xl bg-kumo-control ring ring-kumo-hairline transition-shadow duration-150 ease-out focus-within:ring-kumo-line"
+        className="relative overflow-visible rounded-lg bg-kumo-control ring ring-kumo-hairline transition-shadow duration-150 ease-out focus-within:ring-kumo-line"
         onDragEnter={handleAttachmentDragEnter}
         onDragOver={handleAttachmentDragOver}
         onDragLeave={handleAttachmentDragLeave}
         onDrop={handleAttachmentDrop}
       >
         {isAttachmentDragActive && (
-          <div className={`themed-inset-outline pointer-events-none absolute inset-0 z-20 grid place-items-center rounded-2xl border-2 border-solid p-4 backdrop-blur-[1px] transition-[opacity,transform] duration-150 ease-out ${canAttachMore ? "border-kumo-brand/55 bg-kumo-brand/10" : "border-kumo-warning/60 bg-kumo-warning/10"}`}>
-            <div className={`themed-floating-shadow flex items-center gap-2 rounded-full border bg-kumo-base/90 px-3 py-2 text-[13px] font-medium leading-4 tracking-[-0.2px] text-kumo-default ${canAttachMore ? "border-kumo-brand/25" : "border-kumo-warning/30"}`}>
-              <span className={`grid h-7 w-7 place-items-center rounded-full ${canAttachMore ? "bg-kumo-brand/12 text-kumo-brand" : "bg-kumo-warning/15 text-kumo-warning"}`}>
-                <FileIcon size={16} weight="duotone" />
-              </span>
+          <div className={`themed-inset-outline pointer-events-none absolute inset-0 z-20 grid place-items-center rounded-lg border-2 border-solid p-1 backdrop-blur-[1px] transition-[opacity,transform] duration-150 ease-out ${canAttachMore ? "border-kumo-brand/55 bg-kumo-brand/10" : "border-kumo-warning/60 bg-kumo-warning/10"}`}>
+            <div className="flex items-center gap-2 text-[13px] font-medium leading-4 tracking-[-0.2px] text-kumo-default">
+              <FileIcon size={16} weight="duotone" className={canAttachMore ? "text-kumo-brand" : "text-kumo-warning"} />
               {canAttachMore ? "Drop files to attach" : "Messages are limited to 5 attachments"}
             </div>
           </div>
         )}
         {draftUpdateBanner}
         {sendHiccup && sendHiccup.chatKey === chatKey && (
-          <div className="px-4 pt-2 text-xs text-kumo-warning">
+          <div className="px-3 pt-2 text-xs text-kumo-warning">
             {/* Composers without a chatKey (new-chat, home page) have no thread to check. */}
             {chatKey != null
               ? "Connection hiccup — your message may not have been sent. Check the chat, then try again; if it keeps failing, reload the page."
@@ -860,7 +858,7 @@ export const ChatComposer = ({
           onRemove={removeAttachment}
         />
         {offeredFocus && (
-          <div className="flex px-3 pt-2.5">
+          <div className="flex px-2 pt-2">
             <FocusChip
               focus={offeredFocus.focus}
               disabled={isSending}
@@ -872,196 +870,265 @@ export const ChatComposer = ({
             />
           </div>
         )}
-        {/* Textarea */}
-        <div className="relative px-4 pb-2.5 pt-3">
-          {slashCommandPicker.popup}
-          {/* The resolved command is marked by color alone, so announce it for screen readers. */}
-          <div className="sr-only" aria-live="polite">
-            {slashCommandPicker.status ||
-              (selectedSlashCommand
-                ? `Slash command /${selectedSlashCommand.choice.name} from ${selectedSlashCommand.choice.providerLabel} is ready to send`
-                : "")}
-          </div>
-          <div ref={wrapperRef} className={styles.capsuleInputWrapper}>
-            {activeUrl && (
-              <CapsuleOverlay
-                url={activeUrl.text}
-                onSelectAccount={(accountId, vendorId, resource) => {
-                  void createCapsule({ accountId, vendorId, resourceUrlPattern: resource.urlPattern, resourceTypeId: getResourceTypeId(resource) });
-                }}
-                onRefine={refineUrl}
-                onDismiss={dismissUrl}
-                lineOffset={urlLineOffset}
-                activeIndex={overlayIndex}
-                onItems={handleOverlayItems}
-                activateRef={overlayActivateRef}
+        <div className="flex items-end gap-0.5 p-1">
+          <ComposerAddMenu
+            anchorRef={promptCardRef}
+            catalogVersion={catalogVersion}
+            disabled={isBlocked}
+            formats={formats && {
+              offers: formats.formats,
+              creating: formats.creating,
+              // A format that needs bindings wired up can't be expressed in a sentence, so it is
+              // created on its own (see useOutputFormats).
+              onSelect: (format) => {
+                if (format.requiresSetup) void formats.create(format);
+                else void chooseFormat(format);
+              },
+            }}
+            getOverseer={getOverseer}
+            chatExists={!newChat}
+            skillSelected={selectedSlashCommand !== null}
+            onOpen={rememberAddMenuCaret}
+            onUpload={() => attachmentInputRef.current?.click()}
+            onAddConnection={handleAttachOpen}
+            onSelectSkill={selectSkillFromAddMenu}
+          />
+          {/* The prompt's 22px lines, padded to the buttons' 32px, so one line sits level with them. */}
+          <div className="relative min-w-0 flex-1 px-1.5 py-[5px]">
+            {slashCommandPicker.popup}
+            {/* The resolved command is marked by color alone, so announce it for screen readers. */}
+            <div className="sr-only" aria-live="polite">
+              {slashCommandPicker.status ||
+                (selectedSlashCommand
+                  ? `Slash command /${selectedSlashCommand.choice.name} from ${selectedSlashCommand.choice.providerLabel} is ready to send`
+                  : "")}
+            </div>
+            <div ref={wrapperRef} className={styles.capsuleInputWrapper}>
+              {activeUrl && (
+                <CapsuleOverlay
+                  url={activeUrl.text}
+                  onSelectAccount={(accountId, vendorId, resource) => {
+                    void createCapsule({ accountId, vendorId, resourceUrlPattern: resource.urlPattern, resourceTypeId: getResourceTypeId(resource) });
+                  }}
+                  onRefine={refineUrl}
+                  onDismiss={dismissUrl}
+                  lineOffset={urlLineOffset}
+                  span={urlOverlaySpan}
+                  activeIndex={overlayIndex}
+                  onItems={handleOverlayItems}
+                  activateRef={overlayActivateRef}
+                />
+              )}
+              <ComposerMirror
+                ref={mirrorRef}
+                value={inputValue}
+                tokens={mirrorTokens}
+                disabled={isBlocked}
               />
-            )}
-            <ComposerMirror
-              ref={mirrorRef}
-              value={inputValue}
-              tokens={mirrorTokens}
-              disabled={isBlocked}
-            />
-            <textarea
-              value={inputValue}
-              role="combobox"
-              aria-autocomplete="list"
-              aria-expanded={slashCommandPicker.open}
-              aria-controls={slashCommandPicker.open ? slashCommandPicker.listboxId : undefined}
-              aria-activedescendant={slashCommandPicker.activeDescendant}
-              aria-describedby={showDictation ? dictatedTextId : undefined}
-              onChange={(e) => {
-                handleInputChange(e.target.value, e.target.selectionStart ?? 0);
-                syncPickerCaret(e.target.selectionStart ?? 0);
-                requestAnimationFrame(handleCursorChange);
-                // Auto-resize after value change
-                resizeTextarea(e.target);
-                syncMirrorScroll(e.target);
-              }}
-              onSelect={handleCursorChange}
-              onClick={handleCursorChange}
-              onKeyUp={handleCursorChange}
+              <textarea
+                value={inputValue}
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={slashCommandPicker.open}
+                aria-controls={slashCommandPicker.open ? slashCommandPicker.listboxId : undefined}
+                aria-activedescendant={slashCommandPicker.activeDescendant}
+                aria-describedby={showDictation ? dictatedTextId : undefined}
+                onChange={(e) => {
+                  handleInputChange(e.target.value, e.target.selectionStart ?? 0);
+                  syncPickerCaret(e.target.selectionStart ?? 0);
+                  requestAnimationFrame(handleCursorChange);
+                  // Auto-resize after value change
+                  resizeTextarea(e.target);
+                  syncMirrorScroll(e.target);
+                }}
+                onSelect={handleCursorChange}
+                onClick={handleCursorChange}
+                onKeyUp={handleCursorChange}
 
-              onMouseDown={(e) => {
-                if (e.button !== 0) return;
-                const token = tokenAtPoint(e.clientX, e.clientY);
-                if (!token) return;
-                e.preventDefault();
-                e.currentTarget.focus();
-                moveCaret(token.edge);
-              }}
-              onMouseMove={(e) => {
-                const token = tokenAtPoint(e.clientX, e.clientY);
-                mirrorRef.current?.setHoveredToken(token?.start ?? null);
-                const cursor = token ? "default" : "";
-                if (e.currentTarget.style.cursor !== cursor) {
-                  e.currentTarget.style.cursor = cursor;
-                }
-              }}
-              onMouseLeave={(e) => {
-                mirrorRef.current?.setHoveredToken(null);
-                e.currentTarget.style.cursor = "";
-              }}
-              onScroll={(e) => {
-                syncMirrorScroll(e.currentTarget);
-              }}
-              disabled={isBlocked}
-              placeholder={
-                isBlocked
-                  ? blockedReason
-                  : isAgentActive
-                    ? "Message the agent while it works…"
-                    : newChat
-                      ? "Start a new chat…"
-                      : "Ask a follow-up…"
-              }
-              autoFocus={autoFocus}
-              rows={minRows}
-              onPaste={(e) => {
-                const files = Array.from(e.clipboardData.items)
-                  .filter((item) => item.kind === "file")
-                  .map((item) => item.getAsFile())
-                  .filter((file): file is File => file !== null);
-                if (files.length > 0) {
+                onMouseDown={(e) => {
+                  if (e.button !== 0) return;
+                  const token = tokenAtPoint(e.clientX, e.clientY);
+                  if (!token) return;
                   e.preventDefault();
-                  void addFiles(files);
+                  e.currentTarget.focus();
+                  moveCaret(token.edge);
+                }}
+                onMouseMove={(e) => {
+                  const token = tokenAtPoint(e.clientX, e.clientY);
+                  mirrorRef.current?.setHoveredToken(token?.start ?? null);
+                  const cursor = token ? "default" : "";
+                  if (e.currentTarget.style.cursor !== cursor) {
+                    e.currentTarget.style.cursor = cursor;
+                  }
+                }}
+                onMouseLeave={(e) => {
+                  mirrorRef.current?.setHoveredToken(null);
+                  e.currentTarget.style.cursor = "";
+                }}
+                onScroll={(e) => {
+                  syncMirrorScroll(e.currentTarget);
+                }}
+                disabled={isBlocked}
+                placeholder={
+                  isBlocked
+                    ? blockedReason
+                    : isAgentActive
+                      ? "Message the agent while it works…"
+                      : newChat
+                        ? "Start a new chat…"
+                        : "Ask a follow-up…"
                 }
-              }}
-              onKeyDown={(e) => {
-                // An IME commits a composition with Enter, and the browser reports that as an
-                // ordinary keydown. Reading it as "send" truncates the message mid-word for every
-                // user who types through an IME, so hand the whole keystroke back to the IME: Enter
-                // is not the only key it owns -- Escape cancels a composition and the arrows move
-                // through candidates.
-                if (isImeComposing(e)) return;
-                if (slashCommandPicker.open && e.key === "Escape") {
-                  e.preventDefault();
-                  slashCommandPicker.dismiss();
-                  return;
-                }
-                if (showDictation && e.key === "Escape") {
-                  e.preventDefault();
-                  dictation.discard();
-                  return;
-                }
-                if (slashCommandPicker.open && e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  if (slashCommandPicker.selectable && slashCommandPicker.activeChoice) {
+                autoFocus={autoFocus}
+                rows={minRows}
+                onPaste={(e) => {
+                  const files = Array.from(e.clipboardData.items)
+                    .filter((item) => item.kind === "file")
+                    .map((item) => item.getAsFile())
+                    .filter((file): file is File => file !== null);
+                  if (files.length > 0) {
+                    e.preventDefault();
+                    void addFiles(files);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  // An IME commits a composition with Enter, and the browser reports that as an
+                  // ordinary keydown. Reading it as "send" truncates the message mid-word for every
+                  // user who types through an IME, so hand the whole keystroke back to the IME: Enter
+                  // is not the only key it owns -- Escape cancels a composition and the arrows move
+                  // through candidates.
+                  if (isImeComposing(e)) return;
+                  if (slashCommandPicker.open && e.key === "Escape") {
+                    e.preventDefault();
+                    slashCommandPicker.dismiss();
+                    return;
+                  }
+                  if (showDictation && e.key === "Escape") {
+                    e.preventDefault();
+                    dictation.discard();
+                    return;
+                  }
+                  if (slashCommandPicker.open && e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    if (slashCommandPicker.selectable && slashCommandPicker.activeChoice) {
+                      slashCommandPicker.select(slashCommandPicker.activeChoice);
+                    }
+                    return;
+                  }
+                  if (slashCommandPicker.open && e.key === "Tab" &&
+                      slashCommandPicker.selectable && slashCommandPicker.activeChoice) {
+                    e.preventDefault();
                     slashCommandPicker.select(slashCommandPicker.activeChoice);
-                  }
-                  return;
-                }
-                if (slashCommandPicker.open && e.key === "Tab" &&
-                    slashCommandPicker.selectable && slashCommandPicker.activeChoice) {
-                  e.preventDefault();
-                  slashCommandPicker.select(slashCommandPicker.activeChoice);
-                  return;
-                }
-                if (slashCommandPicker.open && slashCommandPicker.selectable && slashCommandPicker.choices.length > 0 &&
-                    (e.key === "ArrowDown" || e.key === "ArrowUp")) {
-                  e.preventDefault();
-                  const direction = e.key === "ArrowDown" ? 1 : -1;
-                  slashCommandPicker.setIndex((current) =>
-                    (current + direction + slashCommandPicker.choices.length) % slashCommandPicker.choices.length);
-                  return;
-                }
-                // Delete a whole capsule or command rather than eating into it.
-                if ((e.key === "Backspace" || e.key === "Delete") &&
-                    !e.shiftKey && !e.metaKey && !e.altKey && !e.ctrlKey &&
-                    e.currentTarget.selectionStart === e.currentTarget.selectionEnd) {
-                  const caret = e.currentTarget.selectionStart;
-                  const range = currentTokenRanges().find(({start, length}) =>
-                    e.key === "Backspace" ? caret === start + length : caret === start);
-                  if (range) {
-                    e.preventDefault();
-                    removeTokenAt(range);
                     return;
                   }
-                }
-                // Step over a whole capsule or command rather than through its characters.
-                if ((e.key === "ArrowLeft" || e.key === "ArrowRight") &&
-                    !e.shiftKey && !e.metaKey && !e.altKey && !e.ctrlKey &&
-                    e.currentTarget.selectionStart === e.currentTarget.selectionEnd) {
-                  const direction = e.key === "ArrowRight" ? 1 : -1;
-                  const target = e.currentTarget.selectionStart + direction;
-                  const snapped = snapCaretOutOfRanges(
-                      target, currentTokenRanges(), direction > 0 ? "right" : "left");
-                  if (snapped !== target) {
+                  if (slashCommandPicker.open && slashCommandPicker.selectable && slashCommandPicker.choices.length > 0 &&
+                      (e.key === "ArrowDown" || e.key === "ArrowUp")) {
                     e.preventDefault();
-                    moveCaret(snapped);
+                    const direction = e.key === "ArrowDown" ? 1 : -1;
+                    slashCommandPicker.setIndex((current) =>
+                      (current + direction + slashCommandPicker.choices.length) % slashCommandPicker.choices.length);
                     return;
                   }
-                }
-                // Enter sends message (unless Shift is held)
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  if (isAgentActive ? canSteer : !isBlocked) submitMessage();
-                  return;
-                }
-                if (activeUrl) {
-                  handlePickerKeyDown(
-                    e,
-                    activeUrl.text,
-                    activeUrl.start,
-                    overlayIndex,
-                    navigateOverlay,
-                    overlayItemsRef,
-                    overlayActivateRef,
-                  );
-                }
-              }}
-              ref={(el) => {
-                composerTextareaRef.current = el;
-                // Initial auto-resize on mount
-                if (el) {
-                  resizeTextarea(el);
-                  syncMirrorScroll(el);
-                }
-              }}
-              className={`relative z-[1] w-full resize-none border-none bg-transparent p-0 text-[16px] leading-[22px] outline-none placeholder:text-kumo-inactive disabled:cursor-not-allowed sm:text-[14px] ${composerTextareaClass}`}
-            />
+                  // Delete a whole capsule or command rather than eating into it.
+                  if ((e.key === "Backspace" || e.key === "Delete") &&
+                      !e.shiftKey && !e.metaKey && !e.altKey && !e.ctrlKey &&
+                      e.currentTarget.selectionStart === e.currentTarget.selectionEnd) {
+                    const caret = e.currentTarget.selectionStart;
+                    const range = currentTokenRanges().find(({start, length}) =>
+                      e.key === "Backspace" ? caret === start + length : caret === start);
+                    if (range) {
+                      e.preventDefault();
+                      removeTokenAt(range);
+                      return;
+                    }
+                  }
+                  // Step over a whole capsule or command rather than through its characters.
+                  if ((e.key === "ArrowLeft" || e.key === "ArrowRight") &&
+                      !e.shiftKey && !e.metaKey && !e.altKey && !e.ctrlKey &&
+                      e.currentTarget.selectionStart === e.currentTarget.selectionEnd) {
+                    const direction = e.key === "ArrowRight" ? 1 : -1;
+                    const target = e.currentTarget.selectionStart + direction;
+                    const snapped = snapCaretOutOfRanges(
+                        target, currentTokenRanges(), direction > 0 ? "right" : "left");
+                    if (snapped !== target) {
+                      e.preventDefault();
+                      moveCaret(snapped);
+                      return;
+                    }
+                  }
+                  // Enter sends message (unless Shift is held)
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    if (isAgentActive ? canSteer : !isBlocked) submitMessage();
+                    return;
+                  }
+                  if (activeUrl) {
+                    handlePickerKeyDown(
+                      e,
+                      activeUrl.text,
+                      activeUrl.start,
+                      overlayIndex,
+                      navigateOverlay,
+                      overlayItemsRef,
+                      overlayActivateRef,
+                    );
+                  }
+                }}
+                ref={(el) => {
+                  composerTextareaRef.current = el;
+                  // Initial auto-resize on mount
+                  if (el) {
+                    resizeTextarea(el);
+                    syncMirrorScroll(el);
+                  }
+                }}
+                className={`relative z-[1] w-full resize-none border-none bg-transparent p-0 text-[16px] leading-[22px] outline-none placeholder:text-kumo-inactive disabled:cursor-not-allowed sm:text-[14px] ${composerTextareaClass}`}
+              />
+            </div>
           </div>
+          {(isAgentActive && onStop ? canSteer : hasContent) && (
+            <Tooltip content={isAgentActive ? "Send to the agent (Enter)" : "Send (Enter)"} asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                shape="square"
+                className="!size-8 shrink-0 !rounded-md text-kumo-default disabled:cursor-not-allowed disabled:opacity-40"
+                onClick={submitMessage}
+                disabled={!canSend && !canSteer}
+                aria-label="Send message"
+                icon={<ArrowElbowDownLeft size={16} weight="bold" />}
+              />
+            </Tooltip>
+          )}
+          {isAgentActive && onStop && (
+            // A steer still being sent can't be handed back to the draft yet.
+            <Tooltip content="Stop the agent" asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                shape="square"
+                className="!size-8 shrink-0 !rounded-md text-kumo-default disabled:cursor-not-allowed disabled:opacity-40"
+                onClick={handleStop}
+                disabled={isSending || isStopping}
+                aria-label="Stop agent"
+                icon={<Stop size={14} weight="fill" />}
+              />
+            </Tooltip>
+          )}
+          {dictation.supported && (
+            <ComposerDictationButton
+              status={dictation.status}
+              disabled={isBlocked || isSending}
+              onToggle={() => {
+                if (dictation.status === "listening") dictation.finish();
+                else if (dictation.status === "finishing") {
+                  addDictation();
+                  returnToDraft();
+                } else if (dictation.status === "idle") void dictation.start();
+                else dictation.pause();
+              }}
+              onCancel={dictation.discard}
+            />
+          )}
         </div>
         {/* Below the draft, where its words will go when they are added. */}
         {showDictation && (
@@ -1080,130 +1147,32 @@ export const ChatComposer = ({
             }}
           />
         )}
+      </div>
 
-        {/* Footer row: add, voice typing, and options left; project, mode, model and send right.
-            Beside an open pane the right side cannot fit beside the left without cutting the
-            project and model names to a few letters, so it wraps to a line of its own. */}
-        <div className="flex flex-wrap items-center justify-between gap-1.5 px-3 pb-1.5">
-          <div className="flex shrink-0 items-center gap-1.5">
-            <ComposerAddMenu
-              anchorRef={promptCardRef}
-              catalogVersion={catalogVersion}
-              disabled={isBlocked}
-              getOverseer={getOverseer}
-              chatExists={!newChat}
-              skillSelected={selectedSlashCommand !== null}
-              onOpen={rememberAddMenuCaret}
-              onUpload={() => attachmentInputRef.current?.click()}
-              onAddConnection={handleAttachOpen}
-              onSelectSkill={selectSkillFromAddMenu}
-            />
-            {dictation.supported && (
-              <ComposerDictationButton
-                status={dictation.status}
-                disabled={isBlocked || isSending}
-                onToggle={() => {
-                  if (dictation.status === "listening") dictation.finish();
-                  else if (dictation.status === "finishing") {
-                    addDictation();
-                    returnToDraft();
-                  } else if (dictation.status === "idle") void dictation.start();
-                  else dictation.pause();
-                }}
-                onCancel={dictation.discard}
-              />
-            )}
-            {(canChooseFormat || onToggleThinkingTraces) && <DropdownMenu>
-              <DropdownMenu.Trigger
-                render={
-                  <button
-                    type="button"
-                    className="group flex h-10 w-10 flex-shrink-0 cursor-pointer items-center justify-center rounded-lg text-kumo-inactive transition-[background-color,color,transform] duration-150 ease-out hover:bg-kumo-tint hover:text-kumo-subtle focus-visible:bg-kumo-tint focus-visible:text-kumo-subtle focus-visible:outline-none active:scale-[0.96] data-[popup-open]:bg-kumo-tint data-[popup-open]:text-kumo-subtle sm:h-8 sm:w-8"
-                    aria-label="More chat options"
-                  >
-                    <DotsThree size={18} weight="bold" />
-                  </button>
-                }
-              />
-              <DropdownMenu.Content collisionPadding={16} className="themed-floating-shadow-lg !z-[1100] !min-w-[170px] rounded-2xl border border-kumo-line/70 bg-kumo-base p-1">
-                {/* The deployment's standard formats. Picking one drops its name into the message at
-                    the caret; the agent is told what to build from it. */}
-                {canChooseFormat && (
-                  <ComposerFormatMenuItems
-                    onSelect={(format) => void chooseFormat(format)}
-                    showTrailingSeparator={onToggleThinkingTraces !== undefined}
-                  />
-                )}
-                {onToggleThinkingTraces && (
-                  <DropdownMenu.Item
-                    onClick={onToggleThinkingTraces}
-                    className="!h-auto rounded-xl !px-2 !py-1.5 text-[12px] leading-4 font-normal tracking-[-0.15px] text-kumo-subtle transition-colors data-highlighted:bg-kumo-tint/70 data-highlighted:text-kumo-default"
-                  >
-                    <span className="inline-flex h-4 w-4 items-center justify-center text-kumo-inactive">
-                      <Brain size={14} />
-                    </span>
-                    <span className="flex-1">
-                      {showThinkingTraces ? "Hide thinking" : "Show thinking"}
-                    </span>
-                  </DropdownMenu.Item>
-                )}
-              </DropdownMenu.Content>
-            </DropdownMenu>}
-          </div>
-
-          {/* Right actions */}
-          <div className="ml-auto flex min-w-0 flex-1 basis-[20rem] items-center justify-end gap-1.5">
-              {project && <ComposerProjectPicker {...project} />}
-              {mode && <ComposerModeSelector {...mode} />}
-              <ComposerModelSelector
-                models={models}
-                selectedModel={selectedModel}
-                loading={modelsLoading}
-                onModelChange={onModelChange}
-              />
-              {isAgentActive && onStop && (
-                // A steer still being sent can't be handed back to the draft yet.
-                <WorkshopIconButton
-                  onClick={handleStop}
-                  disabled={isSending || isStopping}
-                  tone={canSteer ? "ghost" : "primary"}
-                  className="!h-10 !w-10 sm:!h-8 sm:!w-8"
-                  aria-label="Stop agent"
-                >
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="currentColor"
-                  >
-                    <rect x="5" y="5" width="14" height="14" rx="2" />
-                  </svg>
-                </WorkshopIconButton>
-              )}
-              {(!isAgentActive || !onStop || canSteer) && (
-                <WorkshopIconButton
-                  onClick={submitMessage}
-                  disabled={!canSend && !canSteer}
-                  tone="primary"
-                  className="!h-10 !w-10 disabled:cursor-not-allowed disabled:opacity-30 sm:!h-8 sm:!w-8"
-                  aria-label="Send message"
-                >
-                  {/* Arrow-up icon */}
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.5"
-                  >
-                    <line x1="12" y1="19" x2="12" y2="5" />
-                    <polyline points="5 12 12 5 19 12" />
-                  </svg>
-                </WorkshopIconButton>
-              )}
-          </div>
+      {/* How the chat runs, as quiet text under the box: where it is, its mode and model on the
+          left, what it has used on the right. In a narrow column the usage wraps under them, and
+          only then does the model's name truncate. */}
+      <div className="flex min-h-7 flex-wrap items-center gap-x-3 pt-1">
+        <div className="-ml-1.5 flex min-w-0 max-w-full items-center">
+          {project && <ComposerProjectPicker {...project} />}
+          {mode && <ComposerModeSelector {...mode} />}
+          <ComposerModelSelector
+            models={models}
+            selectedModel={selectedModel}
+            loading={modelsLoading}
+            onModelChange={onModelChange}
+            thinking={onToggleThinkingTraces && {
+              shown: showThinkingTraces,
+              onToggle: onToggleThinkingTraces,
+            }}
+          />
         </div>
+        {(usage?.totalTokens != null || usage?.totalCost != null) && (
+          <div className="ml-auto flex shrink-0 items-center gap-3 font-mono text-[11px] leading-4 text-kumo-inactive">
+            {usage.totalTokens != null && <span>{usage.totalTokens.toLocaleString()} tokens</span>}
+            {usage.totalCost != null && <span>${usage.totalCost.toFixed(4)}</span>}
+          </div>
+        )}
       </div>
 
       <GatekeeperModal

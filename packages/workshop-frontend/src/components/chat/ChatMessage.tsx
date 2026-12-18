@@ -37,7 +37,7 @@ function RichContent({ text }: { text: string }) {
           return (
             <code
               key={i}
-              className="text-[11px] px-1 py-0.5 rounded bg-kumo-tint font-mono text-kumo-brand"
+              className="text-[11px] px-1 py-0.5 rounded bg-kumo-tint font-mono text-kumo-default"
             >
               {part.slice(1, -1)}
             </code>

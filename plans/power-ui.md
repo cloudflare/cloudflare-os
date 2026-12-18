@@ -196,9 +196,13 @@ A project still titled "Untitled Workspace" is shown under its latest chat's tit
   The chat's mode and branch are on the rail's Branch card and under the composer.
 - **Transcript and composer:** the existing `ChatInterface`, minus its own chat list and back
   button, centred at a readable width when nothing is open beside it.
-- **Under the composer:** project, mode, model. Mode and model exist today. The project picker
-  is new and only editable on a new chat: "No project" (the default; a provisional workspace is
-  made as now) or one of the user's projects.
+- **Composer:** one line at rest, as in a harness: `+` (files, gatekeepers, formats, skills)
+  before the prompt; after it a small Enter glyph once there is something to send, Stop while
+  the agent works, and the microphone. Both buttons are plain, not a filled brand-colored one.
+- **Under the composer:** project, mode, model as small clickable text, and the chat's tokens and
+  cost at the far end. Mode and model exist today; the model's menu also holds "Show thinking".
+  The project picker is new and only editable on a new chat: "No project" (the default; a
+  provisional workspace is made as now) or one of the user's projects.
 - **New chat** (`/`): the same composer centred on an empty page, and nothing else.
 
 ### Details rail
@@ -280,9 +284,10 @@ listing workspaces goes: the sidebar is that list.
 
 ### Style
 
-One base surface, hairline dividers between the three regions and between rail cards, no
-shadows, gradients, translucent bars or filled headers. One line per row. Monospace for
-identifiers. Desktop widths only.
+One base surface, white in the light theme, hairline dividers between the three regions and
+between rail cards, no shadows, gradients, translucent bars or filled headers. Text is black,
+and grey only where it is deliberately secondary; code in the transcript is black on grey. One
+line per row. Monospace for identifiers. Desktop widths only.
 
 ## Implementation
 
@@ -330,6 +335,10 @@ working. Each step leaves the app usable.
     with the other views and the gadget's actions in the tab's `⋯` and right-click menu; the
     branch chip goes; the project's menu, Share and pending actions move to the sidebar row; the
     sidebar becomes resizable; the progress line under the title bar goes.
+12. **Composer and color feedback.** The one-line composer and the quiet line under it (see
+    "Centre"); the `⋯` menu goes, its thinking toggle to the model's menu and its formats to `+`.
+    The light theme's surfaces become white and its text black, by the app's Kumo token
+    overrides in `styles.css`; inline code loses its brand color.
 
 Tests of the surfaces being replaced (the shell, sidebar, root route, home prompt flow, parts of
 the workspace page) are deleted on this branch rather than ported.
