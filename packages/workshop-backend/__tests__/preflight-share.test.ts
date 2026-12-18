@@ -203,7 +203,7 @@ it("preflightConnect scopes collaborators (including transitive gadgets) and eva
 
     // Private workspace with only a shared gadget: static ownerOnly scoping is a pure local read
     // (no provider calls), and concrete URLs skip live ACL calls when no collaborators are in scope.
-    expect(await impl.preflightConnect(undefined, clientUser))
+    expect(await impl.preflightConnect({ assumeOwnerOnly: true }, clientUser))
       .toEqual({ ownerOnly: true, blocked: [], unknown: [] });
     expect(describeResourceAccessFor).not.toHaveBeenCalled();
     expect(await impl.preflightConnect({ resource: { accountId: 1, resourceUrl: file } }, clientUser))
@@ -211,7 +211,7 @@ it("preflightConnect scopes collaborators (including transitive gadgets) and eva
     expect(describeResourceAccessFor).toHaveBeenCalledWith(1, file, { skipLiveAccess: true });
 
     // Connecting an ownerOnly resource to gadget 7 warns Bob (live use), not Carol (viewOnly).
-    expect(await impl.preflightConnect({ gadgetId: 7 }, clientUser))
+    expect(await impl.preflightConnect({ gadgetId: 7, assumeOwnerOnly: true }, clientUser))
       .toEqual({ ownerOnly: true, blocked: [bobProfile], unknown: [] });
 
     // Transitive reach: parent gadget 12 user is also in scope when connecting to gadget 7.

@@ -14416,18 +14416,18 @@ class OverseerImpl implements AgentHooks {
   // Owns collaborator scoping (owner exempt, viewOnly excluded, transitive gadgetsReaching()
   // included) and reuses preflightMatcher() for live provider audiences.
   async preflightConnect(
-      opts: PreflightConnectOptions | undefined,
+      opts: PreflightConnectOptions,
       clientUser: Pick<DurableObjectStub<UserDurableObject>, "describeResourceAccessFor">)
       : Promise<PreflightConnectResult> {
     let sharing = await this.getSharingManager();
     let collaborators = sharing.listCollaborators();
-    let reaching = opts?.gadgetId !== undefined && collaborators.some(({ access }) => access.role === "use")
+    let reaching = opts.gadgetId !== undefined && collaborators.some(({ access }) => access.role === "use")
       ? this.gadgetsReaching(opts.gadgetId)
       : undefined;
     let affected = collaborators.filter(({ access }) =>
       access.role === "build" || (reaching !== undefined && reaching.some(id => accessIncludesLiveGadget(access, id))),
     );
-    if (!opts?.resource) {
+    if (!("resource" in opts)) {
       return { ownerOnly: true, blocked: affected.map(c => c.profile), unknown: [] };
     }
 
@@ -17674,7 +17674,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     return this.impl.preflightShare(recipientEmails, grant, this.#clientUser.id.toString());
   }
 
-  async preflightConnect(opts?: PreflightConnectOptions): Promise<PreflightConnectResult> {
+  async preflightConnect(opts: PreflightConnectOptions): Promise<PreflightConnectResult> {
     return this.impl.preflightConnect(opts, this.#clientUser);
   }
 
@@ -18152,7 +18152,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   async listCollaborators(): Promise<CollaboratorInfo[]> { this.#deny(); }
   async preflightShare(_recipientEmails: string[], _grant: CollaboratorGrant)
       : Promise<PreflightShareResult> { this.#deny(); }
-  async preflightConnect(_opts?: PreflightConnectOptions): Promise<PreflightConnectResult> { this.#deny(); }
+  async preflightConnect(_opts: PreflightConnectOptions): Promise<PreflightConnectResult> { this.#deny(); }
   async addCollaborator(_username: string, _grant: CollaboratorGrant, _note?: string)
       : Promise<CollaboratorInfo | null> { this.#deny(); }
   async removeCollaborator(_profileId: string, _keepUsers: string[], _gadgetId?: WorkpieceId,

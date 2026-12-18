@@ -7238,11 +7238,12 @@ export interface Overseer extends RpcTarget {
 
   /**
    * Which existing collaborators would be blocked if a connection were added to this workspace
-   * (or to one target workpiece and any that transitively reach it)? When `opts.resource` is
-   * omitted, returns the collaborators in scope for a static `ownerOnly` resource without
-   * calling any provider. Advisory only: observer verification remains authoritative.
+   * (or to one target workpiece and any that transitively reach it)? Pass `resource` to check a
+   * concrete URL through the user's account, or `assumeOwnerOnly: true` when the caller has
+   * already verified in the vendor catalog that the type is `ownerOnly` and has no URL yet.
+   * Advisory only: observer verification remains authoritative.
    */
-  preflightConnect(opts?: PreflightConnectOptions): Promise<PreflightConnectResult>;
+  preflightConnect(opts: PreflightConnectOptions): Promise<PreflightConnectResult>;
 
   /**
    * Share this workspace, or one of its gadgets (see CollaboratorGrant), with another user: invite
@@ -10307,12 +10308,23 @@ export type PreflightShareResult = {
 };
 
 /** Options for Overseer.preflightConnect(). */
-export type PreflightConnectOptions = {
-  /** Gadget being bound; omitted when connecting to the workspace / chat. */
-  gadgetId?: WorkpieceId;
-  /** Concrete candidate resource for a live ACL check; omitted for static `ownerOnly` scoping. */
-  resource?: { accountId: number; resourceUrl: string };
-};
+export type PreflightConnectOptions =
+  | {
+      /** Gadget being bound; omitted when connecting to the workspace / chat. */
+      gadgetId?: WorkpieceId;
+      /** Concrete candidate resource for a live ACL check (or `ownerOnly` resolution from the URL). */
+      resource: { accountId: number; resourceUrl: string };
+    }
+  | {
+      /** Gadget being bound; omitted when connecting to the workspace / chat. */
+      gadgetId?: WorkpieceId;
+      /**
+       * Caller already verified in the vendor catalog that the resource type is `ownerOnly` and
+       * has no `accountId`/`resourceUrl` yet (e.g. a pending connection request card). Returns all
+       * in-scope collaborators as `blocked` with no provider RPCs.
+       */
+      assumeOwnerOnly: true;
+    };
 
 /** The advisory results of Overseer.preflightConnect(). */
 export type PreflightConnectResult = {
