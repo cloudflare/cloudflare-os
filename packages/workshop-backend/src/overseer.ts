@@ -10833,6 +10833,13 @@ class OverseerImpl implements AgentHooks {
     return undefined;
   }
 
+  // Returns the newest checkpoint whose boundary is at or before `sequence`. A revert's refold uses
+  // the inclusive bound because a checkpoint at `revertFrom` covers only unaffected earlier messages.
+  #getChatCompactionAtOrBefore(
+      chatId: number, sequence: number): CompactionCheckpoint | undefined {
+    return this.getChatCompactionBelow(chatId, sequence + 1);
+  }
+
   // The changes still proposed before a checkpoint's boundary, as one change over its pins: the
   // batches it names, read from the log one at a time so that a batch a later one replaces is
   // let go. A checkpoint from before batches were named holds the composition itself.
@@ -10874,12 +10881,20 @@ class OverseerImpl implements AgentHooks {
       let meta = this.storage.chatMeta.get(chatId);
       if (!meta) return;  // Chat deleted while the summary was being written.
       // The checkpoint was folded from the one before it. One from before batches were named
-      // has none to carry forward, so this one is folded from the log instead.
-      if (this.getActiveChatCompaction(chatId)?.proposedChange !== undefined) {
-        let messages = [...this.storage.chats.list({
+      // has none to carry forward, so this one is folded from the log instead: from the start
+      // of that one's epoch, and from the messages that decide the code state alone.
+      let previous = this.getActiveChatCompaction(chatId);
+      if (previous?.proposedChange !== undefined) {
+        let messages: StoredChatMessage[] = [];
+        for (let message of this.storage.chats.list({
           prefix: chatKeyPrefix(chatId),
-          start: this.#epochStart(chatId, checkpoint.compactedTo - 1),
-        })];
+          start: previous.epoch === undefined ? undefined : chatKey(chatId, previous.epoch),
+        })) {
+          if (message.type === "changes" || message.type === "merge" ||
+              message.type === "revert") {
+            messages.push(message);
+          }
+        }
         checkpoint = {
           ...checkpoint, ...foldCompactedCode(messages, checkpoint.compactedTo, undefined),
         };
@@ -10897,23 +10912,29 @@ class OverseerImpl implements AgentHooks {
     });
   }
 
-  // Refolds each checkpoint a revert reaches into. A revert changes what the chat proposes, not
-  // what was said, so a checkpoint keeps its boundary and summary and only the code state
-  // foldCompactedCode derives from the log changes. `messages` is the chat's whole log, the
-  // revert included, and each checkpoint is folded from its start: one from before batches were
-  // named then names its own, in place of the composition it held.
+  // Refolds each checkpoint a revert reaches into, oldest first, from the one before it. A revert
+  // changes what the chat proposes, not what was said, so a checkpoint keeps its boundary and
+  // summary and only the code state foldCompactedCode derives from the log changes. `messages` is
+  // the chat's whole log, the revert included. A checkpoint from before batches were named has
+  // none to carry forward: the one after it is folded from the log's start, and one that is
+  // refolded names its own in place of the composition it held.
   refoldChatCompactions(chatId: number, revertFrom: number, messages: AiChatMessage[]): void {
+    let previous = this.#getChatCompactionAtOrBefore(chatId, revertFrom);
     // Buffer the checkpoints first: rewriting them while listing would disturb the cursor.
     let affected = Array.from(this.storage.chatCompactions.list({
       prefix: chatKeyPrefix(chatId),
       start: chatKey(chatId, revertFrom + 1),
     }));
     for (let checkpoint of affected) {
-      this.storage.chatCompactions.put({
+      let seed = previous?.proposedChange === undefined ? previous : undefined;
+      let spanStart = seed?.compactedTo ?? 0;
+      previous = {
         ...checkpoint,
         proposedChange: undefined,
-        ...foldCompactedCode(messages, checkpoint.compactedTo, undefined),
-      });
+        ...foldCompactedCode(messages.filter(message => message.sequence >= spanStart),
+                             checkpoint.compactedTo, seed),
+      };
+      this.storage.chatCompactions.put(previous);
     }
   }
 
