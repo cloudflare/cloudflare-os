@@ -59,6 +59,7 @@ function seedChat(impl: any): void {
 function fakeUsers(impl: any): void {
   impl.users = {
     idFromString: (id: string) => id,
+    idFromName: (id: string) => id,
     get: () => ({
       messageArrived: async () => {}, whoami: async () => OWNER, syncWorkspaceListing: async () => {},
       getChatContext: async (modelId: string | null) => ({
@@ -733,21 +734,19 @@ describe("durable agent calls", () => {
     await impl.deliverAgentCallback(meta.id, "review", [1], OWNER_USER_ID, "m");
     expect([...impl.storage.pendingAgentCalls.list()]).toHaveLength(1);
 
-    let stopPromise = spawned.stop();
-    // Wait until the RPC reaches stopSpawnedAgent() and clears pendingAgentCalls before releasing
-    // the in-flight drain.
-    while ([...impl.storage.pendingAgentCalls.list()].length > 0) {
-      await new Promise(resolve => setTimeout(resolve, 0));
-    }
-    release();
-    await stopPromise;
+    // stop() returns without waiting for the in-flight drain and clears pending calls synchronously.
+    await spawned.stop();
     expect([...impl.storage.pendingAgentCalls.list()]).toEqual([]);
+
+    // Releasing the in-flight drain sees no pending calls left and does not start the agent.
+    release();
+    await impl.drainPendingAgentCalls(meta.id);
     expect(started).toBe(false);
     expect(messages(impl)).toEqual([]);
     expect(await spawned.getChatToken()).toBe(meta.chatToken);
   }));
 
-  it("stop() aborts a running turn with a gadget reason and is idempotent when idle or deleted",
+  it("stop() cancels with a gadget reason, preserves queued user steers, and throws once deleted",
       () => freshImpl(async impl => {
     impl.ownerId = OWNER_USER_ID;
     fakeUsers(impl);
@@ -756,11 +755,12 @@ describe("durable agent calls", () => {
     using spawned = await binding.spawnAgent("Review", SPAWNER_TYPES);
     let [meta] = [...impl.storage.chatMeta.list()];
 
-    // Idempotent when already idle.
+    // Safe when already idle.
     await spawned.stop();
 
-    // Simulate a running turn + a queued call that must not restart it.
+    // Simulate a running turn with a mid-turn user steer and a queued call.
     meta.activeAgent = MODEL;
+    meta.queuedSteers = [{ text: "Focus on auth", author: OWNER }];
     impl.storage.chatMeta.put(meta);
     impl.storage.pendingAgentCalls.put({
       chatId: meta.id, callId: 0, methodName: "review", args: [2], argsSummary: "[2]",
@@ -768,21 +768,30 @@ describe("durable agent calls", () => {
     });
     let cancelArgs: unknown[] = [];
     let origCancel = impl.cancelAgent.bind(impl);
-    impl.cancelAgent = (chatId: number, reason?: string) => {
-      cancelArgs.push([chatId, reason]);
-      origCancel(chatId, reason);
+    impl.cancelAgent = (chatId: number, options?: { reason?: string }) => {
+      cancelArgs.push([chatId, options]);
+      origCancel(chatId, options);
     };
     impl.startAgent = () => { throw new Error("must not restart"); };
 
     await spawned.stop();
-    expect(cancelArgs).toEqual([[meta.id, "Agent stopped by gadget."]]);
+    expect(cancelArgs).toEqual([[meta.id, { reason: "Stopped by gadget." }]]);
     expect(impl.storage.chatMeta.get(meta.id).activeAgent).toBeUndefined();
+    expect(impl.storage.chatMeta.get(meta.id).queuedSteers).toBeUndefined();
     expect([...impl.storage.pendingAgentCalls.list()]).toEqual([]);
+    // The queued user steer is preserved in the chat log rather than silently discarded.
+    expect(messages(impl)).toContainEqual(expect.objectContaining({
+      type: "message", message: "Focus on auth", steered: true,
+    }));
 
-    // Idempotent even after the chat is deleted.
+    // Once deleted, stop() throws just like getChatToken(). Called directly on a restored
+    // SpawnedAgentImpl because vitest-pool-workers reports RPC-stub rejections as unhandled.
+    let handle = impl.restore({
+      type: "spawnedAgent", chatId: meta.id, initiatorUserId: OWNER_USER_ID, initiatorModelId: "m",
+    });
     impl.storage.chatMeta.delete(meta.id);
     impl.storage.chatContext.delete(meta.id);
-    await spawned.stop();
+    expect(() => handle.stop()).toThrow(/No such chatId/);
   }));
 
   it("calls recorded before a restart are delivered when the DO is next constructed", async () => {

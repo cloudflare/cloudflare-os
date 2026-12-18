@@ -496,6 +496,8 @@ class RestoreForgerImpl extends NativeRpcTarget {
 type LiveChatContext = {
   // Abort controller for the running agent.
   cancelController: AbortController;
+  // Message posted in the chat log when the turn ends from cancelAgent(); defaults to a user stop.
+  stopMessage?: string;
 };
 
 type PreparedChatMessage = {
@@ -10618,7 +10620,7 @@ class OverseerImpl implements AgentHooks {
 
   // Stops the chat's running agent. Its queued steers are dropped: the client that stops puts them
   // in its draft (see Overseer.stopAgent).
-  cancelAgent(chatId: number, reason = "User requested to stop agent.") {
+  cancelAgent(chatId: number, options?: { reason?: string }) {
     let meta = this.storage.chatMeta.get(chatId);
     if (meta?.queuedSteers) {
       delete meta.queuedSteers;
@@ -10635,8 +10637,9 @@ class OverseerImpl implements AgentHooks {
     let author = this.storage.chatMeta.get(chatId)?.activeAgent ?? this.#decisionWait(chatId)?.agent;
     if (author) this.addChatMessages(chatId, author, [{type: "agentNudge"}]);
     let ctx = this.#liveChats.get(chatId);
-    if (ctx) {
-      ctx.cancelController.abort(new Error(reason));
+    if (ctx && !ctx.cancelController.signal.aborted) {
+      ctx.stopMessage = options?.reason;
+      ctx.cancelController.abort(new Error(options?.reason ?? "User requested to stop agent."));
     }
     // A retryable lookup has already released its task to the alarm, so no finally is left to
     // clear the busy marker. Stop must finish that handoff synchronously too.
@@ -10652,21 +10655,20 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  // Stops a spawned agent chat from a gadget holding its SpawnedAgent handle: drops any queued
-  // calls not yet delivered (before cancelling, so the turn's teardown does not drain them into a
-  // fresh turn), cancels any running turn, and waits until the chat is idle. Idempotent if the
-  // chat is already idle or has been deleted.
-  async stopSpawnedAgent(chatId: number): Promise<void> {
+  // Stops a gadget-spawned agent: drops undrained callable invocations so #finishAgentTurn and the
+  // keep-alive alarm do not immediately restart it, preserves any user steers queued mid-turn in
+  // the chat log (no UI client initiated this stop to move them back into a draft), and cancels
+  // any running turn. Leaves agentCallbackArgs alone: those back already-delivered chat messages.
+  stopSpawnedAgent(chatId: number): void {
     for (let call of Array.from(this.storage.pendingAgentCalls.list(
         {prefix: chatKeyPrefix(chatId)}))) {
       this.storage.pendingAgentCalls.deleteRecord(call);
     }
-    if (!this.storage.chatMeta.get(chatId)) {
-      this.#updateAlarm();
-      return;
+    let meta = this.storage.chatMeta.get(chatId);
+    if (meta?.queuedSteers) {
+      this.#logQueuedSteers(meta, true);
     }
-    this.cancelAgent(chatId, "Agent stopped by gadget.");
-    await this.waitForAgentIdle(chatId);
+    this.cancelAgent(chatId, { reason: "Stopped by gadget." });
   }
 
   // AgentHooks.takeSteers: logs each queued steer at the step boundary where the agent reads it,
@@ -11099,7 +11101,7 @@ class OverseerImpl implements AgentHooks {
           event: "agent.run.finished", outcome: "stopped",
           durationMs: Date.now() - startedAt,
         });
-        failure = {message: "The user stopped the agent.", code: "stopped"};
+        failure = {message: liveChat.stopMessage ?? "The user stopped the agent.", code: "stopped"};
         return;
       }
       // A failed model request surfaces as AgentTurnError (pi reports provider failures as data;
@@ -19787,8 +19789,10 @@ class SpawnedAgentImpl extends NativeRpcTarget implements SpawnedAgent {
     return this.impl.getChatMetaOrThrow(this.agent.chatId).chatToken!;
   }
 
-  async stop(): Promise<void> {
-    await this.impl.stopSpawnedAgent(this.agent.chatId);
+  stop(): void {
+    // Throws if the chat was already deleted, matching getChatToken() and restore().
+    this.impl.getChatMetaOrThrow(this.agent.chatId);
+    this.impl.stopSpawnedAgent(this.agent.chatId);
   }
 }
 
