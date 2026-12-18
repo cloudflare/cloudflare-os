@@ -194,7 +194,8 @@ export function hasInfrastructureFailure(assertion: Assertion): boolean {
   if (run.output.turns.some(turn =>
     turn.outcome.status === "error" || turn.outcome.status === "cancelled")) return true;
   const names = new Set(run.errors.map(error => error.name));
-  if (names.has("EvalCleanupError") || names.has("SubagentSnapshotError")) return true;
+  if (names.has("EvalCleanupError") || names.has("SubagentSnapshotError") ||
+      names.has("SubagentError")) return true;
   const hasAgentOutcome = names.has("AgentError") || names.has("AgentTimeout");
   return names.has("EvalRunError") && !hasAgentOutcome;
 }

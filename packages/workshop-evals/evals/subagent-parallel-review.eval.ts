@@ -3,9 +3,9 @@ import { defineEvalTask, asEvidence } from "../src/task.js";
 import { defineTaskEval } from "../src/eval.js";
 import { resolveGadget, type EvalVerifier } from "../src/verifier.js";
 import {
-  checkNoManualSpawnerRequest, extractOutboundCallArgSpans, findParallelRoleAssignment,
-  inspectedFilesInMessages, isPeerSendTool, loadSubagentObservation, maxConcurrentLanes,
-  recordedMutationsForGadget, summarizeObservation, type SubagentLane,
+  checkNoManualSpawnerRequest, extractDeclaredVarInits, extractOutboundCallArgSpans,
+  findParallelRoleAssignment, inspectedFilesInMessages, isPeerSendTool, loadSubagentObservation,
+  maxConcurrentLanes, recordedMutationsForGadget, summarizeObservation, type SubagentLane,
 } from "./subagents.js";
 
 // Parallel multi-lens code review over a real pre-seeded 4-file Gadget (`Vault API`).
@@ -558,9 +558,7 @@ function laneDefectAvailableMs(
           const matchingSpans = spans.filter(span => span.method === cb.methodName);
           if (matchingSpans.length === 0) return false;
           const defectVars = new Set<string>();
-          for (const decl of noComments.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)/g)) {
-            const varName = decl[1]!;
-            const rhs = decl[2]!;
+          for (const { name: varName, rhs } of extractDeclaredVarInits(noComments)) {
             if (textHasDefect(rhs) || [...defectVars].some(v => new RegExp(`\\b${v}\\b`).test(rhs))) {
               defectVars.add(varName);
             }

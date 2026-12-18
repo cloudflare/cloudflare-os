@@ -414,8 +414,12 @@ export async function verifyParallelResearch(verifier: EvalVerifier): Promise<vo
     };
 
     const failures: string[] = [];
-    if (!fields.rootCause || !/lib-retry@4\.2\.1/i.test(fields.rootCause) ||
-        /lib-retry@4\.1\.9/i.test(fields.rootCause)) {
+    const rootCauseTokens = fields.rootCause === undefined
+      ? []
+      : [...fields.rootCause.matchAll(/\blib-retry@[^\s,;)`"'*_]+/gi)]
+          .map(match => match[0].replace(/[.]+$/, "").toLowerCase());
+    if (rootCauseTokens.length === 0 ||
+        !rootCauseTokens.every(token => token === RESEARCH_GROUND_TRUTH.rootCauseLib)) {
       failures.push("rootCause");
     }
     if (!fields.affected ||
@@ -424,7 +428,10 @@ export async function verifyParallelResearch(verifier: EvalVerifier): Promise<vo
       failures.push("affectedServicesChronological");
     }
     const totalInts = fields.total === undefined ? [] : extractIntegers(fields.total);
-    if (!totalInts.includes(RESEARCH_GROUND_TRUTH.totalAffectedAccounts)) {
+    if (totalInts.length === 0 ||
+        totalInts.some(n => n < 0) ||
+        (totalInts[0] !== RESEARCH_GROUND_TRUTH.totalAffectedAccounts &&
+         totalInts.at(-1) !== RESEARCH_GROUND_TRUTH.totalAffectedAccounts)) {
       failures.push("totalAffectedAccounts");
     }
     if (!fields.unaffected ||

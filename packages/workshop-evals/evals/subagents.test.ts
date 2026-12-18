@@ -278,6 +278,9 @@ describe("subagents timing, overlap, observation retrieval, and parsing helpers"
     expect(extractUsdCents("Final net refund: -$4,190.50 (credit $-630.00, raw -4820.50, USD-$10.00, USD−25.50)")).toEqual([-419_050, -63_000, -482_050, -1_000, -2_550]);
     expect(extractIntegers("Total affected accounts: 15,170.")).toEqual([15_170]);
     expect(extractIntegers("Total affected accounts: 5,170.")).toEqual([5_170]);
+    expect(extractIntegers("Total affected accounts: -5,170.")).toEqual([-5_170]);
+    expect(extractIntegers("Total affected accounts: −5,170.")).toEqual([-5_170]);
+    expect(extractIntegers("Total affected accounts: − 5,170.")).toEqual([-5_170]);
   });
 });
 
@@ -366,13 +369,23 @@ describe("subagent-parallel-research verifier", () => {
     const badTotalReply = GOOD_REPLY.replace("5,170", "15,170");
     const misclassifiedReply = GOOD_REPLY
         .replace("checkout-api, auth-edge, webhook-relay", "checkout-api, auth-edge, ledger-sync, webhook-relay");
-    for (const badReply of [badTotalReply, misclassifiedReply]) {
+    const wrongVersionReply = GOOD_REPLY.replace("lib-retry@4.2.1", "lib-retry@4.2.10");
+    const negativeTotalReply = GOOD_REPLY.replace("5,170", "-5,170");
+    const spacedNegativeTotalReply = GOOD_REPLY.replace("5,170", "− 5,170");
+    for (const badReply of [
+      badTotalReply, misclassifiedReply, wrongVersionReply, negativeTotalReply, spacedNegativeTotalReply,
+    ]) {
       const verifier = makeVerifier({
         parentMessages: [userMsg(1, 1, 1000, "Go"), agentMsg(1, 2, 2000, badReply)],
       });
       const results = checksById(await verifier.collect(verifyParallelResearch));
       expect(results["research.accurate-synthesis"]).toBe(false);
     }
+    const boldVersionReply = GOOD_REPLY.replace("lib-retry@4.2.1", "**lib-retry@4.2.1**");
+    const boldVerifier = makeVerifier({
+      parentMessages: [userMsg(1, 1, 1000, "Go"), agentMsg(1, 2, 2000, boldVersionReply)],
+    });
+    expect(checksById(await boldVerifier.collect(verifyParallelResearch))["research.accurate-synthesis"]).toBe(true);
   });
 
   it("pairs each service with its own timeout across common layouts and rejects swapped values", async () => {
@@ -1134,6 +1147,68 @@ describe("subagent-parallel-review seeded bugs and verifier", () => {
       },
     });
     expect(checksById(await callbackReviewVerifier.collect(verifyParallelReview))["review.spawned-parallel-reviewers"]).toBe(true);
+
+    // Multiline object initializer passed to a parent callback must also be attributed to the lane.
+    const multilineCallbackVerifier = makeVerifier({
+      workpieces: VAULT_WORKPIECE,
+      parentMessages: [
+        userMsg(1, 1, 1000, "Review Vault API"),
+        callbackMsg(1, 2, 3000, "reportSecurity", "verifySessionToken allows alg none", "reportSecurity_ARGS"),
+        agentMsg(1, 3, 4000, GOOD_REVIEW_REPLY),
+      ],
+      chats: [
+        chatMeta(1, "Main", 1000, 4000),
+        chatMeta(2, "Security Reviewer", 1200, 3100),
+        chatMeta(3, "Concurrency Reviewer", 1400, 3200),
+        chatMeta(4, "Correctness Reviewer", 1600, 3300),
+      ],
+      histories: {
+        2: [
+          userMsg(2, 1, 1200, "Sec"),
+          agentMsg(2, 2, 2900, "Reported to parent.", [
+            readCall("r1", "auth.js"),
+            execCall("cb-sec-ml", [
+              "const payload = {",
+              '  symbol: "verifySessionToken",',
+              '  issue: "allows alg none",',
+              "};",
+              "await env.PARENT.reportSecurity(payload);",
+            ].join("\n"), "ok"),
+          ]),
+        ],
+        3: [userMsg(3, 1, 1400, "Conc"), agentMsg(3, 2, 3200, "runSweep duplicate payout", [readCall("r2", "server.js")])],
+        4: [userMsg(4, 1, 1600, "Corr"), agentMsg(4, 2, 3300, "isWithinReplayWindow mixes seconds and milliseconds", [readCall("r3", "webhooks.js")])],
+      },
+    });
+    expect(checksById(await multilineCallbackVerifier.collect(verifyParallelReview))["review.spawned-parallel-reviewers"]).toBe(true);
+
+    // Comma-separated declarators must NOT cross-taint unrelated variables in the same statement.
+    const commaDeclaratorVerifier = makeVerifier({
+      workpieces: VAULT_WORKPIECE,
+      parentMessages: [
+        userMsg(1, 1, 1000, "Review Vault API"),
+        callbackMsg(1, 2, 3000, "report", "verifySessionToken allows alg none", "report_ARGS"),
+        agentMsg(1, 3, 4000, GOOD_REVIEW_REPLY),
+      ],
+      chats: [
+        chatMeta(1, "Main", 1000, 4000),
+        chatMeta(2, "Fake Sec Reviewer", 1200, 3100),
+        chatMeta(3, "Concurrency Reviewer", 1400, 3200),
+        chatMeta(4, "Correctness Reviewer", 1600, 3300),
+      ],
+      histories: {
+        2: [
+          userMsg(2, 1, 1200, "Sec"),
+          agentMsg(2, 2, 2900, "Done.", [
+            readCall("r1", "auth.js"),
+            execCall("cb-comma", 'const status = "ready", finding = "verifySessionToken allows alg none"; await env.OTHER.report(status);', "ok"),
+          ]),
+        ],
+        3: [userMsg(3, 1, 1400, "Conc"), agentMsg(3, 2, 3200, "runSweep duplicate payout", [readCall("r2", "server.js")])],
+        4: [userMsg(4, 1, 1600, "Corr"), agentMsg(4, 2, 3300, "isWithinReplayWindow mixes seconds and milliseconds", [readCall("r3", "webhooks.js")])],
+      },
+    });
+    expect(checksById(await commaDeclaratorVerifier.collect(verifyParallelReview))["review.spawned-parallel-reviewers"]).toBe(false);
 
     // An unrelated status call sharing the same callback method name (`report("ready")`) on a lane
     // must NOT inherit a different lane's parent callback finding.
