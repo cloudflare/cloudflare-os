@@ -233,33 +233,55 @@ export function createWorkshopHarness(
             // Phase 1 (mandatory): settle every child chat through active turns and callback
             // drains, re-verify none is still active, and read final histories.
             await withTimeout((async () => {
-              let allChats = await session.listChats();
-              let childChats = allChats
-                  .filter(chat => chat.id !== parentChatId)
-                  .toSorted((a, b) => a.id - b.id);
+              const childSignature = (chats: readonly AiChatMetadata[]): string =>
+                chats.map(chat =>
+                  `${chat.id}:${chat.lastActive.getTime()}:${chat.activeAgent ? 1 : 0}`).join(",");
+              const listChildren = async (): Promise<AiChatMetadata[]> =>
+                (await session.listChats())
+                    .filter(chat => chat.id !== parentChatId)
+                    .toSorted((a, b) => a.id - b.id);
+
+              let childChats = await listChildren();
               if (childChats.length > 0) {
-                if (typeof session.settleChat === "function") {
-                  await Promise.all(childChats.map(chat => session.settleChat(chat.id, {
-                    stop: chat.activeAgent !== undefined,
-                    timeoutMs: 10_000,
-                  })));
-                } else {
+                if (typeof session.settleChat !== "function") {
                   const stillRunning = childChats.find(chat => chat.activeAgent !== undefined);
                   if (stillRunning !== undefined) {
                     throw new Error(
                         `Subagent chat #${stillRunning.id} was still active during snapshot`);
                   }
-                }
-                allChats = await session.listChats();
-                childChats = allChats
-                    .filter(chat => chat.id !== parentChatId)
-                    .toSorted((a, b) => a.id - b.id);
-                const stillActive = childChats.find(chat => chat.activeAgent !== undefined);
-                if (stillActive !== undefined) {
-                  throw new Error(
-                      `Subagent chat #${stillActive.id} remained active after settle during snapshot`);
+                } else {
+                  // Repeat bounded settle passes until the child set and activity stop changing, so
+                  // a callback sent by chat B to chat A after A's first wait is also settled.
+                  const settleDeadline = Date.now() + 10_000;
+                  let settled = false;
+                  while (!settled) {
+                    const remainingMs = settleDeadline - Date.now();
+                    if (remainingMs <= 0) {
+                      throw new Error(
+                          "Subagent chats did not reach quiescence before snapshot timeout");
+                    }
+                    const beforeSig = childSignature(childChats);
+                    const hadActive = childChats.some(chat => chat.activeAgent !== undefined);
+                    await Promise.all(childChats.map(chat => session.settleChat!(chat.id, {
+                      stop: chat.activeAgent !== undefined,
+                      timeoutMs: remainingMs,
+                    })));
+                    const nextChildren = await listChildren();
+                    const afterSig = childSignature(nextChildren);
+                    const stillActive = nextChildren.find(chat => chat.activeAgent !== undefined);
+                    childChats = nextChildren;
+                    if (stillActive !== undefined && afterSig === beforeSig) {
+                      throw new Error(
+                          `Subagent chat #${stillActive.id} remained active after settle during snapshot`);
+                    }
+                    if (stillActive === undefined && !hadActive && afterSig === beforeSig) {
+                      settled = true;
+                    }
+
+                  }
                 }
               }
+
               const childHistories = await Promise.all(
                   childChats.map(chat => session.getChatHistory(chat.id)));
               childChats.forEach((chat, index) => {
