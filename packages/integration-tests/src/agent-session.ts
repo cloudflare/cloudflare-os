@@ -759,24 +759,17 @@ class WorkshopAgentSessionImpl implements WorkshopAgentSession {
 
   async settleChat(
       chatId: number, options: { stop?: boolean; timeoutMs: number }): Promise<void> {
-    await this.#readyForRead();
-    if (options.stop) {
-      await this.#workspace.stopAgent(chatId);
-    }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        this.#workspace.waitForAgent(chatId),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-              () => reject(new Error(`Waiting for chat #${chatId} to settle timed out`)),
-              options.timeoutMs);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
+    const deadline = Date.now() + options.timeoutMs;
+    const message = `Waiting for chat #${chatId} to settle timed out`;
+    await this.#beforeCancellationDeadline(async () => {
+      await this.#readyForRead();
+      if (options.stop) {
+        await this.#workspace.stopAgent(chatId);
+      }
+      await this.#workspace.waitForAgent(chatId);
+    }, deadline, message);
   }
+
 
 
   async waitForChatCostAccounting(

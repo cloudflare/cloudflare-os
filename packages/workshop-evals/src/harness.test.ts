@@ -682,7 +682,29 @@ it("treats failed subagent chat snapshots as infrastructure failures and preserv
         { model: MODEL, trial: 1 }, { signal: undefined, artifacts: {}, setArtifact: () => {} });
     expect(partialCostResult.usage.metadata?.observedCumulativeChatCostUsd).toBeUndefined();
     expect(partialCostResult.usage.metadata?.cumulativePromptTokens).toBe(2200);
+
+    // Child B sending a callback to Chat A after A's first settle must trigger a second settle pass.
+    let settleCallsForA = 0;
+    let chatALastActive = 1_500;
+    fakes.target.session.listChats = async () => [
+      { id: 1, title: "Parent", started: new Date(1_000), lastActive: new Date(2_000), mode: "auto" as const },
+      { id: 2, title: "Child A", started: new Date(1_100), lastActive: new Date(chatALastActive), mode: "auto" as const },
+      { id: 3, title: "Child B", started: new Date(1_200), lastActive: new Date(1_600), mode: "auto" as const },
+    ];
+    fakes.target.session.settleChat = async (chatId) => {
+      if (chatId === 2) {
+        settleCallsForA++;
+      } else if (chatId === 3 && chatALastActive === 1_500) {
+        chatALastActive = 1_900;
+      }
+    };
+    fakes.target.session.waitForChatCostAccounting = async () => ({ metadata: undefined, settled: true });
+    const recheckResult = await createWorkshopHarness(partialCostTask, ACCESS, IDENTITY).run(
+        { model: MODEL, trial: 1 }, { signal: undefined, artifacts: {}, setArtifact: () => {} });
+    expect(recheckResult.errors ?? []).toHaveLength(0);
+    expect(settleCallsForA).toBeGreaterThanOrEqual(2);
   } finally {
+
     fakes.target.session.runTurn = originalRunTurn;
     fakes.target.session.listChats = originalListChats;
     fakes.target.session.getChatHistory = originalGetChatHistory;

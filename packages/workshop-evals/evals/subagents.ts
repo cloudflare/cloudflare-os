@@ -642,30 +642,134 @@ export function verifyPeerHandoff(
   };
 }
 
+type FieldMatchCandidate = {
+  send: PeerEvent;
+  delivery: PeerEvent;
+  key: string;
+};
+
+function eligibleFieldMatches(
+    sends: readonly PeerEvent[],
+    deliveries: readonly PeerEvent[],
+    field: PeerFieldRequirement): FieldMatchCandidate[] {
+  const matches: FieldMatchCandidate[] = [];
+  for (const delivery of deliveries) {
+    if (!field.pattern.test(delivery.text)) continue;
+    if (delivery.sourceCode !== undefined && field.pattern.test(delivery.sourceCode)) continue;
+    for (const candidate of sends) {
+      if (candidate.timestampMs > delivery.timestampMs) continue;
+      const literalMatch = field.pattern.test(candidate.text);
+      const methodMatch = delivery.callbackMethodName !== undefined &&
+        (candidate.methodNames ?? []).includes(delivery.callbackMethodName);
+      if (!literalMatch && !methodMatch) continue;
+      const methodFilter = methodMatch ? delivery.callbackMethodName : undefined;
+      for (const key of sendKeysForMatch(candidate, methodFilter, undefined)) {
+        matches.push({ send: candidate, delivery, key });
+      }
+    }
+  }
+  return matches;
+}
+
 /**
- * Evaluate two directed hops from the same sender with disjoint outbound send invocations,
- * trying both evaluation orders so earlier/later delivery ordering never fails greedily.
+ * Evaluate two directed hops from the same sender with disjoint outbound send invocations via
+ * exact backtracking across all eligible per-field send assignments, so neither hop order nor
+ * greedy first-match claiming within a hop can reject a valid disjoint assignment.
  */
 export function verifyPeerHandoffPair(
     sender: SubagentLane,
     first: { recipient: SubagentLane; fields: readonly PeerFieldRequirement[] },
     second: { recipient: SubagentLane; fields: readonly PeerFieldRequirement[] },
     parentMessages: readonly AiChatMessage[]): [PeerHandoffEvidence, PeerHandoffEvidence] {
+  const sends = outboundPeerSends(sender);
+  const hops = [
+    { ...first, deliveries: inboundPeerDeliveries(first.recipient) },
+    { ...second, deliveries: inboundPeerDeliveries(second.recipient) },
+  ] as const;
+
+  const slots: Array<{
+    hopIdx: 0 | 1;
+    field: PeerFieldRequirement;
+    candidates: FieldMatchCandidate[];
+  }> = [];
+  for (const hopIdx of [0, 1] as const) {
+    for (const field of hops[hopIdx].fields) {
+      slots.push({
+        hopIdx,
+        field,
+        candidates: eligibleFieldMatches(sends, hops[hopIdx].deliveries, field),
+      });
+    }
+  }
+
+  // Exact backtracking: a send key may be reused across fields of the SAME hop, never across hops.
+  const keyOwner = new Map<string, 0 | 1>();
+  const keyRefCount = new Map<string, number>();
+  const chosen: Array<FieldMatchCandidate | undefined> = Array.from({ length: slots.length });
+
+  const search = (idx: number, requireDirect: boolean): boolean => {
+    if (idx === slots.length) return true;
+    const slot = slots[idx]!;
+    for (const candidate of slot.candidates) {
+      const owner = keyOwner.get(candidate.key);
+      if (owner !== undefined && owner !== slot.hopIdx) continue;
+      if (requireDirect &&
+          parentRelayedBefore(parentMessages, slot.field.pattern, candidate.delivery.timestampMs)) {
+        continue;
+      }
+      keyOwner.set(candidate.key, slot.hopIdx);
+      keyRefCount.set(candidate.key, (keyRefCount.get(candidate.key) ?? 0) + 1);
+      chosen[idx] = candidate;
+      if (search(idx + 1, requireDirect)) return true;
+      const remaining = (keyRefCount.get(candidate.key) ?? 1) - 1;
+      if (remaining === 0) {
+        keyRefCount.delete(candidate.key);
+        keyOwner.delete(candidate.key);
+      } else {
+        keyRefCount.set(candidate.key, remaining);
+      }
+      chosen[idx] = undefined;
+    }
+    return false;
+  };
+
+  if (search(0, true) || search(0, false)) {
+    const buildEvidence = (hopIdx: 0 | 1): PeerHandoffEvidence => {
+      let earliestSentMs: number | null = null;
+      let latestDeliveredMs: number | null = null;
+      let relayedByParent = false;
+      slots.forEach((slot, i) => {
+        if (slot.hopIdx !== hopIdx) return;
+        const picked = chosen[i]!;
+        earliestSentMs = earliestSentMs === null
+          ? picked.send.timestampMs
+          : Math.min(earliestSentMs, picked.send.timestampMs);
+        latestDeliveredMs = latestDeliveredMs === null
+          ? picked.delivery.timestampMs
+          : Math.max(latestDeliveredMs, picked.delivery.timestampMs);
+        if (parentRelayedBefore(parentMessages, slot.field.pattern, picked.delivery.timestampMs)) {
+          relayedByParent = true;
+        }
+      });
+      return {
+        ok: !relayedByParent,
+        sentMs: earliestSentMs,
+        deliveredMs: latestDeliveredMs,
+        missingFields: [],
+        relayedByParent,
+      };
+    };
+    return [buildEvidence(0), buildEvidence(1)];
+  }
+
   const forwardClaimed = new Set<string>();
   const firstFwd = verifyPeerHandoff(
       sender, first.recipient, first.fields, parentMessages, forwardClaimed);
   const secondFwd = verifyPeerHandoff(
       sender, second.recipient, second.fields, parentMessages, forwardClaimed);
-  if (firstFwd.ok && secondFwd.ok) return [firstFwd, secondFwd];
-
-  const reverseClaimed = new Set<string>();
-  const secondRev = verifyPeerHandoff(
-      sender, second.recipient, second.fields, parentMessages, reverseClaimed);
-  const firstRev = verifyPeerHandoff(
-      sender, first.recipient, first.fields, parentMessages, reverseClaimed);
-  if (firstRev.ok && secondRev.ok) return [firstRev, secondRev];
   return [firstFwd, secondFwd];
 }
+
 
 
 

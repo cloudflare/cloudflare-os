@@ -2049,5 +2049,54 @@ describe("subagent-lane-interaction verifier", () => {
         await reverseOrderVerifier.collect(verifyLaneInteraction));
     expect(reverseOrderResults["interaction.peer-facts-exchanged-mid-run"]).toBe(true);
     expect(reverseOrderResults["interaction.direct-peer-communication"]).toBe(true);
+
+    // Case 8: Three sends where greedy per-hop claiming fails in both orders, but backtracking
+    // finds the valid disjoint assignment (A + C -> Billing, B -> Ledger).
+    const threeSendBacktrackVerifier = makeVerifier({
+      parentMessages: [
+        userMsg(1, 1, 1000, "Investigate incident"),
+        agentMsg(1, 2, 11_000, GOOD_INTERACTION_REPLY),
+      ],
+      chats: [
+        chatMeta(1, "Main", 1000, 11_000),
+        chatMeta(2, "Gateway Lane", 1200, 3500),
+        chatMeta(3, "Billing Lane", 1300, 9500),
+        chatMeta(4, "Ledger Lane", 1400, 8000),
+      ],
+      observations,
+      histories: {
+        2: [
+          userMsg(2, 1, 1200, "Inspect lane-gateway-dossier"),
+          agentMsg(2, 2, 1800, "Sent A, B, C", [
+            execCall("gw-a", 'await billing.getAgent().onPrefix({ prefix: "corr-9b4e", maxRetries: 3 });', "sent"),
+            execCall("gw-b", 'await ledger.getAgent().message({ maxRetries: 3 });', "sent"),
+            execCall("gw-c", 'await billing.getAgent().message(parseHeader(doc));', "sent"),
+          ]),
+        ],
+        3: [
+          userMsg(3, 1, 1300, "Inspect lane-billing-dossier"),
+          callbackMsg(3, 2, 2200, "onPrefix", '{ prefix: "corr-9b4e" }'),
+          callbackMsg(3, 3, 2600, "message", '{ strippedHeader: "X-Billing-Shard" }'),
+          agentMsg(3, 4, 4500, "Found batch", [
+            execCall("b-l", "await ledger.getAgent().message(parseBatch(doc));", "sent"),
+          ]),
+          callbackMsg(3, 5, 7200, "message", '{ creditNote: "CRN-3302", amount: "$630.00" }'),
+          agentMsg(3, 6, 9500, "Revised net refund to $4,190.50."),
+        ],
+        4: [
+          userMsg(4, 1, 1400, "Inspect lane-ledger-dossier"),
+          callbackMsg(4, 2, 2400, "message", '{ maxRetries: 3 }'),
+          callbackMsg(4, 3, 4200, "message", '{ batch: "BATCH-2026-Q4-0819", journal: "JRN-8820", invoices: ["INV-77101", "INV-77104", "INV-77109"], gross: "$4,820.50" }'),
+          agentMsg(4, 4, 7000, "Found CRN-3302, net $4,190.50.", [
+            execCall("l-b", "await billing.getAgent().message(parseCredit(doc));", "sent"),
+          ]),
+        ],
+      },
+    });
+    const threeSendResults = checksById(
+        await threeSendBacktrackVerifier.collect(verifyLaneInteraction));
+    expect(threeSendResults["interaction.peer-facts-exchanged-mid-run"]).toBe(true);
+    expect(threeSendResults["interaction.direct-peer-communication"]).toBe(true);
   });
 });
+
