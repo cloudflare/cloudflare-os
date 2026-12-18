@@ -827,6 +827,21 @@ const longHistory: Scenario = {
   script: when('onSend', turn(say(agent({ text: 'Noted. That makes sixty-one.' })))),
 }
 
+const collaborator: Scenario = {
+  id: 'collaborator',
+  title: 'Someone else writes',
+  description:
+    'A long conversation shared with Grace. Scroll up into it: after a few seconds Grace sends a message and the agent answers her, ' +
+    'and the place you are reading stays where it is. Send a message of your own from up there and you are taken to it.',
+  owner: { type: 'user', id: 'grace@example.com', name: 'Grace Hopper' },
+  history: history(longRounds.flat()),
+  script: [
+    { message: user('Can we move the start date to February?', { author: { type: 'user', id: 'grace@example.com', name: 'Grace Hopper' } }), delay: 6000 },
+    ...turn(say(agent({ text: 'Done: the start date is February now.' }))),
+    ...when('onSend', turn(say(agent({ text: 'Noted.' })))),
+  ],
+}
+
 const agents: Scenario = {
   id: 'agents',
   title: 'Support agents',
@@ -1417,6 +1432,7 @@ export const SCENARIOS: Scenario[] = [
   untrustedContent,
   steerSlash,
   longHistory,
+  collaborator,
   agents,
   team,
 ]

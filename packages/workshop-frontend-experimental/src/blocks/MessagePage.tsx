@@ -13,10 +13,12 @@ export type MessageListPage = { id: number; items: MessageListItem[] }
 
 /** A measured page remains a spacer outside the viewport's buffer. Interactive state belongs to
  * the caller, keyed by message ID, so it survives a page being unmounted. */
-export const MessagePage = memo(function MessagePage({ page, scrollRef, onLayout }: {
+export const MessagePage = memo(function MessagePage({ page, scrollRef, onLayout, latest }: {
   page: MessageListPage
   scrollRef: RefObject<HTMLElement | null>
   onLayout: () => void
+  /** The conversation's newest page, which stays mounted: what the viewer sends joins it, and is scrolled to there. */
+  latest?: boolean
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState<number>()
@@ -24,7 +26,7 @@ export const MessagePage = memo(function MessagePage({ page, scrollRef, onLayout
   const [focused, setFocused] = useState(false)
   // New fetched pages get measured once before becoming spacers. Only fetched history contributes
   // to the scrollbar; reaching the oldest page while a fetch is pending naturally stops scrolling.
-  const mounted = visible || focused || height === undefined
+  const mounted = visible || focused || height === undefined || Boolean(latest)
 
   useEffect(() => {
     // The last of what it is told at once: the first is where it was before, where it left and came back in a moment.

@@ -469,7 +469,9 @@ export const MessageBubble = ({ role, children, media, view, bleed, joins, copyT
             'arrives-inline flex items-center pe-0.5 pt-1 transition-opacity motion-reduce:transition-none',
             open || tapped
               ? 'opacity-100'
-              : 'opacity-0 hover:opacity-100 group-hover/message:opacity-100 has-[:focus-visible]:opacity-100 has-data-popup-open:opacity-100 pointer-coarse:opacity-0',
+              // On a touch screen, until the message is tapped, it cannot be tapped either: unseen, a tap beside
+              // the message would land on one of them.
+              : 'opacity-0 hover:opacity-100 group-hover/message:opacity-100 has-[:focus-visible]:opacity-100 has-data-popup-open:opacity-100 pointer-coarse:opacity-0 pointer-coarse:pointer-events-none',
           )}
         >
           {actions}

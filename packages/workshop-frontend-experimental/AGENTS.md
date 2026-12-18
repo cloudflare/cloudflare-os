@@ -308,8 +308,9 @@ line then leaves. Its heights are grid rows, never measured, so closing cannot m
 joins the message's bubble run with the same 2px spacing and meeting corners, and the message does not tuck into
 the one above while its trace is between them. The trace opens and closes on the same stages, with its padding
 inside what is clipped, so that nothing is there that goes at the end, and keeps the reader's place as it does
-(`MessageScroll.keepPlace`): at the end of the conversation that follows it, and elsewhere, if what it moves is
-what the reader can see or is beyond, the view goes with it, so that the message stays where it was looked at.
+(`MessageScroll.keepPlace`): where it starts above what the reader can see, the view goes with what it moves,
+so that stays where it was looked at; where it starts in view, it opens downwards under the summary that was
+clicked, which stays put.
 The mascot's room is always kept, so its coming and going moves nothing.
 
 A turn is everything from one prompt to the next. What a turn produced (an output, a hook) or is

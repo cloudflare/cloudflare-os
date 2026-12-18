@@ -95,8 +95,6 @@ export const LiveTurn = ({
   // is under the turn (a card waiting on the user) would drop by all of them at once: the room the
   // reply adds opens on the arrival clock instead, as a row's does, while the reply lays out and goes
   // on streaming as it is. Only what the turn grew by opens: the mascot's row it replaces gave some back.
-  // On the turn, not the reply: the reply may become a row of the conversation before its room has
-  // opened, and the room still owed then has to go on opening rather than all at once.
   const stage = useRef<HTMLDivElement>(null)
   const stageHeight = useRef(0)
   useLayoutEffect(() => {
@@ -121,10 +119,13 @@ export const LiveTurn = ({
     for (const running of element.getAnimations()) {
       if (running instanceof CSSTransition && running.transitionProperty === 'margin-bottom') running.finish()
     }
-    element.animate(
+    const opening = element.animate(
       [{ offset: 0, marginBottom: `${-grew}px`, clipPath: `inset(0 0 ${grew}px 0)` }, { offset: 1, clipPath: 'inset(0 0 0 0)' }],
       arrival(),
     )
+    // A reply done before its room has opened becomes a row of the conversation as tall as it is: what
+    // is under the turn goes the rest of the way at once, rather than staying up over the reply.
+    return () => opening.finish()
   }, [hasDraft])
 
   const stageEmpty =

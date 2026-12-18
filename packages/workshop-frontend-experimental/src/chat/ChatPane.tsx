@@ -297,6 +297,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     if (prevThinkingDisplay.current === thinkingDisplay) return
     prevThinkingDisplay.current = thinkingDisplay
     disclosure.clear(traceKeysRef.current())
+    setLiveThinking(undefined)
   }, [thinkingDisplay, disclosure])
   const working = chat.status === 'ready' && chat.activity !== undefined
   const livePanelId = useId()
@@ -684,14 +685,16 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   // What a view in an answer suggested, once the viewer clicked Send under it: a message of their
   // own, as from the composer, leaving the draft as it is.
   const sendSuggestion = useHandler(async (message: string) => {
-    list.current?.scrollToLatest()
     if (chat.status !== 'ready') return false
     if (model.status !== 'ready') {
       setProblem(describeModelProblem(model))
       return false
     }
     setProblem(undefined)
-    return actions.send(message, model.id)
+    list.current?.scrollToLatest()
+    const sent = await actions.send(message, model.id)
+    if (!sent) list.current?.forgetLatest()
+    return sent
   })
 
   // What the workspace says of a skill or command a message was sent with, while it still offers
@@ -838,7 +841,9 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     const { text: written, capsules } = withCapsules(words, given)
     // What the viewer was looking at goes with the words, where its pill was left on; a skill goes without.
     const spendOffers = offersUpToNow()
+    list.current?.scrollToLatest()
     const sent = await actions.send(request ?? written, model.id, uploads?.attachable(files) ?? files, capsules.length ? capsules : undefined, formats, focus && !request ? messageFocusOf(focus) : undefined)
+    if (!sent) list.current?.forgetLatest()
     if (sent && !request) spendOffers()
     // Unless another format has been chosen to start with meanwhile.
     if (sent) setStartsWith((current) => (current === asked ? undefined : current))

@@ -77,3 +77,29 @@ describe('traceSummary', () => {
     ])).toBe('Read a.ts, searched src, and 2 more')
   })
 })
+
+describe('traceSummary of failed calls and look-alike files', () => {
+  const failedCall = (label: string): ToolStepEntry => ({ type: 'call', key: `f:${label}`, icon: 'file', label, sections: [], error: 'File not found' })
+
+  it('says a call failed, rather than that it was done', () => {
+    expect(traceSummary([failedCall('Edited src/settings.ts')])).toBe('Edited src/settings.ts · failed')
+    expect(traceSummary([call('Read src/layout.tsx'), failedCall('Edited src/settings.ts')])).toBe('Read layout.tsx · 1 step failed')
+    expect(traceSummary([failedCall('Edited a.ts'), failedCall('Edited b.ts')])).toBe('2 steps failed')
+  })
+
+  it('keeps saying some failed when there is more than it names', () => {
+    expect(traceSummary([
+      call('Read a.ts'),
+      call('Wrote b.ts'),
+      call('Ran code', 'terminal'),
+      call('Fetched example.com', 'globe'),
+      failedCall('Edited c.ts'),
+    ])).toBe('Read a.ts, wrote b.ts, and 2 more · 1 step failed')
+  })
+
+  it('counts two files that shorten to the same name as two', () => {
+    expect(traceSummary([call('Read src/index.ts'), call('Read test/index.ts')])).toBe('Read 2 files')
+    expect(traceSummary([call('Read src/index.ts'), call('Read src/index.ts')])).toBe('Read index.ts')
+    expect(traceSummary([call('Edited src/index.ts'), call('Edited test/index.ts'), call('Ran code', 'terminal')])).toBe('Edited 2 files and ran code')
+  })
+})

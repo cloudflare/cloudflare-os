@@ -3,11 +3,11 @@
 // the conversation and becomes a row of it changes places without leaving or arriving, which takes
 // layout and the rows' own animations.
 
-import { act, useState } from 'react'
+import { act, createRef, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { LiveRows } from './LiveRows'
-import { MessageList } from './MessageList'
+import { MessageList, type MessageListHandle } from './MessageList'
 import '@/styles.css'
 
 let container: HTMLDivElement
@@ -65,18 +65,22 @@ it('has a card under the conversation change places with its row in it, at once'
 })
 
 it('slides a card under the conversation down past the steps a reply brings with it', () => {
-  const live = (
-    <LiveRows>
-      <LiveRows.Row key="output:1" id="output:1">{card}</LiveRows.Row>
-    </LiveRows>
+  // The reply's steps show in the live output, above the card, until the reply takes them over.
+  const live = (steps: boolean) => (
+    <>
+      {steps && <div style={{ height: 40 }} />}
+      <LiveRows>
+        <LiveRows.Row key="output:1" id="output:1">{card}</LiveRows.Row>
+      </LiveRows>
+    </>
   )
-  act(() => root.render(<MessageList messages={[row('user:1', 1)]}>{live}</MessageList>))
+  act(() => root.render(<MessageList messages={[row('user:1', 1)]}>{live(true)}</MessageList>))
   const under = container.querySelector<HTMLElement>('[data-live-row="output:1"]')!
   expect(under.getAnimations()).toEqual([])
 
-  // The reply's steps were showing below the card until now, so the reply's row opens from their height.
+  // The reply's row opens from what the live output gave up, and the card moves down past it on the same clock.
   const reply = { id: 'assistant:2', sequence: 2, content: <div><div data-shown-already="" style={{ height: 40 }} /><p style={{ height: 60 }}>Done.</p></div> }
-  act(() => root.render(<MessageList messages={[row('user:1', 1), reply]}>{live}</MessageList>))
+  act(() => root.render(<MessageList messages={[row('user:1', 1), reply]}>{live(false)}</MessageList>))
   const slides = under.getAnimations().flatMap((animation) => (animation.effect as KeyframeEffect).getKeyframes()).map(({ transform }) => transform)
   expect(slides).toEqual(['translateY(-40px)', 'none'])
 })
@@ -143,9 +147,11 @@ it('leaves the view where it was let go of when what grows there was not opened'
 })
 
 it('scrolls a newly sent user message to the top and does not auto-follow streaming growth', async () => {
-  act(() => root.render(<MessageList messages={long}><div style={{ height: 40 }}>idle</div></MessageList>))
+  const list = createRef<MessageListHandle>()
+  act(() => root.render(<MessageList ref={list} messages={long}><div style={{ height: 40 }}>idle</div></MessageList>))
   const sent = [...long, userRow('user:sent', 30)]
-  act(() => root.render(<MessageList messages={sent}><div style={{ height: 40 }}>working</div></MessageList>))
+  list.current!.scrollToLatest()
+  act(() => root.render(<MessageList ref={list} messages={sent}><div style={{ height: 40 }}>working</div></MessageList>))
   await vi.waitFor(() => {
     const top = anchor('user:sent').getBoundingClientRect().top - scroller().getBoundingClientRect().top
     expect(Math.abs(top - 12)).toBeLessThanOrEqual(2)

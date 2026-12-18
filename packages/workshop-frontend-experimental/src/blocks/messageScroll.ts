@@ -3,9 +3,9 @@ import { createContext } from 'react'
 /** What the message list lets what is in it ask of the view. */
 export type MessageScroll = {
   /**
-   * The height of something at `at` has changed by `change`: keeps the reader's place. At the end of the
-   * conversation that is following it; elsewhere, if what `at` pushed was what the reader can see or is
-   * beyond it, the view goes with it, so that it stays where it was looked at.
+   * The height of something at `at` has changed by `change`: keeps the reader's place. Where `at` starts
+   * above what the reader can see, the view goes with what it pushed, so that stays where it was looked
+   * at; where it starts in view, it opens downwards under what opened it.
    */
   keepPlace: (change: number, at: Element) => void
 }

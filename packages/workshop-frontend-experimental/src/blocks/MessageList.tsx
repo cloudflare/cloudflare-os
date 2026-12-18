@@ -30,7 +30,13 @@ export type MessageListHandle = {
    * it for the assistant's reply to unfold without auto-scrolling).
    */
   scrollToLatest: () => void
+  /** The message marked by `scrollToLatest` was not sent after all. */
+  forgetLatest: () => void
 }
+
+// How long a message the viewer sent may take to come back as a row of the conversation and still be
+// scrolled to: one that comes later is not taken for it.
+const SEND_WINDOW_MS = 30_000
 
 /**
  * Lets a row arrive: it opens from nothing to its height, pushing what is below it down
@@ -38,17 +44,23 @@ export type MessageListHandle = {
  * that takes. Done on the element rather than through React: it is a one-off for that element,
  * which a row mounted again later (the pages are virtual) must not repeat.
  */
-const markArriving = (row: Element, under?: Element | null) => {
+const markArriving = (row: Element, under?: Element | null, gaveUp?: number) => {
   // Measured before the row is marked: what is in it may start out placed differently as it
   // animates in (a message draws up to the one it joins), and the row has to open to the height it
   // will end at, or it would jump to it when the animation was over.
   const { height } = row.getBoundingClientRect()
   // What in it was on screen already, elsewhere (a reply's steps and/or live-streamed prose), is not
   // made room for again: the row opens from there.
-  const already = [...row.querySelectorAll('[data-shown-already]')].reduce(
+  const shownAlready = [...row.querySelectorAll('[data-shown-already]')].reduce(
     (sum, element) => sum + element.getBoundingClientRect().height,
     0,
   )
+  // Where it takes over from the live output, it opens from what that gave up as it came, less the gap
+  // the row brings above it, which is what was on screen of it: no more (its actions under a reply were
+  // not there yet), and no less (the live output may have kept their room).
+  const gap = row.parentElement ? Number.parseFloat(getComputedStyle(row.parentElement).rowGap) || 0 : 0
+  const already =
+    shownAlready > 0 && gaveUp !== undefined ? Math.min(height, Math.max(0, gaveUp - gap)) : shownAlready
   row.setAttribute('data-arriving', '')
   if (!isMotionOff() && Math.abs(height - already) >= 1) {
     // A row of no height would still be given the list's `gap-2`, so it starts by taking that back.
@@ -74,11 +86,16 @@ const markArriving = (row: Element, under?: Element | null) => {
 /** A chat-specific, page-windowed list. Fetching and durable message state belong to the caller. */
 export const MessageList = ({ messages, children, history, streaming, ref }: MessageListProps) => {
   const { scrollRef, contentRef, atBottom, scrollToBottom, pinTurnTop, reconcile, revealLiveDisclosure, keepPlace } = useMessageScroll()
-  const pendingPin = useRef(false)
+  // When the viewer last sent a message, until it is the conversation's: only theirs is scrolled to, never
+  // a message someone else sent while they were reading.
+  const pendingPin = useRef<number | undefined>(undefined)
   const pinnedOnStart = useRef<string | number | undefined>(undefined)
   useImperativeHandle(ref, () => ({
     scrollToLatest: () => {
-      pendingPin.current = true
+      pendingPin.current = performance.now()
+    },
+    forgetLatest: () => {
+      pendingPin.current = undefined
     },
   }), [])
   const scroll = useMemo(() => ({ keepPlace }), [keepPlace])
@@ -98,13 +115,34 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
   // Rows that join the end of the conversation while it is open are marked as arriving, for the
   // blocks in them that animate in. Before paint, so a row is never seen at rest first.
   const shown = useRef<{ ids: Set<string | number>; last: number }>(undefined)
+  // What was there when the list was first shown: the conversation as it was found.
+  const found = useRef<Set<string | number>>(undefined)
   const liveRef = useRef<HTMLDivElement>(null)
+  // The live output's height as last laid out, so that a change can tell what it gave up.
+  const liveHeight = useRef(0)
+  useLayoutEffect(() => {
+    const live = liveRef.current!
+    const measure = () => {
+      liveHeight.current = live.getBoundingClientRect().height
+    }
+    measure()
+    const watch = new ResizeObserver(measure)
+    watch.observe(live)
+    return () => watch.disconnect()
+  }, [])
   useLayoutEffect(() => {
     const before = shown.current
     shown.current = { ids: new Set(messages.map(({ id }) => id)), last: messages.at(-1)?.sequence ?? -Infinity }
     // What is there when the list is first shown is the conversation as it was found.
-    if (!before) return
+    if (!before) {
+      found.current = shown.current.ids
+      return
+    }
     let pinId: string | undefined
+    // What the live output gave up in this change, for the row that took over from it.
+    const liveNow = liveRef.current?.getBoundingClientRect().height ?? 0
+    let gaveUp: number | undefined = liveHeight.current - liveNow
+    liveHeight.current = liveNow
     for (const { id, sequence } of messages) {
       // Earlier history paged in, or a row that took its place among older ones, has not just arrived.
       if (before.ids.has(id) || sequence < before.last) continue
@@ -117,12 +155,15 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
       }
       const row = contentRef.current?.querySelector(`[data-message-anchor="${CSS.escape(String(id))}"]`)
       if (row) {
-        markArriving(row, liveRef.current)
-        if (pendingPin.current || row.querySelector('[data-role="user"]')) pinId = String(id)
+        const tookOver = row.querySelector('[data-shown-already]') !== null
+        markArriving(row, liveRef.current, tookOver ? gaveUp : undefined)
+        if (tookOver) gaveUp = undefined
+        const sent = pendingPin.current !== undefined && performance.now() - pendingPin.current < SEND_WINDOW_MS
+        if (sent && row.querySelector('[data-role="user"]')) pinId = String(id)
       }
     }
     if (pinId !== undefined) {
-      pendingPin.current = false
+      pendingPin.current = undefined
       pinnedOnStart.current = pinId
       pinTurnTop(pinId)
     }
@@ -133,7 +174,9 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
   useLayoutEffect(() => {
     if (!streaming) return
     const last = messages.at(-1)
-    if (!last || pinnedOnStart.current === String(last.id)) return
+    // Only a prompt that was there when the chat was opened: one that came while it was open is pinned as
+    // it came, if the viewer sent it, and someone else's is left where it is.
+    if (!last || pinnedOnStart.current === String(last.id) || !found.current?.has(last.id)) return
     const row = contentRef.current?.querySelector(`[data-message-anchor="${CSS.escape(String(last.id))}"]`)
     if (!row?.querySelector('[data-role="user"]')) return
     pinnedOnStart.current = String(last.id)
@@ -196,7 +239,7 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
             )}
           </div>
           <MessageScrollContext value={scroll}>
-            {pages.map((page) => <MessagePage key={page.id} page={page} scrollRef={scrollRef} onLayout={reconcile} />)}
+            {pages.map((page, index) => <MessagePage key={page.id} page={page} scrollRef={scrollRef} onLayout={reconcile} latest={index === pages.length - 1} />)}
           </MessageScrollContext>
           <div ref={liveRef} data-message-anchor="live" className="flex flex-col gap-2" onClickCapture={onLivePress}>{children}</div>
         </div>

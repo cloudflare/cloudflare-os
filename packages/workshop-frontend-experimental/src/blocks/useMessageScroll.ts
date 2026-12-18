@@ -226,7 +226,7 @@ export const useMessageScroll = () => {
     requestAnimationFrame(() => {
       const el = scrollRef.current
       const inner = contentRef.current
-      if (!el || !inner) return
+      if (!el || !inner || performance.now() >= followDisclosureUntil.current) return
       el.scrollTo({
         top: Math.max(el.scrollTop, endTop(el, inner)),
         behavior: reducedMotion ? 'instant' : 'smooth',
@@ -238,8 +238,10 @@ export const useMessageScroll = () => {
   const keepPlace = useCallback((change: number, at: Element) => {
     const scroll = scrollRef.current
     if (!scroll) return
-    // What is below `at` moved by `change`: for a reader looking at it, or past it, the view goes with it.
-    if (at.getBoundingClientRect().top < scroll.getBoundingClientRect().bottom) {
+    // What is below `at` moved by `change`. Only where `at` starts above what can be seen is the reader
+    // looking past it, and the view goes with it. Where it starts in view, it opened under what was
+    // clicked to open it (a trace's summary), which stays where it is as what is under it moves down.
+    if (at.getBoundingClientRect().top < scroll.getBoundingClientRect().top + headerInset(scroll)) {
       scroll.scrollTop += change
       capture()
     }
@@ -251,15 +253,15 @@ export const useMessageScroll = () => {
     // Place already-loaded history at the end before the first paint.
     scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight
     capture()
+    // The reader moving the view themselves: nothing is held or followed for them any more.
     const releasePin = () => {
       holdPin.current = false
+      followDisclosureUntil.current = 0
     }
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target instanceof HTMLElement ? event.target : undefined
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
-      if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {
-        holdPin.current = false
-      }
+      if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) releasePin()
     }
     scroll.addEventListener('scroll', capture, { passive: true })
     scroll.addEventListener('wheel', releasePin, { passive: true })

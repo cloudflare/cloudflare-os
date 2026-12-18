@@ -20,7 +20,10 @@ type ClauseKind =
   | 'received'
   | 'other'
 
-type Token = { kind: ClauseKind; target?: string }
+// `target` is what the summary names; `full` is what it stands for, so that two files that shorten to the
+// same name (`src/index.ts`, `test/index.ts`) are still counted as two.
+type Token = { kind: ClauseKind; target?: string; full?: string }
+type Target = { short: string; full: string }
 
 const MAX_TARGET = 28
 
@@ -58,9 +61,9 @@ const classify = (step: ToolStepEntry): Token | undefined => {
 
   const label = step.label.trim().replace(/…$/, '')
   let match: RegExpExecArray | null
-  if ((match = /^Read (.+)$/.exec(label))) return { kind: 'read', target: shortFile(match[1]!) }
-  if ((match = /^Wrote (.+)$/.exec(label))) return { kind: 'wrote', target: shortFile(match[1]!) }
-  if ((match = /^Edited (.+)$/.exec(label))) return { kind: 'edited', target: shortFile(match[1]!) }
+  if ((match = /^Read (.+)$/.exec(label))) return { kind: 'read', target: shortFile(match[1]!), full: match[1]!.trim() }
+  if ((match = /^Wrote (.+)$/.exec(label))) return { kind: 'wrote', target: shortFile(match[1]!), full: match[1]!.trim() }
+  if ((match = /^Edited (.+)$/.exec(label))) return { kind: 'edited', target: shortFile(match[1]!), full: match[1]!.trim() }
   if (/^Ran code$/i.test(label)) return { kind: 'code' }
   if ((match = /^Searched(?: (.+))?$/.exec(label))) return { kind: 'searched', target: match[1] ? trimTarget(match[1]) : undefined }
   if ((match = /^Fetched (.+)$/.exec(label))) return { kind: 'fetched', target: shortHost(match[1]!) }
@@ -82,26 +85,32 @@ const singleLabel = (step: ToolStepEntry): string => {
   if (step.type === 'writing') return 'Writing'
   const clean = step.label.trim().replace(/…$/, '')
   const fetched = /^Fetched (.+)$/.exec(clean)
-  if (fetched) return `Fetched ${shortHost(fetched[1]!)}`
-  return clean
+  const label = fetched ? `Fetched ${shortHost(fetched[1]!)}` : clean
+  // What a call was asked to do is its label, whether or not it was done.
+  return failed(step) ? `${label} · failed` : label
 }
+
+const failed = (step: ToolStepEntry) => step.type === 'call' && Boolean(step.error)
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
 
 const phraseFor = (
   kind: ClauseKind,
-  targets: string[],
+  targets: Target[],
   count: number,
   { soleGroup, hasFileRead }: { soleGroup: boolean; hasFileRead: boolean },
 ): string => {
-  const unique = [...new Set(targets)]
-  const first = unique[0]
+  const distinct = [...new Map(targets.map((target) => [target.full, target.short])).values()]
+  // Two of them that would be named alike are counted rather than named, as one name would stand for both.
+  const named = new Set(distinct).size === distinct.length
+  const unique = distinct
+  const first = named ? unique[0] : undefined
   switch (kind) {
     case 'thought':
       return 'thought'
     case 'read':
       if (unique.length === 1 && first) return `read ${first}`
-      if (soleGroup && unique.length === 2 && unique[0]!.length <= 16 && unique[1]!.length <= 16) {
+      if (named && soleGroup && unique.length === 2 && unique[0]!.length <= 16 && unique[1]!.length <= 16) {
         return `read ${unique[0]} and ${unique[1]}`
       }
       return `read ${plural(unique.length || count, 'file', 'files')}`
@@ -164,14 +173,23 @@ export const traceSummary = (steps: readonly ToolStepEntry[]): string => {
   if (relevant.length === 0) return ''
   if (relevant.length === 1) return singleLabel(relevant[0]!)
 
-  const tokens = relevant.map(classify).filter((token): token is Token => token !== undefined)
-  if (tokens.length === 0) return ''
+  // A call that failed did not do what its label says: it is not counted among what was done, and the
+  // summary says that some failed, however many other things it names.
+  const failures = relevant.filter(failed).length
+  const fails = plural(failures, 'step failed', 'steps failed')
+  const tokens = relevant.filter((step) => !failed(step)).map(classify).filter((token): token is Token => token !== undefined)
+  if (tokens.length === 0) return failures > 0 ? capitalize(fails) : ''
+  const done = summarize(tokens)
+  return failures > 0 ? `${done} · ${fails}` : done
+}
+
+const summarize = (tokens: Token[]): string => {
 
   // Filler thinking steps between tool calls add noise; keep thinking only if that's all it did.
   const concrete = tokens.filter(({ kind }) => kind !== 'thought')
   const kept = concrete.length > 0 ? concrete : tokens
 
-  const order: Array<{ key: string; kind: ClauseKind; targets: string[]; count: number }> = []
+  const order: Array<{ key: string; kind: ClauseKind; targets: Target[]; count: number }> = []
   const byKey = new Map<string, (typeof order)[number]>()
   for (const token of kept) {
     const key = token.kind === 'other' ? `other:${token.target ?? ''}` : token.kind
@@ -182,7 +200,7 @@ export const traceSummary = (steps: readonly ToolStepEntry[]): string => {
       order.push(bucket)
     }
     bucket.count += 1
-    if (token.target) bucket.targets.push(token.target)
+    if (token.target) bucket.targets.push({ short: token.target, full: token.full ?? token.target })
   }
 
   const hasFileRead = byKey.has('read')
