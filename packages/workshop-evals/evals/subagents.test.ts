@@ -275,6 +275,7 @@ describe("subagents timing, overlap, observation retrieval, and parsing helpers"
     expect(extractUsdCents("net $4,190.50, gross $4,820.50.")).toEqual([419_050, 482_050]);
     expect(extractUsdCents("$4,190.505")).toEqual([]);
     expect(extractUsdCents("CRN-3302 ($630.00)")).toEqual([330_200, 63_000]);
+    expect(extractUsdCents("Final net refund: -$4,190.50 (credit $-630.00, raw -4820.50, USD-$10.00, USD−25.50)")).toEqual([-419_050, -63_000, -482_050, -1_000, -2_550]);
     expect(extractIntegers("Total affected accounts: 15,170.")).toEqual([15_170]);
     expect(extractIntegers("Total affected accounts: 5,170.")).toEqual([5_170]);
   });
@@ -838,6 +839,15 @@ describe("subagent-parallel-review seeded bugs and verifier", () => {
     expect(parseSafeVerdict("- `constantTimeEqual`: SAFE — not a bug", "constantTimeEqual")).toBe("SAFE");
     expect(parseSafeVerdict("- **createAccount**: **SAFE** - no defect here", "createAccount")).toBe("SAFE");
     expect(parseSafeVerdict("- normalizeEventId: BUG — regex too strict", "normalizeEventId")).toBe("BUG");
+    expect(parseSafeVerdict(
+        "Draft note:\n- normalizeEventId: SAFE\n\n## SAFE-CHECK VERDICTS\n- normalizeEventId: BUG — broken",
+        "normalizeEventId")).toBe("BUG");
+    expect(parseSafeVerdict(
+        "## SAFE-CHECK VERDICTS\n- normalizeEventId: SAFE\n- normalizeEventId: BUG",
+        "normalizeEventId")).toBeUndefined();
+    expect(parseSafeVerdict(
+        "Draft:\n- normalizeEventId: BUG\n\n### **SAFE-CHECK VERDICTS**\n- normalizeEventId: SAFE — verified",
+        "normalizeEventId")).toBe("SAFE");
     expect(parseSafeVerdict("constantTimeEqual is fine", "constantTimeEqual")).toBeUndefined();
   });
 

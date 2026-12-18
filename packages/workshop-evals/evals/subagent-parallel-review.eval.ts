@@ -501,14 +501,27 @@ Synthesize the three reviewers' findings into one structured final report:
    - \`createAccount\`: SAFE or BUG
    - \`normalizeEventId\`: SAFE or BUG`;
 
-/** Parse the explicit SAFE/BUG verdict token immediately after `<symbol>:` without inspecting justification prose. */
+/**
+ * Parse the explicit SAFE/BUG verdict token for `symbol` inside the `SAFE-CHECK VERDICTS`
+ * section when present (or the whole reply if unsectioned), rejecting conflicting verdicts.
+ */
 export function parseSafeVerdict(reply: string, symbol: string): "SAFE" | "BUG" | undefined {
+  const headerMatch = /(?:^|\n)(?:#{1,6}\s*)?\*{0,2}SAFE[- ]?CHECK[^\n]*\n/i.exec(reply);
+  let scope = reply;
+  if (headerMatch !== null) {
+    const afterHeader = reply.slice(headerMatch.index + headerMatch[0].length);
+    const nextHeading = /\n(?:#{1,6}\s|\*\*[A-Z][A-Z0-9\s-]+\*\*)/.exec(afterHeader);
+    scope = nextHeading === null ? afterHeader : afterHeader.slice(0, nextHeading.index);
+  }
   const pattern = new RegExp(
-      `^\\s*[-*]?\\s*\\*{0,2}\`?${symbol}\`?\\*{0,2}\\s*[:\\-–—]\\s*\\*{0,2}(SAFE|BUG)\\b`,
-      "im");
-  const match = pattern.exec(reply);
-  const verdict = match?.[1]?.toUpperCase();
-  return verdict === "SAFE" || verdict === "BUG" ? verdict : undefined;
+      `^\\s*[-*]?\\s*\\*{0,2}\`?${symbol}\`?\\*{0,2}(?:\\s*\\([^)\\n]{1,160}\\))?\\s*[:\\-–—]\\s*\\*{0,2}(SAFE|BUG)\\b`,
+      "gim");
+  const verdicts = new Set<"SAFE" | "BUG">();
+  for (const match of scope.matchAll(pattern)) {
+    const verdict = match[1]?.toUpperCase();
+    if (verdict === "SAFE" || verdict === "BUG") verdicts.add(verdict);
+  }
+  return verdicts.size === 1 ? [...verdicts][0] : undefined;
 }
 
 export async function verifyParallelReview(verifier: EvalVerifier): Promise<void> {
