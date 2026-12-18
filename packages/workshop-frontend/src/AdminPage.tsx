@@ -15,6 +15,9 @@ import AdminFormatsPanel from './components/format/AdminFormatsPanel'
 import { AdminModelsPanel } from './features/ai-models/AdminModelsPanel'
 import { AdminUpdatesPanel } from './features/deployment-updates/AdminUpdatesPanel'
 import { AdminAuditPanel } from './features/admin-audit/AdminAuditPanel'
+import {
+  AdminWorkspacesPanel, NO_TRANSFER_OUTCOMES, transferDecided, type TransferOutcomes,
+} from './features/admin-workspaces/AdminWorkspacesPanel'
 import { auditFilterOf } from './features/admin-audit/auditFilter'
 import { auditSettingsOf, type AuditSettings } from './features/admin-audit/auditSettings'
 import { AdminReportsPanel } from './features/admin-reports/AdminReportsPanel'
@@ -130,6 +133,10 @@ export default function AdminPage() {
     latestReads<AdminSettingsView>((view) => setReportRetention(reportRetentionOf(view))))
   // The Reports tab's retention, null too while the user's `feedback-reports` flag is off.
   const reportsTab = useUiFeatureFlag('feedback-reports').enabled ? reportRetention : null
+
+  // What the Workspaces tab remembers of the transfers asked for through it, kept here so that
+  // checking the Audit tab, which unmounts it, does not lose it.
+  const [transferOutcomes, setTransferOutcomes] = useState<TransferOutcomes>(NO_TRANSFER_OUTCOMES)
 
   // The tab lives in the URL so the notice can link to one, and so do the Audit tab's filters and
   // the Reports tab's, with the report that is open; changing any of them stays on the same route,
@@ -532,6 +539,7 @@ export default function AdminPage() {
           { value: 'formats', label: 'Formats' },
           { value: 'models', label: 'Models' },
           { value: 'access', label: 'Access' },
+          { value: 'workspaces', label: 'Workspaces' },
           ...(auditSettings !== null ? [{ value: 'audit', label: 'Audit' }] : []),
           ...(reportsTab !== null ? [{ value: 'reports', label: 'Reports' }] : []),
           // Also listed while a requested Updates tab waits for the status, so it shows as selected.
@@ -558,6 +566,17 @@ export default function AdminPage() {
           )
       )}
 
+      {/* The deployment's workspaces, and their transfer to a new owner */}
+      {activeTab === 'workspaces' && (
+        <AdminWorkspacesPanel
+          admin={admin.api}
+          userId={isCurrentUserConfirmed ? currentUser?.id : undefined}
+          superAdmin={auditSettings?.superAdmin}
+          outcomes={transferOutcomes}
+          onOutcomesChange={setTransferOutcomes}
+        />
+      )}
+
       {/* Admin audit log, inspection access and retention */}
       {activeTab === 'audit' && auditSettings !== null && (
         <AdminAuditPanel
@@ -567,6 +586,8 @@ export default function AdminPage() {
           onSettingsChanged={() => reloadAuditSettings(() => admin.api.getSettings())}
           filter={auditFilter}
           onFilterChange={(filter) => void navigate({ to: '/admin', search: { tab: 'audit', ...filter }, replace: true })}
+          onRequestDecided={(approved) => setTransferOutcomes((held) => transferDecided(held, approved))}
+          decisionsSettled={transferOutcomes.settled}
         />
       )}
 
