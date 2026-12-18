@@ -10,7 +10,7 @@
     "test:run:browser": "vitest run -c vitest.browser.config.ts"
   },
   "dependencies": {
-    "@cloudflare/kumo": "^2.19.0",
+    "@cloudflare/kumo": "^2.20.0",
     "@codemirror/commands": "^6.11.2",
     "@codemirror/lang-cpp": "^6.0.3",
     "@codemirror/lang-css": "^6.3.1",
@@ -38,7 +38,7 @@
     "@lezer/highlight": "^1.2.5",
     "@phosphor-icons/react": "^2.1.10",
     "@tailwindcss/vite": "^4.3.5",
-    "@tanstack/react-router": "^1.170.46",
+    "@tanstack/react-router": "^1.171.0",
     "capnweb": "catalog:",
     "hash-wasm": "^4.13.0",
     "motion": "^14.14.0",
@@ -52,8 +52,8 @@
   },
   "devDependencies": {
     "@gadgets/scripts": "workspace:*",
-    "@tanstack/router-plugin": "^1.169.0",
-    "@types/react": "^19.3.0",
+    "@tanstack/router-plugin": "^1.170.1",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.2.0",
     "@vitest/browser-playwright": "catalog:",
