@@ -18,7 +18,14 @@ import type {
 } from "./chat-types";
 import { chatTimeInWindow } from "./chat-api";
 
-type ChatActionBase = { submittedAt: number };
+/**
+ * An approval's title and first line, written when the action is queued from what was read for it
+ * then, such as who is in the conversation. Applying the action never reads it. Absent from actions
+ * queued before it was kept, whose approvals were written already.
+ */
+export type ChatApproval = { title: string; summary: string };
+
+type ChatActionBase = { submittedAt: number; approval?: ChatApproval };
 
 export type ChatSendMessageAction = ChatActionBase & {
   type: "sendMessage";
@@ -60,6 +67,11 @@ export type ChatUpdateMessageAction = ChatActionBase & {
   spaceName?: string;
   /** The text this edit replaces, as the caller saw it; apply refuses if Chat's text has moved on. */
   previousText: string;
+  /**
+   * The queued write `previousText` was read from, when it was one: once applied, it is matched in
+   * the form Chat stored that write in. Absent when it was read from Google.
+   */
+  readFrom?: number;
   text: string;
 };
 
