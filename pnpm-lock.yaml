@@ -1946,6 +1946,9 @@ importers:
       jsonc-parser:
         specifier: ^3.3.1
         version: 3.3.1
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
       typescript6:
         specifier: 'catalog:'
         version: typescript@6.0.3
