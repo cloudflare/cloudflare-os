@@ -642,9 +642,15 @@ export class SharingManager {
   }): Promise<{ key: string; linkId: string }> {
     let fields = this.#grantFields(opts.grant);
     this.#requireCanShare(opts.caller);
+    let transfers = this.#transfers;
 
     let { key, hash } = await this.#mintKey();
     this.#requireShareLinksAllowed();
+    // The workspace may have changed hands while the key was minted, which revokes the links of
+    // a previous owner who goes: one of theirs that lands after it would outlive that.
+    if (this.#transfers !== transfers) {
+      throw new Error("This workspace has just changed owner. Try again.");
+    }
 
     // Looked up after the await, right before the write, so that concurrent calls cannot both
     // create the caller's default link: the later one becomes a copy of the earlier.
