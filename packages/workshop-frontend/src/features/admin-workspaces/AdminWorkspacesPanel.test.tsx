@@ -498,7 +498,7 @@ describe('AdminWorkspacesPanel', () => {
     expect(addToast).toHaveBeenLastCalledWith(expect.objectContaining({
       title: 'Approved: Launch tracker',
       description: 'It becomes alice@example.test’s once they open it and confirm their accounts, within ' +
-        '24 hours. It is not in their list until then, so send them its link.',
+        `24 hours. It is not in their list until then, so send them its link: ${window.location.origin}/workspace/ws-launch`,
     }))
   })
 
@@ -548,6 +548,69 @@ describe('AdminWorkspacesPanel', () => {
     expect(container.textContent).toContain('Transferred to alice@example.test')
     expect(buttons('Transfer Launch tracker')).toEqual([])
     expect(checkbox('Select Launch tracker').getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('names who the workspace is held for by the approval made last, not the request', async () => {
+    // Asked for first, approved second: the workspace is held for whoever was approved last.
+    await render(fakeAdmin([STANDUP], [
+      transferRequest({
+        id: 'request-2', workspaceId: STANDUP.id, state: 'approved',
+        requestedAt: new Date('2026-10-21T10:00:00Z'), resolvedAt: new Date('2026-10-21T10:05:00Z'),
+        transfer: { newOwner: 'bob@example.test', keepPreviousOwner: false, completed: false },
+      }),
+      transferRequest({
+        id: 'request-3', workspaceId: STANDUP.id, state: 'approved',
+        requestedAt: new Date('2026-10-21T10:01:00Z'), resolvedAt: new Date('2026-10-21T10:02:00Z'),
+        transfer: { newOwner: 'alice@example.test', keepPreviousOwner: false, completed: false },
+      }),
+    ]))
+
+    expect(container.textContent).toContain('Waiting for bob@example.test to open it')
+    expect(container.textContent).not.toContain('Waiting for alice@example.test')
+  })
+
+  it('gives the workspace’s address with the result of a transfer held for its new owner', async () => {
+    const admin = fakeAdmin([LAUNCH])
+    admin.requestOwnershipTransfer.mockResolvedValue(transferRequest({
+      state: 'approved', transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true, completed: false },
+    }))
+    await render(admin)
+    await click(button('Transfer Launch tracker'))
+    await ask('alice@example.test')
+
+    expect(card('Last transfer').textContent).toContain(`${window.location.origin}/workspace/ws-launch`)
+  })
+
+  it('shows transfers still being asked for when the tab comes back, and asks for no others until they end', async () => {
+    const admin = fakeAdmin([LAUNCH, STANDUP])
+    let answer!: (request: AdminContentRequest) => void
+    admin.requestOwnershipTransfer.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    // The admin page keeps what the tab remembers while another tab shows.
+    const Page = ({ shown }: { shown: boolean }) => {
+      const [outcomes, setOutcomes] = useState(NO_TRANSFER_OUTCOMES)
+      return shown
+        ? <AdminWorkspacesPanel admin={admin as unknown as RpcStub<AdminApi>} userId="bob@example.test" superAdmin
+            outcomes={outcomes} onOutcomesChange={setOutcomes} />
+        : null
+    }
+    await act(async () => root.render(<Page shown />))
+    await click(button('Transfer Launch tracker'))
+    await ask('alice@example.test')
+    await act(async () => root.render(<Page shown={false} />))
+    await act(async () => root.render(<Page shown />))
+
+    expect(container.textContent).toContain('Asking to transfer 1 workspace.')
+    expect(buttons('Transfer Standup notes')).toEqual([])
+    expect(button('Transfer ownership').disabled).toBe(true)
+    const listings = admin.listWorkspaces.mock.calls.length
+
+    await act(async () => answer(transferRequest({
+      state: 'approved', transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true, completed: true },
+    })))
+    // The tab that came back lists again and shows what came of it.
+    expect(admin.listWorkspaces.mock.calls.length).toBe(listings + 1)
+    expect(card('Last transfer').textContent).toContain('alice@example.test now owns it.')
+    expect(buttons('Transfer Standup notes')).toHaveLength(1)
   })
 
   it('lets any admin deny a pending transfer', async () => {

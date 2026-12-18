@@ -35,17 +35,19 @@ export const transferConsequences = (transfer: NonNullable<AdminContentRequest['
 
 /**
  * What an approved transfer came to, for whoever approved or requested it: the workspace changed
- * hands, or is held until its new owner opens it and is verified against its connections.
+ * hands, or is held until its new owner opens it and is verified against its connections. A held
+ * one gives the workspace's address, with no share key, for the admin to send its new owner:
+ * neither may have the workspace in a list to copy it from.
  * Undefined for a request that is not an approved transfer the workspace has answered.
  */
-export const transferOutcome = ({ state, transfer }: AdminContentRequest): string | undefined =>
+export const transferOutcome = ({ state, transfer, workspaceId }: AdminContentRequest): string | undefined =>
   state !== 'approved' || transfer?.completed === undefined
     ? undefined
     : transfer.completed
       ? `${transfer.newOwner} now owns it.`
       : `It becomes ${transfer.newOwner}’s once they open it and confirm their accounts, within ` +
         `${ADMIN_TRANSFER_LIFETIME_SECONDS / 3600} hours. It is not in their list until then, so ` +
-        'send them its link.'
+        `send them its link: ${window.location.origin}/workspace/${workspaceId}`
 
 /**
  * Approve and Deny for a pending request to read a workspace's content without its owner, or to
