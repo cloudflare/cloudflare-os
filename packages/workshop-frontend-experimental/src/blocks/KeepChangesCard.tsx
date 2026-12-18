@@ -70,7 +70,7 @@ export type KeepChangesCardProps = {
   onToggle: () => void
   /**
    * Keeps them, and has the chat keep what it changes from now on without asking: offered under
-   * the question as "Keep, and don’t ask again", which does both at once, as Auto is as easily
+   * the question as "Keep, and let the agent act on its own", which does both at once, as Auto is as easily
    * switched back in the composer's menu. Left out where the chat keeps its changes already, or
    * may not.
    */
@@ -294,11 +294,11 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
                   <Button
                     variant="ghost"
                     className="mt-1.5 h-7 w-fit rounded-full px-3 text-sm font-normal text-kumo-subtle ring-1 ring-kumo-line not-data-disabled:hover:bg-kumo-tint not-data-disabled:hover:text-kumo-default"
-                    title={waits ?? 'Turns on Auto for this chat: the agent changes gadgets and acts for you without asking, except where your organization requires it. Switch back under Changes in the composer.'}
+                    title={waits ?? 'Turns on Auto for this chat: from now on the agent keeps its changes to gadgets and takes actions for you without asking, except where your organization requires it. Switch back under Changes in the composer.'}
                     disabled={pending || waits !== undefined}
                     onClick={() => answer('keep', onKeepAlways)}
                   >
-                    {onDeny ? 'Approve, and don’t ask again' : 'Keep, and don’t ask again'}
+                    {onDeny ? 'Approve, and let the agent act on its own' : 'Keep, and let the agent act on its own'}
                   </Button>
                 )}
               </div>

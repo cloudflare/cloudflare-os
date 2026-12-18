@@ -343,7 +343,7 @@ written, plain and tested), opened beside the chat from its row, and what else t
 bring in (`chat/keepChanges.ts`, plain and tested), each gadget named and drawn as the workspace
 has it (`useGadgetTitles`) where the conversation does not. Keep waits while edits typed beside the
 chat are on their way (`KeepAsk.sending`), as it would leave them out (as do Deny and "Keep, and
-don’t ask again", which keep too), and brings in what was kept
+let the agent act on its own", which keep too), and brings in what was kept
 elsewhere first where that has moved on, unless that leaves conflicts. Each keep is marked in the
 conversation, as a discard is, naming what it kept where the conversation made it ("You kept
 changes to “Tip Jar”", or how many apps).
@@ -371,13 +371,14 @@ card draws what was answered, as it closes too. An action decided after its turn
 say stays among the turn's cards where it waited (`toChatFeed`), rather than moving up out of them,
 and what its answer takes off its card (the buttons, the notes) folds shut.
 
-In Review, the question has "Keep, and don’t ask again" under it ("Approve, and don’t ask again"
-where it asks about actions), a button of its own on its
+In Review, the question has "Keep, and let the agent act on its own" under it ("Approve, and let
+the agent act on its own" where it asks about actions), a button of its own on its
 own line (an outlined pill, its words alone: an icon on it read as decoration), quieter than the answers, which does both at once,
-with no second question. It says what changes as the familiar answer to a permission prompt, short enough for a pill, not as
-a mode's name: "switch to Auto" was read as the model, "auto-keep" left a business user to work out
-what goes ahead, and "let the agent go ahead without asking" was too long; its tooltip says what the
-agent then does, names Auto and where to switch back. As part of the line of notes it was not seen as a button
+with no second question. It says what changes as what the agent does from now on, short enough for a pill, and "act" takes
+in both its changes and its actions, not as a mode's name: "switch to Auto" was read as the model,
+"auto-keep" left a business user to work out what goes ahead, "let the agent go ahead without asking"
+was too long, and "don't ask again" read as this question alone, not the changes and actions after
+it; its tooltip says both, names Auto and where to switch back. As part of the line of notes it was not seen as a button
 (`ChatSession.keepAlways`, which switches only once they are kept, and not over a mode chosen meanwhile): the prompt to go
 to Auto comes where the user is keeping changes, not before. A chat in Auto keeps its changes itself
 at the end of each turn, so where it asks, it is for a reason. Most often an action the organization
