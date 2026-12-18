@@ -11278,8 +11278,10 @@ class OverseerImpl implements AgentHooks {
     // Reuse deriveSpawnedAgentOutcome with ignoreActiveState so human takeover during an active
     // follow-up or decision pause still preserves all task-scoped automated replies as a terminal
     // "stopped" snapshot.
+    let minSequence = ctx.lastAutomatedTaskSeq ?? 0;
     let { outcome } = deriveSpawnedAgentOutcome(
-        this.storage, chatId, this.#decisionSummary(chatId),
+        this.storage, chatId,
+        this.#decisionSummary(chatId, { minSequence, ignoreCompaction: true }),
         {
           hasQueuedWork: this.hasRunnablePendingAgentCalls(chatId) || this.#pendingCallDrains.has(chatId),
           ignoreActiveState: true,

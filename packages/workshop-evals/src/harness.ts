@@ -154,9 +154,9 @@ export function createWorkshopHarness(
               const fixedIdleCheckDeadline = Math.max(continuationDeadline, Date.now() + 10_000);
               const innerTimeoutPaddingMs = 5_000;
               let continuationSettled = false;
+              let sawContinuationWork = initialChats.some(chat => chat.activeAgent !== undefined);
               try {
                 let tracked = initialChats;
-                let sawContinuationWork = tracked.some(chat => chat.activeAgent !== undefined);
                 let quiescent = false;
                 while (!quiescent) {
                   const hasActive = tracked.some(chat => chat.activeAgent !== undefined);
@@ -199,7 +199,11 @@ export function createWorkshopHarness(
                 }
                 continuationSettled = true;
               } catch (error) {
-                if (error instanceof EvalDeadlineError && !signal?.aborted) {
+                if (error instanceof EvalDeadlineError && !signal?.aborted && !sawContinuationWork) {
+                  // Idle discovery or quiescence verification stalled with no active agent work
+                  // observed: report an infrastructure failure rather than a cacheable AgentTimeout.
+                  subagentSnapshotError = error;
+                } else if (error instanceof EvalDeadlineError && !signal?.aborted) {
                   const timedOutOutcome = {
                     status: "timedOut" as const,
                     phase: "agent" as const,
@@ -317,6 +321,15 @@ export function createWorkshopHarness(
             }
           }
           if (subagentSnapshotError !== undefined) {
+            if (result.history.length > 0) {
+              history = result.history;
+            }
+            if (result.history.some(message =>
+              message.sequence > previousSequence && message.type === "message" &&
+              message.author.type === "user" && message.message === turn.prompt)) {
+              unrecordedPrompt = undefined;
+            }
+            usage = { ...usage, ...result.usage };
             break;
           }
 
@@ -464,7 +477,7 @@ export function createWorkshopHarness(
       if (opened !== undefined) {
         const session = opened.session;
         const parentChatId = history[0]?.chatId;
-        if (parentChatId !== undefined) {
+        if (parentChatId !== undefined && subagentSnapshotError === undefined) {
           try {
             // Phase 1 (mandatory): settle every child chat through active turns and callback
             // drains, re-verify none is still active, and read final histories.
@@ -559,10 +572,10 @@ export function createWorkshopHarness(
             })(), 15_000, "Reading subagent chat snapshots timed out");
 
             // Phase 2 (best-effort, separate budget): wait for Gateway cost accounting on active
-            // children (and on a timed-out parent, since runTurn() skips cost waits on timeout) so
-            // pending charges omit aggregate cost instead of publishing a partial trial total.
+            // children and on the parent whenever children ran or the parent timed out, so pending
+            // charges omit aggregate cost instead of publishing a partial trial total.
             const parentTimedOut = turns.some(turn => turn.outcome.status === "timedOut");
-            if (parentTimedOut) {
+            if (parentTimedOut || childSnapshots.length > 0) {
               const parentSteps = measureHistory(history).modelTurns;
               if (parentSteps > 0) {
                 if (typeof session.waitForChatCostAccounting === "function") {

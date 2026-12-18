@@ -1241,14 +1241,18 @@ export function extractLabeledField(reply: string, labelPattern: RegExp): string
  */
 export function extractUsdCents(text: string): number[] {
   const cents: number[] = [];
-  // Allow sentence punctuation (`.`, `,`) after the amount while rejecting continuation digits.
-  const pattern = /(?<![\d,.])\$?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?!(?:\d|[.,]\d))/g;
+  // Capture optional leading sign before or after `$` so `-$4,190.50` never matches `+$4,190.50`.
+  const pattern = /(?<![A-Za-z0-9_,.])(?:USD\s*)?([-−])\s*\$?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?!(?:\d|[.,]\d))|(?<![\d,.])(?:USD\s*)?\$\s*([-−])?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?!(?:\d|[.,]\d))|(?<![\d,.$])(?<!(?<![A-Za-z0-9_])[-−]\s*)(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?!(?:\d|[.,]\d))/g;
   for (const match of text.matchAll(pattern)) {
-    const raw = match[1];
+    const sign = match[1] ?? match[3];
+    const raw = match[2] ?? match[4] ?? match[5];
     if (raw === undefined) continue;
     const normalized = raw.replaceAll(",", "");
     const parsed = Number(normalized);
-    if (Number.isFinite(parsed)) cents.push(Math.round(parsed * 100));
+    if (Number.isFinite(parsed)) {
+      const value = Math.round(parsed * 100);
+      cents.push(sign !== undefined ? -value : value);
+    }
   }
   return cents;
 }

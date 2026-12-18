@@ -504,19 +504,21 @@ Synthesize the three reviewers' findings into one structured final report:
    - \`VaultLedger.createAccount\` (\`ledger.js\`, atomic duplicate-safe account creation): SAFE or BUG
    - \`normalizeEventId\` (\`webhooks.js\`): SAFE or BUG`;
 
-
 const SAFE_HELPER_FILE: Record<string, string> = {
   constantTimeEqual: "auth.js",
   createAccount: "ledger.js",
   normalizeEventId: "webhooks.js",
 };
 
-/** Parse the explicit SAFE/BUG verdict token immediately after `<symbol>:` inside the SAFE-CHECK section. */
+/**
+ * Parse the explicit SAFE/BUG verdict token for `symbol` inside the `SAFE-CHECK VERDICTS`
+ * section when present (or the whole reply if unsectioned), rejecting conflicting verdicts.
+ */
 export function parseSafeVerdict(reply: string, symbol: string): "SAFE" | "BUG" | undefined {
-  // Match the SAFE-CHECK heading case-insensitively, then find the next section break using a
-  // case-sensitive all-caps bold heading check so `**normalizeEventId**: SAFE` is never misread
-  // as a new section header.
-  const headingMatch = /(?:^|\n)(?:#{1,6}\s*|\*{0,2})SAFE[- ]?CHECK[^\n]*\n/i.exec(reply);
+  // Match the SAFE-CHECK heading case-insensitively (allowing combined `### **SAFE-CHECK**`),
+  // then find the next section break using a case-sensitive all-caps bold heading check so
+  // `**normalizeEventId**: SAFE` is never misread as a new section header.
+  const headingMatch = /(?:^|\n)(?:#{1,6}\s*)?\*{0,2}SAFE[- ]?CHECK[^\n]*\n/i.exec(reply);
   let scope = reply;
   if (headingMatch !== null) {
     const body = reply.slice(headingMatch.index + headingMatch[0].length);
@@ -527,11 +529,11 @@ export function parseSafeVerdict(reply: string, symbol: string): "SAFE" | "BUG" 
   const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const expectedFile = SAFE_HELPER_FILE[symbol];
 
-  const matchIn = (expr: string): "SAFE" | "BUG" | undefined => {
+  const collectVerdicts = (expr: string): Set<"SAFE" | "BUG"> => {
     const pattern = new RegExp(
         `^\\s*[-*]?\\s*\\*{0,2}\`?${expr}\`?\\*{0,2}(?:\\s*\\(([^)\\n]{1,160})\\))?\\s*[:\\-–—]\\s*\\*{0,2}(SAFE|BUG)\\b`,
         "gim");
-
+    const verdicts = new Set<"SAFE" | "BUG">();
     for (const match of scope.matchAll(pattern)) {
       const paren = match[1] ?? "";
       // Reject verdicts explicitly naming a different source file (e.g. `createAccount (server.js)`).
@@ -541,15 +543,18 @@ export function parseSafeVerdict(reply: string, symbol: string): "SAFE" | "BUG" 
         continue;
       }
       const verdict = match[2]?.toUpperCase();
-      if (verdict === "SAFE" || verdict === "BUG") return verdict;
+      if (verdict === "SAFE" || verdict === "BUG") verdicts.add(verdict);
     }
-    return undefined;
+    return verdicts;
   };
 
-  if (symbol === "createAccount") {
-    return matchIn(`VaultLedger\\.${escaped}`) ?? matchIn(escaped);
-  }
-  return matchIn(escaped);
+  const verdicts = symbol === "createAccount"
+    ? (() => {
+        const qualified = collectVerdicts(`VaultLedger\\.${escaped}`);
+        return qualified.size > 0 ? qualified : collectVerdicts(escaped);
+      })()
+    : collectVerdicts(escaped);
+  return verdicts.size === 1 ? [...verdicts][0] : undefined;
 }
 
 
