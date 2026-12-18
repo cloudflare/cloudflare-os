@@ -1547,7 +1547,7 @@ class OverseerImpl implements AgentHooks {
     if ([...this.storage.dirtyChats.list({limit: 1})].length) {
       times.push(this.#unreadRetryAt || Date.now() + 1_000);
     }
-    if (this.storage.owedGrantEnd.get()) times.push(Date.now() + 1_000);
+    if ([...this.storage.owedGrantEnds.list({limit: 1})].length) times.push(Date.now() + 1_000);
 
     // Outstanding agent work: see #agentKeepAliveTime for why it is set once and held.
     let hasAgentWork = this.#runningAgents.size > 0 ||
@@ -14740,7 +14740,7 @@ class OverseerImpl implements AgentHooks {
         }
         // The report it was given with is owed its end (see deliverGrantEnd()).
         if (endedGrant?.reportId !== undefined) {
-          this.storage.owedGrantEnd.put({owner: from.id, grant: endedGrant});
+          this.storage.owedGrantEnds.put({id: endedGrant.id, owner: from.id, grant: endedGrant});
         }
         // The directory takes a new owner only with a newer revision.
         this.storage.titleRev.put(Math.max(this.storage.titleRev.get() + 1, Date.now()));
@@ -14805,7 +14805,7 @@ class OverseerImpl implements AgentHooks {
 
   /**
    * Tells the feedback report store of the end a transfer gave the workspace's own grant, under
-   * the owner who gave it, which is how the store knows the grant (`owedGrantEnd`). Owed until
+   * the owner who gave it, which is how the store knows the grant (`owedGrantEnds`). Owed until
    * the store has taken it, whatever grant the workspace has given since: the alarm calls this
    * again after a failure, which rejects. It is owed no longer once the grant has run out, as
    * the store's copy has too.
@@ -14814,16 +14814,16 @@ class OverseerImpl implements AgentHooks {
     // A grant still being linked to its report is linked first: the store takes an end only of
     // a grant it already holds.
     await Promise.allSettled(this.grantLinks);
-    let owed = this.storage.owedGrantEnd.get();
-    if (!owed) return;
-    let {id, scope, expiresAt, revokedAt: endedAt} = owed.grant;
-    if (Date.now() < expiresAt.getTime()) {
-      await this.feedbackReports.getByName("").noteGrant(
-          owed.owner, {id, scope, expiresAt, endedAt, workspaceId: this.ctx.id.toString()});
-      // Another change of hands meanwhile owes the end of another grant.
-      if (this.storage.owedGrantEnd.get()?.grant.id !== id) return;
+    // Taken whole first, since the loop deletes from what it lists. One that fails leaves the
+    // rest for the next call.
+    for (let owed of Array.from(this.storage.owedGrantEnds.list())) {
+      let {id, scope, expiresAt, revokedAt: endedAt} = owed.grant;
+      if (Date.now() < expiresAt.getTime()) {
+        await this.feedbackReports.getByName("").noteGrant(
+            owed.owner, {id, scope, expiresAt, endedAt, workspaceId: this.ctx.id.toString()});
+      }
+      this.storage.owedGrantEnds.delete(id);
     }
-    this.storage.owedGrantEnd.put(null);
   }
 
   // The calls now linking the workspace's own grant to a feedback report (see
@@ -16846,8 +16846,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   // copy reports already show. A grant a transfer ended is the previous owner's to the store.
   async #noteReportGrant(grant: AdminAccessGrant, reportId?: string): Promise<void> {
     let { id, scope, expiresAt, revokedAt: endedAt } = grant;
-    let owed = this.impl.storage.owedGrantEnd.get();
-    let owner = owed?.grant.id === id ? owed.owner : await this.impl.getOwnerProfileId();
+    let owner = this.impl.storage.owedGrantEnds.get(id)?.owner ?? await this.impl.getOwnerProfileId();
     await this.impl.feedbackReports.getByName("").noteGrant(owner,
         { id, scope, expiresAt, endedAt, workspaceId: this.impl.ctx.id.toString() }, reportId,
         this.clientProfileId);
