@@ -76,7 +76,7 @@ export type ToolStepProps = {
 /** What a step did. */
 const Detail = ({ entry }: { entry: ToolStepEntry }) => {
   const text = 'text-[13px]/4.5'
-  if (entry.type === 'thinking') return <div className={cn(text, 'text-kumo-subtle')}><Markdown>{entry.text}</Markdown></div>
+  if (entry.type === 'thinking') return <div className={cn(text, 'text-kumo-subtle')}><Markdown streaming={entry.running}>{entry.text}</Markdown></div>
   if (entry.type === 'writing') {
     return (
       // A draft, which is not yet the message: set apart by a rule beside it, quiet and in the size of the
@@ -85,7 +85,7 @@ const Detail = ({ entry }: { entry: ToolStepEntry }) => {
       <div className={cn('flex flex-col gap-3 border-s-2 border-kumo-line ps-3 text-kumo-subtle', text)}>
         {(entry.parts ?? [{ type: 'text', text: entry.text }]).map((part, index) =>
           part.type === 'text'
-            ? <Markdown key={index}>{part.text}</Markdown>
+            ? <Markdown key={index} streaming>{part.text}</Markdown>
             : <InlineViewDraft key={index} title={part.title} drawing={part.drawing} />)}
       </div>
     )
@@ -104,7 +104,7 @@ const Detail = ({ entry }: { entry: ToolStepEntry }) => {
     <>
       {entry.reasoning && <div className={cn(text, 'text-kumo-subtle')}><Markdown>{entry.reasoning}</Markdown></div>}
       {entry.error && <CodeBlock label="Error" tone="danger">{entry.error}</CodeBlock>}
-      {entry.sections.map(({ label, text }) => <CodeBlock key={label} label={label}>{text}</CodeBlock>)}
+      {entry.sections.map(({ label, text: body }) => <CodeBlock key={label} label={label}>{body}</CodeBlock>)}
     </>
   )
 }
@@ -122,7 +122,8 @@ const summaryOf = (entry: ToolStepEntry): { icon: Icon; label: string } => {
   }
 }
 
-const hasDetail = (entry: ToolStepEntry) => {
+/** Whether a step has extra content (code, output, reasoning, observation fields) to expand. */
+export const hasStepDetail = (entry: ToolStepEntry) => {
   switch (entry.type) {
     case 'thinking':
     case 'writing':
@@ -133,6 +134,18 @@ const hasDetail = (entry: ToolStepEntry) => {
       return !!entry.error || !!entry.reasoning || entry.sections.length > 0
   }
 }
+
+/**
+ * Renders a single step's detail directly beneath a `TraceToggle` inside the same outlined trace
+ * container as `WorkLog` (without repeating the step row as a nested disclosure).
+ */
+export const ToolStepDetail = ({ entry }: { entry: ToolStepEntry }) => (
+  <SmoothHeight>
+    <div className="flex flex-col gap-3 rounded-2xl bg-kumo-base px-4 py-3 ring-1 ring-inset ring-kumo-line">
+      <Detail entry={entry} />
+    </div>
+  </SmoothHeight>
+)
 
 /** Whether a step is what is happening right now, rather than something done. */
 export const isUnderWay = (entry: ToolStepEntry) =>
@@ -159,13 +172,13 @@ const StepSpinner = () => {
 }
 
 /**
- * How a step stands, as a mark in a column a little wider than the mascot: the icon of what it did, once it
- * is done, which grows out where the spinner was, and Kumo's spinner while it is happening.
+ * How a step stands, in a 24px mark column: Kumo's spinner while running, or the icon of what it
+ * did once done (`mark-grows`).
  */
 const StepMark = ({ entry, grows }: { entry: ToolStepEntry; grows?: boolean }) => {
   const { icon: StepIcon } = summaryOf(entry)
   return (
-    <span className="grid size-7 shrink-0 place-items-center">
+    <span className="grid h-6 w-6 shrink-0 place-items-center">
       {isUnderWay(entry)
         ? <StepSpinner />
         : <StepIcon aria-hidden="true" className={cn('size-4', grows && 'mark-grows')} />}
@@ -175,15 +188,14 @@ const StepMark = ({ entry, grows }: { entry: ToolStepEntry; grows?: boolean }) =
 
 /** A step as one quiet line, which opens to show what it did when there is more to show. */
 export const ToolStep = ({ entry, open, onToggle, fresh }: ToolStepProps) => (
-  <Row entry={entry} label={summaryOf(entry).label} open={open} onToggle={onToggle} detail={hasDetail(entry)} fresh={fresh} />
+  <Row entry={entry} label={summaryOf(entry).label} open={open} onToggle={onToggle} detail={hasStepDetail(entry)} fresh={fresh} />
 )
 
 /**
- * A step as one row. It is one row, the same element, from its first moment to its last, so that nothing
- * in it is made again as it goes on: the words change in place, and the mark and the caret come in where
- * they are due. While it is under way its words are in the full colour, and when it is done they fade to
- * the quiet colour of what is done as the icon grows out. A row that opens has what it did inside, in the
- * words' column, with nothing beside it in the marks' column; it has no fill, pointed at or open.
+ * A step as one row (`24px` mark column, `gap-2`, `14px/5` label, `ShimmerSwitchText` while
+ * running). It is one element from its first moment to its last, so words (and its disclosure
+ * caret) cross-fade together in place without snapping or remounting, and when done its icon grows
+ * in as the text quiets to `text-kumo-subtle`.
  */
 const Row = ({ entry, label, open, onToggle, detail, fresh }: { entry: ToolStepEntry; label: string; open: boolean; onToggle: () => void; detail: boolean; fresh?: boolean }) => {
   const underWay = isUnderWay(entry)
@@ -201,6 +213,26 @@ const Row = ({ entry, label, open, onToggle, detail, fresh }: { entry: ToolStepE
     const frame = requestAnimationFrame(() => setArrived(true))
     return () => cancelAnimationFrame(frame)
   }, [arrived, reduced])
+
+  const hasError = entry.type === 'call' && Boolean(entry.error)
+  // The chevron beside a step that opens: small, so a little bolder than the icons. Rendered inside
+  // `ShimmerSwitchText`'s trailing slot so it fades out/in together with the text when the label changes.
+  const caret = detail && (
+    <ArrowDown01Icon
+      aria-hidden="true"
+      weight="bold"
+      className="size-3 shrink-0 transition-transform duration-300 group-data-panel-open:rotate-180 motion-reduce:transition-none"
+    />
+  )
+  const trailing = hasError || caret
+    ? (
+      <>
+        {hasError && <Badge variant="error">Error</Badge>}
+        {caret}
+      </>
+    )
+    : undefined
+
   return (
     <Disclosure
       open={open && detail && arrived}
@@ -213,26 +245,25 @@ const Row = ({ entry, label, open, onToggle, detail, fresh }: { entry: ToolStepE
       summary={(
         <>
           <StepMark entry={entry} grows={quiets} />
-          <span className={cn('min-w-0 truncate', underWay && 'text-kumo-default', quiets && 'row-quiets')}>
-            <ShimmerSwitchText active={false} truncate>{label}</ShimmerSwitchText>
+          <span className={cn('min-w-0 [--fade-enter:300ms] [--fade-lag:200ms]', underWay && 'text-kumo-default motion-reduce:text-kumo-subtle', quiets && 'row-quiets')}>
+            <ShimmerSwitchText active={underWay} truncate trailing={trailing} leavingTrailing={caret}>{label}</ShimmerSwitchText>
           </span>
-          {entry.type === 'call' && entry.error && <Badge variant="error">Error</Badge>}
-          {/* The chevron beside a step that opens: small, so a little bolder than the icons. */}
-          <ArrowDown01Icon
-            aria-hidden="true"
-            weight="bold"
-            className={cn('size-3 shrink-0 transition-[opacity,transform] duration-300 group-data-panel-open:rotate-180 motion-reduce:transition-none', detail ? 'opacity-100' : '-translate-x-1 opacity-0')}
-          />
         </>
       )}
       // Pointed at, a row that opens has its icon, words and caret all in the full colour at once: they take the row's, which
-      // is why none is set on them but a step under way (see `row-quiets`).
-      triggerClassName={cn('min-h-10 w-fit rounded-xl px-1.5 py-0 pe-4 focus-visible:ring-2 focus-visible:ring-kumo-focus focus-visible:outline-none', detail ? 'hover:text-kumo-default' : 'cursor-default hover:text-kumo-subtle')}
-      className={cn('rounded-xl text-[13px]/5', fresh && 'row-enter')}
+      // is why none is set on them but a step under way (see `row-quiets`). An open step steps up
+      // subtly in contrast and weight so it clearly anchors the detail directly beneath it.
+      triggerClassName={cn(
+        'min-h-7 w-fit gap-2 rounded-xl ps-2 py-0.5 pe-3 focus-visible:ring-2 focus-visible:ring-kumo-focus focus-visible:outline-none',
+        detail ? 'hover:text-kumo-default' : 'cursor-default hover:text-kumo-subtle',
+        detail && open && 'font-medium text-kumo-default/80',
+      )}
+      className={cn('rounded-xl text-[13.5px]/5', fresh && 'row-enter')}
     >
-      {/* What it says may be streaming in: its room eases to it. */}
+      {/* What it says may be streaming in: its room eases to it. Tight top padding hugs the step
+          header; generous bottom padding separates this step's detail from the next sibling step. */}
       <SmoothHeight>
-        <div className="flex flex-col gap-3 pt-0.5 pe-4 pb-3 ps-10.5">
+        <div className="flex flex-col gap-3 pt-1 pe-4 pb-4 ps-10">
           <Detail entry={entry} />
         </div>
       </SmoothHeight>

@@ -1,5 +1,4 @@
 import { memo, useRef } from 'react'
-import { MascotSlot, usePresenceSlot } from './presenceSlot'
 import { ToolStep, type ToolStepEntry } from './ToolStep'
 
 export type WorkLogProps = {
@@ -24,33 +23,62 @@ const Step = memo(function Step({ step, open, onToggleStep, fresh }: { step: Too
 
 /**
  * How a reply is coming about, or came about: the steps taken since the message before, each
- * opening to what it did. Inside the assistant's presence the mascot is the last row, after them all, saying
- * it waits for the agent until there are steps, and alone after; the steps come in above it, and it goes
- * down with them. Above a message it is the history that led up to it, with the same rows.
+ * opening to what it did. Rendered identically while the agent works (in `LiveTurn`) and
+ * above the finished reply in history (`MessageTrace`), so nothing shifts when the reply lands.
  */
 export const WorkLog = ({ steps, toggledSteps, onToggleStep, startOpen = false }: WorkLogProps) => {
-  // The steps there were when it was first shown: the ones after come in, as they are made, and these are simply there.
-  const first = useRef(new Set(steps.map((step) => step.key)))
-  const withMascot = !!usePresenceSlot()
+  // Stable React keys across in-place morphs (`live:thinking` -> first call carrying its reasoning,
+  // or `live:thinking` -> durable `thinking:${id}`), so the row updates its label/icon in place
+  // without unmounting or replaying `row-enter` from 0px.
+  const slotKeys = useRef(new Map<string, string>())
+  const nextThinkingSlot = useRef(0)
+  const prevSteps = useRef<Array<{ stepKey: string; slotKey: string }>>([])
+  const firstSlots = useRef<Set<string>>(undefined)
+
+  if (steps.length === 0) {
+    firstSlots.current = undefined
+  }
+
+  const hasLiveThinking = steps.some((step) => step.key === 'live:thinking')
+  const assigned = steps.map((step, index) => {
+    const prev = prevSteps.current[index]
+    if (step.key === 'live:thinking') {
+      const slotKey = prev?.stepKey === 'live:thinking' ? prev.slotKey : `live-thinking:${nextThinkingSlot.current++}`
+      return { step, slotKey }
+    }
+    const existing = slotKeys.current.get(step.key)
+    if (existing) return { step, slotKey: existing }
+
+    const inheritsThinking =
+      !hasLiveThinking &&
+      prev?.stepKey === 'live:thinking' &&
+      (step.type === 'thinking' || (step.type === 'call' && Boolean(step.reasoning)))
+
+    const slotKey = inheritsThinking ? prev.slotKey : step.key
+    slotKeys.current.set(step.key, slotKey)
+    return { step, slotKey }
+  })
+
+  // Record the first non-empty batch of steps so the initial step entering an opening panel does
+  // not double-animate (`row-enter` on top of `Collapsible.Panel`); subsequent steps ease in.
+  if (!firstSlots.current && assigned.length > 0) {
+    firstSlots.current = new Set(assigned.map(({ slotKey }) => slotKey))
+  }
+  prevSteps.current = assigned.map(({ step, slotKey }) => ({ stepKey: step.key, slotKey }))
+
+  if (assigned.length === 0) return null
 
   return (
-    <div className="flex flex-col">
-      {steps.map((step) => (
-        <Step key={step.key} step={step} open={toggledSteps.has(step.key) !== startOpen} onToggleStep={onToggleStep} fresh={!first.current.has(step.key)} />
+    <div className="flex flex-col gap-0.5 rounded-2xl bg-kumo-base px-1.5 py-2 ring-1 ring-inset ring-kumo-line">
+      {assigned.map(({ step, slotKey }) => (
+        <Step
+          key={slotKey}
+          step={step}
+          open={toggledSteps.has(step.key) !== startOpen}
+          onToggleStep={onToggleStep}
+          fresh={!firstSlots.current?.has(slotKey)}
+        />
       ))}
-      {/* The mascot alone once there are steps, which say what it is doing. Before there are, it says it waits, or
-          the steps would be nothing but it; its words waiting for it to be there as the steps open. */}
-      {withMascot && (
-        <div className="group flex min-h-10 items-center gap-2 px-1.5 text-[13px]/5">
-          <MascotSlot holdUntilArrived />
-          {steps.length === 0 && (
-            <span className="min-w-0 truncate text-kumo-default transition-opacity duration-500 group-has-data-waiting:opacity-0 group-has-data-waiting:transition-none motion-reduce:transition-none">
-              Waiting for the agent…
-            </span>
-          )}
-        </div>
-      )}
-      {steps.length === 0 && !withMascot && <p className="min-h-10 ps-10.5 text-[13px]/10 text-kumo-inactive">Nothing to show yet.</p>}
     </div>
   )
 }

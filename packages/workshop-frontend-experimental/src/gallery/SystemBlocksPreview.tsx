@@ -45,18 +45,18 @@ export const SystemBlocksPreview = () => {
         <Column>
           <SystemRow icon="code" detail={'{ key: "PLAT-230" }'}>onTicket() with env.TICKETS</SystemRow>
           <SystemRow icon="info">A message this version can’t show</SystemRow>
-          <FeedDivider>Context compacted</FeedDivider>
-          <FeedDivider>You kept changes to “Tip Jar”</FeedDivider>
-          <FeedDivider>Grace Hopper applied changes</FeedDivider>
-          <FeedDivider>Grace Hopper discarded changes</FeedDivider>
+          <FeedDivider kind="compaction">Context compacted</FeedDivider>
+          <FeedDivider kind="changes">You kept changes to “Tip Jar”</FeedDivider>
+          <FeedDivider kind="merge">Grace Hopper applied changes</FeedDivider>
+          <FeedDivider kind="revert">Grace Hopper discarded changes</FeedDivider>
         </Column>
       </Section>
       <Section title="FeedDivider, CompactionSummary (a compaction that opens to the summary the agent is left with: shut, open at the cut, open under /compact while it is read, and one that could not be read)">
         <Column>
-          <FeedDivider details={{ ...summaries.of('slow'), content: <CompactionSummary load={SUMMARY_READS.slow} kept={0} /> }}>Context compacted</FeedDivider>
-          <FeedDivider details={{ ...summaries.of('read'), content: <CompactionSummary load={SUMMARY_READS.read} kept={0} /> }}>Context compacted</FeedDivider>
-          <FeedDivider details={{ ...summaries.of('reading'), content: <CompactionSummary load={SUMMARY_READS.reading} kept={3} /> }}>Context compacted</FeedDivider>
-          <FeedDivider details={{ ...summaries.of('failed'), content: <CompactionSummary load={SUMMARY_READS.failed} /> }}>Context compacted</FeedDivider>
+          <FeedDivider kind="compaction" details={{ ...summaries.of('slow'), content: <CompactionSummary load={SUMMARY_READS.slow} kept={0} /> }}>Context compacted</FeedDivider>
+          <FeedDivider kind="compaction" details={{ ...summaries.of('read'), content: <CompactionSummary load={SUMMARY_READS.read} kept={0} /> }}>Context compacted</FeedDivider>
+          <FeedDivider kind="compaction" details={{ ...summaries.of('reading'), content: <CompactionSummary load={SUMMARY_READS.reading} kept={3} /> }}>Context compacted</FeedDivider>
+          <FeedDivider kind="compaction" details={{ ...summaries.of('failed'), content: <CompactionSummary load={SUMMARY_READS.failed} /> }}>Context compacted</FeedDivider>
         </Column>
       </Section>
       <Section title="ErrorMessage (earlier error, last error with Retry, out of credits, the workspace full)">

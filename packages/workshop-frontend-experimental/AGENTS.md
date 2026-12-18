@@ -138,7 +138,8 @@ plays one (a script's `restart` step).
 Motion has three levels (`@gadgets/ui`'s `motion`): `full` (springs with some bounce), `calm` (the
 same springs without the overshoot) and `off` (nothing moves). The person's choice in Settings wins
 (`prefs/motion.ts`' `chosenMotionLevel`, given to `provideMotionLevel` in `main.tsx`); until they
-choose, the system's reduce-motion setting gives `off`, else `full`. Never ask the
+choose, the system's reduce-motion setting gives `off`, else `full`, or `calm` on a touch device
+(a coarse pointer with nothing to hover with, not a narrow screen). Never ask the
 browser for `prefers-reduced-motion` or use `motion/react`'s `useReducedMotion`, which hear only of
 the system: use `useReducedMotion()` (true when `off`), `isMotionOff()` outside React, and CSS under
 `:root[data-motion='off']`. Springs go through `useMotionTransition(t)` or `motionTransition(t)` (a
@@ -284,9 +285,10 @@ conversation but there for whoever asks. How it came about is shown above the me
 up to it, the steps as the indicator draws them (`thinkingOf`, `MessageBubble`'s `trace`, as wide as the
 conversation), shown by a brain button among the message's actions (`thinking`; it opens as set by Always show
 thinking, below). What there is to know about the message (`messageInfo`: the model, the time, in developer
-mode how long it took) is a bubble of its own under it, shown by a click on the message, as in other messaging
-apps, and in more as Show details (a link, a button, a view or a selection in the message is not a click for
-that, and a click anywhere else puts it away). The two are independent, each with its own open state
+mode how long it took) is a bubble of its own under it, shown by Show details among the message's actions, or
+by a tap on a person's message on a touch screen (a mouse's click is not: it is as often the start of choosing
+a word; a link, a button, a view or a selection is not a tap for that either), and a click anywhere else puts
+it away. The two are independent, each with its own open state
 (`DisclosureStore` keys `item.key` and `item.key:thinking`), and neither opens by itself when a reply arrives,
 but for the one case below.
 
@@ -306,8 +308,9 @@ line then leaves. Its heights are grid rows, never measured, so closing cannot m
 joins the message's bubble run with the same 2px spacing and meeting corners, and the message does not tuck into
 the one above while its trace is between them. The trace opens and closes on the same stages, with its padding
 inside what is clipped, so that nothing is there that goes at the end, and keeps the reader's place as it does
-(`MessageScroll.keepPlace`): at the end of the conversation that follows it, and elsewhere, if what it moves is
-what the reader can see or is beyond, the view goes with it, so that the message stays where it was looked at.
+(`MessageScroll.keepPlace`): where it starts above what the reader can see, the view goes with what it moves,
+so that stays where it was looked at; where it starts in view, it opens downwards under the summary that was
+clicked, which stays put.
 The mascot's room is always kept, so its coming and going moves nothing.
 
 A turn is everything from one prompt to the next. What a turn produced (an output, a hook) or is

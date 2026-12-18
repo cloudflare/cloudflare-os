@@ -43,4 +43,12 @@ describe('Markdown', () => {
     expect(bare).toContain('<span>the report</span>')
     expect(bare).toContain('<span>a chart</span>')
   })
+
+  it('wraps words without wrapping structural whitespace inside tables and lists when streaming', () => {
+    const out = renderToStaticMarkup(createElement(Markdown, { streaming: true, children: '| A | B |\n| - | - |\n| 1 | 2 |\n\n- first item' }))
+    expect(out).toContain('<span data-w="0">A</span>')
+    expect(out).toContain('<span data-w="4">first </span><span data-w="5">item</span>')
+    // Structural whitespace inside `<table>` / `<ul>` must never be wrapped in a `<span>`.
+    expect(out).not.toMatch(/<(?:table|thead|tbody|tr|ul)>\s*<span/)
+  })
 })
