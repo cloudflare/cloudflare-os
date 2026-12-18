@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { Button, useKumoToastManager } from '@cloudflare/kumo'
 import type { RpcStub } from 'capnweb'
 import {
@@ -87,6 +87,8 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
   onDecided: (approved?: AdminContentRequest) => void
 }) => {
   const toasts = useKumoToastManager()
+  const consequencesId = useId()
+  const replacesId = useId()
   const [deciding, setDeciding] = useState<Decision | null>(null)
   // Set once a decision went through: its buttons stay disabled until the reload takes them away.
   const [decided, setDecided] = useState(false)
@@ -163,10 +165,12 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
       </p>
       {/* Said beside Approve, which a super admin's click carries out with no further step. */}
       {transfer && mayApprove && (
-        <p className="text-sm text-kumo-subtle break-words">Approving it: {transferConsequences(transfer)}</p>
+        <p id={consequencesId} className="text-sm text-kumo-subtle break-words">
+          Approving it: {transferConsequences(transfer)}
+        </p>
       )}
       {transfer && mayApprove && replaces !== undefined && (
-        <p className="text-sm text-kumo-warning break-words">
+        <p id={replacesId} className="text-sm text-kumo-warning break-words">
           It replaces the transfer waiting for {replaces} to open it.
         </p>
       )}
@@ -178,6 +182,8 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
             loading={deciding === 'approve'}
             disabled={busy}
             aria-label={which && `Approve ${which}`}
+            // A click carries it out, so what it does is said with the button, not only before it.
+            aria-describedby={transfer && `${consequencesId}${replaces === undefined ? '' : ` ${replacesId}`}`}
             onClick={() => void decide('approve')}
           >
             Approve

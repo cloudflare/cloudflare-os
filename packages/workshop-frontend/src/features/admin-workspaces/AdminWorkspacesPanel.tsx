@@ -225,6 +225,8 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
   // The workspaces the open dialog asks about: those selected, or the one whose row asked.
   const [asking, setAsking] = useState<AdminWorkspaceRecord[] | null>(null)
   const [hint, setHint] = useState(false)
+  // What waits on the workspaces the open dialog asks about changed as it was submitted.
+  const [changed, setChanged] = useState(false)
   const pendingHeadingId = useId()
   const resultsHeadingId = useId()
   const heading = useRef<HTMLHeadingElement>(null)
@@ -398,6 +400,29 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
   const requestTransfers = async (
     chosen: AdminWorkspaceRecord[], { newOwner, keepPreviousOwner, reason }: TransferRequest,
   ): Promise<string | undefined> => {
+    // What waits on the chosen workspaces is read again first: an approval made elsewhere since
+    // the list loaded may hold one for someone this would replace, unseen. Where it differs from
+    // what the dialog showed, the dialog shows it as it is now, to be asked for again.
+    const waits = (from: AdminContentRequest[]) => JSON.stringify(chosen.map((workspace) => {
+      const { waiting, held, unconfirmed } = requestsOf(workspace, from)
+      return [waiting?.id, held?.id, unconfirmed?.id]
+    }))
+    let latest: AdminContentRequest[]
+    try {
+      latest = await admin.listContentAccessRequests()
+    } catch (err) {
+      logRpcFailure('Failed to list the requests waiting on workspaces:', err)
+      setRequests([])
+      setRequestsFailed(true)
+      setRequestsReady(false)
+      return undefined
+    }
+    if (waits(latest) !== waits(requests)) {
+      setRequests(latest)
+      setChanged(true)
+      return undefined
+    }
+    setChanged(false)
     const came: TransferResult[] = []
     onOutcomesChange((held) => ({ ...held, inFlight: chosen.length }))
     for (const workspace of chosen) {
@@ -466,7 +491,15 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
             <h3 ref={resultsHeading} id={resultsHeadingId} tabIndex={-1} className="text-lg font-semibold text-kumo-strong">
               Last transfer
             </h3>
-            <Button variant="secondary" size="sm" onClick={() => onOutcomesChange((held) => ({ ...held, results: null }))}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                // The card goes, and the focus its button held with it.
+                heading.current?.focus()
+                onOutcomesChange((held) => ({ ...held, results: null }))
+              }}
+            >
               Dismiss
             </Button>
           </div>
@@ -499,7 +532,18 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
             Couldn’t load which transfers are waiting, so none can be approved, denied or asked for
             here until it loads.
           </p>
-          <Button variant="secondary" size="sm" className="mt-3" onClick={reload}>Retry</Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            className="mt-3"
+            onClick={() => {
+              // The card goes once it loads, and the focus its button held with it.
+              heading.current?.focus()
+              reload()
+            }}
+          >
+            Retry
+          </Button>
         </section>
       )}
 
@@ -736,8 +780,12 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
             return recipient !== undefined ? [[workspace.id, recipient]] : unconfirmed ? [[workspace.id, null]] : []
           }))}
           unconfirmed={!requestsReady || !listed}
+          changed={changed}
           superAdmin={superAdmin}
-          onCancel={() => setAsking(null)}
+          onCancel={() => {
+            setAsking(null)
+            setChanged(false)
+          }}
           onRequest={(request) => requestTransfers(asking, request)}
         />
       )}

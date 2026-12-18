@@ -814,6 +814,51 @@ describe('AdminWorkspacesPanel', () => {
       'Owen stays as a collaborator who can edit, and may have to confirm their accounts when they next open it.')
   })
 
+  it('asks for nothing, and shows the change, when a transfer came to wait on the workspace since the list loaded', async () => {
+    const admin = fakeAdmin([LAUNCH])
+    await render(admin)
+    await click(button('Transfer Launch tracker'))
+    // Approved in another tab meanwhile: the workspace is held for someone else.
+    admin.listContentAccessRequests.mockResolvedValue([transferRequest({
+      state: 'approved', transfer: { newOwner: 'erin@example.test', keepPreviousOwner: true, completed: false },
+    })])
+    await ask('bob@example.test')
+
+    expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
+    const dialog = () => document.body.querySelector('[role="dialog"]')?.textContent
+    expect(dialog()).toContain('changed since this opened, so nothing was asked for')
+    expect(dialog()).toContain('This replaces the transfer waiting for erin@example.test to open it.')
+
+    // Asked again, with the replacement in view, it goes through.
+    await click(button('Transfer'))
+    expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps focus in the tab when the results are dismissed', async () => {
+    await render(fakeAdmin([LAUNCH]))
+    await click(button('Transfer Launch tracker'))
+    await ask('alice@example.test')
+    button('Dismiss').focus()
+    await click(button('Dismiss'))
+
+    expect(container.textContent).not.toContain('Last transfer')
+    expect(document.activeElement?.textContent).toBe('Workspaces')
+  })
+
+  it('describes Approve with what approving does, and with the transfer it replaces', async () => {
+    await render(fakeAdmin([LAUNCH], [
+      transferRequest({
+        id: 'request-0', state: 'approved', requestedAt: new Date('2026-10-21T09:00:00Z'),
+        transfer: { newOwner: 'erin@example.test', keepPreviousOwner: true, completed: false },
+      }),
+      transferRequest(),
+    ]))
+    const described = (button(APPROVE).getAttribute('aria-describedby') ?? '').split(' ')
+      .map((id) => document.getElementById(id)?.textContent).join(' ')
+    expect(described).toContain('Approving it: alice@example.test becomes the owner')
+    expect(described).toContain('It replaces the transfer waiting for erin@example.test to open it.')
+  })
+
   it('lets any admin deny a pending transfer', async () => {
     const admin = await render(
       fakeAdmin([LAUNCH], [transferRequest()]), { userId: 'dave@example.test', superAdmin: false })
