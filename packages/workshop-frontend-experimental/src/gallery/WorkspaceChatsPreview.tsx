@@ -116,6 +116,14 @@ export const HistoryPreview = () => {
           </ListGroup>
         </div>
       </Section>
+      <Section title="ActivityRow in a narrow log, as beside an aside on a wide screen (its columns go by its own width: what it was keeps its room, the chat goes under it once opened, and the time goes last)">
+        <div className="flex w-full max-w-md flex-col">
+          <ListGroup label="History">
+            <ActivityRow outcome="waiting" title="Create a new merge request in georgie/georgie" status="Waiting" time="Just now" resource={{ title: 'georgie/georgie' }} chat="User Output Discussion and Review" description="Create a new merge request in georgie/georgie." fields={[]} open onToggle={() => {}} />
+            <ActivityRow outcome="read" title="Read User Output Discussion" status="Read" time="2 min ago" chat="User Output Discussion and Review" description="" fields={[]} {...of('n')} />
+          </ListGroup>
+        </div>
+      </Section>
     </>
   )
 }
