@@ -14515,6 +14515,9 @@ class OverseerImpl implements AgentHooks {
     let transfer = this.liveTransfer();
     let previousUserId = this.ownerId;
     if (!transfer || !previousUserId || transfer.to.id !== profileId) return false;
+    // The owner's deletion is disabling hooks (see deleteSelf()): a workspace that changed hands
+    // now would be refused its deletion and keep the hooks disabled. It stays held.
+    if (this.deletionsInProgress) return false;
     let {from, to, keepPreviousOwner} = transfer;
     let userId = this.users.idFromName(to.id).toString();
     let observer = this.storage.observers.get(to.id);
@@ -14587,6 +14590,10 @@ class OverseerImpl implements AgentHooks {
 
   // Set once this instance has given the workspace to a new owner, until the restart replaces it.
   #handedOver = false;
+
+  // The deleteSelf() calls now between their owner check and beginDeletion(), during which the
+  // workspace does not change hands (see completeTransfer()).
+  deletionsInProgress = 0;
 
   // The workspace's active share links (see Overseer.listShareLinks()). `ownerProfile` reads the
   // owner's profile from their account, and is called only when the owner created a link.
@@ -16495,15 +16502,22 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     // TODO: If any disablement fails, deletion will be blocked. We could ignore failures, but that
     //   would leave gatekeepers pointing at gadgets that don't exist anymore, which is also bad.
     //   What do we really want here?
-    for (let record of Array.from(this.impl.storage.boundHooks.list())) {
-      if (record.enabled) {
-        await this.disableHook(record.id);
+    // The workspace stays its owner's meanwhile (see OverseerImpl.completeTransfer()): a new owner
+    // would be left the hooks this disabled.
+    let sharing;
+    this.impl.deletionsInProgress++;
+    try {
+      for (let record of Array.from(this.impl.storage.boundHooks.list())) {
+        if (record.enabled) {
+          await this.disableHook(record.id);
+        }
       }
+      sharing = await this.impl.getSharingManager();
+    } finally {
+      this.impl.deletionsInProgress--;
     }
-
-    let sharing = await this.impl.getSharingManager();
     if (!this.impl.ownerId) return; // Another deletion may have committed while hooks were disabled.
-    // So may a change of owner: it is the new owner's to delete now.
+    // A workspace that changed hands before this began is the new owner's to delete.
     if (!this.isOwner) throw new Error("Only the workspace owner can delete it.");
     let readers = new Set([this.impl.ownerId, ...sharing.listCollaborators()
       .map(reader => this.impl.users.idFromName(reader.profile.id).toString())]);
@@ -16536,15 +16550,24 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   // This session is the owner's or a collaborator's who can edit the workspace: one who can only
   // use it is refused all three methods by UseOverseerInterface. A collaborator is refused here
   // where only the owner adds people to the workspace: who lets people in lets admins in.
-  #requireGrantGiver(): void {
-    if (!this.isOwner && this.impl.storage.ownerInvitesOnly.get()) {
+  //
+  // It reads the caller's access as it stands, not as it stood when the session opened: a session
+  // outlives its access until the restart a removal schedules, so a caller whose access went
+  // meanwhile, as a previous owner's does when the workspace changes hands without them, is
+  // refused. Nothing is awaited between it and the grant a caller then writes.
+  #requireGrantGiver(sharing: SharingManager): void {
+    if (this.isOwner) return;
+    if (this.impl.storage.ownerInvitesOnly.get()) {
       throw new Error("Only the workspace owner can give admins access to it.");
+    }
+    if (sharing.getEffectiveAccess(this.clientProfileId)?.role !== "build") {
+      throw new Error("You no longer have access to this workspace.");
     }
   }
 
   // Refuses whoever may not give the grant, then reads the deployment's policy.
   async #ownerGrantPolicy(): Promise<AdminAccessPolicy> {
-    this.#requireGrantGiver();
+    this.#requireGrantGiver(await this.impl.getSharingManager());
     return adminAccessPolicy(await readAdminConfig(this.impl.env), this.impl.env);
   }
 
@@ -16615,14 +16638,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
           { scope: "workspace", workspaceId, grantId: live && isAdminGrantLive(live) ? live.id : undefined });
     }
     // Nothing is awaited from here until the grant is put: the workspace is still its owner's,
-    // and the caller may still give its grant. A session outlives its access until the restart a
-    // removal schedules, so a caller whose access went meanwhile, as a previous owner's does when
-    // the workspace changes hands without them, gives none.
+    // and the caller may still give its grant.
     if (!this.impl.ownerId) throw new Error("Workspace has been deleted.");
-    this.#requireGrantGiver();
-    if (!this.isOwner && sharing.getEffectiveAccess(this.clientProfileId)?.role !== "build") {
-      throw new Error("You no longer have access to this workspace.");
-    }
+    this.#requireGrantGiver(sharing);
     let stored = this.impl.storage.ownerAdminGrant.get();
     // The live grant with its later end and the caller as who gave it, still naming the report
     // it named before.
@@ -16664,8 +16682,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   // again: a report whose copy missed the end is put right by ending the grant again.
   async revokeAdminAccess(): Promise<void> {
     let caller = await this.#getClientProfile();
+    let sharing = await this.impl.getSharingManager();
     // Asked once nothing more is awaited before the grant is put, as grantAdminAccess() asks.
-    this.#requireGrantGiver();
+    this.#requireGrantGiver(sharing);
     if (!this.impl.ownerId) return;
     let grant = this.impl.storage.ownerAdminGrant.get();
     if (!grant) return;

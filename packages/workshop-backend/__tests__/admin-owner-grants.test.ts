@@ -295,6 +295,21 @@ describe("who may call the grant methods", () => {
     expect(ownGrant(ws)).toMatchObject({ id: live.id, revokedBy: { id: OWNER.id } });
   }));
 
+  it("refuses a collaborator whose access went while their session stayed open",
+      () => withWorkspace(async ws => {
+    let live = putOwn(ws, grantOf());
+    await asCollaborator(ws, "build", async client => {
+      // As after the workspace changed hands without them, until the restart ends the session.
+      vi.spyOn(ws.impl, "getSharingManager")
+          .mockResolvedValue({ getEffectiveAccess: () => undefined });
+      for (let call of grantCalls(client)) {
+        expect(await refusalOf(call())).toStrictEqual(
+            { code: undefined, message: "You no longer have access to this workspace." });
+      }
+    });
+    expect(ownGrant(ws)).toStrictEqual(live);
+  }));
+
   it("refuses a collaborator who only uses a gadget, with the use-only error",
       () => withWorkspace(async ws => {
     let live = putOwn(ws, grantOf());
@@ -704,6 +719,28 @@ describe("a workspace that is deleted", () => {
       expect(revoked).toStrictEqual({ value: undefined });
       expect(ownGrant(ws)).toStrictEqual(live);
     });
+  }));
+
+  it("does not change hands while its owner's deletion is under way", () => withWorkspace(async ws => {
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    ws.impl.storage.pendingTransfer.put({
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: false,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    // As deleteSelf() holds it while it disables hooks.
+    ws.impl.deletionsInProgress++;
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(false);
+    expect(ws.impl.storage.ownerId.get()).toBe(OWNER_USER_ID);
+
+    // A deletion that failed leaves the workspace free to change hands.
+    ws.impl.deletionsInProgress--;
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
+    expect(ws.impl.storage.ownerId.get()).toBe(userIdOf(BOB.id));
+  }));
+
+  it("frees the workspace to change hands once its deletion has ended", () => withWorkspace(async ws => {
+    await asOwner(ws, client => client.deleteSelf());
+    expect(ws.impl.deletionsInProgress).toBe(0);
   }));
 
   it("takes its grants with it", () => withWorkspace(async ws => {

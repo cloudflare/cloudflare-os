@@ -2240,19 +2240,32 @@ describe("transferOwnership", () => {
     expect(mgr.getEffectiveAccess("dave")).toBeUndefined();
   });
 
-  it("gives the owner no record by a key they redeem, and leaves a previous owner none", async () => {
+  it("leaves a previous owner who goes no record", () => {
     const { storage, mgr } = makeManager();
-    const { key } = await mgr.createShareLink(
-        { caller: { profileId: OWNER, isOwner: true }, grant: "workspace" });
     // A record the previous owner should never have had goes with them.
     seedCollaborator(storage, OWNER, [keyEdge("stale")]);
     seedCollaborator(storage, NEW_OWNER, [userEdge(OWNER)]);
 
     mgr.transferOwnership(profile(OWNER), NEW_OWNER, false);
-    expect(storage.collaborators.get(OWNER)).toBeUndefined();
 
-    await mgr.redeemShareKey({ rawKey: key, profileId: NEW_OWNER, fetchProfile: async () => profile(NEW_OWNER) });
+    expect(storage.collaborators.get(OWNER)).toBeUndefined();
+  });
+
+  it("gives the owner no record by a live key they redeem", async () => {
+    const { storage, mgr } = makeManager();
+    const { key } = await mgr.createShareLink(
+        { caller: { profileId: OWNER, isOwner: true }, grant: "workspace" });
+    seedCollaborator(storage, NEW_OWNER, [userEdge(OWNER)]);
+    // The previous owner stays, so their link still works: it lets someone else in.
+    mgr.transferOwnership(profile(OWNER), NEW_OWNER, true);
+
+    const redeemed = await mgr.redeemShareKey(
+        { rawKey: key, profileId: NEW_OWNER, fetchProfile: async () => profile(NEW_OWNER) });
+    expect(redeemed).toBeUndefined();
     expect(storage.collaborators.get(NEW_OWNER)).toBeUndefined();
+
+    await mgr.redeemShareKey({ rawKey: key, profileId: "dave", fetchProfile: async () => profile("dave") });
+    expect(mgr.getEffectiveAccess("dave")).toEqual({ role: "build" });
   });
 
   it("makes the previous owner's default the new owner's when theirs is dropped", () => {
