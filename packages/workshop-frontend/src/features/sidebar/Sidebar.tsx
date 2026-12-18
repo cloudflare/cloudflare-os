@@ -54,11 +54,17 @@ const NavRow = ({ icon, label, shortcut, selected = false, renderMain }: {
 /**
  * The power UI's sidebar, as in the Claude Code and Codex desktop apps: New chat, Search and the
  * two inventories (Gadgets, Blueprints) on top; then the Chats | Projects lists; the user menu at
- * the foot. Collapsed (⌘B), it is a slim rail holding only the way back, New chat and Search,
- * since no page has a sidebar toggle of its own yet. Render it inside WorkspaceActionsProvider,
- * which holds the dialogs its rows open, so collapsing it does not close them.
+ * the foot. Collapsed (⌘B), it hides fully beside a page whose title bar has the toggle (the
+ * workspace page), and is otherwise a slim rail holding only the way back, New chat and Search.
+ * Render it inside WorkspaceActionsProvider, which holds the dialogs its rows open, so collapsing
+ * it does not close them.
  */
-const Sidebar = ({ collapsed, onToggleCollapsed }: { collapsed: boolean; onToggleCollapsed: () => void }) => {
+const Sidebar = ({ collapsed, onToggleCollapsed, pageOwnsToggle }: {
+  collapsed: boolean
+  onToggleCollapsed: () => void
+  /** The page's title bar shows the toggle (see usePageSidebarToggle()). */
+  pageOwnsToggle: boolean
+}) => {
   const siteName = useSiteName()
   const { model, loading } = useSidebarData()
   const open = useOpenLocation()
@@ -67,6 +73,7 @@ const Sidebar = ({ collapsed, onToggleCollapsed }: { collapsed: boolean; onToggl
   useMinuteTick()
   const now = Date.now()
 
+  if (collapsed && pageOwnsToggle) return null
   if (collapsed) {
     return (
       <aside aria-label="Sidebar" className="flex h-full w-[52px] shrink-0 flex-col items-center gap-1 border-r border-kumo-line bg-kumo-base py-2">
@@ -96,11 +103,11 @@ const Sidebar = ({ collapsed, onToggleCollapsed }: { collapsed: boolean; onToggl
     <aside aria-label="Sidebar" className="flex h-full w-[260px] shrink-0 flex-col border-r border-kumo-line bg-kumo-base">
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 pr-2 pl-4">
         <span className="truncate text-[13px] font-semibold text-kumo-strong">{siteName}</span>
-        <Tooltip content={`Collapse sidebar (${SHORTCUTS.toggleSidebar})`} render={(
+        {!pageOwnsToggle && <Tooltip content={`Collapse sidebar (${SHORTCUTS.toggleSidebar})`} render={(
           <button type="button" aria-label="Collapse sidebar" onClick={onToggleCollapsed} className={ICON_BUTTON}>
             <SidebarSimple size={16} />
           </button>
-        )} />
+        )} />}
       </div>
 
       <nav aria-label="Main" className="flex shrink-0 flex-col px-2">

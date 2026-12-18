@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /* eslint-disable react/react-in-jsx-scope */
 
-import { act, useEffect, type ComponentProps, type ReactElement, type ReactNode } from 'react'
+import { act, type ComponentProps, type ReactElement, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -34,6 +34,8 @@ afterAll(() => {
 
 // The pane's tab strip watches its width once it holds more than one workpiece; jsdom has no
 // ResizeObserver.
+// The pane's tab strip keeps its active tab in view, which jsdom cannot scroll to.
+Element.prototype.scrollIntoView ??= function () {}
 globalThis.ResizeObserver ??= class {
   observe() {}
   unobserve() {}
@@ -67,6 +69,7 @@ const mocks = vi.hoisted(() => {
       pendingConsoleLogCount: number
       onNavigateToChat: (chatId: number | null) => void
       onOpenFocus: (focus: { gadgetId: number; gadgetTitle: string }) => void
+      onViewActivity: (view: 'review' | 'auto' | 'history') => void
     },
     // What each connection says of itself when asked, by its ID, and the preview last drawn.
     describes: {} as Record<number, Promise<{ hasGadgetUi: boolean }>>,
@@ -74,8 +77,6 @@ const mocks = vi.hoisted(() => {
     codeView: null as null | { selectedChatId?: number | null },
     connections: null as null | { chatId?: number },
     gadgetUi: null as null | { onConsoleLog?: (log: unknown) => void },
-    // The props the user menu in the top bar was last rendered with.
-    userMenu: null as null | { report?: unknown },
     // What useReportFeedback() hands the editor's own "Report feedback" item.
     openReport: vi.fn<(context: unknown, opener: HTMLElement | null) => void>(),
     // The props the use-only view was last rendered with.
@@ -149,7 +150,8 @@ vi.mock('@cloudflare/kumo', () => {
       Separator: () => <hr />,
     },
   )
-  return { DropdownMenu, useKumoToastManager: () => ({ add: () => {} }) }
+  const Tooltip = ({ render }: { render: ReactElement }) => render
+  return { DropdownMenu, Tooltip, useKumoToastManager: () => ({ add: () => {} }) }
 })
 
 vi.mock('./AuthContext', () => ({
@@ -166,30 +168,23 @@ vi.mock('./errorReporting', () => ({ reportIssue: () => {} }))
 vi.mock('./features/feedback-reports/useFeedbackReportsShown', () => ({ useFeedbackReportsShown: () => true }))
 vi.mock('./features/sidebar/SidebarDataProvider', async (importOriginal) => ({
   ...await importOriginal<typeof import('./features/sidebar/SidebarDataProvider')>(),
-  useSidebarData: () => ({ model: { pinned: [], projects: [] } }),
+  useSidebarData: () => ({ model: { pinned: [], projects: [], chats: [] } }),
 }))
 vi.mock('./features/blueprint-updates/useBlueprintUpdateAvailable', () => ({
   useBlueprintUpdateAvailable: () => false,
 }))
 
-// The two children whose reports decide when the editor's layout is ready.
 vi.mock('./ChatInterface', () => ({
-  default: ({ onChatCountChange, onChatListChange, ...props }: NonNullable<typeof mocks.chatPane> & {
-    onChatCountChange: (count: number, hasChatZero: boolean) => void
+  default: ({ onChatListChange, ...props }: NonNullable<typeof mocks.chatPane> & {
     onChatListChange: (chats: readonly AiChatMetadata[]) => void
   }) => {
-    useEffect(() => { onChatCountChange(0, false) }, [onChatCountChange])
     mocks.reportChats = onChatListChange
     mocks.chatPane = props
     return <div>chat pane</div>
   },
 }))
 vi.mock('./features/code/WorkpieceCodeInterface', () => ({
-  default: ({ onHasCodeChange, selectedChatId }: {
-    onHasCodeChange: (hasCode: boolean) => void
-    selectedChatId?: number | null
-  }) => {
-    useEffect(() => { onHasCodeChange(true) }, [onHasCodeChange])
+  default: ({ selectedChatId }: { selectedChatId?: number | null }) => {
     mocks.codeView = { selectedChatId }
     return null
   },
@@ -211,11 +206,6 @@ vi.mock('./components/WorkshopControls', () => ({
   WorkshopInput: (props: ComponentProps<'input'>) => <input {...props} />,
 }))
 
-vi.mock('./WorkpiecePicker', () => ({
-  default: () => null,
-  WORKPIECE_RAIL_COLLAPSED_WIDTH: 48,
-  WORKPIECE_RAIL_EXPANDED_WIDTH: 220,
-}))
 vi.mock('./components/format/FormatVisuals', () => ({ FormatGlyph: () => null }))
 vi.mock('./components/GadgetPresence', () => ({ GadgetPresence: () => null }))
 vi.mock('./Activity', () => ({ default: () => null }))
@@ -261,12 +251,6 @@ vi.mock('./TopBarNotice', () => ({ default: () => null }))
 vi.mock('./components/DeleteConfirmationDialog', () => ({ default: () => null }))
 vi.mock('./components/ReconnectingChip', () => ({ default: () => null }))
 vi.mock('./components/SiteLogo', () => ({ default: () => null }))
-vi.mock('./components/UserMenu', () => ({
-  default: (props: NonNullable<typeof mocks.userMenu>) => {
-    mocks.userMenu = props
-    return null
-  },
-}))
 vi.mock('./features/feedback-reports/ReportFeedbackHost', () => ({
   useReportFeedback: () => mocks.openReport,
 }))
@@ -293,38 +277,37 @@ import { isChatVisible } from './features/notifications/visibleChat'
 
 let container: HTMLDivElement
 let root: Root
-const previousMatchMedia = Object.getOwnPropertyDescriptor(window, 'matchMedia')
 
-/** Renders the editor on a screen of the given kind, with the gadget's pane open. */
-async function openEditor(screen: 'phone' | 'desktop') {
-  Object.defineProperty(window, 'matchMedia', {
-    configurable: true,
-    value: (query: string) => ({
-      matches: screen === 'phone' && query === '(width < 48rem)',
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    }),
-  })
+/** Renders the editor for the URL in `mocks.search`. */
+async function openEditor() {
   await act(async () => { root.render(<GadgetEditor />) })
 }
 
+/** A button by its text, or an icon button by its accessible name. */
+const named = (candidate: HTMLButtonElement, name: string) =>
+  candidate.textContent?.trim() === name || candidate.getAttribute('aria-label') === name
+
 function button(name: string): HTMLButtonElement {
-  const found = [...container.querySelectorAll('button')]
-    .find(candidate => candidate.textContent === name)
+  const found = [...container.querySelectorAll('button')].find(candidate => named(candidate, name))
   if (!found) throw new Error(`No "${name}" button in: ${container.textContent}`)
   return found
 }
 
 const hasButton = (name: string) =>
-  [...container.querySelectorAll('button')].some(candidate => candidate.textContent === name)
+  [...container.querySelectorAll('button')].some(candidate => named(candidate, name))
 
 async function click(name: string) {
   await act(async () => { button(name).click() })
 }
 
-/** Which of the phone layout's views is showing: the chat, or what the pane holds. */
-const currentView = () =>
-  ['Chat', 'Preview', 'Activity'].filter(name => button(name).getAttribute('aria-current') === 'page')
+/** The title of the pane's active tab, or null with the pane closed. */
+const activePaneTab = () =>
+  container.querySelector('[aria-label="Open in pane"] [aria-selected="true"]')?.textContent ?? null
+
+/** Opens the action log in the pane, as the chat's rule notice does. */
+async function openActivity() {
+  await act(async () => { mocks.chatPane!.onViewActivity('history') })
+}
 
 async function proposeUpdate() {
   await click('Update from blueprint…')
@@ -354,30 +337,30 @@ afterEach(() => {
   act(() => root.unmount())
   container.remove()
   delete GADGET.upstream
-  if (previousMatchMedia) Object.defineProperty(window, 'matchMedia', previousMatchMedia)
-  else Reflect.deleteProperty(window, 'matchMedia')
 })
 
+// The gadget's page (?w= with no chat) shows it in the pane, whose gadget menu offers the update.
 describe('GadgetEditor, offering an update from a blueprint', () => {
   const offers = () => [...container.querySelectorAll('button')]
     .filter(candidate => candidate.textContent === 'Update from blueprint…').length
 
-  // Once in the toolbar's Blueprints menu and once in the phone layout's menu.
+  beforeEach(() => { mocks.search = { w: GADGET.id } })
+
   it('offers it for a gadget that follows a blueprint, and for one of unknown origin', async () => {
-    await openEditor('desktop')
-    expect(offers()).toBe(2)
+    await openEditor()
+    expect(offers()).toBe(1)
 
     act(() => root.unmount())
     root = createRoot(container)
     GADGET.upstream = { blueprintId: 'trip' }
-    await openEditor('desktop')
-    expect(offers()).toBe(2)
+    await openEditor()
+    expect(offers()).toBe(1)
   })
 
   it('does not offer it for a gadget recorded as built from scratch', async () => {
     GADGET.upstream = {}
 
-    await openEditor('desktop')
+    await openEditor()
 
     expect(offers()).toBe(0)
     expect(button('Publish as blueprint…')).toBeTruthy()
@@ -386,7 +369,8 @@ describe('GadgetEditor, offering an update from a blueprint', () => {
 
 describe('GadgetEditor, once a blueprint update is proposed', () => {
   it('selects the chat that holds the proposal', async () => {
-    await openEditor('desktop')
+    mocks.search = { w: GADGET.id }
+    await openEditor()
     await proposeUpdate()
 
     expect(mocks.navigate).toHaveBeenCalledTimes(1)
@@ -395,100 +379,82 @@ describe('GadgetEditor, once a blueprint update is proposed', () => {
     expect(container.textContent).not.toContain('propose update')
   })
 
-  // A phone shows the chat or the pane, never both, so selecting the chat does not show it.
-  it('shows that chat on a phone, in place of the gadget it was applied from', async () => {
-    await openEditor('phone')
-    expect(currentView()).toEqual(['Preview'])
+  // Beside the chat, the pane is where the proposal is previewed; a hidden chat is shown again.
+  it('leaves the gadget pane open, and shows a chat hidden behind it', async () => {
+    mocks.search = { chat: 3, w: GADGET.id }
+    await openEditor()
+    await click('Hide chat')
+    expect(isChatVisible('workspace', 3)).toBe(false)
 
     await proposeUpdate()
 
-    expect(currentView()).toEqual(['Chat'])
-  })
-
-  it('shows that chat on a phone, in place of the Activity pane', async () => {
-    await openEditor('phone')
-    await click('Activity')
-    expect(currentView()).toEqual(['Activity'])
-
-    await proposeUpdate()
-
-    expect(currentView()).toEqual(['Chat'])
-  })
-
-  // Side by side with the chat, the pane is where the proposal is previewed.
-  it('leaves the gadget pane open on a wider screen', async () => {
-    await openEditor('desktop')
-    expect(currentView()).toEqual(['Preview'])
-
-    await proposeUpdate()
-
-    expect(currentView()).toEqual(['Preview'])
+    expect(activePaneTab()).toBe('Itinerary')
+    expect(isChatVisible('workspace', 3)).toBe(true)
   })
 })
 
 // A notification's "Open task" arrives as ?showChat.
 describe('GadgetEditor, opening a chat from a notification', () => {
-  it.each([
-    { screen: 'phone', view: 'Chat' },
-    { screen: 'desktop', view: 'Preview' },
-  ] as const)('shows the chat on a $screen, then drops the request', async ({ screen, view }) => {
-    mocks.search = { chat: 3, showChat: true }
+  it('shows the chat, then drops the request', async () => {
+    mocks.search = { chat: 3, w: GADGET.id }
+    await openEditor()
+    await click('Hide chat')
+    expect(isChatVisible('workspace', 3)).toBe(false)
 
-    await openEditor(screen)
+    mocks.search = { chat: 3, w: GADGET.id, showChat: true }
+    await openEditor()
 
-    expect(currentView()).toEqual([view])
+    expect(isChatVisible('workspace', 3)).toBe(true)
     const [{ search, replace }] = mocks.navigate.mock.calls.at(-1)!
     expect(replace).toBe(true)
-    expect(search(mocks.search)).toEqual({ chat: 3, showChat: undefined })
+    expect(search(mocks.search)).toEqual({ chat: 3, w: GADGET.id, showChat: undefined })
   })
 
   it('leaves full-screen preview, which would cover the chat', async () => {
     window.history.replaceState(null, '', '#fullscreen')
-    await openEditor('desktop')
+    mocks.search = { w: GADGET.id }
+    await openEditor()
     const fullScreen = () => container.querySelector('[aria-label="Gadget full screen"]')
     expect(fullScreen()).not.toBeNull()
 
     // The router drops the hash with history.pushState, which fires no hashchange.
     window.history.replaceState(null, '', window.location.pathname)
-    mocks.search = { chat: 3, showChat: true }
-    await openEditor('desktop')
+    mocks.search = { chat: 3, w: GADGET.id, showChat: true }
+    await openEditor()
 
     expect(fullScreen()).toBeNull()
   })
 
   // Notifications skip only the chat the user can see.
   it('reports its chat visible only when nothing covers it', async () => {
-    mocks.search = { chat: 3 }
-    await openEditor('phone')
-    expect(isChatVisible('workspace', 3)).toBe(false)
-    await click('Chat')
+    mocks.search = { chat: 3, w: GADGET.id }
+    await openEditor()
     expect(isChatVisible('workspace', 3)).toBe(true)
-
-    act(() => root.unmount())
-    root = createRoot(container)
-    await openEditor('desktop')
+    await click('Hide chat')
+    expect(isChatVisible('workspace', 3)).toBe(false)
+    await click('Show chat')
     expect(isChatVisible('workspace', 3)).toBe(true)
 
     act(() => root.unmount())
     expect(isChatVisible('workspace', 3)).toBe(false)
     root = createRoot(container)
     window.history.replaceState(null, '', '#fullscreen')
-    await openEditor('desktop')
+    await openEditor()
     expect(isChatVisible('workspace', 3)).toBe(false)
     window.history.replaceState(null, '', window.location.pathname)
   })
 
-  it('withdraws the visible chat in the conversation list and restores it on return', async () => {
+  it('withdraws the visible chat on the new-chat composer and restores it on return', async () => {
     mocks.search = { chat: 3 }
-    await openEditor('desktop')
+    await openEditor()
     expect(isChatVisible('workspace', 3)).toBe(true)
 
     mocks.search = {}
-    await openEditor('desktop')
+    await openEditor()
     expect(isChatVisible('workspace', 3)).toBe(false)
 
     mocks.search = { chat: 3 }
-    await openEditor('desktop')
+    await openEditor()
     expect(isChatVisible('workspace', 3)).toBe(true)
   })
 })
@@ -521,21 +487,20 @@ describe('GadgetEditor, opening a chat a gadget names', () => {
     await reportChats(...Object.entries(chatIdsByToken).map(([token, id]) => spawnedChat(id, token)))
   }
 
-  it.each([
-    { screen: 'phone', view: 'Chat' },
-    { screen: 'desktop', view: 'Preview' },
-  ] as const)('selects the chat and shows it on a $screen', async ({ screen, view }) => {
-    await openEditor(screen)
+  // On the gadget's page, which is where the gadget is on screen with no chat beside it.
+  beforeEach(() => { mocks.search = { w: GADGET.id } })
+
+  it('selects the chat', async () => {
+    await openEditor()
     await reportChatTokens({ 'tok-a': 5 })
 
     await openAgentChat('tok-a')
 
     expect(navigatedChats()).toEqual([5])
-    expect(currentView()).toEqual([view])
   })
 
   it('waits for a chat whose metadata arrives after the request', async () => {
-    await openEditor('desktop')
+    await openEditor()
     await reportChatTokens({})
     let opened = false
     const request = mocks.onOpenAgentChat!('tok-a', new AbortController().signal)
@@ -549,32 +514,32 @@ describe('GadgetEditor, opening a chat a gadget names', () => {
     expect(navigatedChats()).toEqual([5])
   })
 
-  it('does nothing while the gadget is hidden behind Activity', async () => {
-    await openEditor('phone')
+  it('does nothing while the gadget is hidden behind the action log', async () => {
+    await openEditor()
     await reportChatTokens({ 'tok-a': 5 })
-    await click('Activity')
+    await openActivity()
 
     await openAgentChat('tok-a')
 
     expect(navigatedChats()).toEqual([])
-    expect(currentView()).toEqual(['Activity'])
+    expect(activePaneTab()).toBe('Actions')
   })
 
   it('drops a request whose gadget is hidden before its chat arrives', async () => {
-    await openEditor('phone')
+    await openEditor()
     await reportChatTokens({})
     const request = mocks.onOpenAgentChat!('tok-a', new AbortController().signal)
-    await click('Activity')
+    await openActivity()
 
     await reportChatTokens({ 'tok-a': 5 })
     await act(async () => { await request })
 
     expect(navigatedChats()).toEqual([])
-    expect(currentView()).toEqual(['Activity'])
+    expect(activePaneTab()).toBe('Actions')
   })
 
   it("drops a request whose frame's session ends just as its chat is found", async () => {
-    await openEditor('desktop')
+    await openEditor()
     await reportChatTokens({ 'tok-a': 5 })
     const abort = new AbortController()
     const request = mocks.onOpenAgentChat!('tok-a', abort.signal)
@@ -585,7 +550,7 @@ describe('GadgetEditor, opening a chat a gadget names', () => {
   })
 
   it("drops a request whose frame's session ends before its chat arrives", async () => {
-    await openEditor('desktop')
+    await openEditor()
     await reportChatTokens({})
     const abort = new AbortController()
     const request = mocks.onOpenAgentChat!('tok-a', abort.signal)
@@ -612,7 +577,7 @@ describe("GadgetEditor, showing a spawned agent's chat over the working chat", (
   async function openWith(search: Record<string, unknown>, ...workpieces: WorkpieceSummary[]) {
     mocks.search = search
     mocks.workpieces = workpieces
-    await openEditor('desktop')
+    await openEditor()
     await reportChats(chatMeta(WORKING_CHAT), chatMeta(8), spawnedChat(AGENT_CHAT))
   }
 
@@ -679,6 +644,7 @@ describe("GadgetEditor, showing a spawned agent's chat over the working chat", (
   it("keeps the agent's chat over the working chat when its worktree is picked", async () => {
     await openWith({ chat: WORKING_CHAT, agent: AGENT_CHAT, w: DRAFT.id }, DRAFT, AGENT_WORKTREE)
 
+    await click('Show details')
     await act(async () => { container.querySelector<HTMLButtonElement>('button[title="Notes"]')!.click() })
 
     expect(lastNavigation()).toEqual({ chat: WORKING_CHAT, agent: AGENT_CHAT, w: AGENT_WORKTREE.id })
@@ -710,18 +676,18 @@ describe("GadgetEditor, showing a spawned agent's chat over the working chat", (
   })
 
   it("holds the gadget's console logs back from the agent's chat", async () => {
-    await openWith({ chat: WORKING_CHAT })
+    await openWith({ chat: WORKING_CHAT, w: GADGET.id })
     await act(async () => {
       mocks.gadgetUi!.onConsoleLog!({ timestamp: new Date(0), level: 'log', message: ['hi'] })
     })
     expect(mocks.chatPane!.pendingConsoleLogCount).toBe(1)
 
-    mocks.search = { chat: WORKING_CHAT, agent: AGENT_CHAT }
-    await openEditor('desktop')
+    mocks.search = { chat: WORKING_CHAT, agent: AGENT_CHAT, w: GADGET.id }
+    await openEditor()
     expect(mocks.chatPane!.pendingConsoleLogCount).toBe(0)
 
-    mocks.search = { chat: WORKING_CHAT }
-    await openEditor('desktop')
+    mocks.search = { chat: WORKING_CHAT, w: GADGET.id }
+    await openEditor()
     expect(mocks.chatPane!.pendingConsoleLogCount).toBe(1)
   })
 })
@@ -804,16 +770,16 @@ describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
 
   it('shows nothing while a gadget it left is admitted again', async () => {
     mocks.search = { w: GADGET.id }
-    await openEditor('desktop')
+    await openEditor()
     await act(async () => admissions.at(-1)!.resolve())
     const first = shownClient()
     expect(first).toMatchObject({ gadgetId: GADGET.id, disposed: false })
 
     // Leave for a gadget still being admitted, and come back before it is.
     mocks.search = { w: BUDGET.id }
-    await openEditor('desktop')
+    await openEditor()
     mocks.search = { w: GADGET.id }
-    await openEditor('desktop')
+    await openEditor()
 
     expect(first?.disposed).toBe(true)
     expect(shownClient()).toBeNull()
@@ -823,12 +789,12 @@ describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
 
   it('keeps the gadget on screen through a reconnect, but not past a refused re-admission', async () => {
     mocks.search = { w: GADGET.id }
-    await openEditor('desktop')
+    await openEditor()
     await act(async () => admissions.at(-1)!.resolve())
     const first = shownClient()
 
     workspace.overseer = useOnlyOverseer()
-    await openEditor('desktop')
+    await openEditor()
     expect(shownClient()).toBe(first)
 
     await act(async () => admissions.at(-1)!.reject(new Error('refused')))
@@ -842,7 +808,7 @@ describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
   it('opens a view-only gadget as a snapshot, verifying nothing', async () => {
     viewOnly = new Set([GADGET.id])
     mocks.search = { w: GADGET.id }
-    await openEditor('desktop')
+    await openEditor()
     expect(admissions).toHaveLength(0)
     expect(workspace.createObserverConfigCallback).not.toHaveBeenCalled()
     expect(snapshots.map(s => s.gadgetId)).toEqual([GADGET.id])
@@ -857,7 +823,7 @@ describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
 
     // Another gadget, given live, is admitted live.
     mocks.search = { w: BUDGET.id }
-    await openEditor('desktop')
+    await openEditor()
     expect(snapshots[0].client.disposed).toBe(true)
     expect(snapshots).toHaveLength(1)
     expect(admissions).toHaveLength(1)
@@ -870,7 +836,7 @@ describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
   it('prompts for a live gadget’s accounts as the gadget’s, and never falls back to its snapshot', async () => {
     workspace.observerConfig = { needs: [], subject: 'gadget', resolve: () => {}, reject: () => {} }
     mocks.search = { w: GADGET.id }
-    await openEditor('desktop')
+    await openEditor()
     expect(mocks.observerModal?.subject).toBe('gadget')
     workspace.observerConfig = null
 
@@ -897,7 +863,7 @@ describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
       },
     }
     mocks.search = { w: BUDGET.id }
-    await openEditor('desktop')
+    await openEditor()
     expect(mocks.useView?.gadgetOpenFailure).not.toBeNull()
     expect(admissions).toHaveLength(0)
   })
@@ -906,7 +872,7 @@ describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
     viewOnly = new Set([GADGET.id])
     snapshotRefusal = createSnapshotSharingError(SNAPSHOT_SHARING_ERROR_CODES.disabled)
     mocks.search = { w: GADGET.id }
-    await openEditor('desktop')
+    await openEditor()
     expect(mocks.useView?.gadgetOpenFailure).toBe('Viewing gadget snapshots is turned off on this deployment.')
     expect(admissions).toHaveLength(0)
 
@@ -948,7 +914,7 @@ describe('GadgetEditor, deleting a gadget', () => {
   async function openWorkspace(workspaceId: string, titles: string[]) {
     mocks.workspaceId = workspaceId
     workspace.overseer = overseerFor(workspaceId, titles)
-    await openEditor('desktop')
+    await openEditor()
   }
 
   beforeEach(() => {
@@ -963,8 +929,10 @@ describe('GadgetEditor, deleting a gadget', () => {
     vi.unstubAllGlobals()
   })
 
+  // From the rail, where every gadget is listed.
   it('deletes the gadget once confirmed', async () => {
     await openWorkspace('trips', ['Itinerary', 'Packing'])
+    await click('Show details')
 
     await click('delete Packing')
     expect(removed).toEqual([])
@@ -973,14 +941,8 @@ describe('GadgetEditor, deleting a gadget', () => {
     expect(removed).toEqual(['trips:2'])
   })
 
-  // The pane names a lone gadget rather than tabbing it.
-  it('offers the menu on the open gadget when it is the only one', async () => {
+  it("offers the menu on the open gadget's tab", async () => {
     await openWorkspace('trips', ['Itinerary'])
-
-    // The keyboard's menu key opens the menu of whatever has focus.
-    const name = container.querySelector<HTMLElement>('[title="Itinerary"]')!
-    act(() => name.focus())
-    expect(document.activeElement).toBe(name)
 
     await click('delete Itinerary')
     await click('confirm deleting Itinerary')
@@ -992,6 +954,7 @@ describe('GadgetEditor, deleting a gadget', () => {
   // remounting it.
   it('drops a confirmation when the editor moves to another workspace', async () => {
     await openWorkspace('trips', ['Itinerary', 'Packing'])
+    await click('Show details')
     await click('delete Packing')
 
     await openWorkspace('budget', ['Expenses', 'Invoices'])
@@ -1009,7 +972,7 @@ describe('GadgetEditor, opening the preview a sent message was focused on', () =
   it('stays on the chip opened last when the connection of an earlier one answers late', async () => {
     const slow = Promise.withResolvers<{ hasGadgetUi: boolean }>()
     mocks.describes = { 5: slow.promise, 6: Promise.resolve({ hasGadgetUi: true }) }
-    await openEditor('desktop')
+    await openEditor()
 
     await open(5)
     await open(6)
@@ -1020,8 +983,7 @@ describe('GadgetEditor, opening the preview a sent message was focused on', () =
   })
 })
 
-// The editor has two ways to "Report feedback": the user menu in its top bar, and the phone
-// layout's menu. Both say the same of where the reporter was.
+// The title bar's project menu has "Report feedback", saying where the reporter was.
 const reportItems = () => [...container.querySelectorAll('button')]
   .filter(candidate => candidate.textContent === 'Report feedback')
 
@@ -1029,7 +991,6 @@ describe('GadgetEditor, reporting feedback', () => {
   const workspace = mocks.workspace
   const original = { overseer: workspace.overseer, metadata: workspace.metadata }
   beforeEach(() => {
-    mocks.userMenu = null
     mocks.openReport.mockReset()
   })
 
@@ -1038,24 +999,19 @@ describe('GadgetEditor, reporting feedback', () => {
     workspace.metadata = original.metadata
   })
 
-  it.each(['phone', 'desktop'] as const)(
-    'names the workspace, the open chat and the open gadget on a %s', async screen => {
-      mocks.search = { chat: 3 }
-      await openEditor(screen)
+  it('names the workspace, the open chat and the open gadget', async () => {
+    mocks.search = { chat: 3, w: GADGET.id }
+    await openEditor()
 
-      const context = { workspace: { id: 'workspace', access: 'owner', title: 'Trips' }, chatId: 3, gadgetId: 1 }
-      expect(mocks.userMenu?.report).toEqual(context)
-
-      // The user menu is mocked away, so the one item left is the phone menu's.
-      expect(reportItems()).toHaveLength(1)
-      await act(async () => { reportItems()[0].click() })
-      expect(mocks.openReport).toHaveBeenCalledOnce()
-      const [reported, opener] = mocks.openReport.mock.calls[0]
-      expect(reported).toEqual(context)
-      expect(opener).toBe(container.querySelector('[aria-label="More workspace views and actions"]'))
-      expect(opener).not.toBeNull()
-    },
-  )
+    const context = { workspace: { id: 'workspace', access: 'owner', title: 'Trips' }, chatId: 3, gadgetId: 1 }
+    expect(reportItems()).toHaveLength(1)
+    await act(async () => { reportItems()[0].click() })
+    expect(mocks.openReport).toHaveBeenCalledOnce()
+    const [reported, opener] = mocks.openReport.mock.calls[0]
+    expect(reported).toEqual(context)
+    expect(opener).toBe(container.querySelector('[aria-label="Project actions"]'))
+    expect(opener).not.toBeNull()
+  })
 
   it.each([
     ['can edit the workspace', {}, 'edit'],
@@ -1064,11 +1020,10 @@ describe('GadgetEditor, reporting feedback', () => {
     workspace.metadata = {
       ...original.metadata, owner: { id: 'olga', name: 'Olga Owner' }, ...change,
     } as WorkspaceMetadata
-    mocks.search = { chat: 3 }
-    await openEditor('desktop')
+    mocks.search = { chat: 3, w: GADGET.id }
+    await openEditor()
 
     const context = { workspace: { id: 'workspace', access, title: 'Trips' }, chatId: 3, gadgetId: 1 }
-    expect(mocks.userMenu?.report).toEqual(context)
     await act(async () => { reportItems()[0].click() })
     expect(mocks.openReport.mock.calls[0][0]).toEqual(context)
   })
@@ -1084,11 +1039,9 @@ describe('GadgetEditor, reporting feedback', () => {
         },
       },
     }
-    await openEditor('desktop')
+    await openEditor()
 
     const context = { workspace: { id: 'workspace', access: 'owner', title: 'Trips' } }
-    expect(mocks.userMenu?.report).toEqual(context)
-    expect(Object.keys(mocks.userMenu?.report as object)).toEqual(['workspace'])
     await act(async () => { reportItems()[0].click() })
     const reported = mocks.openReport.mock.calls[0][0]
     expect(reported).toEqual(context)

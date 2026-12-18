@@ -26,6 +26,11 @@ const readCollapsed = (): boolean => {
 const AppShell = ({ children }: { children: React.ReactNode }) => {
   const [collapsed, setCollapsed] = useState<boolean>(readCollapsed)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [pageToggles, setPageToggles] = useState(0)
+  const registerPageToggle = useCallback(() => {
+    setPageToggles((count) => count + 1)
+    return () => setPageToggles((count) => count - 1)
+  }, [])
 
   const toggleCollapsed = useCallback(() => {
     setCollapsed((prev) => {
@@ -60,8 +65,8 @@ const AppShell = ({ children }: { children: React.ReactNode }) => {
   }, [toggleCollapsed])
 
   const sidebarCollapse = useMemo(
-    () => ({ collapsed, onToggle: toggleCollapsed }),
-    [collapsed, toggleCollapsed],
+    () => ({ collapsed, onToggle: toggleCollapsed, registerPageToggle }),
+    [collapsed, toggleCollapsed, registerPageToggle],
   )
 
   return (
@@ -69,7 +74,7 @@ const AppShell = ({ children }: { children: React.ReactNode }) => {
       <SidebarDataProvider>
         <div className="flex h-full min-h-0 w-full overflow-hidden bg-kumo-base">
           <WorkspaceActionsProvider>
-            <Sidebar collapsed={collapsed} onToggleCollapsed={toggleCollapsed} />
+            <Sidebar collapsed={collapsed} onToggleCollapsed={toggleCollapsed} pageOwnsToggle={pageToggles > 0} />
           </WorkspaceActionsProvider>
           <main className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">{children}</main>
           <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />

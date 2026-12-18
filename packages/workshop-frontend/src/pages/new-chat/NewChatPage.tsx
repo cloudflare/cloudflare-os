@@ -153,9 +153,10 @@ export const NewChatPage = ({ prompt, project }: { prompt?: string; project?: st
   }, [authenticatedApi, projectId, releaseOverseer]);
 
   // Each project keeps its own draft, as its slash command names a connection of that workspace.
-  // A switch made here carries the draft's text along.
+  // A switch made here carries the draft's text along. A project's is the one its own page's
+  // new-chat composer keeps (see ChatInterface), so a draft started here is there too.
   const draftKey = (destination: string | undefined) => currentUser
-    ? composerDraftStorageKey(currentUser.id, destination === undefined ? "home" : `new:${destination}`)
+    ? composerDraftStorageKey(currentUser.id, destination === undefined ? "home" : `workspace:${destination}:new`)
     : undefined;
 
   // Opening the project up front also makes the send instant.

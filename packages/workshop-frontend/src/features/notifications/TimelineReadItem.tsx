@@ -18,12 +18,15 @@ export const TimelineReadItem = ({
   children: ReactNode;
 }) => {
   const timeline = useContext(TimelineContext);
+  // A streaming answer is not stored yet, so its range is NaN. It is still wrapped, so its frames
+  // survive the answer being stored, but it has no sequence to read from.
+  const stored = !Number.isNaN(start) && !Number.isNaN(end);
   return (
     <div
       className="group/read relative flow-root min-w-0"
-      data-read-start={start}
-      data-read-end={end}
-      data-unread-through={unreadEnd ?? undefined}
+      data-read-start={stored ? start : undefined}
+      data-read-end={stored ? end : undefined}
+      data-unread-through={stored ? unreadEnd ?? undefined : undefined}
     >
       {timeline?.divider !== undefined &&
         unreadEnd !== null &&
@@ -58,7 +61,7 @@ export const TimelineReadItem = ({
             />
             <DropdownMenu.Content>
               <DropdownMenu.Item
-                disabled={start > timeline.latestSequence}
+                disabled={!stored || start > timeline.latestSequence}
                 onClick={() => timeline.markUnread(start)}
               >
                 Mark unread from here
@@ -67,7 +70,7 @@ export const TimelineReadItem = ({
           </DropdownMenu>
         </div>
       )}
-      <div data-read-through={end} className="h-px w-full" aria-hidden="true" />
+      <div data-read-through={stored ? end : undefined} className="h-px w-full" aria-hidden="true" />
     </div>
   );
 };
