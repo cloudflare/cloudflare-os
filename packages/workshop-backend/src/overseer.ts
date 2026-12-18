@@ -14734,6 +14734,10 @@ class OverseerImpl implements AgentHooks {
         this.storage.ownerId.put(userId);
         this.storage.pendingTransfer.put(null);
         if (endedGrant) this.storage.ownerAdminGrant.put(endedGrant);
+        // Kept from the first change of hands: the account a spawner with no creator ran on.
+        if (!this.storage.legacySpawnerUserId.get()) {
+          this.storage.legacySpawnerUserId.put(previousUserId);
+        }
         // The report it was given with is owed its end (see deliverGrantEnd()).
         if (endedGrant?.reportId !== undefined) this.storage.ownerAdminGrantGiver.put(from.id);
         // The directory takes a new owner only with a newer revision.
@@ -20231,7 +20235,7 @@ class AgentSpawnerQueueImpl extends ApprovalQueueImpl implements AgentSpawnerQue
 
     // Resolve the model from the spawner's current model-owning user (stored on the record when
     // created or when a collaborator changes its model), falling back to the legacy facet prop or
-    // the workspace owner. Re-check after the await in case updateAgentSpawner() changed the model
+    // the workspace owner: its first owner, where it has changed hands (legacySpawnerUserId). Re-check after the await in case updateAgentSpawner() changed the model
     // or its owning user while getChatContext() was in flight, so initiatorUserId and modelId are
     // always a consistent pair.
     let initiatorUserId!: string;
@@ -20243,7 +20247,8 @@ class AgentSpawnerQueueImpl extends ApprovalQueueImpl implements AgentSpawnerQue
       if (spawnerRecord?.creationSpec?.type !== "agentSpawner") {
         throw new Error("This agent spawner has been deleted.");
       }
-      let resolveUserId = spawnerRecord.creatorUserId ?? creatorUserId ?? this.impl.ownerId;
+      let resolveUserId = spawnerRecord.creatorUserId ?? creatorUserId ??
+          this.impl.storage.legacySpawnerUserId.get() ?? this.impl.ownerId;
       let expectedModelId = spawnerRecord.creationSpec.config.modelId;
       let nextInitiatorUserId = this.impl.users.idFromString(resolveUserId).toString();
       let user = this.impl.users.get(this.impl.users.idFromString(resolveUserId));
@@ -20254,7 +20259,8 @@ class AgentSpawnerQueueImpl extends ApprovalQueueImpl implements AgentSpawnerQue
       if (afterRecord?.creationSpec?.type !== "agentSpawner") {
         throw new Error("This agent spawner has been deleted.");
       }
-      let afterResolveUserId = afterRecord.creatorUserId ?? creatorUserId ?? this.impl.ownerId;
+      let afterResolveUserId = afterRecord.creatorUserId ?? creatorUserId ??
+          this.impl.storage.legacySpawnerUserId.get() ?? this.impl.ownerId;
       let afterModelId = afterRecord.creationSpec.config.modelId;
       if (afterResolveUserId !== resolveUserId || afterModelId !== expectedModelId) {
         if (attempt < 3) continue;

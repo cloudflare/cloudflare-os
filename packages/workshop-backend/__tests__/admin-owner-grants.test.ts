@@ -795,6 +795,26 @@ describe("a workspace that is deleted", () => {
     expect([...ws.impl.storage.gatekeepers.list()]).toStrictEqual([]);
   }));
 
+  it("publishes no connection that was being described as the workspace changed hands",
+      () => withWorkspace(async ws => {
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    ws.impl.storage.pendingTransfer.put({
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: false,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    let described = Promise.withResolvers<{ title: string }>();
+    vi.spyOn(ws.impl, "getGatekeeperFacet").mockResolvedValue({ describe: () => described.promise });
+    let minting = ws.impl.addGatekeeperRecord({}, { type: "admin" });
+    // Its outcome is read below.
+    minting.catch(() => {});
+    await Promise.resolve();
+
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
+    described.resolve({ title: "Admin" });
+    await expect(minting).rejects.toThrow("has just changed owner and is restarting");
+    expect([...ws.impl.storage.gatekeepers.list()]).toStrictEqual([]);
+  }));
+
   it("frees the workspace to change hands once its deletion has ended", () => withWorkspace(async ws => {
     await asOwner(ws, client => client.deleteSelf());
     expect(ws.impl.deletionsInProgress).toBe(0);

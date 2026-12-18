@@ -2240,6 +2240,21 @@ describe("transferOwnership", () => {
     expect(mgr.getEffectiveAccess("dave")).toBeUndefined();
   });
 
+  it("stores no link that was being created as the workspace changed hands", async () => {
+    const { storage, mgr } = makeManager();
+    // The handoff lands while the key is minted.
+    const real = crypto.subtle.sign.bind(crypto.subtle);
+    const hashed = vi.spyOn(crypto.subtle, "sign").mockImplementationOnce(async (...args) => {
+      mgr.transferOwnership(profile(OWNER), NEW_OWNER, false);
+      return real(...args);
+    });
+
+    await expect(mgr.createShareLink({ caller: { profileId: OWNER, isOwner: true }, grant: "workspace" }))
+        .rejects.toThrow("has just changed owner");
+    hashed.mockRestore();
+    expect([...storage.shareKeys.list()]).toEqual([]);
+  });
+
   it("leaves a previous owner who goes no record", () => {
     const { storage, mgr } = makeManager();
     // A record the previous owner should never have had goes with them.

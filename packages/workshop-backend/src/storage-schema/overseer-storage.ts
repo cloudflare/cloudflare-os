@@ -1619,6 +1619,12 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // was given. The owner's account-wide grant is kept in their account, never here.
       ownerAdminGrant: <AdminAccessGrant | null>null,
 
+      // The User DO id of the workspace's first owner, once it has changed hands: an agent spawner
+      // from before spawners recorded who created them runs its agents on that owner's account,
+      // as it did while they owned the workspace. Null in a workspace that never changed hands,
+      // where such a spawner runs on the owner's.
+      legacySpawnerUserId: <string | null>null,
+
       // The profile id of the owner whose grant `ownerAdminGrant` was, while the feedback reports
       // are still owed the end a transfer of the workspace gave it: they know the grant under that
       // owner, so its end is told to them under it (see OverseerImpl.deliverGrantEnd()). Null once
