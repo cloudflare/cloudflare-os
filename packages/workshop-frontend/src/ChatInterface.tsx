@@ -115,7 +115,8 @@ import { HookToggle, hookToggleFailureToast } from "./components/HookToggle";
 import { IncompleteDescriptionNotice, isDescriptionIncomplete } from "./components/IncompleteDescriptionNotice";
 import { ActionFields, entryFields } from "./components/ActionFields";
 import { ActionCardPreview, renderActionCardFor } from "./features/approvals/ActionCardPreview";
-import DeleteConfirmationDialog from "./components/DeleteConfirmationDialog";
+import { DeleteChatDialog } from "./features/chat-deletion/DeleteChatDialog";
+import { readChatDeletion, type ChatDeletionLosses } from "./features/chat-deletion/chatDeletion";
 import AutoApproveConfirmDialog from "./components/AutoApproveConfirmDialog";
 import { AlwaysApproveButton, ResolveButton } from "./components/ResolveButton";
 import { RestrictedApprovalNotice } from "./components/RestrictedApprovalNotice";
@@ -2812,6 +2813,8 @@ function ChatInterface({
   const [deleteTarget, setDeleteTarget] = useState<{
     id: number;
     title: string;
+    // What deleting it takes with it, read as the confirmation opens (see DeleteChatDialog).
+    loadLosses: () => Promise<ChatDeletionLosses>;
   } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [discardChangesTarget, setDiscardChangesTarget] = useState<{
@@ -4396,9 +4399,10 @@ function ChatInterface({
   // chat list (with explicit chatId/title).
   const handleDeleteChat = (chatId?: number, chatTitle?: string) => {
     const id = chatId ?? selectedChatId;
-    const title = chatTitle ?? currentChatMetadata?.title ?? "this chat";
+    // The dialog names an untitled one itself.
+    const title = chatTitle ?? currentChatMetadata?.title ?? "";
     if (id === null || id === undefined) return;
-    setDeleteTarget({ id, title });
+    setDeleteTarget({ id, title, loadLosses: () => readChatDeletion(overseer, id) });
   };
 
   const handleDeleteConfirm = async () => {
@@ -7366,16 +7370,21 @@ function ChatInterface({
         />
       )}
 
-      <DeleteConfirmationDialog
-        open={deleteTarget !== null}
-        title="Delete conversation?"
-        description={<>This removes <span className="font-medium text-kumo-default">{deleteTarget?.title}</span>. You can&apos;t undo this.</>}
-        isDeleting={isDeleting}
-        onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null);
-        }}
-        onConfirm={handleDeleteConfirm}
-      />
+      {deleteTarget && (
+        <DeleteChatDialog
+          title={deleteTarget.title}
+          loadLosses={deleteTarget.loadLosses}
+          isDeleting={isDeleting}
+          onOpenChange={(open) => {
+            if (!open) setDeleteTarget(null);
+          }}
+          onConfirm={handleDeleteConfirm}
+          onOpenChat={() => {
+            onNavigateToChat(deleteTarget.id);
+            setDeleteTarget(null);
+          }}
+        />
+      )}
 
       {/* The workspace latched: the affordance is gone and confirming could only error. */}
       {!restricted && autoApproveConfirm && (

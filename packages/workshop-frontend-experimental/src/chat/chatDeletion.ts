@@ -1,0 +1,76 @@
+import { useCallback } from 'react'
+import { RpcTarget, type RpcStub } from 'capnweb'
+import type { Overseer, WorkpieceSummary, WorkpiecesSubscriber } from '@gadgets/workshop-shared/api'
+import type { ChatDeletionLosses } from '@/blocks/DeleteChatDialog'
+import { useApi } from '@/rpc/ApiContext'
+
+// Kept in step with workshop-frontend's `features/chat-deletion/chatDeletion.ts`.
+
+// Hears the workspace's workpieces until they have all been listed once.
+class WorkpieceLister extends RpcTarget implements WorkpiecesSubscriber {
+  #found = new Map<number, WorkpieceSummary>()
+  constructor(private readonly done: (found: WorkpieceSummary[]) => void) {
+    super()
+  }
+
+  entry(summary: WorkpieceSummary) {
+    this.#found.set(summary.id, summary)
+  }
+
+  removed(id: number) {
+    this.#found.delete(id)
+  }
+
+  ready() {
+    this.done([...this.#found.values()])
+  }
+}
+
+const listWorkpieces = async (overseer: RpcStub<Overseer>): Promise<WorkpieceSummary[]> => {
+  let listed!: (found: WorkpieceSummary[]) => void
+  const found = new Promise<WorkpieceSummary[]>((resolve) => { listed = resolve })
+  const lease = await overseer.subscribeToWorkpieces(new WorkpieceLister(listed))
+  try {
+    return await found
+  } finally {
+    lease[Symbol.dispose]()
+  }
+}
+
+/**
+ * What deleting the chat `chatId` would take with it besides the conversation, as the workspace
+ * has it now: the gadgets it made or changed that nobody kept
+ * (`AiChatMetadata.proposedChangeWorkpieces`), its working copies (worktrees, which go with it kept
+ * or not), the actions waiting for approval and whether its agent is at work. A gadget it changed
+ * that is not listed is counted untitled.
+ */
+export const readChatDeletion = async (overseer: RpcStub<Overseer>, chatId: number): Promise<ChatDeletionLosses> => {
+  const [chat, workpieces] = await Promise.all([overseer.getChatMetadata(chatId), listWorkpieces(overseer)])
+  if (!chat) throw new Error('The chat has already been deleted.')
+  const byId = new Map(workpieces.map((workpiece) => [workpiece.id, workpiece]))
+  const changed = (chat.proposedChangeWorkpieces ?? []).map((id) => byId.get(id) ?? { id, type: 'gadget' as const, title: '' })
+  // A gadget the chat made is still its own, as a worktree always is (`GadgetSummary.chatId`).
+  const isNew = (workpiece: { type: string; chatId?: number }) => workpiece.type === 'gadget' && workpiece.chatId === chatId
+  return {
+    newGadgets: changed.filter(isNew).map(({ title }) => title),
+    unkept: changed.filter((workpiece) => workpiece.type !== 'worktree' && !isNew(workpiece)).map(({ title }) => title),
+    workingCopies: workpieces.filter((workpiece) => workpiece.type === 'worktree' && workpiece.chatId === chatId).map(({ title }) => title),
+    pendingActions: chat.pendingActions ?? 0,
+    agentWorking: chat.activeAgent !== undefined,
+  }
+}
+
+/** Reads what deleting the chat would take with it (`readChatDeletion`), over a connection of its own each time. */
+export const useChatDeletionLosses = (workspaceId: string, chatId: number) => {
+  const { api } = useApi()
+  // Stable for the chat: the dialog reads again whenever this changes.
+  return useCallback(async () => {
+    // Disposed by hand: `using` is not lowered for every browser this runs in.
+    const overseer = api.openWorkspace(workspaceId)
+    try {
+      return await readChatDeletion(overseer, chatId)
+    } finally {
+      overseer[Symbol.dispose]()
+    }
+  }, [api, workspaceId, chatId])
+}
