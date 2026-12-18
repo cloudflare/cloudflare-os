@@ -1,7 +1,5 @@
-// typescript6 = npm:typescript@6.0.3. The transpileModule compiler API this relies on is not shipped
-// by the TypeScript 7 package (it only exports version metadata); type-checking uses the workspace
-// "typescript" (7.x, tsgo), build-time transpilers stay on the JS-based 6.x line.
-import ts from "typescript6";
+import { typescriptApi } from "@gadgets/scripts/typescript-api";
+import { formatDiagnosticsWithColorAndContext, JsxEmit, ModuleKind, ScriptTarget } from "typescript/sync";
 import { CONFIGURATOR_MODULE_GLOBAL } from "../src/runtime/moduleGlobal.ts";
 import { sourceTrailer } from "./sourceTrailer.ts";
 
@@ -61,11 +59,12 @@ export const transpileConfiguratorModule = (
   source: string,
   { fileName, sourceBase, frontendReporting }: ConfiguratorModuleOptions,
 ): ConfiguratorModule => {
-  const output = ts.transpileModule(source, {
+  const api = typescriptApi();
+  const output = api.transpileModule(source, {
     compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
-      jsx: ts.JsxEmit.React,
+      target: ScriptTarget.ES2022,
+      module: ModuleKind.ESNext,
+      jsx: JsxEmit.React,
       jsxFactory: "h",
       jsxFragmentFactory: "Fragment",
       removeComments: false,
@@ -76,11 +75,7 @@ export const transpileConfiguratorModule = (
     reportDiagnostics: true,
   });
   if (output.diagnostics?.length) {
-    throw new Error(ts.formatDiagnosticsWithColorAndContext(output.diagnostics, {
-      getCanonicalFileName: name => name,
-      getCurrentDirectory: () => process.cwd(),
-      getNewLine: () => "\n",
-    }));
+    throw new Error(formatDiagnosticsWithColorAndContext(output.diagnostics, api));
   }
 
   const body = asciiOnly(toFunctionBody(output.outputText));
