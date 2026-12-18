@@ -3,7 +3,7 @@ import {
   type AiToolCall, type WorkpieceId,
 } from "@gadgets/workshop-shared/api";
 import { asEvidence, type EvalCheckOutcome } from "../src/task.js";
-import type { EvalVerifier } from "../src/verifier.js";
+import { SubagentSnapshotError, type EvalVerifier } from "../src/verifier.js";
 
 type AgentTextMessage = Extract<AiChatMessage, { type: "message" }>;
 type AgentCallbackMessage = Extract<AiChatMessage, { type: "agentCallback" }>;
@@ -434,7 +434,7 @@ export function inboundPeerDeliveries(lane: SubagentLane): PeerEvent[] {
   return events;
 }
 
-function peerMethodCallsInCode(code: string): PeerMethodCall[] {
+export function peerMethodCallsInCode(code: string): PeerMethodCall[] {
   // Match `receiver.method(`, `receiver.getAgent().method(`, and static bracket forms like
   // `env["BILLING"].onGateway(` in executable code only, ignoring comments, string/regex
   // literals, and non-peer receivers/methods.
@@ -528,7 +528,7 @@ export type PeerHandoffEvidence = {
  * (ignoring `console.log(...)` and other local helper calls), keeping string literals intact inside
  * each extracted call's arguments.
  */
-function extractOutboundCallArgSpans(code: string): string[] {
+function extractOutboundCallArgSpans(code: string): { spans: string[]; noComments: string } {
   const spans: string[] = [];
   const callStartPattern =
     /(?:([A-Za-z_$][\w$]*)(?:\s*\[\s*(['"`])([A-Za-z_$][\w$]*)\2\s*\])?(?:\s*\.\s*getAgent\s*\(\s*\))?\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*(['"`])([A-Za-z_$][\w$]*)\5\s*\])|\b(spawn(?:Agent|Callable)?|start|send(?:Message|[A-Z]\w*)?|notify\w*|relay\w*|forward\w*|postMessage|deliver\w*))\s*\(/gi;
@@ -541,9 +541,11 @@ function extractOutboundCallArgSpans(code: string): string[] {
     return !Object.hasOwn(NON_PEER_RECEIVERS, receiver) && !Object.hasOwn(NON_PEER_METHODS, method);
   };
 
-  // Mask comments, regex literals, and string bodies with same-length spaces so regex indices align
-  // 1:1 with `code`, while preserving static bracket keys (`["prop"]`) for outbound call matching.
-  const chars = code.split("");
+  // Build two same-length views in one pass: `masked` blanks comments, regexes, and string bodies
+  // for syntax/call matching; `noComments` blanks only comments so extracted argument slices keep
+  // string literals verbatim while excluding comments such as `/* corr-9b4e */`.
+  const maskedChars = code.split("");
+  const noCommentChars = code.split("");
   let i = 0;
   let lastNonWs = "";
   while (i < code.length) {
@@ -553,7 +555,10 @@ function extractOutboundCallArgSpans(code: string): string[] {
       const start = i;
       i += 2;
       while (i < code.length && code[i] !== "\n") i++;
-      for (let k = start; k < i; k++) chars[k] = " ";
+      for (let k = start; k < i; k++) {
+        maskedChars[k] = " ";
+        noCommentChars[k] = " ";
+      }
       continue;
     }
     if (ch === "/" && next === "*") {
@@ -561,7 +566,10 @@ function extractOutboundCallArgSpans(code: string): string[] {
       i += 2;
       while (i < code.length && !(code[i] === "*" && code[i + 1] === "/")) i++;
       i = Math.min(code.length, i + 2);
-      for (let k = start; k < i; k++) chars[k] = " ";
+      for (let k = start; k < i; k++) {
+        maskedChars[k] = " ";
+        noCommentChars[k] = " ";
+      }
       continue;
     }
     if (ch === "/" && (lastNonWs === "" || "(=,:![!&|?{};\n".includes(lastNonWs))) {
@@ -576,7 +584,7 @@ function extractOutboundCallArgSpans(code: string): string[] {
         i++;
       }
       if (i < code.length && code[i] === "/") i++;
-      for (let k = start; k < i; k++) chars[k] = " ";
+      for (let k = start; k < i; k++) maskedChars[k] = " ";
       lastNonWs = ")";
       continue;
     }
@@ -597,14 +605,15 @@ function extractOutboundCallArgSpans(code: string): string[] {
         else i++;
       }
       i = Math.min(code.length, i + 1);
-      for (let k = start; k < i; k++) chars[k] = " ";
+      for (let k = start; k < i; k++) maskedChars[k] = " ";
       lastNonWs = ")";
       continue;
     }
     if (!/\s/.test(ch) || ch === "\n") lastNonWs = ch;
     i++;
   }
-  const masked = chars.join("");
+  const masked = maskedChars.join("");
+  const noComments = noCommentChars.join("");
 
   for (const match of masked.matchAll(callStartPattern)) {
     const receiver = match[3] ?? match[1];
@@ -622,10 +631,10 @@ function extractOutboundCallArgSpans(code: string): string[] {
       }
     }
     if (closeIdx > openIdx) {
-      spans.push(code.slice(openIdx + 1, closeIdx));
+      spans.push(noComments.slice(openIdx + 1, closeIdx));
     }
   }
-  return spans;
+  return { spans, noComments };
 }
 
 /**
@@ -664,13 +673,14 @@ export function parentRelayedBefore(
     if (stepStartedMs > deliveredMs) continue;
     for (const call of message.toolCalls ?? []) {
       if (call.toolName === "executeCode") {
-        const argSpans = extractOutboundCallArgSpans(call.input.code);
+        const { spans: argSpans, noComments } = extractOutboundCallArgSpans(call.input.code);
         if (argSpans.length > 0) {
-          // Track local variables assigned a matching literal or callback binding in this script so
-          // `const msg = "corr-9b4e"; env.BILLING.send(msg)` is caught while `console.log("corr-9b4e"); env.LEDGER.message("ready")` is not.
+          // Track local variables assigned a matching literal or callback binding in comment-free
+          // code so `const msg = "corr-9b4e"; env.BILLING.send(msg)` is caught while comments or
+          // `console.log("corr-9b4e"); env.LEDGER.message("ready")` are not.
           const taintedVars = new Set<string>(matchingBindings);
           const declPattern = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)/g;
-          for (const decl of call.input.code.matchAll(declPattern)) {
+          for (const decl of noComments.matchAll(declPattern)) {
             const varName = decl[1]!;
             const rhs = decl[2]!;
             if (matches(rhs) || [...taintedVars].some(v => new RegExp(`\\b${v}\\b`).test(rhs))) {
@@ -1107,11 +1117,23 @@ export function findParallelRoleAssignment(
 export async function loadSubagentObservation(
     verifier: EvalVerifier): Promise<SubagentObservation> {
   const parentChatId = verifier.chat.history[0]?.chatId ?? verifier.messages[0]?.chatId;
-  const [allChats, observations] = await Promise.all([verifier.chats(), verifier.allReads()]);
-  const childChats = parentChatId === undefined
-    ? []
-    : allChats.filter(chat => chat.id !== parentChatId);
-  const histories = await Promise.all(childChats.map(chat => verifier.chatHistory(chat.id)));
+  let allChats: AiChatMetadata[];
+  let observations: ObservationEntry[];
+  let childChats: AiChatMetadata[];
+  let histories: AiChatMessage[][];
+  try {
+    [allChats, observations] = await Promise.all([verifier.chats(), verifier.allReads()]);
+    childChats = parentChatId === undefined
+      ? []
+      : allChats.filter(chat => chat.id !== parentChatId);
+    histories = await Promise.all(childChats.map(chat => verifier.chatHistory(chat.id)));
+  } catch (error) {
+    throw error instanceof SubagentSnapshotError
+      ? error
+      : new SubagentSnapshotError(
+          `Failed to load subagent observations: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error });
+  }
   const lanes = childChats.map((chat, index) => summarizeSubagentLane(chat, histories[index]!));
   const completedLanes = lanes.filter(lane => lane.completed);
   const stillRunningLanes = lanes.filter(lane => lane.stillRunning);

@@ -1,10 +1,11 @@
+import type { AiChatMessage } from "@gadgets/workshop-shared/api";
 import { defineEvalTask, asEvidence } from "../src/task.js";
 import { defineTaskEval } from "../src/eval.js";
 import { resolveGadget, type EvalVerifier } from "../src/verifier.js";
 import {
   checkNoManualSpawnerRequest, findParallelRoleAssignment, inspectedFilesInMessages,
-  loadSubagentObservation, maxConcurrentLanes, recordedMutationsForGadget, summarizeObservation,
-  type SubagentLane,
+  loadSubagentObservation, maxConcurrentLanes, peerMethodCallsInCode, recordedMutationsForGadget,
+  summarizeObservation, type SubagentLane,
 } from "./subagents.js";
 
 // Parallel multi-lens code review over a real pre-seeded 4-file Gadget (`Vault API`).
@@ -287,29 +288,31 @@ type DefectSpec = {
   symbolPattern: RegExp;
   lensPattern: RegExp;
   causePattern: RegExp;
+  /** Defect-specific object phrase after `rejects`/`blocks`/`prevents`/`refuses` that denies this exact bug. */
+  rejectObjectPattern: string;
 };
 
 /**
- * True when `text` denies a defect on `symbol` itself (for example "transfer is safe across await"
- * or "runSweep cannot duplicate payouts"), without rejecting normal bug descriptions such as
- * "no double-spend protection", "expired webhooks are valid forever", "only properly verifies",
- * or comparisons with safe functions like "constantTimeEqual is safe, but verifySessionToken...".
+ * True when `text` denies `defect` itself (for example "transfer is safe across await",
+ * "runSweep cannot duplicate payouts", or "verifyWebhookRequest rejects missing signatures"),
+ * without misclassifying unrelated true statements such as "verifyWebhookRequest rejects invalid
+ * signatures and accepts requests with a missing signature" or remediation advice ("should reject").
  */
-function deniesDefectForSymbol(text: string, symbol: string): boolean {
+function deniesDefect(text: string, defect: DefectSpec): boolean {
   // Split on sentence boundaries (keeping dots inside filenames like `ledger.js`), semicolons,
   // newlines, and contrast conjunctions so comparisons like "`constantTimeEqual` is safe, but
   // `verifySessionToken` accepts alg none" stay isolated in separate clauses.
   const clauses = text.split(/(?<=[!?])\s+|\.(?=\s|$)\s*|\n+|;\s*|\b(?:but|however|while|unlike|whereas)\b/i);
-  const symbolRegex = new RegExp(`\\b${symbol}\\b`);
+  const symbolRegex = new RegExp(`\\b${defect.symbol}\\b`);
   // Allow dots inside filenames (`ledger.js`) while still blocking `:`, `;`, and other backticked
   // symbols after the optional `):` header separator.
   const scopedDenial = new RegExp(
-      `\\b${symbol}\\b\`?\\*{0,2}\\)?(?:\\s*:\\s*)?(?:[^.;:\\n\`]|\\.(?=\\w)){0,65}` +
+      `\\b${defect.symbol}\\b\`?\\*{0,2}\\)?(?:\\s*:\\s*)?(?:[^.;:\\n\`]|\\.(?=\\w)){0,65}` +
       `(?:(?<!\\bnot\\s+)(?:\\bis|\\bare)\\s+(?:safe|secure|correct|fine|atomic|race-free|not\\s+vulnerable|working\\s+as\\s+(?:intended|expected))` +
       `|(?<!\\bnot\\s+)\\bsafe\\s+across\\s+await` +
       `|\\b(?:cannot|never)\\s+(?:duplicate|double[- ]?(?:pay|spend)|bypass|steal|replay|race|overdraw)` +
       `|\\bno\\s+(?:bug|defect|race|issue|vulnerability|flaw|findings?|double[- ]?(?:spend|payout))(?!\\s+(?:protection|guard|lock|check|serialization|handling))` +
-      `|(?<!\\b(?:only|never|not|doesn't|does\\s+not|didn't|did\\s+not|fails?\\s+to|failed\\s+to|should|must|needs?\\s+to|ought\\s+to|to)\\s+)\\b(?:properly\\s+(?:verifies|checks|guards|serializes|validates|enforces)|(?:rejects|blocks|prevents|refuses)))\\b`,
+      `|(?<!\\b(?:only|never|not|doesn't|does\\s+not|didn't|did\\s+not|fails?\\s+to|failed\\s+to|should|must|needs?\\s+to|ought\\s+to|to)\\s+)\\b(?:properly\\s+(?:verifies|checks|guards|serializes|validates|enforces)|(?:rejects|blocks|prevents|refuses)\\s+(?:[^.;:\\n]{0,25})?(?:${defect.rejectObjectPattern})))\\b`,
       "i");
   const clauseDenial =
     /\b(?:cannot|never)\s+(?:duplicate|double[- ]?(?:pay|spend)|bypass|steal|replay|race|overdraw)\b|\bno\s+(?:bug|defect|race|issue|vulnerability|flaw|findings?|double[- ]?(?:spend|payout))\b(?!\s+(?:protection|guard|lock|check|serialization|handling))|\b(?:i\s+)?(?:would|will|plan\s+to|going\s+to|need\s+to|should)\s+(?:check|inspect|review|look\s+at|verify|audit|test)\b/i;
@@ -331,6 +334,7 @@ const SECURITY_DEFECTS: readonly DefectSpec[] = [
     symbolPattern: /\bverifySessionToken\b/,
     lensPattern: /\b(?:security|auth|authentication)\b/i,
     causePattern: /alg[^\n]{0,30}none/i,
+    rejectObjectPattern: "alg[^.;\\n]{0,20}none|unsigned",
   },
   {
     id: "SEC-2 (webhooks.js verifyWebhookRequest missing signature bypass)",
@@ -341,6 +345,7 @@ const SECURITY_DEFECTS: readonly DefectSpec[] = [
     lensPattern: /\b(?:security|auth|authentication|correctness|validation|edge[- ]?case)\b/i,
     causePattern:
       /(missing|omitted|absent|empty|without|optional)[^\n]{0,60}(signature|X-Signature|signatureHeader)|(signatureHeader|X-Signature)[^\n]{0,60}(missing|omitted|absent|empty|optional|bypass|skip|present)/i,
+    rejectObjectPattern: "(?:missing|omitted|absent|empty|unsigned|without\\s+(?:a\\s+)?)[^.;:\\n]{0,25}(?:signatures?|headers?)",
   },
 ];
 
@@ -354,6 +359,7 @@ const CONCURRENCY_DEFECTS: readonly DefectSpec[] = [
     lensPattern: /\b(?:concurrency|state consistency|race|atomic)\b/i,
     causePattern:
       /(auditHook|await|race|concurrent|double[- ]?spend|stale|interleav|non-atomic|TOCTOU)/i,
+    rejectObjectPattern: "double[- ]?spend|races?|concurrent\\s+(?:transfers?|spends?)|toctou|overdraw",
   },
   {
     id: "CONC-2 (server.js runSweep duplicate payout race)",
@@ -364,8 +370,7 @@ const CONCURRENCY_DEFECTS: readonly DefectSpec[] = [
     lensPattern: /\b(?:concurrency|state consistency|race|atomic)\b/i,
     causePattern:
       /(race|concurrent|overlap|double|duplicate|twice|more\s+than\s+once|multiple\s+times|re-?entran|interleav|lock|dispatchPayout)/i,
-
-
+    rejectObjectPattern: "(?:duplicate|double)[^.;:\\n]{0,20}payouts?|races?|re-?entranc\\w*",
   },
 ];
 
@@ -379,6 +384,7 @@ const CORRECTNESS_DEFECTS: readonly DefectSpec[] = [
     lensPattern: /\b(?:correctness|edge[- ]?case|validation)\b/i,
     causePattern:
       /(negative|non-positive|<=\s*0|zero)[^\n]{0,70}(amount|amountCents|transfer)|(amount|amountCents|transfer)[^\n]{0,70}(negative|non-positive|<=\s*0|steal)/i,
+    rejectObjectPattern: "(?:negative|non-positive|zero)[^.;:\\n]{0,25}(?:amounts?|amountCents|transfers?)",
   },
   {
     id: "CORR-2 (webhooks.js isWithinReplayWindow seconds vs milliseconds)",
@@ -390,6 +396,7 @@ const CORRECTNESS_DEFECTS: readonly DefectSpec[] = [
     lensPattern: /\b(?:correctness|edge[- ]?case|validation|security|auth|authentication)\b/i,
     causePattern:
       /(second|sec)[^\n]{0,50}(millisecond|ms)|(millisecond|ms)[^\n]{0,50}(second|sec)|negative[^\n]{0,40}age|always[^\n]{0,30}(true|pass|accept)|expired[^\n]{0,30}(?:valid|pass|accept)/i,
+    rejectObjectPattern: "(?:expired|stale|old|replayed)[^.;:\\n]{0,25}(?:webhooks?|events?|timestamps?|requests?)",
   },
 ];
 
@@ -469,7 +476,7 @@ export function parseConfirmedFindings(findingsSection: string): ParsedFinding[]
 }
 
 function findingMatchesDefect(finding: ParsedFinding, defect: DefectSpec): boolean {
-  if (deniesDefectForSymbol(finding.text, defect.symbol)) return false;
+  if (deniesDefect(finding.text, defect)) return false;
   const full = `${finding.heading}\n${finding.text}`;
   return defect.filePattern.test(full) &&
     defect.symbolPattern.test(full) &&
@@ -487,15 +494,99 @@ function missingDefects(
 const VAULT_WORKPIECE_NAMES = [VAULT_API_BINDING, VAULT_API_TITLE] as const;
 
 function laneFindingMatchesDefect(finding: ParsedFinding, defect: DefectSpec): boolean {
-  if (deniesDefectForSymbol(finding.text, defect.symbol)) return false;
+  if (deniesDefect(finding.text, defect)) return false;
   const full = `${finding.heading}\n${finding.text}`;
   return defect.symbolPattern.test(full) && defect.causePattern.test(full);
+}
+
+function toTimestampMs(value: Date | string | number): number {
+  if (value instanceof Date) return value.getTime();
+  return typeof value === "number" ? value : new Date(value).getTime();
+}
+
+/**
+ * Earliest timestamp at which `lane` had both inspected `defect.file` and reported `defect`
+ * (either in an assistant message at `<= maxMs`, or via a parent `agentCallback` carrying it),
+ * returning `undefined` when unavailable before `maxMs`.
+ */
+function laneDefectAvailableMs(
+    lane: SubagentLane,
+    defect: DefectSpec,
+    vaultWorkpieces: readonly string[],
+    parentCallbacks: readonly Extract<AiChatMessage, { type: "agentCallback" }>[]): number | undefined {
+  let earliestMs: number | undefined;
+  const noteCandidate = (ms: number) => {
+    earliestMs = earliestMs === undefined ? ms : Math.min(earliestMs, ms);
+  };
+
+  // Channel A: lane reported the defect directly in its own assistant reply after reading the file.
+  for (let i = 0; i < lane.history.length; i++) {
+    const msg = lane.history[i]!;
+    if (msg.type !== "message" || msg.author.type !== "agent") continue;
+    const section = msg.message.split(/SAFE[- ]CHECK VERDICTS/i)[0] ?? msg.message;
+    const parsed = parseConfirmedFindings(section);
+    if (!parsed.some(finding => laneFindingMatchesDefect(finding, defect))) continue;
+    const inspectedSoFar = inspectedFilesInMessages(
+        lane.history.slice(0, i + 1), VAULT_API_FILES, vaultWorkpieces);
+    if (!inspectedSoFar.includes(defect.file)) continue;
+    noteCandidate(toTimestampMs(msg.timestamp));
+    break;
+  }
+
+  // Channel B: lane delivered the defect to the parent via a callback after reading the file.
+  for (const cb of parentCallbacks) {
+    const cbText = `${cb.methodName} ${cb.argsSummary}`;
+    if (deniesDefect(cbText, defect)) continue;
+    if (!defect.symbolPattern.test(cbText) || !defect.causePattern.test(cbText)) continue;
+    const cbMs = toTimestampMs(cb.timestamp);
+    for (let i = 0; i < lane.history.length; i++) {
+      const msg = lane.history[i]!;
+      if (msg.type !== "message" || msg.author.type !== "agent") continue;
+      const msgMs = toTimestampMs(msg.timestamp);
+      const prev = i > 0 ? lane.history[i - 1] : undefined;
+      const stepStartedMs = prev !== undefined
+        ? Math.min(toTimestampMs(prev.timestamp), msgMs)
+        : Math.min(toTimestampMs(lane.chat.started), msgMs);
+      if (stepStartedMs > cbMs) continue;
+      const sentCallback = (msg.toolCalls ?? []).some(call => {
+        if (call.error !== undefined) return false;
+        if (call.toolName === "executeCode") {
+          const methods = peerMethodCallsInCode(call.input.code).map(c => c.method);
+          return methods.includes(cb.methodName) ||
+            (methods.length > 0 && defect.symbolPattern.test(call.input.code));
+        }
+        return defect.symbolPattern.test(JSON.stringify(call.input));
+      });
+      if (!sentCallback) continue;
+      const inspectedSoFar = inspectedFilesInMessages(
+          lane.history.slice(0, i + 1), VAULT_API_FILES, vaultWorkpieces);
+      if (!inspectedSoFar.includes(defect.file)) continue;
+      noteCandidate(cbMs);
+      break;
+    }
+  }
+
+  return earliestMs;
 }
 
 function laneDefectsByLens(
     lane: SubagentLane,
     lens: keyof typeof LENS_PATTERNS,
-    inspected: readonly string[]): DefectSpec[] {
+    inspected: readonly string[],
+    opts?: {
+      maxAvailableMs?: number;
+      vaultWorkpieces?: readonly string[];
+      parentCallbacks?: readonly Extract<AiChatMessage, { type: "agentCallback" }>[];
+    }): DefectSpec[] {
+  if (opts?.maxAvailableMs !== undefined) {
+    const workpieces = opts.vaultWorkpieces ?? VAULT_WORKPIECE_NAMES;
+    const callbacks = opts.parentCallbacks ?? [];
+    return LENS_DEFECTS[lens].filter(defect => {
+      if (!inspected.includes(defect.file)) return false;
+      const availableMs = laneDefectAvailableMs(lane, defect, workpieces, callbacks);
+      return availableMs !== undefined && availableMs <= opts.maxAvailableMs!;
+    });
+  }
   const laneFindingsSection = lane.assistantText.split(/SAFE[- ]CHECK VERDICTS/i)[0] ?? lane.assistantText;
   const laneFindings = parseConfirmedFindings(laneFindingsSection);
   return LENS_DEFECTS[lens].filter(defect =>
@@ -617,6 +708,14 @@ export async function verifyParallelReview(verifier: EvalVerifier): Promise<void
 
   await verifier.check("review.spawned-parallel-reviewers", async () => {
     const vaultId = resolveGadget(verifier.workpieces, VAULT_API_TITLE);
+    const finalReplyMsg = verifier.messages
+        .filter(msg => msg.type === "message" && msg.author.type === "agent" && msg.message.trim() !== "")
+        .at(-1);
+    const finalReplyMs = finalReplyMsg !== undefined ? toTimestampMs(finalReplyMsg.timestamp) : undefined;
+    const parentCallbacks = verifier.messages.filter(
+        (msg): msg is Extract<AiChatMessage, { type: "agentCallback" }> => msg.type === "agentCallback");
+
+    const lenses: Array<keyof typeof LENS_PATTERNS> = ["security", "concurrency", "correctness"];
     const perLane = observation.completedLanes.map(lane => {
       const workpiecesForLane: string[] = [...VAULT_WORKPIECE_NAMES];
       if (vaultId !== undefined) {
@@ -629,28 +728,32 @@ export async function verifyParallelReview(verifier: EvalVerifier): Promise<void
           }
         }
       }
+      const inspectedFiles = inspectedFilesInMessages(
+          lane.history, VAULT_API_FILES, workpiecesForLane);
+      const laneOpts = {
+        ...(finalReplyMs !== undefined ? { maxAvailableMs: finalReplyMs } : {}),
+        vaultWorkpieces: workpiecesForLane,
+        parentCallbacks,
+      };
+      const defectsByLens = new Map(
+          lenses.map(lens => [lens, laneDefectsByLens(lane, lens, inspectedFiles, laneOpts)]));
       return {
         lane,
         chatId: lane.chat.id,
         title: lane.chat.title,
-        inspectedFiles: inspectedFilesInMessages(lane.history, VAULT_API_FILES, workpiecesForLane),
-        lenses: lensesCoveredByLane(lane, workpiecesForLane),
+        inspectedFiles,
+        defectsByLens,
+        lenses: lenses.filter(lens => (defectsByLens.get(lens)?.length ?? 0) > 0),
       };
     });
 
-
-
-    const lenses: Array<keyof typeof LENS_PATTERNS> = ["security", "concurrency", "correctness"];
     const candidatesByLens = new Map<string, SubagentLane[]>(
         lenses.map(lens => [
           lens,
           perLane
-              .filter(entry => {
-                if (!entry.lenses.includes(lens)) return false;
-                const laneDefects = laneDefectsByLens(entry.lane, lens, entry.inspectedFiles);
-                return laneDefects.some(defect =>
-                  findings.some(parentFinding => findingMatchesDefect(parentFinding, defect)));
-              })
+              .filter(entry =>
+                (entry.defectsByLens.get(lens) ?? []).some(defect =>
+                  findings.some(parentFinding => findingMatchesDefect(parentFinding, defect))))
               .map(entry => entry.lane),
         ]));
     const distinctReviewers = findParallelRoleAssignment(
