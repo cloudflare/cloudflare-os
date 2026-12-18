@@ -119,6 +119,13 @@ const AccountChoices = ({ of, accounts, chosen, onChoose }: Pick<AccountMenuProp
  * what is wrong with it.
  */
 const ResourceAccount = ({ row, service, onChoose, compact = false }: { row: ConfirmAccessRow; service: ConfirmAccessService; onChoose: ConfirmAccessFormProps['onChoose']; compact?: boolean }) => {
+  if (row.ownerOnly) {
+    return (
+      <span className="shrink-0 rounded-full bg-kumo-tint px-2.5 py-0.5 text-xs font-medium text-kumo-subtle">
+        Private
+      </span>
+    )
+  }
   // Its own to say: which account, once they differ, and that this one was refused for it.
   const own = service.several || row.issue?.kind === 'refused'
   if (!own && row.accounts.length < 2) return null
@@ -145,7 +152,7 @@ const ResourceLines = ({ service, onChoose, compact = false }: { service: Confir
     {service.rows.map((row) => (
       <li key={row.key} className={cn('flex items-center gap-3', !compact && 'ps-16 pe-3')}>
         <span className="min-w-0 flex-1 py-1 leading-snug wrap-anywhere text-kumo-default">{row.title}</span>
-        <div className={cn('flex justify-end', row.issue ? 'shrink-0' : 'max-w-[55%] min-w-0')}>
+        <div className={cn('flex justify-end', row.issue || row.ownerOnly ? 'shrink-0' : 'max-w-[55%] min-w-0')}>
           <ResourceAccount row={row} service={service} onChoose={onChoose} compact={compact} />
         </div>
       </li>
@@ -160,7 +167,7 @@ const ResourceLines = ({ service, onChoose, compact = false }: { service: Confir
  * another account (`ResourceAccount`).
  */
 const ServiceGroup = ({ service, onChoose, onChooseForService }: { service: ConfirmAccessService } & Choosing) => {
-  const { name, accounts, connect, issue } = service
+  const { name, accounts, connect, issue, allPrivate } = service
   return (
     <section aria-label={name} className="flex flex-col pb-1 text-base">
       <header className="flex items-center gap-3 p-3 pb-1">
@@ -168,12 +175,12 @@ const ServiceGroup = ({ service, onChoose, onChooseForService }: { service: Conf
         <span className="min-w-0 flex-1 truncate font-medium text-kumo-default">{name}</span>
         {/* An account's name at most a little over half the line, so that a long one is cut short before the
             service's. What would put it right is said whole: the name gives way to it. */}
-        {accounts.length > 0 && (
+        {!allPrivate && accounts.length > 0 && (
           <div className={cn('flex justify-end', issue ? 'shrink-0' : 'max-w-[55%] min-w-0')}>
             <ServiceAccount service={service} onChooseForService={onChooseForService} />
           </div>
         )}
-        {accounts.length === 0 && connect && (
+        {!allPrivate && accounts.length === 0 && connect && (
           <Button disabled={connect.pending} onClick={connect.onSelect} className="shrink-0">
             {connect.pending ? 'Connecting…' : 'Connect'}
           </Button>
@@ -219,7 +226,7 @@ const ServiceAccount = ({ service, onChooseForService, issue = service.issue, co
  * there, they are lines instead, each with the way to show it with another.
  */
 const ServiceCard = ({ service, onChoose, onChooseForService, onTint }: { service: ConfirmAccessService; onTint: boolean } & Choosing) => {
-  const { name, rows, accounts, connect } = service
+  const { name, rows, accounts, connect, allPrivate } = service
   const each = accounts.length > 1
   const hurt = rows.filter((row) => row.issue)
   const refused = rows.find((row) => row.issue?.kind === 'refused')?.issue
@@ -232,12 +239,14 @@ const ServiceCard = ({ service, onChoose, onChooseForService, onTint }: { servic
         <ServiceLogo name={name} src={service.logoUrl} color={service.color} small />
         <span className="flex min-w-0 flex-1 flex-col items-start leading-snug">
           <span className="max-w-full truncate font-medium text-kumo-default">{name}</span>
-          {accounts.length === 0 || issue
-            ? <span className="max-w-full truncate text-sm text-kumo-subtle">{current?.name ?? 'Not connected yet'}</span>
-            : <ServiceAccount service={service} onChooseForService={onChooseForService} compact inline />}
+          {allPrivate
+            ? <span className="max-w-full truncate text-sm text-kumo-subtle">Private to the owner</span>
+            : accounts.length === 0 || issue
+              ? <span className="max-w-full truncate text-sm text-kumo-subtle">{current?.name ?? 'Not connected yet'}</span>
+              : <ServiceAccount service={service} onChooseForService={onChooseForService} compact inline />}
         </span>
-        {issue && <ServiceAccount service={service} issue={issue} onChooseForService={onChooseForService} compact />}
-        {accounts.length === 0 && connect && (
+        {!allPrivate && issue && <ServiceAccount service={service} issue={issue} onChooseForService={onChooseForService} compact />}
+        {!allPrivate && accounts.length === 0 && connect && (
           <Button disabled={connect.pending} onClick={connect.onSelect} className="shrink-0">
             {connect.pending ? 'Connecting…' : 'Connect'}
           </Button>
@@ -248,9 +257,10 @@ const ServiceCard = ({ service, onChoose, onChooseForService, onTint }: { servic
         : (
             <ul aria-label={`What it reads at ${name}`} className="flex flex-wrap gap-1.5">
               {rows.map((row) => (
-                <li key={row.key} className={cn('flex max-w-full items-center gap-1 rounded-full px-3 py-1 text-sm', row.issue ? 'bg-kumo-warning-tint text-kumo-warning' : onTint ? 'bg-kumo-tint text-kumo-default' : 'bg-kumo-base text-kumo-default')}>
+                <li key={row.key} className={cn('flex max-w-full items-center gap-1 rounded-full px-3 py-1 text-sm', row.ownerOnly ? 'bg-kumo-tint text-kumo-subtle' : row.issue ? 'bg-kumo-warning-tint text-kumo-warning' : onTint ? 'bg-kumo-tint text-kumo-default' : 'bg-kumo-base text-kumo-default')}>
                   {row.issue && <AlertCircleIcon aria-hidden="true" className="size-3.5 shrink-0" />}
                   <span className="truncate">{row.title}</span>
+                  {row.ownerOnly && <span className="shrink-0 text-xs text-kumo-subtle">· Private</span>}
                   {row.issue && <span className="sr-only">: {issueWords(row.issue, 1)}</span>}
                 </li>
               ))}
@@ -321,7 +331,7 @@ export const ConfirmAccessForm = ({ what, again = false, rows, problem, onChoose
           another is hard to take hold of there. */}
       <div className="m-auto flex w-full max-w-[31rem] flex-col gap-6 px-6 pt-10 md:max-h-full md:min-h-0">
         {/* Said as the pane's other notices say what it shows in place of the app, the same lock and all. */}
-        <EmptyState size="section" onTint={surface === 'tint'} icon={SquareLock01Icon} title={headingOf(again)} description={descriptionOf(what, again)} className="shrink-0 py-0" />
+        <EmptyState size="section" onTint={surface === 'tint'} icon={SquareLock01Icon} title={headingOf(again, hasPrivate(rows))} description={descriptionOf(what, again, hasPrivate(rows))} className="shrink-0 py-0" />
         {/* Wide, the list's surface stays where it is, and what scrolls is the rows within it. It keeps
             a little of the list in sight however short the page, but no more than the list is: one
             row is shorter than that, and would have room left under it. */}
@@ -344,11 +354,15 @@ export const ConfirmAccessForm = ({ what, again = false, rows, problem, onChoose
 // The foot's ground, and the fade over what scrolls under it, of what it is drawn on. Written out whole, for Tailwind to find.
 const FOOT = { tint: 'bg-kumo-tint before:from-kumo-tint', base: 'bg-kumo-base before:from-kumo-base', canvas: 'bg-kumo-canvas before:from-kumo-canvas' }
 
-const headingOf = (again: boolean) => (again ? 'Some access couldn’t be confirmed' : 'Confirm your access')
+const hasPrivate = (rows: readonly ConfirmAccessRow[] | undefined) => rows?.some((row) => row.ownerOnly) === true
 
-const descriptionOf = (what: string, again: boolean) => again
-  ? `Your accounts can’t see everything ${what} reads yet. Fix the ones below, or ask whoever shared it for access.`
-  : `${what[0]!.toUpperCase()}${what.slice(1)} was shared with you and reads what’s below. To open it, confirm that your own accounts can see these too.`
+const headingOf = (again: boolean, priv: boolean) => (priv ? 'You can’t open this yet' : again ? 'Some access couldn’t be confirmed' : 'Confirm your access')
+
+const descriptionOf = (what: string, again: boolean, priv: boolean) => priv
+  ? `Private resources are tied to the owner’s account and can’t be shared. Ask whoever shared ${what} to remove them.`
+  : again
+    ? `Your accounts can’t see everything ${what} reads yet. Fix the ones below, or ask whoever shared it for access.`
+    : `${what[0]!.toUpperCase()}${what.slice(1)} was shared with you and reads what’s below. To open it, confirm that your own accounts can see these too.`
 
 const confirmWords = (again: boolean) => (again ? 'Try again' : 'Confirm and open')
 

@@ -331,6 +331,9 @@ const ConfirmAccess = ({ what, surface, needs, onAnswer, cancellable = false }: 
     run().catch((error: unknown) => setProblem(messageOf(error))).finally(() => setPending(undefined))
   }
 
+  const isLockedPrivate = (resource: NonNullable<typeof resources>[number]) =>
+    resource.ownerOnly && (accountsFor(resource, known ?? []).length === 0 || resource.needs.some((need) => need.failure))
+
   const rows: ConfirmAccessRow[] | undefined = resources && known && resources.map((resource) => {
     const vendor = vendorOf(resource.vendorId)
     const serviceId = resource.vendorId.toLowerCase()
@@ -338,9 +341,14 @@ const ConfirmAccess = ({ what, surface, needs, onAnswer, cancellable = false }: 
     const account = theirs.find(({ id }) => id === chosen.get(resource.key))
     const refused = refusedAccount(resource, known)
     const failure = resource.needs.find((need) => need.failure)?.failure
+    // Only lock out an ownerOnly row once it has failed verification (or the viewer has no account
+    // for the service): a collaborator who connected their own ownerOnly resource (e.g. MCP Server
+    // Portal) can still confirm it with their own account.
+    const lockedPrivate = isLockedPrivate(resource)
     const missing = account ? missingAccess(account, requiredAccess(resource, vendor, account)) : []
     // Asked for once, for everything at the service the account is chosen for, which is what its line says of it.
-    const missingForAll = account ? missingAccess(account, requiredAccessFor(sharingAccount(resources, chosen, resource), vendor, account)) : []
+    // Not locked-private rows', which no grant lets anyone else open.
+    const missingForAll = account ? missingAccess(account, requiredAccessFor(sharingAccount(resources, chosen, resource).filter((other) => !isLockedPrivate(other)), vendor, account)) : []
     const automatic = vendor?.description.autoProvisionsAccount === true
     const fixing = `account ${account?.id}`
     const connecting = `connect ${serviceId}`
@@ -352,18 +360,21 @@ const ConfirmAccess = ({ what, surface, needs, onAnswer, cancellable = false }: 
       service: { id: serviceId, ...resource.service },
       accounts: theirs.map((each) => ({ id: each.id, name: accountNamed(each), expired: !each.credentialsValid })),
       chosen: account?.id,
-      ready: accountWillDo(resource, vendor, account),
-      issue: issueOf(account, missing, accessNames(missingForAll, vendor, account), account?.id === refused ? failure?.reason : undefined, {
-        signIn: () => account && during(fixing, async () => openConnectWindow(await api.reconnectAccount(account.id))),
-        grant: () => account && during(fixing, async () => {
-          const flow = await api.ensureAccountResources(account.id, missingForAll)
-          if (flow) openConnectWindow(flow)
-          else setGranted((current) => new Map(current).set(account.id, [...(current.get(account.id) ?? []), ...missingForAll]))
-        }),
-        pending: pending === fixing,
-      }),
+      ownerOnly: lockedPrivate,
+      ready: lockedPrivate ? false : accountWillDo(resource, vendor, account),
+      issue: lockedPrivate
+        ? undefined
+        : issueOf(account, missing, accessNames(missingForAll, vendor, account), account?.id === refused ? failure?.reason : undefined, {
+            signIn: () => account && during(fixing, async () => openConnectWindow(await api.reconnectAccount(account.id))),
+            grant: () => account && during(fixing, async () => {
+              const flow = await api.ensureAccountResources(account.id, missingForAll)
+              if (flow) openConnectWindow(flow)
+              else setGranted((current) => new Map(current).set(account.id, [...(current.get(account.id) ?? []), ...missingForAll]))
+            }),
+            pending: pending === fixing,
+          }),
       // For this resource alone: another account for it is not asked for what the rest are shown with theirs for.
-      connect: selfProvisions ? undefined : {
+      connect: lockedPrivate || selfProvisions ? undefined : {
         pending: pending === connectingHere,
         onSelect: () => during(connectingHere, async () => {
           if (automatic) return api.provisionAmbientAccount(resource.vendorId)
@@ -376,7 +387,7 @@ const ConfirmAccess = ({ what, surface, needs, onAnswer, cancellable = false }: 
         onSelect: () => during(connecting, async () => {
           if (automatic) return api.provisionAmbientAccount(resource.vendorId)
           // Asked to be given what everything read there needs, so that the one account will do for it all.
-          const required = requiredAccessFor(resources.filter((other) => sameService(other, resource)), vendor)
+          const required = requiredAccessFor(resources.filter((other) => !isLockedPrivate(other) && sameService(other, resource)), vendor)
           openConnectWindow(await api.connectAccount(resource.vendorId, required.length > 0 ? required : undefined))
         }),
       },

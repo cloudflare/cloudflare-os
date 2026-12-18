@@ -22,6 +22,8 @@ export type ConfirmAccessRow = {
   accounts: { id: number; name: string; expired: boolean }[]
   /** The one chosen, by id. */
   chosen?: number
+  /** Private to the connected account owner; no account of the viewer's can observe it. */
+  ownerOnly?: boolean
   /** The one chosen will do: signed in, given the access it needs, and not the one just refused. */
   ready: boolean
   /** What is wrong with the one chosen, where something is, and what puts it right. */
@@ -53,6 +55,8 @@ export type ConfirmAccessService = {
    * said once for them all. What a single resource was refused for is that resource's to say.
    */
   issue?: Exclude<ConfirmAccessIssue, { kind: 'refused' }>
+  /** Every resource read at this service is private to the owner, so no account choice can resolve it. */
+  allPrivate: boolean
   connect?: ConfirmAccessAction
 }
 
@@ -63,17 +67,22 @@ export type ConfirmAccessService = {
 export const accessServices = (rows: readonly ConfirmAccessRow[]): ConfirmAccessService[] => {
   const byService = new Map<string, ConfirmAccessRow[]>()
   for (const row of rows) byService.set(row.service.id, [...(byService.get(row.service.id) ?? []), row])
-  return [...byService.values()].map((read) => {
+  return [...byService.values()].map((raw) => {
+    const read = raw.map((row) => (row.ownerOnly && row.issue ? { ...row, issue: undefined } : row))
     const [first] = read
-    const one = read.every(({ chosen }) => chosen === first.chosen) ? first.chosen : undefined
+    const selectable = read.filter((row) => !row.ownerOnly)
+    const allPrivate = selectable.length === 0
+    const lead = selectable[0] ?? first
+    const one = !allPrivate && selectable.every(({ chosen }) => chosen === lead.chosen) ? lead.chosen : undefined
     return {
       ...first.service,
-      accounts: first.accounts,
+      accounts: lead.accounts,
       rows: read,
       chosen: one,
-      several: one === undefined && read.some(({ chosen }) => chosen !== undefined),
-      issue: one === undefined ? undefined : read.map(({ issue }) => issue).find(isAccounts),
-      connect: first.connectService ?? first.connect,
+      several: !allPrivate && one === undefined && selectable.some(({ chosen }) => chosen !== undefined),
+      issue: one === undefined ? undefined : selectable.map(({ issue }) => issue).find(isAccounts),
+      allPrivate,
+      connect: allPrivate ? undefined : (lead.connectService ?? lead.connect),
     }
   })
 }
@@ -82,8 +91,8 @@ export const accessServices = (rows: readonly ConfirmAccessRow[]): ConfirmAccess
 const isAccounts = (issue: ConfirmAccessIssue | undefined): issue is Exclude<ConfirmAccessIssue, { kind: 'refused' }> =>
   issue !== undefined && issue.kind !== 'refused'
 
-// How much is left to do for a resource: connect an account, put the one chosen right, or nothing.
-const rowStanding = ({ accounts, issue }: ConfirmAccessRow) => (accounts.length === 0 ? 0 : issue ? 1 : 2)
+// How much is left to do for a resource: private or connect an account, put the one chosen right, or nothing.
+const rowStanding = ({ ownerOnly, accounts, issue }: ConfirmAccessRow) => (ownerOnly || accounts.length === 0 ? 0 : issue ? 1 : 2)
 
 /**
  * Where a service comes among the others: those with no account to show their resources with

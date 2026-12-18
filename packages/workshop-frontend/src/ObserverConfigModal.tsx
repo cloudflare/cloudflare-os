@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { Collapsible, Dialog, Select, Loader, Text, useKumoToastManager } from '@cloudflare/kumo'
+import { Badge, Collapsible, Dialog, Select, Loader, Text, useKumoToastManager } from '@cloudflare/kumo'
 import { Warning, Plus, ArrowClockwise, CaretRight } from '@phosphor-icons/react'
 import { RpcStub } from 'capnweb'
 import {
@@ -44,6 +44,19 @@ interface AccountInfo {
 // for an account that has since been disconnected (so `accounts` no longer has it).
 function accountLabel(account: AccountInfo | undefined, accountId: number): string {
   return account?.description.uniqueName || account?.description.displayName || `Account ${accountId}`
+}
+
+function isOwnerOnlyNeed(
+  need: ObserverBindingNeed,
+  vendor: GatekeeperVendorInfo | undefined,
+  account?: AccountInfo,
+): boolean {
+  const supportedResources = account?.supportedResources.length
+    ? account.supportedResources
+    : vendor?.supportedResources
+  if (!supportedResources?.length) return false
+  const resolved = resolveRequestedResource(supportedResources, need.resourceUrl, need.resourceTypeId)
+  return resolved.ok && resolved.resource.ownerOnly === true
 }
 
 // Return the grantable resource type needed to verify one observer binding. Account metadata is
@@ -379,15 +392,32 @@ export default function ObserverConfigModal({
     }
   }
 
+  // Only lock out an ownerOnly need once it has failed verification (or the viewer has no account
+  // for the vendor): a collaborator who connected their own ownerOnly resource (e.g. MCP Server
+  // Portal) can still verify it with their own account.
+  const ownerOnlyIds = new Set(
+    needs
+      .filter(need => {
+        const matchingForVendor = [...accounts.values()].filter(a => a.vendorId === need.vendorId)
+        if (matchingForVendor.length > 0 && !need.failure) return false
+        const chosen = choices[need.gatekeeperId]
+        const account = chosen !== undefined ? accounts.get(chosen) : matchingForVendor[0]
+        return isOwnerOnlyNeed(need, vendorsById.get(need.vendorId), account)
+      })
+      .map(need => need.gatekeeperId),
+  )
+  const hasOwnerOnly = ownerOnlyIds.size > 0
+
   // A connection is satisfied only when its chosen account has valid credentials and every grantable
-  // resource type it needs for observer verification.
+  // resource type it needs for observer verification. Private (ownerOnly) connections can never be
+  // verified by a collaborator, so they block opening until the owner removes them.
   const accountFor = (need: ObserverBindingNeed): AccountInfo | undefined => {
     const id = choices[need.gatekeeperId]
     return id === undefined ? undefined : accounts.get(id)
   }
   const accountSatisfies = (group: ObserverBindingNeed[], account: AccountInfo | undefined) =>
     !!account?.credentialsValid && missingResourceTypeIds(account, requiredForGroup(group, account)).length === 0
-  const allSatisfied = needs.every(need => accountSatisfies([need], accountFor(need)))
+  const allSatisfied = !hasOwnerOnly && needs.every(need => accountSatisfies([need], accountFor(need)))
 
   // The vendor's picker sets every one of its connections to one account.
   const chooseForVendor = (group: ObserverBindingNeed[], accountId: number) => setChoices(prev => {
@@ -408,7 +438,8 @@ export default function ObserverConfigModal({
 
   // The overseer re-prompts with `failure` set when an already-configured binding failed
   // verification on this open: expired credentials, or an account without access to the data.
-  const failedNeeds = needs.flatMap(n => n.failure ? [n.failure] : [])
+  // Exclude ownerOnly needs: no account the collaborator connects can verify them.
+  const failedNeeds = needs.flatMap(n => !ownerOnlyIds.has(n.gatekeeperId) && n.failure ? [n.failure] : [])
   const isRetry = failedNeeds.length > 0
   const failedNeedCount = failedNeeds.length
   // Several refused connections may share one account, so word the fix by distinct accounts.
@@ -422,17 +453,20 @@ export default function ObserverConfigModal({
             {isRetry ? 'Verify your access again' : 'Verify your access'}
           </Dialog.Title>
           <Text variant="secondary" size="sm" as="p">
-            {isRetry
-              ? `We couldn’t confirm your access to the resources this ${subject} has read ` +
-                `from. Depending on the ${failedNeedCount === 1 ? 'reason' : 'reasons'} below, ` +
-                (failedAccountCount === 1
-                  ? 're-authenticate this account, connect a different account, '
-                  : 're-authenticate these accounts, connect different accounts, ') +
-                `or ask the ${subject} owner to share the ` +
-                `${failedNeedCount === 1 ? 'resource' : 'resources'} that your ` +
-                `${failedAccountCount === 1 ? 'account' : 'accounts'} can’t access.`
-              : `Before using this ${subject}, confirm that your accounts can access the protected resources ` +
-                'it has read from.'}
+            {hasOwnerOnly
+              ? `This ${subject} connects to private resources that only its owner can open. ` +
+                `Ask the ${subject} owner to remove them before you can use it.`
+              : isRetry
+                ? `We couldn’t confirm your access to the resources this ${subject} has read ` +
+                  `from. Depending on the ${failedNeedCount === 1 ? 'reason' : 'reasons'} below, ` +
+                  (failedAccountCount === 1
+                    ? 're-authenticate this account, connect a different account, '
+                    : 're-authenticate these accounts, connect different accounts, ') +
+                  `or ask the ${subject} owner to share the ` +
+                  `${failedNeedCount === 1 ? 'resource' : 'resources'} that your ` +
+                  `${failedAccountCount === 1 ? 'account' : 'accounts'} can’t access.`
+                : `Before using this ${subject}, confirm that your accounts can access the protected resources ` +
+                  'it has read from.'}
           </Text>
         </div>
 
@@ -444,17 +478,20 @@ export default function ObserverConfigModal({
           ) : (
             <div className="flex flex-col gap-4">
               {[...vendorGroups].map(([vendorId, group]) => {
+                const privateNeeds = group.filter(need => ownerOnlyIds.has(need.gatekeeperId))
+                const verifiableNeeds = group.filter(need => !ownerOnlyIds.has(need.gatekeeperId))
+                const allPrivate = verifiableNeeds.length === 0
                 const matching = [...accounts.values()].filter(a => a.vendorId === vendorId)
                 const vendor = matching[0]?.vendor ?? vendorsById.get(vendorId)?.description
                 const vendorName = vendor?.displayName || vendorId || 'service'
-                const failures = group.flatMap(need => need.failure ? [{ need, failure: need.failure }] : [])
-                // The vendor's picker shows an account only while every connection uses it.
-                const chosenIds = group.map(need => choices[need.gatekeeperId])
-                const uniform = chosenIds.every(id => id === chosenIds[0]) ? chosenIds[0] : undefined
+                const failures = verifiableNeeds.flatMap(need => need.failure ? [{ need, failure: need.failure }] : [])
+                // The vendor's picker shows an account only while every verifiable connection uses it.
+                const chosenIds = verifiableNeeds.map(need => choices[need.gatekeeperId])
+                const uniform = chosenIds.length > 0 && chosenIds.every(id => id === chosenIds[0]) ? chosenIds[0] : undefined
                 const mixed = uniform === undefined && chosenIds.some(id => id !== undefined)
                 // Connections by the account chosen for them, so each account's fixes cover its own.
                 const byAccount = new Map<number, ObserverBindingNeed[]>()
-                for (const need of group) {
+                for (const need of verifiableNeeds) {
                   const id = choices[need.gatekeeperId]
                   if (id === undefined) continue
                   const assigned = byAccount.get(id)
@@ -481,16 +518,26 @@ export default function ObserverConfigModal({
                           {group.length === 1 ? '1 resource' : `${group.length} resources`}
                         </div>
                       </div>
-                      {matching.length === 0 && vendor && (
+                      {allPrivate ? (
+                        <Badge variant="secondary">Private</Badge>
+                      ) : matching.length === 0 && vendor && (
                         <WorkshopButton
                           tone="primary"
-                          onClick={() => handleConnect(vendorId, group)}
+                          onClick={() => handleConnect(vendorId, verifiableNeeds)}
                           disabled={connecting === vendorId}
                         >
                           {connecting === vendorId ? 'Connecting…' : 'Connect'}
                         </WorkshopButton>
                       )}
                     </div>
+
+                    {privateNeeds.length > 0 && (
+                      <p className="mb-3 text-xs leading-5 text-kumo-subtle">
+                        {allPrivate
+                          ? `Only the owner can open this. Ask the owner to remove it from this ${subject}.`
+                          : `${privateNeeds.length === 1 ? '1 private resource' : `${privateNeeds.length} private resources`} can only be opened by the owner. Ask the owner to remove ${privateNeeds.length === 1 ? 'it' : 'them'} from this ${subject}.`}
+                      </p>
+                    )}
 
                     {/* Collapsed, name each refused resource, the account refused and why; open, each
                         resource's row says it. The reason is free text, either from the gatekeeper or
@@ -505,7 +552,7 @@ export default function ObserverConfigModal({
                       </div>
                     )}
 
-                    {matching.length > 0 && (
+                    {!allPrivate && matching.length > 0 && (
                       <div className="flex flex-col gap-2">
                         {matching.length === 1 ? (
                           <div className="flex min-h-10 items-center gap-3 rounded-lg border border-kumo-line bg-kumo-elevated/50 px-3 py-2">
@@ -526,7 +573,7 @@ export default function ObserverConfigModal({
                             placeholder={mixed ? 'Multiple accounts' : `Choose a ${vendorName} account…`}
                             onValueChange={v => {
                               const accountId = optionAccountId(matching, v)
-                              if (accountId !== undefined) chooseForVendor(group, accountId)
+                              if (accountId !== undefined) chooseForVendor(verifiableNeeds, accountId)
                             }}
                             renderValue={v => accountLabel(accounts.get(Number(v)), Number(v))}
                           >
@@ -560,7 +607,7 @@ export default function ObserverConfigModal({
                         {!vendor?.autoProvisionsAccount && (
                           <button
                             type="button"
-                            onClick={() => handleConnect(vendorId, group)}
+                            onClick={() => handleConnect(vendorId, verifiableNeeds)}
                             disabled={connecting === vendorId}
                             className={`${LINK_ROW} ${LINK_SUBTLE}`}
                           >
@@ -574,22 +621,27 @@ export default function ObserverConfigModal({
                     <Collapsible.Root open={open} onOpenChange={next => setExpanded(prev => ({ ...prev, [vendorId]: next }))}>
                       <Collapsible.Trigger className={`mt-2 ${LINK_ROW} ${LINK_SUBTLE}`}>
                         <CaretRight size={12} className={open ? 'rotate-90' : undefined} />
-                        {matching.length > 1 ? 'Pick a different account for each resource' : 'Show resources'}
+                        {!allPrivate && matching.length > 1 ? 'Pick a different account for each resource' : 'Show resources'}
                       </Collapsible.Trigger>
                       <Collapsible.Panel>
                         <ul role="list" aria-label={`${vendorName} resources`} className="mt-2 flex flex-col divide-y divide-kumo-line rounded-lg border border-kumo-line">
-                          {group.map(need => (
+                          {group.map(need => {
+                            const isPrivate = ownerOnlyIds.has(need.gatekeeperId)
+                            return (
                             <li key={need.gatekeeperId} className="flex flex-col gap-2 px-3 py-2">
                               {/* Wrapped, not truncated: what tells two resources apart is often at the end. */}
-                              <div className="min-w-0">
-                                <div className="break-words text-[13px] text-kumo-default">{need.resourceTitle}</div>
-                                {need.resourceUrl && (
-                                  <div className="break-all font-mono text-xs text-kumo-subtle">
-                                    {need.resourceUrl.replace(/^https?:\/\//, '')}
-                                  </div>
-                                )}
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="break-words text-[13px] text-kumo-default">{need.resourceTitle}</div>
+                                  {need.resourceUrl && (
+                                    <div className="break-all font-mono text-xs text-kumo-subtle">
+                                      {need.resourceUrl.replace(/^https?:\/\//, '')}
+                                    </div>
+                                  )}
+                                </div>
+                                {isPrivate && <Badge variant="secondary">Private</Badge>}
                               </div>
-                              {matching.length > 1 && (
+                              {!isPrivate && matching.length > 1 && (
                                 <Select
                                   className="w-full min-w-0 text-sm"
                                   aria-label={`Account for ${need.resourceTitle}`}
@@ -609,13 +661,14 @@ export default function ObserverConfigModal({
                                   ))}
                                 </Select>
                               )}
-                              {need.failure && (
+                              {!isPrivate && need.failure && (
                                 <FailureNotice
                                   account={accountLabel(accounts.get(need.failure.accountId), need.failure.accountId)}
                                   reason={need.failure.reason} />
                               )}
                             </li>
-                          ))}
+                            )
+                          })}
                         </ul>
                       </Collapsible.Panel>
                     </Collapsible.Root>
