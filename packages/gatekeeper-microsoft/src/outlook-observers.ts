@@ -101,7 +101,7 @@ const MAX_TRACKED_MAIL_UNITS = 2000;
  * subresources: a collaborator needs a working connection in the owner's own organization, and
  * then must open, as themselves, everything those reads revealed.
  */
-export function outlookObservers(kv: ObserverKv, owner: () => Promise<StoredIdentity>): ObserverStrategy {
+export function outlookObservers(kv: ObserverKv, owner: () => Promise<Pick<StoredIdentity, "tenantId">>): ObserverStrategy {
   return trackedCollectionObservers<MicrosoftVerifierApi>({
     kv,
     collectionPrefix: OBSERVED_UNIT_PREFIX,
@@ -112,7 +112,7 @@ export function outlookObservers(kv: ObserverKv, owner: () => Promise<StoredIden
         throw new Error("This collaborator has no working Microsoft 365 connection. They need to connect " +
           "(or reconnect) Microsoft 365 before they can observe this workspace.");
       }
-      if (observer.tenantId !== me.tenantId) {
+      if (observer.tenantId.toLowerCase() !== me.tenantId.toLowerCase()) {
         throw new Error("This collaborator's Microsoft 365 account is in a different organization than the " +
           "mailbox this workspace read, so they can't observe it.");
       }
