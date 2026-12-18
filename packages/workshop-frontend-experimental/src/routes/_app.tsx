@@ -83,6 +83,9 @@ import { AppSearch, type SearchContext } from './-AppSearch'
 import { atSettingsStart, settingsExitSteps } from './-settingsSteps'
 
 /** Everything under here needs the backend; routes outside it (the gallery) work without one. */
+// The address's hash while what is shown fills the window.
+const FULL_SCREEN = 'fullscreen'
+
 export const Route = createFileRoute('/_app')({
   component: () => (
     <SiteFrame>
@@ -258,15 +261,19 @@ const AppFrame = () => {
     [shownFrom?.workspaceId, shownFrom?.chatId, library],
   )
 
-  // Full screen belongs to the page it was asked for on, so it is left behind with it, and with
-  // what it filled the window with: an item's page, or what is shown beside a chat or a workspace.
-  const [fullScreenAt, setFullScreenAt] = useState<string>()
-  const [setFullScreen] = useState(() => (on: boolean) => setFullScreenAt(on ? router.state.location.pathname : undefined))
+  // Full screen is in the address (`#fullscreen`, as the old Workshop had it), so that it can be
+  // bookmarked and comes back on a reload; going anywhere leaves it behind, as the hash goes. Going
+  // full screen is a step Back undoes; leaving it is not one. It fills the window with an item's
+  // page, or with what is shown beside a chat or a workspace.
+  const hashed = useLocation({ select: (location) => location.hash === FULL_SCREEN })
+  const [setFullScreen] = useState(() => (on: boolean) => {
+    if ((router.state.location.hash === FULL_SCREEN) === on) return
+    void router.navigate({ to: '.', search: true, params: true, hash: on ? FULL_SCREEN : undefined, replace: !on })
+  })
   const pathname = useLocation({ select: (location) => location.pathname })
   // A narrow screen is filled already.
   const fillable = !narrow && (ownPage || (besideOf !== undefined && named !== undefined))
-  if (fullScreenAt !== undefined && (fullScreenAt !== pathname || !fillable)) setFullScreenAt(undefined)
-  const fullScreen = fillable && fullScreenAt === pathname
+  const fullScreen = fillable && hashed
   // What is shown beside a chat or a workspace taking all of the page's room, from the divider
   // dragged all the way over, as the chat has it still. Left behind with the page, as full screen is.
   const [expandedAt, setExpandedAt] = useState<string>()

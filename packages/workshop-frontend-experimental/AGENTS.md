@@ -2616,7 +2616,9 @@ page, from the size menu beside the page and a button of its own as the page, an
 kept, to go back to) and grows to the window's edges by animating the edges themselves, not a scale,
 so the gadget is laid out at each size rather than stretched, and its frame is never moved in the
 document, which would reload it. Escape leaves full screen, also from inside the gadget, whose page
-passes the key on.
+passes the key on. It is in the address, `#fullscreen` as the old Workshop had it, so that it can be
+bookmarked and survives a reload: going into it is a step Back undoes, leaving it is not one, and
+going anywhere leaves it behind as the hash goes.
 
 The header then has what it has out of full screen but for Chat: the way out is the size menu,
 or the button, that full screen was gone into by. The header is put away and had back by the bar as beside the page; doing so squares off the surface's top corners
