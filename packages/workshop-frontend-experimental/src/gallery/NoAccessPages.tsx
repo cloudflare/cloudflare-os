@@ -8,7 +8,6 @@ import { ObserverAccessProvider, usePageAccessQuestion } from '@/connections/Obs
 import { AppShell } from '@/layouts/AppShell'
 import { NarrowShell } from '@/layouts/NarrowShell'
 import { ApiContext } from '@/rpc/ApiContext'
-import { BrokenShareLink } from '@/workspaces/ShareLinkGate'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { WorkspacesProvider } from '@/workspaces/WorkspacesProvider'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
@@ -47,9 +46,6 @@ export const NoAccessPages = (props: NoAccessPagesProps) => {
 
 const NoAccessPage = ({ which, template }: { which: NoAccessCase; template: boolean }) => {
   const [session] = useState(() => createNoAccessApi(which, { template }))
-  // The link's key is taken before anything else is shown (`ShareLinkGate`), and refused here.
-  const [linkRefused, setLinkRefused] = useState(which === 'link-off')
-  if (linkRefused) return <BrokenShareLink onContinue={() => setLinkRefused(false)} />
   return (
     <ApiContext value={session}>
       <ObserverAccessProvider viewing={NO_ACCESS_WORKSPACE_ID}>

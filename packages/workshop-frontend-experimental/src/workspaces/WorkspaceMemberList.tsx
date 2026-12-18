@@ -3,7 +3,7 @@ import { RemovalDialog } from '@/blocks/RemovalDialog'
 import { useApi } from '@/rpc/ApiContext'
 import { memberList } from './memberList'
 import { UserAdd01Icon } from '@/components/icons'
-import { canChange, shareStanding } from './sharingRules'
+import { canChange, howAdmitted, shareStanding, type ShareTarget } from './sharingRules'
 import type { SharingSession, SharingSnapshot } from './SharingSession'
 import { useRemoval } from './useRemoval'
 import { membersOnly, workspaceMembers, type WorkspaceMember } from './workspaceMembers'
@@ -15,6 +15,8 @@ const ROLE_LABELS: Record<WorkspaceMember['role'], string> = {
   use: 'Can use',
 }
 
+const WORKSPACE: ShareTarget = { kind: 'workspace' }
+
 export type WorkspaceMemberListProps = {
   /** Who the workspace is shared with, as its page reads it (`useSharing`). */
   snapshot: SharingSnapshot
@@ -24,15 +26,17 @@ export type WorkspaceMemberListProps = {
 }
 
 /**
- * Everyone with access to a workspace, the owner first until another order is chosen, under a
- * search, the order, and the way to invite more. Whoever may take someone's access away does it
- * from the menu on their row, having been told what that would do.
+ * Everyone with access to a workspace, the owner first until another order is chosen, each with
+ * who invited them or that the link let them in, under a search, the order, and the way to invite
+ * more. Whoever may take someone's access away does it from the menu on their row, having been
+ * told what that would do: whoever has it only through them goes too, unless kept.
  */
 export const WorkspaceMemberList = ({ snapshot, session, onInvite }: WorkspaceMemberListProps) => {
   const { user } = useApi()
   const standing = snapshot.status === 'ready' ? shareStanding(snapshot.metadata, user) : undefined
   const collaborators = snapshot.status === 'ready' ? snapshot.collaborators : []
-  const removal = useRemoval({ session, people: [user, ...(standing ? [standing.owner] : []), ...collaborators] })
+  const removal = useRemoval({ session, viewerId: user.id, people: [user, ...(standing ? [standing.owner] : []), ...collaborators] })
+  const names = new Map([...(standing ? [standing.owner] : []), ...collaborators.map(({ profile }) => profile)].map(({ id, name }) => [id, name]))
   // Someone who can only use it is not told who else can.
   const onlyUses = snapshot.status === 'ready' && snapshot.metadata.role === 'use'
   // Who is in it: whoever only uses one of its apps is that app's, listed where it is shared from.
@@ -64,14 +68,16 @@ export const WorkspaceMemberList = ({ snapshot, session, onInvite }: WorkspaceMe
               {entries.map(({ value: { profile, role } }) => {
                 const person = collaborators.find((collaborator) => collaborator.profile.id === profile.id)
                 const removable = person !== undefined && profile.id !== user.id && canChange(person, standing, user.id)
+                const label = ROLE_LABELS[role]
                 return (
                   <MemberListItem
                     key={profile.id}
                     name={profile.name}
-                    role={ROLE_LABELS[role]}
+                    role={label}
                     you={profile.id === user.id}
+                    detail={person && howAdmitted(person, WORKSPACE, !standing.ownerOnly, names, user.id)}
                     access={removable
-                      ? <AccessMenu label={ROLE_LABELS[role]} of={profile.name} remove={{ label: 'Remove from workspace', onRemove: () => removal.ask({ id: profile.id, name: profile.name }) }} />
+                      ? <AccessMenu label={label} of={profile.name} remove={{ label: 'Remove from workspace', onRemove: () => removal.ask({ id: profile.id, name: profile.name }) }} />
                       : undefined}
                   />
                 )

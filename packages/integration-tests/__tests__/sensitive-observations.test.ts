@@ -8,8 +8,9 @@
 // workspace into a restricted mode: once it is set, every action pends for manual approval and is
 // never auto-approved, a git push is refused, and the workspace may fetch only from admin-trusted
 // hosts (covered by workshop-restricted-web-fetch.test.ts). An observation that also carries
-// `ownerInvitesOnly` sets that flag too: from then on only direct grants from the owner count, so
-// share links stop admitting anyone and people who joined through one lose access.
+// `ownerInvitesOnly` sets that flag too: from then on only the owner's invitations count, so
+// no link policy admits anyone or can be turned on, and people who joined through a link or were
+// invited by another collaborator lose access.
 //
 // The fixture gatekeeper's session drives all of this through the real ApprovalQueue funnel:
 // `readValue(true)` records a `containsRestrictedData` observation, `writeValue()` submits an
@@ -28,7 +29,7 @@ import {
 import type { TestSession } from "../fixtures/gatekeeper-test/src/test-gatekeeper.js";
 import {
   accountLabel, connect, listConnectedAccounts, logIn, MAX_OBSERVER_PROMPTS, nextUsernames,
-  ObserverConfigRecorder, signUp, stubFor, waitFor, type ConnectedAccount,
+  ObserverConfigRecorder, signUp, stubFor, waitFor, workspaceUrlId, type ConnectedAccount,
 } from "../src/rpc-client.js";
 import { NetworkInterceptor } from "../src/network-interceptor.js";
 
@@ -277,13 +278,13 @@ describe("sensitive observations", () => {
     });
   });
 
-  it.concurrent("an unredeemed share link does not block a sensitive observation", async () => {
+  it.concurrent("a link policy nobody has opened does not block a sensitive observation",
+      async () => {
     await withSession(async publicApi => {
-      const ws = await newWorkspace(publicApi, "unredeemed");
-      await ws.overseer.createShareLink("workspace", "never redeemed");
+      const ws = await newWorkspace(publicApi, "unopened-link");
+      await ws.overseer.setLinkPolicy("workspace", "join", []);
 
-      // An outstanding link grants nobody anything until it is redeemed, and redemption happens
-      // inside open() -- where verification runs -- so the observation proceeds.
+      // A policy gives nobody anything until they open the link, so the observation proceeds.
       await expect(ws.session.readValue(true)).resolves.toBe(42);
     });
   });
@@ -292,26 +293,35 @@ describe("sensitive observations", () => {
       async () => {
     await withSession(async publicApi => {
       const ws = await newWorkspace(publicApi, "owner-invites-only");
-      const { key, linkId } = await ws.overseer.createShareLink("workspace", "before ownerInvitesOnly");
-      const [dave, carol] = nextUsernames("dave", "carol");
+      await ws.overseer.setLinkPolicy("workspace", "join", []);
+      const link = await workspaceUrlId(ws.overseer);
+      const [dave, erin, carol] = nextUsernames("dave", "erin", "carol");
       const opens = async (api: RpcStub<AuthenticatedApi>, account: ConnectedAccount) => {
         const callback = stubFor(
             new ObserverConfigRecorder().alwaysChoose(account.id, MAX_OBSERVER_PROMPTS));
         try {
-          return await api.openWorkspace(ws.gadgetId, key, callback);
+          return await api.openWorkspace(link, undefined, callback);
         } finally {
           callback[Symbol.dispose]();
         }
       };
 
-      // Dave joins through the link before ownerInvitesOnly is set.
+      // Dave joins through the workspace's link before ownerInvitesOnly is set, and invites Erin.
       const daveSignedUp = await signUp(publicApi, dave);
       const daveAccount = await provisionAccount(daveSignedUp);
-      (await opens(daveSignedUp, daveAccount))[Symbol.dispose]();
-      expect(await ws.overseer.listCollaborators()).toHaveLength(1);
+      await signUp(publicApi, erin);
+      {
+        using daveOverseer = await opens(daveSignedUp, daveAccount);
+        await expect(daveOverseer.addCollaborator(erin, "workspace")).resolves.toMatchObject({
+          addedBy: [expect.objectContaining({ type: "user", sharer: dave })],
+        });
+      }
+      expect((await ws.overseer.listCollaborators()).map(c => c.profile.id).toSorted())
+          .toEqual([dave, erin].toSorted());
 
-      // The read sets ownerInvitesOnly. Only direct grants from the owner count from then on, and
-      // Dave's only grant is the link, so he loses access and the workspace restarts.
+      // The read sets ownerInvitesOnly. Only the owner's invitations count from then on: Dave
+      // holds only a link grant and Erin only Dave's invitation, so both lose access, the policy
+      // is no longer listed, and the workspace restarts.
       await expect(ws.session.readValue(true, true)).resolves.toBe(42);
       const reopened = await reopenAfterRestart(ws);
       try {
@@ -321,43 +331,39 @@ describe("sensitive observations", () => {
           ownerInvitesOnly: true,
         });
         expect(await overseer.listCollaborators()).toEqual([]);
+        expect(await overseer.listLinkPolicies()).toEqual([]);
 
-        // No new links, and no new copies of the old one.
+        // No policy can be turned on, for the workspace or a gadget.
         using gadget = await overseer.createGadget("Shared Gadget", undefined, "SHARED_GADGET");
         const gadgetId = await gadget.getId();
-        await expect(overseer.createShareLink({ gadgetId }, "after ownerInvitesOnly"))
-            .rejects.toThrow(/Share links are disabled/);
-        await expect(overseer.newShareLinkKey(linkId))
-            .rejects.toThrow(/Share links are disabled/);
+        await expect(overseer.setLinkPolicy("workspace", "join", [])).rejects.toThrow();
+        await expect(overseer.setLinkPolicy({ gadgetId }, "use", [])).rejects.toThrow();
+        expect(await overseer.listLinkPolicies()).toEqual([]);
 
-        // The old link admits neither Dave, who joined through it, nor Carol, who is new.
+        // The link admits neither Dave, who joined through it, nor Carol, who is new.
         const daveApi = await logIn(reopened.publicApi, dave);
         await expect(opens(daveApi, daveAccount)).rejects.toMatchObject({
-          code: OPEN_WORKSPACE_ERROR_CODES.shareLinksDisabled,
-          message: expect.stringMatching(/Share links are disabled/),
+          code: OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied,
         });
         const carolApi = await signUp(reopened.publicApi, carol);
         const carolAccount = await provisionAccount(carolApi);
         await expect(opens(carolApi, carolAccount)).rejects.toMatchObject({
-          code: OPEN_WORKSPACE_ERROR_CODES.shareLinksDisabled,
+          code: OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied,
         });
         expect(await overseer.listCollaborators()).toEqual([]);
 
-        // The owner adds Dave directly. He opens after verifying his own access -- still through
-        // the old link, which lets a direct collaborator through -- but cannot add people himself.
+        // Turning a policy off is still allowed, and affects nobody.
+        await expect(overseer.setLinkPolicy("workspace", null, [])).resolves.toEqual([]);
+
+        // The owner invites Dave. He opens after verifying his own access, but cannot add people
+        // himself.
         await expect(overseer.addCollaborator(dave, "workspace")).resolves.toMatchObject({
           access: { role: "build" },
         });
         using daveOverseer = await opens(daveApi, daveAccount);
         await expect(daveOverseer.preflightShare([carol], { gadgetId }))
             .rejects.toThrow(/Only the workspace owner/);
-        await expect(daveOverseer.addCollaborator(carol, { gadgetId }))
-            .rejects.toThrow(/Only the workspace owner/);
-
-        // The owner can still see and revoke the old link. It grants nothing now, so revoking it
-        // affects nobody.
-        expect((await overseer.listShareLinks()).map(l => l.linkId)).toEqual([linkId]);
-        await expect(overseer.revokeShareLink(linkId, [])).resolves.toEqual([]);
+        await expect(daveOverseer.addCollaborator(carol, { gadgetId })).rejects.toThrow();
       } finally {
         reopened.publicApi[Symbol.dispose]();
       }
@@ -376,11 +382,11 @@ describe("sensitive observations", () => {
         profile: expect.objectContaining({ id: expect.any(String) }),
       });
       using gadget = await ws.overseer.createGadget("Shared Gadget", undefined, "SHARED_GADGET");
-      const { linkId } = await ws.overseer.createShareLink(
-          { gadgetId: await gadget.getId() }, "after containsRestrictedData");
-      await expect(ws.overseer.newShareLinkKey(linkId)).resolves.toMatchObject({
-        key: expect.any(String),
-      });
+      const gadgetId = await gadget.getId();
+      await expect(ws.overseer.setLinkPolicy({ gadgetId }, "use", [])).resolves.toEqual([]);
+      await expect(ws.overseer.setLinkPolicy("workspace", "join", [])).resolves.toEqual([]);
+      expect((await ws.overseer.listLinkPolicies()).map(policy => policy.target)).toEqual(
+          expect.arrayContaining(["workspace", { gadgetId }]));
     });
   });
 
@@ -539,46 +545,55 @@ describe("sensitive observations", () => {
     });
   });
 
-  it.concurrent("a refused share-link recipient persists as a collaborator without blocking reads",
+  it.concurrent("a link opener the gatekeeper refuses stays a collaborator and blocks no reads",
       async () => {
     await withSession(async publicApi => {
       const ws = await newWorkspace(publicApi, "refused-link");
       await expect(ws.session.readValue(true)).resolves.toBe(42);
-
-      const { key } = await ws.overseer.createShareLink("workspace", "refused recipient");
+      await ws.overseer.setLinkPolicy("workspace", "join", []);
+      const link = await workspaceUrlId(ws.overseer);
 
       const [dave] = nextUsernames("dave");
       const daveApi = await signUp(publicApi, dave);
       const daveAccount = await provisionAccount(daveApi);
       await setVerifyOutcome(
           accountLabel(daveAccount), { allow: false, reason: "You do not have access." });
+      const daveOpens = async () => {
+        const callback = stubFor(
+            new ObserverConfigRecorder().alwaysChoose(daveAccount.id, MAX_OBSERVER_PROMPTS));
+        try {
+          return await daveApi.openWorkspace(link, undefined, callback);
+        } finally {
+          callback[Symbol.dispose]();
+        }
+      };
 
-      // Dave's open redeems the key -- writing a real edge -- and observer verification then
-      // refuses him. One-step redemption accepts the residue: he persists as an unverified
-      // collaborator (see the TODO on redeemShareKey).
-      const recorder =
-          new ObserverConfigRecorder().alwaysChoose(daveAccount.id, MAX_OBSERVER_PROMPTS);
-      const callback = stubFor(recorder);
-      try {
-        await expect(daveApi.openWorkspace(ws.gadgetId, key, callback))
-            .rejects.toThrow(/could not confirm/i);
-      } finally {
-        callback[Symbol.dispose]();
-      }
-
-      // The residue is a collaborator row, not access: he never opened, and he cannot open
-      // without passing the same check. So the owner's reads are untouched -- and nothing was
-      // severed either, since only his own open was denied.
-      const collaborators = await ws.overseer.listCollaborators();
-      expect(collaborators).toHaveLength(1);
+      // The policy admits Dave, recording him as he opens, and verification then refuses him: he
+      // stays a listed collaborator who has never opened. The owner's reads are untouched, and
+      // nothing was severed, since only his own open was denied.
+      const recorded = [expect.objectContaining({
+        profile: expect.objectContaining({ id: dave }),
+        addedBy: [{ type: "link", role: "build", created: expect.any(Date) }],
+        access: { role: "build" },
+      })];
+      await expect(daveOpens()).rejects.not.toMatchObject({
+        code: OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied,
+      });
+      expect(await ws.overseer.listCollaborators()).toEqual(recorded);
       await expect(ws.session.readValue(true)).resolves.toBe(42);
+
+      // Once the gatekeeper admits him, his open succeeds and records nothing more.
+      await setVerifyOutcome(accountLabel(daveAccount), { allow: true });
+      (await daveOpens())[Symbol.dispose]();
+      expect(await ws.overseer.listCollaborators()).toEqual(recorded);
     });
   });
 
-  it.concurrent("concurrent redemptions of the same key both verify", async () => {
+  it.concurrent("concurrent opens of the same link both verify and record one grant", async () => {
     await withSession(async publicApi => {
       const ws = await newWorkspace(publicApi, "raced");
-      const { key } = await ws.overseer.createShareLink("workspace", "raced");
+      await ws.overseer.setLinkPolicy("workspace", "join", []);
+      const link = await workspaceUrlId(ws.overseer);
 
       const [dave] = nextUsernames("dave");
       const daveApi = await signUp(publicApi, dave);
@@ -587,10 +602,10 @@ describe("sensitive observations", () => {
       const callbacks = [0, 1].map(() => stubFor(
           new ObserverConfigRecorder().alwaysChoose(daveAccount.id, MAX_OBSERVER_PROMPTS)));
       try {
-        // Each open redeems the same key; the edges deduplicate, so neither open is turned away
-        // and the grants collapse to one edge.
+        // Each open records what the policy gives unless the other already has, and is verified,
+        // so neither is turned away.
         const overseers = await Promise.all(
-            callbacks.map(cb => daveApi.openWorkspace(ws.gadgetId, key, cb)));
+            callbacks.map(cb => daveApi.openWorkspace(link, undefined, cb)));
         for (const overseer of overseers) overseer[Symbol.dispose]();
       } finally {
         for (const cb of callbacks) cb[Symbol.dispose]();
@@ -598,7 +613,7 @@ describe("sensitive observations", () => {
 
       const collaborators = await ws.overseer.listCollaborators();
       expect(collaborators).toHaveLength(1);
-      expect(collaborators[0].addedBy).toHaveLength(1);
+      expect(collaborators[0].addedBy).toEqual([expect.objectContaining({ type: "link" })]);
     });
   });
 

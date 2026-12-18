@@ -1314,14 +1314,23 @@ export interface AuthenticatedApi extends RpcTarget {
   getAvatar(userId: string): Promise<Uint8Array | null>;
 
   /**
-   * Open an existing workspace, or join one shared with you by redeeming its share link's key.
+   * Open an existing workspace, or join one shared with you from its link: one the caller owns,
+   * one shared with them, or one whose link policy admits anyone who opens it (see
+   * Overseer.setLinkPolicy()). The workspace's address by its url id is its link: no other
+   * secret is needed. Its policy admits no one who opens it by its own id, which sessions never
+   * told its url id are told (see WorkspaceMetadata.urlId).
    *
-   * If `shareKey` is provided, the server redeems it before opening, adding the caller as a
-   * collaborator. If the key is invalid or expired, the call throws an exception. If the workspace
-   * has `ownerInvitesOnly` set (see `WorkspaceMetadata`), a caller the owner has not added directly
-   * is refused with a `shareLinksDisabled` coded exception. This design
-   * allows share-key redemption and workspace opening in a single round trip, and further calls
-   * can be pipelined on the returned Overseer.
+   * A caller a link policy admits becomes a collaborator holding a `link` edge (see
+   * PermissionEdge) to what the policy gives, recorded as they open its target's link (the
+   * workspace's here; a gadget's in openGadget()) and before they are verified as an observer,
+   * as a share key's edges are.
+   *
+   * `shareKey` is the key of a share link, the kind of link made before link policies, which no
+   * longer can be (see Overseer.listShareLinks()). If it is given, the server redeems it before
+   * opening, adding the caller as a collaborator with `shareKey` edges. A key that is unknown or
+   * whose link was revoked gives nothing. If the workspace has `ownerInvitesOnly` set (see
+   * `WorkspaceMetadata`), a caller the owner has not added directly is refused with a
+   * `shareLinksDisabled` coded exception.
    *
    * `id` is the workspace's id, or its url id (WorkspaceMetadata.urlId), as its address has it.
    * To allow for pipelining, this throws an exception if the workspace doesn't exist. Expected
@@ -2419,7 +2428,8 @@ export type AdminWorkspacePage = {
  *   - "metadata": a workspace's structure: titles, workpieces, collaborators, observers,
  *                 connections, the chat and action lists, file names, commit ids and authors, the
  *                 names, types, sizes and content hashes of attachments, the titles and
- *                 descriptions of blueprints, share links' notes, and diagnostics. Chat messages,
+ *                 descriptions of blueprints, link policies, share links' notes, and
+ *                 diagnostics. Chat messages,
  *                 queued steers, attachments, file contents (at any commit, or pending in a
  *                 chat), commit messages, the arguments of calls queued for an agent, the
  *                 configuration an agent suggested for a connection, which blueprint a gadget
@@ -2524,7 +2534,7 @@ export const ADMIN_WORKSPACE_METHODS = [
   "readChatAttachment", "listActions", "listFiles", "readFile", "getCommitLog",
   "listFilesAtCommit", "readFileAtCommit", "listChangedPaths", "listPendingChanges",
   "readPendingFile", "listGatekeepers", "listObservers", "listObserverRequirements",
-  "listShareLinks", "listAutoApprovals", "listBlueprints", "getDiagnostics",
+  "listLinkPolicies", "listShareLinks", "listAutoApprovals", "listBlueprints", "getDiagnostics",
 ] as const satisfies readonly ("inspectWorkspace" | keyof AdminWorkspaceView)[];
 
 /** One of ADMIN_WORKSPACE_METHODS. */
@@ -4647,9 +4657,12 @@ export interface AdminWorkspaceView extends RpcTarget {
    * and hooks on the way. */
   listObserverRequirements(grant: CollaboratorGrant): Promise<ObserverBindingNeed[]>;
 
-  /** The active share links, as Overseer.listShareLinks() lists them. Each has its id, note,
-   * creator, role, the gadget or gadgets it grants and whether it is its creator's default link,
-   * and never a key that redeems it. */
+  /** The link policies that are on, as Overseer.listLinkPolicies() lists them: each target whose
+   * link admits anyone who opens it, and what it gives. */
+  listLinkPolicies(): Promise<LinkPolicyInfo[]>;
+
+  /** The share links that still work, as Overseer.listShareLinks() lists them: each with its id,
+   * note, creator and what it gives, and never a key that redeems it. */
   listShareLinks(): Promise<ShareLinkInfo[]>;
 
   /** The auto-approval rules, each with its connection, its kind of action and who turned it on.
@@ -5687,8 +5700,9 @@ export type WorkspaceMetadata = {
 
   /**
    * True when the workspace has observed data marked `ownerInvitesOnly` (see
-   * `ObservationDescription`). Only collaborators the owner added directly have access: share
-   * links can no longer be created, copied, or redeemed, and only the owner can add collaborators.
+   * `ObservationDescription`). Only collaborators the owner invited have access: every link policy
+   * is off and can't be turned on (see Overseer.setLinkPolicy()), and only the owner can add
+   * collaborators.
    */
   ownerInvitesOnly?: boolean;
 
@@ -7352,8 +7366,8 @@ export interface Overseer extends RpcTarget {
   listObserverRequirements(grant: CollaboratorGrant): Promise<ObserverBindingNeed[]>;
 
   /**
-   * List who this workspace is shared with: its collaborators, the owner aside. Available to owner
-   * and all collaborators.
+   * List who this workspace is shared with: its collaborators, the owner aside, each with the
+   * edges that gave them access. Available to owner and all "build" collaborators.
    */
   listCollaborators(): Promise<CollaboratorInfo[]>;
 
@@ -7377,14 +7391,27 @@ export interface Overseer extends RpcTarget {
   /**
    * Share this workspace, or one of its gadgets (see CollaboratorGrant), with another user: invite
    * them as a collaborator by username/email, or grant an existing one more access. The caller must
-   * be the owner or a "build" collaborator, since only their grants confer anything.
-   * A grant the caller already gave them covers (e.g. a gadget, after "build", or a view of a
-   * gadget, after the live gadget) changes nothing but the note, so sharing never narrows
-   * anyone; one that covers the caller's earlier grants to them replaces those. Returns the
-   * collaborator's info, or null if the username doesn't correspond to an existing account.
+   * be the owner or a "build" collaborator, since only their grants confer anything; once the
+   * workspace's `ownerInvitesOnly` is set, only the owner. A grant the caller already gave them
+   * covers (e.g. a gadget, after "build", or a view of a gadget, after the live gadget) changes
+   * nothing but the note, so sharing never narrows anyone; one that covers the caller's earlier
+   * grants to them replaces those. Returns the collaborator's info, or null if the username doesn't
+   * correspond to an existing account.
    */
   addCollaborator(username: string, grant: CollaboratorGrant,
                   note?: string): Promise<CollaboratorInfo | null>;
+
+  /**
+   * Change whether collaborator `profileId` may use gadget `gadgetId` live ("use") or only view its
+   * snapshot ("view"), keeping who gave them what. Narrowing to "view" turns each of their edges to
+   * the gadget into a view, as the owner may for every edge and a non-owner for their own `user`
+   * edges only (refused if they gave none); edges to the workspace are unaffected. Widening to
+   * "use" gives them a `user` edge from the caller, as addCollaborator() would, since nobody else
+   * gave it. The caller must be the owner or a "build" collaborator; once the workspace's
+   * `ownerInvitesOnly` is set, only the owner. Returns the collaborators whose access narrowed.
+   */
+  changeCollaboratorAccess(profileId: string, gadgetId: WorkpieceId, mode: "use" | "view")
+      : Promise<AffectedCollaborator[]>;
 
   /**
    * Stop sharing this workspace with a user (unshare it): remove a collaborator, identified by
@@ -7398,16 +7425,12 @@ export interface Overseer extends RpcTarget {
    * retained: each is given fresh edges from the caller restoring the access they lost. Users
    * reachable only through the removed grants who are NOT in `keepUsers` lose that access too.
    *
-   * With `gadgetId` and `keepView`, the target is left a view of that gadget instead, as if then
-   * given `{gadgetId, mode: "view"}` by addCollaborator(), in the same mutation, so the
-   * restart that narrowing their access schedules cannot fall between the two.
-   *
    * Returns the list of users whose access actually narrowed, including the primary target. An
    * empty array means no one's effective access changed (the target retained it through other
    * edges).
    */
-  removeCollaborator(profileId: string, keepUsers: string[], gadgetId?: WorkpieceId,
-                     keepView?: boolean): Promise<AffectedCollaborator[]>;
+  removeCollaborator(profileId: string, keepUsers: string[], gadgetId?: WorkpieceId)
+      : Promise<AffectedCollaborator[]>;
 
   /**
    * Preview what removeCollaborator() would do with the same arguments: the users whose access
@@ -7416,76 +7439,84 @@ export interface Overseer extends RpcTarget {
   previewRemoveCollaborator(profileId: string, gadgetId?: WorkpieceId)
       : Promise<AffectedCollaborator[]>;
 
-  // --- Share link management ---
+  // --- Link policies ---
   //
-  // A share *link* may back several keys: `createShareLink` mints the first and `newShareLinkKey`
-  // mints more on demand. Renaming, revoking, and grants apply to the link.
+  // A target -- the workspace, or one gadget -- has one link: its own URL, which names it by its
+  // url id (WorkspaceMetadata.urlId, GadgetSummary.urlId). Its link policy says what opening it
+  // gives anyone signed in, or, when off, that it gives nothing. Nobody else can be told apart by
+  // the link, so a policy admits whoever has ever seen the URL.
+
+  /** List the link policies that are on. Available to owner and all "build" collaborators. */
+  listLinkPolicies(): Promise<LinkPolicyInfo[]>;
 
   /**
-   * Create a share link for this workspace. The server generates a random 128-bit key, stores its
-   * HMAC-SHA-256 hash, and returns the raw key (hex-encoded) along with the id of the link it
-   * created. The caller constructs a URL from the key. The raw key is never stored server-side.
-   * Anyone who redeems the link receives `grant`. The caller must be the owner or a "build"
-   * collaborator.
+   * Turn link sharing on or off: turn `target`'s link policy on, giving `access` to anyone who
+   * opens its link ("join" for the workspace; "use" or "view" for a gadget), or off, with null.
+   * Each person who opened the link while it was on holds a `link` edge (see PermissionEdge),
+   * which confers what the policy gives now. Turning it off deletes those edges, so turning it on
+   * again admits only whoever reopens the link; narrowing it (a gadget's "use" to "view") leaves
+   * them conferring only a view; and widening it widens nobody whose edge is a view until they
+   * reopen the link. A `link` edge has no
+   * sharer, so nobody's losing access takes it away, but people its holder shared with lose access
+   * with it. `keepUsers` lists profile.ids of people who should keep what they would lose, through
+   * fresh edges from the caller; `"everyone"` keeps all of them, as computed in the same step as
+   * the change, so that someone the link admitted a moment before keeps their access too.
    *
-   * With `default`, the link is the caller's *default* link for the target of `grant` (a gadget,
-   * or the workspace): each sharer has at most one live default link per target, which the share
-   * dialog presents apart from the named links. If the caller already has one for `grant`, this
-   * mints another key for it (as `newShareLinkKey` does) instead of creating a second, and returns
-   * that link's id; if theirs gives different access, this throws, and `changeDefaultShareLink`
-   * changes it instead. Otherwise it behaves as any other link, and revoking it leaves the caller
-   * with none until they create another.
-   *
-   * A signed-in user redeems the key by passing it as `shareKey` to
-   * AuthenticatedApi.openWorkspace(), which adds them as a collaborator and opens the workspace.
+   * The caller must be the owner or a "build" collaborator. Throws, changing nothing, for a gadget
+   * that can't be shared, for "view" while the deployment forbids snapshot sharing (see
+   * ServerConfig.snapshotSharingEnabled), for anything but null once the workspace's
+   * `ownerInvitesOnly` is set, and for a change that would take away the caller's own "build" (the
+   * workspace's link turned off by someone whose access depends on it), since they could then keep
+   * nobody. Returns the collaborators whose access actually narrowed.
    */
-  createShareLink(grant: CollaboratorGrant, note?: string, options?: {default?: boolean})
-      : Promise<{ key: string; linkId: string }>;
+  setLinkPolicy(target: ShareTarget, access: LinkAccess | null, keepUsers: string[] | "everyone")
+      : Promise<AffectedCollaborator[]>;
 
   /**
-   * Mint a fresh secret for an existing link so the user can copy a new URL without creating a
-   * whole new link. The old secrets remain valid, and revoking the link revokes them all together.
-   * Throws for a view link while the deployment forbids snapshot sharing (see
-   * ServerConfig.snapshotSharingEnabled).
+   * Preview what setLinkPolicy() would do with the same `target` and `access`: the collaborators
+   * whose access would narrow, so the caller can present checkboxes for which to keep. Throws as
+   * setLinkPolicy() would.
    */
-  newShareLinkKey(linkId: string): Promise<{ key: string }>;
+  previewSetLinkPolicy(target: ShareTarget, access: LinkAccess | null)
+      : Promise<AffectedCollaborator[]>;
 
-  /** List active share links (for management UI). */
+  // --- Share links ---
+  //
+  // Before link policies, each sharer made share links: URLs holding a random key, giving whoever
+  // redeems the key a grant of the workspace or of some gadgets. None can be made anymore, but
+  // those already shared keep working until revoked, and can be copied.
+
+  /**
+   * List the share links that are not revoked. Available to owner and all "build" collaborators.
+   * Each is listed, but confers nothing, while the workspace's `ownerInvitesOnly` is set, and while
+   * its creator is neither the owner nor a "build" collaborator.
+   */
   listShareLinks(): Promise<ShareLinkInfo[]>;
 
   /**
-   * Update a share link's management metadata. The raw secrets are not available after creation;
-   * this only edits the stored note used by the management UI.
+   * Mint another key for share link `linkId`, so the user can copy its URL: the server stores
+   * only a hash of each key, so a key cannot be shown again. Older keys stay valid, and revoking
+   * the link revokes them all. Throws for a view link while the deployment forbids snapshot
+   * sharing (see ServerConfig.snapshotSharingEnabled), and once the workspace's
+   * `ownerInvitesOnly` is set. The owner may copy any link; a "build" collaborator only those they
+   * created.
    */
-  updateShareLink(linkId: string, note?: string): Promise<void>;
+  newShareLinkKey(linkId: string): Promise<{ key: string }>;
 
   /**
-   * Revoke a share link by its `linkId`, which revokes every secret ever minted for it. Users who
-   * gained access through the link may transitively lose some or all of it. `keepUsers` lists
-   * profile.ids of users who should keep the access they would lose, through fresh edges from the
-   * caller; `"everyone"` keeps all of them, as computed in the same step as the revocation, so that
-   * someone who joined through the link a moment before keeps their access too. Returns the list of
-   * users whose access actually narrowed.
+   * Revoke share link `linkId`, which revokes every key ever minted for it. Users who gained access
+   * through the link may transitively lose some or all of it. `keepUsers` lists profile.ids of
+   * users who should keep the access they would lose, through fresh edges from the caller;
+   * `"everyone"` keeps all of them, as computed in the same step as the revocation, so that someone
+   * who joined through the link a moment before keeps their access too. The owner may revoke any
+   * link; a "build" collaborator only those they created. Returns the list of users whose access
+   * actually narrowed.
    */
   revokeShareLink(linkId: string, keepUsers: string[] | "everyone"): Promise<AffectedCollaborator[]>;
 
   /**
-   * Replace the caller's own default link `linkId` (see `createShareLink`) with a new default link
-   * to the same target giving `grant` instead, e.g. a gadget's view rather than its use, in one
-   * step: the old link is revoked as `revokeShareLink(linkId, keepUsers)` revokes it, so its keys
-   * stop working and `previewRevokeShareLink` previews who loses access. Returns the new link's
-   * first key and id, as `createShareLink` does, and the users whose access actually narrowed. A
-   * caller left with a second default from before defaults were limited to one per target gets a
-   * key to that one instead, if it gives `grant`. Throws, changing nothing, unless `linkId` is the
-   * caller's live default link to the target of `grant`, or if their other default doesn't give
-   * `grant`.
-   */
-  changeDefaultShareLink(linkId: string, grant: CollaboratorGrant, keepUsers: string[])
-      : Promise<{ key: string; linkId: string; affected: AffectedCollaborator[] }>;
-
-  /**
-   * Preview what would happen if a share link were revoked. Returns the list of users whose access
-   * would narrow as a consequence, so the caller can present checkboxes for which to keep.
+   * Preview what revokeShareLink() would do: the collaborators whose access would narrow, so the
+   * caller can present checkboxes for which to keep.
    */
   previewRevokeShareLink(linkId: string): Promise<AffectedCollaborator[]>;
 }
@@ -10353,7 +10384,7 @@ export interface GatekeeperClient<Session extends RpcCompatible<Session>> extend
 }
 
 /**
- * The level of access a collaborator holds or a permission edge or share link confers.
+ * The level of access a collaborator holds or a grant or link policy confers.
  *
  * - "build": full access -- edit code, use and participate in chats, manage bindings, etc. (the
  *   same access the owner has, modulo the owner-only exceptions documented in sharing.md).
@@ -10376,13 +10407,27 @@ export type CollaboratorGrant = "workspace" | {gadgetId: WorkpieceId, mode?: "vi
 /**
  * A collaborator's effective access: the union of their valid grants reachable from the owner.
  * A grant counts only while its sharer (or share link creator) holds "build"; the owner is the
- * implicit root with "build". `gadgetIds` lists the gadgets a "use" collaborator may open, and
- * `viewOnly` (absent when empty) those of them they may only view, as a static snapshot,
- * since none of their grants of it is a live one.
+ * implicit root with "build", and a target's link policy roots the `link` edges it recorded (see
+ * PermissionEdge). `gadgetIds` lists the gadgets a "use" collaborator may open, and `viewOnly`
+ * (absent when empty) those of them they may only view, as a static snapshot, since none of
+ * their grants of it is a live one.
  */
 export type CollaboratorAccess =
   | {role: "build"}
   | {role: "use", gadgetIds: WorkpieceId[], viewOnly?: WorkpieceId[]};
+
+/** What a link policy applies to: the workspace or one gadget. */
+export type ShareTarget = "workspace" | {gadgetId: WorkpieceId};
+
+/**
+ * What a link policy gives anyone who opens its target's link (see Overseer.setLinkPolicy()):
+ * "join" for the workspace ("build", as CollaboratorGrant "workspace" grants), and for a gadget,
+ * "use" of it live or only a "view" of its snapshot (as `{gadgetId}` and
+ * `{gadgetId, mode: "view"}` grant). While the deployment forbids snapshot sharing (see
+ * ServerConfig.snapshotSharingEnabled), a "view" policy can't be turned on, and one already on
+ * gives views that open nothing, as any view grant then is.
+ */
+export type LinkAccess = "join" | "use" | "view";
 
 /** One person currently connected to a gadget. */
 export type PresenceParticipant = {
@@ -10434,6 +10479,15 @@ export type PermissionEdge = {
    * resolves to this id, so redeeming any of them yields the same edges.
    */
   keyId: string;
+} | {
+  /**
+   * Recorded when they opened its target's link while that target's link policy was on (see
+   * AuthenticatedApi.openWorkspace()): "build" for the workspace's, or the one gadget for a
+   * gadget's. It has no sharer, since nobody owns a policy: it confers what the policy gives now
+   * (see Overseer.setLinkPolicy()), or only a view if the edge says so, and is deleted when the
+   * policy is turned off.
+   */
+  type: "link";
 });
 
 /** Advisory read access for one prospective recipient on one connection. */
@@ -10503,9 +10557,9 @@ export type CollaboratorInfo = {
 };
 
 /**
- * Describes a collaborator whose access would narrow (or did narrow) as a result of a removal or
- * share key revocation. Used by the preview/confirm flow, which must surface not only users who
- * lose access entirely but also users who would keep only some of it.
+ * Describes a collaborator whose access would narrow (or did narrow) as a result of a removal, an
+ * access change, or a link policy change. Used by the preview/confirm flow, which must surface
+ * not only users who lose access entirely but also users who would keep only some of it.
  */
 export type AffectedCollaborator = {
   profile: AiChatAuthorInfo;
@@ -10518,36 +10572,31 @@ export type AffectedCollaborator = {
   newAccess: CollaboratorAccess | null;
 };
 
+/** A target's link policy (see Overseer.setLinkPolicy()), for the management UI. */
+export type LinkPolicyInfo = {
+  /** The workspace, or the gadget, whose link this is. */
+  target: ShareTarget;
+
+  /** What opening the link gives. */
+  access: LinkAccess;
+};
+
 /**
- * Information about a share link, for the management UI. Each link may have one or more keys.
- * When users "copy" an existing link, they are getting a new key.
+ * A share link (see Overseer.listShareLinks()), for the management UI, which can copy or delete it
+ * but not change it.
  */
 export type ShareLinkInfo = {
   linkId: string;
+  /** What its creator named it, if anything. */
   note?: string;
   created: Date;
   createdBy: AiChatAuthorInfo;
 
-  /**
-   * The role granted to anyone who redeems this link. Absent implies "build" for links created
-   * before roles were introduced.
-   */
-  role?: CollaboratorRole;
-
-  /** The one gadget a "use" link grants, unless it grants several (see `gadgets`). */
-  gadgetId?: WorkpieceId;
-
-  /** Set on a "use" link that grants only a view of its gadget (see CollaboratorGrant). */
-  mode?: "view";
-
-  /**
-   * The gadgets a "use" link to several gadgets grants, those of them that can still be shared,
-   * with their titles. Such a link is what became of a link to every gadget, made before gadgets
-   * were shared individually: it was frozen to the gadgets its workspace then held. No new one can
-   * be created, but it can still be copied and redeemed.
-   */
-  gadgets?: {id: WorkpieceId; title: string}[];
-
-  /** Whether this is its creator's default link for its target (see `createShareLink`). */
-  default?: true;
+  /** What redeeming it gives: the workspace, or the gadgets it names. */
+  grant: "workspace" | {
+    /** The gadgets it gives, those of them that can still be shared, with their titles. */
+    gadgets: {id: WorkpieceId; title: string}[];
+    /** Set when it gives only a view of each (see CollaboratorGrant). */
+    mode?: "view";
+  };
 };

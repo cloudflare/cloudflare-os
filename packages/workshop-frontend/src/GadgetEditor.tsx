@@ -552,9 +552,6 @@ export default function GadgetEditor() {
       // the address, which says what the page has come to show since.
       navigate({ to: '.', search: true, replace: true })
     },
-    onInvalidShareKey: () => {
-      toasts.add({ title: 'Invalid or expired share link.', variant: 'error' })
-    },
   })
   // The workspace's id, which everything here is keyed by. The address says it, unless it names
   // the workspace by a url id this browser hasn't seen, or has forgotten since it was opened (as

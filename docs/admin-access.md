@@ -212,7 +212,7 @@ shaped as the matching `Overseer` reads are where there is one:
   [The five content reads](#the-five-content-reads)): `getChat()`, `readChatAttachment()`,
   `readFile()`, `readFileAtCommit()` and `readPendingFile()`.
 - **Connections and sharing**: `listGatekeepers()`, `listObservers()`,
-  `listObserverRequirements()`, `listShareLinks()`, `listAutoApprovals()` and `listBlueprints()`.
+  `listObserverRequirements()`, `listLinkPolicies()`, `listShareLinks()`, `listAutoApprovals()` and `listBlueprints()`.
   `listObservers()` lists which collaborators hold an observer record, and the account each chose
   for each connection. `listObserverRequirements()` lists what a recipient of a share would have
   to verify: the connections that sharing the workspace, or one gadget, asks them to pass.
@@ -1018,13 +1018,13 @@ and of a user's account:
   link to code the view withholds), the ids of the blueprints the workspace publishes (an id is a
   share link to the blueprint's code, as `upstream` is), and the descriptions and fields of
   actions, observations and hooks. Kept: titles (of the workspace, chats, gadgets, actions and
-  resources), collaborators with the notes on their grants, observer records and their account
+  resources), collaborators with the edges that gave them access and the notes on them, observer records and their account
   ids, connections with their resource URLs and who created each, file names and changed paths,
   commit ids, authors and times, attachment names, types and sizes and each attachment's `oid`,
-  share links' notes, blueprint titles and descriptions, and diagnostics. Titles, names, notes and
-  a blueprint's description are written by members and agents and can echo content, restricted
-  data included. A blueprint's description is kept, where the description of an action, an
-  observation or a hook is withheld.
+  link policies, share links' notes, blueprint titles and descriptions, and diagnostics. Titles,
+  names, notes and a blueprint's description are written by members and agents and can echo
+  content, restricted data included. A blueprint's description is kept, where the description of
+  an action, an observation or a hook is withheld.
   - An attachment's `oid` is a hash of its bytes, which `listChatAttachments()` returns: it does
     not give the bytes, and it does tell whether two attachments are the same file, or the file a
     reader already has.
@@ -1276,8 +1276,9 @@ place, and the rest (messages, an attachment's bytes, files) comes from
 | `listGatekeepers()` | Each connection's resource title and URL, vendor, creation spec, creator, bindings and hooks | Each hook's `description.description`, and a creation spec's `configuration`, which an agent wrote |
 | `listObservers()` | The collaborators holding an observer record, with their account choices | Nothing |
 | `listObserverRequirements()` | The connections a grant's recipient would have to pass | Nothing |
-| `listShareLinks()` | Each link's id, note, creator, role, gadget or gadgets, and whether it is its creator's default link | Nothing: the listing holds no key that redeems a link |
-| `listAutoApprovals()` | Each stored rule's connection, kind of action and who turned it on | Nothing |
+| `listLinkPolicies()` | Each link policy that is on: its target (the workspace or a gadget) and the access it gives | Nothing: a target's link is its own URL, and the listing adds no secret |
+| `listShareLinks()` | Each share link not revoked: its id, note, creator, and the workspace or the gadgets it gives | Nothing: the listing holds no key that redeems a link |
+| `listAutoApprovals()` | Each stored rule's connection, kind of action and who turned it on (the rules no longer decide anything) | Nothing |
 | `listBlueprints()` | Each published blueprint's title, description, version and code date | Each `id`, and `screenshotUrl`, which holds the id |
 | `getDiagnostics()` | Counts, the chats with an agent turn recorded, the storage's version and size, times and who is present | Nothing |
 

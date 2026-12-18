@@ -292,7 +292,6 @@ export const WorkspacesPane = ({ onOpenWorkspace, workspaceHref, onNewWorkspace,
           key={inviting.id}
           workspaceId={inviting.id}
           title={inviting.title}
-          page={new URL(workspaceHref(inviting.id), window.location.href).href}
           open={inviting.open}
           onOpenChange={(open) => setInviting((current) => current && { ...current, open })}
         />

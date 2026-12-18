@@ -339,7 +339,6 @@ const MemberWorkspacePane = ({ workspaceId, tab, onTabChange, onOpenChat, chatHr
         <ShareWorkspaceDialog
           workspaceId={workspaceId}
           title={title || 'Workspace'}
-          page={link}
           open={inviting}
           onOpenChange={(open) => {
             setInviting(open)
