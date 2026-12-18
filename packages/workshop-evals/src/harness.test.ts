@@ -309,6 +309,44 @@ it("rolls child subagent chat metrics, usage, errors, and transcripts into the t
       name: "SubagentError",
       message: "[chat #2] child warning error",
     });
+    // Terminal non-stopped child runtime errors (such as provider HTTP 503) count as
+    // infrastructure failures so validateEvalResults() will not cache them as valid model runs.
+    const [parsedSubagentFail] = parseResults("subagent-metrics", JSON.stringify({
+      testResults: [{
+        name: "subagent-metrics.eval.ts",
+        assertionResults: [{
+          fullName: "subagent-metrics",
+          status: "failed",
+          duration: 10,
+          meta: { harness: { run: result } },
+        }],
+      }],
+    }));
+    expect(hasInfrastructureFailure(parsedSubagentFail!.assertionResults[0]!)).toBe(true);
+
+    // Timeout-cleanup `stopped` child errors and recovered earlier errors do NOT emit SubagentError.
+    const stoppedAndRecoveredHistory: AiChatMessage[] = [
+      {
+        chatId: 2, sequence: 1, timestamp: new Date("2026-12-01T10:00:01Z"),
+        author: { type: "agent", id: "agent", name: "agent" },
+        type: "error", message: "transient 503",
+      },
+      {
+        chatId: 2, sequence: 2, timestamp: new Date("2026-12-01T10:00:02Z"),
+        author: { type: "agent", id: "agent", name: "agent" },
+        type: "message", message: "Recovered child answer.",
+      },
+      {
+        chatId: 2, sequence: 3, timestamp: new Date("2026-12-01T10:00:03Z"),
+        author: { type: "agent", id: "agent", name: "agent" },
+        type: "error", code: "stopped", message: "The user stopped the agent.",
+      },
+    ];
+    fakes.target.session.getChatHistory = vi.fn(async id => (id === 2 ? stoppedAndRecoveredHistory : []));
+    const cleanResult = await harness.run({ model: MODEL, trial: 2 }, {
+      signal: undefined, artifacts: {}, setArtifact: () => {},
+    });
+    expect(cleanResult.errors).toEqual([]);
   } finally {
     fakes.target.session.runTurn = originalRunTurn;
     fakes.target.session.listChats = originalListChats;

@@ -791,11 +791,26 @@ export function createWorkshopHarness(
       const errors = [
         ...history.flatMap(message =>
           message.type === "error" ? [{ name: "AgentError", message: message.message }] : []),
-        ...childSnapshots.flatMap(({ chat, history: childHistory }) =>
-          childHistory.flatMap(message =>
-            message.type === "error"
-              ? [{ name: "SubagentError", message: `[chat #${chat.id}] ${message.message}` }]
-              : [])),
+        ...childSnapshots.flatMap(({ chat, history: childHistory }) => {
+          // Record terminal child runtime errors (excluding `stopped` records from timeout
+          // cleanup or explicit stop) so model-provider failures in child chats get the same
+          // uncacheable infrastructure-failure treatment as parent errors.
+          const terminal: Array<{ name: string; message: string }> = [];
+          for (let i = childHistory.length - 1; i >= 0; i--) {
+            const message = childHistory[i]!;
+            if (message.type === "message" && message.author.type === "agent" &&
+                message.message.trim() !== "") {
+              break;
+            }
+            if (message.type === "error" && message.code !== "stopped") {
+              terminal.push({
+                name: "SubagentError",
+                message: `[chat #${chat.id}] ${message.message}`,
+              });
+            }
+          }
+          return terminal.toReversed();
+        }),
       ];
       if (subagentSnapshotError !== undefined) {
         errors.push({ name: "SubagentSnapshotError", message: subagentSnapshotError.message });

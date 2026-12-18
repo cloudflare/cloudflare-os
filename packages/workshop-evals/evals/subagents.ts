@@ -227,7 +227,19 @@ export function summarizeSubagentLane(
   const toolCalls = collectToolCalls(sorted);
 
   const stillRunning = chat.activeAgent !== undefined;
-  const failed = chat.lastTurnFailed === true || sorted.some(message => message.type === "error");
+  let endedOnError = false;
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const message = sorted[i]!;
+    if (message.type === "message" && message.author.type === "agent" &&
+        message.message.trim() !== "") {
+      break;
+    }
+    if (message.type === "error") {
+      endedOnError = true;
+      break;
+    }
+  }
+  const failed = chat.lastTurnFailed === true || endedOnError;
   const completed = !stillRunning && !failed && chat.awaitingDecision !== true && agentMessages.length > 0;
 
   const activations = segmentActivations(sorted, chat, stillRunning);
@@ -537,6 +549,69 @@ export type OutboundCallSpan = {
   argsText: string;
 };
 
+/**
+ * Extract `const`/`let`/`var` variable initializer expressions from comment-free JS, balancing
+ * `{}`, `[]`, and `()` across newlines while respecting quoted and template strings.
+ */
+export function extractDeclaredVarInits(
+    noComments: string): Array<{ name: string; rhs: string }> {
+  const results: Array<{ name: string; rhs: string }> = [];
+  const stmtRe = /\b(?:const|let|var)\b/g;
+  for (const stmtMatch of noComments.matchAll(stmtRe)) {
+    let i = stmtMatch.index! + stmtMatch[0].length;
+    while (i < noComments.length) {
+      while (i < noComments.length && /\s/.test(noComments[i]!)) i++;
+      const identMatch = /^([A-Za-z_$][\w$]*)\s*=(?!=)/.exec(noComments.slice(i));
+      if (!identMatch) break;
+      const name = identMatch[1]!;
+      i += identMatch[0].length;
+      while (i < noComments.length && /\s/.test(noComments[i]!)) i++;
+      const start = i;
+      let depth = 0;
+      let quote: string | undefined;
+      let stoppedOnComma = false;
+      for (; i < noComments.length; i++) {
+        const ch = noComments[i]!;
+        if (quote !== undefined) {
+          if (ch === "\\") {
+            i++;
+          } else if (ch === quote) {
+            quote = undefined;
+          }
+          continue;
+        }
+        if (ch === "'" || ch === "\"" || ch === "`") {
+          quote = ch;
+          continue;
+        }
+        if (ch === "{" || ch === "[" || ch === "(") {
+          depth++;
+        } else if (ch === "}" || ch === "]" || ch === ")") {
+          if (depth === 0) break;
+          depth--;
+        } else if (depth === 0 && ch === ",") {
+          stoppedOnComma = true;
+          break;
+        } else if (depth === 0 && ch === ";") {
+          break;
+        } else if (depth === 0 && ch === "\n") {
+          const prev = noComments.slice(start, i).trimEnd();
+          const tail = noComments.slice(i + 1).trimStart();
+          const continues =
+            /[+\-*/%&|^?:=([]$/.test(prev) ||
+            /^[?.+\-*/%&|^:)]/.test(tail);
+          if (!continues) break;
+        }
+      }
+      const rhs = noComments.slice(start, i).trim();
+      if (rhs !== "") results.push({ name, rhs });
+      if (!stoppedOnComma) break;
+      i++; // advance past top-level comma to next declarator in the same statement
+    }
+  }
+  return results;
+}
+
 export function extractOutboundCallArgSpans(
     code: string): { spans: OutboundCallSpan[]; noComments: string } {
   const spans: OutboundCallSpan[] = [];
@@ -692,10 +767,7 @@ export function parentRelayedBefore(
           // code so `const msg = "corr-9b4e"; env.BILLING.send(msg)` is caught while comments or
           // `console.log("corr-9b4e"); env.LEDGER.message("ready")` are not.
           const taintedVars = new Set<string>(matchingBindings);
-          const declPattern = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)/g;
-          for (const decl of noComments.matchAll(declPattern)) {
-            const varName = decl[1]!;
-            const rhs = decl[2]!;
+          for (const { name: varName, rhs } of extractDeclaredVarInits(noComments)) {
             if (matches(rhs) || [...taintedVars].some(v => new RegExp(`\\b${v}\\b`).test(rhs))) {
               taintedVars.add(varName);
             }
@@ -1554,14 +1626,18 @@ export function containsExpectedAmount(text: string, expectedCents: number): boo
   return false;
 }
 
-/** Parse every standalone integer in `text` (rejecting partial matches like `5,170` inside `15,170`). */
+/**
+ * Parse every standalone integer in `text` (preserving leading minus signs such as `-5,170` while
+ * rejecting partial matches like `5,170` inside `15,170` or hyphenated IDs like `INC-4105`).
+ */
 export function extractIntegers(text: string): number[] {
   const values: number[] = [];
-  const pattern = /(?<![\d,.])(\d{1,3}(?:,\d{3})+|\d+)(?!(?:\d|[.,]\d))/g;
+  const pattern = /(?<![\d,.])(?:(?<![A-Za-z0-9])([-\u2212])(?:\s*(?=\d))?)?(\d{1,3}(?:,\d{3})+|\d+)(?!(?:\d|[.,]\d))/g;
   for (const match of text.matchAll(pattern)) {
-    const raw = match[1];
+    const sign = match[1];
+    const raw = match[2];
     if (raw === undefined) continue;
-    const parsed = Number.parseInt(raw.replaceAll(",", ""), 10);
+    const parsed = Number.parseInt(raw.replaceAll(",", ""), 10) * (sign !== undefined ? -1 : 1);
     if (Number.isSafeInteger(parsed)) values.push(parsed);
   }
   return values;
