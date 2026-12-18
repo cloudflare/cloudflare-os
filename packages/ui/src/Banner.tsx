@@ -1,15 +1,18 @@
 import type { ReactNode } from 'react'
 import { AlertCircleIcon } from './icons/icons'
 import { cn } from '@cloudflare/kumo/utils'
-import { Button } from './Button'
+import { Button, type ButtonProps } from './Button'
 
 export type BannerProps = {
   /** What is wrong, in a few words. */
   title: string
   /** What there is to do about it. */
   description?: string
-  /** The way to do that from here. */
-  action?: { label: string; disabled?: boolean; onSelect: () => void }
+  /**
+   * The way to do that from here, with the icon of what it does where that helps. `quiet` for one
+   * that is an aside rather than the fix: on the page's own surface, level with the banner's middle.
+   */
+  action?: { label: string; disabled?: boolean; icon?: ButtonProps['icon']; quiet?: boolean; onSelect: () => void }
   /**
    * What it is: something that went wrong (`danger`), or something waiting on the reader that
    * nothing went wrong in (`warning`), in the colour of a caution, its writing the page's own.
@@ -51,11 +54,14 @@ export const Banner = ({ title, description, action, tone = 'danger', icon }: Ba
     {action && (
       <Button
         variant="ghost"
+        icon={action.icon}
         disabled={action.disabled}
         onClick={action.onSelect}
         className={cn(
           'h-(--banner-button) px-3.5 text-sm',
-          tone === 'danger'
+          action.quiet
+            ? 'self-center bg-kumo-base text-kumo-default not-data-disabled:hover:bg-kumo-tint'
+            : tone === 'danger'
             ? 'bg-kumo-danger/12 text-kumo-danger not-data-disabled:hover:bg-kumo-danger/20'
             : 'bg-kumo-warning/20 text-kumo-default not-data-disabled:hover:bg-kumo-warning/30',
         )}

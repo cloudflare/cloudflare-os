@@ -48,7 +48,8 @@ const STATUS_ORDER: Record<PreflightResourceStatus, number> = {
   unknown: 2,
 }
 
-const safeShareUrl = (url: string | undefined): string | undefined => {
+/** Returns a normalized absolute HTTP(S) URL, or undefined. Does not verify the destination host. */
+export const safeShareUrl = (url: string | undefined): string | undefined => {
   if (!url) return undefined
   try {
     const parsed = new URL(url)

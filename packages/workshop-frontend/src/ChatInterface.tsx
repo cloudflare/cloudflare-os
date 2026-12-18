@@ -4842,11 +4842,7 @@ function ChatInterface({
   const ownerOnlyConnectionWarning = useOverseerConnectWarning({
     overseer,
     viewerId: isCurrentUserConfirmed ? currentUser?.id : undefined,
-    candidate: pendingOwnerOnlyRequest && {
-      vendorId: pendingOwnerOnlyRequest.vendorId,
-      resourceTypeId: pendingOwnerOnlyRequest.resourceTypeId,
-      urlPattern: pendingOwnerOnlyRequest.resourceUrlPattern,
-    },
+    enabled: pendingOwnerOnlyRequest !== undefined,
     ownerOnly: pendingOwnerOnlyRequest !== undefined,
   });
   const createdResourceKinds = useMemo(() => {

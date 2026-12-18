@@ -64,6 +64,8 @@ export type ComposerLinks = {
   onFound: (urls: string[]) => void
   /** The line with that key was taken off. */
   onRemove: (key: string) => void
+  /** The links still written in the draft, once some of it was deleted: a line whose link is gone goes too. */
+  onPresent: (urls: string[]) => void
   /** The draft went, with those of the lines that were made; the rest went as the links they are. */
   onSent: () => void
 }
@@ -260,7 +262,7 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
   const startsAs = draftFormat(draft)?.data
   const ready = draftConnections(draft)
   // The links that wait on something, each a line over the draft: one made is a pill in it.
-  const waiting = links ? links.lines.filter(({ pending, problem: failed, ask }) => pending || failed || ask) : []
+  const waiting = links ? links.lines.filter(({ pending, problem: failed, ask, caution }) => pending || failed || ask || caution) : []
   // The draft has been sent and it is not known yet whether it went: it stays as it is meanwhile.
   const [sending, setSending] = useState(false)
   const [expanded, setExpanded] = useState(false)
@@ -601,6 +603,8 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
     if (!rebasing.current) keep(dictationBase.current ? withPreview(dictationBase.current, dictationSettled.current) : next)
     // Written in, what dictation had to say is old news.
     if (!changing.current) dictation.clearNotice()
+    // On every change: a link pill replaced by typing leaves the draft as long as it was.
+    if (links?.lines.length) links.onPresent(linksIn(draftWords(next)))
     // The first thing written in it.
     if (draftIsEmpty(previous) && !draftIsEmpty(next)) onCommandsWanted?.()
     const key = about.current
@@ -682,6 +686,14 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
         onSubmit={(event) => {
           event.preventDefault()
           if (!canSend) return
+          // Sending a message adds those the user was cautioned about, which then hold it as any
+          // link connecting does, to be sent once they are. Steering or a command takes words
+          // alone, so there they go as the links they are.
+          const toAdd = stop || command ? [] : waiting.filter(({ addOnSend }) => addOnSend)
+          if (toAdd.length > 0) {
+            for (const { addOnSend } of toAdd) addOnSend!()
+            return
+          }
           editor.current?.focus()
           const going = withSaid()
           const text = draftWords(going)
@@ -756,7 +768,12 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
             they change: its pills are out of the cursor's reach, and the line over it further
             still, so they are not come across by reading the draft. */}
         <span className="sr-only" role="status">
-          {[...(including ? [`Agent sees ${focusSpoken(offered)}`] : []), ...pills.map(pillLabel), ...(attachments.length > 0 ? [attachmentsLabel(attachments)] : [])].join(', ')}
+          {[
+            ...(including ? [`Agent sees ${focusSpoken(offered)}`] : []),
+            ...pills.map(pillLabel),
+            ...(attachments.length > 0 ? [attachmentsLabel(attachments)] : []),
+            ...waiting.flatMap(({ title, note, caution }) => (caution && note ? [`${title}: ${note}. Sending adds it anyway.`] : [])),
+          ].join(', ')}
         </span>
         <span id={removalHint} className="sr-only">Backspace at the start of the message removes what it holds, the last added first.</span>
         {/* Said apart, as it is taken off another way: only once there is nothing else to delete. */}
