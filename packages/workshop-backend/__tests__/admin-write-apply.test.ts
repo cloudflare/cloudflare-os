@@ -1,6 +1,7 @@
 // An admin write as its workspace runs it (OverseerDurableObject.applyAdminWrite()): what it
 // refuses before writing or recording anything, that the record comes before the effect, which
-// operation each action runs and with what, and that the workspace keeps no note of it. Then a
+// operation each action runs and with what, and that the workspace keeps no note of it. Then
+// what a rollback checks and settles before it asks the platform to restore the workspace. Then a
 // grant to read the workspace's content that a super admin approved
 // (OverseerDurableObject.grantAdminContent()), which enters nothing in the action log, and its
 // ending by an admin (OverseerDurableObject.endAdminGrant()).
@@ -55,6 +56,9 @@ const RETENTION = 90;
 
 const CHAT_ID = 1;
 
+// The instant the tests roll back to, as a write keeps it: an hour ago.
+const ROLLBACK_TO = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+
 // A user object's id, as the fake namespace derives it from the account's name.
 function userIdOf(name: string): string {
   return `user-do:${name}`;
@@ -68,6 +72,8 @@ type Workspace = {
   id: string;
   // The accounts that exist, by name: what whoami() and whoamiIfExists() answer.
   accounts: Map<string, AiChatAuthorInfo>;
+  // The ids of the user objects told to forget what they hold of the workspace's unread state.
+  forgot: string[];
 };
 
 // The fake user objects: each answers what a workspace asks of an account, and nothing is kept.
@@ -86,6 +92,10 @@ function fakeUsers(ws: Workspace) {
       recordSharedWorkspaceOpen: async () => {},
       workspaceRemoved: async () => {},
       messageArrived: async () => {},
+      forgetWorkspaceUnread: async (workspaceId: string) => {
+        expect(workspaceId).toBe(ws.id);
+        ws.forgot.push(id);
+      },
       getWorkspace: async () => null,
       getGadget: async () => null,
     };
@@ -121,6 +131,7 @@ async function withWorkspace(fn: (ws: Workspace) => Promise<void>,
     let ws: Workspace = {
       impl, instance, state, id: state.id.toString(),
       accounts: new Map([[OWNER.id, OWNER], [ADMIN, ADMIN_PROFILE], [BOB.id, BOB]]),
+      forgot: [],
     };
     setEnv(ws);
     if (opts.seed ?? true) seed(ws);
@@ -258,7 +269,7 @@ describe("refusals that write and record nothing", () => {
 });
 
 // The operations a write may run, each replaced by a recorder that does nothing.
-const OPERATIONS = ["cancelAgent", "scheduleAccessRestart"] as const;
+const OPERATIONS = ["cancelAgent", "scheduleAccessRestart", "scheduleRollback"] as const;
 
 // Spies on every operation, and returns each one's calls by name.
 function spyOnOperations(ws: Workspace): Record<string, { mock: { calls: unknown[][] } }> {
@@ -273,6 +284,9 @@ describe("each action runs its one operation", () => {
   it.each<[AdminWriteAction, AdminWriteArgs, Record<string, unknown[][]>]>([
     ["stopAgent", { chatId: CHAT_ID }, { cancelAgent: [[CHAT_ID]] }],
     ["restartWorkspace", {}, { scheduleAccessRestart: [["Gadget restarted."]] }],
+    // The instant as it was kept, whatever zone it was typed in.
+    ["rollbackWorkspace", { to: "2026-01-31T12:00:00+02:00" },
+        { scheduleRollback: [[new Date("2026-01-31T10:00:00.000Z")]] }],
   ])("%s", (action, args, expected) => withWorkspace(async ws => {
     let spies = spyOnOperations(ws);
 
@@ -356,6 +370,7 @@ describe("the order of a write", () => {
   it.each<[AdminWriteAction, AdminWriteArgs, string]>([
     ["stopAgent", { chatId: CHAT_ID }, "cancelAgent"],
     ["restartWorkspace", {}, "scheduleAccessRestart"],
+    ["rollbackWorkspace", { to: ROLLBACK_TO }, "scheduleRollback"],
   ])("%s is recorded, then run", (action, args, operation) =>
       withWorkspace(async ws => {
     let events = recordOrder(ws);
@@ -444,6 +459,17 @@ describe("the record of a write", () => {
     })]);
   }));
 
+  it("keeps a rollback's instant as it was kept for the write", () => withWorkspace(async ws => {
+    vi.spyOn(ws.impl, "scheduleRollback").mockImplementation(async () => undefined);
+
+    await ws.instance.applyAdminWrite(
+        callOf("rollbackWorkspace", { to: "2026-01-31T12:00:00+02:00" }));
+
+    expect(await deploymentRecords(ws)).toEqual([expect.objectContaining({
+      kind: "write", method: "rollbackWorkspace", args: { to: "2026-01-31T10:00:00.000Z" },
+    })]);
+  }));
+
   it("cuts a long title before the record leaves the workspace", () => withWorkspace(async ws => {
     ws.impl.storage.title.put("t".repeat(2000));
     // The record as the workspace sends it: the log cuts a title too.
@@ -459,14 +485,275 @@ describe("the record of a write", () => {
   }));
 });
 
+// What the platform is asked while a rollback runs, and the restart that ends it, in order: each
+// is replaced, since a local runtime keeps no history to restore from and a restart would end the
+// test. `refuse` names the one platform call that fails.
+function recordRollback(ws: Workspace, refuse?: "bookmark" | "restore"): unknown[][] {
+  let events: unknown[][] = [];
+  let storage = ws.impl.ctx.storage;
+  let fail = (step: string) => {
+    if (step === refuse) throw new Error(`The platform refused the ${step}.`);
+  };
+  vi.spyOn(storage, "getBookmarkForTime").mockImplementation(async (at: unknown) => {
+    events.push(["bookmark", at]);
+    fail("bookmark");
+    return "bookmark-then";
+  });
+  vi.spyOn(storage, "onNextSessionRestoreBookmark").mockImplementation(async (bookmark: unknown) => {
+    events.push(["forgot", ws.forgot.toSorted()], ["restore", bookmark]);
+    fail("restore");
+    return "bookmark-undo";
+  });
+  vi.spyOn(ws.impl, "scheduleAccessRestart").mockImplementation(async (reason: unknown) => {
+    events.push(["restart", reason]);
+  });
+  return events;
+}
+
+// Makes the workspace `hours` hours old, as one that records when it was made says.
+function madeHoursAgo(ws: Workspace, hours: number): void {
+  ws.impl.storage.createdAt.put(new Date(Date.now() - hours * 60 * 60 * 1000));
+}
+
+// Shares the workspace with `profile`: to edit it, or with "use" to use its one gadget only.
+function addCollaborator(ws: Workspace, profile: AiChatAuthorInfo, role: "build" | "use" = "build")
+    : void {
+  ws.accounts.set(profile.id, profile);
+  if (role === "use") {
+    ws.impl.storage.gadgets.put({
+      type: "gadget", id: 10, title: "Report", created: new Date(0), bindingName: "G10", bindings: {},
+    });
+  }
+  ws.impl.storage.collaborators.put({
+    profile,
+    addedBy: [{ type: "user", sharer: OWNER.id, created: new Date(0), role,
+        ...role === "use" && { gadgetId: 10 } }],
+  });
+}
+
+describe("a rollback", () => {
+  const { superAdminRequired, rollbackOutOfRange, rollbackRevivesGrant, workspaceNotFound } =
+      ADMIN_ACCESS_ERROR_CODES;
+  const UMA: AiChatAuthorInfo = { type: "user", id: "uma@example.test", name: "Uma" };
+  const VIC: AiChatAuthorInfo = { type: "user", id: "vic@example.test", name: "Vic" };
+
+  let rollback = (ws: Workspace, to = ROLLBACK_TO, overrides: Partial<AdminWriteCall> = {}) =>
+      ws.instance.applyAdminWrite(callOf("rollbackWorkspace", { to }, overrides));
+  let minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60 * 1000);
+  let methods = async (ws: Workspace) => (await deploymentRecords(ws)).map(record => record.method);
+
+  it("resolves the instant, has the account of everyone chat state reaches forget the " +
+      "workspace's chats, asks for the restore, and only then restarts",
+      () => withWorkspace(async ws => {
+    madeHoursAgo(ws, 48);
+    addCollaborator(ws, BOB);
+    addCollaborator(ws, UMA);
+    // Chat state never reaches someone who can only use a gadget, so their account holds none.
+    addCollaborator(ws, VIC, "use");
+    expect((await ws.impl.getSharingManager()).listCollaborators()).toHaveLength(3);
+    let events = recordRollback(ws);
+
+    await rollback(ws);
+
+    expect(events).toStrictEqual([
+      ["bookmark", new Date(ROLLBACK_TO)],
+      ["forgot", [OWNER_USER_ID, userIdOf(BOB.id), userIdOf(UMA.id)].toSorted()],
+      ["restore", "bookmark-then"],
+      // The reason any restart gives: a member's call it ends does not say why.
+      ["restart", "Gadget restarted."],
+    ]);
+    expect(await methods(ws)).toStrictEqual(["rollbackWorkspace"]);
+  }));
+
+  it("is a super admin's alone: another admin's is refused, writing and recording nothing",
+      () => withWorkspace(async ws => {
+    madeHoursAgo(ws, 48);
+    let events = recordRollback(ws);
+    let before = stored(ws);
+
+    expect(await codeOf(rollback(ws, ROLLBACK_TO, { admin: REQUESTER }))).toBe(superAdminRequired);
+
+    expect(events).toStrictEqual([]);
+    expect(stored(ws)).toStrictEqual(before);
+    expect(await methods(ws)).toStrictEqual([]);
+    // Her other writes run.
+    await ws.instance.applyAdminWrite(callOf("restartWorkspace", {}, { admin: REQUESTER }));
+    expect(await methods(ws)).toStrictEqual(["restartWorkspace"]);
+  }));
+
+  // The platform restores "approximately" the instant it is given, so each bound has a minute's
+  // margin.
+  it.each<[string, number | undefined, () => string]>([
+    ["an instant before the workspace was made", 0.5, () => ROLLBACK_TO],
+    ["an instant less than a minute after the workspace was made", 60.5 / 60, () => ROLLBACK_TO],
+    ["a workspace that does not record when it was made", undefined, () => ROLLBACK_TO],
+    ["an instant less than a minute ago", 48, () => minutesAgo(0.5).toISOString()],
+    ["an instant that has not come", 48, () => minutesAgo(-60).toISOString()],
+  ])("refuses %s, asking the platform and telling no account nothing",
+      (_name, madeAgo, to) => withWorkspace(async ws => {
+    if (madeAgo !== undefined) madeHoursAgo(ws, madeAgo);
+    let events = recordRollback(ws);
+
+    expect(await codeOf(rollback(ws, to()))).toBe(rollbackOutOfRange);
+
+    expect(events).toStrictEqual([]);
+    expect(ws.forgot).toStrictEqual([]);
+    // It was recorded before it was refused, and the record stays.
+    expect(await methods(ws)).toStrictEqual(["rollbackWorkspace"]);
+  }));
+
+  it("runs for an instant a minute inside both bounds", () => withWorkspace(async ws => {
+    madeHoursAgo(ws, 61.5 / 60);
+    let events = recordRollback(ws);
+    await rollback(ws);
+    expect(events.map(([step]) => step)).toStrictEqual(["bookmark", "forgot", "restore", "restart"]);
+  }));
+
+  // A grant given three hours ago, so that the workspace as it was an hour ago holds it.
+  let given = { grantedAt: minutesAgo(180) };
+
+  it.each<[string, (ws: Workspace) => unknown]>([
+    ["an approval's grant ended since the instant",
+        ws => putGrant(ws, { ...given, revokedAt: minutesAgo(30) })],
+    ["the owner's grant ended since the instant",
+        ws => putOwnerGrant(ws, { ...given, revokedAt: minutesAgo(30) })],
+    ["a grant ended less than a minute before the instant",
+        ws => putGrant(ws, { ...given, revokedAt: minutesAgo(60.5) })],
+    // It may have replaced an ended one that the workspace held then.
+    ["the owner's grant given and ended since the instant",
+        ws => putOwnerGrant(ws, { grantedAt: minutesAgo(40), revokedAt: minutesAgo(30) })],
+  ])("refuses while %s would be live again", (_name, put) => withWorkspace(async ws => {
+    madeHoursAgo(ws, 48);
+    put(ws);
+    let events = recordRollback(ws);
+
+    expect(await codeOf(rollback(ws))).toBe(rollbackRevivesGrant);
+
+    expect(events).toStrictEqual([]);
+    expect(ws.forgot).toStrictEqual([]);
+  }));
+
+  it("runs when no ended grant could be live again", () => withWorkspace(async ws => {
+    madeHoursAgo(ws, 48);
+    // Already revoked then: it is revoked in what is restored.
+    putGrant(ws, { ...given, revokedAt: minutesAgo(90) });
+    // Revoked since, and expired since: restored unrevoked, it is past its end.
+    putGrant(ws, { ...given, revokedAt: minutesAgo(30), expiresAt: minutesAgo(1) });
+    // An approval's, given and ended since: what is restored does not hold it.
+    putGrant(ws, { grantedAt: minutesAgo(40), revokedAt: minutesAgo(30) });
+    // Live now, so live either way.
+    putOwnerGrant(ws, given);
+    let events = recordRollback(ws);
+
+    await rollback(ws);
+
+    expect(events.map(([step]) => step)).toStrictEqual(["bookmark", "forgot", "restore", "restart"]);
+  }));
+
+  it("refuses a workspace deleted since the write was recorded", () => withWorkspace(async ws => {
+    madeHoursAgo(ws, 48);
+    let events = recordRollback(ws);
+    ws.impl.ownerId = undefined;
+
+    expect(await codeOf(ws.impl.scheduleRollback(new Date(ROLLBACK_TO)))).toBe(workspaceNotFound);
+    expect(events).toStrictEqual([]);
+  }));
+
+  it("tells no account and restarts nothing for an instant the platform cannot restore",
+      () => withWorkspace(async ws => {
+    madeHoursAgo(ws, 48);
+    let events = recordRollback(ws, "bookmark");
+
+    await expect(rollback(ws)).rejects.toThrow("The platform refused the bookmark.");
+
+    expect(events).toStrictEqual([["bookmark", new Date(ROLLBACK_TO)]]);
+    expect(ws.forgot).toStrictEqual([]);
+  }));
+
+  // Replaces what BOB's account answers when it is told to forget.
+  function bobAnswers(ws: Workspace, forgetWorkspaceUnread: () => Promise<void>): void {
+    let users = ws.impl.users;
+    ws.impl.users = { ...users, get: (id: string) => id === userIdOf(BOB.id)
+        ? { ...users.get(id), forgetWorkspaceUnread } : users.get(id) };
+  }
+
+  it.each<[string, () => Promise<void>, string]>([
+    ["cannot be told", async () => { throw new Error("Bob's account is down"); },
+        "Bob's account is down"],
+    // Bounded, so that the critical section is never held until the platform resets the object.
+    ["does not answer", () => new Promise<void>(() => {}), "User DO handoff timed out."],
+  ])("asks for no restore while an account %s", (_name, answer, message) =>
+      withWorkspace(async ws => {
+    madeHoursAgo(ws, 48);
+    addCollaborator(ws, BOB);
+    bobAnswers(ws, answer);
+    let events = recordRollback(ws);
+
+    await expect(rollback(ws)).rejects.toThrow(message);
+
+    expect(events).toStrictEqual([["bookmark", new Date(ROLLBACK_TO)]]);
+  }));
+
+  it("does not restart when the platform refuses the restore", () => withWorkspace(async ws => {
+    madeHoursAgo(ws, 48);
+    let events = recordRollback(ws, "restore");
+
+    await expect(rollback(ws)).rejects.toThrow("The platform refused the restore.");
+
+    expect(events.map(([step]) => step)).toStrictEqual(["bookmark", "forgot", "restore"]);
+  }));
+
+  it("answers its caller, then restarts as any restart does", () => withWorkspace(async ws => {
+    madeHoursAgo(ws, 48);
+    recordRollback(ws);
+    // The real restart, but for the abort that would end the test.
+    vi.mocked(ws.impl.scheduleAccessRestart).mockRestore();
+    let abort = vi.spyOn(ws.impl.ctx, "abort").mockImplementation(() => {});
+
+    await rollback(ws);
+
+    // Answered before the restart, which waits for the answer to leave.
+    expect(abort).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(abort.mock.calls).toStrictEqual([["Gadget restarted."]]));
+  }));
+
+  it("holds every other event off from its checks until it has restarted",
+      () => withWorkspace(async ws => {
+    madeHoursAgo(ws, 48);
+    let events = recordRollback(ws);
+    let restore = vi.mocked(ws.impl.ctx.storage.onNextSessionRestoreBookmark);
+    let answer = restore.getMockImplementation()!;
+    let other: Promise<void> | undefined;
+    restore.mockImplementation(async (...args: unknown[]) => {
+      // Another call on the workspace, sent while the rollback is under way: one refused for its
+      // blank reason as soon as it is delivered.
+      other = env.TEST_OVERSEER.get(ws.state.id)
+          .applyAdminWrite(callOf("restartWorkspace", {}, { reason: " " }))
+          .then(() => { throw new Error("Expected a refusal."); },
+              () => { events.push(["other event"]); });
+      // Long enough for it to be delivered and answered, were nothing holding it off.
+      await scheduler.wait(100);
+      return answer(...args);
+    });
+
+    await rollback(ws);
+    await other;
+
+    expect(events.map(([step]) => step))
+        .toStrictEqual(["bookmark", "forgot", "restore", "restart", "other event"]);
+  }));
+});
+
 describe("what the workspace keeps of a write", () => {
   it.each<[AdminWriteAction, AdminWriteArgs]>([
     ["stopAgent", { chatId: CHAT_ID }],
     ["restartWorkspace", {}],
+    ["rollbackWorkspace", { to: ROLLBACK_TO }],
   ])("keeps no entry of %s in its action log, and tells its sessions of none",
       (action, args) => withWorkspace(async ws => {
-    // The restart would end the session reading the log.
+    // The restart would end the session reading the log, and so would the rollback.
     vi.spyOn(ws.impl, "scheduleAccessRestart").mockImplementation(async () => undefined);
+    vi.spyOn(ws.impl, "scheduleRollback").mockImplementation(async () => undefined);
     await asOwner(ws, async client => {
       using subscriber = actionSubscriber();
       let subscription = await client.subscribeToActions(subscriber.stub);
@@ -1124,11 +1411,13 @@ describe("what the workspace's owner is shown of an approval's grant", () => {
     });
   }));
 
-  it("enters nothing in the action log for either write or for a grant to read content",
+  it("enters nothing in the action log for any write or for a grant to read content",
       () => withContentWorkspace(async ws => {
     vi.spyOn(ws.impl, "scheduleAccessRestart").mockImplementation(async () => {});
+    vi.spyOn(ws.impl, "scheduleRollback").mockImplementation(async () => {});
     let changes: [AdminWriteAction, AdminWriteArgs][] = [
       ["stopAgent", { chatId: CHAT_ID }], ["restartWorkspace", {}],
+      ["rollbackWorkspace", { to: ROLLBACK_TO }],
     ];
     for (let [action, args] of changes) {
       await ws.instance.applyAdminWrite(callOf(action, args));

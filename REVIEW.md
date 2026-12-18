@@ -84,6 +84,16 @@ through logs and errors, then everything else.
   effect, so that a write whose record cannot be written does not happen. Flag a path that changes
   a workspace for an admin without these, and any code that reads `ADMIN_WORKSPACE_WRITES` other
   than through `adminWorkspaceWritesEnabled()`.
+- A rollback (`OverseerImpl.scheduleRollback()`) is reached only through that write, and only for
+  a super admin: `adminWriteNeedsSuperAdmin()` and `isSuperAdmin()` are asked by
+  `AdminApiImpl.writeWorkspace()` and again by `applyAdminWrite()`, before the record. It asks the
+  platform for the restore last, inside the one critical section that runs through the restart,
+  after refusing an instant too close to the workspace's creation or to now and one that would
+  make a revoked grant live again (`couldRollbackRevive()` over the owner's grant and every
+  approval's), each with `ROLLBACK_MARGIN_MS` to the safe side. Flag a second caller; a rollback
+  any admin can make; a restore asked for before those checks or outside the critical section; a
+  check that skips a stored grant or compares without the margin; and a change to
+  `isAdminGrantPrunable()` that deletes a revoked grant before it would have expired.
 - `OverseerDurableObject.grantAdminContent()` stays reachable only over the Durable Object binding
   and is called only by `AdminApiImpl.approveContentAccess()`, after `AdminSettings` has claimed a
   pending content access request for a super admin (`isSuperAdmin()`). It checks again, in its own

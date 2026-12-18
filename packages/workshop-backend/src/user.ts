@@ -1294,6 +1294,18 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     await this.#armExpirySweep();
   }
 
+  /**
+   * Called by a workspace about to be rolled back (OverseerImpl.scheduleRollback()): drops
+   * everything held of its chats, since the chat ids and sequences it follows are about to go
+   * back. That is each chat's read positions, its place among the recent chats, the user's mute
+   * of it and the tombstone of a deleted one, with the notifications queued for them. The listing
+   * is kept, and each chat is tracked afresh from what the workspace next sends of it.
+   */
+  async forgetWorkspaceUnread(workspaceId: string): Promise<void> {
+    this.#forgetUnreadWorkspace(workspaceId);
+    await this.#armExpirySweep();
+  }
+
   #forgetUnreadWorkspace(workspaceId: string): void {
     let cursors = [...this.#readCursors.values()].filter(cursor => cursor.workspaceId === workspaceId);
     this.ctx.storage.transactionSync(() => {

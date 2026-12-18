@@ -110,10 +110,12 @@ import { adminViewCall } from "./admin-view";
 import type { AdminAuditDurableObject } from "./admin-audit";
 import type { FeedbackReportsDurableObject } from "./feedback-reports";
 import {
-  isAdminGrantLive, isAdminGrantPrunable, isLiveAccountGrant, newAdminGrant,
+  couldRollbackRevive, isAdminGrantLive, isAdminGrantPrunable, isLiveAccountGrant, newAdminGrant,
   newestAdminGrantFirst,
 } from "./admin-grants";
-import { adminWriteArgs, type AdminWriteCall } from "./admin-writes";
+import {
+  adminWriteArgs, adminWriteNeedsSuperAdmin, ROLLBACK_MARGIN_MS, type AdminWriteCall,
+} from "./admin-writes";
 import { isDeploymentAdmin, isSuperAdmin } from "./auth/config";
 import { DIRECTORY_ACTIVITY_INTERVAL_MS, type UserDirectoryDurableObject } from "./user-directory";
 import {
@@ -9095,9 +9097,14 @@ class OverseerImpl implements AgentHooks {
    * "admins" ones before the owner's. */
   liveAdminGrants(ownerOnly = false): AdminAccessGrant[] {
     let now = Date.now();
-    let owners = this.storage.ownerAdminGrant.get();
-    return [...owners ? [owners] : [], ...ownerOnly ? [] : this.storage.adminGrants.list()]
+    return this.#storedAdminGrants(ownerOnly)
         .filter(grant => isAdminGrantLive(grant, now)).toSorted(newestAdminGrantFirst);
+  }
+
+  // Every stored grant, live or ended: the owner's one, then the admins' unless `ownerOnly`.
+  #storedAdminGrants(ownerOnly = false): AdminAccessGrant[] {
+    let owners = this.storage.ownerAdminGrant.get();
+    return [...owners ? [owners] : [], ...ownerOnly ? [] : this.storage.adminGrants.list()];
   }
 
   // The owner's account-wide grant as their account last gave it, with when the question was
@@ -9805,6 +9812,77 @@ class OverseerImpl implements AgentHooks {
     await this.ctx.storage.sync();
     await scheduler.wait(100);
     this.ctx.abort(reason);
+  }
+
+  // Puts this object's storage back to what it held at `to` when it next starts, and restarts it
+  // (see AdminApi.writeWorkspace(), "rollbackWorkspace"). The platform restores the whole object,
+  // every facet's storage with this one, so a gadget's data and a connection's state go back
+  // with the records that describe them. It restores "approximately" the instant it is given, so
+  // each check allows ROLLBACK_MARGIN_MS either side of `to`.
+  //
+  // Nothing in the restored storage can say that it was restored, so whatever a rollback owes
+  // anyone outside this object is settled here, before it:
+  // - It must stay able to be undone, which takes a workspace applyAdminWrite() still finds: an
+  //   instant before this one was made, in an earlier life of its id included, is refused. So is
+  //   one that has not passed, at which there is nothing to restore.
+  // - It must not bring back a grant that was ended. One revoked since `to` is unrevoked in what
+  //   is restored, and live again until it would have expired: while one could be, the rollback
+  //   is refused (see couldRollbackRevive()). Every such grant is still stored (see
+  //   isAdminGrantPrunable()), but only as this storage has it: an instant in a stretch that an
+  //   earlier rollback erased can hold a grant this storage has no record of.
+  // - The account of everyone chat state reaches (the owner's, each "build" collaborator's)
+  //   follows the chats by ids and sequences that are about to go back, and fences a deleted chat
+  //   for good (see UserDurableObject.messageArrived()). Each drops what it holds first, so that
+  //   a rollback never leaves a chat it brought back untracked.
+  // The platform resolves the instant before any account is told, so that one it cannot restore
+  // changes nothing, and the restore is asked for last: from then on it cannot be called off.
+  //
+  // All of it, through the restart, is one critical section: no other event is delivered to this
+  // object between the checks and the restart, so nothing a member does through it meanwhile
+  // (ending a grant, least of all) is answered and then undone, and no turn sends an account more
+  // of what is about to go back. A facet's own events are not held off. The caller is answered
+  // from inside it, before the restart ends every call. A refusal is handed out rather than
+  // thrown, since a throw there would reset the object.
+  async scheduleRollback(to: Date): Promise<void> {
+    let scheduled = Promise.withResolvers<void>();
+    this.ctx.blockConcurrencyWhile(async () => {
+      try {
+        // Deleted since applyAdminWrite() last looked.
+        let ownerId = this.ownerId;
+        if (!ownerId) throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+        let earliest = to.getTime() - ROLLBACK_MARGIN_MS;
+        let latest = to.getTime() + ROLLBACK_MARGIN_MS;
+        let created = this.storage.createdAt.get();
+        if (!(created && created.getTime() <= earliest && latest <= Date.now())) {
+          throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.rollbackOutOfRange);
+        }
+        if (this.#storedAdminGrants().some(grant => couldRollbackRevive(grant, earliest, latest))) {
+          throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.rollbackRevivesGrant);
+        }
+        let bookmark = await this.ctx.storage.getBookmarkForTime(to);
+
+        let id = this.ctx.id.toString();
+        let sharing = await this.getSharingManager();
+        let accounts = new Set([ownerId, ...sharing.listCollaborators()
+            .filter(reader => reader.access.role === "build")
+            .map(reader => this.users.idFromName(reader.profile.id).toString())]);
+        // Bounded, as fan-out's handoffs are: an account that does not answer must not hold the
+        // critical section until the platform resets the object.
+        await Promise.all(Array.from(accounts, userId => boundedUserUpdate(this.wrapUserDo(
+            this.users.get(this.users.idFromString(userId))).forgetWorkspaceUnread(id))));
+
+        await this.ctx.storage.onNextSessionRestoreBookmark(bookmark);
+      } catch (err) {
+        scheduled.reject(err);
+        return;
+      }
+      scheduled.resolve();
+      // The reason any restart gives: a member's call it ends must not say why.
+      await this.scheduleAccessRestart("Gadget restarted.");
+    }).catch(() => {
+      // Past the restore's scheduling, a failure resets the object, which restores it all the same.
+    });
+    await scheduled.promise;
   }
 
   // Whether restartIfLoopLimited has scheduled a restart of this instance.
@@ -15074,7 +15152,8 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    *
    * As for openForAdmin(), by explicit policy the admin is not checked by authorizeCollaborator()
    * or observer verification and joins no session, presence or outputs fan-out. Unlike
-   * openForAdmin(), a write does to the workspace what its operation does for a member.
+   * openForAdmin(), a write changes the workspace: a stop and a restart as a member's operation
+   * does, a rollback as no member can.
    *
    * Refuses, writing and recording nothing:
    *   - a workspace never initialised or since deleted (`workspaceNotFound`), before anything else
@@ -15082,8 +15161,9 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    *   - a malformed call (TypeError): a blank or over-long reason, a `via` that is not an
    *     AdminVia, an `agent` given with any `via` but "gatekeeper" or missing with it, or
    *     arguments that are not the action's;
-   *   - an admin who is no longer a deployment admin (`notAdmin`), and writes turned off
-   *     (`writesOff`), both read from this workspace's own environment.
+   *   - an admin who is no longer a deployment admin (`notAdmin`), writes turned off
+   *     (`writesOff`), and a rollback by an admin who is no super admin (`superAdminRequired`),
+   *     all read from this workspace's own environment.
    *
    * Then, in this order:
    *   1. The AdminWriteRecord is appended to the deployment-wide log. A write whose record cannot
@@ -15117,6 +15197,9 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     }
     if (!adminWorkspaceWritesEnabled(impl.env)) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.writesOff);
+    }
+    if (adminWriteNeedsSuperAdmin(call.action) && !isSuperAdmin(impl.env, call.admin)) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.superAdminRequired);
     }
 
     // Resolved before the record, so that nothing but its append is awaited between the record
@@ -18703,13 +18786,14 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
   }
 }
 
-// Runs the operation of an admin write (see OverseerDurableObject.applyAdminWrite()): for each
-// action, the one a member's session runs for it, but for a stop that keeps the chat's queued
-// messages (see AdminApi.writeWorkspace()). `args` are as adminWriteArgs() kept them.
+// Runs the operation of an admin write (see OverseerDurableObject.applyAdminWrite()): for a stop
+// and a restart, the one a member's session runs for it, but for a stop that keeps the chat's
+// queued messages; for a rollback, one no member can run (see AdminApi.writeWorkspace()). `args`
+// are as adminWriteArgs() kept them.
 async function runAdminWrite(impl: OverseerImpl, action: AdminWriteAction, args: AdminWriteArgs)
     : Promise<void> {
   // adminWriteArgs() checked that every argument the action needs was given.
-  let {chatId} = args as Required<AdminWriteArgs>;
+  let {chatId, to} = args as Required<AdminWriteArgs>;
 
   switch (action) {
     case "stopAgent":
@@ -18725,6 +18809,10 @@ async function runAdminWrite(impl: OverseerImpl, action: AdminWriteAction, args:
       // Not awaited: the restart ends every call on the workspace, and this one is answered
       // first.
       impl.scheduleAccessRestart("Gadget restarted.");
+      return;
+
+    case "rollbackWorkspace":
+      await impl.scheduleRollback(new Date(to));
       return;
   }
   // Reached by no action: one without an operation above does not compile.

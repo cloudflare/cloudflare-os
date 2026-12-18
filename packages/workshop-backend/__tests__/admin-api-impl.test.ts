@@ -722,6 +722,25 @@ describe("AdminApiImpl.writeWorkspace", () => {
     expect(calls).toEqual([]);
   });
 
+  it("refuses a rollback from an admin who is no super admin before touching anything",
+      async () => {
+    const { mint, calls, callsTo } = deployment(
+        { vars: { ...ON, ADMINS: [ADMIN, "grace@example.test"], SUPER_ADMINS: [ADMIN] } });
+    const rollback = (admin: string) => mint(admin).writeWorkspace(
+        workspaceId(), "rollbackWorkspace", { to: "2026-01-31T12:00:00Z" }, REASON);
+    expect(getAdminAccessErrorCode(await rejection(rollback("grace@example.test"))))
+        .toBe(ADMIN_ACCESS_ERROR_CODES.superAdminRequired);
+    expect(calls).toEqual([]);
+
+    // Her other writes reach the workspace, and so does a super admin's rollback. Each mint
+    // empties the calls.
+    let handed = () => callsTo("overseer", "applyAdminWrite").map(call => call.args[0]);
+    await mint("grace@example.test").writeWorkspace(workspaceId(), "restartWorkspace", {}, REASON);
+    expect(handed()).toMatchObject([{ action: "restartWorkspace", admin: "grace@example.test" }]);
+    await rollback(ADMIN);
+    expect(handed()).toMatchObject([{ action: "rollbackWorkspace", admin: ADMIN }]);
+  });
+
   it("refuses a malformed id as not found, before any workspace is reached", async () => {
     const { mint, calls } = deployment({ vars: ON });
     const error = await rejection(

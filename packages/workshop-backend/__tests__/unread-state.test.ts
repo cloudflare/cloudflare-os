@@ -2085,6 +2085,26 @@ describe("source authorization and removal", () => {
     else expect(await cursor(fixture)).toBeUndefined();
   });
 
+  it("tracks a deleted chat afresh once a workspace about to be rolled back has its unread state forgotten", async () => {
+    const fixture = await setup();
+    await fixture.user.messageArrived(fixture.workspaceId, 1, progress(9));
+    await fixture.user.messageArrived(fixture.workspaceId, 1, null);
+    // Deleted: the account takes no more of it.
+    await fixture.user.messageArrived(fixture.workspaceId, 1, progress(10));
+    expect(await cursor(fixture)).toMatchObject({deleted: true});
+
+    await fixture.user.forgetWorkspaceUnread(fixture.workspaceId);
+
+    expect(await cursor(fixture)).toBeUndefined();
+    // The listing stays: only what was read of the workspace's chats is forgotten.
+    expect(await fixture.user.getWorkspace(fixture.workspaceId)).toMatchObject({title: "Workspace"});
+    // The chat is back as it was earlier, behind what the account last saw of it.
+    await fixture.user.messageArrived(fixture.workspaceId, 1, progress(4));
+    const tracked = await cursor(fixture);
+    expect(tracked).toMatchObject({unreadCount: 1, latestVisibleSequence: 4});
+    expect(tracked).not.toHaveProperty("deleted");
+  });
+
   it.each(["thread", "workspace", "all"] as const)("does not carry a %s read into a new workspace admission", async action => {
     const fixture = await setup(); const {reader, owner} = await addReader(fixture);
     const notifying = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();

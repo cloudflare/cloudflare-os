@@ -1,6 +1,6 @@
 // The pure parts of grants for admin content reads (admin-grants.ts): when a grant is live, what
-// counts as a live account-wide grant, what a fresh grant holds, and when an ended one may be
-// deleted.
+// counts as a live account-wide grant, what a fresh grant holds, when an ended one may be
+// deleted, and which one a rollback could make live again.
 
 import { describe, expect, it } from "vitest";
 import {
@@ -8,7 +8,7 @@ import {
   type AdminAccessGrant, type AiChatAuthorInfo,
 } from "@gadgets/workshop-shared/api";
 import {
-  isAdminGrantLive, isAdminGrantPrunable, isLiveAccountGrant, newAdminGrant,
+  couldRollbackRevive, isAdminGrantLive, isAdminGrantPrunable, isLiveAccountGrant, newAdminGrant,
   newestAdminGrantFirst,
 } from "../src/admin-grants.js";
 
@@ -168,21 +168,93 @@ describe("isAdminGrantPrunable", () => {
 
   it("counts a revoked grant from its revocation", () => {
     let ended = NOW - RETENTION * DAY_MS;
-    // Revoked long ago, though its end is still ahead.
-    let longRevoked = grantOf({ revokedAt: new Date(ended - 1) });
+    // Revoked long ago, and since expired.
+    let expired = { expiresAt: new Date(NOW - 1) };
+    let longRevoked = grantOf({ ...expired, revokedAt: new Date(ended - 1) });
     expect(isAdminGrantPrunable(longRevoked, RETENTION, NOW)).toBe(true);
-    expect(isAdminGrantPrunable(grantOf({ revokedAt: new Date(ended) }), RETENTION, NOW))
-        .toBe(false);
+    expect(isAdminGrantPrunable(grantOf({ ...expired, revokedAt: new Date(ended) }), RETENTION,
+        NOW)).toBe(false);
     // Revoked a moment ago, though it would have expired long ago.
     let justRevoked = grantOf({ expiresAt: new Date(ended - DAY_MS), revokedAt: new Date(NOW - 1) });
     expect(isAdminGrantPrunable(justRevoked, RETENTION, NOW)).toBe(false);
+  });
+
+  it("keeps a revoked grant until it would have expired, whatever the retention", () => {
+    // Revoked longer ago than the retention, with its end still ahead: a rollback to before the
+    // revocation would make it live again, so it stays on record.
+    let revoked = { revokedAt: new Date(NOW - 2 * DAY_MS) };
+    expect(isAdminGrantPrunable(grantOf(revoked), 1, NOW)).toBe(false);
+    expect(isAdminGrantPrunable(grantOf({ ...revoked, expiresAt: new Date(NOW) }), 1, NOW))
+        .toBe(true);
   });
 
   it("is true of a record whose end is not a valid time", () => {
     expect(isAdminGrantPrunable(grantOf({ expiresAt: new Date(NaN) }), RETENTION, NOW)).toBe(true);
     expect(isAdminGrantPrunable(grantOf({ expiresAt: undefined as never }), RETENTION, NOW))
         .toBe(true);
-    expect(isAdminGrantPrunable(grantOf({ revokedAt: new Date(NaN) }), RETENTION, NOW)).toBe(true);
+    expect(isAdminGrantPrunable(
+        grantOf({ expiresAt: new Date(NOW - 1), revokedAt: new Date(NaN) }), RETENTION, NOW))
+        .toBe(true);
+  });
+});
+
+describe("couldRollbackRevive", () => {
+  // What is restored is what the workspace held at some instant from EARLIEST to LATEST.
+  const EARLIEST = NOW - 3 * HOUR_MS;
+  const LATEST = NOW - 2 * HOUR_MS;
+  // Given before EARLIEST, so the workspace as it was then holds it.
+  let given = { grantedAt: new Date(EARLIEST - HOUR_MS) };
+  let revive = (grant: AdminAccessGrant, now = NOW) =>
+      couldRollbackRevive(grant, EARLIEST, LATEST, now);
+
+  it("is true of a grant revoked after the earliest instant that has not expired", () => {
+    expect(revive(grantOf({ ...given, revokedAt: new Date(EARLIEST + 1) }))).toBe(true);
+    // Revoked inside the window: what is restored may be from before the revocation.
+    expect(revive(grantOf({ ...given, revokedAt: new Date(LATEST) }))).toBe(true);
+    expect(revive(grantOf({ ...given, revokedAt: new Date(NOW - 1) }))).toBe(true);
+  });
+
+  it("is false of a grant already revoked by the earliest instant", () => {
+    expect(revive(grantOf({ ...given, revokedAt: new Date(EARLIEST) }))).toBe(false);
+    expect(revive(grantOf({ ...given, revokedAt: new Date(EARLIEST - 1) }))).toBe(false);
+  });
+
+  it("is false of a revoked grant that would have expired by now", () => {
+    let revokedAt = new Date(LATEST + 1);
+    expect(revive(grantOf({ ...given, revokedAt, expiresAt: new Date(NOW) }))).toBe(false);
+    expect(revive(grantOf({ ...given, revokedAt, expiresAt: new Date(NOW + 1) }))).toBe(true);
+  });
+
+  it("is false of a grant that was never revoked: it is live, or expired, either way", () => {
+    expect(revive(grantOf(given))).toBe(false);
+    expect(revive(grantOf({ expiresAt: new Date(NOW - 1) }))).toBe(false);
+  });
+
+  it("is false of an approval's grant given after the latest instant, and never of the owner's",
+      () => {
+    let ended = { revokedAt: new Date(NOW - 1) };
+    let approval = (grantedAt: number) =>
+        grantOf({ ...ended, source: "admins", grantedAt: new Date(grantedAt) });
+    expect(revive(approval(LATEST + 1))).toBe(false);
+    // Given inside the window: what is restored may hold it.
+    expect(revive(approval(LATEST))).toBe(true);
+    // The owner's may have replaced an ended grant the workspace held then.
+    expect(revive(grantOf({ ...ended, grantedAt: new Date(LATEST + 1) }))).toBe(true);
+  });
+
+  it("fails closed on a time that is not valid", () => {
+    expect(revive(grantOf({ revokedAt: new Date(NaN) }))).toBe(true);
+    let revokedAt = new Date(LATEST + 1);
+    expect(revive(grantOf({ revokedAt, expiresAt: new Date(NaN) }))).toBe(true);
+    expect(revive(grantOf({ revokedAt, expiresAt: undefined as never }))).toBe(true);
+    expect(revive(grantOf({ revokedAt, source: "admins", grantedAt: new Date(NaN) }))).toBe(true);
+  });
+
+  it("reads the clock when it is given no time", () => {
+    let grant = (expiresAt: number) =>
+        grantOf({ ...given, revokedAt: new Date(LATEST + 1), expiresAt: new Date(expiresAt) });
+    expect(couldRollbackRevive(grant(Date.now() + HOUR_MS), EARLIEST, LATEST)).toBe(true);
+    expect(couldRollbackRevive(grant(Date.now() - 1), EARLIEST, LATEST)).toBe(false);
   });
 });
 

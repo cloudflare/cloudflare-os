@@ -534,7 +534,8 @@ describe("reading the grant", () => {
 
       for (let gone of [
         grantOf({ expiresAt: new Date(cutoff - HOUR_MS) }),
-        grantOf({ revokedAt: new Date(cutoff - HOUR_MS) }),
+        // Revoked before the retention, and expired since: one revoked early is kept until then.
+        grantOf({ revokedAt: new Date(cutoff - HOUR_MS), expiresAt: new Date(cutoff) }),
         grantOf({ expiresAt: new Date(NaN) }),
       ]) {
         putOwn(ws, gone);
@@ -650,10 +651,12 @@ describe("what the grant methods leave alone", () => {
 
   it("are the only ones to delete the owner's long-ended grant: an approval's pruning leaves it",
       () => withWorkspace(async ws => {
-    let ended = new Date(Date.now() - 2 * RETENTION * DAY_MS);
-    let approval = putApproval(ws, approvalGrantOf({ revokedAt: ended, revokedBy: ADMIN }));
+    // Revoked long ago, and expired since.
+    let revokedAt = new Date(Date.now() - 2 * RETENTION * DAY_MS);
+    let ended = { revokedAt, expiresAt: new Date(revokedAt.getTime() + HOUR_MS) };
+    let approval = putApproval(ws, approvalGrantOf({ ...ended, revokedBy: ADMIN }));
     let live = putApproval(ws, approvalGrantOf());
-    let own = putOwn(ws, grantOf({ revokedAt: ended, revokedBy: namedUser(OWNER) }));
+    let own = putOwn(ws, grantOf({ ...ended, revokedBy: namedUser(OWNER) }));
 
     ws.impl.pruneAdminGrants(RETENTION);
     expect(rawApproval(ws, approval.id)).toBeUndefined();

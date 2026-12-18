@@ -418,7 +418,8 @@ describe("an ended grant", () => {
 
     for (let gone of [
       grantOf({ expiresAt: past }),
-      grantOf({ revokedAt: past, revokedBy: namedUser(ALICE) }),
+      // Revoked before the retention, and expired since: one revoked early is kept until then.
+      grantOf({ revokedAt: past, expiresAt: within, revokedBy: namedUser(ALICE) }),
       grantOf({ expiresAt: new Date(NaN) }),
     ]) {
       put(account, gone);
