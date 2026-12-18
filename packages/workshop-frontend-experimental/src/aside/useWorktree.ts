@@ -38,12 +38,11 @@ const COMMITS = 50
  * A worktree beside a chat (`WorktreeSummary`), as kept: its code at its accepted commit
  * (`pinBase`, through `useGadgetCode`), the files changed since it was made (`listChangedPaths`
  * from `baseCommit`), and the commits its agent made since (`getCommitLog` from `headCommit`).
- * What it opens to is the change since it was made, as that is what a worktree beside a chat is
- * for, until another is picked (`compare`): one of its commits, or none for its code as it is;
- * where its chat has changes to it not kept yet (`pending`), its code as it is, which the chat's
- * are shown over. Kept current as its summary changes. Nothing is read while `worktree` is absent.
+ * It opens to its code as it is, as what was kept is, until something else is picked (`compare`):
+ * everything changed since it was made, or one of its commits. Kept current as its summary
+ * changes. Nothing is read while `worktree` is absent.
  */
-export const useWorktree = (worktree: { workspaceId: string; workpieceId: number } | undefined, { pending = false }: { pending?: boolean } = {}) => {
+export const useWorktree = (worktree: { workspaceId: string; workpieceId: number } | undefined) => {
   const { api, reconnecting } = useApi()
   const workspaceId = worktree?.workspaceId
   const workpieceId = worktree?.workpieceId
@@ -85,8 +84,7 @@ export const useWorktree = (worktree: { workspaceId: string; workpieceId: number
   }, [api, reconnecting, workspaceId, pinBase, baseCommit, headCommit])
 
   const read = changes?.pinBase === pinBase ? changes : undefined
-  // Where its chat has changes not kept yet, it opens to those, as its code is now in the chat.
-  const comparing = picked ? picked.id : !pending && read && read.changed.size > 0 ? SINCE_MADE : undefined
+  const comparing = picked?.id
   const commit = comparing === SINCE_MADE ? undefined : read?.commits.find(({ oid }) => oid === comparing)
   const comparison = comparing === SINCE_MADE && baseCommit && pinBase ? { from: baseCommit, to: pinBase }
     : commit?.parents[0] ? { from: commit.parents[0], to: commit.oid } : undefined
@@ -95,8 +93,7 @@ export const useWorktree = (worktree: { workspaceId: string; workpieceId: number
     commit: pinBase,
     comparing: comparison,
     asked,
-    // Until it is known what changed, it is not known what it opens to.
-    active: worktree !== undefined && read !== undefined,
+    active: worktree !== undefined,
   })
   const state: WorktreeChanges = useMemo(
     () => (read ? { status: 'ready', changed: read.changed, commits: read.commits } : { status: 'loading' }),

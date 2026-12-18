@@ -544,7 +544,7 @@ const WorktreeContent = ({ worktree }: { worktree: AsideOutput }) => {
   const { code: chatCode } = useChatCode(chatId === undefined ? undefined : { workspaceId, chatId })
   const own = chatCode.status === 'ready' ? chatCode.gadgets.get(workpieceId) : undefined
   const pending = own !== undefined && own.files.size > 0
-  const { pinBase, asked, changes, code, show, comparing, compare } = useWorktree(worktree, { pending })
+  const { pinBase, asked, changes, code, show, comparing, compare } = useWorktree(worktree)
   const inChat = useChatGadgetCode({
     workspaceId,
     code: own,

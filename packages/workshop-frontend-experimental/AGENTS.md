@@ -2576,8 +2576,9 @@ has each state.
 
 A worktree (a repository an agent checked out, `WorktreeSummary`) is shown as its code
 (`WorktreeView` over `CodeBrowser`, read by `aside/useWorktree`): as kept (`pinBase`), opening on
+its code as it is, as what was kept is no longer a change to review; its history leads with
 everything its agent changed since it was made (`baseCommit` to `pinBase`) where there is any,
-which leads its history, then its agent's commits (`getCommitLog` from `headCommit`, back to
+then its agent's commits (`getCommitLog` from `headCommit`, back to
 `baseCommit`). Where its chat has changes to it not kept yet (`useChatCode`, keyed by its id as a
 gadget's are), it opens to its code as the chat has it (`useChatGadgetCode` over `pinBase`), saying
 it is only in this chat until it's kept, not to "It has no files yet". The `worktree` scenario plays

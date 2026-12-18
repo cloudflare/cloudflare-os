@@ -528,7 +528,7 @@ const worktree: Scenario = {
   title: 'Rates fix',
   description:
     'The agent checked out a repository and fixed it there. Its card opens the worktree beside the chat: ' +
-    'what changed and its commits, which open, then its code, the changed files first.',
+    'its code as it is, with what changed since it was made and its commits in its history.',
   history: history([
     user('The expenses tool rounds conversions wrong. Can you fix it in the rates repo?'),
     agent({ toolCalls: [checkout] }),
