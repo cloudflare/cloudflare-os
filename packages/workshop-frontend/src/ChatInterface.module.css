@@ -109,7 +109,7 @@
 }
 
 .markdownContent a {
-  color: var(--color-kumo-brand);
+  color: var(--text-color-kumo-link);
   text-decoration: none;
 }
 .markdownContent a:hover { text-decoration: underline; }
@@ -185,10 +185,10 @@
 }
 
 /* ── Capsule in messages ──────────────────────────────────────────────────── */
-/* A capsule reads as a mention: the vendor's logo leading a brand-colored title. It links to the
- * resource, taking its color and hover underline from `.markdownContent a`. */
+/* A capsule reads as a mention: the vendor's logo leading a link-colored title. It links to the
+ * resource, taking its hover underline from `.markdownContent a`. */
 .capsuleMention {
-  color: var(--color-kumo-brand);
+  color: var(--text-color-kumo-link);
 }
 /* A format's icon is an inline SVG rather than an <img>, so it takes currentColor and needs only to
  * be nudged onto the text baseline. Spacing matches the capsule logo so the two read alike. */

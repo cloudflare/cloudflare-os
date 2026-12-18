@@ -22,11 +22,14 @@
   /* ===== KUMO SEMANTIC COLOR OVERRIDES =====
      The light theme is the power UI's: white surfaces, black text, and neutral greys for the
      tints, hairlines and text that is deliberately secondary. Kumo's own base is already white,
-     but its overlay (menus) is not, and its default text is a dark grey. The brand orange is
-     reserved for *intent only* (active item, links, primary action, focus) so it actually pops. */
+     but its overlay (menus) is not, and its default text is a dark grey. There is no brand color:
+     what Kumo fills with its brand (primary buttons, focus rings, selected marks) is black, and
+     the one accent is a traditional link blue, for links and for text Kumo would brand. */
 
   /* Background tokens. One white base surface; tint and fill are the hover and selected greys. */
   --color-kumo-base: #ffffff;
+  /* The canvas behind the base surfaces: the left sidebar, as in a harness, a shade off white. */
+  --color-kumo-canvas: #fafafa;
   --color-kumo-elevated: #f8f8f8;
   --color-kumo-tint: #f3f3f3;
   --color-kumo-overlay: #ffffff;
@@ -37,9 +40,10 @@
   --color-kumo-fill-hover: #dedede;
   --color-kumo-interact: #c9c9c9;
 
-  /* Brand — warm orange accent (intent only) */
-  --color-kumo-brand: #ff4801;
-  --color-kumo-brand-hover: #e03f00;
+  /* Brand fills: black, so a primary button is black with white text (Kumo's primary is white text
+     on the brand), and focus rings and selected marks are neutral. */
+  --color-kumo-brand: #111111;
+  --color-kumo-brand-hover: #333333;
 
   /* Border / line tokens — neutral hairlines */
   --color-kumo-line: #00000012;
@@ -58,6 +62,9 @@
   --color-kumo-success: oklch(72.3% 0.219 149.579);
   --color-kumo-success-tint: oklch(92% 0.08 150);
 
+  /* The composer floating over the transcript: barely lifted, not a card. */
+  --shadow-composer: 0 1px 2px oklch(0% 0 0 / 0.04), 0 2px 12px oklch(0% 0 0 / 0.04);
+
   /* Tooltip */
   --color-kumo-tip-shadow: #14111014;
   --color-kumo-arrow-edge: var(--color-kumo-line);
@@ -70,15 +77,16 @@
   --text-color-kumo-strong: #000000;
   --text-color-kumo-subtle: oklch(52% 0 0);
   --text-color-kumo-inactive: oklch(66% 0 0);
-  --text-color-kumo-brand: #ff4801;
-  --text-color-kumo-link: #ff4801;
+  /* Link blue, the one accent. Brand text is mostly links and the odd marker icon. */
+  --text-color-kumo-brand: #0b57d0;
+  --text-color-kumo-link: #0b57d0;
   --text-color-kumo-success: oklch(72.3% 0.219 149.579);
   --text-color-kumo-danger: oklch(63.7% 0.237 25.331);
   --text-color-kumo-warning: oklch(47.6% 0.114 61.907);
 
   /* ===== CUSTOM BRAND TOKENS (for direct use alongside Kumo tokens) ===== */
-  --color-accent-100: #ff4801;
-  --color-accent-200: #ff7038;
+  --color-accent-100: #111111;
+  --color-accent-200: #444444;
   --color-background-100: #ffffff;
   --color-background-200: #f8f8f8;
   --color-background-300: #f3f3f3;
@@ -87,8 +95,9 @@
   --color-foreground-300: #1c1a18;
   --color-border-100: #e8e7e4;
   --color-border-100-50: #e8e7e480;
-  --color-selection-bg: #ffe9e0;
-  --color-selection-text: #ff500a;
+  /* Text selection: the usual light blue under black text. */
+  --color-selection-bg: #c6dafc;
+  --color-selection-text: #000000;
   --color-shadow-accent-light: #ffa683;
   --color-shadow-accent-dark: #b13200;
 
@@ -145,6 +154,8 @@
 [data-mode="dark"] {
   /* Seal-inspired dark palette: violet-tinted surfaces around hue 285, not neutral black. */
   --color-kumo-base: oklch(0.115 0.012 285);
+  /* The sidebar, a shade darker than the base, as the light theme's is a shade off white. */
+  --color-kumo-canvas: oklch(0.1 0.012 285);
   --color-kumo-elevated: oklch(0.155 0.011 285);
   --color-kumo-tint: oklch(0.225 0.025 285);
   --color-kumo-overlay: oklch(0.155 0.011 285);
@@ -159,8 +170,10 @@
   --color-kumo-ring: oklch(0.52 0.065 285);
   --color-kumo-bubble-user: oklch(0.225 0.025 285);
 
-  --color-kumo-brand: #b84e00;
-  --color-kumo-brand-hover: #a54200;
+  /* Neutral, as in the light theme: a grey light enough to stand out from the surfaces and dark
+     enough for the white text Kumo puts on a primary button. */
+  --color-kumo-brand: oklch(0.5 0.02 285);
+  --color-kumo-brand-hover: oklch(0.44 0.02 285);
 
   --color-kumo-info: oklch(62.3% 0.214 259.815);
   --color-kumo-info-tint: oklch(0.25 0.065 259.815);
@@ -170,6 +183,8 @@
   --color-kumo-danger-tint: oklch(0.25 0.065 25.331);
   --color-kumo-success: oklch(52.7% 0.154 150.069);
   --color-kumo-success-tint: oklch(0.25 0.06 150.069);
+
+  --shadow-composer: 0 1px 2px #00000040, 0 2px 12px #00000033;
 
   --color-kumo-tip-shadow: #00000066;
   --color-kumo-arrow-edge: transparent;
@@ -181,14 +196,15 @@
   --text-color-kumo-strong: oklch(0.92 0.01 285);
   --text-color-kumo-subtle: oklch(0.66 0.02 285);
   --text-color-kumo-inactive: oklch(0.58 0.025 285);
-  --text-color-kumo-brand: #ff8a5c;
-  --text-color-kumo-link: #ff8a5c;
+  /* A lighter link blue, legible on the dark surfaces. */
+  --text-color-kumo-brand: #8ab4f8;
+  --text-color-kumo-link: #8ab4f8;
   --text-color-kumo-success: oklch(79.2% 0.209 151.711);
   --text-color-kumo-danger: oklch(70.4% 0.191 22.216);
   --text-color-kumo-warning: oklch(82.8% 0.189 84.429);
 
-  --color-accent-100: #b84e00;
-  --color-accent-200: #ff8a5c;
+  --color-accent-100: oklch(0.5 0.02 285);
+  --color-accent-200: #8ab4f8;
   --color-background-100: oklch(0.115 0.012 285);
   --color-background-200: oklch(0.155 0.011 285);
   --color-background-300: oklch(0.225 0.025 285);
@@ -197,7 +213,7 @@
   --color-foreground-300: oklch(0.66 0.02 285);
   --color-border-100: oklch(0.34 0.022 285);
   --color-border-100-50: oklch(0.34 0.022 285 / 0.5);
-  --color-selection-bg: color-mix(in srgb, var(--color-kumo-brand) 28%, transparent);
+  --color-selection-bg: color-mix(in srgb, var(--text-color-kumo-link) 32%, transparent);
   --color-selection-text: oklch(0.97 0.006 285);
   --color-shadow-accent-light: #ff663355;
   --color-shadow-accent-dark: #00000080;

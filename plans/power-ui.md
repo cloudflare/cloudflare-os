@@ -199,6 +199,9 @@ A project still titled "Untitled Workspace" is shown under its latest chat's tit
 - **Composer:** one line at rest, as in a harness: `+` (files, gatekeepers, formats, skills)
   before the prompt; after it a small Enter glyph once there is something to send, Stop while
   the agent works, and the microphone. Both buttons are plain, not a filled brand-colored one.
+  It floats over the end of the transcript, which scrolls behind it, with no rule above it.
+  Proposed changes and pending actions dock at the top of its box as small text, with Merge and
+  Revert at the end of that row.
 - **Under the composer:** project, mode, model as small clickable text, and the chat's tokens and
   cost at the far end. Mode and model exist today; the model's menu also holds "Show thinking".
   The project picker is new and only editable on a new chat: "No project" (the default; a
@@ -284,10 +287,12 @@ listing workspaces goes: the sidebar is that list.
 
 ### Style
 
-One base surface, white in the light theme, hairline dividers between the three regions and
-between rail cards, no shadows, gradients, translucent bars or filled headers. Text is black,
-and grey only where it is deliberately secondary; code in the transcript is black on grey. One
-line per row. Monospace for identifiers. Desktop widths only.
+One base surface, white in the light theme, with the sidebar a shade off it (#fafafa), hairline
+dividers between the three regions and between rail cards, no gradients, translucent bars or
+filled headers, and no shadows but the composer's faint one. Text is black, and grey only where
+it is deliberately secondary; code in the transcript is black on grey, and the code view is
+white, edge to edge. No brand color: primary buttons are black, and the one accent is link blue.
+One line per row. Monospace for identifiers. Desktop widths only.
 
 ## Implementation
 
@@ -339,6 +344,10 @@ working. Each step leaves the app usable.
     "Centre"); the `⋯` menu goes, its thinking toggle to the model's menu and its formats to `+`.
     The light theme's surfaces become white and its text black, by the app's Kumo token
     overrides in `styles.css`; inline code loses its brand color.
+13. **Second round of feedback.** The sidebar on #fafafa; the composer floating over the
+    transcript; the proposed-changes bar restyled to belong to it; the code view white and edge to
+    edge; the brand orange gone, by the same token overrides: black for what Kumo fills with its
+    brand, link blue for links and brand text.
 
 Tests of the surfaces being replaced (the shell, sidebar, root route, home prompt flow, parts of
 the workspace page) are deleted on this branch rather than ported.

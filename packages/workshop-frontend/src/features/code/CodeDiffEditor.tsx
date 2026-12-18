@@ -425,7 +425,7 @@ export default function CodeDiffEditor({
   return (
     <div ref={containerRef} className="flex min-h-0 overflow-hidden bg-kumo-base" style={{ height }}>
       <div
-        className="gadgets-diff-surface relative min-h-0 flex-1 overflow-hidden bg-kumo-base md:m-4 md:rounded-[10px] md:border md:border-kumo-line"
+        className="gadgets-diff-surface relative min-h-0 flex-1 overflow-hidden bg-kumo-base"
         style={{ isolation: 'isolate' }}
       >
         <div className="absolute right-3 top-3 flex items-center gap-2" style={{ zIndex: 1 }}>

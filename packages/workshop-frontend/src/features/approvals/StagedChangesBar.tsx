@@ -1,9 +1,8 @@
 import { useState } from 'react'
-import { Popover, Tooltip, useKumoToastManager } from '@cloudflare/kumo'
-import { Check } from '@phosphor-icons/react'
+import { Button, Popover, Tooltip, useKumoToastManager } from '@cloudflare/kumo'
 import type { RpcStub } from 'capnweb'
 import type { ActionLogEntry, Overseer } from '@gadgets/workshop-shared/api'
-import { WorkshopButton } from '../../components/WorkshopControls'
+import { composerBarClass, composerBarRowClass } from './composerBar'
 import { acceptThrough } from './pendingChangeGroups'
 
 
@@ -53,20 +52,16 @@ export const StagedChangesBar = ({ overseer, requests, blocked }: {
   }
 
   return (
-    <div className="themed-surface-inset relative flex items-center gap-2 overflow-hidden border-b border-kumo-line bg-kumo-elevated px-3.5 py-2">
-      <span className="min-w-0 flex-1 truncate text-[12px] font-medium leading-4 tracking-[-0.2px] text-kumo-default">
+    <div className={`${composerBarClass} ${composerBarRowClass}`}>
+      <span className="min-w-0 flex-1 truncate text-kumo-default">
         Staged actions
       </span>
       <Popover open={confirmingDiscard} onOpenChange={open => { if (busy !== 'discard') setConfirmingDiscard(open) }}>
         <Popover.Trigger
           render={
-            <button
-              type="button"
-              disabled={busy !== null}
-              className="inline-flex h-[30px] cursor-pointer items-center justify-center rounded-md border border-kumo-fill bg-kumo-base px-2.5 text-[12px] font-medium leading-[18px] tracking-[-0.25px] text-kumo-default transition-colors enabled:hover:bg-kumo-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring disabled:cursor-not-allowed disabled:opacity-40"
-            >
+            <Button size="sm" variant="ghost" disabled={busy !== null} className="text-kumo-subtle">
               Reject all…
-            </button>
+            </Button>
           }
         />
         <Popover.Content
@@ -103,15 +98,14 @@ export const StagedChangesBar = ({ overseer, requests, blocked }: {
       </Popover>
       <Tooltip content={blocked ?? "Apply the actions requested outside any chat."} asChild>
         <span className="inline-flex flex-shrink-0 [&>button:disabled]:pointer-events-none">
-          <WorkshopButton
+          <Button
+            size="sm"
+            variant="secondary"
             disabled={busy !== null || blocked !== undefined}
             onClick={() => { void accept() }}
-            tone="primary"
-            className="!h-7 !cursor-pointer !rounded-md !border-transparent !shadow-none gap-1 text-[12px]"
           >
-            <Check size={11} weight="bold" />
             Apply
-          </WorkshopButton>
+          </Button>
         </span>
       </Tooltip>
     </div>

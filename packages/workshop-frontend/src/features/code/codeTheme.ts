@@ -115,16 +115,18 @@ function editorChrome(colors: {
   )
 }
 
+// The light chrome takes the app's surfaces from its Kumo tokens (styles.css), so the editor is the
+// pane's own white, its line numbers the grey of secondary text.
 const chromeLight = editorChrome({
-  bg: '#fffdfb',
+  bg: 'var(--color-kumo-base)',
   fg: '#1f1d1a',
-  gutter: '#cabfb2',
-  gutterActive: '#796c63',
+  gutter: 'var(--text-color-kumo-inactive)',
+  gutterActive: 'var(--text-color-kumo-subtle)',
   selection: '#b3d4ff',
   inactiveSelection: '#dbe6f5',
   matchHighlight: '#cee0fa',
-  panelBg: '#faf6f1',
-  line: '#efe4d6',
+  panelBg: 'var(--color-kumo-elevated)',
+  line: 'var(--color-kumo-line)',
 }, false)
 
 const chromeDark = editorChrome({

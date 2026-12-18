@@ -38,9 +38,9 @@ export const TimelineReadItem = ({
             data-unread-divider
             className="my-4 flex items-center gap-3 text-xs font-medium text-kumo-brand"
           >
-            <span className="h-px flex-1 bg-kumo-brand" />
+            <span className="h-px flex-1 bg-current" />
             New
-            <span className="h-px flex-1 bg-kumo-brand" />
+            <span className="h-px flex-1 bg-current" />
           </div>
         )}
       {children}

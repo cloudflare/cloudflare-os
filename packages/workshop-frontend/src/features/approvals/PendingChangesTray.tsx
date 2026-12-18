@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ArrowUpRight, Code, GitBranch, Warning } from '@phosphor-icons/react'
 import type { WorkpieceId } from '@gadgets/workshop-shared/api'
 import type { VendorBranding } from '../../useVendorBranding'
@@ -6,6 +6,7 @@ import { formatRelativeTime } from '../../utils/formatRelativeTime'
 import type { AutoApprovalRules } from './autoApprovalRules'
 import { PendingChangeGroupRow, type PendingChangeActions } from './PendingChangeGroupRow'
 import { countFromElsewhere, pendingChangeEntries, type PendingChangeGroup } from './pendingChangeGroups'
+import { composerBarClass, composerBarRowClass } from './composerBar'
 
 /**
  * How many unresolved requests on one connection start a warning.
@@ -26,9 +27,6 @@ export interface PendingCodeChange {
 }
 
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
-
-const barClass =
-  'themed-surface-inset relative flex flex-col overflow-hidden border-b border-kumo-line bg-kumo-elevated'
 
 /**
  * Everything the workspace is waiting on, docked above the composer and grouped by the resource
@@ -55,6 +53,7 @@ export const PendingChangesTray = ({
   actions,
   previewFor,
   loadActionCard,
+  headerActions,
 }: {
   groups: readonly PendingChangeGroup[]
   code?: { changes: readonly PendingCodeChange[], onOpen: (workpieceId: WorkpieceId) => void }
@@ -66,6 +65,8 @@ export const PendingChangesTray = ({
   previewFor?: (group: PendingChangeGroup) => { title: string, onOpen: () => void } | undefined
   /** On-demand gatekeeper HTML card renderer (`Overseer.renderActionCard`), skipped when restricted. */
   loadActionCard?: (actionId: number) => Promise<string | null>
+  /** What its header row offers at its end: the chat's own Merge and Revert, in a chat. */
+  headerActions?: ReactNode
 }) => {
   const [openGroupId, setOpenGroupId] = useState<number | null>(null)
   const [expandedActionId, setExpandedActionId] = useState<number | null>(null)
@@ -79,14 +80,9 @@ export const PendingChangesTray = ({
   const pressured = groups.filter(group => group.entries.length >= JOURNAL_PRESSURE_THRESHOLD)
 
   return (
-    <div className={`${barClass} max-h-[min(30rem,45vh)] rounded-t-[calc(1rem-1px)]`}>
-      <span
-        className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-kumo-brand/40 to-transparent"
-        aria-hidden="true"
-      />
-      <div className="flex flex-shrink-0 items-center gap-2 px-3.5 py-2">
-        <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-kumo-brand" aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate text-[12px] font-medium leading-4 tracking-[-0.2px] text-kumo-default">
+    <div className={`${composerBarClass} flex-col max-h-[min(30rem,45vh)]`}>
+      <div className={`${composerBarRowClass} flex-shrink-0`}>
+        <span className="min-w-0 flex-1 truncate text-kumo-default">
           {[
             codeChanges.length > 0 && count(codeChanges.length, 'proposed change'),
             all.length > 0 && count(all.length, 'pending action'),
@@ -98,6 +94,7 @@ export const PendingChangesTray = ({
             {oldest && ` · oldest ${formatRelativeTime(oldest.createdAt)}`}
           </span>
         </span>
+        {headerActions}
       </div>
 
       {/* Two notices can stand at once, and at the narrowest pane each wraps to several lines
@@ -106,13 +103,13 @@ export const PendingChangesTray = ({
           has given up all it can. */}
       <div className="min-h-0 shrink overflow-y-auto">
       {rules.restricted && (
-        <p className="m-0 border-t border-kumo-line/70 px-3.5 py-1.5 text-[11.5px] leading-4 text-kumo-inactive">
+        <p className="m-0 px-3 pb-1.5 text-[11.5px] leading-4 text-kumo-inactive">
           This workspace has read restricted data, so every action is reviewed on its own.
         </p>
       )}
 
       {pressured.length > 0 && (
-        <p className="m-0 flex items-center gap-1.5 border-t border-kumo-line/70 px-3.5 py-1.5 text-[11.5px] leading-4 text-kumo-warning">
+        <p className="m-0 flex items-center gap-1.5 px-3 pb-1.5 text-[11.5px] leading-4 text-kumo-warning">
           <Warning size={12} weight="duotone" aria-hidden="true" />
           {pressured.length === 1
             ? `${pressured[0].title} is holding ${pressured[0].entries.length} pending actions. Resolve some before its queue fills up.`
@@ -126,22 +123,21 @@ export const PendingChangesTray = ({
           overflow, so one tall enough to fill a short window pushes the composer past the bottom
           edge, where scrolling cannot bring it back. The cap is on the tray rather than on this
           list, because the notices are part of its height too and there can be several; capping
-          only the list let each notice add to the total without limit. Within that cap the list
-          keeps a floor, so however many notices stand there is always a request to act on. */}
-      <div className="min-h-[5.5rem] flex-1 overflow-y-auto border-t border-kumo-line/70">
+          only the list let each notice add to the total without limit. Within that cap, while a
+          notice stands, the list keeps a floor, so however many there are there is always a
+          request to act on. */}
+      <div className={`flex-1 overflow-y-auto pb-1 ${rules.restricted || pressured.length > 0 ? 'min-h-[5.5rem]' : ''}`}>
         {codeChanges.map(change => {
           const Icon = change.type === 'worktree' ? GitBranch : Code
           return (
-            <div key={change.workpieceId} className="border-t border-kumo-line/70 first:border-t-0">
+            <div key={change.workpieceId}>
               <button
                 type="button"
                 onClick={() => code?.onOpen(change.workpieceId)}
-                className="group flex w-full cursor-pointer items-center gap-2.5 px-3.5 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring"
+                className="group flex w-full cursor-pointer items-center gap-2 px-3 py-1 text-left hover:bg-kumo-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring"
               >
-                <span className="grid h-6 w-6 flex-shrink-0 place-items-center rounded-md bg-kumo-tint text-kumo-subtle" aria-hidden="true">
-                  <Icon size={14} />
-                </span>
-                <span className="min-w-[4rem] flex-1 truncate text-[12.5px] font-medium leading-[17px] tracking-[-0.15px] text-kumo-default">
+                <Icon size={13} className="flex-shrink-0 text-kumo-subtle" aria-hidden="true" />
+                <span className="min-w-[4rem] flex-1 truncate text-[12px] leading-4 tracking-[-0.15px] text-kumo-default">
                   {change.title}
                 </span>
                 <ArrowUpRight

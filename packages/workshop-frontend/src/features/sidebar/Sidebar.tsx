@@ -78,7 +78,7 @@ const Sidebar = ({ collapsed, onToggleCollapsed, pageOwnsToggle }: {
   if (collapsed && pageOwnsToggle) return null
   if (collapsed) {
     return (
-      <aside aria-label="Sidebar" className="flex h-full w-[52px] shrink-0 flex-col items-center gap-1 border-r border-kumo-line bg-kumo-base py-2">
+      <aside aria-label="Sidebar" className="flex h-full w-[52px] shrink-0 flex-col items-center gap-1 border-r border-kumo-line bg-kumo-canvas py-2">
         <Tooltip content={`Expand sidebar (${SHORTCUTS.toggleSidebar})`} side="right" render={(
           <button type="button" aria-label="Expand sidebar" onClick={onToggleCollapsed} className={ICON_BUTTON}>
             <SidebarSimple size={16} />
@@ -102,7 +102,7 @@ const Sidebar = ({ collapsed, onToggleCollapsed, pageOwnsToggle }: {
   }
 
   return (
-    <aside aria-label="Sidebar" className="relative flex h-full shrink-0 flex-col border-r border-kumo-line bg-kumo-base" style={{ width }}>
+    <aside aria-label="Sidebar" className="relative flex h-full shrink-0 flex-col border-r border-kumo-line bg-kumo-canvas" style={{ width }}>
       <SidebarResizeHandle width={width} onWidthChange={onWidthChange} />
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 pr-2 pl-4">
         <span className="truncate text-[13px] font-semibold text-kumo-strong">{siteName}</span>

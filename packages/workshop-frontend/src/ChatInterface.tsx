@@ -24,6 +24,7 @@ import {
 } from "react";
 import { reportIssue } from './errorReporting'
 import {
+  Button,
   Dialog,
   DropdownMenu,
   Popover,
@@ -125,6 +126,7 @@ import { WebFetchRequestCard } from "./features/web-fetch/WebFetchRequestCard";
 import { PendingChangesTray } from "./features/approvals/PendingChangesTray";
 import { CreatedResourceCard, type CreatedResourceKind } from "./features/approvals/CreatedResourceCard";
 import { StagedChangesBar } from "./features/approvals/StagedChangesBar";
+import { composerBarClass, composerBarRowClass } from "./features/approvals/composerBar";
 import { chatsWithChanges, type ChatWithChanges } from "./features/approvals/chatsWithChanges";
 import { previewKey, previewOf, type ConnectionPreview } from "./features/connection-preview/connectionPreview";
 import {
@@ -1895,13 +1897,9 @@ function DiscardPendingChangesPopover({
     <Popover open={open} onOpenChange={onOpenChange}>
       <Popover.Trigger
         render={
-          <button
-            type="button"
-            disabled={disabled}
-            className="inline-flex h-[30px] cursor-pointer items-center justify-center rounded-md border border-kumo-fill bg-kumo-base px-2.5 text-[12px] font-medium leading-[18px] tracking-[-0.25px] text-kumo-default transition-colors enabled:hover:bg-kumo-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring disabled:cursor-not-allowed disabled:opacity-40"
-          >
+          <Button size="sm" variant="ghost" disabled={disabled} className="text-kumo-subtle">
             Revert…
-          </button>
+          </Button>
         }
       />
       <Popover.Content
@@ -3006,6 +3004,25 @@ function ChatInterface({
   const keepAtBottom = useCallback(() => {
     if (isScrolledToBottomRef.current) scrollMessagesToBottom();
   }, [scrollMessagesToBottom]);
+  // The composer floats over the end of the transcript, so as it grows (a longer draft, the bar
+  // of proposed changes appearing) it would cover the newest text of a transcript that was at the
+  // bottom, unless the transcript follows. What it covers isn't read, either (see ReadTimeline),
+  // and a control focused from the keyboard is scrolled clear of it.
+  const composerDockRef = useRef<HTMLDivElement | null>(null);
+  const observeComposerDock = useCallback((dock: HTMLDivElement | null) => {
+    composerDockRef.current = dock;
+    if (!dock || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      const container = messagesContainerRef.current;
+      if (container) container.style.scrollPaddingBottom = `${dock.offsetHeight}px`;
+      keepAtBottom();
+    });
+    observer.observe(dock);
+    return () => {
+      observer.disconnect();
+      composerDockRef.current = null;
+    };
+  }, [keepAtBottom]);
 
   // Force a re-render when cache is updated
   const forceUpdate = () => setUpdateCounter((prev) => prev + 1);
@@ -4846,8 +4863,9 @@ function ChatInterface({
     (actionId: number) => renderActionCardFor(overseer, actionId),
     [overseer],
   );
-  const workspaceTray = trayGroups.length === 0 && trayCodeChanges.length === 0 ? null : (
+  const renderWorkspaceTray = (headerActions?: ReactNode) => trayGroups.length === 0 && trayCodeChanges.length === 0 ? null : (
     <PendingChangesTray
+      headerActions={headerActions}
       groups={trayGroups}
       code={{ changes: trayCodeChanges, onOpen: onOpenWorkpieceCode }}
       rules={autoApprovalRules}
@@ -4872,14 +4890,12 @@ function ChatInterface({
     ? <StagedChangesBar overseer={overseer} requests={trayPending} blocked={acceptBlocked} />
     : null;
 
-  // The gadget's own code draft, docked under the tray. Accepting always merges everything the
-  // chat proposes (drafts swept in, no partial accepts -- see Overseer.mergeChanges()), so the
-  // bar needs no accept cut of its own. Discard-all still uses sequence zero, which covers every
-  // batch including the compacted prefix's.
-  //
-  // `isTop` rather than a `first:` variant: the composer card renders its attachment-drag overlay
-  // ahead of this slot, so :first-child is not ours to claim whenever a file is being dragged.
-  const renderCodeDraftBar = (chat: AiChatMetadata, isTop: boolean) => {
+  // The chat's Merge and Revert, at the end of the tray's header row, or of a row of their own when
+  // the tray has nothing to list. Accepting always merges everything the chat proposes (drafts
+  // swept in, no partial accepts -- see Overseer.mergeChanges()), so the bar needs no accept cut
+  // of its own. Discard-all still uses sequence zero, which covers every batch including the
+  // compacted prefix's.
+  const renderCodeDraftControls = (chat: AiChatMetadata, standalone: boolean) => {
     const isDiscardingChanges = discardingChangesChatIds.has(chat.id);
     const changesActionsDisabled = isAgentActive || isDiscardingChanges;
     // The kernel refuses an accept while the agent's turn is stopped on a decision, which would
@@ -4895,53 +4911,51 @@ function ChatInterface({
     // stopped or failed accepts nothing, so once the agent is idle they are offered again.
     const acceptsItself = openChatMode === "auto" && isAgentActive &&
       !branchRequests.some((entry) => needsReview(entry) || branchChatId(entry) === undefined);
+    const note = acceptsItself && !nothingHeld && (
+      <span className="min-w-0 truncate text-kumo-inactive">merged when the agent finishes</span>
+    );
+    const controls = acceptsItself ? note : (
+      <>
+        <DiscardPendingChangesPopover
+          open={discardChangesTarget?.chatId === chat.id}
+          disabled={changesActionsDisabled || nothingHeld}
+          isDiscarding={isDiscardingChanges}
+          onOpenChange={(open) => {
+            if (isDiscardingChanges) return;
+            setDiscardChangesTarget(open ? { chatId: chat.id } : null);
+          }}
+          onConfirm={handleDiscardPendingChanges}
+        />
+        <Tooltip content={isAgentActive
+          ? "Wait for the agent to finish before merging."
+          : isDiscardingChanges
+            ? "Wait for the revert to finish."
+            : awaitingDecision
+              ? "Decide what the agent is waiting on first."
+              : acceptBlocked ?? (branchRequests.length > 0
+                ? "Apply the pending actions above, then merge the branch into mainline."
+                : "Merge the branch into mainline.")} asChild>
+          <span className="inline-flex flex-shrink-0 [&>button:disabled]:pointer-events-none">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={nothingHeld || changesActionsDisabled || awaitingDecision ||
+                acceptBlocked !== undefined}
+              onClick={() => { void handleAcceptChanges(); }}
+            >
+              Merge
+            </Button>
+          </span>
+        </Tooltip>
+      </>
+    );
+    if (!standalone) return controls;
     return (
-      <div className={`themed-surface-inset relative flex items-center gap-2 overflow-hidden border-b border-kumo-line bg-kumo-elevated px-3.5 py-2 ${isTop ? "rounded-t-[calc(1rem-1px)]" : ""}`}>
-        <span className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-kumo-brand/40 to-transparent" aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate text-[12px] font-medium leading-4 tracking-[-0.2px] text-kumo-default">
+      <div className={`${composerBarClass} ${composerBarRowClass}`}>
+        <span className="min-w-0 flex-1 truncate text-kumo-default">
           {nothingHeld ? "No proposed changes" : "Proposed changes"}
-          {acceptsItself && !nothingHeld && (
-            <span className="font-normal text-kumo-inactive">
-              {" · merged when the agent finishes"}
-            </span>
-          )}
         </span>
-        {!acceptsItself && (
-          <>
-            <DiscardPendingChangesPopover
-              open={discardChangesTarget?.chatId === chat.id}
-              disabled={changesActionsDisabled || nothingHeld}
-              isDiscarding={isDiscardingChanges}
-              onOpenChange={(open) => {
-                if (isDiscardingChanges) return;
-                setDiscardChangesTarget(open ? { chatId: chat.id } : null);
-              }}
-              onConfirm={handleDiscardPendingChanges}
-            />
-            <Tooltip content={isAgentActive
-              ? "Wait for the agent to finish before merging."
-              : isDiscardingChanges
-                ? "Wait for the revert to finish."
-                : awaitingDecision
-                  ? "Decide what the agent is waiting on first."
-                  : acceptBlocked ?? (branchRequests.length > 0
-                    ? "Apply the pending actions above, then merge the branch into mainline."
-                    : "Merge the branch into mainline.")} asChild>
-              <span className="inline-flex flex-shrink-0 [&>button:disabled]:pointer-events-none">
-                <WorkshopButton
-                  disabled={nothingHeld || changesActionsDisabled || awaitingDecision ||
-                    acceptBlocked !== undefined}
-                  onClick={() => { void handleAcceptChanges(); }}
-                  tone="primary"
-                  className="!h-7 !cursor-pointer !rounded-md !border-transparent !shadow-none gap-1 text-[12px]"
-                >
-                  <Check size={11} weight="bold" />
-                  Merge
-                </WorkshopButton>
-              </span>
-            </Tooltip>
-          </>
-        )}
+        {controls}
       </div>
     );
   };
@@ -5805,7 +5819,7 @@ function ChatInterface({
       autoFocus={chrome !== "list"}
       newChat
       project={projectTitle === undefined ? undefined : { title: projectTitle }}
-      draftUpdateBanner={stagingBar ? <>{workspaceTray}{stagingBar}</> : workspaceTray}
+      draftUpdateBanner={stagingBar ? <>{renderWorkspaceTray()}{stagingBar}</> : renderWorkspaceTray()}
       draftStorageKey={currentUser && workspaceId
         ? composerDraftStorageKey(currentUser.id, `workspace:${workspaceId}:new`)
         : undefined}
@@ -6174,14 +6188,17 @@ function ChatInterface({
                 </div>
               )}
 
-              {/* Messages */}
+              {/* Messages, and the composer floating over their end: it sticks to the bottom of the
+                  scroll area, so the transcript passes behind it, and sits after the last message
+                  once scrolled to the end, so nothing is left hidden under it. */}
               <div
                 ref={messagesContainerRef}
                 onScroll={handleMessagesScroll}
                 className="chat-panel min-h-0 flex-1 overscroll-contain overflow-y-auto"
               >
+                <div className="flex min-h-full flex-col">
                 {isLoading ? (
-                  <div className="flex items-center justify-center py-10">
+                  <div className="flex flex-1 items-center justify-center py-10">
                     <div className="w-5 h-5 border-2 border-kumo-brand border-t-transparent rounded-full animate-spin" />
                   </div>
                 ) : (
@@ -6191,12 +6208,13 @@ function ChatInterface({
                     overseer={overseer}
                     chatId={selectedChatId}
                     container={messagesContainerRef}
+                    footer={composerDockRef}
                     oldestSequence={oldestLoadedSequence}
                     latestSequence={currentMessages.at(-1)?.sequence ?? -1}
                     loadingEarlier={isLoadingEarlier}
                     loadEarlier={handleShowEarlierMessages}
                     onUnreadNavigation={handleUnreadNavigation}
-                    className={`flex flex-col px-3 pt-5 sm:px-6 sm:pt-8 ${pendingConsoleLogCount > 0 ? "pb-16" : "pb-8"} ${constrainChatWidth ? "mx-auto w-full max-w-[920px]" : ""}`}
+                    className={`flex flex-1 flex-col px-3 pt-5 sm:px-6 sm:pt-8 ${pendingConsoleLogCount > 0 ? "pb-16" : "pb-8"} ${constrainChatWidth ? "mx-auto w-full max-w-[920px]" : ""}`}
                   >
                     {isLoadingEarlier && (
                       <div className="mx-auto mb-6 text-[12px] leading-4 font-medium text-kumo-inactive">
@@ -7085,11 +7103,12 @@ function ChatInterface({
                     })}
                   </ReadTimeline>
                 )}
-              </div>
 
               {/* ── Bottom: input, update state, and cost (under the composer) ── */}
-              <div className="flex-shrink-0 border-t border-kumo-line bg-kumo-base">
-                <div className={constrainChatWidth ? "mx-auto w-full max-w-[920px]" : ""}>
+              <div ref={observeComposerDock} className="sticky bottom-0 z-10">
+                <div className={`relative ${constrainChatWidth ? "mx-auto w-full max-w-[920px]" : ""}`}>
+                  {/* Text going under the box fades out just above it rather than at its edge. */}
+                  <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-3 bg-gradient-to-b from-transparent to-kumo-base" />
                   {/* Remount all transient composer state when the conversation changes. */}
                   <ChatComposer
                     key={`${workspaceId}:${selectedChatId}`}
@@ -7139,26 +7158,27 @@ function ChatInterface({
                     blockedReason={sendBlockedReason}
                     draftUpdateBanner={(() => {
                       // The tray lists what the chat changed, code and requests alike, nearer
-                      // the transcript they came from; the bar under it accepts or discards them
-                      // all. The bar shows while there is anything to accept, and whenever the
-                      // chat is forked: in Fork, before there is anything to accept.
+                      // the transcript they came from; the chat's Merge and Revert, at the end of
+                      // its header, accept or discard them all. They show while there is anything
+                      // to accept, and whenever the chat is forked: in Fork, before there is
+                      // anything to accept, on a row of their own.
                       const codeDraft = currentChatMetadata &&
                         (chatHasProposedChanges(currentChatMetadata) ||
                           hasPendingBlueprintProposal || branchRequests.length > 0 ||
                           (currentChatMetadata.pendingActions ?? 0) > 0 ||
                           openChatMode === "fork");
-                      if (!workspaceTray && !codeDraft) return null;
-
-                      return (
-                        <>
-                          {workspaceTray}
-                          {codeDraft && currentChatMetadata &&
-                            renderCodeDraftBar(currentChatMetadata, !workspaceTray)}
-                        </>
-                      );
+                      const tray = renderWorkspaceTray(codeDraft && currentChatMetadata
+                        ? renderCodeDraftControls(currentChatMetadata, false)
+                        : undefined);
+                      if (tray) return tray;
+                      return codeDraft && currentChatMetadata
+                        ? renderCodeDraftControls(currentChatMetadata, true)
+                        : null;
                     })()}
                   />
 
+                </div>
+              </div>
                 </div>
               </div>
             </>

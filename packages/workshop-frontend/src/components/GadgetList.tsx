@@ -628,7 +628,7 @@ function FeaturedBlueprintsGallery() {
         <div className="mt-4 text-center">
           <Link
             to="/explore"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-kumo-brand hover:text-kumo-brand-hover transition-colors"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-kumo-link hover:underline"
           >
             Browse all blueprints
             <ArrowRight size={12} weight="bold" />

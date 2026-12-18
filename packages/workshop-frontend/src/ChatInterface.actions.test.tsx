@@ -318,10 +318,11 @@ describe('accepting a chat', () => {
     chat.emitMessage({ ...actionMessage, actionLog: log } as AiChatMessage)
 
     // Another chat's request is not this chat's to accept, and appears nowhere here.
+    // The tray's header row says what waits and holds the chat's Merge.
     expect(document.body.textContent).toContain('1 pending action')
-    expect(document.body.textContent).toContain('Proposed changes')
     expect(document.body.textContent).not.toContain('pending action to apply')
     const labels = [...document.querySelectorAll('button')].map(b => b.textContent?.trim())
+    expect(labels).toContain('Merge')
     expect(labels).toContain('Reject')
     expect(labels).not.toContain('Approve')
     expect(labels).not.toContain('Reject all')

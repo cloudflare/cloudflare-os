@@ -66,5 +66,8 @@ export function applyAccentColor(color: string | null | undefined): void {
   applyAccentColorToStyle(document.documentElement.style, color)
 }
 
-/** The base/default accent, shown in the admin picker when no custom color is set. */
-export const DEFAULT_ACCENT_COLOR = '#ff4801'
+/**
+ * The base/default accent, shown in the admin picker when no custom color is set: the theme's
+ * brand fill (`--color-kumo-brand` in styles.css), black, which primary buttons take.
+ */
+export const DEFAULT_ACCENT_COLOR = '#111111'

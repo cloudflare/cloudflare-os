@@ -7,9 +7,10 @@
  */
 
 :where(.gadgets-diff-surface) {
-  --gd-bg: #fffdfb;
+  /* The pane's own white and the grey of secondary text, as the code theme's (codeTheme.ts). */
+  --gd-bg: var(--color-kumo-base);
   --gd-fg: #1f1d1a;
-  --gd-fg-num: #c9beb1;
+  --gd-fg-num: var(--text-color-kumo-inactive);
   --gd-add-bg: #f1f8eb;
   --gd-add-bar: #5fa940;
   --gd-add-num: #4e8a3a;
@@ -17,8 +18,7 @@
   --gd-del-bg: #fcebe6;
   --gd-del-bar: #d6433a;
   --gd-del-num: #b3554d;
-  --gd-margin-line: #f3eadf;
-  --gd-blank-bg: #faf4ee;
+  --gd-blank-bg: var(--color-kumo-elevated);
   --gd-omitted-bg: color-mix(in srgb, var(--gd-del-bg) 88%, white);
   --gd-omitted-hover-bg: color-mix(in srgb, var(--gd-del-bg) 78%, white);
 }
@@ -34,14 +34,9 @@
   --gd-del-bg: #3a1e27;
   --gd-del-bar: #f87171;
   --gd-del-num: #fca5a5;
-  --gd-margin-line: #2a263b;
   --gd-blank-bg: #11101a;
   --gd-omitted-bg: color-mix(in srgb, var(--gd-del-bg) 86%, var(--gd-bg));
   --gd-omitted-hover-bg: color-mix(in srgb, var(--gd-del-bg) 72%, var(--gd-bg));
-}
-
-.gadgets-diff-surface .cm-gutters {
-  box-shadow: inset -1px 0 0 var(--gd-margin-line);
 }
 
 /* ---- changed lines ---- */

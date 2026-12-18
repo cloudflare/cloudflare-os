@@ -78,7 +78,7 @@ export const PendingChangeGroupRow = ({
 
   return (
     <div className="@container border-t border-kumo-line/70 first:border-t-0">
-      <div className="relative flex items-center gap-2.5 px-3.5 py-2">
+      <div className="relative flex items-center gap-2.5 px-3 py-1.5">
         {/* The whole row opens the group, the caret after the preview button included: the
             button's own box ends before them, so its click target is stretched over the row. */}
         <button

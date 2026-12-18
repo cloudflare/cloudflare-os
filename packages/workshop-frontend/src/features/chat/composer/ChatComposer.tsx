@@ -804,7 +804,10 @@ export const ChatComposer = ({
     // captured-log floating chip with z-10, the textarea/mirror with z-[1])
     // so they can't paint on top of body-level portaled popovers like the
     // model picker dropdown opening above the composer.
-    <div className="relative isolate px-2 pb-1 pt-2 sm:px-4 sm:pt-3">
+    // The composer may float over a transcript (see ChatInterface), which then shows around the
+    // box but not behind the line under it, so that line is opaque and the box has no margin
+    // below it for text to show through.
+    <div className="relative isolate px-2 pt-2 sm:px-4 sm:pt-3">
       <input
         ref={attachmentInputRef}
         type="file"
@@ -826,10 +829,11 @@ export const ChatComposer = ({
 
       {/* Prompt card: one line at rest, `+` before the prompt and send, stop and the microphone
           after it, so the buttons sit on the last line as the prompt grows. Edged with a hairline,
-          which darkens on focus; no shadow, as nothing else on the page has one. */}
+          which darkens on focus, and the faintest shadow, which lifts it off a transcript passing
+          behind it. */}
       <div
         ref={promptCardRef}
-        className="relative overflow-visible rounded-lg bg-kumo-control ring ring-kumo-hairline transition-shadow duration-150 ease-out focus-within:ring-kumo-line"
+        className="relative overflow-visible rounded-lg bg-kumo-control shadow-composer ring ring-kumo-hairline transition-shadow duration-150 ease-out focus-within:ring-kumo-line"
         onDragEnter={handleAttachmentDragEnter}
         onDragOver={handleAttachmentDragOver}
         onDragLeave={handleAttachmentDragLeave}
@@ -1152,7 +1156,7 @@ export const ChatComposer = ({
       {/* How the chat runs, as quiet text under the box: where it is, its mode and model on the
           left, what it has used on the right. In a narrow column the usage wraps under them, and
           only then does the model's name truncate. */}
-      <div className="flex min-h-7 flex-wrap items-center gap-x-3 pt-1">
+      <div className="flex min-h-7 flex-wrap items-center gap-x-3 bg-kumo-base pb-1 pt-1">
         <div className="-ml-1.5 flex min-w-0 max-w-full items-center">
           {project && <ComposerProjectPicker {...project} />}
           {mode && <ComposerModeSelector {...mode} />}

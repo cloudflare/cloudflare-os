@@ -38,16 +38,18 @@
 }
 
 .capsule {
-  color: var(--color-kumo-brand);
+  /* Link-colored, as the capsule's mention in a sent message is. */
+  color: var(--text-color-kumo-link);
   background-repeat: no-repeat;
   background-position: left 0.12em center;
   background-size: 0.9em auto;
 }
 .command {
-  color: var(--color-kumo-brand);
-  background-color: color-mix(in srgb, var(--color-kumo-brand) 12%, transparent);
+  /* Brand text, as the command's mention in a sent message is; the brand fill is black. */
+  color: var(--text-color-kumo-brand);
+  background-color: color-mix(in srgb, var(--text-color-kumo-brand) 12%, transparent);
   border-radius: 3px;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-kumo-brand) 12%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--text-color-kumo-brand) 12%, transparent);
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }

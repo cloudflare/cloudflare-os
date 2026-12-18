@@ -20,6 +20,7 @@ export const ReadTimeline = ({
   overseer,
   chatId,
   container,
+  footer,
   oldestSequence,
   latestSequence,
   loadingEarlier,
@@ -32,6 +33,8 @@ export const ReadTimeline = ({
   overseer: Pick<Overseer, "markChatRead" | "markChatUnread">;
   chatId: number;
   container: RefObject<HTMLDivElement | null>;
+  /** What floats over the bottom of `container`, hiding what is under it, such as the composer. */
+  footer?: RefObject<HTMLElement | null>;
   oldestSequence?: number;
   latestSequence: number;
   loadingEarlier: boolean;
@@ -220,12 +223,13 @@ export const ReadTimeline = ({
         const bounds = viewport.getBoundingClientRect();
         if (bounds.height <= 0 || bounds.width <= 0) return;
         const readableTop = Math.max(bounds.top, toolbar.current?.getBoundingClientRect().bottom ?? bounds.top);
+        const readableBottom = Math.min(bounds.bottom, footer?.current?.getBoundingClientRect().top ?? bounds.bottom);
         let through = current.chat.readThroughSequence;
         for (const marker of content.querySelectorAll<HTMLElement>("[data-read-through]")) {
           const rect = marker.getBoundingClientRect();
           if (
             rect.bottom > readableTop &&
-            rect.bottom <= bounds.bottom &&
+            rect.bottom <= readableBottom &&
             rect.right > bounds.left &&
             rect.left < bounds.right
           ) {
@@ -249,6 +253,8 @@ export const ReadTimeline = ({
     const resize =
       typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(readViewport);
     resize?.observe(content);
+    // The footer uncovers messages as it shrinks, with no scroll or change to the content.
+    if (footer?.current) resize?.observe(footer.current);
     readViewport();
     return () => {
       requestRead.current = undefined;
@@ -260,7 +266,7 @@ export const ReadTimeline = ({
       window.removeEventListener("resize", readViewport);
       document.removeEventListener("visibilitychange", readViewport);
     };
-  }, [container, canRead, workspaceId, chatId]);
+  }, [container, footer, canRead, workspaceId, chatId]);
 
   // New snapshots request a scan without cancelling a timer already armed by streaming/layout.
   useEffect(() => requestRead.current?.(), [chat, visit, latestSequence]);

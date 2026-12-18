@@ -1263,8 +1263,8 @@ export default function GatekeeperModal({
               )}
 
               {editMode?.notice && (
-                <div className="mb-4 flex items-start gap-2 rounded-lg border border-l-2 border-l-kumo-brand border-y-kumo-line border-r-kumo-line bg-kumo-base px-3 py-2 text-[12px] leading-[18px] font-normal tracking-[-0.2px] text-kumo-default">
-                  <Warning size={14} weight="fill" className="mt-0.5 shrink-0 text-kumo-brand" />
+                <div className="mb-4 flex items-start gap-2 rounded-lg border border-l-2 border-l-kumo-warning border-y-kumo-line border-r-kumo-line bg-kumo-base px-3 py-2 text-[12px] leading-[18px] font-normal tracking-[-0.2px] text-kumo-default">
+                  <Warning size={14} weight="fill" className="mt-0.5 shrink-0 text-kumo-warning" />
                   <span>{editMode.notice}</span>
                 </div>
               )}

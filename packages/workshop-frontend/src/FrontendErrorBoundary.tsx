@@ -26,7 +26,7 @@ export default class FrontendErrorBoundary extends Component<Props, State> {
       <main className="mx-auto flex min-h-full max-w-lg flex-col items-center justify-center gap-4 px-6 text-center">
         <h1 className="text-xl font-semibold">Something went wrong</h1>
         <p className="text-sm text-kumo-subtle">Reload the Workshop to start again.</p>
-        <button className="rounded-md bg-kumo-brand px-4 py-2 text-sm" onClick={() => location.reload()}>
+        <button className="rounded-md bg-kumo-brand px-4 py-2 text-sm text-kumo-inverse" onClick={() => location.reload()}>
           Reload
         </button>
       </main>
