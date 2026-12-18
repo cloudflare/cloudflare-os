@@ -101,7 +101,8 @@ export function useWorkspaceOpen({
   // The workspace `name` names: as the open session says of itself, which holds once this browser
   // has forgotten it (another tab trimmed it, or signed out), else as this browser knows.
   const workspaceOf = (name: string) =>
-    session?.target === openedBy && (name === session.workspaceId || name === session.urlId)
+    session !== undefined && session.target === openedBy &&
+    (name === session.workspaceId || name === session.urlId)
       ? session.workspaceId
       : workspaceIdOf(name)
   const renamed = named !== undefined && openedBy !== undefined && named !== openedBy &&
