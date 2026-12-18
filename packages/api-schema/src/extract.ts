@@ -970,15 +970,17 @@ function linkedComment(declarations: readonly (Node | undefined)[]): string | un
   return linked ? parts.join("\n") : undefined;
 }
 
-/** A declaration's JSDoc comments, a parameter's own and its `@param` tags' in its signature's JSDoc. */
+/**
+ * A declaration's JSDoc comments, a parameter's own and its `@param` tags' in its signature's JSDoc.
+ * Only the last JSDoc block before a declaration documents it, as the checker reads it.
+ */
 function ownComments(declaration: Node): NodeArray<JSDocComment>[] {
-  const comments = (declaration.jsDoc ?? []).flatMap((doc) => doc.comment ? [doc.comment] : []);
+  const own = declaration.jsDoc?.at(-1)?.comment;
+  const comments = own ? [own] : [];
   if (!isParameterDeclaration(declaration) || !isIdentifier(declaration.name)) return comments;
   const name = declaration.name.text;
-  for (const doc of declaration.parent.jsDoc ?? []) {
-    for (const tag of doc.tags ?? []) {
-      if (isJSDocParameterTag(tag) && tag.comment && isIdentifier(tag.name) && tag.name.text === name) comments.push(tag.comment);
-    }
+  for (const tag of declaration.parent.jsDoc?.at(-1)?.tags ?? []) {
+    if (isJSDocParameterTag(tag) && tag.comment && isIdentifier(tag.name) && tag.name.text === name) comments.push(tag.comment);
   }
   return comments;
 }

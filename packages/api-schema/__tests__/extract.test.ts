@@ -445,13 +445,17 @@ export type Config = {
     });
   });
 
-  test("links in docs as written, and a doc inherited from a base type as the checker gives it", () => {
+  test("links in docs as written, only from the block that documents, and a doc inherited from a base type as the checker gives it", () => {
     const { services, shapes } = extract(`interface Base {
   /** Closes; see {@link Api.open}. */
   close(): void;
 }
 /** Reached from {@link Config}. */
 export interface Api extends Base {
+  /**
+   * Was {@link Base}.
+   * @param id Was {@link Config}.
+   */
   /**
    * Opens {@link Config.token}, {@link Config.name | its name} or {@linkcode Base}.
    * Also {@link https://example.com the site}.
@@ -465,6 +469,8 @@ export interface Api extends Base {
 export type Config = {
   /** Matches {@link Config.name}. */
   token: string;
+  /** Was {@link Config.token}. */
+  /** The name. */
   name: string;
 };
 `);
@@ -480,6 +486,7 @@ export type Config = {
     expect(shapes.Config).toMatchObject({ doc: "Holds a {@link Config.token}." });
     expect((shapes.Config as Extract<ApiShape, { kind: "object" }>).propertyDocs).toEqual({
       token: { doc: "Matches {@link Config.name}." },
+      name: { doc: "The name." },
     });
   });
 });
