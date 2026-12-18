@@ -11322,9 +11322,14 @@ class OverseerImpl implements AgentHooks {
     let hadPendingCalls = this.hasPendingAgentCalls(chatId);
     let hadActiveOrPausedTurn = meta?.activeAgent !== undefined ||
         this.storage.activeAgents.get(chatId) !== undefined;
-    // Close a delegated lane only when it actually had unfinished work (active, paused, or queued)
-    // so lanes that already settled before Stop retain their completed outcome.
-    if (hadActiveOrPausedTurn || hadPendingCalls) {
+    // Stopping a manual `/compact` maintenance turn must abort compaction without closing an
+    // already-settled delegation or marking the completed automated task as stopped.
+    let cancellingCompaction = hadActiveOrPausedTurn &&
+        isCompactionTurn(this.storage.chats.list({ prefix: chatKeyPrefix(chatId), reverse: true }));
+    let hadTaskTurn = hadActiveOrPausedTurn && !cancellingCompaction;
+    // Close a delegated lane only when it actually had unfinished task work (active, paused, or
+    // queued) so lanes that already settled before Stop retain their completed outcome.
+    if (hadTaskTurn || hadPendingCalls) {
       this.#closeDelegatedChat(chatId);
     }
     let discardedTextCount = this.#discardPendingTextCalls(chatId);
@@ -11337,14 +11342,17 @@ class OverseerImpl implements AgentHooks {
     // restart recovery clears any busy marker left without an execution row.
     this.storage.activeAgents.delete(chatId);
     this.#resumeErrors.delete(chatId);
-    // End the turn's decision segment, so approving one of its cards later doesn't resume it. The
-    // boundary tells the model nothing: Continue reruns the turn on the same history, and a new
-    // request arrives as its own prompt.
-    let author = this.storage.chatMeta.get(chatId)?.activeAgent ?? this.#decisionWait(chatId)?.agent;
+    // End the turn's decision segment only when a turn is actually being cancelled or a decision
+    // is still pending without an already-recorded denial; an already-denied idle chat must keep
+    // its denied decision visible.
+    let pendingDecision = this.#decisionWait(chatId);
+    let author = hadTaskTurn
+        ? (this.storage.chatMeta.get(chatId)?.activeAgent ?? pendingDecision?.agent)
+        : (pendingDecision?.pending && !pendingDecision.denied ? pendingDecision.agent : undefined);
     if (author) this.addChatMessages(chatId, author, [{type: "agentNudge"}]);
     // Record an explicit stop boundary on spawned chats so getOutcome() reports "stopped" when
     // stopping an active, decision-paused, or queued-text task (without marking preserved RPCs).
-    if (hadActiveOrPausedTurn || discardedTextCount > 0) {
+    if (hadTaskTurn || discardedTextCount > 0) {
       let agentCtx = this.storage.chatContext.get(chatId);
       if (agentCtx && (agentCtx.spawnerConfig || agentCtx.delegation)) {
         let stopBoundary = author
@@ -14498,8 +14506,12 @@ class OverseerImpl implements AgentHooks {
       : { outcome: SpawnedAgentOutcome; sequence: number } {
     let hasQueuedWork = this.hasRunnablePendingAgentCalls(chatId) ||
         this.#pendingCallDrains.has(chatId);
+    let activeRecord = this.storage.activeAgents.get(chatId);
+    let compactionActive = activeRecord !== undefined &&
+        isCompactionTurn(this.storage.chats.list({ prefix: chatKeyPrefix(chatId), reverse: true }));
     return deriveSpawnedAgentOutcome(
-        this.storage, chatId, this.#decisionSummary(chatId), { afterSeq, hasQueuedWork });
+        this.storage, chatId, this.#decisionSummary(chatId),
+        { afterSeq, hasQueuedWork, compactionActive });
   }
 
   async waitForAgents(

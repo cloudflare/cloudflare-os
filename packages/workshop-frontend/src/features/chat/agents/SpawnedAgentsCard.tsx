@@ -77,12 +77,15 @@ type SpawnedAgentsCardProps = {
   heading: string;
   agents: readonly SpawnedAgentRowItem[];
   onOpenAgent?: (chatId: number) => void;
+  /** Optional predicate restricting which lane IDs remain openable (e.g. excluding deleted lanes). */
+  canOpenAgent?: (chatId: number) => boolean;
 };
 
 export const SpawnedAgentsCard = ({
   heading,
   agents,
   onOpenAgent,
+  canOpenAgent,
 }: SpawnedAgentsCardProps) => {
   if (agents.length === 0) return null;
 
@@ -100,6 +103,8 @@ export const SpawnedAgentsCard = ({
       <div className="space-y-1">
         {agents.map((agent) => {
           const badge = STATUS_BADGE[agent.status];
+          const openable = onOpenAgent !== undefined &&
+            (canOpenAgent === undefined || canOpenAgent(agent.chatId));
           const content = (
             <>
               <span className="min-w-0 flex-1 text-left">
@@ -114,14 +119,14 @@ export const SpawnedAgentsCard = ({
               </span>
               <span className="flex flex-shrink-0 items-center gap-1.5">
                 <Badge variant={badge.variant}>{badge.label}</Badge>
-                {onOpenAgent && (
+                {openable && (
                   <CaretRight size={13} weight="bold" className="text-kumo-inactive" aria-hidden="true" />
                 )}
               </span>
             </>
           );
 
-          return onOpenAgent ? (
+          return openable ? (
             <button
               key={agent.chatId}
               type="button"

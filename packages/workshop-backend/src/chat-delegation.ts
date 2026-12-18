@@ -108,7 +108,12 @@ export function deriveSpawnedAgentOutcome(
     storage: OverseerStorage,
     chatId: number,
     decision: DecisionSummary,
-    opts: { afterSeq?: number; hasQueuedWork?: boolean; ignoreActiveState?: boolean } = {})
+    opts: {
+      afterSeq?: number;
+      hasQueuedWork?: boolean;
+      ignoreActiveState?: boolean;
+      compactionActive?: boolean;
+    } = {})
     : { outcome: SpawnedAgentOutcome; sequence: number } {
   const meta = storage.chatMeta.get(chatId);
   if (!meta) {
@@ -129,12 +134,14 @@ export function deriveSpawnedAgentOutcome(
   const prefix = chatKeyPrefix(chatId);
   const firstHumanSeq = findLegacyHumanTakeoverSeq(storage, chatId);
 
-  // Fast path: an active turn or queued runnable work with no pending decision (and no prior
+  const taskActive = meta.activeAgent !== undefined && !opts.compactionActive;
+
+  // Fast path: an active task turn or queued runnable work with no pending decision (and no prior
   // pre-upgrade human message) needs no reverse log scan.
   if (!opts.ignoreActiveState &&
       firstHumanSeq === undefined &&
       !(decision && decision.pending && hasActiveRecord) &&
-      (meta.activeAgent !== undefined || opts.hasQueuedWork)) {
+      (taskActive || opts.hasQueuedWork)) {
     return { outcome: { status: "running" }, sequence: 0 };
   }
 
@@ -151,6 +158,7 @@ export function deriveSpawnedAgentOutcome(
   let repliesReverse: string[] = [];
   let lastReplySeq = -1;
   let terminalError: { message: string; code?: string } | undefined;
+  let ignoredCompactionError = false;
   let sawNewerSuccess = false;
 
   for (const msg of storage.chats.list({ prefix, reverse: true })) {
@@ -160,7 +168,7 @@ export function deriveSpawnedAgentOutcome(
     if (msg.type === "message" && msg.author.type === "agent") {
       const trimmed = msg.message.trim();
       if (trimmed !== "") {
-        if (lastReplySeq === 0) lastReplySeq = msg.sequence;
+        if (lastReplySeq < 0) lastReplySeq = msg.sequence;
         repliesReverse.push(msg.message);
       }
       if (terminalError === undefined) sawNewerSuccess = true;
@@ -168,6 +176,14 @@ export function deriveSpawnedAgentOutcome(
     } else if (msg.type === "error") {
       if (!sawNewerSuccess && terminalError === undefined) {
         terminalError = { message: msg.message, code: msg.code };
+      }
+    } else if (msg.type === "slashCommand" &&
+        msg.request.id.builtin && msg.request.id.commandId === "compact") {
+      // A manual `/compact` turn is workspace maintenance, not part of the automated task:
+      // discard any error recorded immediately after it and keep scanning for the task's outcome.
+      if (!sawNewerSuccess && terminalError !== undefined) {
+        terminalError = undefined;
+        ignoredCompactionError = true;
       }
     } else if (msg.type === "agentNudge") {
       // When lastAutomatedTaskSeq is recorded (all post-upgrade spawner tasks and delegated
@@ -227,11 +243,11 @@ export function deriveSpawnedAgentOutcome(
         sequence: lastSequence,
       };
     }
-    if (meta.activeAgent !== undefined || opts.hasQueuedWork) {
+    if (taskActive || opts.hasQueuedWork) {
       return { outcome: { status: "running" }, sequence: lastSequence };
     }
   } else if ((decision && decision.pending && hasActiveRecord) ||
-      meta.activeAgent !== undefined || opts.hasQueuedWork) {
+      taskActive || opts.hasQueuedWork) {
     // Human takeover during an active turn or decision pause freezes a terminal pre-human
     // snapshot preserving all task-scoped automated replies collected above.
     return {
@@ -283,7 +299,7 @@ export function deriveSpawnedAgentOutcome(
       sequence: lastSequence,
     };
   }
-  if (meta.lastTurnFailed) {
+  if (meta.lastTurnFailed && !ignoredCompactionError) {
     return {
       outcome: {
         status: "failed",

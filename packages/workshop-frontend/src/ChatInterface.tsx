@@ -1412,7 +1412,11 @@ export const AgentAnswer = (
 };
 
 const ToolCallDetails = memo(function ToolCallDetails(
-  { toolCall: tc, onOpenAgent }: { toolCall: AiToolCall; onOpenAgent?: (chatId: number) => void },
+  { toolCall: tc, onOpenAgent, canOpenAgent }: {
+    toolCall: AiToolCall;
+    onOpenAgent?: (chatId: number) => void;
+    canOpenAgent?: (chatId: number) => boolean;
+  },
 ) {
   return (
     <div className="space-y-2">
@@ -1445,6 +1449,7 @@ const ToolCallDetails = memo(function ToolCallDetails(
           heading="Spawned agents"
           agents={tc.output.agents.map(rowItemFromWaitOutcome)}
           onOpenAgent={onOpenAgent}
+          canOpenAgent={canOpenAgent}
         />
       ) : tc.toolName === "describeBinding" && tc.output !== undefined ? (
         // The description names the binding it describes, so the input would only repeat it.
@@ -1507,12 +1512,14 @@ const NestedToolCallRow = memo(function NestedToolCallRow({
   onToggle,
   outputOf,
   onOpenAgent,
+  canOpenAgent,
 }: {
   toolCall: AiToolCall;
   open: boolean;
   onToggle: (key: string) => void;
   outputOf?: ToolOutputResolver;
   onOpenAgent?: (chatId: number) => void;
+  canOpenAgent?: (chatId: number) => boolean;
 }) {
   const key = `call-${tc.toolCallId}`;
   const summary = getToolCallSummary(tc, outputOf);
@@ -1546,7 +1553,7 @@ const NestedToolCallRow = memo(function NestedToolCallRow({
       </button>
       {open && (
         <div className="themed-surface-inset ml-8 mt-1 space-y-3 rounded-2xl border border-kumo-line/70 bg-kumo-elevated/45 p-3">
-          <ToolCallDetails toolCall={tc} onOpenAgent={onOpenAgent} />
+          <ToolCallDetails toolCall={tc} onOpenAgent={onOpenAgent} canOpenAgent={canOpenAgent} />
         </div>
       )}
     </div>
@@ -1622,6 +1629,7 @@ const ToolGroupRow = memo(function ToolGroupRow({
   onFooterRevert,
   outputOf,
   onOpenAgent,
+  canOpenAgent,
 }: {
   group: ToolCallGroup;
   open: boolean;
@@ -1635,6 +1643,7 @@ const ToolGroupRow = memo(function ToolGroupRow({
   onFooterRevert?: (sequence: number) => void;
   outputOf?: ToolOutputResolver;
   onOpenAgent?: (chatId: number) => void;
+  canOpenAgent?: (chatId: number) => boolean;
 }) {
   const footerLabel = footerChangeSequence !== undefined
     ? getDiscardLabel(footerIsTrailing, footerCreatedWorkpieces)
@@ -1674,7 +1683,7 @@ const ToolGroupRow = memo(function ToolGroupRow({
       {open && (
         group.calls.length === 1 && group.observations.length === 0 ? (
           <div className="themed-surface-inset ml-8 mt-1 space-y-3 rounded-2xl border border-kumo-line/70 bg-kumo-elevated/45 p-3">
-            <ToolCallDetails toolCall={group.calls[0]} onOpenAgent={onOpenAgent} />
+            <ToolCallDetails toolCall={group.calls[0]} onOpenAgent={onOpenAgent} canOpenAgent={canOpenAgent} />
           </div>
         ) : group.calls.length === 0 && group.observations.length === 1 ? (
           <div className="themed-surface-inset ml-8 mt-1 space-y-3 rounded-2xl border border-kumo-line/70 bg-kumo-elevated/45 p-3">
@@ -1692,6 +1701,7 @@ const ToolGroupRow = memo(function ToolGroupRow({
                   onToggle={onToggle}
                   outputOf={outputOf}
                   onOpenAgent={onOpenAgent}
+                  canOpenAgent={canOpenAgent}
                 />
               );
             })}
@@ -6748,6 +6758,7 @@ function ChatInterface({
                                   <ToolGroupRow
                                     outputOf={resolveToolOutput}
                                     onOpenAgent={onNavigateToChat}
+                                    canOpenAgent={id => chatList.some(c => c.id === id)}
                                     key={group.key}
                                     group={group}
                                     open={expandedToolCalls.has(group.key)}
