@@ -432,4 +432,103 @@ describe("recording a shared open", () => {
     await vi.waitFor(() => expect(calls).toHaveLength(2));
     expect(calls.map(([kind, , , role]) => [kind, role])).toEqual([["resync", undefined], ["role", null]]);
   });
+
+  // A User DO reset during admission leaves the stub admission went through broken (admission
+  // itself retried on a fresh one); the open is still recorded, in the collaborator's User DO, and
+  // the listing caught up.
+  it("records the open when admission broke the collaborator's User DO stub", async () => {
+    let access: CollaboratorAccess = { role: "use", gadgetIds: [] };
+    let broken = new Set<unknown>();
+    // The User DO of each stub that recorded the open.
+    let recordedIn: string[] = [];
+    let resync = vi.fn();
+    let user = (id: string) => {
+      let stub = {
+        id,
+        whoami: async () => ({ type: "user", id: OWNER, name: "Owner" }),
+        recordSharedWorkspaceOpen: async () => {
+          if (broken.has(stub)) throw new Error("This script has been upgraded.");
+          recordedIn.push(id);
+        },
+      };
+      return stub;
+    };
+    using _client = await openFakeOverseer({}, { role: "use", access, userId: VIEWER_USER, impl: {
+      authorizeCollaborator: async (_profileId: string, clientUser: unknown) => {
+        broken.add(clientUser);
+        return access;
+      },
+      resyncListingTo: resync,
+      users: { idFromString: (id: string) => id, get: user },
+    } }) as unknown as Disposable;
+
+    await vi.waitFor(() => expect(resync).toHaveBeenCalledOnce());
+    expect(recordedIn).toEqual([VIEWER_USER]);
+  });
+
+  // A reset of the owner's User DO with the owner's profile lookup in flight leaves that stub broken
+  // for good; the lookup is asked again of a fresh one, and the open recorded.
+  it("records the open when a reset cut off the owner's profile lookup", async () => {
+    let access: CollaboratorAccess = { role: "use", gadgetIds: [] };
+    let ownerUser = "owner-id";
+    let broken: object | undefined;
+    let recordedIn: string[] = [];
+    let resync = vi.fn();
+    let user = (id: string) => {
+      let stub = {
+        id,
+        whoami: async () => {
+          if (id === ownerUser) {
+            broken ??= stub;
+            if (broken === stub) {
+              throw Object.assign(new Error("This script has been upgraded."), { retryable: true });
+            }
+          }
+          return { type: "user", id: OWNER, name: "Owner" };
+        },
+        recordSharedWorkspaceOpen: async () => { recordedIn.push(id); },
+      };
+      return stub;
+    };
+    using _client = await openFakeOverseer({}, {
+      role: "use", access, ownerId: ownerUser, userId: VIEWER_USER, impl: {
+        resyncListingTo: resync,
+        users: { idFromString: (id: string) => id, get: user },
+      },
+    }) as unknown as Disposable;
+
+    await vi.waitFor(() => expect(resync).toHaveBeenCalledOnce());
+    expect(recordedIn).toEqual([VIEWER_USER]);
+  });
+
+  // An open of an instance only collaborators have opened looks the owner's profile up for the
+  // sharing manager first; a reset there leaves that stub broken for good, and the lookup is asked
+  // again of a fresh one rather than refuse the open.
+  it("resolves the owner's profile for a cold sharing manager after a reset", () =>
+      withImpl(async impl => {
+    impl.ownerProfileId = undefined;
+    impl.ownerId = "owner-user";
+    let broken: object | undefined;
+    impl.users = {
+      idFromString: (id: string) => id,
+      get: (id: string) => {
+        let stub = {
+          id,
+          whoami: async () => {
+            broken ??= stub;
+            if (broken === stub) {
+              throw Object.assign(new Error("This script has been upgraded."), { retryable: true });
+            }
+            return { type: "user", id: OWNER, name: "Owner" };
+          },
+        };
+        return stub;
+      },
+    } as unknown as ObserverImpl["users"];
+
+    let sharing = await impl.getSharingManager();
+
+    expect(impl.ownerProfileId).toBe(OWNER);
+    expect(sharing.getEffectiveAccess(OWNER)).toEqual({ role: "build" });
+  }));
 });
