@@ -71,18 +71,22 @@ export const useApproveCreation = (workspaceId: string) => {
     // One queued before stable type ids names its kind by its pattern alone.
     const resourceTypeId = spec.resourceTypeId ?? spec.typeUrlPattern
     const known = latest.current
+    if (known.status === 'loading') throw new Error('Your connections are still loading. Try again in a moment.')
+    if (known.status === 'failed') throw new Error(known.message)
     // What is offered rather than what is listed, which leaves out one the deployment adds for
     // everyone; else, for one no longer offered, what an account of it still says of it.
-    const service = known.status === 'ready' ? known.services.find(({ id }) => id === vendorId) : undefined
-    const held = known.status === 'ready' ? known.connections.find((each) => each.kind === 'account' && each.vendorId === vendorId) : undefined
+    const service = known.services.find(({ id }) => id === vendorId)
+    const held = known.connections.find((each) => each.kind === 'account' && each.vendorId === vendorId)
     const vendor = service?.description ?? held?.vendor
-    if (known.status !== 'ready' || !vendor) throw new Error('This service isn’t offered here anymore.')
+    if (!vendor) throw new Error('This service isn’t offered here anymore.')
     const kind = creationKindOf(service?.supportedResources ?? held?.resources ?? [], resourceTypeId)
     const accounts = known.connections.flatMap((each) => (each.kind === 'account' ? [each.account] : []))
     // Where it goes is the user's to choose, in a form of the service's, so that is always asked.
-    // Otherwise one added as it is has nothing to ask: it is made in its one account.
+    // Otherwise one added as it is has nothing to ask: it is made in its one account, the one
+    // listed, else the one added for everyone, or added now.
     if (vendor.autoProvisionsAccount && !kind?.creationConfigurator) {
-      return approve(action.actionId, { accountId: (await ambientAccountOf(api, vendorId)).id })
+      const listed = held?.kind === 'account' ? held.account.id : undefined
+      return approve(action.actionId, { accountId: listed ?? (await ambientAccountOf(api, vendorId)).id })
     }
     const accountId = kind?.creationConfigurator ? undefined : creationAccountOf(accounts, vendorId, resourceTypeId)
     if (accountId !== undefined) return approve(action.actionId, { accountId })
