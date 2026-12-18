@@ -941,7 +941,9 @@ restore:
   first, as a member would turn it off (`disableHook()`), and the rollback is refused while one
   cannot be. From the moment it begins, no hook is recorded as on (`enableHookRecord()`, which
   turns it off again at its service): one turned on meanwhile would be missed. That lasts until
-  the restart, or until the rollback is refused.
+  the restart, or until the rollback is refused. One rollback runs at a time: a second, made
+  while the first is under way, is refused once recorded, so that only the rollback that
+  holds hooks off can let them be recorded as on again.
 - **It brings back no grant.** A rollback puts each grant the workspace stores back as it stood
   at the instant restored: one revoked since comes back unrevoked, and nothing the workspace
   stores can say so, after one rollback or after several (a second, into a stretch the first
@@ -967,8 +969,11 @@ restore:
   rollback brings back would never be tracked again. What is dropped is each chat's read
   positions, its place among the account's recent chats, the user's mute of it and the fence of
   a deleted one, with the notifications queued for them: what was unread before the rollback
-  reads as read, and a muted chat is unmuted. Each call is bounded as fan-out's are, and the
-  rollback is refused while an account does not take it.
+  reads as read, and a muted chat is unmuted. A notification still being delivered is of a
+  message about to be discarded, so the account also ends what it began under the listing, as
+  it does when a listing is removed: a delivery that returns later checks nothing into a chat
+  tracked afresh. Each call is bounded as fan-out's are, and the rollback is refused while an
+  account does not take it.
 
 The platform resolves the instant before anything is changed, so that one it cannot restore
 changes nothing, and the restore is asked for last. From the accounts through the restart it is
@@ -1002,13 +1007,17 @@ everything else since `to`.
   stub to a gadget or to a connection, a worktree's replica handle, a spawned agent and its
   callback stub), and a handle is refused when its target's id has been given to something else
   (`madeFor()`). A hook has one of its own (`BoundHookRecord.binding`), which the initiator its
-  service fires it through carries and `startHook()` checks. A handle that carries no identity
-  is taken on its id: it was made before handles carried one, or by an older build after a
-  deployment was rolled back, and refusing it would break it for good. So a rollback to an
-  instant before this was released, possible for the 30 days after, can leave such a handle
-  naming something newer. A gadget's worker is loaded under a key that names the workspace's
-  instance, which a rollback replaces, so no worker loaded for a revision that is gone answers
-  for one that takes its number.
+  service fires it through carries and `startHook()` checks. A gadget's stub minted on a chat's
+  branch carries that chat's identity too, and runs main once the id is another chat's, as it
+  does once the chat is deleted. A handle that carries no identity was made before handles
+  carried one, for a target that has none, and reaches only such a target: what was allocated
+  before ids had an identity, and nothing allocated since. So a rollback to an instant before
+  this was released discards what was made since without leaving its handles anything to
+  reach. The cost is a handle made by an older build, after a deployment is rolled back, for
+  something allocated under this one: it stops restoring once this build runs again. A
+  gadget's worker is loaded under a key that names the workspace's instance, which a rollback
+  replaces, so no worker loaded for a revision that is gone answers for one that takes its
+  number.
 - **A hook's registration at its service.** Turning a hook off or removing it tells its service,
   which no rollback reaches. A hook that was on at `to` and turned off since is on again in the
   workspace's records while its service no longer fires it, and turning it on is a no-op for a

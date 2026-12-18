@@ -2105,6 +2105,29 @@ describe("source authorization and removal", () => {
     expect(tracked).not.toHaveProperty("deleted");
   });
 
+  it("commits nothing from a delivery in flight once a workspace about to be rolled back has its unread state forgotten", async () => {
+    const fixture = await setup(); const {workspaceId} = fixture;
+    // While an alert for a message the rollback discards is being delivered: the reset, and the
+    // chat back as it was earlier, tracked afresh before that delivery returns.
+    using publish = vi.spyOn(UserDurableObject.prototype, "publishNotification").mockResolvedValue(undefined)
+      .mockImplementationOnce(async function (this: UserDurableObject) {
+        await this.forgetWorkspaceUnread(workspaceId);
+        await this.messageArrived(workspaceId, 1, progress(4));
+      });
+    await fixture.user.messageArrived(workspaceId, 1, {...progress(9), notifications: [event(9)]});
+    await vi.waitFor(() => expect(publish.mock.settledResults[0]?.type).toBe("fulfilled"));
+
+    // Its sequence is not checked into the fresh cursor, which would count every alert of the
+    // restored chat up to it as sent.
+    const tracked = await cursor(fixture);
+    expect(tracked).toMatchObject({latestVisibleSequence: 4, notifiedThroughSequence: 3});
+    expect(tracked).not.toHaveProperty("notifiedEventIds");
+    const next = event(5);
+    await fixture.user.messageArrived(workspaceId, 1, {...progress(5), notifications: [next]});
+    await drained(fixture);
+    expect(publish.mock.calls.at(-1)![0]).toMatchObject({id: next.id});
+  });
+
   it("records a rollback of a workspace the user owns, and of no other", async () => {
     const fixture = await setup(); const {reader} = await addReader(fixture);
     expect(await fixture.user.workspaceRolledBackAt(fixture.workspaceId)).toBeNull();

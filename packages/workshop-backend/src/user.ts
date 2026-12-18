@@ -1299,9 +1299,17 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * everything held of its chats, since the chat ids and sequences it follows are about to go
    * back. That is each chat's read positions, its place among the recent chats, the user's mute
    * of it and the tombstone of a deleted one, with the notifications queued for them. The listing
-   * is kept, and each chat is tracked afresh from what the workspace next sends of it.
+   * is kept, and each chat is tracked afresh from what the workspace next sends of it. A delivery
+   * in flight is of a message about to be discarded, so the listing's lifetime ends here as it
+   * does when the listing is removed: what was begun under it commits nothing to a chat tracked
+   * afresh (see #processChat()).
    */
   async forgetWorkspaceUnread(workspaceId: string): Promise<void> {
+    let admission = this.#unreadWorkspaces.get(workspaceId);
+    if (admission) {
+      admission.abort();
+      this.#unreadWorkspaces.set(workspaceId, new AbortController());
+    }
     this.#forgetUnreadWorkspace(workspaceId);
     await this.#armExpirySweep();
   }

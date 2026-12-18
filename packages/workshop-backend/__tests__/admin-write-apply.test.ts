@@ -766,6 +766,30 @@ describe("a rollback", () => {
         .toThrow("The connection or hook was removed while the hook was being enabled.");
   }));
 
+  it("admits no second rollback while one is under way, so that none but its own refusal lets " +
+      "a hook be recorded as on", () => withWorkspace(async ws => {
+    madeHoursAgo(ws, 48);
+    putHook(ws, 1, true, 30);
+    putHook(ws, 2, false, 30);
+    let events = recordRollback(ws);
+    let enabled = { ...ws.impl.storage.boundHooks.get(2), controller: { disable: async () => {} } };
+    let refusals: unknown[] = [];
+    // While the first turns a hook off: a second rollback, and then a member's enable.
+    vi.spyOn(ws.impl, "disableHook").mockImplementation(async () => {
+      await rollback(ws).catch(err => refusals.push(err));
+      try { ws.impl.enableHookRecord(enabled); } catch (err) { refusals.push(err); }
+    });
+
+    await rollback(ws);
+
+    expect(refusals).toStrictEqual([
+      new Error("This workspace is already being rolled back."),
+      new Error("The workspace is restarting. Try again in a moment."),
+    ]);
+    // The second asked the platform nothing, and the first ran once through.
+    expect(events.map(([step]) => step)).toStrictEqual(STEPS);
+  }));
+
   it("does not restart when the platform refuses the restore", () => withWorkspace(async ws => {
     madeHoursAgo(ws, 48);
     let events = recordRollback(ws, "restore");

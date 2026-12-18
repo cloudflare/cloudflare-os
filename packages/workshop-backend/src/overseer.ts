@@ -2929,9 +2929,10 @@ class OverseerImpl implements AgentHooks {
   }
 
   // Whether a handle that carries `identity` was made for what `id` names now. One that carries
-  // none is from before handles carried one, or from an older build, and is taken on its id.
+  // none, from before handles carried one, was made for a target that has none: it reaches what
+  // was allocated before ids had an identity, and nothing allocated since.
   madeFor(kind: "workpiece" | "chat", id: number, identity: string | undefined): boolean {
-    return identity === undefined || identity === this.identityOf(kind, id);
+    return identity === this.identityOf(kind, id);
   }
 
   // Resolve an optional gadget reference: absent means the workspace's default gadget. Throws if
@@ -3653,8 +3654,8 @@ class OverseerImpl implements AgentHooks {
   // requireLiveHook).
   enableHookRecord(record: BoundHookRecord): void {
     let current = this.storage.boundHooks.get(record.id);
-    // A rollback that has begun turning hooks off (see scheduleRollback()) has looked at this one
-    // while it was off, so recording it as on now would leave it on at its service alone once the
+    // A rollback under way (see scheduleRollback()) has looked at this one while it was off, or
+    // is about to, so recording it as on now could leave it on at its service alone once the
     // workspace is restored: it is refused the same way, registered there or not.
     if (!current || !this.storage.gatekeepers.get(current.gatekeeperId) || this.#rollingBack) {
       this.ctx.waitUntil(record.controller.disable().catch(error => {
@@ -6759,7 +6760,10 @@ class OverseerImpl implements AgentHooks {
     let params: OverseerRestoreParams =
         {type: "gadget", gadgetId, identity: this.identityOf("workpiece", gadgetId)};
     chatId = this.#resolveGadgetChatId(gadgetId, chatId);
-    if (chatId !== undefined) params.chatId = chatId;
+    if (chatId !== undefined) {
+      params.chatId = chatId;
+      params.chatIdentity = this.identityOf("chat", chatId);
+    }
     return await this.ctx.restore(params);  // validates the gadget exists, in [restore]()
   }
 
@@ -9949,11 +9953,14 @@ class OverseerImpl implements AgentHooks {
   // the object.
   async scheduleRollback(to: Date): Promise<void> {
     this.#rollbackOwner(to);
-    let bookmark = await this.ctx.storage.getBookmarkForTime(to);
+    // One at a time, claimed before anything is awaited: a second would work from its own list
+    // of hooks, and its refusal would let hooks be recorded as on again under the first.
+    if (this.#rollingBack) throw new Error("This workspace is already being rolled back.");
     // From here no hook is recorded as on (see enableHookRecord()): one turned on while the
     // others are being turned off would be missed, and left on at its service alone.
     this.#rollingBack = true;
     try {
+      let bookmark = await this.ctx.storage.getBookmarkForTime(to);
       for (let hook of Array.from(this.storage.boundHooks.list())) {
         let action = this.storage.actions.get(hook.actionId);
         // On at `to` only if it was last turned on by then. A time that is not known counts as
@@ -10009,8 +10016,8 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  // Whether a rollback has begun turning hooks off (see scheduleRollback()). In memory only: it
-  // ends with the instance, or with the rollback's refusal.
+  // Whether a rollback is under way (see scheduleRollback()), which admits no other and records
+  // no hook as on. In memory only: it ends with the instance, or with the rollback's refusal.
   #rollingBack = false;
 
   // The owner of a workspace that can be rolled back to `to`: refuses one that is deleted, and
@@ -14900,8 +14907,11 @@ class OverseerImpl implements AgentHooks {
         if (!this.madeFor("workpiece", gadgetId, params.identity)) {
           throw new Error(`No such gadget: ${gadgetId}`);
         }
-        return this.#getGadgetFacetRaw(
-            gadgetId, this.#resolveGadgetChatId(gadgetId, params.chatId));
+        // The chat the stub was minted on may be gone and another have its id, which is no
+        // more its branch than a deleted chat's: main.
+        let chatId = params.chatId !== undefined &&
+            this.madeFor("chat", params.chatId, params.chatIdentity) ? params.chatId : undefined;
+        return this.#getGadgetFacetRaw(gadgetId, this.#resolveGadgetChatId(gadgetId, chatId));
       }
 
       case "gatekeeper":
@@ -14931,7 +14941,7 @@ class OverseerImpl implements AgentHooks {
 
 // Every kind carries the identity its target was allocated with (see OverseerImpl.identityOf()),
 // a chat's in its SpawnedAgentRef and a workpiece's as `identity`; absent for a target that has
-// none, and on params persisted before they carried one.
+// none, and on params persisted before they carried one, which reach only such a target.
 type OverseerRestoreParams = {identity?: string} & ({
   // A WorktreeReplicator (see getWorktreeReplicator).
   type: "worktreeReplicator"; worktreeId: number;
@@ -14954,6 +14964,11 @@ type OverseerRestoreParams = {identity?: string} & ({
   // TODO: Resolve to main for good once the changes the stub was minted under are accepted. A
   //   chat that stays forked, or is changed again, takes a live hook's callback back with it.
   chatId?: number;
+
+  // The identity `chatId` was allocated with (see OverseerImpl.identityOf()): absent without it,
+  // and for a chat that has none. A chat that has since taken the id is not the one the stub was
+  // minted on, so the params resolve to main, as once the chat is deleted.
+  chatIdentity?: string;
 
   // A hack: If present, and if the code injection table currently contains this ID, then
   // instead of returning the gadget stub, [restore]() loads a dynamic worker.
@@ -15759,12 +15774,13 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    * `binding` is the identity that initiator carries: the hook's own (BoundHookRecord.binding),
    * or none for an initiator made before they carried one. An initiator is held outside this
    * object and outlives whatever it stores, a rollback included, after which its hook's id may
-   * be another hook's: one that carries an identity reaches only the hook it was made for.
+   * be another hook's: it reaches only the hook it was made for, and one that carries no
+   * identity only a hook that has none.
    */
   async startHook(hookId: number, binding?: string): Promise<{
     callback: NativeRpcStub<RpcTarget>, approvalQueue: ApprovalQueue, branch: BranchView
   }> {
-    let record = requireLiveHook(this.impl, hookId, binding);
+    let record = requireLiveHook(this.impl, hookId, {binding});
 
     // The admin connection, which has no vendor, fires under ADMIN_CONNECTION_ID: the id the
     // deployment turns it off by.
@@ -15783,7 +15799,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     // Re-read after the await: the KV read leaves the input gate open, so a disable/delete may
     // have landed while it was in flight, and issuing from the captured record would hand out a
     // firing on a dead hook (the enableHookRecord/disableHook idiom).
-    record = requireLiveHook(this.impl, hookId, binding);
+    record = requireLiveHook(this.impl, hookId, {binding});
 
     // Both returned capabilities revalidate the hook per call rather than trusting this moment:
     // they are held outside this DO (even across resets -- the stored callback is a persistent
@@ -19705,14 +19721,15 @@ function sessionConnectionGone(impl: OverseerImpl, gatekeeperId: number): boolea
 // the widening that scheduled a restart, and a shrink-then-rewiden leaves stale firings pointing
 // at a connection pending re-verification (see #gatekeepersPendingRestart).
 //
-// A caller that names the identity its hook was bound with (startHook(), for the initiator a
-// service holds) is refused a hook bound with another: the hook it was made for is gone, and
-// this one has taken its id (see BoundHookRecord.binding). One that names none is taken on the
-// id: an initiator from before they carried one, or from an older build, and the capabilities a
-// firing is handed, which die with the instance that issued them.
-function requireLiveHook(impl: OverseerImpl, hookId: number, binding?: string): BoundHookRecord {
+// An initiator a service holds (startHook()) is refused a hook bound with another identity than
+// the one it carries: the hook it was made for is gone, and this one has taken its id (see
+// BoundHookRecord.binding). One that carries none, from before they carried one, was made for a
+// hook that has none. The capabilities a firing is handed name no initiator: they die with the
+// instance that issued them.
+function requireLiveHook(impl: OverseerImpl, hookId: number,
+    initiator?: Pick<GatekeeperHookLoopbackProps, "binding">): BoundHookRecord {
   let record = impl.storage.boundHooks.get(hookId);
-  if (!record?.enabled || (binding !== undefined && record.binding !== binding)) {
+  if (!record?.enabled || (initiator && record.binding !== initiator.binding)) {
     throw new Error("Hook has been deleted or disabled.");
   }
   impl.assertGatekeeperUsable(record.gatekeeperId);

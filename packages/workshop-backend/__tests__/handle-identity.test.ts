@@ -1,8 +1,9 @@
 // The identity each workpiece and chat is allocated with (OverseerImpl.identityOf()), and what a
-// persistent handle that carries one is refused: a target that has taken its target's id, as
-// after a rollback, which puts the id counters back.
+// persistent handle is refused: a target that has taken its target's id, as after a rollback,
+// which puts the id counters back. A handle from before they carried an identity reaches only a
+// target from before ids had one.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import type { OverseerDurableObject } from "../src/overseer.js";
@@ -47,8 +48,19 @@ describe("an id's identity", () => {
 
     expect(impl.identityOf("workpiece", id)).not.toBe(first);
     expect(impl.madeFor("workpiece", id, first)).toBe(false);
-    // A handle that carries none, from before they carried one, is taken on its id.
+  }));
+
+  it("is matched by a handle that carries none only while the id has none", () => within(impl => {
+    let id = impl.storage.nextGatekeeperId.get();
+    // Allocated before ids had an identity, and named by a handle from before they carried one.
+    impl.storage.nextGatekeeperId.put(id + 1);
     expect(impl.madeFor("workpiece", id, undefined)).toBe(true);
+    expect(impl.madeFor("workpiece", id, crypto.randomUUID())).toBe(false);
+
+    // A rollback discarded it, and the id is given out again, with an identity now.
+    reallocate(impl, id);
+
+    expect(impl.madeFor("workpiece", id, undefined)).toBe(false);
   }));
 });
 
@@ -63,10 +75,58 @@ describe("a persistent handle whose target's id was given out again", () => {
     let kept = { type: "gadget", gadgetId, identity: impl.identityOf("workpiece", gadgetId) };
     expect(() => impl.restore(kept)).not.toThrow();
 
+    // Nor does a handle that carries no identity: this gadget's id was allocated with one.
+    let untagged = { type: "gadget", gadgetId };
+    expect(() => impl.restore(untagged)).toThrow(`No such gadget: ${gadgetId}`);
+
     reallocate(impl, gadgetId);
 
     expect(() => impl.restore(kept)).toThrow(`No such gadget: ${gadgetId}`);
-    expect(() => impl.restore({ type: "gadget", gadgetId })).not.toThrow();
+    expect(() => impl.restore(untagged)).toThrow(`No such gadget: ${gadgetId}`);
+  }));
+
+  it("restores a gadget from before ids had an identity by a handle from before they carried " +
+      "one, until the id is given out again", () => within(impl => {
+    let gadgetId = impl.storage.nextGatekeeperId.get();
+    impl.storage.nextGatekeeperId.put(gadgetId + 1);
+    impl.storage.gadgets.put({
+      type: "gadget", id: gadgetId, title: "Notes", created: new Date(0), bindingName: "NOTES",
+      bindings: {},
+    });
+    let untagged = { type: "gadget", gadgetId };
+    expect(() => impl.restore(untagged)).not.toThrow();
+
+    reallocate(impl, gadgetId);
+
+    expect(() => impl.restore(untagged)).toThrow(`No such gadget: ${gadgetId}`);
+  }));
+
+  it("runs main, as for a deleted chat, when the chat a gadget's stub was minted on has given " +
+      "its id to another", () => within(impl => {
+    let gadgetId = impl.allocateWorkpieceId();
+    impl.storage.gadgets.put({
+      type: "gadget", id: gadgetId, title: "Notes", created: new Date(0), bindingName: "NOTES",
+      bindings: {},
+    });
+    let chatId = impl.nextChatId();
+    impl.storage.chatMeta.put(
+        { id: chatId, title: "Draft", mode: "auto", started: new Date(0), lastActive: new Date(0) });
+    // Whatever chat has the id proposes changes to the gadget: only whose id it is decides.
+    let branches = vi.spyOn(impl, "branchGadgetIds").mockReturnValue([gadgetId]);
+    let kept = {
+      type: "gadget", gadgetId, identity: impl.identityOf("workpiece", gadgetId),
+      chatId, chatIdentity: impl.identityOf("chat", chatId),
+    };
+    impl.restore(kept);
+    expect(branches).toHaveBeenCalledWith(chatId, expect.objectContaining({ title: "Draft" }));
+
+    // A rollback discarded that chat, and another has been given its id.
+    impl.storage.nextChatId.put(chatId);
+    expect(impl.nextChatId()).toBe(chatId);
+    branches.mockClear();
+
+    expect(() => impl.restore(kept)).not.toThrow();
+    expect(branches).not.toHaveBeenCalled();
   }));
 
   it("does not restore to the connection that has it now", () => within(impl => {

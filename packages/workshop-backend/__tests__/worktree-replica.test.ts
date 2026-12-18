@@ -113,7 +113,11 @@ describe("mounted worktree Git fetches", () => {
     // A rollback discarded that worktree, and another has been given its id.
     impl.storage.identities.put({key: `workpiece:${id}`, identity: crypto.randomUUID()});
     expect(() => impl.restore(kept)).toThrow(`No such worktree: ${id}`);
-    // A handle that carries no identity, from before they carried one, is taken on the id.
+    // Nor does a handle that carries no identity, from before they carried one: the worktree
+    // it was made for had none.
+    expect(() => impl.restore({type: "worktreeReplicator", worktreeId: id}))
+        .toThrow(`No such worktree: ${id}`);
+    impl.storage.identities.delete(`workpiece:${id}`);
     expect(() => impl.restore({type: "worktreeReplicator", worktreeId: id})).not.toThrow();
   }));
 
