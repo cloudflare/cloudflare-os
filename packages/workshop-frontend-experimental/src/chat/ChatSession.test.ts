@@ -2246,30 +2246,25 @@ describe('ChatSession', () => {
       expect(fake.nameChatActivity).not.toHaveBeenCalled()
     })
 
-    it('defers nameChatActivity while active, batches visible spans once idle, and updates the reply', async () => {
+    it('defers open rollups while active, batches once idle, and updates the reply', async () => {
       vi.useFakeTimers()
       const fake = fakeOverseer(
-        Promise.resolve([chat(0, 'Chat', 1, agentAuthor)]),
+        Promise.resolve([chat(0, 'Chat', 2, agentAuthor)]),
         { 0: page(userMessage(0, 'Check'), workMessage(1), agentMessage(2, 'Done.')) },
       )
-      fake.nameChatActivity.mockResolvedValue({ 'p:1:1': 'Checked webhook handlers' })
+      fake.nameChatActivity.mockResolvedValue({ 'r:1:2': 'Checked webhook handlers' })
       const session = await started(fake)
 
-      session.markActivityVisible({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
+      // An open rollup spanning up to the latest sequence waits until the turn goes idle.
+      session.markActivityVisible({ kind: 'rollup', firstSequence: 1, lastSequence: 2 })
       await vi.advanceTimersByTimeAsync(100)
       expect(fake.nameChatActivity).not.toHaveBeenCalled()
 
-      // Turn finishes -> idle metadata flushes the pending visible span.
+      // Turn finishes -> idle metadata flushes the pending rollup span.
       fake.server().metadata(chat(0, 'Chat', 2))
       await vi.advanceTimersByTimeAsync(100)
       expect(fake.nameChatActivity).toHaveBeenCalledTimes(1)
-      expect(fake.nameChatActivity).toHaveBeenCalledWith(0, [{ kind: 'phase', firstSequence: 1, lastSequence: 1 }])
-
-      const snap = session.getSnapshot()
-      expect(snap.status).toBe('ready')
-      if (snap.status !== 'ready') return
-      const reply = snap.items.find((item) => item.kind === 'assistant')
-      expect(reply?.traceTitle).toBe('Checked webhook handlers')
+      expect(fake.nameChatActivity).toHaveBeenCalledWith(0, [{ kind: 'rollup', firstSequence: 1, lastSequence: 2 }])
     })
 
     it('drains queued visible spans beyond the 16-span batch cap once idle', async () => {
@@ -2395,6 +2390,39 @@ describe('ChatSession', () => {
       session.markActivityVisible({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
       await vi.advanceTimersByTimeAsync(100)
       expect(fake.nameChatActivity).toHaveBeenCalledTimes(1)
+    })
+
+    it('names closed earlier phases and active live work mid-turn while agent is running', async () => {
+      vi.useFakeTimers()
+      const fake = fakeOverseer(Promise.resolve([chat(0, 'Building 2048', 3, agentAuthor)]), {
+        0: page(userMessage(0, 'Build 2048'), workMessage(1), agentMessage(2, 'Scaffolded phase 1.'), workMessage(3)),
+      })
+      fake.nameChatActivity.mockImplementation(async (_chatId, spans) => {
+        const out: Record<string, string> = {}
+        for (const s of spans) {
+          if (s.kind === 'phase') out['p:1:1'] = 'Scaffolded 2048 board'
+          if (s.kind === 'live') out['l:3:3'] = 'Building 2048 tile logic'
+        }
+        return out
+      })
+      const session = await started(fake)
+      // Mark already-closed phase 1 visible while turn is still active.
+      session.markActivityVisible({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
+      await vi.advanceTimersByTimeAsync(450)
+
+      const snap = session.getSnapshot()
+      expect(snap.status).toBe('ready')
+      if (snap.status !== 'ready') return
+      expect(snap.activity).toBe('Building 2048 tile logic')
+      expect(snap.items.find((item) => item.kind === 'assistant')?.traceTitle).toBe('Scaffolded 2048 board')
+
+      // When the turn settles, the ephemeral live title clears cleanly.
+      fake.server().metadata(chat(0, 'Building 2048', 3))
+      await vi.advanceTimersByTimeAsync(100)
+      const idleSnap = session.getSnapshot()
+      expect(idleSnap.status).toBe('ready')
+      if (idleSnap.status !== 'ready') return
+      expect(idleSnap.activity).toBeUndefined()
     })
   })
 

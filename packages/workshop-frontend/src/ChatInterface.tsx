@@ -3134,24 +3134,6 @@ function ChatInterface({
     },
     [forceUpdate],
   );
-  const { markSpanVisible } = useActivityTitles({
-    overseer,
-    chatId: selectedChatId,
-    isAgentActive,
-    hasAuthoritativeMeta: currentChatMetadata !== null && currentChatMetadata !== undefined,
-    historyLoaded: currentHistoryLoaded,
-    titlesForChat: currentActivityTitles,
-    onTitlesReceived: handleActivityTitlesReceived,
-  });
-  const activityTitlePropsFor = (span: ChatActivitySpan, eligible: boolean) => {
-    const spanKey = activityTitleKey(span);
-    const modelTitle = currentActivityTitles?.get(spanKey);
-    return {
-      modelTitle,
-      seenKey: spanKey,
-      onSeen: eligible && !modelTitle ? () => markSpanVisible(span) : undefined,
-    };
-  };
   const displayEntries = useMemo(
     () =>
       // Hide agent checkpoints; surface them as turn-level discard actions. User-saved
@@ -3173,6 +3155,35 @@ function ChatInterface({
      streamingKey, streamingAuthor, streamingText, streamingReasoning, streamingEmbeds,
      isAgentActive, hasProvisionalToolCalls],
   );
+  const latestCommittedSequence = currentMessages.at(-1)?.sequence;
+  const trailingLiveWork = isAgentActive ? displayEntries.at(-1) : undefined;
+  const activeLiveWorkSpan: ChatActivitySpan | undefined =
+    trailingLiveWork?.type === "workRun" && trailingLiveWork.workSummary && trailingLiveWork.workSummary.workCount > 0
+      ? { kind: "live", firstSequence: trailingLiveWork.firstSequence, lastSequence: trailingLiveWork.lastWorkSequence }
+      : undefined;
+  const activeLiveWorkCount =
+    trailingLiveWork?.type === "workRun" ? (trailingLiveWork.workSummary?.workCount ?? 0) : 0;
+  const { markSpanVisible, liveActivityTitle } = useActivityTitles({
+    overseer,
+    chatId: selectedChatId,
+    isAgentActive,
+    hasAuthoritativeMeta: currentChatMetadata !== null && currentChatMetadata !== undefined,
+    historyLoaded: currentHistoryLoaded,
+    latestCommittedSequence,
+    liveWorkSpan: activeLiveWorkSpan,
+    liveWorkCount: activeLiveWorkCount,
+    titlesForChat: currentActivityTitles,
+    onTitlesReceived: handleActivityTitlesReceived,
+  });
+  const activityTitlePropsFor = (span: ChatActivitySpan, eligible: boolean) => {
+    const spanKey = activityTitleKey(span);
+    const modelTitle = currentActivityTitles?.get(spanKey);
+    return {
+      modelTitle,
+      seenKey: spanKey,
+      onSeen: eligible && !modelTitle ? () => markSpanVisible(span) : undefined,
+    };
+  };
 
   const entryTopClasses = useMemo(() => {
     const out: string[] = Array.from({ length: displayEntries.length });
@@ -6611,14 +6622,16 @@ function ChatInterface({
                                 renderObservationDetails={renderActivityObservationDetails}
                                 renderMarkdown={renderActivityMarkdown}
                                 footer={footer}
-                                {...activityTitlePropsFor(
-                                  {
-                                    kind: "phase",
-                                    firstSequence: entry.firstSequence,
-                                    lastSequence: entry.lastWorkSequence,
-                                  },
-                                  !isMergedLiveWorkRun && effectiveSummary.workCount >= 2,
-                                )}
+                                {...(isMergedLiveWorkRun
+                                  ? { modelTitle: liveActivityTitle }
+                                  : activityTitlePropsFor(
+                                      {
+                                        kind: "phase",
+                                        firstSequence: entry.firstSequence,
+                                        lastSequence: entry.lastWorkSequence,
+                                      },
+                                      effectiveSummary.workCount >= 2,
+                                    ))}
                               />
                             ) : (
                               <>

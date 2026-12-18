@@ -813,18 +813,26 @@ export class MockOverseer {
           }
         }
       }
-      const title = span.kind === 'rollup'
+      const title = span.kind === 'live'
         ? (edits > 0 && reads > 0
-          ? 'Reviewed files, updated workspace, and ran script'
-          : (intents[0] ?? 'Investigated, updated, and verified workspace'))
-        : (intents[0]
-          ?? (edits > 0 && reads > 0
-            ? 'Reviewed files and updated workspace'
-            : edits > 0
-              ? 'Updated workspace files'
-              : reads > 0
-                ? 'Inspected workspace files'
-                : 'Completed agent work'))
+          ? 'Updating chart and workspace files'
+          : edits > 0
+            ? 'Building game board and controls'
+            : reads > 0
+              ? 'Reviewing workspace files'
+              : (intents[0] ?? 'Working on workspace changes'))
+        : span.kind === 'rollup'
+          ? (edits > 0 && reads > 0
+            ? 'Reviewed files, updated workspace, and ran script'
+            : (intents[0] ?? 'Investigated, updated, and verified workspace'))
+          : (intents[0]
+            ?? (edits > 0 && reads > 0
+              ? 'Reviewed files and updated workspace'
+              : edits > 0
+                ? 'Updated workspace files'
+                : reads > 0
+                  ? 'Inspected workspace files'
+                  : 'Completed agent work'))
       out[activityTitleKey(span)] = title
     }
     return out

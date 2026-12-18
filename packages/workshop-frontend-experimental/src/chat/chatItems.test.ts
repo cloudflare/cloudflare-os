@@ -899,6 +899,21 @@ describe('toChatFeed', () => {
       const viewFeed = toChatFeed(withView, { ...viewer, agentActive: false })
       expect(viewFeed.items.some((item) => item.kind === 'rollup')).toBe(false)
       expect(viewFeed.items.some((item) => item.kind === 'assistant' && item.parts.some((p) => p.type === 'view'))).toBe(true)
+
+      // Active turn split by an inline view must NOT roll up the earlier replies before the turn ends.
+      const activeWithView = history([
+        user('Build dashboard'),
+        agent({ toolCalls: [read('src/a.ts')] }),
+        agent({ text: 'Phase 1.' }),
+        agent({ toolCalls: [edit('src/a.ts')] }),
+        agent({ text: 'Phase 2.' }),
+        agent({ toolCalls: [edit('src/b.ts')] }),
+        agent({ text: 'Preview:\n\n<inline-html>\n<title>Dash</title>\n<div>Hi</div>\n</inline-html>' }),
+        agent({ toolCalls: [edit('src/c.ts')] }),
+        agent({ text: 'Still tweaking.' }),
+      ])
+      const liveViewFeed = toChatFeed(activeWithView, { ...viewer, agentActive: true })
+      expect(liveViewFeed.items.some((item) => item.kind === 'rollup')).toBe(false)
     })
   })
 

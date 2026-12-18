@@ -148,13 +148,14 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
   // A reply's row also remembers whether how it came about was shown or put away, and which steps behind it
   // were opened or put away, for when its details are shown.
   const thinking = thinkingKeys(item.key)
-  const summaryKey = `trace-summary:${item.key}`
+  const summaryKeys = thinkingKeys(`trace-summary:${item.key}`)
+  const rollupKeys = thinkingKeys(`rollup-open:${item.key}`)
   const actionRequest = item.kind === 'action' ? actionRequestKey(item.actionId) : undefined
   const actionCardKeys = item.kind === 'action' ? cardShownKeys(item.actionId) : undefined
   const watchedKeys = item.kind === 'assistant'
-    ? [item.key, thinking.shown, thinking.hidden, summaryKey, ...item.trace.map(({ key }) => key)]
+    ? [item.key, thinking.shown, thinking.hidden, summaryKeys.shown, summaryKeys.hidden, ...item.trace.map(({ key }) => key)]
     : item.kind === 'rollup'
-      ? [item.key, summaryKey, ...item.trailingTrace.map(({ key }) => key)]
+      ? [item.key, rollupKeys.shown, rollupKeys.hidden, summaryKeys.shown, summaryKeys.hidden, ...item.trailingTrace.map(({ key }) => key)]
       : actionRequest && actionCardKeys
         ? [actionRequest, actionCardKeys.shown, actionCardKeys.hidden]
         : [item.key]
@@ -231,8 +232,8 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
                         label: item.traceTitle ?? `Worked through ${item.trace.length} steps`,
                         stepCount: item.traceTitle ? item.trace.length : undefined,
                         animated: Boolean(item.traceTitle),
-                        open: open.has(summaryKey) !== (stepsOpen || tracedWhileShown === true),
-                        onToggle: () => disclosure.toggle(summaryKey),
+                        open: isThinkingShown(open, summaryKeys, stepsOpen || tracedWhileShown === true),
+                        onToggle: () => toggleThinking(disclosure, summaryKeys, stepsOpen || tracedWhileShown === true),
                         seenKey: activityTitleKey(item.traceSpan),
                         onSeen: !item.traceTitle && handlers.onActivityVisible
                           ? () => handlers.onActivityVisible?.(item.traceSpan!)
@@ -247,14 +248,14 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
       )
     case 'rollup': {
       const rollupDefaultOpen = stepsOpen || tracedWhileShown === true
-      const rollupOpen = open.has(item.key) !== rollupDefaultOpen
+      const rollupOpen = isThinkingShown(open, rollupKeys, rollupDefaultOpen)
       const trailingSummary = item.trailingTraceSpan
         ? {
             label: item.trailingTraceTitle ?? `Worked through ${item.trailingTrace.length} steps`,
             stepCount: item.trailingTraceTitle ? item.trailingTrace.length : undefined,
             animated: Boolean(item.trailingTraceTitle),
-            open: open.has(summaryKey) !== rollupDefaultOpen,
-            onToggle: () => disclosure.toggle(summaryKey),
+            open: isThinkingShown(open, summaryKeys, rollupDefaultOpen),
+            onToggle: () => toggleThinking(disclosure, summaryKeys, rollupDefaultOpen),
             seenKey: activityTitleKey(item.trailingTraceSpan),
             onSeen: !item.trailingTraceTitle && handlers.onActivityVisible
               ? () => handlers.onActivityVisible?.(item.trailingTraceSpan!)
@@ -267,7 +268,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
           stepCount={item.stepCount}
           errorCount={item.errorCount}
           open={rollupOpen}
-          onToggle={toggle}
+          onToggle={() => toggleThinking(disclosure, rollupKeys, rollupDefaultOpen)}
           seenKey={activityTitleKey(item.rollupSpan)}
           onSeen={!item.title && handlers.onActivityVisible
             ? () => handlers.onActivityVisible?.(item.rollupSpan)

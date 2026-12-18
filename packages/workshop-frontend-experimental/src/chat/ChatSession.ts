@@ -1,7 +1,7 @@
 import type { RpcStub } from 'capnweb'
 import type { ActionKind } from '@gadgets/workshop-shared/gatekeeper'
 import type { ActionLogEntry, AiChatMessage, AiChatMetadata, AiChatStreamEvent, AiToolCall, ChatActivitySpan, ChatCodeBase, ChatMode, Overseer, CapsuleSpecifier, MessageFocus, MessageFormatRef, SlashCommandChoice, SlashCommandRequest } from '@gadgets/workshop-shared/api'
-import { activityTitleKey, extractThoughtSummary } from '@gadgets/workshop-shared/chat-activity'
+import { activityTitleKey, extractCodeIntent, extractThoughtSummary } from '@gadgets/workshop-shared/chat-activity'
 import {
   EMPTY_FEED,
   itemFocus,
@@ -290,6 +290,10 @@ export class ChatSession {
   #visibleSpans = new Map<string, ChatActivitySpan>()
   #askedSpans = new Set<string>()
   #namingTimer: ReturnType<typeof setTimeout> | undefined
+  #liveActivityTitle: string | undefined
+  #liveNamed: { first: number; last: number; count: number; at: number } | undefined
+  #liveTimer: ReturnType<typeof setTimeout> | undefined
+  #liveInFlight = false
   // The chat's actions that wait on a decision, wherever their messages are: read on loading
   // (undefined until then), and kept up here.
   #pendingActions: ActionLogEntry[] | undefined
@@ -414,6 +418,11 @@ export class ChatSession {
     this.#codeRetryDelay = 0
     clearTimeout(this.#namingTimer)
     this.#namingTimer = undefined
+    clearTimeout(this.#liveTimer)
+    this.#liveTimer = undefined
+    this.#liveActivityTitle = undefined
+    this.#liveNamed = undefined
+    this.#liveInFlight = false
   }
 
   /**
@@ -651,20 +660,34 @@ export class ChatSession {
     return changed
   }
 
+  #latestCommittedSequence(): number | undefined {
+    let max: number | undefined
+    for (const seq of this.#messages.keys()) {
+      if (max === undefined || seq > max) max = seq
+    }
+    return max
+  }
+
+  #isSpanEligibleNow(span: ChatActivitySpan, latestSeq: number | undefined): boolean {
+    if (!this.#agentActive) return true
+    // While a turn is running, already-closed earlier phases can be named live without waiting for idle.
+    return span.kind === 'phase' && latestSeq !== undefined && span.lastSequence < latestSeq
+  }
+
   #scheduleActivityTitles() {
-    const overseer = this.#overseer
     if (
-      !overseer ||
       !this.#loaded ||
       this.#deleted ||
-      this.#agentActive ||
       this.#title === undefined ||
-      typeof overseer.nameChatActivity !== 'function'
+      !this.#overseer ||
+      typeof this.#overseer.nameChatActivity !== 'function'
     ) {
       return
     }
+    const latestSeq = this.#latestCommittedSequence()
     let hasPending = false
     for (const span of this.#visibleSpans.values()) {
+      if (!this.#isSpanEligibleNow(span, latestSeq)) continue
       const key = activityTitleKey(span)
       if (!this.#activityTitles.has(key) && !this.#askedSpans.has(key)) {
         hasPending = true
@@ -675,20 +698,20 @@ export class ChatSession {
     const run = this.#run
     this.#namingTimer = setTimeout(() => {
       this.#namingTimer = undefined
-      if (run !== this.#run || this.#deleted || !this.#loaded || this.#agentActive || this.#title === undefined) return
+      if (run !== this.#run || this.#deleted || !this.#loaded || this.#title === undefined) return
       const currentOverseer = this.#overseer
       if (!currentOverseer || typeof currentOverseer.nameChatActivity !== 'function') return
+      const seqNow = this.#latestCommittedSequence()
       const batch: ChatActivitySpan[] = []
       for (const span of this.#visibleSpans.values()) {
         if (batch.length >= 16) break
+        if (!this.#isSpanEligibleNow(span, seqNow)) continue
         const key = activityTitleKey(span)
         if (this.#activityTitles.has(key) || this.#askedSpans.has(key)) continue
         batch.push(span)
         this.#askedSpans.add(key)
       }
       if (batch.length === 0) return
-      // Keep attempted keys in #askedSpans for this connection even on rejection so a failing
-      // batch never loops and starves queued spans; reconnect #reset() clears #askedSpans.
       void Promise.resolve(currentOverseer.nameChatActivity(this.chatId, batch)).then(
         (titles) => {
           if (run !== this.#run || this.#deleted) return
@@ -704,6 +727,79 @@ export class ChatSession {
         }
       })
     }, 50)
+  }
+
+  #clearLiveActivity() {
+    clearTimeout(this.#liveTimer)
+    this.#liveTimer = undefined
+    this.#liveNamed = undefined
+    this.#liveInFlight = false
+    this.#liveActivityTitle = undefined
+  }
+
+  // Requests ephemeral present-participle live status titles as work commits during an active turn
+  // so long silent builds (e.g. many writeFile/editFile steps) describe what is being built now.
+  #syncLiveActivityTitle() {
+    if (
+      !this.#agentActive ||
+      !this.#loaded ||
+      this.#deleted ||
+      this.#title === undefined ||
+      !this.#overseer ||
+      typeof this.#overseer.nameChatActivity !== 'function'
+    ) {
+      if (this.#liveActivityTitle !== undefined || this.#liveTimer !== undefined || this.#liveNamed !== undefined) {
+        this.#clearLiveActivity()
+      }
+      return
+    }
+    const span = this.#feed.liveWorkSpan
+    const stepCount = this.#feed.work.length
+    if (!span || stepCount === 0) {
+      if (this.#liveActivityTitle !== undefined || this.#liveTimer !== undefined || this.#liveNamed !== undefined) {
+        this.#clearLiveActivity()
+      }
+      return
+    }
+    if (this.#liveNamed && this.#liveNamed.first !== span.firstSequence) {
+      this.#liveActivityTitle = undefined
+      this.#liveNamed = undefined
+    }
+    const prev = this.#liveNamed
+    const now = Date.now()
+    const shouldAsk =
+      !prev ||
+      (stepCount - prev.count >= 2 && now - prev.at >= 3500) ||
+      stepCount - prev.count >= 4
+    if (!shouldAsk || this.#liveInFlight || this.#liveTimer !== undefined) return
+    const run = this.#run
+    this.#liveTimer = setTimeout(() => {
+      this.#liveTimer = undefined
+      if (run !== this.#run || this.#deleted || !this.#loaded || !this.#agentActive || this.#title === undefined) return
+      const currentOverseer = this.#overseer
+      const liveSpan = this.#feed.liveWorkSpan
+      const liveCount = this.#feed.work.length
+      if (!currentOverseer || typeof currentOverseer.nameChatActivity !== 'function' || !liveSpan || liveCount === 0) return
+      this.#liveInFlight = true
+      this.#liveNamed = { first: liveSpan.firstSequence, last: liveSpan.lastSequence, count: liveCount, at: Date.now() }
+      const key = activityTitleKey(liveSpan)
+      void Promise.resolve(currentOverseer.nameChatActivity(this.chatId, [liveSpan])).then(
+        (titles) => {
+          if (run !== this.#run || this.#deleted || !this.#agentActive) return
+          if (this.#feed.liveWorkSpan?.firstSequence !== liveSpan.firstSequence) return
+          const title = titles[key]
+          if (title && title !== this.#liveActivityTitle) {
+            this.#liveActivityTitle = title
+            this.#publishReady()
+          }
+        },
+        () => {},
+      ).finally(() => {
+        if (run !== this.#run) return
+        this.#liveInFlight = false
+        this.#syncLiveActivityTitle()
+      })
+    }, 350)
   }
 
   /**
@@ -1261,6 +1357,11 @@ export class ChatSession {
   #activity() {
     if (this.#compacting) return COMPACTING
     const call = this.#calls.at(-1)
+    if (call?.toolName === 'executeCode') {
+      const intent = extractCodeIntent(call.written, { streaming: true })
+      if (intent) return intent
+    }
+    if (this.#liveActivityTitle && (call || this.#streaming === '')) return this.#liveActivityTitle
     if (call) return toolStatus(call.toolName, call.noun, call.written)
     if (this.#streaming !== '') return WRITING
     return this.#reasoning === '' && this.#saving ? SAVING : THINKING
@@ -1307,6 +1408,7 @@ export class ChatSession {
     this.#askedSpans = new Set()
     clearTimeout(this.#namingTimer)
     this.#namingTimer = undefined
+    this.#clearLiveActivity()
   }
 
   #publish(snapshot: ChatSnapshot) {
@@ -1467,6 +1569,7 @@ export class ChatSession {
       // What failed to be sent over the old connection goes over this one.
       this.#code?.retry()
       this.#scheduleActivityTitles()
+      this.#syncLiveActivityTitle()
     } catch (error) {
       this.#lost(run, error)
     }
@@ -1521,6 +1624,7 @@ export class ChatSession {
     this.#offerKeep(run, chat, false)
     void this.#seekWaiting(run)
     this.#scheduleActivityTitles()
+    this.#syncLiveActivityTitle()
   }
 
   #applyMetadata(run: number, chat: AiChatMetadata) {
@@ -1540,6 +1644,7 @@ export class ChatSession {
     this.#offerKeep(run, chat, turnEnded)
     void this.#seekWaiting(run)
     this.#scheduleActivityTitles()
+    this.#syncLiveActivityTitle()
   }
 
   /**
@@ -1661,6 +1766,8 @@ export class ChatSession {
     if (message.type === 'message' && message.author.type === 'agent' &&
       (this.#nextBeforeSequence === undefined || message.sequence >= this.#nextBeforeSequence)) this.#discardProvisional()
     this.#publishReady()
+    this.#scheduleActivityTitles()
+    this.#syncLiveActivityTitle()
     if (message.type === 'changes' || message.type === 'merge' || message.type === 'revert') this.#feedCode()
   }
 

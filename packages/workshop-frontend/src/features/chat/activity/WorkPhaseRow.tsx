@@ -66,11 +66,10 @@ export const WorkPhaseRow = memo(function WorkPhaseRow({
   const live = liveCalls.length > 0;
   const activeSummary = live ? describeProvisionalBatch(liveCalls) : null;
 
-  const resolvedModelTitle = !live ? modelTitle : undefined;
   const headerLabel = live
-    ? (summary.workCount > 0 ? summary.title : `${activeSummary}…`)
-    : (resolvedModelTitle ?? summary.title);
-  const headerAfter = live && summary.workCount > 0 && activeSummary
+    ? (modelTitle ?? (summary.workCount > 0 ? summary.title : `${activeSummary}…`))
+    : (modelTitle ?? summary.title);
+  const headerAfter = live && (modelTitle || summary.workCount > 0) && activeSummary
     ? `· ${activeSummary}…`
     : undefined;
 
@@ -303,8 +302,8 @@ export const WorkPhaseRow = memo(function WorkPhaseRow({
       liveScrollKey={liveScrollKey}
       footer={footer}
       seenKey={seenKey}
-      onSeen={!live && !resolvedModelTitle ? onSeen : undefined}
-      titleAnimated={Boolean(resolvedModelTitle)}
+      onSeen={!live && !modelTitle ? onSeen : undefined}
+      titleAnimated={Boolean(modelTitle)}
     >
       {expandedBody}
     </WorkDisclosure>

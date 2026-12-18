@@ -443,4 +443,49 @@ describe("lazy quick-model activity naming", () => {
       { kind: "rollup", firstSequence: 1, lastSequence: 5 },
     ]);
   });
+
+  it("names closed earlier phases and active live work mid-turn while agent is running", async () => {
+    vi.useFakeTimers();
+    const nameChatActivity = vi.fn<Overseer["nameChatActivity"]>(async (_chatId, spans) => {
+      const out: Record<string, string> = {};
+      for (const s of spans) {
+        if (s.kind === "phase") out[`p:${s.firstSequence}:${s.lastSequence}`] = "Scaffolded phase 1";
+        if (s.kind === "live") out[`l:${s.firstSequence}:${s.lastSequence}`] = "Building 2048 board";
+      }
+      return out;
+    });
+    const rpc = { nameChatActivity } as unknown as RpcStub<Overseer>;
+    const onTitlesReceived = vi.fn<(chatId: number, titles: Record<string, string>) => void>();
+    let markVisible: ((span: ChatActivitySpan) => void) | null = null;
+    let latestLiveTitle: string | undefined;
+
+    function Harness() {
+      const { markSpanVisible, liveActivityTitle } = useActivityTitles({
+        overseer: rpc,
+        chatId: 1,
+        isAgentActive: true,
+        hasAuthoritativeMeta: true,
+        historyLoaded: true,
+        latestCommittedSequence: 4,
+        liveWorkSpan: { kind: "live", firstSequence: 4, lastSequence: 4 },
+        liveWorkCount: 2,
+        titlesForChat: undefined,
+        onTitlesReceived,
+      });
+      markVisible = markSpanVisible;
+      latestLiveTitle = liveActivityTitle;
+      return null;
+    }
+
+    mount(<Harness />);
+    await act(async () => {
+      // Phase 1..2 is already closed (before seq 4), while phase 4..4 is still open.
+      markVisible?.({ kind: "phase", firstSequence: 1, lastSequence: 2 });
+      markVisible?.({ kind: "phase", firstSequence: 4, lastSequence: 4 });
+      vi.advanceTimersByTime(450);
+      await Promise.resolve();
+    });
+    expect(onTitlesReceived).toHaveBeenCalledWith(1, { "p:1:2": "Scaffolded phase 1" });
+    expect(latestLiveTitle).toBe("Building 2048 board");
+  });
 });

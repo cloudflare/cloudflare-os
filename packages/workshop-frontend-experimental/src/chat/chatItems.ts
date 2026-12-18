@@ -387,6 +387,8 @@ export type ChatFeed = {
   work: ToolEntry[]
   /** The open turn's artefacts, then what people did to its changes since its last row. */
   pinned: Array<ArtefactItem | DividerItem>
+  /** Inclusive sequence span of uncommitted live `work` steps while a turn is running. */
+  liveWorkSpan?: ChatActivitySpan
 }
 
 export const EMPTY_FEED: ChatFeed = { items: [], work: [], pinned: [] }
@@ -1070,7 +1072,8 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
 
   // Roll up settled turns BEFORE appending queued steers so a queued steer does not mask an
   // active turn's trailing position.
-  const rolledItems = rollUpSettledTurns(items, workBoundsByKey, turnByKey, assistantSourceByKey, emit, context)
+  const activeTurn = context.agentActive === true ? turn : undefined
+  const rolledItems = rollUpSettledTurns(items, workBoundsByKey, turnByKey, assistantSourceByKey, emit, context, activeTurn)
 
   // Last in the conversation, where their messages will be once the agent has read them.
   const after = messages.at(-1)?.sequence ?? 0
@@ -1094,10 +1097,18 @@ export const toChatFeed = (messages: AiChatMessage[], context: FeedContext = {},
     if (log.type === 'action') earlier.push(emit<ActionItem>(`waiting:action:${log.id}`, [log, after, automatic, awaited], () => actionItem(after, log, automatic, awaited, 'start')))
   }
   const tail = [...earlier, ...pinned, ...acts]
+  const liveWorkSpan: ChatActivitySpan | undefined =
+    work.length > 0 && workFirstSeq !== undefined && workLastSeq !== undefined
+      ? { kind: 'live', firstSequence: workFirstSeq, lastSequence: workLastSeq }
+      : undefined
+  const sameLiveSpan =
+    previous?.liveWorkSpan?.firstSequence === liveWorkSpan?.firstSequence &&
+    previous?.liveWorkSpan?.lastSequence === liveWorkSpan?.lastSequence
   return {
     items: sameItems(previous?.items, rolledItems) ? previous!.items : rolledItems,
     work: sameItems(previous?.work, work) ? previous!.work : work,
     pinned: sameItems(previous?.pinned, tail) ? previous!.pinned : tail,
+    ...(liveWorkSpan ? { liveWorkSpan: sameLiveSpan ? previous!.liveWorkSpan : liveWorkSpan } : {}),
   }
 }
 
@@ -1116,6 +1127,7 @@ const rollUpSettledTurns = (
   assistantSourceByKey: ReadonlyMap<string, { message: AiChatMessage; began: number | undefined }>,
   emit: Emit<ChatItem>,
   context: FeedContext,
+  activeTurn: string | undefined,
 ): ChatItem[] => {
   const out: ChatItem[] = []
   let i = 0
@@ -1136,7 +1148,8 @@ const rollUpSettledTurns = (
       // An interactive live view bubble stays top-level so it is never unmounted behind a rollup.
       if (hasInteractiveView(cur)) break
     }
-    const touchesLiveEnd = end === items.length && context.agentActive === true
+    // Never roll up any segment belonging to the currently active turn (even if split by a live view).
+    const touchesLiveEnd = context.agentActive === true && (end === items.length || (activeTurn !== undefined && segmentTurn === activeTurn))
     const workPhases = segment.filter((item) => workBoundsByKey.has(item.key)).length
     if (touchesLiveEnd || segment.length < 2 || workPhases < ROLLUP_MIN_WORK_PHASES) {
       out.push(...segment)
