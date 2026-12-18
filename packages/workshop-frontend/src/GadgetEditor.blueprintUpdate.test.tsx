@@ -161,8 +161,12 @@ vi.mock('./AuthContext', () => ({
 }))
 vi.mock('./RpcContext', () => ({ useConnectionLost: () => false, useRpcStub: () => ({}) }))
 vi.mock('./useWorkspaceOpen', () => ({
-  // The session says which workspace it is of, which a link to one gadget doesn't.
-  useWorkspaceOpen: () => ({ ...mocks.workspace, workspaceId: mocks.workspaceId }),
+  // The session says which workspace it is of, which a link to one gadget doesn't, once it is
+  // open: not yet, for an address by a url id this browser has yet to learn.
+  useWorkspaceOpen: () => ({
+    ...mocks.workspace,
+    workspaceId: mocks.workspaceUrlId === undefined ? mocks.workspaceId : undefined,
+  }),
   observerOpenFailureMessage: () => null,
 }))
 vi.mock('./useActions', () => ({ useActions: () => ({ pending: [] }), useActionEntries: () => {} }))

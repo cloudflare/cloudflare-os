@@ -548,24 +548,20 @@ export default function GadgetEditor() {
       if (!isEditingTitleRef.current) setTitleInput(nextMetadata.title)
     },
     onShareKeyConsumed: () => {
-      // Stay on the page the link opened, and on its gadget, and where in it; drop the rest of the
-      // address. A link to one gadget names its gadget in its path.
-      navigate({
-        to: '.',
-        search: linkedUrlId !== null ? { at: atParam }
-          : urlWorkpieceId === null ? {} : { w: urlWorkpieceId, at: atParam },
-        replace: true,
-      })
+      // The server has answered for the key, a moment after the page opened: only the key leaves
+      // the address, which says what the page has come to show since.
+      navigate({ to: '.', search: true, replace: true })
     },
     onInvalidShareKey: () => {
       toasts.add({ title: 'Invalid or expired share link.', variant: 'error' })
     },
   })
   // The workspace's id, which everything here is keyed by. The address says it, unless it names
-  // the workspace by a url id this browser hasn't seen, or names one gadget alone: then the
-  // session says, once open, and nothing uses the session before it has, so that what is loaded
-  // is always a known workspace's.
-  const id = routeId !== undefined ? namedWorkspaceId : session.workspaceId
+  // the workspace by a url id this browser hasn't seen, or has forgotten since it was opened (as
+  // another tab trims or signs out), or names one gadget alone: then the session says, once open,
+  // and nothing uses the session before it has, so that what is loaded is always a known
+  // workspace's.
+  const id = routeId !== undefined ? namedWorkspaceId ?? session.workspaceId : session.workspaceId
   const overseer = id === undefined ? null : session.overseer
   const metadata = id === undefined ? null : session.metadata
   const {

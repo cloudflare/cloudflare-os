@@ -1,5 +1,7 @@
-// The same key the existing Workshop frontend uses, so after cutover (same origin) a signed-in user
-// stays signed in.
+/**
+ * Where the session's token is kept: the same key the existing Workshop frontend uses, so after
+ * cutover (same origin) a signed-in user stays signed in.
+ */
 export const TOKEN_KEY = 'authToken'
 
 export const readToken = () => localStorage.getItem(TOKEN_KEY)

@@ -339,7 +339,7 @@ describe('useWorkspaceOpen', () => {
       const state = useWorkspaceOpen({
         target, authenticatedApi,
         onInvalidShareKey: () => {}, onMetadata: () => {},
-        // As the editor does: the key leaves the address as soon as it is read.
+        // As the editor does: the key leaves the address once it is used up.
         onShareKeyConsumed: () => window.history.replaceState(null, '', window.location.pathname),
       })
       workspaceId = state.workspaceId
@@ -368,6 +368,15 @@ describe('useWorkspaceOpen', () => {
       await render({ target: { workspace: id }, authenticatedApi })
       expect(openWorkspace.mock.calls.map(([opened]) => opened)).toEqual([id])
 
+      await render({ target: { workspace: urlId }, authenticatedApi })
+      expect(openWorkspace).toHaveBeenCalledOnce()
+      expect(workspaceId).toBe(id)
+
+      // Another tab forgets it (trims it from the record they share), and the session it said
+      // it of is still the one.
+      localStorage.setItem('workshop-app:workspace-url-ids', '{}')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'workshop-app:workspace-url-ids', newValue: '{}' }))
+      expect(workspaceIdOf(urlId)).toBeUndefined()
       await render({ target: { workspace: urlId }, authenticatedApi })
       expect(openWorkspace).toHaveBeenCalledOnce()
       expect(workspaceId).toBe(id)
@@ -421,16 +430,38 @@ describe('useWorkspaceOpen', () => {
         .mockReturnValueOnce(failingOverseer(failure))
         .mockImplementation(() => sessionOf(id))
       await render({ target: { workspace: urlId }, authenticatedApi: { openWorkspace } as unknown as RpcStub<AuthenticatedApi> })
-      expect(window.location.hash).toBe('')
+      // Still in the address, so that reloading the page tries it again too.
+      expect(window.location.hash).toBe('#share=k3y')
       expect(container!.textContent!.replaceAll("'", '’')).toContain(notice)
 
       const tryAgain = [...container!.querySelectorAll('button')].find(button => button.textContent === 'Try again')!
       await act(async () => tryAgain.click())
       expect(workspaceId).toBe(id)
+      expect(window.location.hash).toBe('')
 
       // The server has answered for the key: a later open, as after a reconnect, goes without it.
       await render({ target: { workspace: urlId }, authenticatedApi: { openWorkspace } as unknown as RpcStub<AuthenticatedApi> })
       expect(openWorkspace.mock.calls.map(([, shareKey]) => shareKey)).toEqual(['k3y', 'k3y', undefined])
+    })
+
+    it('keeps the share key in the address until the server has answered for it, for a reload to try again', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const id = '8'.repeat(64), urlId = '8'.repeat(22)
+      window.history.replaceState(null, '', '#share=k3y')
+      const openWorkspace = vi.fn<(id: string, shareKey?: string) => RpcStub<Overseer>>()
+        .mockReturnValueOnce(failingOverseer(createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound)))
+        .mockImplementation(() => sessionOf(id))
+      const authenticatedApi = { openWorkspace } as unknown as RpcStub<AuthenticatedApi>
+      await render({ target: { workspace: urlId }, authenticatedApi })
+      expect(container!.textContent).toContain('Nothing found at this link')
+
+      // Reloaded: a new page, which knows only its address.
+      await act(async () => root!.unmount())
+      mounted = false
+      await render({ target: { workspace: urlId }, authenticatedApi })
+      expect(workspaceId).toBe(id)
+      expect(openWorkspace.mock.calls.map(([, shareKey]) => shareKey)).toEqual(['k3y', 'k3y'])
+      expect(window.location.hash).toBe('')
     })
 
     it('drops a share key the workspace has answered for, so that trying again goes without it', async () => {

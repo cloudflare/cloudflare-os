@@ -95,12 +95,19 @@ export function useWorkspaceOpen({
   // the same workspace its other way, as it does once the session says its url id, is no reason
   // to open it again. A gadget's url id names no workspace, so a link is never so renamed.
   const [openedBy, setOpenedBy] = useState(named)
+  // The workspace the session opened for `target` turned out to be of, and the url id it goes by
+  // where the session said it.
+  const [session, setSession] = useState<{ target: string; workspaceId: string; urlId?: string }>()
+  // The workspace `name` names: as the open session says of itself, which holds once this browser
+  // has forgotten it (another tab trimmed it, or signed out), else as this browser knows.
+  const workspaceOf = (name: string) =>
+    session?.target === openedBy && (name === session.workspaceId || name === session.urlId)
+      ? session.workspaceId
+      : workspaceIdOf(name)
   const renamed = named !== undefined && openedBy !== undefined && named !== openedBy &&
-    workspaceIdOf(named) !== undefined && workspaceIdOf(named) === workspaceIdOf(openedBy)
+    workspaceOf(named) !== undefined && workspaceOf(named) === workspaceOf(openedBy)
   if (named !== openedBy && !renamed) setOpenedBy(named)
   const target = renamed ? openedBy : named
-  // The workspace the session opened for `target` turned out to be of.
-  const [session, setSession] = useState<{ target: string; workspaceId: string }>()
   const [overseer, setOverseer] = useState<{ stub: RpcStub<Overseer> } | null>(null)
   const [metadata, setMetadata] = useState<WorkspaceMetadata | null>(null)
   const [error, setError] = useState<WorkspaceLoadError | null>(null)
@@ -110,9 +117,10 @@ export function useWorkspaceOpen({
   const openWorkspaceIdRef = useRef<string | undefined>(undefined)
   const reopenFailuresRef = useRef(0)
   const pendingObserverRef = useRef<ObserverConfigState | null>(null)
-  // A share link's key, taken from the address as the page opened and dropped from there at once,
-  // with what it was to open: kept until the server has answered for it, so that an open that
-  // reached no workspace (a url id it found nothing for yet) is tried again with it.
+  // A share link's key, taken from the address as the page opened, with what it was to open: kept,
+  // there and here, until the server has answered for it, so that an open that reached no
+  // workspace (a url id it found nothing for yet) is tried again with it, by Try again or by
+  // reloading the page.
   const shareKeyRef = useRef<{ target: string; key: string } | undefined>(undefined)
   const callbacksRef = useRef({ onMetadata, onShareKeyConsumed, onInvalidShareKey })
   callbacksRef.current = { onMetadata, onShareKeyConsumed, onInvalidShareKey }
@@ -169,6 +177,11 @@ export function useWorkspaceOpen({
       overseerStub = null
       configureObservers = null
     }
+    // The key is used up: it leaves the address, unless something has taken it from there already.
+    const consumeShareKey = () => {
+      shareKeyRef.current = undefined
+      if (window.location.hash.startsWith('#share=')) callbacksRef.current.onShareKeyConsumed()
+    }
 
     const showTerminalError = (nextError: WorkspaceLoadError) => {
       disposeAttempt()
@@ -188,10 +201,7 @@ export function useWorkspaceOpen({
 
       try {
         const hash = window.location.hash
-        if (hash.startsWith('#share=')) {
-          shareKeyRef.current = { target, key: hash.slice('#share='.length) }
-          callbacksRef.current.onShareKeyConsumed()
-        }
+        if (hash.startsWith('#share=')) shareKeyRef.current = { target, key: hash.slice('#share='.length) }
         const shareKey = shareKeyRef.current?.target === target ? shareKeyRef.current.key : undefined
 
         if (linked) {
@@ -209,8 +219,8 @@ export function useWorkspaceOpen({
           // which workspace that stands for.
           const urlId = nextMetadata.urlId ?? (!linked && isUrlId(target) ? target : undefined)
           if (urlId !== undefined) rememberWorkspaceUrlId(nextMetadata.id, urlId)
-          setSession(previous => previous?.target === target && previous.workspaceId === nextMetadata.id
-            ? previous : { target, workspaceId: nextMetadata.id })
+          setSession(previous => previous?.target === target && previous.workspaceId === nextMetadata.id &&
+            previous.urlId === urlId ? previous : { target, workspaceId: nextMetadata.id, urlId })
           setMetadata(nextMetadata)
           callbacksRef.current.onMetadata(nextMetadata)
         })
@@ -221,7 +231,7 @@ export function useWorkspaceOpen({
         metadataSubscription = resolvedSubscription
 
         openWorkspaceIdRef.current = target
-        shareKeyRef.current = undefined
+        consumeShareKey()
         reopenFailuresRef.current = 0
         setError(null)
         if (connectionLost) setConnectionLost(false)
@@ -242,7 +252,7 @@ export function useWorkspaceOpen({
         // gives once it has taken it. A failure that says nothing of it, as when the server could
         // not be asked or found nothing for a url id yet, leaves it for the next try.
         if (invalidShareKey || observerFailure !== null || (failure !== 'unexpected' && !unfound)) {
-          shareKeyRef.current = undefined
+          consumeShareKey()
         }
         if (observerFailure !== null) {
           showTerminalError({ kind: 'message', message: observerFailure })
