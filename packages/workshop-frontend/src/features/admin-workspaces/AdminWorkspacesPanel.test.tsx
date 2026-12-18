@@ -653,7 +653,7 @@ describe('AdminWorkspacesPanel', () => {
   })
 
   it('copies the address of a workspace held for its new owner, to send them', async () => {
-    const writeText = vi.fn(async () => {})
+    const writeText = vi.fn<(text: string) => Promise<void>>(async () => {})
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
     try {
       await render(fakeAdmin([LAUNCH, STANDUP], [transferRequest({
