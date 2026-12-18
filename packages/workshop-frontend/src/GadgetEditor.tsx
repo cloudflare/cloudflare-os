@@ -18,6 +18,7 @@ import {
 } from '@phosphor-icons/react'
 import { RpcStub, RpcTarget } from 'capnweb'
 import { useAuthenticatedApi } from './AuthContext'
+import { useReportOpenProject } from './features/sidebar/SidebarDataProvider'
 import { useConnectionLost, useRpcStub } from './RpcContext'
 import UserMenu from './components/UserMenu'
 
@@ -1378,20 +1379,23 @@ export default function GadgetEditor() {
   // one. The key only re-runs what depends on the kinds.
   const spawnedByChatIdRef = useRef<ReadonlyMap<number, boolean> | null>(null)
   const [chatKindsKey, setChatKindsKey] = useState<string | null>(null)
+  const reportOpenProject = useReportOpenProject()
   const handleChatListChange = useCallback((chats: readonly AiChatMetadata[]) => {
+    if (id) reportOpenProject(id, chats)
     const spawnedByChatId = new Map(chats.map(chat => [chat.id, !!chat.spawnerName] as const))
     spawnedByChatIdRef.current = spawnedByChatId
     setChatKindsKey([...spawnedByChatId].map(([chatId, spawned]) => `${chatId}${spawned ? 's' : ''}`)
       .toSorted().join())
     chatTokens.update(new Map(chats.flatMap(chat =>
       chat.chatToken === undefined ? [] : [[chat.chatToken, chat.id] as const])))
-  }, [chatTokens])
+  }, [chatTokens, reportOpenProject, id])
   const isSpawnedChat = (chatId: number) => spawnedByChatIdRef.current?.get(chatId) === true
   // Forgotten on leaving the workspace, before the next one's ChatInterface reports its own.
   useEffect(() => () => {
     spawnedByChatIdRef.current = null
     setChatKindsKey(null)
-  }, [id])
+    if (id) reportOpenProject(id, null)
+  }, [id, reportOpenProject])
 
   // Links name every chat as `chat` (a notification's, say), so once the chats are known, move a
   // spawned agent's chat to `agent`, over no working chat, and a chat that isn't one back to
