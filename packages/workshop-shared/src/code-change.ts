@@ -384,15 +384,30 @@ export function composeCodeChange(a: CodeChange, b: CodeChange): CodeChange {
 export function composeEpochChanges(
     batches: Iterable<{change?: CodeChange, pins?: readonly {gadgetId: number}[]}>,
     seed?: CodeChange): CodeChange | undefined {
-  let composed = seed ?? {};
+  let gadgets = new Map<number, Map<string, FileChange>>();
+  if (seed !== undefined) {
+    for (let [gadgetId, entries] of gadgetEntries(seed)) {
+      gadgets.set(gadgetId, new Map(entries));
+    }
+  }
   for (let {change, pins} of batches) {
     if (pins !== undefined && pins.length > 0) {
-      let rerooted = new Set(pins.map(pin => pin.gadgetId));
-      composed = Object.fromEntries(
-          gadgetEntries(composed).filter(([gadgetId]) => !rerooted.has(gadgetId)));
+      for (let pin of pins) gadgets.delete(pin.gadgetId);
     }
-    if (change !== undefined) composed = composeCodeChange(composed, change);
+    if (change !== undefined) {
+      for (let [gadgetId, entries] of gadgetEntries(change)) {
+        let files = gadgets.get(gadgetId);
+        if (files === undefined) {
+          files = new Map();
+          gadgets.set(gadgetId, files);
+        }
+        for (let [path, bChange] of entries) {
+          files.set(path, composeFileChange(gadgetId, path, files.get(path), bChange));
+        }
+      }
+    }
   }
+  let composed = makeCodeChange(gadgets);
   return Object.keys(composed).length > 0 ? composed : undefined;
 }
 

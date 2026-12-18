@@ -10864,34 +10864,33 @@ class OverseerImpl implements AgentHooks {
         lastBoundary = msg.sequence;
       }
     }
-    // Pass 2: stream from the last epoch boundary to `compactedTo`, composing one change at a time
-    // so replaced file bodies can be collected as the cursor advances.
+    // Pass 2: stream from the last epoch boundary to `compactedTo` through `composeEpochChanges`,
+    // which accumulates in maps (sorting once at the end) so superseded file bodies are released
+    // as the cursor advances without quadratic re-sorting.
     let foldStart = lastBoundary !== undefined ? chatKey(chatId, lastBoundary) : start;
     let pins = new Map<WorkpieceId, ChatGadgetPinRecord>();
-    let proposedChange: CodeChange | undefined;
-    for (let msg of this.storage.chats.list({
-      prefix: chatKeyPrefix(chatId),
-      start: foldStart,
-      end: chatKey(chatId, compactedTo),
-    })) {
-      if (msg.type === "merge" && msg.epochBoundary) {
-        pins.clear();
-        proposedChange = undefined;
-        for (let pin of msg.worktreePins ?? []) {
-          pins.set(pin.worktreeId, {gadgetId: pin.worktreeId, baseCommit: pin.baseCommit});
-        }
-      } else if (msg.type === "changes" && statuses.get(msg.sequence) !== "reverted") {
-        if (msg.conversionBoundary) {
+    let batches = function* (
+        storage: OverseerStorage): Generator<{change?: CodeChange, pins?: readonly {gadgetId: number}[]}> {
+      for (let msg of storage.chats.list({
+        prefix: chatKeyPrefix(chatId),
+        start: foldStart,
+        end: chatKey(chatId, compactedTo),
+      })) {
+        if (msg.type === "merge" && msg.epochBoundary) {
           pins.clear();
-          proposedChange = undefined;
-        }
-        for (let pin of msg.pins ?? []) pins.set(pin.gadgetId, pin);
-        if (msg.pins?.length || msg.change !== undefined) {
-          proposedChange = composeEpochChanges(
-              [{change: msg.change, pins: msg.pins}], proposedChange);
+          for (let pin of msg.worktreePins ?? []) {
+            pins.set(pin.worktreeId, {gadgetId: pin.worktreeId, baseCommit: pin.baseCommit});
+          }
+        } else if (msg.type === "changes" && statuses.get(msg.sequence) !== "reverted") {
+          if (msg.conversionBoundary) pins.clear();
+          for (let pin of msg.pins ?? []) pins.set(pin.gadgetId, pin);
+          if (msg.pins?.length || msg.change !== undefined) {
+            yield {change: msg.change, pins: msg.pins};
+          }
         }
       }
-    }
+    };
+    let proposedChange = composeEpochChanges(batches(this.storage));
     return {
       ...(pins.size > 0 ? {pins: [...pins.values()]} : {}),
       ...(proposedChange !== undefined ? {proposedChange} : {}),
@@ -10929,6 +10928,9 @@ class OverseerImpl implements AgentHooks {
     this.ctx.storage.transactionSync(() => {
       let meta = this.storage.chatMeta.get(chatId);
       if (!meta) return;  // Chat deleted while the summary was being written.
+      // Verify the new boundary's code state can be derived before publishing it; if folding fails,
+      // the compaction catch keeps the previous checkpoint instead of wedging loadChatHistory.
+      this.hydrateCompactedCode(chatId, checkpoint.compactedTo);
       this.storage.chatCompactions.put(checkpoint);
       meta.compactedTo = checkpoint.compactedTo;
       // The prompt is about to shrink, so the recorded total no longer describes it. Without this
