@@ -7959,12 +7959,18 @@ class OverseerImpl implements AgentHooks {
   // gatekeeper double-applying an action (the DO's input gate is open across the apply await).
   async drainAutoApprovals(gatekeeperId: number): Promise<void> {
     if (!this.#owner) {
+      let ownerId = this.ownerId;
+      let owner;
       try {
-        this.#owner = await retryOnDoReset(() => this.ownerUserDo().whoami(), this.logger);
+        owner = await retryOnDoReset(() => this.ownerUserDo().whoami(), this.logger);
       } catch (error) {
         this.logger.error("auto-approval failed", {event: "auto.approval.failed", error});
         return;
       }
+      // The workspace changed hands while its owner was asked: the answer is its last owner's,
+      // whom nothing applies as now. Asked again.
+      if (this.ownerId !== ownerId) return this.drainAutoApprovals(gatekeeperId);
+      this.#owner = owner;
     }
     return this.#autoApprovalDrainer.drain(gatekeeperId);
   }
@@ -8222,10 +8228,8 @@ class OverseerImpl implements AgentHooks {
   // claimDecision).
   //
   // What storage cannot roll back (a hook's disable at its gatekeeper, the connection's facet,
-  // what sessions are told) is passed to `effect`, which runs it at once unless the caller holds
-  // it until a transaction this runs in has committed (see completeTransfer()).
-  removeGatekeeper(id: number, resolvedBy?: AiChatAuthorInfo,
-      effect: (run: () => void) => void = run => run()) {
+  // what sessions are told) goes through #effect().
+  removeGatekeeper(id: number, resolvedBy?: AiChatAuthorInfo) {
     let queued = Array.from(this.storage.actions.pendingByGatekeeper.get(id));
     if (resolvedBy && queued.some(action => this.#deciding.has(action.id))) {
       throw new Error("A decision on one of this connection's requests is still in progress. " +
@@ -8258,7 +8262,7 @@ class OverseerImpl implements AgentHooks {
       if (hook.gatekeeperId !== id) continue;
       this.storage.boundHooks.delete(hook.id);
       stampBindHookAction(this.storage, hook.actionId, false, {clearHookId: true});
-      effect(() => {
+      this.#effect(() => {
         this.sessionWatchers.end(`hook:${hook.id}`);
         if (!hook.enabled) return;
         this.ctx.waitUntil(hook.controller.disable().catch(error => {
@@ -8270,7 +8274,7 @@ class OverseerImpl implements AgentHooks {
     }
 
     this.storage.gatekeepers.delete(id);
-    effect(() => {
+    this.#effect(() => {
       this.ctx.facets.delete(`gatekeeper${id}`);
       this.sessionWatchers.end(`gatekeeper:${id}`);
       this.#rebroadcastChatMeta(affectedChats);
@@ -9806,12 +9810,20 @@ class OverseerImpl implements AgentHooks {
         .filter(record => record.type === "gadget")  // worktrees have no facet to restart
         .map(gadget => gadget.id);
     for (let id of ids) {
-      this.ctx.facets.abort(this.gadgetFacetName(id),
-          gadgetRestartError("Gadget restarted due to code update."));
+      this.#effect(() => this.ctx.facets.abort(this.gadgetFacetName(id),
+          gadgetRestartError("Gadget restarted due to code update.")));
     }
     this.bumpLastActive();
     return codeVersion;
   }
+
+  // Runs something storage cannot roll back: at once, unless a transaction that may yet be
+  // rolled back holds such things until it has committed (see completeTransfer()).
+  #effect(run: () => void): void {
+    if (this.#heldEffects) this.#heldEffects.push(run);
+    else run();
+  }
+  #heldEffects?: (() => void)[];
 
   // Force every client to disconnect and re-authenticate, so that no session outlives a change to
   // what its holder is entitled to. Both checks that gate a session run only at open() (see the
@@ -14713,7 +14725,7 @@ class OverseerImpl implements AgentHooks {
     let grant = this.storage.ownerAdminGrant.get();
     let endedGrant = grant && isAdminGrantLive(grant) ? {...grant, revokedAt: new Date()} : undefined;
     // What removing a connection does that a rollback could not undo, held until the commit.
-    let effects: (() => void)[] = [];
+    let effects: (() => void)[] = this.#heldEffects = [];
     try {
       this.ctx.storage.transactionSync(() => {
         this.storage.ownerId.put(userId);
@@ -14726,9 +14738,7 @@ class OverseerImpl implements AgentHooks {
         sharing.transferOwnership(from, to.id, keepPreviousOwner);
         if (observer) this.storage.observers.delete(to.id);
         for (let gatekeeper of gatekeepers) {
-          if (actsAsOwner(gatekeeper)) {
-            this.removeGatekeeper(gatekeeper.id, undefined, run => effects.push(run));
-          }
+          if (actsAsOwner(gatekeeper)) this.removeGatekeeper(gatekeeper.id);
         }
         this.#queueUserUpdate(userId, undefined, {owner: null, parts: LISTING_PARTS, hooksFull: true});
         this.#queueUserUpdate(previousUserId, from.id, keepPreviousOwner
@@ -14745,13 +14755,24 @@ class OverseerImpl implements AgentHooks {
       // Storage is as it was, so the sharing graph's root is too.
       sharing.restoreOwner(from.id);
       throw err;
+    } finally {
+      this.#heldEffects = undefined;
     }
-    for (let run of effects) run();
     this.ownerId = userId;
     this.ownerProfileId = to.id;
     this.#owner = undefined;
     this.#accountGrant = undefined;
     this.#handedOver = true;
+    // The workspace is its new owner's whatever comes of these: one that fails is logged, and
+    // skips neither the rest nor the restart.
+    for (let run of effects) {
+      try {
+        run();
+      } catch (error) {
+        this.logger.error("cleanup after an ownership transfer failed",
+            {event: "workspace.ownership.transfer.cleanup.failed", error});
+      }
+    }
     // Now, and from the alarm until the store has it.
     if (endedGrant?.reportId !== undefined) this.#armAlarmSoon();
     this.ctx.waitUntil(this.deliverGrantEnd().catch((error: unknown) => this.logger.warn(
@@ -14780,6 +14801,9 @@ class OverseerImpl implements AgentHooks {
    * is owed no longer once the grant has run out, as the store's copy has too, or is replaced.
    */
   async deliverGrantEnd(): Promise<void> {
+    // A grant still being linked to its report is linked first: the store takes an end only of
+    // a grant it already holds.
+    await Promise.allSettled(this.grantLinks);
     let giver = this.storage.ownerAdminGrantGiver.get();
     let grant = this.storage.ownerAdminGrant.get();
     if (!giver) return;
@@ -14792,6 +14816,10 @@ class OverseerImpl implements AgentHooks {
     }
     this.storage.ownerAdminGrantGiver.put(null);
   }
+
+  // The calls now linking the workspace's own grant to a feedback report (see
+  // OverseerClientInterface.grantAdminAccess()), which deliverGrantEnd() lets land first.
+  grantLinks = new Set<Promise<void>>();
 
   // Set once this instance has given the workspace to a new owner, until the restart replaces it.
   #handedOver = false;
@@ -15506,8 +15534,10 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       policy = adminAccessPolicy(
           await this.ctx.exports.AdminSettings.getByName("").committedAdminConfig(), impl.env);
     }
-    let ownerId = await impl.getOwnerProfileId();
     let admin = await adminProfile(impl, call.admin);
+    // The owner's two ids are read together, last: a workspace that changes hands between them
+    // would be checked against one owner here and another after the record.
+    let ownerId = await impl.getOwnerProfileId();
     if (!impl.ownerId) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
     }
@@ -16871,8 +16901,12 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       await this.#syncReportGrant(grant);
       return grant;
     }
+    let link = this.#noteReportGrant(grant, reportId);
+    let links = this.impl.grantLinks;
+    links.add(link);
+    link.then(() => links.delete(link), () => links.delete(link));
     try {
-      await this.#noteReportGrant(grant, reportId);
+      await link;
     } catch (error) {
       // As in UserDurableObject.grantAccountAdminAccess(): a grant this call gave is ended, one
       // it renewed names the report it named before again, and the reports are told.

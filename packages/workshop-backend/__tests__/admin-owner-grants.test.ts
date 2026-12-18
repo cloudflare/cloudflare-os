@@ -780,11 +780,14 @@ describe("a workspace that is deleted", () => {
     expect(ws.impl.storage.gatekeepers.get(7)).toBeDefined();
     expect(ended).not.toHaveBeenCalledWith("gatekeeper:7");
 
-    // Once the handoff is stored, it goes.
+    // Once the handoff is stored, it goes. Cleanup that fails then leaves the workspace its new
+    // owner's all the same.
     failing.mockRestore();
+    ended.mockImplementationOnce(() => { throw new Error("The cleanup failed."); });
     expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
     expect(ws.impl.storage.gatekeepers.get(7)).toBeUndefined();
     expect(ended).toHaveBeenCalledWith("gatekeeper:7");
+    expect(ws.impl.ownerId).toBe(userIdOf(BOB.id));
   }));
 
   it("frees the workspace to change hands once its deletion has ended", () => withWorkspace(async ws => {
@@ -916,6 +919,26 @@ describe("a grant given with a feedback report", () => {
     let told = store.calls.length;
     await ws.impl.deliverGrantEnd();
     expect(store.calls).toHaveLength(told);
+  }));
+
+  it("is told of the end a transfer gave its grant only once a link still on its way has landed",
+      () => withWorkspace(async ws => {
+    let store = reportStore(ws);
+    let reportId = await store.file();
+    await asOwner(ws, client => client.grantAdminAccess({ reportId }));
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    ws.impl.storage.pendingTransfer.put({
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: true,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    let link = Promise.withResolvers<void>();
+    ws.impl.grantLinks.add(link.promise);
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(store.calls.filter(call => call === "noteGrant")).toHaveLength(1);
+
+    link.resolve();
+    await vi.waitFor(() => expect(store.calls.filter(call => call === "noteGrant")).toHaveLength(2));
   }));
 
   it("is owed the end a transfer gave its grant only until the grant runs out",
