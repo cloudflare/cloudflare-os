@@ -754,10 +754,10 @@ export default function GadgetEditor() {
     overseer: overseerStub, chatId: workingChatId, version: bindingsVersion, enabled: metadata !== null && !isUseOnly,
   })
 
-  // Use-only shells stay visible during gadget admission so the picker can switch away. Builders
-  // wait for the first selected-gadget stub before rendering the editor.
-  const workspaceLoading = !metadata || !overseer || !workpiecesReady ||
-    (!isUseOnly && selectedGadgetId !== null && gadget === null)
+  // Not the selected gadget's stub: the page renders without it (the pane is blank until it
+  // arrives), and waiting for it here unmounted the whole page, chat included, whenever the pane
+  // moved to a gadget from something that isn't one, such as a worktree's tab.
+  const workspaceLoading = !metadata || !overseer || !workpiecesReady
   const chatRendered = !error && !workspaceLoading
 
   // ── regions ──────────────────────────────────────────────────────────────────
@@ -2475,9 +2475,7 @@ export default function GadgetEditor() {
               onNoUiChange={handleNoUiChange}
               onOpenAgentChat={handleOpenAgentChat}
             />
-          ) : (
-            <NoGadgetPlaceholder />
-          )}
+          ) : selectedGadgetId === null && <NoGadgetPlaceholder />}
           {isGadgetFullscreen && <FullscreenExitHint />}
         </div>
 
@@ -2517,9 +2515,7 @@ export default function GadgetEditor() {
               isVisible={activeTab === 'connections'}
               ownsWorkspace={!metadata.owner}
             />
-          ) : (
-            <NoGadgetPlaceholder />
-          )}
+          ) : selectedGadgetId === null && <NoGadgetPlaceholder />}
         </div>
 
         {paneOpen && activeTab === 'console' && <ConsoleTab entries={consoleHistory} />}

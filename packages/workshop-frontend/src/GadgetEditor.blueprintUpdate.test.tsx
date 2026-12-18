@@ -21,7 +21,8 @@ import {
 // follows,
 // which gadget stub a use-only collaborator's view is given while gadgets are admitted or viewed
 // as snapshots, which workspace a gadget's deletion is confirmed in, and which preview the pane
-// shows when the chips of sent messages are opened one after another.
+// shows when the chips of sent messages are opened one after another, and that switching the pane's
+// tabs leaves the chat mounted.
 // Everything the editor composes is stubbed down to the callbacks that drive its layout.
 
 const testGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -71,6 +72,8 @@ const mocks = vi.hoisted(() => {
       onOpenFocus: (focus: { gadgetId: number; gadgetTitle: string }) => void
       onViewActivity: (view: 'review' | 'auto' | 'history') => void
     },
+    // How many times the chat pane has mounted. Remounting it reloads the transcript.
+    chatMounts: 0,
     // What each connection says of itself when asked, by its ID, and the preview last drawn.
     describes: {} as Record<number, Promise<{ hasGadgetUi: boolean }>>,
     preview: null as null | { gatekeeperId: number },
@@ -177,15 +180,19 @@ vi.mock('./features/blueprint-updates/useBlueprintUpdateAvailable', () => ({
   useBlueprintUpdateAvailable: () => false,
 }))
 
-vi.mock('./ChatInterface', () => ({
-  default: ({ onChatListChange, ...props }: NonNullable<typeof mocks.chatPane> & {
-    onChatListChange: (chats: readonly AiChatMetadata[]) => void
-  }) => {
-    mocks.reportChats = onChatListChange
-    mocks.chatPane = props
-    return <div>chat pane</div>
-  },
-}))
+vi.mock('./ChatInterface', async () => {
+  const { useEffect } = await import('react')
+  return {
+    default: ({ onChatListChange, ...props }: NonNullable<typeof mocks.chatPane> & {
+      onChatListChange: (chats: readonly AiChatMetadata[]) => void
+    }) => {
+      mocks.reportChats = onChatListChange
+      mocks.chatPane = props
+      useEffect(() => { mocks.chatMounts++ }, [])
+      return <div>chat pane</div>
+    },
+  }
+})
 vi.mock('./features/code/WorkpieceCodeInterface', () => ({
   default: ({ selectedChatId }: { selectedChatId?: number | null }) => {
     mocks.codeView = { selectedChatId }
@@ -340,6 +347,7 @@ beforeEach(() => {
   mocks.reportChats = null
   mocks.workpieces = []
   mocks.chatPane = null
+  mocks.chatMounts = 0
   mocks.codeView = null
   mocks.connections = null
   mocks.gadgetUi = null
@@ -1089,5 +1097,43 @@ describe("GadgetEditor, a gadget's views", () => {
     await click('Bindings')
     expect(tabTitles()).toEqual(['Itinerary', 'Itinerary · Bindings'])
     expect(activePaneTab()).toBe('Itinerary · Bindings')
+  })
+})
+
+// Switching the pane's tabs is about the pane: the chat beside it keeps its transcript.
+describe('GadgetEditor, switching pane tabs', () => {
+  const WORKTREE: WorkpieceSummary = {
+    id: 6, type: 'worktree', title: 'Notes', chatId: 2, pinBase: 'c', headCommit: 'c', baseCommit: 'c',
+  }
+
+  const paneTab = (title: string) => [...container.querySelectorAll<HTMLButtonElement>(
+    '[aria-label="Open in pane"] [role="tab"]')].find(tab => tab.textContent === title)!
+
+  /** Clicks a pane tab, following the navigation it makes as the router would. */
+  async function selectTab(title: string) {
+    await act(async () => { paneTab(title).click() })
+    await openEditor()
+  }
+
+  it('leaves the chat mounted going from a worktree to a gadget and back', async () => {
+    mocks.navigate.mockImplementation(({ search }) => {
+      mocks.search = search(mocks.search) as Record<string, unknown>
+    })
+    mocks.search = { chat: 2, w: WORKTREE.id }
+    mocks.workpieces = [WORKTREE]
+    await openEditor()
+    await reportChats(chatMeta(2))
+    // The gadget's row on the rail, which opens its tab beside the worktree's.
+    await act(async () => {
+      [...container.querySelectorAll('button')].find(row => row.title.startsWith('Itinerary'))!.click()
+    })
+    expect(tabTitles()).toEqual(['Notes', 'Itinerary'])
+
+    await selectTab('Notes')
+    expect(activePaneTab()).toBe('Notes')
+    await selectTab('Itinerary')
+    expect(activePaneTab()).toBe('Itinerary')
+
+    expect(mocks.chatMounts).toBe(1)
   })
 })
