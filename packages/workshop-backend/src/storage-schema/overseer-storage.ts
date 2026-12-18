@@ -1145,6 +1145,7 @@ export type PendingAgentCallRecord =
       senderKind: "agent" | "gadget";
       senderChatId?: number;      // present only for server-authenticated peerSenders
       senderLabel: string;
+      sentAt?: Date;
       delegationId?: string;
       initiatorUserId: string;    // hex durable object ID of user DO
       initiatorModelId: string | null;  // null when the spawner has no model (append-only)

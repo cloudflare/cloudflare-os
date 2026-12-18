@@ -549,10 +549,7 @@ export function parseSafeVerdict(reply: string, symbol: string): "SAFE" | "BUG" 
   };
 
   const verdicts = symbol === "createAccount"
-    ? (() => {
-        const qualified = collectVerdicts(`VaultLedger\\.${escaped}`);
-        return qualified.size > 0 ? qualified : collectVerdicts(escaped);
-      })()
+    ? new Set([...collectVerdicts(`VaultLedger\\.${escaped}`), ...collectVerdicts(escaped)])
     : collectVerdicts(escaped);
   return verdicts.size === 1 ? [...verdicts][0] : undefined;
 }

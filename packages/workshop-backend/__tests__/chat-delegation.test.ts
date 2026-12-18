@@ -335,7 +335,9 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
       const msgs = [...impl.storage.chats.list({ prefix: chatKeyPrefix(chatId) })];
       const peerMsg = msgs.find(m => m.type === "message" && m.fromAgent !== undefined);
       expect(peerMsg?.type === "message" && peerMsg.steered).toBe(true);
-      expect(peerMsg?.type === "message" && peerMsg.fromAgent).toEqual({ chatId: 9, label: "Gateway" });
+      expect(peerMsg?.type === "message" && peerMsg.fromAgent).toEqual({
+        chatId: 9, label: "Gateway", sentAt: expect.any(Date),
+      });
 
       // Use a fresh spawned chat (without the human steer tested above) to verify automated outcome
       // and permanent freeze on first human takeover.
@@ -1678,7 +1680,7 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
       // it immediately via takeSteers() and persists it once as steered:true + fromAgent.
       const drained = impl.takeSteers(parentChatId, () => false);
       expect(drained).toHaveLength(1);
-      expect(drained[0]!.fromAgent).toEqual({ label: "Workspace" });
+      expect(drained[0]!.fromAgent).toEqual({ label: "Workspace", sentAt: expect.any(Date) });
       expect(drained[0]!.text).toContain("Lane A");
       expect(drained[0]!.text).toContain("Lane B");
       expect(drained[0]!.text).toContain("Lane C");

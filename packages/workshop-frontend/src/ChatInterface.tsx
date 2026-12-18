@@ -4089,6 +4089,7 @@ function ChatInterface({
             overseer.listModels(),
             syncSelectedModel(authenticatedApiRef.current),
           ]);
+          if (!isMounted) return;
 
           const snapshotIds = new Set(chats.map(chat => chat.id));
           for (const existingId of Array.from(cacheRef.current.chats.keys())) {

@@ -5672,6 +5672,7 @@ class OverseerImpl implements AgentHooks {
               senderKind: "agent",
               senderChatId: chatId,
               senderLabel: parentTitle,
+              sentAt: this.getChatTimestamp(),
               delegationId: send.delegationId,
               initiatorUserId: targetInitiatorUserId,
               initiatorModelId: targetInitiatorModelId,
@@ -5692,6 +5693,7 @@ class OverseerImpl implements AgentHooks {
               text: admissionNotes.join("\n"),
               senderKind: "gadget",
               senderLabel: "Workspace",
+              sentAt: this.getChatTimestamp(),
               initiatorUserId,
               initiatorModelId,
             });
@@ -11497,6 +11499,7 @@ class OverseerImpl implements AgentHooks {
         let fromAgent: AgentMessageOrigin = {
           ...(entry.senderChatId !== undefined ? { chatId: entry.senderChatId } : {}),
           label: entry.senderLabel,
+          ...(entry.sentAt !== undefined ? { sentAt: entry.sentAt } : {}),
         };
         let author: AiChatAuthorInfo = {
           type: "gadget",
@@ -12137,6 +12140,7 @@ class OverseerImpl implements AgentHooks {
       senderKind: opts.senderKind,
       ...(opts.senderChatId !== undefined ? { senderChatId: opts.senderChatId } : {}),
       senderLabel: opts.senderLabel,
+      sentAt: this.getChatTimestamp(),
       ...(opts.delegationId !== undefined ? { delegationId: opts.delegationId } : {}),
       initiatorUserId: ctx?.delegation?.initiatorUserId ?? opts.initiatorUserId,
       initiatorModelId: ctx?.delegation?.initiatorModelId ?? opts.initiatorModelId,
@@ -12342,6 +12346,7 @@ class OverseerImpl implements AgentHooks {
           let fromAgent: AgentMessageOrigin = {
             ...(call.senderChatId !== undefined ? { chatId: call.senderChatId } : {}),
             label: call.senderLabel,
+            ...(call.sentAt !== undefined ? { sentAt: call.sentAt } : {}),
           };
           let textAuthor: AiChatAuthorInfo = {
             type: "gadget",

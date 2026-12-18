@@ -7622,6 +7622,8 @@ export type AgentMessageOrigin = {
   chatId?: number;
   /** Human-readable display label of the sender. */
   label: string;
+  /** Timestamp when the sender enqueued this message, when recorded. */
+  sentAt?: Date;
 };
 
 /**

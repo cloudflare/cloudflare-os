@@ -41,6 +41,7 @@ export type PeerEvent = {
   methodCalls?: readonly PeerMethodCall[];
   /** Server-authenticated sender chat ID from `AiChatMessage.fromAgent.chatId`. */
   senderChatId?: number;
+  sentAtMs?: number;
 };
 
 /** One non-stdlib `(receiver, method)` invocation found in executable `executeCode` source. */
@@ -380,6 +381,7 @@ export function inboundPeerDeliveries(lane: SubagentLane): PeerEvent[] {
             sequence: message.sequence,
             text: message.message,
             ...(message.fromAgent?.chatId !== undefined ? { senderChatId: message.fromAgent.chatId } : {}),
+            ...(message.fromAgent?.sentAt !== undefined ? { sentAtMs: toMs(message.fromAgent.sentAt) } : {}),
           });
         }
         return;
@@ -617,9 +619,15 @@ export function verifyPeerHandoff(
       // arguments without re-parsing JS receiver syntax). Keep JS heuristics for unattributed paths.
       if (delivery.senderChatId !== undefined) {
         if (delivery.senderChatId !== sender.chat.id) continue;
-        if (sender.startedMs <= delivery.timestampMs) {
-          matchedSend = sends.find(candidate => candidate.timestampMs <= delivery.timestampMs)
-              ?? { timestampMs: Math.min(sender.startedMs, delivery.timestampMs), sequence: 0, text: "" };
+        const sendTimeMs = delivery.sentAtMs
+          ?? sends.filter(candidate =>
+            candidate.timestampMs <= delivery.timestampMs &&
+            (minSendTimestampMs === undefined || candidate.timestampMs >= minSendTimestampMs),
+          ).at(-1)?.timestampMs
+          ?? Math.min(sender.startedMs, delivery.timestampMs);
+        if (sendTimeMs <= delivery.timestampMs &&
+            (minSendTimestampMs === undefined || sendTimeMs >= minSendTimestampMs)) {
+          matchedSend = { timestampMs: sendTimeMs, sequence: delivery.sequence, text: delivery.text };
           matchedDelivery = delivery;
           matchedKey = `auth:${delivery.senderChatId}->${recipient.chat.id}:${delivery.sequence}`;
           break;
@@ -687,18 +695,24 @@ function eligibleFieldMatches(
     recipient: SubagentLane,
     sends: readonly PeerEvent[],
     deliveries: readonly PeerEvent[],
-    field: PeerFieldRequirement): FieldMatchCandidate[] {
+    field: PeerFieldRequirement,
+    minSendTimestampMs?: number): FieldMatchCandidate[] {
   const matches: FieldMatchCandidate[] = [];
   for (const delivery of deliveries) {
     if (!field.pattern.test(delivery.text)) continue;
     if (delivery.sourceCode !== undefined && field.pattern.test(delivery.sourceCode)) continue;
     if (delivery.senderChatId !== undefined) {
       if (delivery.senderChatId !== sender.chat.id) continue;
-      if (sender.startedMs <= delivery.timestampMs) {
-        const send = sends.find(candidate => candidate.timestampMs <= delivery.timestampMs)
-          ?? { timestampMs: Math.min(sender.startedMs, delivery.timestampMs), sequence: 0, text: "" };
+      const sendTimeMs = delivery.sentAtMs
+        ?? sends.filter(candidate =>
+          candidate.timestampMs <= delivery.timestampMs &&
+          (minSendTimestampMs === undefined || candidate.timestampMs >= minSendTimestampMs),
+        ).at(-1)?.timestampMs
+        ?? Math.min(sender.startedMs, delivery.timestampMs);
+      if (sendTimeMs <= delivery.timestampMs &&
+          (minSendTimestampMs === undefined || sendTimeMs >= minSendTimestampMs)) {
         matches.push({
-          send,
+          send: { timestampMs: sendTimeMs, sequence: delivery.sequence, text: delivery.text },
           delivery,
           key: `auth:${delivery.senderChatId}->${recipient.chat.id}:${delivery.sequence}`,
         });
@@ -707,6 +721,9 @@ function eligibleFieldMatches(
     }
     for (const candidate of sends) {
       if (candidate.timestampMs > delivery.timestampMs) continue;
+      if (minSendTimestampMs !== undefined && candidate.timestampMs < minSendTimestampMs) {
+        continue;
+      }
       const literalMatch = field.pattern.test(candidate.text);
       const methodMatch = delivery.callbackMethodName !== undefined &&
         (candidate.methodNames ?? []).includes(delivery.callbackMethodName);
