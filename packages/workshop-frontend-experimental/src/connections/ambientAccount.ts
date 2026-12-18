@@ -17,7 +17,8 @@ export const ambientAccountOf = async (
   let subscription: ReturnType<typeof api.subscribeConnectedAccounts> | undefined
   const accounts = await new Promise<ConnectedAccount[]>((resolve, reject) => {
     subscription = api.subscribeConnectedAccounts(new ConnectedAccounts(resolve), { vendorIds: [vendorId], includeForcedAutoProvisionedAccounts: true })
-    subscription.catch(reject)
+    // A connection lost before it is told would otherwise leave it waiting for good.
+    subscription.then((lease) => lease.onRpcBroken(reject), reject)
   }).finally(() => subscription?.[Symbol.dispose]())
   const account = accounts.find((each) => each.vendorId === vendorId)
   if (!account) throw new Error('This service isn’t offered here anymore.')
