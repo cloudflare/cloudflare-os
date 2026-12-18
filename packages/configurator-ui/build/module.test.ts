@@ -43,7 +43,8 @@ describe("transpileConfiguratorModule", () => {
     } catch (error) {
       message = stripVTControlCharacters(String(error));
     }
-    expect(message).toContain(`${relative(process.cwd(), path)}:2:`);
+    // The compiler writes a path with forward slashes on every platform.
+    expect(message).toContain(`${relative(process.cwd(), path).replaceAll("\\", "/")}:2:`);
   });
 
   // The module runs alone in the frame: anything it imports besides the runtime would not resolve.
