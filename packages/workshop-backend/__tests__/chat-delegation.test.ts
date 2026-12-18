@@ -799,6 +799,76 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
       await compactHandle.stop();
       expect(impl.storage.chatMeta.get(compactChatId)?.activeAgent).toBeDefined();
 
+      // After human takeover on a persistent Gadget spawner chat, a LATER Gadget-initiated turn
+      // (active.initiator.type === "gadget" with no queued human steers) remains stoppable.
+      const postTakeoverGadgetChatId = impl.nextChatId();
+      const tsPtg = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: postTakeoverGadgetChatId, title: "Spawner Post-Takeover", started: tsPtg,
+        lastActive: tsPtg, spawnerId: 7, spawnerName: "SPAWNER", activeAgent: AGENT,
+      });
+      impl.storage.chatContext.put({
+        chatId: postTakeoverGadgetChatId, bindings: {}, alwaysAvailableCapsuleIds: [],
+        spawnerConfig: {
+          spawnerId: 7, spawnerName: "SPAWNER", creatorUserId: impl.ownerId!,
+          modelId: "test-model", env: {},
+        },
+        humanTakeoverOutcome: { frozenAtSeq: 2, outcome: { status: "idle", lastReply: "pre-human" } },
+      });
+      impl.storage.activeAgents.put({
+        chatId: postTakeoverGadgetChatId, initiator: { type: "gadget", id: USER.id, name: "SPAWNER" },
+        initiatorUserId: impl.ownerId!, modelId: "test-model", mode: "auto", callbackInitiated: true,
+      });
+      const postTakeoverHandle = impl.restore({
+        type: "spawnedAgent", chatId: postTakeoverGadgetChatId, spawnerId: 7,
+      }) as { stop(): Promise<void> };
+      await postTakeoverHandle.stop();
+      expect(impl.storage.chatMeta.get(postTakeoverGadgetChatId)?.activeAgent).toBeUndefined();
+
+      // A late human steer promoted into a successor turn inherits the Gadget initiator, so
+      // `stop()` must STILL protect it when the latest turn prompt in chat history is from a human.
+      const promotedHumanChatId = impl.nextChatId();
+      const tsProm = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: promotedHumanChatId, title: "Promoted Steer Turn", started: tsProm,
+        lastActive: tsProm, spawnerId: 7, spawnerName: "SPAWNER", activeAgent: AGENT,
+      });
+      impl.storage.chatContext.put({
+        chatId: promotedHumanChatId, bindings: {}, alwaysAvailableCapsuleIds: [],
+        spawnerConfig: {
+          spawnerId: 7, spawnerName: "SPAWNER", creatorUserId: impl.ownerId!,
+          modelId: "test-model", env: {},
+        },
+        humanTakeoverOutcome: { frozenAtSeq: 1, outcome: { status: "idle", lastReply: "pre-human" } },
+      });
+      impl.storage.chats.put({
+        chatId: promotedHumanChatId, sequence: impl.nextChatSequence(promotedHumanChatId),
+        timestamp: impl.getChatTimestamp(), author: USER, type: "message",
+        message: "Promoted human steer prompt",
+      });
+      // Subsequent assistant tool step and automated approval-resumption nudge must NOT drop
+      // human ownership of the promoted turn.
+      impl.storage.chats.put({
+        chatId: promotedHumanChatId, sequence: impl.nextChatSequence(promotedHumanChatId),
+        timestamp: impl.getChatTimestamp(), author: AGENT, type: "message",
+        message: "", toolCalls: [{ id: "tc-1", toolName: "readFile", input: { filename: "a.js" } }],
+      });
+      impl.storage.chats.put({
+        chatId: promotedHumanChatId, sequence: impl.nextChatSequence(promotedHumanChatId),
+        timestamp: impl.getChatTimestamp(), author: { type: "gadget", id: USER.id, name: "SPAWNER" },
+        type: "agentNudge",
+      });
+      impl.storage.activeAgents.put({
+        chatId: promotedHumanChatId, initiator: { type: "gadget", id: USER.id, name: "SPAWNER" },
+        initiatorUserId: impl.ownerId!, modelId: "test-model", mode: "auto", callbackInitiated: true,
+      });
+
+      const promotedHandle = impl.restore({
+        type: "spawnedAgent", chatId: promotedHumanChatId, spawnerId: 7,
+      }) as { stop(): Promise<void> };
+      await promotedHandle.stop();
+      expect(impl.storage.chatMeta.get(promotedHumanChatId)?.activeAgent).toBeDefined();
+
       // Stopping a parent chat must NOT clear queued human steers or cancel a child lane that a
       // person has opened and steered, while still cancelling purely automated sibling lanes.
       const cascadeParentId = impl.nextChatId();
@@ -1032,8 +1102,9 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
         impl: {
           markChatDeleting: (cid: number) => impl.markChatDeleting(cid),
           unmarkChatDeleting: (cid: number) => impl.unmarkChatDeleting(cid),
-          cancelAgent: (cid: number, opts?: { preserveQueuedSteers?: boolean }) =>
+          cancelAgent: (cid: number, opts?: { preserveQueuedSteers?: boolean; cascade?: boolean }) =>
             impl.cancelAgent(cid, opts),
+          notifySubagentWaiters: (cid: number) => impl.notifySubagentWaiters(cid),
           waitForAgentIdle: (cid: number) => impl.waitForAgentIdle(cid),
           discardBranch: async (cid: number, rev: number, who: AiChatAuthorInfo) => {
             if (cid === delChild2Id) throw new Error("Gatekeeper refused child 2 discard");
@@ -1102,6 +1173,68 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
             .rejects.toThrow("Chat is already being deleted.");
         expect(() => impl.assertChatNotActive(deletingHookChatId))
             .toThrow("Chat is being deleted.");
+      } finally {
+        impl.unmarkChatDeleting(deletingHookChatId);
+      }
+
+      // Synchronous subtree fencing: if child 2 is already fenced by an overlapping delete,
+      // parent deleteChat must reject BEFORE touching sibling child 1's queued peer call or state.
+      const fencedSibParentId = impl.nextChatId();
+      const fencedSib1Id = impl.nextChatId();
+      const fencedSib2Id = impl.nextChatId();
+      const tsFsp = impl.getChatTimestamp();
+      const tsFs1 = impl.getChatTimestamp();
+      const tsFs2 = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: fencedSibParentId, title: "Fenced Subtree Parent", started: tsFsp, lastActive: tsFsp,
+        mode: "review",
+      });
+      impl.storage.chatMeta.put({
+        id: fencedSib1Id, title: "Sibling 1", started: tsFs1, lastActive: tsFs1,
+        parentChatId: fencedSibParentId, mode: "review",
+      });
+      impl.storage.chatMeta.put({
+        id: fencedSib2Id, title: "Sibling 2", started: tsFs2, lastActive: tsFs2,
+        parentChatId: fencedSibParentId, mode: "review",
+      });
+      impl.storage.chatContext.put({
+        chatId: fencedSibParentId, bindings: {}, alwaysAvailableCapsuleIds: [],
+        pendingSpawnedTasks: [
+          { chatId: fencedSib1Id, token: "tok-s1", title: "Sibling 1", taskStartSeq: 0 },
+          { chatId: fencedSib2Id, token: "tok-s2", title: "Sibling 2", taskStartSeq: 0 },
+        ],
+      });
+      impl.storage.chatContext.put({
+        chatId: fencedSib1Id, bindings: {}, alwaysAvailableCapsuleIds: [],
+        delegation: {
+          parentChatId: fencedSibParentId, delegationId: "del-fs",
+          initiatorUserId: impl.ownerId!, initiatorProfileId: USER.id,
+          initiatorModelId: "test-model", depth: 1,
+        },
+      });
+      impl.storage.pendingAgentCalls.put({
+        kind: "text", chatId: fencedSib1Id, callId: 912, text: "untouched sibling peer msg",
+        senderKind: "agent", senderChatId: fencedSib2Id, senderLabel: "Sibling 2",
+        delegationId: "del-fs", initiatorUserId: impl.ownerId!, initiatorModelId: "test-model",
+      });
+      impl.markChatDeleting(fencedSib2Id);
+      try {
+        await expect(fakeDelClient.deleteChat(fencedSibParentId))
+            .rejects.toThrow("Chat is already being deleted.");
+        expect(impl.hasPendingAgentCalls(fencedSib1Id)).toBe(true);
+        expect(impl.storage.chatContext.get(fencedSib1Id)?.delegationClosed).toBeUndefined();
+      } finally {
+        impl.unmarkChatDeleting(fencedSib2Id);
+      }
+
+      // Deleting an individual child lane removes its stale entry from parent's pendingSpawnedTasks.
+      await fakeDelClient.deleteChat(fencedSib1Id);
+      expect(impl.storage.chatMeta.get(fencedSib1Id)).toBeUndefined();
+      expect(impl.storage.chatContext.get(fencedSibParentId)?.pendingSpawnedTasks?.map(t => t.chatId))
+          .toEqual([fencedSib2Id]);
+
+      impl.markChatDeleting(deletingHookChatId);
+      try {
         expect(impl.isHookTargetDeleting(fakeHookRecord)).toBe(true);
         expect(() => impl.enableHookRecord(fakeHookRecord)).toThrow(/removed|deleted/i);
         expect(impl.storage.boundHooks.get(88)?.enabled).toBe(false);

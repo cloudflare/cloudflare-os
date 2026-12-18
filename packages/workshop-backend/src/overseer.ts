@@ -2989,6 +2989,10 @@ class OverseerImpl implements AgentHooks {
   #delegatedRetryTimers = new Map<number, ReturnType<typeof setTimeout>>();
   #delegatedDrainAttempts = new Map<number, number>();
 
+  notifySubagentWaiters(chatId: number): void {
+    this.#notifySubagentWaiters(chatId);
+  }
+
   #notifySubagentWaiters(chatId: number): void {
     let listeners = this.#subagentWaitListeners.get(chatId);
     if (!listeners) return;
@@ -11279,7 +11283,7 @@ class OverseerImpl implements AgentHooks {
   // Stops the chat's running agent. Its queued steers are dropped: the client that stops puts them
   // in its draft (see Overseer.stopAgent). Also closes delegated lanes against late peer wakes,
   // discards pending automated text calls, and cascades to materialized chat-spawned child IDs.
-  cancelAgent(chatId: number, options?: { preserveQueuedSteers?: boolean }) {
+  cancelAgent(chatId: number, options?: { preserveQueuedSteers?: boolean; cascade?: boolean }) {
     this.#stagedDelegations.delete(chatId);
     this.#clearDelegatedRetry(chatId);
     let meta = this.storage.chatMeta.get(chatId);
@@ -11335,33 +11339,61 @@ class OverseerImpl implements AgentHooks {
       this.#finishAgentTurn(chatId);
     }
     this.#notifySubagentWaiters(chatId);
-    // Materialize child IDs before recursing so nested KV listings never overlap in typed-storage.
-    let childIds = Array.from(
-        this.storage.chatMeta.byListing.get(chatListingParentKey(chatId)),
-        child => child.id);
-    for (let childId of childIds) {
-      // Leave any child lane that a human took over or queued a human steer in for that lane's
-      // own Stop button so parent Stop never discards already-sent human steers.
-      if (this.isHumanProtectedFromRemoteStop(childId)) continue;
-      this.cancelAgent(childId, options);
+    if (options?.cascade !== false) {
+      // Materialize child IDs before recursing so nested KV listings never overlap in typed-storage.
+      let childIds = Array.from(
+          this.storage.chatMeta.byListing.get(chatListingParentKey(chatId)),
+          child => child.id);
+      for (let childId of childIds) {
+        // Leave any child lane that a human took over or queued a human steer in for that lane's
+        // own Stop button so parent Stop never discards already-sent human steers.
+        if (this.isHumanProtectedFromRemoteStop(childId)) continue;
+        this.cancelAgent(childId, options);
+      }
     }
   }
 
   // Shared guard for remote stop paths (parent Stop cascade and persistent SpawnedAgent.stop()):
-  // once a person has taken over a spawned chat, queued a human steer in it, or initiated its
-  // active turn (such as human `/compact` on a Gadget spawner chat), remote stops must leave it
-  // for that chat's own Stop button so human turns and queued steers are never dropped.
+  // protects human-initiated turns, human `/compact` turns, and queued human steers. For
+  // chat-delegated lanes, takeover ends delegation permanently; for persistent Gadget spawner
+  // chats, a later Gadget-initiated turn (`active.initiator.type !== "user"`) remains stoppable
+  // unless human steers are queued.
   isHumanProtectedFromRemoteStop(chatId: number): boolean {
     let meta = this.storage.chatMeta.get(chatId);
     let ctx = this.storage.chatContext.get(chatId);
     let active = this.storage.activeAgents.get(chatId);
-    return ctx?.humanTakeoverOutcome !== undefined ||
-        findLegacyHumanTakeoverSeq(this.storage, chatId) !== undefined ||
-        (ctx?.spawnerConfig !== undefined && active?.initiator.type === "user") ||
-        (active !== undefined &&
-            isCompactionTurn(this.storage.chats.list({ prefix: chatKeyPrefix(chatId), reverse: true }))) ||
-        (meta?.queuedSteers?.some(steer => steer.author.type === "user") ?? false);
+    if (meta?.queuedSteers?.some(steer => steer.author.type === "user")) return true;
+    if (active !== undefined &&
+        isCompactionTurn(this.storage.chats.list({ prefix: chatKeyPrefix(chatId), reverse: true }))) {
+      return true;
+    }
+    if (ctx?.spawnerConfig !== undefined) {
+      if (active !== undefined) {
+        if (active.initiator.type === "user") return true;
+        // A late human steer promoted into a successor prompt by `#finishAgentTurn` inherits the
+        // previous Gadget initiator for model/billing authority, so check the latest turn boundary.
+        for (let msg of this.storage.chats.list({ prefix: chatKeyPrefix(chatId), reverse: true })) {
+          if (msg.type === "agentCallback") return false;
+          // Automated approval-resumption nudges do not change turn ownership; only a
+          // human-authored Retry/Continue nudge establishes human ownership.
+          if (msg.type === "agentNudge") {
+            if (msg.author.type === "user") return true;
+            continue;
+          }
+          if (isTurnPrompt(msg)) {
+            return msg.author.type === "user" &&
+                (msg.type !== "message" || msg.fromAgent === undefined);
+          }
+        }
 
+        return false;
+      }
+      return ctx.humanTakeoverOutcome !== undefined ||
+          findLegacyHumanTakeoverSeq(this.storage, chatId) !== undefined;
+    }
+
+    return ctx?.humanTakeoverOutcome !== undefined ||
+        findLegacyHumanTakeoverSeq(this.storage, chatId) !== undefined;
   }
 
   // AgentHooks.takeSteers: logs each queued steer at the step boundary where the agent reads it,
@@ -18755,22 +18787,27 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let queue: number[] = [chatId];
     try {
       let discarding = await this.#getClientProfile();
+      // Phase 1a: synchronously collect and fence the entire subtree BEFORE cancelling any turn.
+      // If an overlapping delete already holds any descendant, this fails before any sibling turn
+      // or queued peer message is touched.
       while (queue.length > 0) {
         let id = queue.shift()!;
         if (seen.has(id)) continue;
         seen.add(id);
-        // Acquire the deletion fence BEFORE adding to subtreeIds so a rejected overlapping delete
-        // never clears another in-flight cascade's fence in finally.
         this.impl.markChatDeleting(id);
         subtreeIds.push(id);
-        // Preserve queued human steers until the purge phase actually deletes the chat so a
-        // fallible discardBranch()/disableChatHooks() failure never discards already-sent steers.
-        this.impl.cancelAgent(id, { preserveQueuedSteers: true });
-        await this.impl.waitForAgentIdle(id);
         for (let child of Array.from(
             this.impl.storage.chatMeta.byListing.get(chatListingParentKey(id)))) {
           if (!seen.has(child.id)) queue.push(child.id);
         }
+      }
+
+      // Phase 1b: stop each fenced chat non-recursively and wait for it to settle. Because every
+      // chat in subtreeIds is already fenced against commitAgentStep spawns, no new children can
+      // appear while waiting.
+      for (let id of subtreeIds) {
+        this.impl.cancelAgent(id, { preserveQueuedSteers: true, cascade: false });
+        await this.impl.waitForAgentIdle(id);
       }
 
 
@@ -18799,6 +18836,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 
   async #purgeDeletedChat(chatId: number): Promise<void> {
+    let deletedMeta = this.impl.storage.chatMeta.get(chatId);
     // Delete the chat's workpiece registry footprint: provisional gadgets, all of its worktrees,
     // and provisional binding edges. Its drafts of surviving gadgets stop too, so none keeps
     // running the discarded code. Hook disable RPCs already completed in Phase 2 while enableHook
@@ -18808,6 +18846,17 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     this.impl.proposedChangesChanged(chatId);
     this.impl.storage.chatMeta.delete(chatId);
     this.impl.storage.chatContext.delete(chatId);
+    if (deletedMeta?.parentChatId !== undefined) {
+      let parentCtx = this.impl.storage.chatContext.get(deletedMeta.parentChatId);
+      if (parentCtx?.pendingSpawnedTasks?.some(task => task.chatId === chatId)) {
+        let { pendingSpawnedTasks, ...rest } = parentCtx;
+        let remaining = pendingSpawnedTasks.filter(task => task.chatId !== chatId);
+        this.impl.storage.chatContext.put(
+            remaining.length > 0 ? { ...rest, pendingSpawnedTasks: remaining } : rest);
+      }
+    }
+    this.impl.notifySubagentWaiters?.(chatId);
+
     for (let event of Array.from(this.impl.storage.chatNotifications.list({prefix: chatKeyPrefix(chatId)}))) {
       this.impl.storage.chatNotifications.deleteRecord(event);
     }
