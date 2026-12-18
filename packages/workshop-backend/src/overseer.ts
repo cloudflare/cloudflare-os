@@ -8207,7 +8207,12 @@ class OverseerImpl implements AgentHooks {
   // reconciliation). A removal by a user is refused before anything changes while a decision on
   // one of them is in flight, which would otherwise record its own outcome after this one (see
   // claimDecision).
-  removeGatekeeper(id: number, resolvedBy?: AiChatAuthorInfo) {
+  //
+  // What storage cannot roll back (a hook's disable at its gatekeeper, the connection's facet,
+  // what sessions are told) is passed to `effect`, which runs it at once unless the caller holds
+  // it until a transaction this runs in has committed (see completeTransfer()).
+  removeGatekeeper(id: number, resolvedBy?: AiChatAuthorInfo,
+      effect: (run: () => void) => void = run => run()) {
     let queued = Array.from(this.storage.actions.pendingByGatekeeper.get(id));
     if (resolvedBy && queued.some(action => this.#deciding.has(action.id))) {
       throw new Error("A decision on one of this connection's requests is still in progress. " +
@@ -8239,21 +8244,24 @@ class OverseerImpl implements AgentHooks {
     for (let hook of Array.from(this.storage.boundHooks.list())) {
       if (hook.gatekeeperId !== id) continue;
       this.storage.boundHooks.delete(hook.id);
-      this.sessionWatchers.end(`hook:${hook.id}`);
       stampBindHookAction(this.storage, hook.actionId, false, {clearHookId: true});
-      if (hook.enabled) {
+      effect(() => {
+        this.sessionWatchers.end(`hook:${hook.id}`);
+        if (!hook.enabled) return;
         this.ctx.waitUntil(hook.controller.disable().catch(error => {
           this.logger.warn("failed to disable hook for a removed connection", {
             event: "gatekeeper.hook.disable.failed", gatekeeperId: id, hookId: hook.id, error,
           });
         }));
-      }
+      });
     }
 
-    this.ctx.facets.delete(`gatekeeper${id}`);
     this.storage.gatekeepers.delete(id);
-    this.sessionWatchers.end(`gatekeeper:${id}`);
-    this.#rebroadcastChatMeta(affectedChats);
+    effect(() => {
+      this.ctx.facets.delete(`gatekeeper${id}`);
+      this.sessionWatchers.end(`gatekeeper:${id}`);
+      this.#rebroadcastChatMeta(affectedChats);
+    });
   }
 
   // Open the session behind a binding loopback.
@@ -14537,6 +14545,8 @@ class OverseerImpl implements AgentHooks {
     }
     let grant = this.storage.ownerAdminGrant.get();
     let endedGrant = grant && isAdminGrantLive(grant) ? {...grant, revokedAt: new Date()} : undefined;
+    // What removing a connection does that a rollback could not undo, held until the commit.
+    let effects: (() => void)[] = [];
     try {
       this.ctx.storage.transactionSync(() => {
         this.storage.ownerId.put(userId);
@@ -14549,7 +14559,9 @@ class OverseerImpl implements AgentHooks {
         sharing.transferOwnership(from, to.id, keepPreviousOwner);
         if (observer) this.storage.observers.delete(to.id);
         for (let gatekeeper of gatekeepers) {
-          if (actsAsOwner(gatekeeper)) this.removeGatekeeper(gatekeeper.id);
+          if (actsAsOwner(gatekeeper)) {
+            this.removeGatekeeper(gatekeeper.id, undefined, run => effects.push(run));
+          }
         }
         this.#queueUserUpdate(userId, undefined, {owner: null, parts: LISTING_PARTS, hooksFull: true});
         this.#queueUserUpdate(previousUserId, from.id, keepPreviousOwner
@@ -14567,6 +14579,7 @@ class OverseerImpl implements AgentHooks {
       sharing.restoreOwner(from.id);
       throw err;
     }
+    for (let run of effects) run();
     this.ownerId = userId;
     this.ownerProfileId = to.id;
     this.#owner = undefined;
