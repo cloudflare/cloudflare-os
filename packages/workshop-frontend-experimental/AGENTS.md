@@ -1281,6 +1281,12 @@ ticket with the nonce over its own session. Redeeming is what connects the accou
 shows on the page through `subscribeConnectedAccounts()`. The flow ends on the deployment's public
 address, so in development it only finishes when that is this app's.
 
+Approving what an agent asked to have created (`useApproveCreation`) asks which account only where
+there is a choice, or a form of the service's. A service added as it is, such as Linux Container,
+has none: it is created at once in its one account, added first where there is none
+(`ambientAccountOf`), and read on its own, as `useConnections` does not list one the deployment
+adds for everyone. Never offer such a service a sign-in: it has none, and `connectAccount()` throws.
+
 ## The Settings page
 
 `/settings` (Settings in the menu the user's own button in the sidebar opens, which also has Sign

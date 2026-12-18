@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from 'react'
 import type { CreationApproval } from '@gadgets/workshop-shared/api'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
+import { ambientAccountOf } from './ambientAccount'
 import { creationAccountOf, creationKindOf } from './connectionList'
 import { ConnectResource } from './SetUpConnection'
 import { useConnections } from './useConnections'
@@ -31,7 +32,7 @@ type Asking = {
 /**
  * Approving a creation makes it in one of the user's own accounts on its service. With only one
  * that can, it is made there at once, where the service puts what it makes (My Drive, for a Google
- * file); otherwise `dialog` asks which account, connecting one where there is none, and, for a
+ * file), as it is on a service added as it is, in the one account it has (`ambientAccountOf`); otherwise `dialog` asks which account, connecting one where there is none, and, for a
  * kind with one, where, in the service's creation form. `approveCreation` resolves once it is
  * made or the dialog is asking, and rejects with why it could not be made at once.
  */
@@ -73,11 +74,15 @@ export const useApproveCreation = (workspaceId: string) => {
     const listed = known.status === 'ready' ? known.connections.filter((each) => each.vendorId === vendorId) : []
     const accounts = listed.flatMap((each) => (each.kind === 'account' ? [each.account] : []))
     const kind = listed[0] && creationKindOf(listed[0].resources, resourceTypeId)
-    // Where it goes is the user's to choose, in a form of the service's, so that is always asked.
-    const accountId = kind?.creationConfigurator ? undefined : creationAccountOf(accounts, vendorId, resourceTypeId)
-    if (accountId !== undefined) return approve(action.actionId, { accountId })
     const vendor = listed[0]?.vendor
     if (!vendor) throw new Error('This service isn’t offered here anymore.')
+    // Where it goes is the user's to choose, in a form of the service's, so that is always asked.
+    // Otherwise one added as it is has nothing to ask: it is made in its one account.
+    if (vendor.autoProvisionsAccount && !kind?.creationConfigurator) {
+      return approve(action.actionId, { accountId: (await ambientAccountOf(api, vendorId)).id })
+    }
+    const accountId = kind?.creationConfigurator ? undefined : creationAccountOf(accounts, vendorId, resourceTypeId)
+    if (accountId !== undefined) return approve(action.actionId, { accountId })
     setAsking({ action, vendorId, typeUrlPattern: kind?.urlPattern, name: vendor.displayName, logoUrl: vendor.logo?.url, resource: kind?.title, configuration, open: true })
   }, [api, workspaceId, connection, approve])
 
