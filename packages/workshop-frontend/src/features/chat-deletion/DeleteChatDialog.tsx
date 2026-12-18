@@ -62,7 +62,7 @@ export const DeleteChatDialog = ({
               Delete “{title || 'Untitled chat'}”?
             </Dialog.Title>
             <Dialog.Description className="mt-1 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
-              The conversation is deleted for everyone in the workspace. Gadgets already accepted stay. This can’t be undone.
+              The conversation and its uploaded files are deleted for everyone in the workspace. Gadgets already accepted stay. This can’t be undone.
             </Dialog.Description>
           </div>
           <Dialog.Close

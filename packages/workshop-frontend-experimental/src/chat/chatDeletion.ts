@@ -39,16 +39,24 @@ const listWorkpieces = async (overseer: RpcStub<Overseer>): Promise<WorkpieceSum
 
 /**
  * What deleting the chat `chatId` would take with it besides the conversation, as the workspace
- * has it now: the gadgets it made or changed that nobody kept
- * (`AiChatMetadata.proposedChangeWorkpieces`), its working copies (worktrees, which go with it kept
- * or not), the actions waiting for approval and whether its agent is at work. A gadget it changed
- * that is not listed is counted untitled.
+ * has it now: the gadgets and agent connections it made or changed that nobody kept
+ * (`AiChatMetadata.proposedChangeWorkpieces`), its working copies (worktrees, which go with it
+ * kept or not), the actions waiting for approval and whether its agent is at work. A gadget it
+ * changed that is not listed is counted untitled.
  */
 export const readChatDeletion = async (overseer: RpcStub<Overseer>, chatId: number): Promise<ChatDeletionLosses> => {
-  const [chat, workpieces] = await Promise.all([overseer.getChatMetadata(chatId), listWorkpieces(overseer)])
+  const [chat, workpieces, agents] = await Promise.all([
+    overseer.getChatMetadata(chatId),
+    listWorkpieces(overseer),
+    // An agent it proposed a connection for is named among its changes; use-only sessions can't list them.
+    overseer.listAgentSpawners(chatId).catch(() => []),
+  ])
   if (!chat) throw new Error('The chat has already been deleted.')
-  const byId = new Map(workpieces.map((workpiece) => [workpiece.id, workpiece]))
-  const changed = (chat.proposedChangeWorkpieces ?? []).map((id) => byId.get(id) ?? { id, type: 'gadget' as const, title: '' })
+  const byId = new Map<number, { type: string; title: string; chatId?: number }>([
+    ...workpieces.map((workpiece) => [workpiece.id, workpiece] as const),
+    ...agents.map(({ id, config }) => [id, { type: 'agent', title: config.displayName }] as const),
+  ])
+  const changed = (chat.proposedChangeWorkpieces ?? []).map((id) => byId.get(id) ?? { type: 'gadget', title: '' })
   // A gadget the chat made is still its own, as a worktree always is (`GadgetSummary.chatId`).
   const isNew = (workpiece: { type: string; chatId?: number }) => workpiece.type === 'gadget' && workpiece.chatId === chatId
   return {

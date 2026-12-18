@@ -98,7 +98,7 @@ const DeleteChatContent = ({ title, loadLosses, onConfirm, onOpenChat, pending, 
         <div className="flex min-w-0 flex-1 flex-col gap-1 leading-snug">
           <Dialog.Title className="text-lg font-medium wrap-anywhere text-kumo-default">Delete “{title || 'Untitled chat'}”?</Dialog.Title>
           <Dialog.Description className="text-sm text-pretty text-kumo-subtle">
-            The conversation is deleted for everyone in the workspace. Gadgets you’ve kept stay. This can’t be undone.
+            The conversation and its uploaded files are deleted for everyone in the workspace. Gadgets you’ve kept stay. This can’t be undone.
           </Dialog.Description>
         </div>
         <Dialog.Close render={(props) => <Button {...props} variant="ghost" icon={<Cancel01Icon weight="bold" />} aria-label="Close" disabled={pending} className="text-kumo-subtle hover:text-kumo-default focus-visible:text-kumo-default" />} />
