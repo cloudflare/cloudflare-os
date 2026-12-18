@@ -1834,4 +1834,70 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
       expect([...impl.storage.chatMeta.byListing.get(chatListingParentKey(parentChatId))]).toHaveLength(0);
     });
   });
+
+  it("reports stopped immediately when SpawnedAgent.stop() runs while a queued RPC drain awaits model lookup", async () => {
+    const id = env.TEST_OVERSEER.newUniqueId();
+    const stub = env.TEST_OVERSEER.get(id);
+
+    await runInDurableObject(stub, async (instance) => {
+      const { impl } = initWorkspace(instance);
+      const chatId = impl.nextChatId();
+      const now = new Date("2026-12-15T10:00:00Z");
+      impl.storage.chatMeta.put({
+        id: chatId, title: "Pending Lookup RPC", started: now, lastActive: now,
+        spawnerId: 9, spawnerName: "Worker", mode: "auto",
+      });
+      impl.storage.chatContext.put({
+        chatId, bindings: {}, alwaysAvailableCapsuleIds: [],
+        spawnerConfig: {
+          spawnerId: 9, spawnerName: "Worker", creatorUserId: impl.ownerId!, modelId: "m", env: {},
+        },
+        lastAutomatedTaskSeq: 0,
+      });
+      impl.storage.chats.put({
+        chatId, sequence: impl.nextChatSequence(chatId), timestamp: now,
+        author: AGENT, type: "message", message: "Prior reply.",
+      });
+      const callId = impl.storage.nextAgentCallId.get();
+      impl.storage.pendingAgentCalls.put({
+        kind: "rpc", chatId, callId, methodName: "process", args: ["doc"], argsSummary: "[\"doc\"]",
+        initiatorUserId: impl.ownerId!, initiatorModelId: "m",
+      });
+      impl.storage.nextAgentCallId.put(callId + 1);
+
+      let releaseLookup!: () => void;
+      const lookupGate = new Promise<void>(resolve => { releaseLookup = resolve; });
+      const origWrapUserDo = impl.wrapUserDo.bind(impl);
+      impl.wrapUserDo = ((rawUser: unknown) => {
+        const wrapped = origWrapUserDo(rawUser as Parameters<typeof origWrapUserDo>[0]);
+        return {
+          ...wrapped,
+          getChatContext: async () => {
+            await lookupGate;
+            return {
+              profile: USER,
+              aiModel: { id: "m", profile: AGENT, provider: "test", model: "m" },
+            };
+          },
+        } as unknown as ReturnType<typeof origWrapUserDo>;
+      }) as typeof impl.wrapUserDo;
+
+      const drainPromise = impl.drainPendingAgentCalls(chatId);
+      // Let drain enter the awaited getChatContext lookup while the RPC is still queued.
+      await Promise.resolve();
+      expect(impl.getSpawnedAgentOutcome(chatId).outcome).toEqual({ status: "running" });
+
+      const handle = impl.restore({
+        type: "spawnedAgent", chatId, chatToken: "tok-inflight-drain",
+        initiatorUserId: impl.ownerId!, initiatorModelId: "m",
+      }) as { stop: () => void };
+      handle.stop();
+
+      // Even while the old model lookup is still pending, getOutcome() must report "stopped".
+      expect(impl.getSpawnedAgentOutcome(chatId).outcome).toEqual({ status: "stopped" });
+      releaseLookup();
+      await drainPromise;
+      expect(impl.getSpawnedAgentOutcome(chatId).outcome).toEqual({ status: "stopped" });
+    });
+  });
 });

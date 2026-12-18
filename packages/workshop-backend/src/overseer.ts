@@ -3038,13 +3038,14 @@ class OverseerImpl implements AgentHooks {
   // failure while its parent is actively blocked inside waitForAgents: retry with bounded backoff
   // under the existing AGENT_RESUME_MAX_ATTEMPTS budget rather than waiting for the parent to end.
   #scheduleDelegatedRetry(chatId: number, attempt: number): void {
+    if (this.#deletingChats.has(chatId)) return;
     if (this.storage.chatContext.get(chatId)?.delegation === undefined) return;
     if (this.#runningAgents.size === 0) return;
     if (this.#delegatedRetryTimers.has(chatId)) return;
     let delayMs = Math.min(5_000, 250 * 2 ** Math.max(0, attempt - 1));
     let timer = setTimeout(() => {
       this.#delegatedRetryTimers.delete(chatId);
-      if (this.#runningAgents.has(chatId)) return;
+      if (this.#deletingChats.has(chatId) || this.#runningAgents.has(chatId)) return;
       let record = this.storage.activeAgents.get(chatId);
       if (record && this.storage.chatMeta.get(chatId)?.activeAgent) {
         this.#activateClaimedAgent(record);
@@ -11288,7 +11289,7 @@ class OverseerImpl implements AgentHooks {
     let compactionActive = activeRecord !== undefined &&
         isCompactionTurn(this.storage.chats.list({ prefix: chatKeyPrefix(chatId), reverse: true }));
     let hasQueuedWork = this.hasDurablyRecoverablePendingCalls(chatId) ||
-        this.#pendingCallDrains.has(chatId) ||
+        (this.#pendingCallDrains.has(chatId) && this.hasPendingAgentCalls(chatId)) ||
         (compactionActive && this.hasPendingAgentCalls(chatId));
     let decision = this.#decisionSummary(chatId, { minSequence, ignoreCompaction: true });
     let { outcome } = deriveSpawnedAgentOutcome(
@@ -14585,7 +14586,7 @@ class OverseerImpl implements AgentHooks {
     let compactionActive = activeRecord !== undefined &&
         isCompactionTurn(this.storage.chats.list({ prefix: chatKeyPrefix(chatId), reverse: true }));
     let hasQueuedWork = this.hasDurablyRecoverablePendingCalls(chatId) ||
-        this.#pendingCallDrains.has(chatId) ||
+        (this.#pendingCallDrains.has(chatId) && this.hasPendingAgentCalls(chatId)) ||
         (compactionActive && this.hasPendingAgentCalls(chatId));
     let decision = this.#decisionSummary(chatId, { minSequence, ignoreCompaction: true });
     return deriveSpawnedAgentOutcome(
