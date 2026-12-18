@@ -289,17 +289,17 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
                 {notes.length > 0 && <span className="-mt-0.5 text-sm text-kumo-subtle">{notes.join(' · ')}</span>}
                 {onKeepAlways && (
                   // A button of its own under the question, quieter than the answers, saying in full
-                  // what it does at once: it answers the question too, and what goes ahead from now on
-                  // is the chat's changes (the composer's Changes: Auto), not its model.
+                  // what it does at once: it answers the question too, and from now on the agent goes
+                  // ahead in this chat (the composer's Changes: Auto), said as what the agent does.
                   <Button
                     variant="ghost"
                     className="mt-1.5 h-7 w-fit gap-1.5 rounded-full px-2.5 text-sm font-normal text-kumo-subtle ring-1 ring-kumo-line not-data-disabled:hover:bg-kumo-tint not-data-disabled:hover:text-kumo-default"
-                    title={waits ?? 'From now on this chat goes ahead, asking only where your organization requires it. Change it back in the composer’s Changes menu.'}
+                    title={waits ?? 'Turns on Auto for this chat: the agent changes gadgets and acts for you without asking, except where your organization requires it. Switch back under Changes in the composer.'}
                     disabled={pending || waits !== undefined}
                     onClick={() => answer('keep', onKeepAlways)}
                   >
                     <FlashIcon aria-hidden="true" weight="bold" className="size-3.5 shrink-0" />
-                    {onDeny ? 'Approve, and auto-approve from now on' : 'Keep, and auto-keep from now on'}
+                    {onDeny ? 'Approve, and let the agent go ahead without asking' : 'Keep, and let the agent go ahead without asking'}
                   </Button>
                 )}
               </div>
