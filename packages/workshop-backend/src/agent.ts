@@ -4,7 +4,7 @@ import { applyCodeChange, codeChangeSerializedSize, isGitlinkRef, MAX_CODE_CHANG
   type FileChange } from '@gadgets/workshop-shared/code-change';
 import { PDF_MIME_TYPE, modelApiSupportsPdfAttachments } from './chat-attachment-pdf';
 import { snapshotChatEmbeds } from './chat-embeds';
-import type { ChatEmbeds } from '@gadgets/workshop-shared/api';
+import type { CapsuleSpecifier, ChatEmbeds } from '@gadgets/workshop-shared/api';
 import { canInlineChatAttachmentImage, decodeChatAttachmentText, isAllowedChatAttachmentImageMimeType, MAX_INLINE_ATTACHMENT_BYTES, MAX_INLINE_ATTACHMENTS, MAX_INLINE_ATTACHMENTS_TOTAL_BYTES, MAX_INLINE_MESSAGE_BYTES, MAX_INLINE_REPLAY_BYTES } from './chat-attachment-validation';
 import { AgentCatalog } from '@gadgets/workshop-shared/gatekeeper';
 import { createWorkshopLogger, obsContext } from "./observability";
@@ -2567,37 +2567,21 @@ async function runAgentPass(
     let msgTimestamp = msg.timestamp.getTime();
     switch (msg.type) {
       case "message": {
-        let content = msg.message;
-
-        if (msg.capsules) {
-          // This message contains pasted resources.
-
-          // Make sure they are sorted by position.
-          let srcCaps = [...msg.capsules];
-          srcCaps.sort((a, b) => a.position - b.position);
-
-          // Rewrite the content to replace each pasted resource with `[<title>](env.<name>)`,
-          // where <name> is the binding name stamped onto the message at the turn-start naming
-          // chokepoint (see prepareChatBindings). If the same workpiece already had a name in
-          // scope, the stamp reused it, so the map entry is a no-op.
-          let parts: string[] = [];
-          let pos = 0;
-          for (let capsule of srcCaps) {
-            let name = capsule.bindingName;
-            if (name !== undefined && !chatBindings.has(name)) {
-              chatBindings.set(name, {type: "workpiece", id: capsule.gatekeeperId});
-            }
-            parts.push(content.slice(pos, capsule.position));
-            // A missing name should be impossible (the chokepoint stamps before replay), but
-            // never let it break the whole turn: degrade to a plain title.
-            parts.push(name !== undefined
-                ? `[${capsule.description.title}](env.${name})`
-                : `[${capsule.description.title}]`);
-            pos = capsule.position + capsule.length;
+        // Rewrite the content to replace each pasted resource with `[<title>](env.<name>)`,
+        // where <name> is the binding name stamped onto the message at the turn-start naming
+        // chokepoint (see prepareChatBindings). If the same workpiece already had a name in
+        // scope, the stamp reused it, so the map entry is a no-op.
+        let content = substituteCapsules(msg.message, msg.capsules, capsule => {
+          let name = capsule.bindingName;
+          if (name !== undefined && !chatBindings.has(name)) {
+            chatBindings.set(name, {type: "workpiece", id: capsule.gatekeeperId});
           }
-          parts.push(content.slice(pos));
-          content = parts.join("");
-        }
+          // A missing name should be impossible (the chokepoint stamps before replay), but
+          // never let it break the whole turn: degrade to a plain title.
+          return name !== undefined
+              ? `[${capsule.description.title}](env.${name})`
+              : `[${capsule.description.title}]`;
+        });
         // What the message was focused on is bound as a pasted resource is, where the chat held
         // no binding for it (see ChatMessageOptions.focus).
         if (msg.focus?.bindingName !== undefined && !chatBindings.has(msg.focus.bindingName)) {
@@ -5085,6 +5069,27 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null) return false;
   let proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Replace each capsule's placeholder text in `message` with `render(capsule)`, in position order.
+ * Capsules are located by their position and length alone, never by the placeholder's content
+ * (see CapsuleSpecifier). `render` defaults to the capsule's title in square brackets, which is
+ * what a model that has no bindings (such as the title generator) should see.
+ */
+export function substituteCapsules(
+    message: string, capsules: readonly CapsuleSpecifier[] | undefined,
+    render: (capsule: CapsuleSpecifier) => string =
+        capsule => `[${capsule.description.title}]`): string {
+  if (!capsules?.length) return message;
+  let parts: string[] = [];
+  let pos = 0;
+  for (let capsule of capsules.toSorted((a, b) => a.position - b.position)) {
+    parts.push(message.slice(pos, capsule.position), render(capsule));
+    pos = capsule.position + capsule.length;
+  }
+  parts.push(message.slice(pos));
+  return parts.join("");
 }
 
 /**
