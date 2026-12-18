@@ -3186,7 +3186,7 @@ class OverseerImpl implements AgentHooks {
   #resumeInterruptedAgents(): void {
     if (this.storage.deleting.get()) return;
     for (let record of Array.from(this.storage.activeAgents.list())) {
-      if (this.#runningAgents.has(record.chatId)) continue;
+      if (this.#runningAgents.has(record.chatId) || this.#deletingChats.has(record.chatId)) continue;
       if (!this.storage.chatMeta.get(record.chatId)?.activeAgent) {
         this.resumeAgentAfterDecision(record.chatId);
         continue;
@@ -3209,7 +3209,8 @@ class OverseerImpl implements AgentHooks {
     // After this change has been deployed, we could plausibly remove this block, though it might
     // be nice to keep for consistency purposes.
     for (let thread of Array.from(this.storage.chatMeta.list())) {
-      if (thread.activeAgent && !this.#runningAgents.has(thread.id)) {
+      if (thread.activeAgent && !this.#runningAgents.has(thread.id) &&
+          !this.#deletingChats.has(thread.id)) {
         this.postAgentErrorMessage(thread.id, thread.activeAgent,
             "Agent interrupted due to server restart.");
         // Read again: posting the error logged the turn's steers and marked it failed.
@@ -11386,36 +11387,13 @@ class OverseerImpl implements AgentHooks {
     // Record an explicit stop boundary on spawned chats so getOutcome() reports "stopped" when
     // stopping an active, decision-paused, or discarded queued task.
     if (hadTaskTurn || discardedCallCount > 0) {
-      let agentCtx = this.storage.chatContext.get(chatId);
-      if (agentCtx && (agentCtx.spawnerConfig || agentCtx.delegation)) {
-        let stopBoundary = author
-            ? Math.max(0, this.nextChatSequencePeek(chatId) - 1)
-            : this.nextChatSequencePeek(chatId);
-        // When stopping an unstarted queued task on a Gadget spawner chat, advance
-        // lastAutomatedTaskSeq to the stop boundary so getOutcome() does not return the previous
-        // finished task's reply for the task that never ran. Freeze any pre-upgrade human takeover
-        // boundary first so advancing lastAutomatedTaskSeq cannot disable legacy protection.
-        let advancingTaskSeq = !hadActiveOrPausedTurn && discardedCallCount > 0 &&
-            agentCtx.spawnerConfig !== undefined;
-        let legacyTakeover = agentCtx.humanTakeoverOutcome;
-        if (advancingTaskSeq && legacyTakeover === undefined &&
-            agentCtx.lastAutomatedTaskSeq === undefined) {
-          let preUpgradeHumanSeq = findLegacyHumanTakeoverSeq(this.storage, chatId);
-          if (preUpgradeHumanSeq !== undefined) {
-            legacyTakeover = {
-              frozenAtSeq: preUpgradeHumanSeq,
-              outcome: deriveSpawnedAgentOutcome(this.storage, chatId, undefined).outcome,
-            };
-          }
-        }
-        let nextTaskSeq = advancingTaskSeq ? stopBoundary : agentCtx.lastAutomatedTaskSeq;
-        this.storage.chatContext.put({
-          ...agentCtx,
-          ...(legacyTakeover !== undefined ? { humanTakeoverOutcome: legacyTakeover } : {}),
-          ...(nextTaskSeq !== undefined ? { lastAutomatedTaskSeq: nextTaskSeq } : {}),
-          stoppedAtSeq: stopBoundary,
-        });
-      }
+      let stopBoundary = author
+          ? Math.max(0, this.nextChatSequencePeek(chatId) - 1)
+          : this.nextChatSequencePeek(chatId);
+      this.recordSpawnedStopBoundary(chatId, {
+        stopBoundary,
+        advanceTaskSeq: !hadTaskTurn && discardedCallCount > 0,
+      });
     }
 
     let ctx = this.#liveChats.get(chatId);
@@ -11450,6 +11428,35 @@ class OverseerImpl implements AgentHooks {
         this.cancelAgent(childId, options);
       }
     }
+  }
+
+  // Record an explicit stop boundary on a spawned chat so getOutcome() reports "stopped" instead
+  // of leaking a prior finished task's reply. Freezes any pre-upgrade legacy human takeover before
+  // advancing lastAutomatedTaskSeq so legacy protection cannot be bypassed.
+  recordSpawnedStopBoundary(
+      chatId: number,
+      opts: { stopBoundary: number; advanceTaskSeq: boolean }): void {
+    let agentCtx = this.storage.chatContext.get(chatId);
+    if (!agentCtx || (!agentCtx.spawnerConfig && !agentCtx.delegation)) return;
+    let advancingTaskSeq = opts.advanceTaskSeq && agentCtx.spawnerConfig !== undefined;
+    let legacyTakeover = agentCtx.humanTakeoverOutcome;
+    if (advancingTaskSeq && legacyTakeover === undefined &&
+        agentCtx.lastAutomatedTaskSeq === undefined) {
+      let preUpgradeHumanSeq = findLegacyHumanTakeoverSeq(this.storage, chatId);
+      if (preUpgradeHumanSeq !== undefined) {
+        legacyTakeover = {
+          frozenAtSeq: preUpgradeHumanSeq,
+          outcome: deriveSpawnedAgentOutcome(this.storage, chatId, undefined).outcome,
+        };
+      }
+    }
+    let nextTaskSeq = advancingTaskSeq ? opts.stopBoundary : agentCtx.lastAutomatedTaskSeq;
+    this.storage.chatContext.put({
+      ...agentCtx,
+      ...(legacyTakeover !== undefined ? { humanTakeoverOutcome: legacyTakeover } : {}),
+      ...(nextTaskSeq !== undefined ? { lastAutomatedTaskSeq: nextTaskSeq } : {}),
+      stoppedAtSeq: opts.stopBoundary,
+    });
   }
 
   // Shared guard for remote stop paths (parent Stop cascade and persistent SpawnedAgent.stop()):
@@ -12203,9 +12210,11 @@ class OverseerImpl implements AgentHooks {
   }
 
   // Whether this chat has queued calls eligible to start a turn immediately (neither active, nor
-  // paused on a user decision, nor currently preparing a human message in memory).
+  // paused on a user decision, nor fenced for deletion, nor currently preparing a human message).
   hasRunnablePendingAgentCalls(chatId: number): boolean {
-    return !this.isPreparingChatMessage(chatId) && this.hasDurablyRecoverablePendingCalls(chatId);
+    return !this.#deletingChats.has(chatId) &&
+        !this.isPreparingChatMessage(chatId) &&
+        this.hasDurablyRecoverablePendingCalls(chatId);
   }
 
   discardPendingCalls(
@@ -21328,9 +21337,17 @@ class SpawnedAgentImpl extends NativeRpcTarget implements SpawnedAgent {
     }
     this.impl.getChatMetaOrThrow(this.agent.chatId);
     if (this.impl.isHumanProtectedFromRemoteStop(this.agent.chatId)) {
-      // Leave human-owned turns, queued human steers, and frozen human takeover outcomes untouched,
-      // but still drop undrained automated calls queued by the gadget so they cannot start later.
-      this.impl.discardPendingCalls(this.agent.chatId);
+      // Leave human-owned turns, human `/compact`, queued human steers, and frozen human takeover
+      // outcomes untouched, but still drop undrained automated calls queued by the gadget and
+      // record a stop boundary when no human takeover froze the outcome.
+      let discarded = this.impl.discardPendingCalls(this.agent.chatId);
+      if (discarded > 0 &&
+          this.impl.storage.chatContext.get(this.agent.chatId)?.humanTakeoverOutcome === undefined) {
+        this.impl.recordSpawnedStopBoundary(this.agent.chatId, {
+          stopBoundary: this.impl.nextChatSequencePeek(this.agent.chatId),
+          advanceTaskSeq: true,
+        });
+      }
       return;
     }
     this.impl.cancelAgent(this.agent.chatId, {

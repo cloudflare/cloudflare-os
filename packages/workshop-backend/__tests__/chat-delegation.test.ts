@@ -1900,4 +1900,117 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
       expect(impl.getSpawnedAgentOutcome(chatId).outcome).toEqual({ status: "stopped" });
     });
   });
+
+  it("records stopped for a queued gadget task discarded during /compact without aborting compaction", async () => {
+    const id = env.TEST_OVERSEER.newUniqueId();
+    const stub = env.TEST_OVERSEER.get(id);
+
+    await runInDurableObject(stub, async (instance) => {
+      const { impl } = initWorkspace(instance);
+      const chatId = impl.nextChatId();
+      const t0 = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: chatId, title: "Compact Queued Stop", started: t0, lastActive: t0,
+        spawnerId: 9, spawnerName: "Worker", mode: "auto", activeAgent: AGENT,
+      });
+      impl.storage.chatContext.put({
+        chatId, bindings: {}, alwaysAvailableCapsuleIds: [],
+        spawnerConfig: {
+          spawnerId: 9, spawnerName: "Worker", creatorUserId: impl.ownerId!, modelId: "m", env: {},
+        },
+        lastAutomatedTaskSeq: 0,
+      });
+      impl.storage.chats.put({
+        chatId, sequence: impl.nextChatSequence(chatId), timestamp: impl.getChatTimestamp(),
+        author: { type: "gadget", id: USER.id, name: "Worker" }, type: "message",
+        message: "Task 1", fromAgent: { label: "Worker" },
+      });
+      impl.storage.chats.put({
+        chatId, sequence: impl.nextChatSequence(chatId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "message", message: "Task 1 finished.",
+      });
+      // Human triggers /compact (no humanTakeoverOutcome) while Gadget queues Task 2.
+      impl.storage.chats.put({
+        chatId, sequence: impl.nextChatSequence(chatId), timestamp: impl.getChatTimestamp(),
+        author: USER, type: "slashCommand",
+        request: { id: { builtin: true, commandId: "compact" }, args: "" },
+      });
+      impl.storage.activeAgents.put({
+        chatId, initiator: USER, initiatorUserId: impl.ownerId!,
+        modelId: "m", mode: "auto", callbackInitiated: false,
+      });
+      const callId = impl.storage.nextAgentCallId.get();
+      impl.storage.pendingAgentCalls.put({
+        kind: "text", chatId, callId, text: "Task 2",
+        senderKind: "gadget", senderLabel: "Worker",
+        initiatorUserId: impl.ownerId!, initiatorModelId: "m",
+      });
+      impl.storage.nextAgentCallId.put(callId + 1);
+
+      expect(impl.getSpawnedAgentOutcome(chatId).outcome).toEqual({ status: "running" });
+      const handle = impl.restore({
+        type: "spawnedAgent", chatId, chatToken: "tok-compact-stop",
+        initiatorUserId: impl.ownerId!, initiatorModelId: "m",
+      }) as { stop: () => void };
+      handle.stop();
+
+      // Compaction must remain active, queued Task 2 must be discarded, and getOutcome() must
+      // report "stopped" (not "idle" with Task 1's reply).
+      expect(impl.storage.chatMeta.get(chatId)?.activeAgent).toBeDefined();
+      expect(Array.from(impl.storage.pendingAgentCalls.list({ prefix: chatKeyPrefix(chatId) }))).toEqual([]);
+      expect(impl.getSpawnedAgentOutcome(chatId).outcome).toEqual({ status: "stopped" });
+    });
+  });
+
+  it("skips deletion-fenced chats in alarm recovery (#resumeInterruptedAgents) and runnable call checks", async () => {
+    const id = env.TEST_OVERSEER.newUniqueId();
+    const stub = env.TEST_OVERSEER.get(id);
+
+    await runInDurableObject(stub, async (instance) => {
+      const { impl } = initWorkspace(instance);
+      const fencedActiveId = impl.nextChatId();
+      const fencedLegacyId = impl.nextChatId();
+      const fencedQueuedId = impl.nextChatId();
+      const t1 = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: fencedActiveId, title: "Fenced Active", started: t1, lastActive: t1,
+        mode: "auto", activeAgent: AGENT,
+      });
+      impl.storage.activeAgents.put({
+        chatId: fencedActiveId, initiator: USER, initiatorUserId: impl.ownerId!,
+        modelId: "m", mode: "auto", callbackInitiated: false,
+      });
+      const t2 = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: fencedLegacyId, title: "Fenced Legacy", started: t2, lastActive: t2,
+        mode: "auto", activeAgent: AGENT,
+      });
+      const t3 = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: fencedQueuedId, title: "Fenced Queued", started: t3, lastActive: t3, mode: "auto",
+      });
+      impl.storage.pendingAgentCalls.put({
+        kind: "text", chatId: fencedQueuedId, callId: 1, text: "Queued",
+        senderKind: "gadget", senderLabel: "Worker",
+        initiatorUserId: impl.ownerId!, initiatorModelId: "m",
+      });
+
+      impl.markChatDeleting(fencedActiveId);
+      impl.markChatDeleting(fencedLegacyId);
+      impl.markChatDeleting(fencedQueuedId);
+      try {
+        expect(impl.hasRunnablePendingAgentCalls(fencedQueuedId)).toBe(false);
+        await impl.runAlarmTasks();
+        // Neither fenced chat may be resumed or have its activeAgent cleared with a restart error.
+        expect(impl.storage.chatMeta.get(fencedActiveId)?.activeAgent).toBeDefined();
+        expect(impl.storage.chatMeta.get(fencedLegacyId)?.activeAgent).toBeDefined();
+        expect(Array.from(impl.storage.chats.list({ prefix: chatKeyPrefix(fencedLegacyId) }))).toEqual([]);
+        expect(Array.from(impl.storage.pendingAgentCalls.list({ prefix: chatKeyPrefix(fencedQueuedId) }))).toHaveLength(1);
+      } finally {
+        impl.unmarkChatDeleting(fencedActiveId);
+        impl.unmarkChatDeleting(fencedLegacyId);
+        impl.unmarkChatDeleting(fencedQueuedId);
+      }
+    });
+  });
 });
