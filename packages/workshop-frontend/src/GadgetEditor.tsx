@@ -509,6 +509,9 @@ export default function GadgetEditor() {
   // subscribeToWorkpieces(). `workpiecesReady` flips once the initial listing has arrived.
   const [workpieces, setWorkpieces] = useState<Map<WorkpieceId, WorkpieceSummary>>(new Map())
   const [workpiecesReady, setWorkpiecesReady] = useState(false)
+  // The session whose listing was on screen when a gadget link's Try again reopened it: until
+  // another one lists, or the open fails, the link is being looked at again.
+  const [linkRetryFrom, setLinkRetryFrom] = useState<typeof overseer>(null)
   // The gadget a link to one gadget names, once listed. Everyone, the owner included, is listed
   // that gadget alone, if their access includes it.
   const linkedGadgetId = useMemo(() => {
@@ -1611,6 +1614,7 @@ export default function GadgetEditor() {
       initial => {
         setWorkpieces(initial)
         setWorkpiecesReady(true)
+        setLinkRetryFrom(from => from === overseer ? from : null)
       },
     )
     overseer.stub
@@ -2061,9 +2065,18 @@ export default function GadgetEditor() {
           gadgetFocus={gadgetFocus}
           gadgets={visibleGadgets}
           onSelectGadget={handleSelectWorkpiece}
-          emptyMessage={linkedUrlId === null
-            ? 'This workspace has no gadgets yet.'
-            : 'This gadget isn’t available to you.'}
+          // A link's session lists what it may open as it opens, so access given since is found
+          // by opening it again.
+          empty={linkedUrlId === null
+            ? { message: 'This workspace has no gadgets yet.' }
+            : {
+                message: 'This gadget isn’t available to you.',
+                onRetry: () => {
+                  setLinkRetryFrom(overseer)
+                  retryOpen()
+                },
+                retrying: linkRetryFrom !== null && error === null,
+              }}
           // A lost connection breaks the stub too; reconnecting reopens the gadget.
           gadgetOpenFailure={!showReconnecting && gadgetOpenFailure?.id === selectedGadgetId
             ? gadgetOpenFailure.message

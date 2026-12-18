@@ -216,6 +216,25 @@ describe("a workspace's url ids", () => {
     });
   });
 
+  it("hold up no deletion of the workspace while a write of them never ends", async () => {
+    await inWorkspace(async (instance, _ctx, open) => {
+      let impl = instance["impl"];
+      using client = await open();
+      await vi.waitFor(() => expect(impl.storage.unpublishedUrlIds.get()).toEqual([]));
+      let writing = Promise.withResolvers<void>();
+      impl.env = {...impl.env, URL_IDS: {
+        put: () => { writing.resolve(); return new Promise(() => {}); },
+        delete: () => new Promise(() => {}),
+      }} as unknown as typeof impl.env;
+      impl.createGadget("Sketch", "SKETCH", 7);
+      await writing.promise;
+
+      await client.deleteSelf();
+      expect(impl.ownerId).toBeUndefined();
+      expect(Array.from(impl.storage.gadgets.list())).toEqual([]);
+    });
+  });
+
   it("open the workspace only by the one it goes by", async () => {
     await inWorkspace(async (_instance, _ctx, open) => {
       using _client = await open();

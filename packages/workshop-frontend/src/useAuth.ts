@@ -7,7 +7,7 @@ import { NativeConnectSession } from './features/native-app/connectSession'
 import { browserPushSupport, disableBrowserPush } from './features/notifications/browserPush'
 import { forgetModelSelection } from './modelSelection'
 import { forgetNextUiDrafts } from './features/ui-variant/forgetNextUiDrafts'
-import { forgetWorkspaceUrlIds } from './workspaceUrlIds'
+import { forgetWorkspaceUrlIds, resumeWorkspaceUrlIds } from './workspaceUrlIds'
 import { disconnectNativeNotificationEnrollment } from './features/notifications/nativeNotificationEnrollment'
 
 const CF_ACCESS_MODE = import.meta.env.VITE_CF_ACCESS_MODE === 'true'
@@ -59,8 +59,12 @@ export function useAuth(publicApi: RpcStub<PublicApi>) {
     const identity = authenticatedApi.whoami()
     const untrack = nativeConnectSession.track(authenticatedApi, identity)
     identity.then((info) => {
+      if (cancelled) return
+      // However it was established, a confirmed session learns workspace url ids again after a
+      // sign-out, here or in another tab, stopped it.
+      resumeWorkspaceUrlIds()
       // Only a real user account names a person: for a gadget author `id` is its owner's id.
-      if (!cancelled && info.type === 'user') setReportedUserId(info.id)
+      if (info.type === 'user') setReportedUserId(info.id)
     }).catch(() => {})
     return () => { cancelled = true; untrack() }
   }, [authState.authenticatedApi, nativeConnectSession])

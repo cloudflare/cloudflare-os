@@ -1,6 +1,6 @@
 // The same key the existing Workshop frontend uses, so after cutover (same origin) a signed-in user
 // stays signed in.
-const TOKEN_KEY = 'authToken'
+export const TOKEN_KEY = 'authToken'
 
 export const readToken = () => localStorage.getItem(TOKEN_KEY)
 

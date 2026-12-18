@@ -36,4 +36,24 @@ describe('workspace url ids', () => {
     expect(workspaceAddressOf(workspace(1))).toBe(workspace(1))
     expect(localStorage.getItem(KEY)).toBeNull()
   })
+
+  it('learns nothing from the outgoing account after signing out, here or in another tab, until a session is confirmed', async () => {
+    const { rememberWorkspaceUrlId, forgetWorkspaceUrlIds, resumeWorkspaceUrlIds, workspaceIdOf } = await loaded()
+    forgetWorkspaceUrlIds()
+    rememberWorkspaceUrlId(workspace(1), urlId(1))
+    expect(localStorage.getItem(KEY)).toBeNull()
+    resumeWorkspaceUrlIds()
+    rememberWorkspaceUrlId(workspace(1), urlId(1))
+    // Another tab signs out: it takes the url ids, and the token, away.
+    localStorage.clear()
+    window.dispatchEvent(new StorageEvent('storage', { key: KEY, newValue: null }))
+    window.dispatchEvent(new StorageEvent('storage', { key: 'authToken', newValue: null }))
+    expect(workspaceIdOf(urlId(1))).toBeUndefined()
+    rememberWorkspaceUrlId(workspace(2), urlId(2))
+    expect(localStorage.getItem(KEY)).toBeNull()
+    // Written out whole once learning resumes, without what the other tab took out.
+    resumeWorkspaceUrlIds()
+    rememberWorkspaceUrlId(workspace(2), urlId(2))
+    expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ [urlId(2)]: workspace(2) })
+  })
 })

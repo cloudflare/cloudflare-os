@@ -13,6 +13,8 @@ import { isUrlId } from '@gadgets/workshop-shared/api'
 // workspaces/workspaceUrlIds.ts), which must say the same: the two UIs are one app at one origin,
 // so what either learns the other knows, and signing out of either forgets it.
 const STORAGE_KEY = 'workshop-app:workspace-url-ids'
+// The sign-in token both UIs keep (useAuth.ts): another tab taking it away has signed out.
+const TOKEN_KEY = 'authToken'
 
 // The most kept between visits: one more, and the one learned longest ago goes, to be learned again.
 const MOST_KEPT = 500
@@ -21,6 +23,11 @@ const MOST_KEPT = 500
 type Known = { ids: Map<string, string>; urlIds: Map<string, string> }
 let known: Known | undefined
 const listeners = new Set<() => void>()
+// Set by signing out, here (forgetWorkspaceUrlIds()) or in another tab, until a session is
+// confirmed on this page again (resumeWorkspaceUrlIds()): the outgoing account's sessions, still
+// open in a tab left open, would otherwise keep telling it, and through it the browser, what was
+// just forgotten.
+let signedOut = false
 
 // What the browser kept: a record of ids by url id, or nothing where it holds anything else.
 function readStored(): Map<string, string> {
@@ -39,7 +46,9 @@ function readStored(): Map<string, string> {
   return new Map()
 }
 
-// Read from the browser's storage the first time any is asked for, and kept in step with it from then.
+// Read from the browser's storage the first time any is asked for, and kept in step with it from
+// then: from here, and from another tab, so that a record written out whole never brings back
+// what another tab took out of it.
 function all(): Known {
   if (known) return known
   const ids = readStored()
@@ -51,10 +60,26 @@ function changed(): void {
   for (const listener of listeners) listener()
 }
 
-/** Keeps that workspace `id` goes by `urlId`, as a session of it said. Nothing for what is no url id. */
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    // Another tab signing out takes away the url ids, and the token where there is one (behind
+    // Cloudflare Access there is none), whichever UI it shows.
+    if (event.key === null || (event.newValue === null && (event.key === STORAGE_KEY || event.key === TOKEN_KEY))) {
+      signedOut = true
+    }
+    if (event.key !== null && event.key !== STORAGE_KEY) return
+    known = undefined
+    changed()
+  })
+}
+
+/**
+ * Keeps that workspace `id` goes by `urlId`, as a session of it said. Nothing for what is no url
+ * id, or after signing out.
+ */
 export function rememberWorkspaceUrlId(id: string, urlId: string): void {
   const { ids, urlIds } = all()
-  if (!isUrlId(urlId) || isUrlId(id) || ids.get(urlId) === id) return
+  if (signedOut || !isUrlId(urlId) || isUrlId(id) || ids.get(urlId) === id) return
   // Neither changes for a workspace's life, but one that somehow did leaves nothing of the old behind.
   const named = ids.get(urlId)
   if (named !== undefined) urlIds.delete(named)
@@ -78,8 +103,10 @@ export function rememberWorkspaceUrlId(id: string, urlId: string): void {
 /**
  * Forgets every url id this browser learned, from storage and from the page, for signing out:
  * they were told to the account signing out, and the page stays up for whoever signs in next.
+ * None is learned again until a session is confirmed here (resumeWorkspaceUrlIds()).
  */
 export function forgetWorkspaceUrlIds(): void {
+  signedOut = true
   known = { ids: new Map(), urlIds: new Map() }
   try {
     window.localStorage.removeItem(STORAGE_KEY)
@@ -87,6 +114,14 @@ export function forgetWorkspaceUrlIds(): void {
     // Nothing was kept.
   }
   changed()
+}
+
+/**
+ * A session is confirmed on this page (useAuth()'s whoami): url ids are learned again after a
+ * sign-out, here or in another tab, stopped it.
+ */
+export function resumeWorkspaceUrlIds(): void {
+  signedOut = false
 }
 
 /**

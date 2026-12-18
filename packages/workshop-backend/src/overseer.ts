@@ -1335,22 +1335,29 @@ class OverseerImpl implements AgentHooks {
   // collaborator opens, which shows nothing a gadget read and holds none, but can get any gadget
   // their access includes. The shell a link to one gadget opens (AuthenticatedApi.openGadget())
   // can open nothing until it gets that gadget, and records neither.
-  #liveSessions = new Set<{holder: SessionHolder, holds: WorkpieceId | "workspace" | undefined}>();
+  #liveSessions = new Set<{
+    holder: SessionHolder, holds: WorkpieceId | "workspace" | undefined, admitting: boolean,
+  }>();
 
   // Count a session for its lifetime, as one holding `holds` if it is a "use" session holding a
   // gadget or a workspace shell (see #liveSessions). Returns a function that uncounts it, like
-  // joinPresence().
+  // joinPresence(). `admitting` marks an authorization still verifying the collaborator
+  // (authorizeGadget()): it counts as a session for restarts and reads, but not as use of its
+  // gadget (#usedByCollaborator), since it has been given nothing to use yet.
   //
   // Deliberately not derived from #presence, which looks like it holds the same thing: a session
   // joins presence only once its fetchProfile() resolves, so a just-opened session is briefly
   // invisible there. That is fine for a roster and wrong for an access decision, which must never
   // conclude "nobody is here" about a session that already exists.
-  joinSession(holder: SessionHolder, holds?: WorkpieceId | "workspace"): () => void {
-    let session = {holder, holds: holder.kind === "use" ? holds : undefined};
+  joinSession(holder: SessionHolder, holds?: WorkpieceId | "workspace", admitting = false)
+      : () => void {
+    let session = {holder, holds: holder.kind === "use" ? holds : undefined, admitting};
     this.#liveSessions.add(session);
     return () => {
       this.#liveSessions.delete(session);
-      if (typeof session.holds === "number") this.#useSessionEnded.set(session.holds, Date.now());
+      if (typeof session.holds === "number" && !admitting) {
+        this.#useSessionEnded.set(session.holds, Date.now());
+      }
     };
   }
 
@@ -1361,10 +1368,14 @@ class OverseerImpl implements AgentHooks {
   // Whether a "use" collaborator may have caused what the gadget does now: one holds a session on
   // it, or did within USE_SESSION_COOLDOWN_MS, since a call made just before leaving may still be
   // running. The kernel cannot tell whose request a gadget is serving, so presence stands in for
-  // it. A "build" collaborator is not counted: they may apply any action themselves.
+  // it. A "build" collaborator is not counted: they may apply any action themselves. Nor is an
+  // admission still under way, or one that failed (see joinSession).
   #usedByCollaborator(gadgetId: WorkpieceId | undefined): boolean {
-    return gadgetId !== undefined && this.#hasCollaboratorSession(new Set([gadgetId])) ||
-        Date.now() - (this.#useSessionEnded.get(gadgetId!) ?? -Infinity) < USE_SESSION_COOLDOWN_MS;
+    if (gadgetId === undefined) return false;
+    for (let {holds, admitting} of this.#liveSessions) {
+      if (holds === gadgetId && !admitting) return true;
+    }
+    return Date.now() - (this.#useSessionEnded.get(gadgetId) ?? -Infinity) < USE_SESSION_COOLDOWN_MS;
   }
 
   /**
@@ -1987,7 +1998,11 @@ class OverseerImpl implements AgentHooks {
       await Promise.allSettled(awaited);
       if (this.storage.deleting.get() && !this.#userSends.size &&
           ![...this.storage.pendingUserUpdates.list({limit: 1})].length) {
-        await this.#unpublishUrlIds([this.storage.urlId.get(), ...this.#gadgetUrlIds()]);
+        // Bounded, so that a write of url ids still under way can't hold the deletion up: an
+        // entry the cleanup leaves behind opens nothing.
+        await withTimeout(this.#unpublishUrlIds([this.storage.urlId.get(), ...this.#gadgetUrlIds()]),
+            2_000, "URL id cleanup timed out.").catch((error: unknown) =>
+            this.logger.warn("url id cleanup timed out", {event: "url-ids.delete.timed-out", error}));
         await this.ctx.storage.deleteAll();
         this.#scheduledAlarm = undefined;
       }
@@ -14157,7 +14172,7 @@ class OverseerImpl implements AgentHooks {
       open?.refuse(mode === "view" ? "view_only" : "no_gadget_access");
       return false;
     }
-    let leaveSession = this.joinSession({kind: "use", profileId}, gadgetId);
+    let leaveSession = this.joinSession({kind: "use", profileId}, gadgetId, true);
     try {
       await this.ensureObserver(profileId, clientUser, {gadgetId}, configureCb, open);
     } finally {
