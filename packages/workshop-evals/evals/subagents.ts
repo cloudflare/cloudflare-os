@@ -526,10 +526,21 @@ export function parentRelayedBefore(
       if (pattern.test(inputText)) return true;
       // Only treat referencing a callback binding in `executeCode` as a relay when that script
       // actually invokes a peer send method (not when the parent merely logs or inspects the binding).
+      const hasBracketPeerSend = (code: string): boolean => {
+        const withoutComments = code.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ");
+        const bracketPattern =
+          /\benv\s*\[\s*["'`]([A-Za-z_$][\w$]*)["'`]\s*\]\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*["'`]([A-Za-z_$][\w$]*)["'`]\s*\])\s*\(/g;
+        for (const match of withoutComments.matchAll(bracketPattern)) {
+          const receiver = match[1]!;
+          const method = (match[2] ?? match[3])!;
+          if (Object.hasOwn(NON_PEER_RECEIVERS, receiver)) continue;
+          if (Object.hasOwn(NON_PEER_METHODS, method)) continue;
+          return true;
+        }
+        return false;
+      };
       const hasOutboundSend = call.toolName === "executeCode"
-        ? peerMethodCallsInCode(call.input.code).length > 0 ||
-            /\benv\s*\[\s*["'`][^"'`]+["'`]\s*\]\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*["'`][^"'`]+["'`]\s*\])\s*\(/.test(
-                stripJsStringsAndComments(call.input.code).replace(/\benv\s*\[\s*""\s*\]/g, "env[\"_\"]"))
+        ? peerMethodCallsInCode(call.input.code).length > 0 || hasBracketPeerSend(call.input.code)
         : PEER_SEND_TOOL.test(call.toolName);
       if (hasOutboundSend) {
         for (const binding of matchingBindings) {

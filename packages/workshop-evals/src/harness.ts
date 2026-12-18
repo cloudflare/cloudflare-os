@@ -155,6 +155,7 @@ export function createWorkshopHarness(
               const innerTimeoutPaddingMs = 5_000;
               let continuationSettled = false;
               let sawContinuationWork = initialChats.some(chat => chat.activeAgent !== undefined);
+              let continuationPhase: "settle" | "list" = "settle";
               try {
                 let tracked = initialChats;
                 let quiescent = false;
@@ -171,6 +172,7 @@ export function createWorkshopHarness(
                   const beforeSig = chatQuiescenceSignature(tracked);
                   // Keep beforeDeadline as the single deadline owner so timeout expiry always
                   // surfaces EvalDeadlineError rather than a competing inner Error.
+                  continuationPhase = "settle";
                   await beforeDeadline(
                       () => Promise.all(tracked.map(chat => settleSession.settleChat!(chat.id, {
                         stop: false,
@@ -179,9 +181,31 @@ export function createWorkshopHarness(
                       passDeadline,
                       "Delegated parent and child chats did not settle within the turn budget",
                       signal);
-                  const next = await beforeDeadline(
-                      () => settleSession.listChats(), passDeadline,
-                      "Delegated chat discovery exceeded the turn budget", signal);
+                  continuationPhase = "list";
+                  let next: AiChatMetadata[];
+                  try {
+                    next = await beforeDeadline(
+                        () => settleSession.listChats(), passDeadline,
+                        "Delegated chat discovery exceeded the turn budget", signal);
+                  } catch (listErr) {
+                    // If an idle-window re-list expired before the real agent turn budget, probe
+                    // once: if an agent actually started, switch to continuationDeadline and keep
+                    // settling rather than prematurely terminating a healthy turn.
+                    if (listErr instanceof EvalDeadlineError && !signal?.aborted &&
+                        passDeadline < continuationDeadline && Date.now() < continuationDeadline) {
+                      const probe = await beforeDeadline(
+                          () => settleSession.listChats(),
+                          Math.min(continuationDeadline, Date.now() + 5_000),
+                          "Checking active chat status after idle re-list timeout",
+                          signal);
+                      if (probe.some(chat => chat.activeAgent !== undefined)) {
+                        sawContinuationWork = true;
+                        tracked = probe;
+                        continue;
+                      }
+                    }
+                    throw listErr;
+                  }
                   const afterSig = chatQuiescenceSignature(next);
                   const stillActive = next.some(chat => chat.activeAgent !== undefined);
                   tracked = next;
@@ -199,24 +223,28 @@ export function createWorkshopHarness(
                 }
                 continuationSettled = true;
               } catch (error) {
-                // If the idle check expired while `waitForAgent()` was awaiting a callback's model
-                // lookup, do a separately bounded status check: if any chat became active, treat
-                // this as a genuine continuation timeout rather than an infrastructure stall.
-                if (error instanceof EvalDeadlineError && !signal?.aborted && !sawContinuationWork) {
+                // Distinguish a genuine agent timeout from an RPC stall: if the deadline fired
+                // before any continuation work was observed, or while re-listing chats AFTER
+                // settleChat() already returned, probe live chat status under a separate 5s bound
+                // and only classify as AgentTimeout when a chat is actually still active.
+                let isAgentContinuationTimeout = sawContinuationWork && continuationPhase === "settle";
+                if (error instanceof EvalDeadlineError && !signal?.aborted &&
+                    !isAgentContinuationTimeout) {
                   try {
                     const probe = await beforeDeadline(
                         () => settleSession.listChats(),
                         Date.now() + 5_000,
-                        "Checking active chat status after idle check timeout",
+                        "Checking active chat status after settle/list timeout",
                         signal);
                     if (probe.some(chat => chat.activeAgent !== undefined)) {
-                      sawContinuationWork = true;
+                      isAgentContinuationTimeout = true;
                     }
                   } catch {
                     // Probe failed too; keep classifying as infrastructure failure below.
                   }
                 }
-                if (error instanceof EvalDeadlineError && !signal?.aborted && !sawContinuationWork) {
+                if (error instanceof EvalDeadlineError && !signal?.aborted &&
+                    !isAgentContinuationTimeout) {
                   // Idle discovery or quiescence verification stalled with no active agent work
                   // observed: report an infrastructure failure rather than a cacheable AgentTimeout.
                   subagentSnapshotError = error;
