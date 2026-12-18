@@ -184,7 +184,7 @@ const renderPage = async (reports: Opened[], url = '/feedback', options?: Parame
     await router.load()
     root!.render(<RouterProvider router={router} />)
   })
-  await expect.element(page.getByRole('heading', { name: 'Feedback' })).toBeVisible()
+  await expect.element(page.getByRole('heading', { name: 'Feedback reports' })).toBeVisible()
   return api
 }
 
@@ -283,7 +283,7 @@ it('moves focus to the page’s heading when End access takes the account-wide g
   await input(() => userEvent.keyboard('{Enter}'))
 
   await expect.element(endAccess).not.toBeInTheDocument()
-  await expect.element(page.getByRole('heading', { name: 'Feedback' })).toHaveFocus()
+  await expect.element(page.getByRole('heading', { name: 'Feedback reports' })).toHaveFocus()
   // Report feedback follows the heading, and then the list.
   await input(() => userEvent.tab())
   await expect.element(page.getByRole('button', { name: 'Report feedback' })).toHaveFocus()

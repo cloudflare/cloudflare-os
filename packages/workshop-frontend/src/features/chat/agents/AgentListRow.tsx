@@ -156,7 +156,7 @@ export const AgentListRow = ({
   ).length
   const waitingLabel = [
     reviews > 0 && `${countRuns(reviews)} needing your review`,
-    changes > 0 && `${countRuns(changes)} with pending changes`,
+    changes > 0 && `${countRuns(changes)} with proposed changes`,
   ].filter(Boolean).join(', ')
 
   return (
@@ -233,7 +233,7 @@ export const AgentListRow = ({
             onClick={onOpenAgent}
             className="flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11.5px] leading-4 font-medium text-kumo-brand transition-colors hover:text-kumo-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring"
           >
-            Open agent
+            Open background agent
             <ArrowRight size={10} weight="bold" aria-hidden="true" />
           </button>
         </div>

@@ -100,7 +100,7 @@ const dot = () => trigger().querySelector('span[aria-hidden="true"]')
 describe('UserMenu, Feedback', () => {
   it('offers one Feedback item above signing out, and no Report feedback of its own', async () => {
     await act(async () => { root!.render(<UserMenu />) })
-    expect(items()).toEqual(['Profile', 'Providers', 'Feedback', 'Sign out'])
+    expect(items()).toEqual(['Account', 'Models', 'Feedback', 'Sign out'])
   })
 
   it('opens the Report feedback dialog about where its host says it is, to give its trigger focus back', async () => {
@@ -263,7 +263,7 @@ describe('UserMenu, while feedback reports are hidden', () => {
     await act(async () => { root!.render(<UserMenu />) })
     await act(async () => { window.dispatchEvent(new Event('focus')) })
 
-    expect(items()).toEqual(['Profile', 'Providers', 'Sign out'])
+    expect(items()).toEqual(['Account', 'Models', 'Sign out'])
     expect(dot()).toBeNull()
     expect(trigger().getAttribute('aria-label')).toBe('Open profile menu')
     expect(getCount).not.toHaveBeenCalled()

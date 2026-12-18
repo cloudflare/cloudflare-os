@@ -29,5 +29,5 @@ it('says why saving is disabled when the pointer is over it', async () => {
   expect(save.disabled).toBe(true)
 
   await act(async () => { await userEvent.hover(save.parentElement!) })
-  await expect.poll(() => document.body.textContent).toContain('Accept changes first')
+  await expect.poll(() => document.body.textContent).toContain('Merge first')
 })

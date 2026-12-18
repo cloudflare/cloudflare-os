@@ -48,7 +48,7 @@ const buildTree = (requirements: ObserverBindingNeed[]): Branches => {
 const describeStep = (step: ObserverBindingPathStep, owner: string) => {
   switch (step.type) {
     case 'agentSpawner':
-      return { title: step.title, detail: `Agent spawner used by ${owner}` }
+      return { title: step.title, detail: `Background agent used by ${owner}` }
     case 'gadget':
       return { title: step.title, detail: `Gadget used by ${owner}` }
     case 'hook':
@@ -56,7 +56,7 @@ const describeStep = (step: ObserverBindingPathStep, owner: string) => {
     case 'historicalRequirement':
       return {
         title: 'Historical requirements',
-        detail: `Data previously read from these resources may still be stored in ${owner}`,
+        detail: `Data previously read from these gatekeepers may still be stored in ${owner}`,
       }
   }
 }
@@ -181,19 +181,19 @@ export const ProtectedResourceList = ({
         .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
       if (failed.length > 0) {
         throw new Error(failed.length === 1
-          ? 'Connection kept because one chat could not be deleted.'
-          : `Connection kept because ${failed.length} chats could not be deleted.`,
+          ? 'Gatekeeper kept because one chat could not be deleted.'
+          : `Gatekeeper kept because ${failed.length} chats could not be deleted.`,
         { cause: failed.map(({ reason }) => reason) })
       }
       await gatekeeper.remove()
     } catch (err) {
       console.error('Failed to delete connection:', err)
-      toasts.add({ title: (err instanceof Error && err.message) || 'Failed to delete connection.', variant: 'error' })
+      toasts.add({ title: (err instanceof Error && err.message) || 'Failed to delete gatekeeper.', variant: 'error' })
       setDeleting(false)
       void loadChats(requirement)
       return
     }
-    toasts.add({ title: chats.length ? 'Connection and listed chats deleted.' : 'Connection deleted.', variant: 'success' })
+    toasts.add({ title: chats.length ? 'Gatekeeper and listed chats deleted.' : 'Gatekeeper deleted.', variant: 'success' })
     // The neighbor's control re-enables first; the row, panel included, goes only after focus
     // has left it, or stays in it for onDeleted to place.
     const focusInRow = listRef.current?.querySelector(`li[data-gatekeeper-id="${requirement.gatekeeperId}"]`)
@@ -251,7 +251,7 @@ export const ProtectedResourceList = ({
     }
     const expanded = confirmation?.requirement.gatekeeperId === gatekeeperId
     return (
-      <Tooltip content={<span data-share-resource-tooltip>Delete connection</span>} asChild>
+      <Tooltip content={<span data-share-resource-tooltip>Delete gatekeeper</span>} asChild>
         <WorkshopIconButton
           danger
           className="!h-7 !w-7 shrink-0"
@@ -287,9 +287,9 @@ export const ProtectedResourceList = ({
         {Array.isArray(chats) && chats.length > 0 && ' Deleting it will also delete these chats, which read data from it:'}
       </p>
       {chats === 'loading' ? (
-        <p role="status">Checking which chats read from this connection…</p>
+        <p role="status">Checking which chats read from this gatekeeper…</p>
       ) : chats === 'failed' ? (
-        <p role="status">Couldn’t check which chats read from this connection. Cancel and try again.</p>
+        <p role="status">Couldn’t check which chats read from this gatekeeper. Cancel and try again.</p>
       ) : chats.length > 0 ? (
         <ul
           tabIndex={0}
@@ -401,8 +401,8 @@ export const ProtectedResourceList = ({
                 </h3>
                 <p className="text-[12px] leading-4 text-kumo-subtle">
                   {gadget
-                    ? 'These resources prevent other people from using this gadget live.'
-                    : 'These resources prevent other people from opening this workspace.'}
+                    ? 'These gatekeepers prevent collaborators from using this gadget live.'
+                    : 'These gatekeepers prevent collaborators from opening this workspace.'}
                 </p>
               </div>
               {renderBranches(buildTree(privateRows))}
@@ -412,7 +412,7 @@ export const ProtectedResourceList = ({
             <div className={privateRows.length > 0 ? 'space-y-1.5' : undefined}>
               {privateRows.length > 0 && (
                 <h3 className="px-1 text-[13px] leading-5 font-medium text-kumo-default">
-                  Other protected resources <span className="font-normal text-kumo-subtle">({otherCount})</span>
+                  Other gatekeepers <span className="font-normal text-kumo-subtle">({otherCount})</span>
                 </h3>
               )}
               {renderBranches(buildTree(otherRows))}

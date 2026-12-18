@@ -116,7 +116,7 @@ const pressEscape = (target: Element) => act(async () => target.dispatchEvent(
 
 const addConnectionOption = () =>
   Array.from(document.querySelectorAll<HTMLButtonElement>('[role="option"]'))
-    .find((option) => option.textContent?.includes("Add a new connection"));
+    .find((option) => option.textContent?.includes("Add a gatekeeper"));
 
 describe("ChatComposer", () => {
   let container: HTMLDivElement | undefined;
@@ -262,7 +262,7 @@ describe("ChatComposer", () => {
     await act(async () => voiceButton("Start")!.click());
     const speech = TestSpeechRecognition.current;
     await act(async () => container!
-      .querySelector<HTMLButtonElement>('[aria-label="Add to conversation"]')!.click());
+      .querySelector<HTMLButtonElement>('[aria-label="Add to chat"]')!.click());
     await act(async () => vi.waitFor(() => expect(addConnectionOption()).toBeDefined()));
     await act(async () => addConnectionOption()!.click());
     expect(testState.gatekeeperModalProps?.open).toBe(true);
@@ -745,7 +745,7 @@ describe("ChatComposer", () => {
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
     });
     textarea.setSelectionRange(7, 7);
-    const add = container.querySelector<HTMLButtonElement>('[aria-label="Add to conversation"]')!;
+    const add = container.querySelector<HTMLButtonElement>('[aria-label="Add to chat"]')!;
     await act(async () => add.click());
     await act(async () => vi.waitFor(() => expect(
       Array.from(document.querySelectorAll<HTMLButtonElement>('[role="option"]'))
@@ -770,7 +770,7 @@ describe("ChatComposer", () => {
     expect(document.querySelector('[aria-label="Search skills"]')).toBeNull();
     expect(container.textContent).not.toContain("Add resource");
     expect(container.textContent).not.toContain("Legacy resource");
-    const connection = actions.find((action) => action.textContent?.includes("Add a new connection"))!;
+    const connection = actions.find((action) => action.textContent?.includes("Add a gatekeeper"))!;
     await act(async () => connection.click());
     expect(testState.gatekeeperModalProps?.open).toBe(true);
     expect(listSlashCommands).toHaveBeenCalledTimes(1);
@@ -890,11 +890,11 @@ describe("ChatComposer", () => {
       />,
     ));
 
-    const add = container.querySelector<HTMLButtonElement>('[aria-label="Add to conversation"]')!;
+    const add = container.querySelector<HTMLButtonElement>('[aria-label="Add to chat"]')!;
     await act(async () => add.click());
     await act(async () => vi.waitFor(() => expect(document.body.textContent).toContain("first skill")));
     const connect = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="option"]'))
-      .find((option) => option.textContent?.includes("Add a new connection"))!;
+      .find((option) => option.textContent?.includes("Add a gatekeeper"))!;
     await act(async () => connect.click());
     expect(testState.gatekeeperModalProps?.open).toBe(true);
 
@@ -1174,7 +1174,7 @@ describe("ChatComposer", () => {
       const onFocusOfferUsed = vi.fn<(offerId: number) => void>();
       await render({ onSend, onFocusOfferUsed, focusOffer: budget, getOverseer: () => overseer });
 
-      const add = container!.querySelector<HTMLButtonElement>('[aria-label="Add to conversation"]')!;
+      const add = container!.querySelector<HTMLButtonElement>('[aria-label="Add to chat"]')!;
       await act(async () => add.click());
       await act(async () => vi.waitFor(() => expect(
         Array.from(document.querySelectorAll<HTMLButtonElement>('[role="option"]'))

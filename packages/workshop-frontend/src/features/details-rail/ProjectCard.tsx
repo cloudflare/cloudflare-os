@@ -238,7 +238,7 @@ const ProjectCard = ({
       )}
       {ownerInvitesOnly && (
         <RailRow
-          title="Owner invites only"
+          title="Only the owner adds collaborators"
           tooltip="Only collaborators the owner added have access: share links can't be created or redeemed"
           onClick={() => onOpenSharing(null)}
           leading={<LockKey size={13} />}

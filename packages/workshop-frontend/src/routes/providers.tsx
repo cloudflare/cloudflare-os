@@ -98,7 +98,7 @@ function ModelRow({
           <DropdownMenu.Trigger
             render={
               <button
-                aria-label="Provider actions"
+                aria-label="Model actions"
                 className="cursor-pointer rounded-md p-1.5 text-kumo-subtle transition-colors hover:bg-kumo-fill hover:text-kumo-default focus:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
               >
                 <DotsThreeVertical size={16} />
@@ -116,18 +116,18 @@ function ModelRow({
               <>
                 <DropdownMenu.Item onClick={onEdit} className={MENU_ITEM}>
                   <PencilSimple size={13} />
-                  Edit provider
+                  Edit model
                 </DropdownMenu.Item>
                 <DropdownMenu.Item onClick={onClone} className={MENU_ITEM}>
                   <Copy size={13} />
-                  Clone provider
+                  Clone model
                 </DropdownMenu.Item>
               </>
             )}
             {!isBuiltIn && (
               <DropdownMenu.Item variant="danger" onClick={onDelete} className={MENU_ITEM_DANGER}>
                 <Trash size={13} />
-                Delete provider
+                Delete model
               </DropdownMenu.Item>
             )}
           </DropdownMenu.Content>
@@ -150,7 +150,7 @@ function Notice({ children }: { children: React.ReactNode }) {
 // ─── main page ────────────────────────────────────────────────────────────────
 
 function ProvidersPage() {
-  useDocumentTitle('AI Providers')
+  useDocumentTitle('Models')
 
   const { authenticatedApi } = useAuthenticatedApi()
   const toasts = useKumoToastManager()
@@ -224,7 +224,7 @@ function ProvidersPage() {
     } catch (err) {
       if (request !== openRequest.current) return
       console.error('Failed to load model configuration:', err)
-      toasts.add({ title: 'Failed to load provider configuration', variant: 'error' })
+      toasts.add({ title: 'Failed to load model configuration', variant: 'error' })
     }
   }
 
@@ -236,7 +236,7 @@ function ProvidersPage() {
       await fetchAll()
     } catch (err) {
       console.error('Failed to delete model:', err)
-      toasts.add({ title: 'Failed to delete provider', variant: 'error' })
+      toasts.add({ title: 'Failed to delete model', variant: 'error' })
     } finally {
       setDeletingId(null)
     }
@@ -271,10 +271,7 @@ function ProvidersPage() {
     <div className="mx-auto flex h-full w-full max-w-4xl flex-col px-3 sm:px-10">
       <header className="flex flex-col items-stretch gap-4 px-3 pb-3 pt-6 sm:flex-row sm:items-end sm:justify-between sm:pt-10">
         <div className="min-w-0">
-          <h1 className="text-2xl font-semibold tracking-tight text-kumo-default">AI providers</h1>
-          <p className="mt-1 text-[13px] leading-[18px] tracking-[-0.25px] text-kumo-subtle">
-            Configure the AI models available to your workspaces.
-          </p>
+          <h1 className="text-2xl font-semibold tracking-tight text-kumo-default">Models</h1>
         </div>
         {canAddModels && (
           <button
@@ -285,7 +282,7 @@ function ProvidersPage() {
             className={`${PRIMARY_BTN} h-11 justify-center text-[14px] disabled:cursor-not-allowed disabled:opacity-60 sm:h-9 sm:text-[13px]`}
           >
             <Plus size={14} weight="bold" />
-            Add provider
+            Add model
           </button>
         )}
       </header>
@@ -299,7 +296,7 @@ function ProvidersPage() {
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search providers…"
+              placeholder="Search models…"
               className="h-9 w-full rounded-lg border border-kumo-line bg-kumo-base pl-9 pr-4 text-[13px] tracking-[-0.25px] text-kumo-default placeholder:text-kumo-inactive transition-[border-color,box-shadow] duration-150 ease-out focus:border-kumo-ring focus:outline-none focus:ring-[3px] focus:ring-kumo-ring/15"
             />
           </div>
@@ -350,7 +347,7 @@ function ProvidersPage() {
           </div>
         ) : loadError ? (
           <div className="py-12 text-center text-sm">
-            <p className="text-kumo-danger">Something went wrong loading your providers.</p>
+            <p className="text-kumo-danger">Couldn't load models.</p>
             <button type="button" onClick={fetchAll} className="mt-1 cursor-pointer text-kumo-brand underline">
               Try again
             </button>
@@ -362,23 +359,23 @@ function ProvidersPage() {
             </div>
             <div>
               <p className="text-sm font-medium text-kumo-default">
-                {canAddModels ? 'No AI providers yet' : 'No AI models available'}
+                {canAddModels ? 'No models' : 'No models available'}
               </p>
               <p className="mt-1 text-[13px] leading-[18px] text-kumo-subtle">
                 {canAddModels
-                  ? 'Add a provider to start building workspaces with AI.'
+                  ? 'Add a model to run chats.'
                   : 'Your deployment’s administrator offers no models at the moment.'}
               </p>
             </div>
             {canAddModels && (
               <button type="button" onClick={openAdd} className={PRIMARY_BTN}>
                 <Plus size={14} weight="bold" />
-                Add your first provider
+                Add model
               </button>
             )}
           </div>
         ) : filtered.length === 0 ? (
-          <div className="py-12 text-center text-sm text-kumo-inactive">No providers found</div>
+          <div className="py-12 text-center text-sm text-kumo-inactive">No models match</div>
         ) : (
           filtered.map((model) => (
             <div

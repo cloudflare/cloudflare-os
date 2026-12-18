@@ -117,7 +117,7 @@ it("names the chat Back returns to", async () => {
   expect(back()).toBe(`Back to Chat ${WORKING_CHAT}`);
 
   await view.render(AGENT_CHAT);
-  expect(back()).toBe("Back to conversations");
+  expect(back()).toBe("Back to chats");
 });
 
 // The editor takes every snapshot of a draft's chat as new code and reloads the draft's preview,

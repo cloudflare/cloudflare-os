@@ -18,9 +18,6 @@ function WorkspacesPage() {
       <header className="flex flex-col items-stretch gap-4 px-3 pb-3 pt-6 sm:flex-row sm:items-end sm:justify-between sm:pt-10">
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold tracking-tight text-kumo-default">Workspaces</h1>
-          <p className="mt-1 text-[13px] leading-[18px] tracking-[-0.25px] text-kumo-subtle">
-            Each workspace is an isolated environment with its own conversations, gatekeepers, and outputs.
-          </p>
         </div>
         {/* "Create" just routes to Home (the new-workspace launcher) for now. */}
         <Link
@@ -28,7 +25,7 @@ function WorkspacesPage() {
           className="press inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-kumo-brand px-3.5 text-[14px] font-medium text-white transition-colors hover:bg-kumo-brand-hover sm:h-9 sm:text-[13px]"
         >
           <Plus size={14} weight="bold" />
-          Create workspace
+          New chat
         </Link>
       </header>
       <div className="min-h-0 flex-1">

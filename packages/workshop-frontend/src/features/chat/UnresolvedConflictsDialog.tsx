@@ -34,12 +34,12 @@ export const UnresolvedConflictsDialog = ({
       <div className="flex items-start justify-between gap-4 border-b border-kumo-line px-5 py-4">
         <div className="min-w-0">
           <Dialog.Title className="text-[15px] leading-5 font-medium tracking-[-0.3px] text-kumo-default">
-            This draft still has merge conflicts
+            This branch still has merge conflicts
           </Dialog.Title>
           <Dialog.Description className="mt-1 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
             {conflicts.length === 1 ? 'A file still has' : `${conflicts.length} files still have`}{' '}
-            conflict markers, which accepting would make part of the gadget. Resolve them in the
-            code, or ask the agent to, then accept again.
+            conflict markers, which merging would put on mainline. Resolve them in the
+            code, or ask the agent to, then merge again.
           </Dialog.Description>
         </div>
         <Dialog.Close
@@ -67,7 +67,7 @@ export const UnresolvedConflictsDialog = ({
 
       <div className="flex items-center justify-end gap-2 border-t border-kumo-line px-5 py-3">
         <WorkshopButton className="!h-9" onClick={onAcceptAnyway}>
-          Accept anyway
+          Merge anyway
         </WorkshopButton>
         <WorkshopButton tone="primary" className="!h-9" onClick={onCancel}>
           Keep resolving

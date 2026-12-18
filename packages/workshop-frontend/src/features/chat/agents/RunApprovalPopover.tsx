@@ -49,7 +49,7 @@ export const RunApprovalPopover = ({
         className="themed-floating-shadow !z-[1100] !w-[min(440px,calc(100vw-24px))] !min-w-0 overflow-hidden rounded-xl border border-kumo-line bg-kumo-base !p-0 !outline-none [&>:first-child]:hidden"
       >
         <Popover.Title className="block px-3.5 pb-1.5 pt-2.5 text-[11px] font-medium uppercase tracking-[0.06em] text-kumo-inactive">
-          {records.length === 1 ? 'Waiting on you' : `Waiting on you (${records.length})`}
+          {records.length === 1 ? 'Pending action' : `Pending actions (${records.length})`}
         </Popover.Title>
 
         <div className="flex max-h-[min(70vh,520px)] flex-col gap-2 overflow-y-auto px-3 pb-2">

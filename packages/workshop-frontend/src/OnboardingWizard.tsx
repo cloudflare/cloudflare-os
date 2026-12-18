@@ -449,7 +449,7 @@ export default function OnboardingWizard({
                 Create your profile
               </h2>
               <p className="text-sm text-kumo-subtle mb-12">
-                This is how you&apos;ll appear in conversations
+                This is how you&apos;ll appear in chats
               </p>
 
               {/* Avatar + Display name side by side */}
@@ -623,7 +623,7 @@ export default function OnboardingWizard({
             <div className={`min-h-[320px] w-full flex-shrink-0 p-5 sm:min-h-[420px] sm:p-8 ${showConnectionsStep ? '' : 'hidden'}`}>
               <div>
                 <h2 className="text-lg font-medium text-kumo-default mb-1">
-                  Connect your services
+                  Connect accounts
                 </h2>
                 <p className="text-sm text-kumo-subtle mb-6">
                   Link your accounts so your gadgets can access them. You can always add more later.
@@ -700,7 +700,7 @@ export default function OnboardingWizard({
                 )}
 
                 <p className="text-xs text-kumo-inactive mt-4 text-center">
-                  Optional &middot; you can manage connections any time
+                  Optional &middot; manage them any time under Connected accounts
                 </p>
               </div>
             </div>
@@ -856,7 +856,7 @@ const SHOWCASE_FEATURES: ShowcaseFeature[] = [
     iconBg: 'bg-media-200',
     title: 'Build gadgets or just chat',
     description:
-      'Create full web apps, or keep it simple with agent-only conversations. Your call.',
+      'Create full web apps, or keep it simple with chats that build nothing.',
   },
   {
     icon: UsersThree,
@@ -864,7 +864,7 @@ const SHOWCASE_FEATURES: ShowcaseFeature[] = [
     iconBg: 'bg-compute-200',
     title: 'Collaborate in real time',
     description:
-      'Share a workspace with teammates and work on it together, live.',
+      'Share a project with teammates and work on it together, live.',
   },
   {
     icon: Key,

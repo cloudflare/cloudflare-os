@@ -37,7 +37,7 @@ it('keeps both decisions on the bar in the narrowest chat pane', async () => {
   // 280px is the narrowest chat pane GadgetEditor supports.
   await render({}, 280)
   const bar = host!.firstElementChild!.getBoundingClientRect()
-  for (const label of ['Discard…', 'Accept changes']) {
+  for (const label of ['Reject all…', 'Apply']) {
     const rect = button(label)!.getBoundingClientRect()
     expect(rect.right).toBeLessThanOrEqual(bar.right + 1)
     expect(rect.top).toBeGreaterThanOrEqual(bar.top)
@@ -49,28 +49,28 @@ it('discards what staging holds only once confirmed', async () => {
   const discardStagedActions = vi.fn<Overseer['discardStagedActions']>(async () => {})
   await render({ discardStagedActions }, 480)
 
-  await input(() => userEvent.click(button('Discard…')!))
-  expect(document.body.textContent).toContain('Discard the held changes?')
+  await input(() => userEvent.click(button('Reject all…')!))
+  expect(document.body.textContent).toContain('Reject every staged action?')
   expect(discardStagedActions).not.toHaveBeenCalled()
 
-  await input(() => userEvent.click(button('Discard changes')!))
+  await input(() => userEvent.click(button('Reject all')!))
   expect(discardStagedActions).toHaveBeenCalledOnce()
-  await vi.waitFor(() => expect(button('Discard changes')).toBeUndefined())
+  await vi.waitFor(() => expect(button('Reject all')).toBeUndefined())
 })
 
 it('leaves the held requests alone when the confirmation is cancelled', async () => {
   const discardStagedActions = vi.fn<Overseer['discardStagedActions']>(async () => {})
   await render({ discardStagedActions }, 480)
 
-  await input(() => userEvent.click(button('Discard…')!))
+  await input(() => userEvent.click(button('Reject all…')!))
   await input(() => userEvent.click(button('Cancel')!))
-  await vi.waitFor(() => expect(button('Discard changes')).toBeUndefined())
+  await vi.waitFor(() => expect(button('Reject all')).toBeUndefined())
   expect(discardStagedActions).not.toHaveBeenCalled()
 })
 
 it('says why accepting is disabled when the pointer is over it', async () => {
   await render({}, 480, 'Checking for requests…')
-  const accept = button('Accept changes')!
+  const accept = button('Apply')!
   expect(accept.disabled).toBe(true)
 
   await input(() => userEvent.hover(accept.parentElement!))

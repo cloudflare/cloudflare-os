@@ -92,7 +92,7 @@ export const BlueprintProposalNotice = ({
             </p>
             {status !== 'pending' && (
               <Badge variant={status === 'merged' ? 'success' : 'secondary'}>
-                {status === 'merged' ? 'Accepted' : 'Discarded'}
+                {status === 'merged' ? 'Merged' : 'Reverted'}
               </Badge>
             )}
           </div>

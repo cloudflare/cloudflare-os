@@ -270,7 +270,7 @@ function button(rendered: HTMLElement, label: string): HTMLButtonElement {
 
 function resourcesPill(rendered: HTMLElement): HTMLButtonElement {
   const found = [...rendered.querySelectorAll('button')].find(candidate =>
-    candidate.textContent?.startsWith('Protected resources'))
+    candidate.textContent?.startsWith('Gatekeepers to verify'))
   if (!found) throw new Error('No Protected resources pill')
   return found
 }
@@ -313,13 +313,13 @@ async function invite(rendered: HTMLElement, username: string) {
   const option = rendered.querySelector<HTMLButtonElement>('[role="option"]')
   if (!option) throw new Error('Expected a directory search result.')
   await click(option)
-  await click(button(rendered, 'Invite'))
+  await click(button(rendered, 'Add'))
 }
 
 // Share links live on the dialog's Advanced page; the sharing view stays in the DOM, hidden.
 async function openAdvanced(rendered: HTMLElement) {
   if (rendered.querySelector('h2')?.textContent === 'Advanced') return
-  await click(button(rendered, 'Advanced settings'))
+  await click(button(rendered, 'Share links'))
 }
 
 async function createLink(rendered: HTMLElement) {
@@ -328,9 +328,9 @@ async function createLink(rendered: HTMLElement) {
   await click(button(rendered, 'Create link'))
 }
 
-// What "Anyone with your link" is set to, as its menu's trigger names it.
+// What "Your share link" is set to, as its menu's trigger names it.
 function linkAccess(rendered: HTMLElement): string | undefined {
-  const prefix = 'Anyone with your link: '
+  const prefix = 'Your share link: '
   return rendered.querySelector(`button[aria-label^="${prefix}"]`)?.getAttribute('aria-label')?.slice(prefix.length)
 }
 
@@ -354,7 +354,7 @@ async function chooseAccess(rendered: HTMLElement, menu: string, label: string) 
 }
 
 function chooseLinkAccess(rendered: HTMLElement, label: string) {
-  return chooseAccess(rendered, 'Anyone with your link: ', label)
+  return chooseAccess(rendered, 'Your share link: ', label)
 }
 
 // The dialog's own Copy link, in its footer, after any other "Copy link" in the body.
@@ -515,10 +515,10 @@ describe('ShareModal', () => {
 
   it('keeps Invite disabled until a recipient can be submitted', async () => {
     const rendered = await render(fakeOverseer())
-    expect(button(rendered, 'Invite').disabled).toBe(true)
+    expect(button(rendered, 'Add').disabled).toBe(true)
 
     await invite(rendered, 'ada')
-    expect(button(rendered, 'Invite').disabled).toBe(true)
+    expect(button(rendered, 'Add').disabled).toBe(true)
   })
 
   it('excludes existing people and submits the selected directory result id', async () => {
@@ -558,7 +558,7 @@ describe('ShareModal', () => {
     // Picking a result stages it as a chip and clears the field for the next name.
     expect(stagedNames(rendered)).toEqual(['Ada Lovelace (ada@cloudflare.com)'])
     expect(peopleInput(rendered).value).toBe('')
-    await click(button(rendered, 'Invite'))
+    await click(button(rendered, 'Add'))
 
     expect(addCollaborator).toHaveBeenCalledWith('ada@cloudflare.com', 'workspace', undefined)
     expect(stagedNames(rendered)).toEqual([])
@@ -576,7 +576,7 @@ describe('ShareModal', () => {
     await typeDirectorySearch(rendered, 'ada')
     expect(rendered.querySelector('[role="option"][aria-selected="true"]')?.textContent)
       .toContain('Ada Lovelace')
-    await click(button(rendered, 'Invite'))
+    await click(button(rendered, 'Add'))
 
     expect(addCollaborator).toHaveBeenCalledWith('ada@cloudflare.com', 'workspace', undefined)
   })
@@ -611,7 +611,7 @@ describe('ShareModal', () => {
 
     await typeDirectorySearch(rendered, 'ada')
     expect(searchUsers).not.toHaveBeenCalled()
-    expect(button(rendered, 'Invite').disabled).toBe(true)
+    expect(button(rendered, 'Add').disabled).toBe(true)
 
     vi.useFakeTimers()
     try {
@@ -681,14 +681,14 @@ describe('ShareModal', () => {
     expect(rendered.querySelector('input[aria-label="Search people"]')).toBeNull()
     const input = rendered.querySelector<HTMLInputElement>('input[aria-label="Username or email"]')!
     expect(input.getAttribute('role')).toBeNull()
-    expect(button(rendered, 'Invite').disabled).toBe(true)
+    expect(button(rendered, 'Add').disabled).toBe(true)
 
     await typeInto(input, 'grace@example.com')
 
     expect(searchUsers).not.toHaveBeenCalled()
     expect(rendered.querySelector('[role="listbox"]')).toBeNull()
-    expect(button(rendered, 'Invite').disabled).toBe(false)
-    await click(button(rendered, 'Invite'))
+    expect(button(rendered, 'Add').disabled).toBe(false)
+    await click(button(rendered, 'Add'))
 
     expect(addCollaborator).toHaveBeenCalledWith('grace@example.com', 'workspace', undefined)
     expect(toastAdd).toHaveBeenCalledWith({ title: 'Added Grace Hopper as a collaborator.', variant: 'success' })
@@ -729,7 +729,7 @@ describe('ShareModal', () => {
 
     await typeDirectorySearch(rendered, 'alex')
     const input = rendered.querySelector<HTMLInputElement>('input[aria-label="Search people"]')!
-    expect(button(rendered, 'Invite').disabled).toBe(true)
+    expect(button(rendered, 'Add').disabled).toBe(true)
     await act(async () => input.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
     ))
@@ -766,15 +766,15 @@ describe('ShareModal', () => {
 
     // A click must not send the chips and silently leave the typed name behind.
     await typeDirectorySearch(rendered, 'grace')
-    expect(button(rendered, 'Invite').disabled).toBe(true)
-    await click(button(rendered, 'Invite'))
+    expect(button(rendered, 'Add').disabled).toBe(true)
+    await click(button(rendered, 'Add'))
     expect(addCollaborator).not.toHaveBeenCalled()
 
     await act(async () => {
       pending.resolve([])
       await Promise.resolve()
     })
-    const invite = button(rendered, 'Invite 2 people')
+    const invite = button(rendered, 'Add 2')
     expect(invite.disabled).toBe(false)
     await click(invite)
     expect(addCollaborator.mock.calls.map(([userId]) => userId)).toEqual(['ada@example.com', 'grace'])
@@ -795,7 +795,7 @@ describe('ShareModal', () => {
     expect(exactOption).toBeDefined()
     await click(exactOption!)
     expect(stagedNames(rendered)).toEqual(['alex'])
-    await click(button(rendered, 'Invite'))
+    await click(button(rendered, 'Add'))
     expect(addCollaborator).toHaveBeenCalledWith('alex', 'workspace', undefined)
   })
 
@@ -809,7 +809,7 @@ describe('ShareModal', () => {
 
     await typeDirectorySearch(rendered, 'dormant@example.com')
     expect(rendered.textContent).toContain('User search is temporarily unavailable.')
-    expect(button(rendered, 'Invite').disabled).toBe(false)
+    expect(button(rendered, 'Add').disabled).toBe(false)
     const input = peopleInput(rendered)
     await pressKey(input, 'Enter')
     await pressKey(input, 'Enter')
@@ -836,7 +836,7 @@ describe('ShareModal', () => {
     expect(input.getAttribute('aria-expanded')).toBe('false')
     expect(input.getAttribute('aria-activedescendant')).toBeNull()
     expect(input.value).toBe('alex')
-    expect(button(rendered, 'Invite').disabled).toBe(false)
+    expect(button(rendered, 'Add').disabled).toBe(false)
 
     await act(async () => input.dispatchEvent(new FocusEvent('focusin', { bubbles: true })))
     expect(listbox()).not.toBeNull()
@@ -952,7 +952,7 @@ describe('ShareModal', () => {
     await pressKey(peopleInput(rendered), 'Enter')
     expect(stagedNames(rendered)).toEqual(['Ada Lovelace (ada@example.com)', 'grace@example.com'])
 
-    await click(button(rendered, 'Invite 2 people'))
+    await click(button(rendered, 'Add 2'))
 
     expect(addCollaborator).toHaveBeenCalledTimes(2)
     expect(addCollaborator).toHaveBeenCalledWith('ada@example.com', 'workspace', undefined)
@@ -975,10 +975,10 @@ describe('ShareModal', () => {
 
     await typeDirectorySearch(rendered, 'ada@example.com')
     await pressKey(peopleInput(rendered), 'Enter')
-    expect(button(rendered, 'Invite').disabled).toBe(false)
+    expect(button(rendered, 'Add').disabled).toBe(false)
     await typeDirectorySearch(rendered, 'grace@example.com')
 
-    await click(button(rendered, 'Invite 2 people'))
+    await click(button(rendered, 'Add 2'))
 
     expect(addCollaborator).toHaveBeenCalledWith('ada@example.com', 'workspace', undefined)
     expect(addCollaborator).toHaveBeenCalledWith('grace@example.com', 'workspace', undefined)
@@ -1000,7 +1000,7 @@ describe('ShareModal', () => {
     await pressKey(input, 'Enter')
     await pressKey(input, 'Enter')
     expect(addCollaborator).toHaveBeenCalledTimes(1)
-    expect(button(rendered, 'Inviting…').disabled).toBe(true)
+    expect(button(rendered, 'Adding…').disabled).toBe(true)
 
     // A name staged while the batch is in flight waits for the next one; the in-flight chip
     // cannot be taken back.
@@ -1021,7 +1021,7 @@ describe('ShareModal', () => {
       variant: 'success',
     })
     expect(addCollaborator).toHaveBeenCalledTimes(1)
-    expect(button(rendered, 'Invite').disabled).toBe(false)
+    expect(button(rendered, 'Add').disabled).toBe(false)
 
     await pressKey(input, 'Enter')
     expect(addCollaborator).toHaveBeenLastCalledWith('grace@example.com', 'workspace', undefined)
@@ -1098,8 +1098,8 @@ describe('ShareModal', () => {
     await pressKey(peopleInput(rendered), 'Enter')
     await typeDirectorySearch(rendered, 'ada@example.com')
 
-    expect(rendered.textContent).not.toContain('Invite 2 people')
-    await click(button(rendered, 'Invite'))
+    expect(rendered.textContent).not.toContain('Add 2')
+    await click(button(rendered, 'Add'))
 
     expect(addCollaborator).toHaveBeenCalledTimes(1)
     expect(addCollaborator).toHaveBeenCalledWith('ada@example.com', 'workspace', undefined)
@@ -1124,7 +1124,7 @@ describe('ShareModal', () => {
 
     await pressKey(input, 'Backspace')
     expect(stagedNames(rendered)).toEqual([])
-    expect(button(rendered, 'Invite').disabled).toBe(true)
+    expect(button(rendered, 'Add').disabled).toBe(true)
     expect(addCollaborator).not.toHaveBeenCalled()
   })
 
@@ -1173,7 +1173,7 @@ describe('ShareModal', () => {
     })
     expect(toastAdd).not.toHaveBeenCalledWith(expect.objectContaining({ variant: 'error' }))
     expect(input.disabled).toBe(false)
-    expect(button(rendered, 'Invite').disabled).toBe(false)
+    expect(button(rendered, 'Add').disabled).toBe(false)
   })
 
   it('does not expose results from the previous query', async () => {
@@ -1202,7 +1202,7 @@ describe('ShareModal', () => {
     expect(input.getAttribute('aria-activedescendant')).toBeNull()
     expect(rendered.querySelector('[role="option"]')).toBeNull()
     expect(stagedNames(rendered)).toEqual([])
-    expect(button(rendered, 'Invite').disabled).toBe(true)
+    expect(button(rendered, 'Add').disabled).toBe(true)
     expect(addCollaborator).not.toHaveBeenCalled()
   })
 
@@ -1281,8 +1281,8 @@ describe('ShareModal', () => {
     expect(rendered.textContent).not.toContain('Q3 planning')
 
     await click(pill)
-    expect(rendered.querySelector('h2')?.textContent).toBe('Protected resources')
-    expect(rendered.textContent).toContain('before they can use this gadget')
+    expect(rendered.querySelector('h2')?.textContent).toBe('Gatekeepers to verify')
+    expect(rendered.textContent).toContain('before they can open this gadget')
     expect(rendered.textContent).toContain('Q3 planning')
     expect(rendered.textContent).toContain('https://docs.google.com/document/d/quarterly')
     expect(rendered.textContent).not.toContain('Pipeline dashboard')
@@ -1303,7 +1303,7 @@ describe('ShareModal', () => {
       ],
     }] }))
 
-    await chooseAccess(rendered, 'Invite access: ', 'Can view')
+    await chooseAccess(rendered, 'Collaborator access: ', 'View')
     const pill = resourcesPill(rendered)
     expect(pill.textContent).toContain('(1)')
     await click(pill)
@@ -1347,7 +1347,7 @@ describe('ShareModal', () => {
     expect(rows).toEqual([
       expect.stringContaining('Q3 planning'),
       // Removable like any connection the owner added.
-      'Deployment adminOnly deployment admins can open what you shareDelete connection',
+      'Deployment adminOnly deployment admins can open what you shareDelete gatekeeper',
     ])
   })
 
@@ -1432,7 +1432,7 @@ describe('ShareModal', () => {
   it('shows no protected resources pill when recipients have nothing to verify', async () => {
     const rendered = await render(fakeOverseer())
 
-    expect(rendered.textContent).not.toContain('Protected resources')
+    expect(rendered.textContent).not.toContain('Gatekeepers to verify')
   })
 
   it('degrades quietly when the requirements lookup fails', async () => {
@@ -1440,7 +1440,7 @@ describe('ShareModal', () => {
       listObserverRequirements: async () => { throw new Error('offline') },
     }))
 
-    expect(rendered.textContent).toContain('People with access')
+    expect(rendered.textContent).toContain('Collaborators')
     await click(resourcesPill(rendered))
     expect(rendered.textContent).toContain('Couldn’t check')
   })
@@ -1474,7 +1474,7 @@ describe('ShareModal', () => {
     // The inline warning replaces the old full-panel "can't be shared" wall: the server allows
     // sharing after containsRestrictedData is set (refusing only unverifiable producers), so the modal
     // must warn rather than block.
-    expect(rendered.textContent).toContain('This workspace has read sensitive data')
+    expect(rendered.textContent).toContain('This workspace has read restricted data')
     expect(rendered.textContent).not.toContain('This workspace can’t be shared')
     // The warning states the guarantee the server actually makes: recipients verify their own
     // access to the connections in scope (the panel below lists them), and output the
@@ -1486,7 +1486,7 @@ describe('ShareModal', () => {
 
     // Every management affordance stays reachable: the people list with removal, the share
     // links with copying and revocation, and the invite composer.
-    expect(rendered.textContent).toContain('People with access')
+    expect(rendered.textContent).toContain('Collaborators')
     expect(button(rendered, 'Remove Ada').disabled).toBe(false)
     await openAdvanced(rendered)
     expect(button(rendered, 'Copy Team link').disabled).toBe(false)
@@ -1498,7 +1498,7 @@ describe('ShareModal', () => {
     const option = rendered.querySelector<HTMLButtonElement>('[role="option"]')
     if (!option) throw new Error('Expected a directory search result.')
     await click(option)
-    expect(button(rendered, 'Invite').disabled).toBe(false)
+    expect(button(rendered, 'Add').disabled).toBe(false)
   })
 
   it('drops share-link controls but keeps revocation once the workspace is owner-invites-only', async () => {
@@ -1511,12 +1511,12 @@ describe('ShareModal', () => {
     }), fakeAuthenticatedApi(), ownerInvitesOnlyMetadata)
 
     expect(rendered.textContent).toContain('doesn’t allow share links')
-    expect(rendered.textContent).toContain('People you add can create chats and edit gadgets.')
-    expect(rendered.textContent).not.toContain('invite other users')
-    expect(rendered.textContent).not.toContain('This workspace has read sensitive data')
+    expect(rendered.textContent).toContain('Collaborators get Build access: they can start chats and edit gadgets.')
+    expect(rendered.textContent).not.toContain('edit gadgets and share')
+    expect(rendered.textContent).not.toContain('This workspace has read restricted data')
     // The link restriction adds to the restricted-data caveats rather than replacing them.
     expect(rendered.textContent).toContain('verify their own access')
-    expect(rendered.textContent).toContain('already saved is visible to everyone who can')
+    expect(rendered.textContent).toContain('already saved is visible to every collaborator who can')
 
     // No way to mint or copy a link; the existing link stays listed so the owner can revoke it.
     expect(rendered.textContent).not.toContain('Create a custom share link')
@@ -1543,12 +1543,12 @@ describe('ShareModal', () => {
     }), fakeAuthenticatedApi(), ownerInvitesOnlyMetadata)
 
     expect(rendered.textContent).toContain('only the owner can add people')
-    expect(rendered.textContent).not.toContain('invite other users')
+    expect(rendered.textContent).not.toContain('edit gadgets and share')
     expect(rendered.textContent).not.toContain('Invite people')
     expect(rendered.querySelector('input[aria-label="Search people"]')).toBeNull()
     expect(rendered.textContent).not.toContain('Create a custom share link')
-    expect(rendered.textContent).not.toContain('Protected resources')
-    expect(rendered.textContent).toContain('People with access')
+    expect(rendered.textContent).not.toContain('Gatekeepers to verify')
+    expect(rendered.textContent).toContain('Collaborators')
   })
 
   it('releases the results scroll lock when a live ownerInvitesOnly update stops a collaborator inviting', async () => {
@@ -1578,13 +1578,13 @@ describe('ShareModal', () => {
     }
     const previewRevokeShareLink = vi.fn<Overseer['previewRevokeShareLink']>(async () => [])
     const rendered = await render(fakeOverseer({ shareLinks: [myLink], previewRevokeShareLink }))
-    expect(linkAccess(rendered)).toBe('Can join')
+    expect(linkAccess(rendered)).toBe('Build')
 
     // Another session reads data that disallows share links: the link now grants nothing.
     await updateMetadata({ ...METADATA, containsRestrictedData: true, ownerInvitesOnly: true } as WorkspaceMetadata)
     expect(linkAccess(rendered)).toBeUndefined()
-    expect(rendered.textContent).not.toContain('Anyone with your link')
-    expect(rendered.textContent).not.toContain('Can join')
+    expect(rendered.textContent).not.toContain('Your share link')
+    expect(rendered.querySelector('button[aria-label^="Your share link"]')).toBeNull()
     expect(rendered.querySelector('[role="note"][aria-label="Share links are off"]')).not.toBeNull()
 
     await openAdvanced(rendered)
@@ -1691,10 +1691,10 @@ describe('ShareModal', () => {
 
       const people = sectionFor(rendered, 'people-heading')
       const bea = personRow(people, 'Bea')
-      expect(bea?.textContent).toContain('Member')
-      expect(bea?.textContent).toContain('Invited by you')
+      expect(bea?.textContent).toContain('Build')
+      expect(bea?.textContent).toContain('Added by you')
       expect(bea?.querySelector('button[aria-label="Remove Bea"]')).not.toBeNull()
-      expect(people.textContent).not.toContain('Members of this workspace')
+      expect(people.textContent).not.toContain('Collaborators of this workspace')
       expect(personRow(people, 'Gus')).toBeNull()
       expect(personRow(people, 'Hal')).toBeNull()
       expect(rendered.textContent).not.toContain('Gus')
@@ -1705,13 +1705,13 @@ describe('ShareModal', () => {
 
       const people = sectionFor(rendered, 'people-heading')
       // Workspace members, the viewer and the owner among them, are summed up in one row.
-      expect(people.textContent).toContain('Members of this workspace (You)')
-      expect(people.textContent).toContain('Can edit')
+      expect(people.textContent).toContain('Collaborators of this workspace (You)')
+      expect(people.textContent).toContain('Build')
       expect(people.textContent).not.toContain('Created this workspace')
       const gus = personRow(people, 'Gus')
-      expect(gus?.textContent).toContain('Can use')
+      expect(gus?.textContent).toContain('Use')
       // Only the edge granting this gadget counts; the link to gadget 1 is another dialog's business.
-      expect(gus?.textContent).toContain('Invited by you')
+      expect(gus?.textContent).toContain('Added by you')
       expect(gus?.querySelector('button[aria-label="Remove Gus"]')).not.toBeNull()
       expect(personRow(people, 'Bea')).toBeNull()
       expect(personRow(people, 'Hal')).toBeNull()
@@ -1810,14 +1810,14 @@ describe('ShareModal', () => {
       const newShareLinkKey = vi.fn<Overseer['newShareLinkKey']>(async () => ({ key: 'fresh' }))
       const rendered = await renderGadget(fakeOverseer({ shareLinks, createShareLink, newShareLinkKey }))
 
-      expect(linkAccess(rendered)).toBe('Requires invite')
-      expect(accessChoices(rendered, 'Anyone with your link: ')).toEqual(['Can use', 'Can view', 'Requires invite'])
+      expect(linkAccess(rendered)).toBe('Off')
+      expect(accessChoices(rendered, 'Your share link: ')).toEqual(['Use', 'View', 'Off'])
       // Nobody else can open the gadget and there is no link to hand out, so there's nothing to copy.
       expect(footerCopyLink(rendered).disabled).toBe(true)
 
-      await chooseLinkAccess(rendered, 'Can use')
+      await chooseLinkAccess(rendered, 'Use')
       expect(createShareLink).toHaveBeenCalledWith({ gadgetId: 0 }, undefined, { default: true })
-      expect(linkAccess(rendered)).toBe('Can use')
+      expect(linkAccess(rendered)).toBe('Use')
       // The default link is presented only here, not among the named links.
       expect(rendered.querySelector('#links-heading')).toBeNull()
 
@@ -1838,12 +1838,12 @@ describe('ShareModal', () => {
         async () => ({ key: 'secret', linkId: 'link-view', affected: [] }))
       const rendered = await renderGadget(fakeOverseer({ shareLinks, createShareLink, changeDefaultShareLink }))
 
-      await chooseLinkAccess(rendered, 'Can view')
+      await chooseLinkAccess(rendered, 'View')
       expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({ title: refusal, variant: 'error' }))
-      expect(linkAccess(rendered)).toBe('Can use')
+      expect(linkAccess(rendered)).toBe('Use')
 
       // Retrying now changes the link it shows rather than creating another.
-      await chooseLinkAccess(rendered, 'Can view')
+      await chooseLinkAccess(rendered, 'View')
       expect(createShareLink).toHaveBeenCalledTimes(1)
       expect(changeDefaultShareLink).toHaveBeenCalledWith(MY_DEFAULT.linkId, { gadgetId: 0, mode: 'view' }, [])
     })
@@ -1880,11 +1880,11 @@ describe('ShareModal', () => {
         collaborators: [joined], shareLinks: [MY_DEFAULT], previewRevokeShareLink, revokeShareLink,
       }))
 
-      expect(linkAccess(rendered)).toBe('Can join')
+      expect(linkAccess(rendered)).toBe('Build')
       const people = sectionFor(rendered, 'people-heading')
       expect(personRow(people, 'Jo')?.textContent).toContain('Joined with your link')
 
-      await chooseLinkAccess(rendered, 'Requires invite')
+      await chooseLinkAccess(rendered, 'Off')
       expect(previewRevokeShareLink).toHaveBeenCalledWith(MY_DEFAULT.linkId)
       expect(revokeShareLink).not.toHaveBeenCalled()
       expect(people.textContent).toContain('1 person loses access through your link. Keep anyone?')
@@ -1914,7 +1914,7 @@ describe('ShareModal', () => {
       expect(links.querySelector('button[aria-label="Revoke Bea’s link"]')).not.toBeNull()
       // A default link has no name to edit.
       expect(links.querySelector('button[aria-label="Rename Bea’s link"]')).toBeNull()
-      expect(linkAccess(rendered)).toBe('Can join')
+      expect(linkAccess(rendered)).toBe('Build')
     })
   })
 
@@ -1946,12 +1946,12 @@ describe('ShareModal', () => {
 
       const people = sectionFor(rendered, 'people-heading')
       expect(rowsInOrder(people)).toEqual([
-        'Dan (You)', 'Anyone with your link', '---', 'Bea', '---', 'Olive', 'Ivy', 'Lou',
+        'Dan (You)', 'Your share link', '---', 'Bea', '---', 'Olive', 'Ivy', 'Lou',
       ])
-      expect(personRow(people, 'Bea')?.textContent).toContain('Invited by you')
+      expect(personRow(people, 'Bea')?.textContent).toContain('Added by you')
       expect(personRow(people, 'Olive')?.textContent).toContain('Owner')
-      expect(personRow(people, 'Ivy')?.textContent).toContain('Invited by Olive')
-      expect(personRow(people, 'Dan (You)')?.textContent).toContain('Invited by Olive')
+      expect(personRow(people, 'Ivy')?.textContent).toContain('Added by Olive')
+      expect(personRow(people, 'Dan (You)')?.textContent).toContain('Added by Olive')
       expect(personRow(people, 'Lou')?.textContent).toContain('Joined with Olive’s link')
       expect(personRow(people, 'Lou')?.textContent).not.toContain('·')
 
@@ -1986,8 +1986,8 @@ describe('ShareModal', () => {
       }))
 
       const people = sectionFor(rendered, 'people-heading')
-      expect(rowsInOrder(people)).toEqual(['Dan (You)', 'Anyone with your link', '---', 'Bea', 'Lou', 'Ivy'])
-      expect(personRow(people, 'Ivy')?.textContent).toContain('Invited by Bea')
+      expect(rowsInOrder(people)).toEqual(['Dan (You)', 'Your share link', '---', 'Bea', 'Lou', 'Ivy'])
+      expect(personRow(people, 'Ivy')?.textContent).toContain('Added by Bea')
       for (const name of ['Bea', 'Lou', 'Ivy']) {
         expect(people.querySelector(`button[aria-label="Remove ${name}"]`)).not.toBeNull()
       }
@@ -2007,7 +2007,7 @@ describe('ShareModal', () => {
       const rendered = await render(fakeOverseer({ collaborators: [judy], shareLinks: [ivansLink] }))
 
       const detail = personRow(sectionFor(rendered, 'people-heading'), 'Judy')?.textContent
-      expect(detail).toContain('Invited by you')
+      expect(detail).toContain('Added by you')
       expect(detail).not.toContain('ivan')
       expect(detail).not.toContain('Ivan')
     })
@@ -2032,11 +2032,11 @@ describe('ShareModal', () => {
       const rendered = await renderGadget(fakeOverseer({ addCollaborator, listObserverRequirements: () => requirements.promise }))
       await typeDirectorySearch(rendered, 'ada')
       await pressKey(peopleInput(rendered), 'Enter')
-      expect(button(rendered, 'Invite').disabled).toBe(true)
+      expect(button(rendered, 'Add').disabled).toBe(true)
       await pressKey(peopleInput(rendered), 'Enter')
       await act(async () => requirements.resolve([]))
       expect(addCollaborator).not.toHaveBeenCalled()
-      expect(button(rendered, 'Invite').disabled).toBe(false)
+      expect(button(rendered, 'Add').disabled).toBe(false)
     })
 
     it('waits for refreshed requirements before sending a staged live invite', async () => {
@@ -2047,9 +2047,9 @@ describe('ShareModal', () => {
         fakeAuthenticatedApi({ listGatekeeperVendors: async () => [google] }))
       await typeDirectorySearch(rendered, 'ada')
       await pressKey(peopleInput(rendered), 'Enter')
-      expect(button(rendered, 'Invite').disabled).toBe(false)
+      expect(button(rendered, 'Add').disabled).toBe(false)
       await act(async () => { window.dispatchEvent(new Event('focus')) })
-      expect(button(rendered, 'Invite').disabled).toBe(true)
+      expect(button(rendered, 'Add').disabled).toBe(true)
       await pressKey(peopleInput(rendered), 'Enter')
       await act(async () => refresh.resolve([mailbox]))
       expect(addCollaborator).not.toHaveBeenCalled()
@@ -2063,11 +2063,11 @@ describe('ShareModal', () => {
         fakeAuthenticatedApi({ listGatekeeperVendors: () => vendors.promise }))
       await typeDirectorySearch(rendered, 'ada')
       await pressKey(peopleInput(rendered), 'Enter')
-      expect(button(rendered, 'Invite').disabled).toBe(true)
-      await chooseAccess(rendered, 'Vi: ', 'Can use')
+      expect(button(rendered, 'Add').disabled).toBe(true)
+      await chooseAccess(rendered, 'Vi: ', 'Use')
       await act(async () => vendors.resolve([google]))
       expect(button(rendered, 'Share anyway')).toBeDefined()
-      await chooseAccess(rendered, 'Vi: ', 'Can use')
+      await chooseAccess(rendered, 'Vi: ', 'Use')
       expect(rendered.textContent).not.toContain('Share anyway')
       await click(button(rendered, 'Keep view only'))
       expect(addCollaborator).not.toHaveBeenCalled()
@@ -2081,12 +2081,12 @@ describe('ShareModal', () => {
         fakeOverseer({ requirements: [mailbox], addCollaborator }),
         fakeAuthenticatedApi({ listGatekeeperVendors: async () => [google] }),
       )
-      await chooseAccess(rendered, 'Invite access: ', 'Can view')
+      await chooseAccess(rendered, 'Collaborator access: ', 'View')
       await typeDirectorySearch(rendered, 'ada')
       await pressKey(peopleInput(rendered), 'Enter')
       expect(rendered.textContent).not.toContain('Share anyway')
-      expect(button(rendered, 'Invite').disabled).toBe(false)
-      await click(button(rendered, 'Invite'))
+      expect(button(rendered, 'Add').disabled).toBe(false)
+      await click(button(rendered, 'Add'))
       expect(addCollaborator).toHaveBeenCalledExactlyOnceWith('ada@example.com', VIEW_GRANT, undefined)
     })
 
@@ -2101,7 +2101,7 @@ describe('ShareModal', () => {
       await click(button(rendered, 'Share anyway'))
       expect(addCollaborator).toHaveBeenLastCalledWith('ada@example.com', { gadgetId: 0 }, undefined)
 
-      await chooseAccess(rendered, 'Vi: ', 'Can use')
+      await chooseAccess(rendered, 'Vi: ', 'Use')
       await click(button(rendered, 'Upgrade anyway'))
       expect(addCollaborator).toHaveBeenLastCalledWith('vi@example.com', { gadgetId: 0 }, undefined)
     })
@@ -2113,10 +2113,10 @@ describe('ShareModal', () => {
         fakeAuthenticatedApi({ listGatekeeperVendors: async () => [google] }),
       )
       await typeDirectorySearch(rendered, 'ada')
-      await click(button(rendered, 'Invite'))
+      await click(button(rendered, 'Add'))
       expect(addCollaborator).not.toHaveBeenCalled()
       expect(button(rendered, 'Share anyway')).toBeDefined()
-      expect(button(rendered, 'Invite').disabled).toBe(true)
+      expect(button(rendered, 'Add').disabled).toBe(true)
     })
 
     it('uses Invite anyway without Share view only for workspace shares', async () => {
@@ -2128,7 +2128,7 @@ describe('ShareModal', () => {
       await typeDirectorySearch(rendered, 'ada')
       await pressKey(peopleInput(rendered), 'Enter')
       expect(rendered.textContent).not.toContain('Share view only')
-      await click(button(rendered, 'Invite anyway'))
+      await click(button(rendered, 'Add anyway'))
       expect(addCollaborator).toHaveBeenCalledExactlyOnceWith('ada@example.com', 'workspace', undefined)
     })
 
@@ -2160,12 +2160,12 @@ describe('ShareModal', () => {
       )
       await typeDirectorySearch(rendered, 'ada')
       await pressKey(peopleInput(rendered), 'Enter')
-      expect(button(rendered, 'Invite anyway')).toBeDefined()
+      expect(button(rendered, 'Add anyway')).toBeDefined()
       await click(button(rendered, 'Review'))
       await click(button(rendered, 'Delete Inbox from workspace'))
       await click(button(rendered, 'Delete'))
-      expect(rendered.textContent).not.toContain('Invite anyway')
-      expect(button(rendered, 'Invite').disabled).toBe(false)
+      expect(rendered.textContent).not.toContain('Add anyway')
+      expect(button(rendered, 'Add').disabled).toBe(false)
     })
 
     it('sorts private connections first with deduplicated counts and keeps deletion focus in displayed order', async () => {
@@ -2205,7 +2205,7 @@ describe('ShareModal', () => {
       await click(resourcesPill(rendered))
 
       const headings = [...rendered.querySelectorAll('h3:not(#people-heading)')].map(h => h.textContent?.trim())
-      expect(headings).toEqual(['Private (2)', 'Other protected resources (1)'])
+      expect(headings).toEqual(['Private (2)', 'Other gatekeepers (1)'])
       const order = [...rendered.querySelectorAll('li[data-gatekeeper-id]')].map(li => Number(li.getAttribute('data-gatekeeper-id')))
       expect(order).toEqual([12, 13, 10, 11])
 
@@ -2229,7 +2229,7 @@ describe('ShareModal', () => {
       const addCollaborator = vi.fn<Overseer['addCollaborator']>(async (userId, grant) => profileFor(userId, grant, 'Ada'))
       const rendered = await renderGadget(fakeOverseer({ addCollaborator }))
 
-      await chooseAccess(rendered, 'Invite access: ', 'Can view')
+      await chooseAccess(rendered, 'Collaborator access: ', 'View')
       await invite(rendered, 'ada')
       expect(addCollaborator).toHaveBeenCalledWith('ada@example.com', VIEW_GRANT, undefined)
     })
@@ -2238,7 +2238,7 @@ describe('ShareModal', () => {
       const addCollaborator = vi.fn<Overseer['addCollaborator']>(async userId => profileFor(userId, { gadgetId: 0 }, 'Ada'))
       const rendered = await renderGadget(fakeOverseer({ addCollaborator }))
 
-      await chooseAccess(rendered, 'Invite access: ', 'Can view')
+      await chooseAccess(rendered, 'Collaborator access: ', 'View')
       await invite(rendered, 'ada')
       expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({
         title: 'Ada can still use this gadget: a share never reduces anyone’s access.',
@@ -2255,7 +2255,7 @@ describe('ShareModal', () => {
         collaborators: [GADGET_RECIPIENT], removeCollaborator, addCollaborator,
       }))
 
-      await chooseAccess(rendered, 'Gus: ', 'Can view')
+      await chooseAccess(rendered, 'Gus: ', 'View')
       expect(removeCollaborator).toHaveBeenCalledWith(GADGET_RECIPIENT.profile.id, [], 0, true)
       expect(addCollaborator).not.toHaveBeenCalled()
       expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({ variant: 'success' }))
@@ -2265,7 +2265,7 @@ describe('ShareModal', () => {
       const removeCollaborator = vi.fn<Overseer['removeCollaborator']>(async () => [])
       const rendered = await renderGadget(fakeOverseer({ collaborators: [GADGET_RECIPIENT], removeCollaborator }))
 
-      await chooseAccess(rendered, 'Gus: ', 'Can view')
+      await chooseAccess(rendered, 'Gus: ', 'View')
       expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({
         title: 'Gus can still use this gadget through someone else’s share.',
       }))
@@ -2277,8 +2277,8 @@ describe('ShareModal', () => {
       const rendered = await renderGadget(fakeOverseer({ collaborators: [VIEWER], removeCollaborator, addCollaborator }))
 
       const people = sectionFor(rendered, 'people-heading')
-      expect(people.querySelector('button[aria-label="Vi: Can view"]')).not.toBeNull()
-      await chooseAccess(rendered, 'Vi: ', 'Can use')
+      expect(people.querySelector('button[aria-label="Vi: View"]')).not.toBeNull()
+      await chooseAccess(rendered, 'Vi: ', 'Use')
       expect(addCollaborator).toHaveBeenCalledWith(VIEWER.profile.id, { gadgetId: 0 }, undefined)
       expect(removeCollaborator).not.toHaveBeenCalled()
     })
@@ -2299,12 +2299,12 @@ describe('ShareModal', () => {
         shareLinks, changeDefaultShareLink, createShareLink, revokeShareLink, newShareLinkKey,
       }))
 
-      expect(linkAccess(rendered)).toBe('Can use')
-      await chooseLinkAccess(rendered, 'Can view')
+      expect(linkAccess(rendered)).toBe('Use')
+      await chooseLinkAccess(rendered, 'View')
       expect(changeDefaultShareLink).toHaveBeenCalledWith(mine.linkId, VIEW_GRANT, [])
       expect(createShareLink).not.toHaveBeenCalled()
       expect(revokeShareLink).not.toHaveBeenCalled()
-      expect(linkAccess(rendered)).toBe('Can view')
+      expect(linkAccess(rendered)).toBe('View')
 
       // The key minted by the change is the one copied, so the first copy costs no round trip.
       await click(footerCopyLink(rendered))
@@ -2328,7 +2328,7 @@ describe('ShareModal', () => {
         collaborators: [joined], shareLinks: [mine], previewRevokeShareLink, changeDefaultShareLink,
       }))
 
-      await chooseLinkAccess(rendered, 'Can view')
+      await chooseLinkAccess(rendered, 'View')
       expect(changeDefaultShareLink).not.toHaveBeenCalled()
 
       await click(button(sectionFor(rendered, 'people-heading'), 'Change'))
@@ -2367,14 +2367,14 @@ describe('ShareModal', () => {
         }),
         undefined, { snapshotSharingEnabled: false })
 
-      expect(rendered.querySelector('button[aria-label^="Invite access: "]')).toBeNull()
+      expect(rendered.querySelector('button[aria-label^="Collaborator access: "]')).toBeNull()
       await invite(rendered, 'ada')
       expect(addCollaborator).toHaveBeenCalledWith('ada@example.com', { gadgetId: 0 }, undefined)
       // Nobody can be narrowed to a view, but a viewer can still be given the full gadget.
       expect(accessChoices(rendered, 'Gus: ')).toEqual([])
-      expect(accessChoices(rendered, 'Vi: ')).toEqual(['Can use'])
-      expect(linkAccess(rendered)).toBe('Can view')
-      expect(accessChoices(rendered, 'Anyone with your link: ')).toEqual(['Can use', 'Requires invite'])
+      expect(accessChoices(rendered, 'Vi: ')).toEqual(['Use'])
+      expect(linkAccess(rendered)).toBe('View')
+      expect(accessChoices(rendered, 'Your share link: ')).toEqual(['Use', 'Off'])
       expect(snapshotCard(rendered)).toBeUndefined()
 
       // A view link mints no URL that someone could join through only to open nothing: the footer
@@ -2398,22 +2398,22 @@ describe('ShareModal', () => {
       const addCollaborator = vi.fn<Overseer['addCollaborator']>(async (userId, grant) => profileFor(userId, grant, 'Ada'))
       const createShareLink = vi.fn<Overseer['createShareLink']>(async () => ({ key: 'k', linkId: 'link-new' }))
       const rendered = await renderGadget(fakeOverseer({ addCollaborator, createShareLink }))
-      await chooseAccess(rendered, 'Invite access: ', 'Can view')
+      await chooseAccess(rendered, 'Collaborator access: ', 'View')
       await openAdvanced(rendered)
       await click(button(rendered, 'Create a custom share link'))
-      await chooseAccess(rendered, 'Link access: ', 'Can view')
+      await chooseAccess(rendered, 'Link access: ', 'View')
 
       await setSnapshotSharing(false)
       expect(button(rendered, 'Create link').disabled).toBe(true)
       await click(button(rendered, 'Create link'))
       expect(createShareLink).not.toHaveBeenCalled()
-      expect(accessChoices(rendered, 'Link access: ')).toEqual(['Can use'])
+      expect(accessChoices(rendered, 'Link access: ')).toEqual(['Use'])
 
       await invite(rendered, 'ada')
       expect(addCollaborator).not.toHaveBeenCalled()
-      expect(button(rendered, 'Invite').disabled).toBe(true)
-      await chooseAccess(rendered, 'Invite access: ', 'Can use')
-      await click(button(rendered, 'Invite'))
+      expect(button(rendered, 'Add').disabled).toBe(true)
+      await chooseAccess(rendered, 'Collaborator access: ', 'Use')
+      await click(button(rendered, 'Add'))
       expect(addCollaborator).toHaveBeenCalledExactlyOnceWith('ada@example.com', { gadgetId: 0 }, undefined)
     })
 

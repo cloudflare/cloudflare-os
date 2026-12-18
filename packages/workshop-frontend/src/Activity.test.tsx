@@ -57,8 +57,8 @@ const bodyBox = () =>
 
 // The text a screen reader announces as the Deny button's description.
 function denyDescribedBy(): string | null {
-  const deny = [...document.querySelectorAll('button')].find(b => b.textContent === 'Deny')
-  if (!deny) throw new Error('No Deny button rendered')
+  const deny = [...document.querySelectorAll('button')].find(b => b.textContent === 'Reject')
+  if (!deny) throw new Error('No Reject button rendered')
   const ids = deny.getAttribute('aria-describedby')
   if (ids === null) return null
   return ids.split(' ').map(id => {
@@ -212,8 +212,8 @@ describe('Activity review', () => {
 
   it("lists each chat with changes, which opens it, rather than the chat's requests", async () => {
     const { onOpenChat } = await renderBranchReview([entry(1, { chatId: 4 })])
-    expect(document.body.textContent).toContain('1 with changes to review')
-    expect(document.body.textContent).toContain('2 requests to apply · code changes · holding')
+    expect(document.body.textContent).toContain('1 to review')
+    expect(document.body.textContent).toContain('2 pending actions · proposed changes · holding')
     // A chat's request is accepted with the chat, so it is neither listed nor decided here.
     expect(document.body.textContent).not.toContain('Action 1')
     expect(labelled('Approve')).toHaveLength(0)
@@ -228,14 +228,14 @@ describe('Activity review', () => {
       entry(2),
       entry(3, { chatId: 4 }),
     ])
-    expect(document.body.textContent).toContain('2 with changes to review')
-    expect(document.body.textContent).toContain('Held changes')
+    expect(document.body.textContent).toContain('2 to review')
+    expect(document.body.textContent).toContain('Staged actions')
     expect(document.querySelector('[role="alert"]')?.textContent)
       .toBe('Could not apply: Quota exceeded.')
-    expect(labelled('Deny')).toHaveLength(2)
+    expect(labelled('Reject')).toHaveLength(2)
     expect(labelled('Approve')).toHaveLength(0)
 
-    await act(async () => labelled('Deny')[1].click())
+    await act(async () => labelled('Reject')[1].click())
     expect(server.decisionCalls).toEqual(['reject:2'])
   })
 
@@ -249,7 +249,7 @@ describe('Activity review', () => {
     )
     await server.resolveSubscription()
     await server.resolvePendingQuery({ entries: [entry(1), entry(3), entry(5, { chatId: 4 })] })
-    await act(async () => buttons().find(b => b.textContent?.includes('Accept changes'))!.click())
+    await act(async () => buttons().find(b => b.textContent?.includes('Apply'))!.click())
     // Bounded by the highest held request shown, so nothing that arrived since applies with it.
     expect(acceptStagedActions).toHaveBeenCalledExactlyOnceWith(3)
   })
@@ -262,14 +262,14 @@ describe('Activity review', () => {
       // Still the chat's, so neither saved nor listed here.
       entry(3, { gatekeeperId: 8, chatId: 4, creation: true }),
     ])
-    expect(document.body.textContent).toContain('2 with changes to review')
+    expect(document.body.textContent).toContain('2 to review')
     expect(document.body.textContent).toContain('Accepted by Alice')
     // Neither is up for review in the held changes.
-    expect(document.body.textContent).not.toContain('Held changes')
+    expect(document.body.textContent).not.toContain('Staged actions')
     expect(document.body.textContent).not.toContain('Action 3')
     expect(labelled('Save to account')).toHaveLength(1)
 
-    await act(async () => labelled('Deny')[1].click())
+    await act(async () => labelled('Reject')[1].click())
     expect(server.decisionCalls).toEqual(['reject:2'])
   })
 

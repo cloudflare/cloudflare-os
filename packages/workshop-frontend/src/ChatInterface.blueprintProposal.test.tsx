@@ -280,16 +280,16 @@ describe('blueprint proposal notice', () => {
     const chat = await renderProposalChat({
       history: [changes(0, { blueprintMerges: [merge({ kind: 'follow', baseCommit: undefined })] })],
     })
-    expect(text()).toContain('Nothing changes until you accept.')
+    expect(text()).toContain('Mainline is unchanged until you merge.')
 
     chat.emitMessage({
       chatId: CHAT_ID, sequence: 1, timestamp: new Date(), author: USER, type: 'revert', revertFrom: 0,
     })
 
     expect(text()).toContain('Trip planner, version 3')
-    expect(text()).toContain('Discarded')
+    expect(text()).toContain('Reverted')
     expect(text()).toContain('future updates from this blueprint')
-    expect(text()).not.toContain('Nothing changes until you accept.')
+    expect(text()).not.toContain('Mainline is unchanged until you merge.')
   })
 })
 
@@ -301,8 +301,8 @@ describe('accepting a proposal that the chat’s metadata does not announce', ()
   it('offers accept and discard while the proposal is still to be decided', async () => {
     const chat = await renderProposalChat({ history: [follow] })
 
-    expect(text()).toContain('Pending changes')
-    await click('Accept changes')
+    expect(text()).toContain('Proposed changes')
+    await click('Merge')
     // No request was shown, so the accept is bounded to none, not left unbounded.
     expect(chat.mergeChanges).toHaveBeenCalledExactlyOnceWith(CHAT_ID, { through: -1 })
   })
@@ -315,9 +315,9 @@ describe('accepting a proposal that the chat’s metadata does not announce', ()
       type: 'merge', mergeThrough: 0, commits: [],
     })
 
-    expect(button('Accept changes')).toBeUndefined()
+    expect(button('Merge')).toBeUndefined()
     expect(text()).toContain('Trip planner, version 3')
-    expect(text()).toContain('Accepted')
+    expect(text()).toContain('Merged')
   })
 })
 
@@ -344,18 +344,18 @@ describe('accepting changes with unresolved merge conflicts', () => {
       content: () => content,
     })
 
-    await click('Accept changes')
+    await click('Merge')
     expect(chat.mergeChanges).not.toHaveBeenCalled()
-    expect(text()).toContain('This draft still has merge conflicts')
+    expect(text()).toContain('This branch still has merge conflicts')
     expect(text()).toContain('line 1')
 
     await click('Keep resolving')
-    expect(text()).not.toContain('This draft still has merge conflicts')
+    expect(text()).not.toContain('This branch still has merge conflicts')
     expect(chat.mergeChanges).not.toHaveBeenCalled()
 
     content = contentOf('const days = 7\n')
-    await click('Accept changes')
-    expect(text()).not.toContain('This draft still has merge conflicts')
+    await click('Merge')
+    expect(text()).not.toContain('This branch still has merge conflicts')
     expect(chat.mergeChanges).toHaveBeenCalledExactlyOnceWith(CHAT_ID, { through: -1 })
   })
 
@@ -369,9 +369,9 @@ describe('accepting changes with unresolved merge conflicts', () => {
       commits: { 'merge-untouched': { 'client.js': CONFLICTED } },
     })
 
-    await click('Accept changes')
+    await click('Merge')
     expect(chat.mergeChanges).not.toHaveBeenCalled()
-    expect(text()).toContain('This draft still has merge conflicts')
+    expect(text()).toContain('This branch still has merge conflicts')
     expect(text()).toContain('line 1')
   })
 
@@ -383,8 +383,8 @@ describe('accepting changes with unresolved merge conflicts', () => {
       commits: { 'merge-resolved': { 'client.js': 'const days = 7\n' } },
     })
 
-    await click('Accept changes')
-    expect(text()).not.toContain('This draft still has merge conflicts')
+    await click('Merge')
+    expect(text()).not.toContain('This branch still has merge conflicts')
     expect(chat.mergeChanges).toHaveBeenCalledExactlyOnceWith(CHAT_ID, { through: -1 })
   })
 
@@ -395,10 +395,10 @@ describe('accepting changes with unresolved merge conflicts', () => {
       content: () => contentOf(CONFLICTED),
     })
 
-    await click('Accept changes')
-    await click('Accept anyway')
+    await click('Merge')
+    await click('Merge anyway')
     expect(chat.mergeChanges).toHaveBeenCalledExactlyOnceWith(CHAT_ID, { through: -1 })
-    expect(text()).not.toContain('This draft still has merge conflicts')
+    expect(text()).not.toContain('This branch still has merge conflicts')
   })
 
   it('checks the files of a mainline merge too', async () => {
@@ -420,9 +420,9 @@ describe('accepting changes with unresolved merge conflicts', () => {
       commits: { 'mainline-merge': { 'client.js': CONFLICTED } },
     })
 
-    await click('Accept changes')
+    await click('Merge')
     expect(chat.mergeChanges).not.toHaveBeenCalled()
-    expect(text()).toContain('This draft still has merge conflicts')
+    expect(text()).toContain('This branch still has merge conflicts')
   })
 
   // A mainline merge recorded before merges were commits wrote its markers as a change.
@@ -438,9 +438,9 @@ describe('accepting changes with unresolved merge conflicts', () => {
       content: () => contentOf(CONFLICTED),
     })
 
-    await click('Accept changes')
+    await click('Merge')
     expect(chat.mergeChanges).not.toHaveBeenCalled()
-    expect(text()).toContain('This draft still has merge conflicts')
+    expect(text()).toContain('This branch still has merge conflicts')
   })
 
   // The server merges what it has been sent. An edit still on its way there may be the one
@@ -454,11 +454,11 @@ describe('accepting changes with unresolved merge conflicts', () => {
       hasLocalEdits: () => unsent,
     })
 
-    await click('Accept changes')
+    await click('Merge')
     expect(chat.mergeChanges).not.toHaveBeenCalled()
 
     unsent = false
-    await click('Accept changes')
+    await click('Merge')
     expect(chat.mergeChanges).toHaveBeenCalledExactlyOnceWith(CHAT_ID, { through: -1 })
   })
 
@@ -475,7 +475,7 @@ describe('accepting changes with unresolved merge conflicts', () => {
       hasLocalEdits: () => true,
     })
 
-    await click('Accept changes')
+    await click('Merge')
     expect(chat.mergeChanges).toHaveBeenCalledExactlyOnceWith(CHAT_ID, { through: -1 })
   })
 
@@ -487,7 +487,7 @@ describe('accepting changes with unresolved merge conflicts', () => {
       content: () => undefined,
     })
 
-    await click('Accept changes')
+    await click('Merge')
     expect(chat.mergeChanges).toHaveBeenCalledExactlyOnceWith(CHAT_ID, { through: -1 })
   })
 })
@@ -507,7 +507,7 @@ describe('an update from mainline', () => {
     pins: [{ gadgetId: GADGET_ID, baseCommit: 'merge', mergedCommit: 'head' }],
   })
   const discardButton = () =>
-    document.querySelector<HTMLButtonElement>('button[aria-label^="Discard this update"]')
+    document.querySelector<HTMLButtonElement>('button[aria-label^="Revert this update"]')
 
   // The update records where the pins were before it, so a revert can put them back.
   it('can be discarded', async () => {
@@ -516,7 +516,7 @@ describe('an update from mainline', () => {
       history: [update(true)],
     })
 
-    expect(text()).toContain("brought the gadget's latest changes into this draft")
+    expect(text()).toContain("updated from mainline")
     const discard = discardButton()
     expect(discard?.disabled).toBe(false)
     await act(async () => { discard!.click() })
@@ -551,8 +551,8 @@ describe('an update from mainline', () => {
     const { useKumoToastManager } = await import('@cloudflare/kumo')
     const toasts = useKumoToastManager()
 
-    await click('Accept changes')
-    await click('Bring in latest changes')
+    await click('Merge')
+    await click('Update from mainline')
     expect(toasts.add).toHaveBeenCalledWith({ title: refusal, variant: 'error' })
   })
 })

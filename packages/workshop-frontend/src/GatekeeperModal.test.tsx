@@ -250,7 +250,7 @@ describe('GatekeeperModal configurator readiness', () => {
     })
 
     const addConnection = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button'))
-      .find(button => button.textContent === 'Add connection')!
+      .find(button => button.textContent === 'Add gatekeeper')!
     expect(addConnection.disabled).toBe(true)
   })
 })
@@ -332,14 +332,14 @@ describe('GatekeeperModal grouped resource types', () => {
           ...(lead === 'creation-only' ? [{ ...CATALOG, connectable: false, creatable: true }] : [])] },
       })
 
-      await vi.waitFor(() => expect(button('Add connection').disabled).toBe(false))
+      await vi.waitFor(() => expect(button('Add gatekeeper').disabled).toBe(false))
       expect(api.startResourceConfigurator).toHaveBeenCalledExactlyOnceWith(1, SERVICE.urlPattern)
       expect(testState.configurator).toEqual({
         acceptedResourceUrlPatterns: [SERVICE.urlPattern],
         initialResourceUrl: testState.collectedUrl, resourceUrlPattern: SERVICE.urlPattern,
       })
       expect(buttonLabels()).not.toContain('Grant access')
-      await act(async () => button('Add connection').click())
+      await act(async () => button('Add gatekeeper').click())
       expect(getOverseer).toHaveBeenCalledOnce()
     },
   )
@@ -379,9 +379,9 @@ describe('GatekeeperModal grouped resource types', () => {
       accountResources: { 1: [{ ...SERVICE, connectable: false, creatable: true }, CATALOG] },
     })
 
-    await vi.waitFor(() => expect(button('Add connection').disabled).toBe(false))
+    await vi.waitFor(() => expect(button('Add gatekeeper').disabled).toBe(false))
     expect(testState.configurator?.acceptedResourceUrlPatterns).toEqual([CATALOG.urlPattern])
-    await act(async () => button('Add connection').click())
+    await act(async () => button('Add gatekeeper').click())
     expect(testState.toasts).toEqual([{
       title: 'This account does not support connecting Service.', variant: 'error',
     }])
@@ -467,8 +467,8 @@ describe('GatekeeperModal grouped resource types', () => {
       granted: [CATALOG.urlPattern],
     })
 
-    await vi.waitFor(() => expect(button('Add connection').disabled).toBe(false))
-    await act(async () => button('Add connection').click())
+    await vi.waitFor(() => expect(button('Add gatekeeper').disabled).toBe(false))
+    await act(async () => button('Add gatekeeper').click())
     expect(testState.toasts).toEqual([{ title: 'Grant access to Service to connect it.', variant: 'error' }])
   })
 
@@ -485,8 +485,8 @@ describe('GatekeeperModal grouped resource types', () => {
       granted: [SERVICE.urlPattern],
     })
 
-    await vi.waitFor(() => expect(button('Add connection').disabled).toBe(false))
-    await act(async () => button('Add connection').click())
+    await vi.waitFor(() => expect(button('Add gatekeeper').disabled).toBe(false))
+    await act(async () => button('Add gatekeeper').click())
     expect(testState.toasts).toEqual([{ title: 'Grant access to Whole catalog to connect it.', variant: 'error' }])
   })
 
@@ -497,7 +497,7 @@ describe('GatekeeperModal grouped resource types', () => {
       granted: BOTH_GRANTED,
     })
     const search = await vi.waitFor(() =>
-      document.body.querySelector<HTMLInputElement>('input[placeholder="Search services, apps, data sources..."]')!)
+      document.body.querySelector<HTMLInputElement>('input[placeholder="Search vendors and gatekeeper types..."]')!)
 
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'pipeline')
@@ -601,7 +601,7 @@ describe('GatekeeperModal admin connection', () => {
     })
     const create = await vi.waitFor(() => {
       const button = [...document.body.querySelectorAll('button')]
-        .find(candidate => candidate.textContent === 'Create connection')
+        .find(candidate => candidate.textContent === 'Create gatekeeper')
       expect(button).toBeDefined()
       return button!
     })
@@ -634,7 +634,7 @@ describe('GatekeeperModal agent spawner request', () => {
     await render(true)
 
     await vi.waitFor(() => {
-      expect(document.body.querySelector('[aria-label="Agent display name"]')).not.toBeNull()
+      expect(document.body.querySelector('[aria-label="Background agent display name"]')).not.toBeNull()
     })
   })
 
@@ -654,7 +654,7 @@ describe('GatekeeperModal agent spawner request', () => {
       onCreated={() => Promise.resolve()}
       initialVendorId="agent-spawner"
     />))
-    const picker = () => document.body.querySelector('[aria-label="Agent model"]')
+    const picker = () => document.body.querySelector('[aria-label="Background agent model"]')
 
     await render()
     await vi.waitFor(() => expect(picker()?.textContent).toContain('Chat model'))
@@ -729,7 +729,7 @@ describe('GatekeeperModal model pickers', () => {
   it.each([
     { groupKey: 'platform:ai-model', picker: 'Select an AI model',
       options: ['Language models: Chat model', 'Decision models: Decision model'] },
-    { groupKey: 'platform:agent-spawner', picker: 'Agent model', options: ['None (no agent)', 'Chat model'] },
+    { groupKey: 'platform:agent-spawner', picker: 'Background agent model', options: ['None (no agent)', 'Chat model'] },
   ])('offers $options in the $groupKey picker', async ({ groupKey, picker, options }) => {
     await renderModal()
 
@@ -990,7 +990,7 @@ describe('GatekeeperModal edit mode', () => {
         resourceUrlPattern: RESOURCE.urlPattern,
         resourceUrl: 'https://catalog.example.com/items/1',
         accountId: 2,
-        notice: 'This connection has 1 hook on this gadget.',
+        notice: 'This gatekeeper has 1 hook on this gadget.',
         onSave,
       },
     }, { resource })
@@ -1001,10 +1001,10 @@ describe('GatekeeperModal edit mode', () => {
     await vi.waitFor(() => expect(findSaveButton()?.disabled).toBe(false))
     expect(api.startResourceConfigurator).toHaveBeenLastCalledWith(2, 'catalog')
     expect(testState.configurator?.initialResourceUrl).toBe('https://catalog.example.com/items/1')
-    expect(document.body.textContent).toContain('This connection has 1 hook on this gadget.')
-    expect(document.body.textContent).not.toContain('All connection types')
+    expect(document.body.textContent).toContain('This gatekeeper has 1 hook on this gadget.')
+    expect(document.body.textContent).not.toContain('All gatekeeper types')
 
-    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Binding name"]')!
     expect(nameInput.value).toBe('CATALOG')
     // Duplicate name disables save and shows an alert.
     await act(async () => {
@@ -1071,8 +1071,8 @@ describe('GatekeeperModal edit mode', () => {
       },
     }, { resource: { ...RESOURCE, id: 'catalog' } })
 
-    expect(document.body.textContent).toContain('This connection type is no longer available.')
-    expect(document.body.textContent).not.toContain('Loading connection configuration...')
+    expect(document.body.textContent).toContain('This gatekeeper type is no longer available.')
+    expect(document.body.textContent).not.toContain('Loading gatekeeper configuration...')
   })
 
   it('supports bindingName-only edit mode for non-configurable bindings', async () => {
@@ -1089,7 +1089,7 @@ describe('GatekeeperModal edit mode', () => {
       },
     })
 
-    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Binding name"]')!
     expect(nameInput.value).toBe('CONTEXT')
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'DOCS_CONTEXT')
@@ -1134,7 +1134,7 @@ describe('GatekeeperModal edit mode', () => {
     expect(findSaveButton()?.disabled).toBe(true)
 
     // Editing only the binding name enables Save and uses onRename (never replacing the target).
-    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Binding name"]')!
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'TEAM_CATALOG')
       nameInput.dispatchEvent(new Event('input', { bubbles: true }))
@@ -1202,7 +1202,7 @@ describe('GatekeeperModal edit mode', () => {
       },
     }, { resource, accountIds: [] })
 
-    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Binding name"]')!
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'RENAMED_CATALOG')
       nameInput.dispatchEvent(new Event('input', { bubbles: true }))
@@ -1234,7 +1234,7 @@ describe('GatekeeperModal edit mode', () => {
     })
 
     expect(document.body.textContent).toContain('Private Claude (current)')
-    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Binding name"]')!
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'CHAT_LLM')
       nameInput.dispatchEvent(new Event('input', { bubbles: true }))
@@ -1263,7 +1263,7 @@ describe('GatekeeperModal edit mode', () => {
       },
     })
 
-    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Binding name"]')!
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'CTX')
       nameInput.dispatchEvent(new Event('input', { bubbles: true }))
@@ -1305,7 +1305,7 @@ describe('GatekeeperModal edit mode', () => {
     }, { resource })
 
     await vi.waitFor(() => expect(document.body.querySelector('[data-testid="resource-configurator"]')).not.toBeNull())
-    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Binding name"]')!
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'RENAMED_CATALOG')
       nameInput.dispatchEvent(new Event('input', { bubbles: true }))
@@ -1334,7 +1334,7 @@ describe('GatekeeperModal edit mode', () => {
       },
     })
 
-    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Name used in code"]')!
+    const nameInput = document.body.querySelector<HTMLInputElement>('input[aria-label="Binding name"]')!
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'PRIMARY_LLM')
       nameInput.dispatchEvent(new Event('input', { bubbles: true }))

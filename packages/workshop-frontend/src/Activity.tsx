@@ -46,9 +46,9 @@ interface ActivityProps {
 }
 
 /** Pending-status copy while the pending set is still being gathered (also in the popover). */
-export const PENDING_CHECKING_COPY = 'Checking for requests…'
+export const PENDING_CHECKING_COPY = 'Checking for pending actions…'
 /** Pending-status copy when gathering the pending set failed (also in the popover). */
-export const PENDING_ERROR_COPY = 'Could not check for requests — reload the page to try again.'
+export const PENDING_ERROR_COPY = 'Could not check for pending actions. Reload the page to try again.'
 
 const HISTORY_FILTERS: { value: HistoryViewFilter; label: string }[] = [
   { value: 'all', label: 'All' },
@@ -104,7 +104,7 @@ function activityStatus(
     return { label: 'Pending', dotClass: 'bg-kumo-brand', textClass: 'text-kumo-strong' }
   }
   if (record.state === 'rejected') {
-    return { label: 'Denied', dotClass: 'bg-kumo-danger', textClass: 'text-kumo-danger' }
+    return { label: 'Rejected', dotClass: 'bg-kumo-danger', textClass: 'text-kumo-danger' }
   }
   return { label: 'Approved', dotClass: 'bg-kumo-success', textClass: 'text-kumo-subtle' }
 }
@@ -225,7 +225,7 @@ export default function Activity({
     if (pendingStatus === 'error') {
       return (
         <ActivityNotice
-          title="Could not check for requests"
+          title="Could not check for pending actions"
           description="Reload the page to try again."
         />
       )
@@ -237,7 +237,7 @@ export default function Activity({
         title="Nothing to review"
       >
         <WorkshopButton className="mt-4" onClick={() => onViewChange('history')}>
-          View history
+          Action log
         </WorkshopButton>
       </ActivityNotice>
     )
@@ -267,12 +267,12 @@ export default function Activity({
       <>
         <div className={`${PANE_BAR} gap-2 px-5`}>
           <span className="text-[12.5px] font-medium leading-[17px] tracking-[-0.15px] text-kumo-default">
-            {count} with changes to review
+            {count} to review
           </span>
         </div>
         <div className="min-h-0 flex-1 overflow-auto">
           {staged.length > 0 && (
-            <section aria-label="Held changes">
+            <section aria-label="Staged actions">
               <StagedChangesBar
                 overseer={overseer}
                 requests={staged}
@@ -358,12 +358,12 @@ export default function Activity({
           )}
           {pendingStatus === 'checking' && (
             <p className="m-0 px-5 py-3 text-center text-[12px] leading-4 text-kumo-inactive">
-              Still checking for held requests…
+              Still checking for staged actions…
             </p>
           )}
           {pendingStatus === 'error' && (
             <p className="m-0 px-5 py-3 text-center text-[12px] leading-4 text-kumo-inactive">
-              Could not finish checking for held requests — reload the page to try again.
+              Could not finish checking for staged actions. Reload the page to try again.
             </p>
           )}
         </div>
@@ -406,7 +406,7 @@ export default function Activity({
           {history.loadMoreFailed ? (
             <div className="flex items-center justify-center gap-3 py-3">
               <span className="text-[12px] leading-4 text-kumo-inactive">
-                Couldn't load older activity
+                Couldn't load older actions
               </span>
               <LoadOlderButton history={history} label="Retry" />
             </div>
@@ -421,7 +421,7 @@ export default function Activity({
 
     if (history.status === 'error') {
       return (
-        <ActivityNotice title="Could not load activity">
+        <ActivityNotice title="Could not load the action log">
           <LoadOlderButton className="mt-4" history={history} label="Retry" />
         </ActivityNotice>
       )
@@ -430,14 +430,14 @@ export default function Activity({
     if (history.status === 'loading') {
       return (
         <div className="flex flex-1 items-center justify-center text-[13px] text-kumo-subtle">
-          Loading activity…
+          Loading actions…
         </div>
       )
     }
 
     if (history.hasMore) {
       return (
-        <ActivityNotice title="Nothing in the most recent activity">
+        <ActivityNotice title="No recent actions">
           <LoadOlderButton className="mt-4" history={history} />
         </ActivityNotice>
       )
@@ -446,20 +446,20 @@ export default function Activity({
     if (historyFilter === 'all') {
       return (
         <ActivityNotice
-          title="No activity yet"
-          description="Every resource an agent reads or changes is recorded here."
+          title="No actions"
+          description="Every read and write through a gatekeeper is logged here."
         />
       )
     }
 
     return (
-      <ActivityNotice title="No matching events">
+      <ActivityNotice title="No matching actions">
         <button
           type="button"
           onClick={() => setHistoryFilter('all')}
           className="mt-1.5 cursor-pointer text-[12px] font-medium text-kumo-subtle hover:text-kumo-default"
         >
-          Show all activity
+          Show all
         </button>
       </ActivityNotice>
     )
@@ -571,7 +571,7 @@ function AutoApprovalPanel({
       }
     }
     for (const group of byConnection.values()) {
-      group.title ||= 'Unavailable connection'
+      group.title ||= 'Unavailable gatekeeper'
       group.entries = group.entries.toSorted((a, b) =>
         a.actionKind.label.localeCompare(b.actionKind.label))
     }
@@ -590,12 +590,12 @@ function AutoApprovalPanel({
     return (
       <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
         <p className="m-0 text-[13px] font-medium leading-[18px] tracking-[-0.25px] text-kumo-default">
-          {loadError ? 'Could not load auto-approval' : 'Nothing can run automatically'}
+          {loadError ? 'Could not load auto-approval' : 'No auto-approvable action kinds'}
         </p>
         <p className="mt-1 max-w-xs text-[13px] leading-[18px] tracking-[-0.25px] text-kumo-subtle">
           {loadError
             ? 'The current rules may be incomplete. Try loading them again.'
-            : 'Action types appear here once a connected resource offers one its author marked safe to apply without review.'}
+            : 'Listed once a gatekeeper offers an action kind marked safe to apply without review.'}
         </p>
         {loadError && (
           <WorkshopButton className="mt-4" onClick={() => void refresh()}>
@@ -612,7 +612,7 @@ function AutoApprovalPanel({
         <p className="m-0 min-w-0 flex-1 truncate text-[12.5px] leading-[17px] tracking-[-0.2px] text-kumo-subtle">
           {loadError
             ? 'Some auto-approval options could not be loaded.'
-            : 'Actions agents may take without asking in chats in Review. Everything else waits for your review.'}
+            : 'Actions approved without asking in Review chats. Everything else waits for review.'}
         </p>
         {loadError && (
           <button
@@ -654,9 +654,9 @@ function AutoApprovalPanel({
                     <span className="mt-0.5 block text-[12px] leading-4 tracking-[-0.2px] text-kumo-inactive">
                       {restricted
                         // Rules don't apply while restricted; say so, but keep them revocable.
-                        ? "Won't apply: this workspace has read sensitive data, so actions always require manual approval."
+                        ? "Won't apply: this workspace has read restricted data, so every action waits for review."
                         : entry.orphaned
-                          ? 'This connection no longer offers this action; the rule still applies.'
+                          ? 'This gatekeeper no longer offers this action; the rule still applies.'
                           : entry.enabled
                             ? 'Applied without asking'
                             : 'Waits for your approval'}
@@ -690,8 +690,8 @@ function AutoApprovalPanel({
 /** A chat with changes waiting, which opens the chat, where they are accepted. */
 const ChatChangesRow = ({ chat, onOpen }: { chat: ChatWithChanges; onOpen: () => void }) => {
   const summary = [
-    chat.requests > 0 && (chat.requests === 1 ? '1 request to apply' : `${chat.requests} requests to apply`),
-    chat.codeChanges && 'code changes',
+    chat.requests > 0 && (chat.requests === 1 ? '1 pending action' : `${chat.requests} pending actions`),
+    chat.codeChanges && 'proposed changes',
     chat.holding && 'holding',
     chat.awaitingDecision && 'waiting on your decision',
   ].filter(part => part !== false).join(' · ')

@@ -52,13 +52,13 @@ export const RunUnreadMenu = ({ workspaceId, run, overseer }: {
             disabled={!unread?.chats || count === 0}
             onClick={() => { void unread?.markRead(overseer, run.id).catch(() => {}) }}
           >
-            Mark thread read
+            Mark read
           </DropdownMenu.Item>
           <DropdownMenu.Item
             disabled={!unread?.chats || count > 0}
             onClick={() => { void unread?.markUnread(overseer, run.id).catch(() => {}) }}
           >
-            Mark thread unread
+            Mark unread
           </DropdownMenu.Item>
           <ChatNotificationsMenu overseer={overseer} chatId={run.id}
             enabled={notificationsEnabled} override={readState?.notificationsEnabledOverride}

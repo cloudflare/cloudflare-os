@@ -189,7 +189,7 @@ describe('WorkpieceCodeInterface changes of a merge', () => {
     })
 
     await vi.waitFor(() => {
-      expect(container.textContent).toContain('Some of this draft\'s changes could not be loaded')
+      expect(container.textContent).toContain('Some of this branch\'s changes could not be loaded')
     })
     expect(listed.changes).toEqual([])
 

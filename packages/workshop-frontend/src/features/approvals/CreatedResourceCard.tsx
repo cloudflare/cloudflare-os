@@ -99,13 +99,13 @@ export const CreatedResourceCard = ({
             <div className="mt-2 flex items-center gap-1">
               {accepted ? save : (
                 // A disabled button gets no pointer events, so the wrapper is what is hovered.
-                <Tooltip content="Accept changes first" asChild>
+                <Tooltip content="Merge first" asChild>
                   <span className="inline-flex flex-shrink-0 [&>button:disabled]:pointer-events-none">
                     {save}
                   </span>
                 </Tooltip>
               )}
-              <ResolveButton tone="deny" label="Discard" disabled={processing} onClick={onDeny} />
+              <ResolveButton tone="deny" label="Reject" disabled={processing} onClick={onDeny} />
             </div>
           )}
         </div>

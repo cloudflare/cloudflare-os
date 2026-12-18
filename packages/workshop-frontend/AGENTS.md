@@ -85,22 +85,13 @@ responsibility, such as `HomeTaskSuggestions.tsx`.
 Do not move product behavior into a page merely because the page currently consumes it. Behavior
 with independent product meaning or use across pages belongs to `src/features/<feature>/`.
 
-Default uncertain code to the page and promote it when ownership broadens. The current Home page is
-an example of code that predates this rule: `components/AppShell/HomeTaskSuggestions.tsx` and
-`components/MeshBackground.tsx` have `routes/index.tsx` as their only production consumer. They are
-Home-specific composition and presentation rather than shared AppShell primitives, so their target
-organization would be:
+Default uncertain code to the page and promote it when ownership broadens. The new-chat page is an
+example: `routes/index.tsx` only validates its search and renders `pages/new-chat/NewChatPage.tsx`,
+which holds the page's composition. Its project picker is part of the composer, which other pages
+render too, so it lives with the composer in `features/chat/composer/ComposerProjectPicker.tsx`.
 
-```text
-pages/home/
-  HomePage.tsx
-  HomeTaskSuggestions.tsx
-  MeshBackground.tsx
-```
-
-If task suggestions later become an independently meaningful workflow used by other pages, promote
-that code to a feature such as `features/task-suggestions/`. Do not begin there based only on
-speculative reuse.
+If part of a page later becomes an independently meaningful workflow used by other pages, promote
+that code to a feature. Do not begin there based only on speculative reuse.
 
 Do not edit `src/routeTree.gen.ts`; it is generated.
 

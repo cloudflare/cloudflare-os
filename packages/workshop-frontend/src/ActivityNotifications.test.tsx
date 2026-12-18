@@ -164,7 +164,7 @@ describe('ActivityNotifications approval', () => {
     await renderRequests()
     expect(approvableTitles()).toEqual(['Awaited', 'Staged write'])
     expect([...document.querySelectorAll('button')]
-        .filter(button => button.textContent === 'Deny')).toHaveLength(3)
+        .filter(button => button.textContent === 'Reject')).toHaveLength(3)
   })
 
   it('says why a request failed, and offers no Approve once it cannot be retried', async () => {

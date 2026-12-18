@@ -76,7 +76,7 @@ type AttachTarget =
   | { type: "url"; source: ActiveResourceUrl };
 
 const PROMPT_CHANGED_MESSAGE = "The prompt changed before the resource could be added";
-const WAIT_FOR_PENDING_MESSAGE = "Please wait for the resource connection to finish";
+const WAIT_FOR_PENDING_MESSAGE = "Wait for the gatekeeper to finish connecting";
 
 type UseComposerResourcesOptions = {
   /** Creates a pasted URL's connection; see newCapsuleGatekeeper(). */
@@ -431,7 +431,7 @@ export const useComposerResources = ({
       const created = await createCapsuleGatekeeper(resolution.accountId, url);
       if (!created) {
         if (operationRef.current !== operation) return;
-        onError("Failed to create resource connection", undefined, configure);
+        onError("Failed to create gatekeeper", undefined, configure);
         return;
       }
       const { gatekeeper } = created;

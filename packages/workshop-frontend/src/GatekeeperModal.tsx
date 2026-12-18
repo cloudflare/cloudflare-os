@@ -256,7 +256,7 @@ function platformConnectionTypes(siteName: string, offersAdmin: boolean, feedbac
     groupLabel: 'AI Model',
     title: 'AI Model',
     vendor: siteName,
-    description: 'Expose a selected model through this connection.',
+    description: 'Expose a selected model through this gatekeeper.',
     icon: Sparkle,
     accent: '#f6edff',
     iconColor: '#7c3aed',
@@ -264,10 +264,10 @@ function platformConnectionTypes(siteName: string, offersAdmin: boolean, feedbac
   {
     id: AGENT_SPAWNER_CONNECTION_ID,
     groupKey: 'platform:agent-spawner',
-    groupLabel: 'Agent',
-    title: 'Agent',
+    groupLabel: 'Background agent',
+    title: 'Background agent',
     vendor: siteName,
-    description: 'Allow this connection to start new AI agent conversations with selected tools.',
+    description: 'Start agent runs with the selected model and bindings.',
     icon: Robot,
     accent: '#f2f0ff',
     iconColor: '#7c3aed',
@@ -628,7 +628,7 @@ export default function GatekeeperModal({
       setVendorsLoaded(true)
       console.error('Failed to load connection vendors:', err)
       reportIssue('gatekeeper.vendors-load', err)
-      toasts.add({ title: "Couldn't load connection options", variant: 'error' })
+      toasts.add({ title: "Couldn't load gatekeeper types", variant: 'error' })
     })
 
     return () => {
@@ -891,7 +891,7 @@ export default function GatekeeperModal({
     pendingConnectAccountIdsRef.current = new Set(matchingAccounts.map(account => account.id))
     try {
       const outcome = await openConnectWindow(await authenticatedApi.connectAccount(vendorId, resourceTypeIds), authenticatedApi)
-      toasts.add({ title: outcome === 'connected' ? 'Account connected.' : 'Complete the account connection in the pop-up window.', variant: 'success' })
+      toasts.add({ title: outcome === 'connected' ? 'Account connected.' : 'Finish connecting the account in the pop-up window.', variant: 'success' })
     } catch (error) {
       pendingConnectAccountIdsRef.current = null
       if (error instanceof AuthPopupCancelledError) return
@@ -1005,7 +1005,7 @@ export default function GatekeeperModal({
     } catch (err) {
       console.error('Failed to save AI model connection:', err)
       toasts.add({
-        title: editMode ? 'Failed to update AI model connection' : 'Failed to create AI model connection',
+        title: editMode ? 'Failed to update AI model gatekeeper' : 'Failed to create AI model gatekeeper',
         description: err instanceof Error && err.message ? err.message : undefined,
         variant: 'error',
       })
@@ -1045,7 +1045,7 @@ export default function GatekeeperModal({
     } catch (err) {
       console.error('Failed to save agent spawner connection:', err)
       toasts.add({
-        title: editMode ? 'Failed to update agent spawner' : 'Failed to create agent spawner connection',
+        title: editMode ? 'Failed to update background agent' : 'Failed to create background agent',
         description: err instanceof Error && err.message ? err.message : undefined,
         variant: 'error',
       })
@@ -1061,7 +1061,7 @@ export default function GatekeeperModal({
       await handOff(overseer.newAdminGatekeeper())
     } catch (err) {
       console.error('Failed to create the admin connection:', err)
-      toasts.add({ title: err instanceof Error && err.message ? err.message : 'Failed to add the admin connection', variant: 'error' })
+      toasts.add({ title: err instanceof Error && err.message ? err.message : 'Failed to add the admin gatekeeper', variant: 'error' })
     } finally {
       setCreating(false)
     }
@@ -1130,7 +1130,7 @@ export default function GatekeeperModal({
     } catch (err) {
       console.error('Failed to save resource gatekeeper:', err)
       toasts.add({
-        title: err instanceof Error && err.message ? err.message : (editMode ? 'Failed to update connection' : 'Failed to create connection'),
+        title: err instanceof Error && err.message ? err.message : (editMode ? 'Failed to update gatekeeper' : 'Failed to create gatekeeper'),
         variant: 'error',
       })
     } finally {
@@ -1174,13 +1174,13 @@ export default function GatekeeperModal({
   const createLabel = editMode
     ? 'Save changes'
     : selectedConnection?.resourceUrlPattern
-      ? 'Add connection'
-      : 'Create connection'
+      ? 'Add gatekeeper'
+      : 'Create gatekeeper'
 
   const bindingNameField = editMode && (
     <ConnectionConfigField
-      label="Name used in code"
-      description="Referenced in gadget code as env.<name>."
+      label="Binding name"
+      description="The gadget's code reads it as env.<name>."
     >
       <div className="flex items-center rounded-xl border border-kumo-line bg-kumo-base px-3 focus-within:border-kumo-ring focus-within:ring-2 focus-within:ring-kumo-ring/10">
         <span className="select-none font-mono text-[13px] text-kumo-subtle">env.</span>
@@ -1194,7 +1194,7 @@ export default function GatekeeperModal({
             }
           }}
           placeholder="BINDING_NAME"
-          aria-label="Name used in code"
+          aria-label="Binding name"
           aria-invalid={bindingNameError ? true : undefined}
           autoFocus={editMode.kind === 'bindingName'}
           autoCapitalize="characters"
@@ -1226,16 +1226,16 @@ export default function GatekeeperModal({
                 ? `Edit ${editMode.title}`
                 : selectedConnection
                   ? (editMode ? `Edit ${selectedConnection.title}` : selectedConnection.title)
-                  : (editMode ? 'Edit Connection' : 'Create New Connection')}
+                  : (editMode ? 'Edit binding' : gadgetId !== undefined ? 'Add binding' : 'Add gatekeeper')}
             </Dialog.Title>
             <Dialog.Description className="mt-1 text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">
               {editMode?.kind === 'bindingName'
-                ? (editMode.description ?? 'Change the name used to reference this connection in code.')
+                ? (editMode.description ?? 'Change the binding name.')
                 : selectedConnection
                   ? selectedConnection.description
                   : editMode
-                    ? (vendorsLoaded ? 'This connection type is no longer available.' : 'Loading connection configuration...')
-                    : 'Choose what this gadget should be able to use.'}
+                    ? (vendorsLoaded ? 'This gatekeeper type is no longer available.' : 'Loading gatekeeper configuration...')
+                    : (gadgetId !== undefined ? 'Choose a gatekeeper to bind to this gadget.' : 'Choose a gatekeeper type.')}
             </Dialog.Description>
           </div>
           <Dialog.Close
@@ -1258,7 +1258,7 @@ export default function GatekeeperModal({
                   className="mb-4 inline-flex cursor-pointer items-center gap-1.5 text-[12px] leading-4 font-medium tracking-[-0.2px] text-kumo-subtle transition-colors hover:text-kumo-default"
                 >
                   <CaretLeft size={13} />
-                  All connection types
+                  All gatekeeper types
                 </button>
               )}
 
@@ -1364,7 +1364,7 @@ export default function GatekeeperModal({
           <div className="new-gatekeeper-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
             {unavailableRenameOnly && (
               <p className="mb-4 text-[13px] leading-[18px] text-kumo-subtle">
-                This connection type is no longer available. You can still rename how it is referenced in code.
+                This gatekeeper type is no longer available. You can still rename the binding.
               </p>
             )}
             <div className="space-y-4">{bindingNameField}</div>
@@ -1372,8 +1372,8 @@ export default function GatekeeperModal({
         ) : editMode ? (
           <div className="px-5 py-10 text-center text-[13px] leading-[18px] text-kumo-subtle">
             {vendorsLoaded
-              ? 'This connection type is no longer available.'
-              : 'Loading connection configuration...'}
+              ? 'This gatekeeper type is no longer available.'
+              : 'Loading gatekeeper configuration...'}
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -1383,7 +1383,7 @@ export default function GatekeeperModal({
                 <input
                   value={searchText}
                   onChange={(event) => setSearchText(event.target.value)}
-                  placeholder="Search services, apps, data sources..."
+                  placeholder="Search vendors and gatekeeper types..."
                   autoFocus
                   className="h-10 w-full rounded-xl border border-kumo-line bg-kumo-base pl-9 pr-3 text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-default placeholder:text-kumo-inactive shadow-none outline-none transition-[border-color,box-shadow] focus:border-kumo-ring focus:ring-2 focus:ring-kumo-ring/10"
                 />
@@ -1395,7 +1395,7 @@ export default function GatekeeperModal({
                 {isSearching ? (
                   filteredConnections.length === 0 ? (
                     <div className="px-4 py-8 text-center text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">
-                      No matching connection types.
+                      No matching gatekeeper types.
                     </div>
                   ) : filteredConnections.map((connection, index) => (
                     <ConnectionTypeRow
@@ -1408,7 +1408,7 @@ export default function GatekeeperModal({
                 ) : (
                   groupedConnections.length === 0 ? (
                     <div className="px-4 py-8 text-center text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">
-                      No connection types available.
+                      No gatekeeper types available.
                     </div>
                   ) : groupedConnections.map((group, index) => (
                     <ConnectionGroupRow

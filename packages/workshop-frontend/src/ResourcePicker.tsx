@@ -461,7 +461,7 @@ export default function ResourcePicker({
     <div style={style}>
       <div className="overflow-y-auto" style={{ maxHeight }}>
         {!ready ? (
-          <p className={PICKER_EMPTY}>Loading connections…</p>
+          <p className={PICKER_EMPTY}>Loading gatekeepers…</p>
         ) : matchedResources.length === 0 ? (
           <p className={PICKER_EMPTY}>No matching resources.</p>
         ) : (() => {

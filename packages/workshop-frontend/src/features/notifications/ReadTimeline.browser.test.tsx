@@ -165,7 +165,7 @@ it.each([false, true])("keeps manual unread in place, then resumes on return (AC
   await render(<View overseer={api} />);
   withdraw = reportVisibleChat(() => ({ workspaceId: "workspace", chatId: 1 }));
   await act(async () => userEvent.click(page.getByRole("button", { name: "Focus chat" })));
-  await expect.element(page.getByText(/Unread activity/)).toBeVisible();
+  await expect.element(page.getByText(/Unread messages/)).toBeVisible();
   expect(host.textContent).not.toContain("automatic reading paused");
   await new Promise((resolve) => setTimeout(resolve, 400));
   expect(markChatRead).toHaveBeenCalledTimes(calls);
@@ -183,7 +183,7 @@ it.each([false, true])("keeps manual unread in place, then resumes on return (AC
     expect(markChatRead).toHaveBeenLastCalledWith(1, 0),
   );
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-  await act(async () => userEvent.click(page.getByRole("button", { name: "Mark thread read" })));
+  await act(async () => userEvent.click(page.getByRole("button", { name: "Mark read" })));
   expect(markChatRead).toHaveBeenLastCalledWith(1, 2);
 });
 
@@ -459,7 +459,7 @@ it("keeps a live reply stable in a caught-up viewport without inserting unread c
     workspace: {workspaceId: "workspace", unreadChatCount: 1, unreadMessageCount: 1},
   }));
   expect(host.querySelector("[data-unread-divider]")).toBeNull();
-  expect(host.textContent).not.toContain("Unread activity");
+  expect(host.textContent).not.toContain("Unread messages");
   expect(viewport.scrollTop).toBe(before);
   await vi.waitFor(() => expect(api.markChatRead).toHaveBeenCalledExactlyOnceWith(1, 1));
 });

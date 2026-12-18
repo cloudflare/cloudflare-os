@@ -593,7 +593,7 @@ export const ChatComposer = ({
       return;
     }
     if (isCreatingResource) {
-      toasts.add({ title: "Please wait for the resource connection to finish", variant: "error" });
+      toasts.add({ title: "Wait for the gatekeeper to finish connecting", variant: "error" });
       return;
     }
 
@@ -851,7 +851,7 @@ export const ChatComposer = ({
           <div className="px-4 pt-2 text-xs text-kumo-warning">
             {/* Composers without a chatKey (new-chat, home page) have no thread to check. */}
             {chatKey != null
-              ? "Connection hiccup — your message may not have been sent. Check the thread, then try again; if it keeps failing, reload the page."
+              ? "Connection hiccup — your message may not have been sent. Check the chat, then try again; if it keeps failing, reload the page."
               : "Connection hiccup — your message may not have been sent. Try again; if it keeps failing, reload the page."}
           </div>
         )}
@@ -954,7 +954,7 @@ export const ChatComposer = ({
                   : isAgentActive
                     ? "Message the agent while it works…"
                     : newChat
-                      ? "Start a new conversation…"
+                      ? "Start a new chat…"
                       : "Ask a follow-up…"
               }
               autoFocus={autoFocus}

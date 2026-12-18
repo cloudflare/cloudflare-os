@@ -274,14 +274,14 @@ export default function ComposerAddMenu({
       className="themed-floating-shadow-lg fixed z-[1100] flex flex-col overflow-hidden rounded-2xl border border-kumo-line/70 bg-kumo-base"
       style={layout}
       role="dialog"
-      aria-label="Add to conversation"
+      aria-label="Add to chat"
     >
       {search}
       <div
         ref={listRef}
         id={listboxId}
         role="listbox"
-        aria-label="Files, connections, and skills"
+        aria-label="Files, gatekeepers, and skills"
         aria-busy={loading}
         tabIndex={skillsAvailable ? undefined : -1}
         onKeyDown={skillsAvailable ? undefined : handleKeyDown}
@@ -308,7 +308,7 @@ export default function ComposerAddMenu({
                 onClick={() => activate(item)}
               >
                 <Icon size={16} className="shrink-0" />
-                <span>{upload ? "Upload files or photos" : "Add a new connection"}</span>
+                <span>{upload ? "Upload files or photos" : "Add a gatekeeper"}</span>
               </button>
             );
           }
@@ -373,7 +373,7 @@ export default function ComposerAddMenu({
         ref={triggerRef}
         type="button"
         disabled={disabled}
-        aria-label="Add to conversation"
+        aria-label="Add to chat"
         aria-haspopup="dialog"
         aria-expanded={open}
         className="group flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg text-kumo-inactive transition-[background-color,color,transform] duration-150 ease-out hover:bg-kumo-tint hover:text-kumo-subtle focus-visible:bg-kumo-tint focus-visible:text-kumo-subtle focus-visible:outline-none active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-40 sm:h-8 sm:w-8"

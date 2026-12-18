@@ -103,11 +103,8 @@ export const MyFeedback = ({ reportId }: {
             tabIndex={-1}
             className="text-2xl font-semibold tracking-tight text-kumo-default focus:outline-none"
           >
-            Feedback
+            Feedback reports
           </h1>
-          <p className="mt-1 text-[13px] leading-[18px] text-kumo-subtle">
-            The reports you sent to the admins, and their replies.
-          </p>
         </div>
         <Button ref={reportButton} variant="primary" icon={<Plus size={16} />}
           onClick={() => reportFeedback({}, reportButton.current)}>

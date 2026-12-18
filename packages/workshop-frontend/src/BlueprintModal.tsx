@@ -117,7 +117,7 @@ export default function BlueprintModal({ open, onClose, overseer, gadget, metada
       setBindings(loaded.filter((b): b is BindingCardData => b !== null && inBlueprints(b.creationSpec)))
     } catch (err) {
       console.error('Failed to load bindings:', err)
-      setBindingsError('Could not load connections.')
+      setBindingsError('Could not load bindings.')
     } finally {
       setBindingsLoading(false)
     }
@@ -291,7 +291,7 @@ export default function BlueprintModal({ open, onClose, overseer, gadget, metada
                 {formMode === 'create'
                   ? 'Describe what people get when they start from this blueprint.'
                   : formMode === 'edit'
-                    ? 'Update the details, screenshot, and connection guidance for this blueprint.'
+                    ? 'Update the details, screenshot, and binding guidance for this blueprint.'
                     : 'Turn this gadget into a reusable starting point.'}
               </Dialog.Description>
               </div>
@@ -341,7 +341,7 @@ export default function BlueprintModal({ open, onClose, overseer, gadget, metada
                             Screenshot
                           </p>
                           <p className="m-0 mt-0.5 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
-                            Optional image shown on Explore and the blueprint detail page.
+                            Optional image shown on Featured blueprints and the blueprint's page.
                             {formMode === 'edit' && !newScreenshotUrl && editingBlueprint?.screenshotUrl && !clearScreenshot ? ' The current screenshot will stay unless you upload a new one.' : ''}
                           </p>
                         </div>
@@ -391,7 +391,7 @@ export default function BlueprintModal({ open, onClose, overseer, gadget, metada
 
                   {bindingsLoading ? (
                     <div className="rounded-xl border border-kumo-line bg-kumo-base px-4 py-6 text-center text-[13px] text-kumo-subtle">
-                      Loading connections...
+                      Loading bindings...
                     </div>
                   ) : bindingsError ? (
                     <div className="rounded-xl border border-kumo-line bg-kumo-base px-4 py-3 text-[13px] text-kumo-subtle">
@@ -400,10 +400,10 @@ export default function BlueprintModal({ open, onClose, overseer, gadget, metada
                   ) : bindings.length > 0 ? (
                     <section>
                       <h3 className="m-0 mb-1 text-[13px] leading-[18px] font-medium tracking-[-0.25px] text-kumo-default">
-                        Connections
+                        Bindings
                       </h3>
                       <p className="m-0 mb-3 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
-                        Name each connection and add guidance for people using this blueprint.
+                        Title each binding and add guidance for people using this blueprint.
                       </p>
                       <div className="space-y-2">
                         {bindings.map((b) => (
@@ -471,7 +471,7 @@ export default function BlueprintModal({ open, onClose, overseer, gadget, metada
                     Create blueprint
                   </span>
                   <span className="mt-0.5 block text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">
-                    Publish this gadget as a reusable template.
+                    Publish this gadget as a blueprint.
                   </span>
                 </span>
                 <Plus size={16} className="text-kumo-subtle" />

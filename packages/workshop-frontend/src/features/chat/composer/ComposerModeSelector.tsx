@@ -6,17 +6,17 @@ const MODES: readonly { mode: ChatMode; name: string; description: string }[] = 
   {
     mode: "auto",
     name: "Auto",
-    description: "Applies the agent's changes when its turn ends, unless one needs your review.",
+    description: "Merges the agent's changes when its turn ends, unless one needs review.",
   },
-  { mode: "review", name: "Review", description: "Holds the agent's changes until you accept them." },
+  { mode: "review", name: "Review", description: "Holds the agent's changes on the branch until you merge." },
   {
     mode: "fork",
     name: "Fork",
-    description: "Holds every change, including your own in gadgets, until you accept.",
+    description: "Holds every change, including your own in gadgets, on the branch until you merge.",
   },
 ];
 
-const RESTRICTED_COPY = "Unavailable: this workspace has read sensitive data, so every change is reviewed.";
+const RESTRICTED_COPY = "Unavailable: this workspace has read restricted data, so every change is reviewed.";
 
 /** The composer's chat mode (see ChatMode), and how it may be changed. */
 export type ComposerMode = {
@@ -38,7 +38,7 @@ export const ComposerModeSelector = ({ mode, restricted, onModeChange }: Compose
 
   if (!onModeChange) {
     return (
-      <Tooltip content={`${current.description} You can't change the mode in this workspace.`} asChild>
+      <Tooltip content={`${current.description} You can't change the mode here.`} asChild>
         <span tabIndex={0} aria-label={`Mode: ${current.name}`} className={triggerClass}>
           {current.name}
         </span>

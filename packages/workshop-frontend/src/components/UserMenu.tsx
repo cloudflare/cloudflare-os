@@ -71,13 +71,13 @@ export default function UserMenu({ report }: {
           onClick={() => navigate({ to: '/profile' })}
           className={MENU_ITEM}
         >
-          Profile
+          Account
         </DropdownMenu.Item>
         <DropdownMenu.Item
           onClick={() => navigate({ to: '/providers' })}
           className={MENU_ITEM}
         >
-          Providers
+          Models
         </DropdownMenu.Item>
         {isAdmin && (
           <DropdownMenu.Item

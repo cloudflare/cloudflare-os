@@ -36,7 +36,7 @@ afterAll(() => {
 const showSpawnedChat = async () => {
   const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")]
     .find(item => item.textContent?.startsWith(label))!;
-  await act(async () => button("Agents").click());
+  await act(async () => button("Background agents").click());
   await act(async () => button("Spawner").click());
 };
 afterEach(() => { testRoot.cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -80,14 +80,14 @@ it.each([10, 0, undefined])("only offers the useful thread read action (unread c
   await act(async () => trigger.click());
   const item = (label: string) => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
     .find(element => element.textContent === label)!;
-  expect(item("Mark thread read").getAttribute("aria-disabled")).toBe(count ? null : "true");
-  expect(item("Mark thread unread").getAttribute("aria-disabled")).toBe(count === 0 ? null : "true");
+  expect(item("Mark read").getAttribute("aria-disabled")).toBe(count ? null : "true");
+  expect(item("Mark unread").getAttribute("aria-disabled")).toBe(count === 0 ? null : "true");
   // Trying the disabled action cannot rewind an unread thread past unseen messages.
-  await act(async () => item(count ? "Mark thread unread" : "Mark thread read").click());
+  await act(async () => item(count ? "Mark unread" : "Mark read").click());
   expect(markRead).not.toHaveBeenCalled();
   expect(markUnread).not.toHaveBeenCalled();
   if (count !== undefined) {
-    await act(async () => item(count ? "Mark thread read" : "Mark thread unread").click());
+    await act(async () => item(count ? "Mark read" : "Mark unread").click());
   }
   expect(markRead.mock.calls).toEqual(count ? [[server.overseer, 1]] : []);
   expect(markUnread.mock.calls).toEqual(count === 0 ? [[server.overseer, 1]] : []);
@@ -114,9 +114,9 @@ it.each([
   const trigger = document.querySelector<HTMLButtonElement>('[aria-label="Actions for Notification test"]')!;
   await act(async () => trigger.click());
   const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
-  expect(items.find(item => item.textContent === "Mark thread unread")?.getAttribute("aria-disabled"))
+  expect(items.find(item => item.textContent === "Mark unread")?.getAttribute("aria-disabled"))
     .toBe(count > 0 ? "true" : null);
-  expect(items.find(item => item.textContent === "Mark thread read")?.getAttribute("aria-disabled"))
+  expect(items.find(item => item.textContent === "Mark read")?.getAttribute("aria-disabled"))
     .toBe(count > 0 ? null : "true");
   const canMute = expectedEnabled || override !== false;
   expect(items.some(item => item.textContent === "Enable notifications")).toBe(!expectedEnabled && override !== false);

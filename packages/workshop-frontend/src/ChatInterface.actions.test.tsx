@@ -259,7 +259,7 @@ async function openDisclosure(text: string): Promise<void> {
 }
 
 /** Opens the tray group holding the chat's single pending request. */
-const openTray = () => openDisclosure('1 request')
+const openTray = () => openDisclosure('1 action')
 
 // The text a screen reader announces as the description of the first Approve button (the
 // blocking card's), or of the last Deny button (the tray's, below the transcript).
@@ -267,7 +267,7 @@ function approveDescribedBy(): string | null {
   return describedBy([...document.querySelectorAll('button')].find(b => b.textContent === 'Approve'))
 }
 function trayDenyDescribedBy(): string | null {
-  return describedBy([...document.querySelectorAll('button')].filter(b => b.textContent === 'Deny').at(-1))
+  return describedBy([...document.querySelectorAll('button')].filter(b => b.textContent === 'Reject').at(-1))
 }
 function describedBy(button: HTMLButtonElement | undefined): string | null {
   if (!button) throw new Error('No such button rendered')
@@ -294,11 +294,11 @@ describe('the pending queue', () => {
     await server.resolveSubscription()
     await server.resolvePendingQuery({ entries: [entry(1), entry(2, { chatId: 1 })] })
 
-    expect(document.body.textContent).toContain('2 requests waiting')
+    expect(document.body.textContent).toContain('2 pending actions')
 
     // Back to the conversation list, with the requests still pending.
     await renderChat(server.overseer, {})
-    expect(document.body.textContent).toContain('1 request waiting')
+    expect(document.body.textContent).toContain('1 pending action')
   })
 })
 
@@ -318,16 +318,16 @@ describe('accepting a chat', () => {
     chat.emitMessage({ ...actionMessage, actionLog: log } as AiChatMessage)
 
     // Another chat's request is not this chat's to accept, and appears nowhere here.
-    expect(document.body.textContent).toContain('1 request waiting')
-    expect(document.body.textContent).toContain('Pending changes')
-    expect(document.body.textContent).not.toContain('request to apply')
+    expect(document.body.textContent).toContain('1 pending action')
+    expect(document.body.textContent).toContain('Proposed changes')
+    expect(document.body.textContent).not.toContain('pending action to apply')
     const labels = [...document.querySelectorAll('button')].map(b => b.textContent?.trim())
-    expect(labels).toContain('Deny')
+    expect(labels).toContain('Reject')
     expect(labels).not.toContain('Approve')
-    expect(labels).not.toContain('Discard all')
+    expect(labels).not.toContain('Reject all')
 
     const accept = [...document.querySelectorAll('button')]
-      .find(b => b.textContent?.includes('Accept changes'))
+      .find(b => b.textContent?.includes('Merge'))
     await act(async () => accept!.click())
     // Bounded by the highest request shown, which leaves out the other chat's later one.
     expect(mergeChanges).toHaveBeenCalledWith(1, { through: 1 })
@@ -362,7 +362,7 @@ describe('accepting a chat', () => {
     chat.emitMessage({ ...actionMessage, actionLog: log } as AiChatMessage)
 
     const accept = [...document.querySelectorAll('button')]
-      .find(b => b.textContent?.trim() === 'Accept changes') as HTMLButtonElement
+      .find(b => b.textContent?.trim() === 'Merge') as HTMLButtonElement
     expect(accept.disabled).toBe(awaitingDecision)
   })
 
@@ -375,7 +375,7 @@ describe('accepting a chat', () => {
     await renderChat(server.overseer, { selectedChatId: 1 })
     await server.resolveSubscription()
     const accept = () => [...document.querySelectorAll('button')]
-      .find(b => b.textContent?.trim() === 'Accept changes') as HTMLButtonElement
+      .find(b => b.textContent?.trim() === 'Merge') as HTMLButtonElement
     // The accept would apply the chat's requests, and they have not loaded to be shown yet.
     expect(accept().disabled).toBe(true)
 
@@ -420,9 +420,9 @@ describe('accepting a chat', () => {
     await server.resolveSubscription()
     await server.resolvePendingQuery({ entries: [entry(1), { ...entry(2), chatId: 2 } as ActionLogEntry] })
 
-    expect(document.body.textContent).toContain('Held changes')
+    expect(document.body.textContent).toContain('Staged actions')
     const accept = [...document.querySelectorAll('button')]
-      .find(b => b.textContent?.includes('Accept changes'))
+      .find(b => b.textContent?.trim() === 'Apply')
     await act(async () => accept!.click())
     // Bounded by the highest held request shown, not by the chat's later one.
     expect(acceptStagedActions).toHaveBeenCalledExactlyOnceWith(1)
@@ -437,9 +437,9 @@ describe('accepting a chat', () => {
     await server.resolveSubscription()
     await server.resolvePendingQuery({ entries: [] })
 
-    expect(document.body.textContent).toContain('No pending changes')
+    expect(document.body.textContent).toContain('No proposed changes')
     const accept = [...document.querySelectorAll('button')]
-      .find(b => b.textContent?.includes('Accept changes'))
+      .find(b => b.textContent?.includes('Merge'))
     expect(accept?.disabled).toBe(true)
   })
 
@@ -484,32 +484,32 @@ describe('the pending-changes bar by mode', () => {
   it('offers no accept mid-turn in Auto while everything pending is auto-approvable', async () => {
     await renderModeChat({ mode: 'auto', running: true, entries: [autoApprovable()] })
 
-    expect(document.body.textContent).toContain('1 request waiting')
-    expect(document.body.textContent).toContain('accepted when the agent finishes')
-    expect(buttonLabels()).not.toContain('Accept changes')
+    expect(document.body.textContent).toContain('1 pending action')
+    expect(document.body.textContent).toContain('merged when the agent finishes')
+    expect(buttonLabels()).not.toContain('Merge')
   })
 
   it('offers no accept mid-turn in Auto for code changes alone', async () => {
     await renderModeChat({
       mode: 'auto', running: true, entries: [], over: { proposedChangeWorkpieces: [5] },
     })
-    expect(buttonLabels()).not.toContain('Accept changes')
+    expect(buttonLabels()).not.toContain('Merge')
   })
 
   it('offers the accept mid-turn in Auto once a request needs review', async () => {
     await renderModeChat({ mode: 'auto', running: true, entries: [autoApprovable(), entry(2, { chatId: 1 })] })
-    expect(buttonLabels()).toContain('Accept changes')
+    expect(buttonLabels()).toContain('Merge')
   })
 
   it('offers the accept in Auto once the turn has stopped with the chat forked', async () => {
     await renderModeChat({ mode: 'auto', running: false, entries: [autoApprovable()] })
-    expect(buttonLabels()).toContain('Accept changes')
-    expect(document.body.textContent).not.toContain('accepted when the agent finishes')
+    expect(buttonLabels()).toContain('Merge')
+    expect(document.body.textContent).not.toContain('merged when the agent finishes')
   })
 
   it.each(['review', 'fork'] as const)('offers the accept mid-turn in %s', async (mode) => {
     await renderModeChat({ mode, running: true, entries: [autoApprovable()] })
-    expect(buttonLabels()).toContain('Accept changes')
+    expect(buttonLabels()).toContain('Merge')
   })
 })
 
@@ -521,7 +521,7 @@ describe('requests that need review', () => {
     })
     // The connection's row says so while it is closed.
     expect(reviewLabels()).toBe(1)
-    await openDisclosure('2 requests')
+    await openDisclosure('2 actions')
     // Its row, and the one request of the two that is not auto-approvable.
     expect(reviewLabels()).toBe(2)
   })
@@ -535,7 +535,7 @@ describe('requests that need review', () => {
       ],
       over: { proposedChangeWorkpieces: [5] },
     })
-    await openDisclosure('2 requests')
+    await openDisclosure('2 actions')
     expect(reviewLabels()).toBe(0)
   })
 })
@@ -559,7 +559,7 @@ describe('code changes in the pending list', () => {
     await server.resolveSubscription()
     await server.resolvePendingQuery({ entries: [{ ...entry(1), chatId: 1 } as ActionLogEntry] })
 
-    expect(document.body.textContent).toContain('2 code changes and 1 request waiting')
+    expect(document.body.textContent).toContain('2 proposed changes and 1 pending action')
     const row = (title: string) => [...document.querySelectorAll('button')]
       .find(b => b.textContent?.trim() === title)
     expect(row('Scratch')).toBeDefined()
@@ -612,7 +612,7 @@ describe("a resource the agent created", () => {
     expect(document.body.textContent).toContain('Trip plan')
     expect(document.body.textContent).toContain('Google Doc · Google')
     expect(saveButton()?.disabled).toBe(true)
-    expect(buttonLabels()).toContain('Discard')
+    expect(buttonLabels()).toContain('Reject')
   })
 
   it('offers saving once accepted', async () => {
@@ -640,7 +640,7 @@ describe("a resource the agent created", () => {
     await renderChat(server.overseer, { connectionPreviews: { offered: [newer], onOpen } })
     await server.resolveSubscription()
     await server.resolvePendingQuery({ entries: [file(1), file(2)] })
-    expect(document.body.textContent).toContain('2 requests')
+    expect(document.body.textContent).toContain('2 actions')
     expect(preview()).toBeUndefined()
 
     await renderChat(server.overseer, { connectionPreviews: { offered: [newer, older], onOpen } })
@@ -687,7 +687,7 @@ describe('restricted approval', () => {
     expect(alerts).toContain(`Could not apply: ${message}`)
     const labels = [...document.querySelectorAll('button')].map(b => b.textContent)
     expect(labels).toContain('Retry')
-    expect(labels).toContain('Deny')
+    expect(labels).toContain('Reject')
   })
 
   it('enables a rule from a request, which applies nothing until the turn ends', async () => {
@@ -796,7 +796,7 @@ describe('restricted approval', () => {
       const card = document.querySelector('[class*="border-kumo-brand/40"]')!
       expect(card.querySelector('[role="alert"]')?.textContent).toBe(
         'Could not apply: Timed out. It may have been applied anyway. Check the resource before you deny it.')
-      expect([...card.querySelectorAll('button')].map(button => button.textContent)).toEqual(['Deny'])
+      expect([...card.querySelectorAll('button')].map(button => button.textContent)).toEqual(['Reject'])
     })
 
   it("says an ordinary request may have been applied anyway, in its transcript row", async () => {
@@ -1021,7 +1021,7 @@ describe('send and retry failures', () => {
     const textarea = await sendFromComposer('Summarize the report')
 
     expect(addToast).toHaveBeenCalledExactlyOnceWith(
-        { title: 'Failed to start conversation', description: disabledModel, variant: 'error' })
+        { title: 'Failed to start chat', description: disabledModel, variant: 'error' })
     expect(textarea.value).toBe('Summarize the report')
   })
 

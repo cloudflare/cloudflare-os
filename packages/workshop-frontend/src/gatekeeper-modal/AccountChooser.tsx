@@ -68,7 +68,7 @@ export function AccountChooser({
         <p className="mt-0.5 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
           {isEmailMailbox
             ? 'Enable the Email receiver account, then choose the mailbox name below.'
-            : `Pick which ${vendorName} identity this ${resourceTitle ?? 'connection'} should use.`}
+            : `Pick which ${vendorName} identity this ${resourceTitle ?? 'gatekeeper'} should use.`}
         </p>
       </div>
       <div className="divide-y divide-kumo-line">

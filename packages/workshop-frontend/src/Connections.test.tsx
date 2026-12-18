@@ -265,10 +265,10 @@ it('opens a single edit dialog with binding name for every binding kind', async 
   }
 
   await renderConnections(overseer as never, { gadget })
-  const editButtons = Array.from(document.querySelectorAll('button[aria-label="Edit connection"]')) as HTMLButtonElement[]
+  const editButtons = Array.from(document.querySelectorAll('button[aria-label="Edit binding"]')) as HTMLButtonElement[]
   // Every binding gets a single Edit button (and no separate inline rename button).
   expect(editButtons).toHaveLength(5)
-  expect(document.querySelectorAll('button[aria-label="Edit name used in code"]')).toHaveLength(0)
+  expect(document.querySelectorAll('button[aria-label="Edit binding name"]')).toHaveLength(0)
 
   // 1. Service connection edit carries hook notice + binding name, delegates unchanged saves to the server, and uses live stubs after reconnect.
   await act(async () => { editButtons[0].click() })
@@ -380,9 +380,9 @@ it('cancels an in-flight edit lookup when Connect resource opens the Add dialog'
   }
 
   await renderConnections(overseer as never, { gadget })
-  const editButton = document.querySelector<HTMLButtonElement>('button[aria-label="Edit connection"]')!
+  const editButton = document.querySelector<HTMLButtonElement>('button[aria-label="Edit binding"]')!
   const addButton = [...document.querySelectorAll<HTMLButtonElement>('button')]
-    .find(b => b.textContent?.trim() === 'Connect resource')!
+    .find(b => b.textContent?.trim() === 'Add binding')!
 
   // Start edit lookup, then open Add before the lookup settles.
   await act(async () => { editButton.click() })
@@ -434,7 +434,7 @@ it('preserves retryable expectedTarget when an atomic rebind+rename rejects on a
   }
 
   await renderConnections(overseer as never, { gadget })
-  const editButton = document.querySelector<HTMLButtonElement>('button[aria-label="Edit connection"]')!
+  const editButton = document.querySelector<HTMLButtonElement>('button[aria-label="Edit binding"]')!
   await act(async () => { editButton.click() })
   const serviceEdit = modal.props?.editMode
   if (serviceEdit?.kind !== 'gatekeeper') throw new Error('expected gatekeeper editMode')
@@ -488,7 +488,7 @@ it('removes the newly created AI model gatekeeper when rebind rejects on a name 
   }
 
   await renderConnections(overseer as never, { gadget })
-  const editButton = document.querySelector<HTMLButtonElement>('button[aria-label="Edit connection"]')!
+  const editButton = document.querySelector<HTMLButtonElement>('button[aria-label="Edit binding"]')!
   await act(async () => { editButton.click() })
   const modelEdit = modal.props?.editMode
   if (modelEdit?.kind !== 'aiModel') throw new Error('expected aiModel editMode')
@@ -564,7 +564,7 @@ it('unbinds the admin connection from the gadget by name when its binding is del
     await act(async () => { (button as HTMLElement).click() })
   }
 
-  await click(document.querySelector('button[aria-label="Delete connection"]') ?? undefined)
+  await click(document.querySelector('button[aria-label="Delete binding"]') ?? undefined)
   expect(document.body.textContent).toContain('The binding ADMIN will be removed from this gadget.')
   await click([...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Delete'))
   expect(unbind).toHaveBeenCalledExactlyOnceWith('ADMIN')

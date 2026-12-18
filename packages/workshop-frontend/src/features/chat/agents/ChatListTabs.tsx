@@ -25,7 +25,7 @@ export const ChatListTabs = ({ tab, onTabChange, attention }: {
         value: 'agents',
         label: (
           <span className="flex items-center gap-1.5">
-            Agents
+            Background agents
             {attention > 0 && (
               <span
                 className="flex h-4 min-w-4 items-center justify-center rounded-full bg-kumo-warning-tint px-1 text-[10.5px] leading-none font-semibold text-kumo-warning"

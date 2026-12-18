@@ -120,7 +120,7 @@ function AppRow({
             />
           ) : (
             <h3 className="text-sm font-medium text-kumo-default truncate">
-              {gadget.title || 'Untitled Workspace'}
+              {gadget.title || 'Untitled workspace'}
             </h3>
           )}
           {muteDescription && (
@@ -159,14 +159,14 @@ function AppRow({
         <DropdownMenu.Content className={MENU_CONTENT}>
           <DropdownMenu.Item disabled={unreadMessages === 0} onClick={() => {
             void unread?.markWorkspaceRead(gadget.id).catch(() => {})
-          }} className={MENU_ITEM}>Mark workspace read</DropdownMenu.Item>
+          }} className={MENU_ITEM}>Mark read</DropdownMenu.Item>
           <DropdownMenu.Item onClick={startRenaming} className={MENU_ITEM}>
             <Pencil size={13} />
             Rename
           </DropdownMenu.Item>
           <DropdownMenu.Item onClick={() => onTogglePin(gadget)} className={MENU_ITEM}>
             <Star size={13} weight={gadget.pinned ? 'fill' : 'regular'} />
-            {gadget.pinned ? 'Unfavorite' : 'Favorite'}
+            {gadget.pinned ? 'Unpin' : 'Pin'}
           </DropdownMenu.Item>
           <DropdownMenu.Item onClick={() => onInfo(gadget)} className={MENU_ITEM}>
             <Info size={13} />
@@ -176,7 +176,7 @@ function AppRow({
           {gadget.role !== 'use' && (
             <DropdownMenu.Item onClick={() => onShare(gadget)} className={MENU_ITEM}>
               <UserPlus size={13} />
-              Invite to workspace
+              Share
             </DropdownMenu.Item>
           )}
           <WorkspaceNotificationsMenu
@@ -333,7 +333,7 @@ export default function GadgetList({ showHeader = true }: { showHeader?: boolean
           return b.lastActive.getTime() - a.lastActive.getTime()
         })
       })
-      toasts.add({ title: 'Failed to update favorite status', variant: 'error' })
+      toasts.add({ title: 'Failed to update pin', variant: 'error' })
     }
   }
 
@@ -412,7 +412,7 @@ export default function GadgetList({ showHeader = true }: { showHeader?: boolean
           </>
         ) : loadError ? (
           <div className="text-center py-12 text-sm">
-            <p className="text-kumo-danger">Something went wrong loading your workspaces.</p>
+            <p className="text-kumo-danger">Couldn't load workspaces.</p>
             <button onClick={loadGadgets} className="text-kumo-brand mt-1 underline">Try again</button>
           </div>
         ) : filtered.length === 0 ? (
@@ -447,8 +447,8 @@ export default function GadgetList({ showHeader = true }: { showHeader?: boolean
         title={deleteTarget?.owner ? 'Remove workspace' : 'Delete workspace'}
         description={
           deleteTarget?.owner
-            ? `Remove "${deleteTarget?.title || 'Untitled Workspace'}" from your list? You can still access it via its link.`
-            : `Delete "${deleteTarget?.title || 'Untitled Workspace'}"? This cannot be undone.`
+            ? `Remove "${deleteTarget?.title || 'Untitled workspace'}" from your list? You can still access it via its link.`
+            : `Delete "${deleteTarget?.title || 'Untitled workspace'}"? This cannot be undone.`
         }
         confirmLabel={deleteTarget?.owner ? 'Remove' : 'Delete'}
         confirmingLabel={deleteTarget?.owner ? 'Removing...' : 'Deleting...'}
@@ -462,7 +462,7 @@ export default function GadgetList({ showHeader = true }: { showHeader?: boolean
       >
         <Dialog className="p-8" size="sm">
           <Dialog.Title className="text-lg font-semibold">
-            {infoTarget?.title || 'Untitled Workspace'}
+            {infoTarget?.title || 'Untitled workspace'}
           </Dialog.Title>
           <div className="mt-4 flex flex-col gap-3 text-sm">
             <div className="flex justify-between">

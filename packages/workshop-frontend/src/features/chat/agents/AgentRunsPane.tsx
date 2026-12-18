@@ -45,7 +45,7 @@ const RunRow = ({ run, now, activityLine, review, selected, workspaceId, oversee
       )}
       {!activityLine && (review || hasPendingChanges(run)) && (
         <span className="flex-shrink-0 text-[11.5px] leading-4 font-medium text-kumo-warning">
-          {review ? 'Review' : 'Pending changes'}
+          {review ? 'Review' : 'Proposed changes'}
         </span>
       )}
       <span className="w-[72px] flex-shrink-0 text-right text-[11.5px] leading-4 tabular-nums text-kumo-inactive">
@@ -117,7 +117,7 @@ export const AgentRunsPane = ({
         {waiting.length > 0 && (
           <section className="mb-4 flex flex-col gap-2">
             <h3 className="m-0 px-1 text-[11px] font-medium uppercase tracking-[0.08em] text-kumo-inactive">
-              {waiting.length === 1 ? 'Waiting on you' : `Waiting on you (${waiting.length})`}
+              {waiting.length === 1 ? 'Pending action' : `Pending actions (${waiting.length})`}
             </h3>
             {waiting.map(record => (
               <PendingApprovalCard

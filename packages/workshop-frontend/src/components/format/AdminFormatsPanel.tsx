@@ -175,7 +175,7 @@ function PreviewStrip({ formats }: { formats: AdminFormat[] }) {
       </p>
       {formats.length === 0 ? (
         <p className="text-[13px] italic text-kumo-inactive">
-          Nothing yet. People will only see “New workspace”.
+          Nothing yet. People will only see “New chat”.
         </p>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
@@ -191,7 +191,7 @@ function PreviewStrip({ formats }: { formats: AdminFormat[] }) {
         </div>
       )}
       <p className="mt-2.5 text-[12px] leading-4 text-kumo-subtle">
-        In the composer’s + menu, the command palette, and on an empty Outputs page, in this order.
+        In the composer’s + menu, the command palette, and on an empty Gadgets page, in this order.
       </p>
     </div>
   )
@@ -268,7 +268,7 @@ function FormatRow({
                 ? 'Blueprint deleted. Remove this entry.'
                 : needsNaming
                 ? 'This blueprint doesn’t declare what it produces. Give it a name to offer it.'
-                : `${format.blueprintTitle} · shown under ${format.output!.plural} on Outputs`}
+                : `${format.blueprintTitle} · shown under ${format.output!.plural} on Gadgets`}
             </span>
           </span>
 
@@ -316,7 +316,7 @@ function FormatRow({
                     ? 'A bundled blueprint can change its declared names when this deployment ' +
                       'updates; a value you type here stays as you set it. '
                     : '') +
-                  'Applies to outputs made from now on — existing ones keep the name they were ' +
+                  'Applies to gadgets made from now on — existing ones keep the name they were ' +
                   'made with.'
                 }
               >
@@ -355,7 +355,7 @@ function FormatRow({
                   <figure className="hidden shrink-0 flex-col items-center gap-1.5 sm:flex">
                     <FormatPreview output={format.output} width={112} />
                     <figcaption className="text-[10px] uppercase tracking-[0.06em] text-kumo-inactive">
-                      On Outputs
+                      On Gadgets
                     </figcaption>
                   </figure>
                 </div>
@@ -400,7 +400,7 @@ function FormatRow({
               <div className="flex items-end justify-between gap-4 border-t border-kumo-line pt-3">
                 <p className="text-[12px] leading-4 text-kumo-subtle">
                   {(format.enabled
-                    ? 'Turning this off removes it from the menus above and from the agent’s catalog. Outputs already made from it keep working. '
+                    ? 'Turning this off removes it from the menus above and from the agent’s catalog. Gadgets already made from it keep working. '
                     : 'Currently hidden from the menus above and from the agent’s catalog. ') +
                     (format.bundled
                       ? 'It ships with the deployment, so it stays in this list either way.'

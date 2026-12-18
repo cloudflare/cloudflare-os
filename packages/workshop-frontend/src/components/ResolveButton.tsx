@@ -9,7 +9,7 @@ export function ResolveButton({
   label,
 }: {
   tone: 'approve' | 'deny'
-  /** What the button says, in place of "Approve" or "Deny". */
+  /** What the button says, in place of "Approve" or "Reject". */
   label?: string
   variant?: 'quiet' | 'filled'
   disabled: boolean
@@ -34,7 +34,7 @@ export function ResolveButton({
       aria-describedby={describedBy}
       className={`flex cursor-pointer items-center rounded-md text-[12px] font-medium tracking-[-0.15px] transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${toneClassName}`}
     >
-      {label ?? (tone === 'approve' ? 'Approve' : 'Deny')}
+      {label ?? (tone === 'approve' ? 'Approve' : 'Reject')}
     </button>
   )
 }

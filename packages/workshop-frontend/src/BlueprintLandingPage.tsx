@@ -791,7 +791,7 @@ export default function BlueprintLandingPage({ rpcStub }: Props) {
       <BlueprintStatePage
         title="Blueprint not found"
         message="This blueprint may have been removed or the link may be incorrect."
-        actionLabel="Back to Explore"
+        actionLabel="Featured blueprints"
         onAction={() => navigate({ to: '/explore' })}
       />
     )
@@ -802,7 +802,7 @@ export default function BlueprintLandingPage({ rpcStub }: Props) {
       <BlueprintStatePage
         title="Couldn’t load blueprint"
         message={error || 'Failed to load blueprint.'}
-        actionLabel="Back to Explore"
+        actionLabel="Featured blueprints"
         onAction={() => navigate({ to: '/explore' })}
       />
     )
@@ -819,8 +819,8 @@ export default function BlueprintLandingPage({ rpcStub }: Props) {
     primaryActionLabel = 'Log in to create a gadget'
   } else if (unresolvedBindingName !== null) {
     primaryActionLabel = remainingCount > 0
-      ? `Configure ${remainingCount} remaining ${remainingCount === 1 ? 'connection' : 'connections'}`
-      : 'Configure connections'
+      ? `Configure ${remainingCount} remaining ${remainingCount === 1 ? 'binding' : 'bindings'}`
+      : 'Configure bindings'
   } else {
     primaryActionLabel = 'Create Gadget'
   }
@@ -933,7 +933,7 @@ export default function BlueprintLandingPage({ rpcStub }: Props) {
                   disabled={updatingPinned}
                   className={MENU_ITEM}
                 >
-                  {updatingPinned ? 'Updating...' : (isPinned ? 'Unfavorite' : 'Favorite')}
+                  {updatingPinned ? 'Updating...' : (isPinned ? 'Unpin' : 'Pin')}
                 </DropdownMenu.Item>
 
                 {sourceWorkspace && (
@@ -942,7 +942,7 @@ export default function BlueprintLandingPage({ rpcStub }: Props) {
                     onClick={() => window.open(`/workspace/${sourceWorkspace.workspaceId}`, '_blank', 'noopener,noreferrer')}
                     className={MENU_ITEM}
                   >
-                    Go to workspace
+                    Open project
                   </DropdownMenu.Item>
                 )}
 
@@ -1010,7 +1010,7 @@ export default function BlueprintLandingPage({ rpcStub }: Props) {
             <section>
               <div className="mb-2 flex items-center gap-2 px-1">
                 <h2 className="text-[12px] font-medium uppercase tracking-[0.08em] text-kumo-inactive">
-                  Required connections
+                  Bindings
                 </h2>
                 <span className="text-[12px] font-medium tracking-[-0.1px] text-kumo-inactive">
                   {bindingEntries.length}
@@ -1018,8 +1018,8 @@ export default function BlueprintLandingPage({ rpcStub }: Props) {
               </div>
               <div className="mb-3 px-1 text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">
                 {readyCount === bindingEntries.length
-                  ? 'Everything is ready. You can change any connection before creating the Gadget.'
-                  : `${readyCount} of ${bindingEntries.length} ready. Each connection shows the blueprint's recommended resource when you configure it.`}
+                  ? 'All bindings ready.'
+                  : `${readyCount} of ${bindingEntries.length} ready.`}
               </div>
               <div className="overflow-hidden rounded-2xl border border-kumo-line bg-kumo-base">
                 {bindingEntries.map(([name, binding]) => (
@@ -1038,10 +1038,10 @@ export default function BlueprintLandingPage({ rpcStub }: Props) {
           ) : (
             <section className="rounded-2xl border border-kumo-line bg-kumo-base px-5 py-5">
               <p className="m-0 text-[15px] leading-5 font-medium tracking-[-0.25px] text-kumo-default">
-                No connections required
+                No bindings
               </p>
               <p className="mt-1 text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">
-                This blueprint can create a Gadget without configuring external resources.
+                This blueprint's gadget binds nothing.
               </p>
             </section>
           )}
@@ -1117,7 +1117,7 @@ export default function BlueprintLandingPage({ rpcStub }: Props) {
                   onClick={handleSaveActiveBinding}
                   disabled={!canSaveActiveBinding()}
                 >
-                  Save connection
+                  Save binding
                 </WorkshopButton>
               </div>
             </>
@@ -1331,7 +1331,7 @@ function BlueprintBindingSummaryCard({
   const detail = [
     typeLabel,
     resource?.title,
-    binding.spawnerOnly ? 'For spawned agents only' : null,
+    binding.spawnerOnly ? 'For background agent runs only' : null,
   ].filter(Boolean).join(' · ')
   const usingLabel = (() => {
     if (!assignment) return null
@@ -1476,8 +1476,8 @@ function BindingField({
         {models.length === 0 && (
           <p className="text-xs text-kumo-subtle mt-1">
             {binding.modelKind === 'decision'
-              ? 'No decision models are available yet. Add one (e.g. Clef) from AI Providers first.'
-              : 'No AI models are available yet. Add a model from AI Providers first.'}
+              ? 'No decision models are available yet. Add one (e.g. Clef) from Models first.'
+              : 'No AI models are available yet. Add one from Models first.'}
           </p>
         )}
       </div>
@@ -1498,9 +1498,9 @@ function BindingField({
           <p className="text-xs text-kumo-subtle mb-1">{binding.description}</p>
         )}
         <Select
-          aria-label="Choose a model for the agent spawner"
+          aria-label="Choose a model for the background agent"
           className="w-full text-sm"
-          placeholder="Choose a model for the agent spawner"
+          placeholder="Choose a model for the background agent"
           value={selectedModelId}
           onValueChange={(modelId) => onChange({ modelId: modelId === NO_AGENT_MODEL_ID ? null : modelId } as any)}
           renderValue={(id) => {
@@ -1750,7 +1750,7 @@ function BlueprintGatekeeperBindingField({
     return (
       <div className="rounded-lg border border-kumo-danger/30 bg-kumo-danger-tint px-3 py-2.5 text-sm text-kumo-danger">
         <p className="font-semibold mb-0.5">{title}</p>
-        <p>The "{binding.gatekeeperName}" gatekeeper is not available on this workshop, so this connection can't be configured.</p>
+        <p>The "{binding.gatekeeperName}" gatekeeper is not available on this workshop, so this binding can't be configured.</p>
       </div>
     )
   }

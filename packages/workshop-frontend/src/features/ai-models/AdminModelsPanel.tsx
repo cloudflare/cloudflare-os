@@ -177,7 +177,7 @@ export const AdminModelsPanel = ({ admin, gatewayModels, onChanged }: {
         <p className="text-sm text-kumo-subtle">
           Models are managed here only when the deployment provides them through AI Gateway
           (<code className="font-mono text-xs">CF_AI_GATEWAY</code>). Otherwise each user adds
-          their own models on their Providers page.
+          their own models on their Models page.
         </p>
       </div>
     )
@@ -318,7 +318,7 @@ export const AdminModelsPanel = ({ admin, gatewayModels, onChanged }: {
         disabled={busy}
         onChange={changeUserModels}
       >
-        When on, users can add models under their own IDs on their Providers page, and those run
+        When on, users can add models under their own IDs on their Models page, and those run
         through this deployment’s gateway. When off, only the models listed here can be used, and
         the models users already added stop working until this is turned back on. Nothing is
         deleted.

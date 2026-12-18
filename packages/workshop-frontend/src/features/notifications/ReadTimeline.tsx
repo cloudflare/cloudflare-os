@@ -296,8 +296,8 @@ export const ReadTimeline = ({
         {chat && chat.unreadMessageCount > 0 && (visit?.divider !== undefined || visit?.paused) && (
           <div ref={toolbar} className="sticky top-0 z-10 mb-3 flex flex-wrap items-center justify-center gap-2 rounded-md bg-kumo-base p-2 text-sm text-kumo-subtle">
             {visit?.paused
-              ? "Marked unread — automatic reading paused until you leave this thread."
-              : "Unread activity"}
+              ? "Marked unread — automatic reading paused until you leave this chat."
+              : "Unread messages"}
             <Button
               size="xs"
               onClick={() => {
@@ -323,7 +323,7 @@ export const ReadTimeline = ({
                 }).catch(() => {});
               }}
             >
-              Mark thread read
+              Mark read
             </Button>
           </div>
         )}

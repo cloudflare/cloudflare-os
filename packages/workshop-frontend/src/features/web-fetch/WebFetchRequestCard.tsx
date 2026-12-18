@@ -65,6 +65,7 @@ export const WebFetchRequestCard = ({ overseer, request, pendingRequestIds }: {
             <div className="ml-3 flex shrink-0 items-center gap-1 self-center">
               <ResolveButton
                 tone="deny"
+                label="Deny"
                 onClick={() => void decide(false, [request.requestId])}
                 disabled={deciding}
                 describedBy={`${noticeId} ${urlId}`}

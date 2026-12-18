@@ -173,7 +173,7 @@ export const ConnectionPreviewPane = (
         // buttons. Opened, it shows everything the action sends, not only what the frame draws: a
         // comment's text is in no document.
         <section
-          aria-label="Changes waiting"
+          aria-label="Pending actions"
           className="absolute inset-x-4 bottom-4 mx-auto flex max-h-[50%] max-w-[640px] flex-col overflow-hidden rounded-2xl border border-kumo-line bg-kumo-base shadow-xl"
         >
           <div id={detailId} className="min-h-0 overflow-y-auto px-4 pt-3.5 pb-3">
@@ -196,8 +196,8 @@ export const ConnectionPreviewPane = (
             <span className="flex min-w-0 items-center gap-1.5 text-[12px] text-kumo-subtle" role="status">
               <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-kumo-brand" aria-hidden="true" />
               <span className="truncate">
-                {!several ? '1 change waiting'
-                  : `${changes.length} changes waiting${elsewhere ? ' on this connection' : ''}`}
+                {!several ? '1 pending action'
+                  : `${changes.length} pending actions${elsewhere ? ' on this gatekeeper' : ''}`}
               </span>
             </span>
             <Button
@@ -214,7 +214,7 @@ export const ConnectionPreviewPane = (
             {restricted ? (
               <span className="text-[12px] text-kumo-subtle">Review in the chat</span>
             ) : creation && !appliable ? (
-              <span className="text-[12px] text-kumo-subtle">Accept in the chat</span>
+              <span className="text-[12px] text-kumo-subtle">Merge in the chat</span>
             ) : (
               <>
                 <Button
@@ -223,7 +223,7 @@ export const ConnectionPreviewPane = (
                   disabled={busy || !listed}
                   onClick={() => void discard()}
                 >
-                  {several ? 'Discard all' : 'Discard'}
+                  {several ? 'Reject all' : 'Reject'}
                 </Button>
                 <Button
                   variant="primary"

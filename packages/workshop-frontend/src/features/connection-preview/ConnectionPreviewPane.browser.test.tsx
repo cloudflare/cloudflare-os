@@ -294,7 +294,7 @@ it('reads the item through the connection session and redraws when an action is 
   await expect.poll(() => doc.calls).toEqual(read)
   // The part's stream crossed the frame's RPC connection whole.
   await expect.poll(() => doc.drawn).toBe('The text of p.0')
-  await expect.element(page.getByText('1 change waiting')).toBeVisible()
+  await expect.element(page.getByText('1 pending action')).toBeVisible()
 
   // The agent queues another edit, and the log says so: the frame reads again, in place, so the
   // reader keeps where they were in it.
@@ -302,7 +302,7 @@ it('reads the item through the connection session and redraws when an action is 
   await expect.poll(() => doc.calls).toEqual([...read, ...read])
   expect(doc.starts).toBe(1)
   // The card describes the oldest, and counts them all.
-  await expect.element(page.getByText('2 changes waiting')).toBeVisible()
+  await expect.element(page.getByText('2 pending actions')).toBeVisible()
 
   // The preview's own reads come back as observations on this connection, and must not redraw it.
   emit(action(3, { type: 'observation' } as Partial<ActionLogEntry>))
@@ -319,7 +319,7 @@ it('discards every waiting change, the newest first', async () => {
   await page.viewport(1100, 800)
   const { resolved } = renderPane([action(1), action(2)])
 
-  await page.getByRole('button', { name: 'Discard all' }).click()
+  await page.getByRole('button', { name: 'Reject all' }).click()
   await expect.poll(() => resolved).toEqual(['reject 2', 'reject 1'])
 })
 
@@ -330,7 +330,7 @@ it('shows the open chat its own changes, on its branch once it is forked, and no
 
   await expect.poll(() => doc.chats).toEqual([4])
   // What no chat made applies ahead of the chat's own; the other chat's waits for its own accept.
-  await expect.element(page.getByText('2 changes waiting')).toBeVisible()
+  await expect.element(page.getByText('2 pending actions')).toBeVisible()
   await page.getByRole('button', { name: 'Apply all' }).click()
   await expect.poll(() => resolved).toEqual(['approve 2'])
 })
@@ -340,7 +340,7 @@ it('applies the chat\'s newest change though one no chat made is newer, which th
   const { resolved, emit } = renderPane(
     [action(1, { chatId: 4 }), action(2)], undefined, { chat: { id: 4, forked: true } })
 
-  await expect.element(page.getByText('2 changes waiting')).toBeVisible()
+  await expect.element(page.getByText('2 pending actions')).toBeVisible()
   await page.getByRole('button', { name: 'Apply all' }).click()
   await expect.poll(() => resolved).toEqual(['approve 1'])
 
@@ -360,7 +360,7 @@ it('leaves a resource yet to be saved to its chat until the chat has accepted it
   await page.viewport(1100, 800)
   renderPane([action(1, { creation: true, chatId: 4 })], undefined, { chat: { id: 4, forked: true } })
 
-  await expect.element(page.getByText('Accept in the chat')).toBeVisible()
+  await expect.element(page.getByText('Merge in the chat')).toBeVisible()
   expect(page.getByRole('button', { name: 'Apply' }).elements()).toEqual([])
 })
 
@@ -383,12 +383,12 @@ it('holds Apply and Discard until every waiting change is listed, since they tak
 
   // A change queued as the pane opens arrives before the older ones are listed.
   await vi.waitFor(() => emit(action(2)))
-  await expect.element(page.getByText('1 change waiting')).toBeVisible()
+  await expect.element(page.getByText('1 pending action')).toBeVisible()
   await expect.element(page.getByRole('button', { name: 'Apply' })).toBeDisabled()
-  await expect.element(page.getByRole('button', { name: 'Discard' })).toBeDisabled()
+  await expect.element(page.getByRole('button', { name: 'Reject' })).toBeDisabled()
 
   list()
-  await expect.element(page.getByText('2 changes waiting')).toBeVisible()
+  await expect.element(page.getByText('2 pending actions')).toBeVisible()
   await expect.element(page.getByRole('button', { name: 'Apply all' })).toBeEnabled()
 })
 
@@ -401,7 +401,7 @@ it('names the waiting action in two lines, and shows everything it sends, which 
     },
   } as Partial<ActionLogEntry>)])
 
-  const card = page.getByRole('region', { name: 'Changes waiting' })
+  const card = page.getByRole('region', { name: 'Pending actions' })
   await expect.element(card.getByText('Add a comment.')).toBeVisible()
   expect(card.getByText('Please cut this paragraph').query()).toBeNull()
   // Its gatekeeper did not mark the description complete, which the approver is told either way.
@@ -427,7 +427,7 @@ it('gives a short value a line beside its label, a longer one a block, and draws
     },
   } as Partial<ActionLogEntry>)])
 
-  const card = page.getByRole('region', { name: 'Changes waiting' })
+  const card = page.getByRole('region', { name: 'Pending actions' })
   await card.getByRole('button', { name: 'More detail' }).click()
   const box = (text: string) => card.getByText(text, { exact: true }).element().getBoundingClientRect()
   // The label and its value share a line, and the next pair is on the line below.
@@ -486,7 +486,7 @@ it('draws the item of a connection its frame is sent to, and applies the connect
   await expect.poll(() => doc.calls).toContain('read p.0')
   expect(doc.calls.slice(0, 2)).toEqual(['openFolder nested', 'openItem file'])
   // The card describes this item's change, and counts the other's: the connection applies both.
-  await expect.element(page.getByText('2 changes waiting on this connection')).toBeVisible()
+  await expect.element(page.getByText('2 pending actions on this gatekeeper')).toBeVisible()
   await expect.element(page.getByText('Change 2')).toBeVisible()
 
   // A change to another item of the connection is not this pane's to redraw for.

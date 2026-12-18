@@ -63,7 +63,7 @@ const METHODS: Record<BlueprintMerge['kind'], string> = {
 
 const CONFLICTS_NOTE =
   'Each file with conflicts holds conflict markers where the two sides disagree, to be ' +
-  'resolved before accepting. A file that one side deleted and the other changed has no ' +
+  'resolved before merging. A file that one side deleted and the other changed has no ' +
   'markers: it holds the changed version.'
 
 const UNVERIFIED_BASE_NOTE =
@@ -89,7 +89,7 @@ export const describeBlueprintProposal = (
 
   const summary = merge.kind === 'follow'
     ? 'This gadget already has everything in this version, so nothing in it changes. ' +
-      'Accepting means it gets its future updates from this blueprint.'
+      'Merging means it gets its future updates from this blueprint.'
     : 'This gadget hasn’t been changed since it was last updated, so it simply becomes this version.'
 
   const missingBindings = Object.entries(merge.missingBindings ?? {})
@@ -112,7 +112,7 @@ export const describeBlueprintProposal = (
               : 'An agent is now making sure your customizations are compatible with the new version.'
             : conflicted
               ? 'Some of your customizations clash with the new version, and no agent is ' +
-                'checking them.' + (decided ? '' : ' Ask in this chat to have them sorted out before accepting.')
+                'checking them.' + (decided ? '' : ' Ask in this chat to have them sorted out before merging.')
               : 'No agent is checking that your customizations are compatible with the new version.'
         ),
     } : { summary }),
@@ -123,13 +123,13 @@ export const describeBlueprintProposal = (
         description:
           'This gadget’s history doesn’t connect to the blueprint’s, so the update may have ' +
           'quietly undone changes made to this gadget.' +
-          (decided ? '' : ' Check the result carefully before accepting.'),
+          (decided ? '' : ' Check the result carefully before merging.'),
       },
     } : {}),
     ...(decided ? {} : {
       nextStep: changesFiles
-        ? 'Nothing changes until you accept. Try this version in the preview first.'
-        : 'Nothing changes until you accept.',
+        ? 'Mainline is unchanged until you merge. Try this version in the preview first.'
+        : 'Mainline is unchanged until you merge.',
     }),
     missingBindings,
     // The agent that reviews a merge is asked to set these up. No other proposal starts one.

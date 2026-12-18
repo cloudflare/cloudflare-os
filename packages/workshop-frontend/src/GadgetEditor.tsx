@@ -1878,7 +1878,7 @@ export default function GadgetEditor() {
       await overseer.stub.deleteSelf()
       navigate({ to: '/' })
     } catch {
-      toasts.add({ title: 'Failed to delete workspace', variant: 'error' })
+      toasts.add({ title: looseEntry !== undefined ? 'Failed to delete chat' : 'Failed to delete project', variant: 'error' })
       setIsDeleting(false)
       setDeleteDialogOpen(false)
     }
@@ -1972,7 +1972,7 @@ export default function GadgetEditor() {
       <div className="flex min-h-full items-center justify-center bg-kumo-base">
         <div className="flex flex-col items-center gap-3">
           <div className="w-8 h-8 border-2 border-kumo-brand border-t-transparent rounded-full animate-spin" />
-          <p className="text-sm text-kumo-subtle">Loading workspace…</p>
+          <p className="text-sm text-kumo-subtle">Loading…</p>
         </div>
         {observerConfigModal}
       </div>
@@ -2141,8 +2141,9 @@ export default function GadgetEditor() {
           )}
           <ProjectMenu
             kind={looseEntry !== undefined ? 'chat' : 'project'}
-            ownerName={metadata.owner?.name}
-            totalCost={metadata.totalCost ?? undefined}
+            // The Project card shows both wherever the rail's toggle is offered (see below).
+            ownerName={composerOnly && !paneOpen ? metadata.owner?.name : undefined}
+            totalCost={composerOnly && !paneOpen ? metadata.totalCost ?? undefined : undefined}
             pinned={workspaceEntry ? workspaceEntry.workspace.pinned === true : undefined}
             onTogglePin={togglePin}
             mute={workspaceMute && workspaceMute.workspaceId === id ? {

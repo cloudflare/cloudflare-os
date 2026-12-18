@@ -70,14 +70,14 @@ export default function Header() {
               activeProps={{ className: navLinkActiveClass }}
               activeOptions={{ exact: true }}
             >
-              Gatekeepers
+              Connected accounts
             </Link>
             <Link
               to="/explore"
               className={navLinkClass}
               activeProps={{ className: navLinkActiveClass }}
             >
-              Explore
+              Featured blueprints
             </Link>
             {gatekeeperApps.map((app) => (
               <Link
@@ -134,7 +134,7 @@ export default function Header() {
               activeProps={{ className: navLinkActiveClass }}
               activeOptions={{ exact: true }}
             >
-              Gatekeepers
+              Connected accounts
             </Link>
             <Link
               to="/explore"
@@ -142,7 +142,7 @@ export default function Header() {
               className={navLinkClass}
               activeProps={{ className: navLinkActiveClass }}
             >
-              Explore
+              Featured blueprints
             </Link>
             {gatekeeperApps.map((app) => (
               <Link
@@ -167,7 +167,7 @@ export default function Header() {
                   className={navLinkClass}
                   activeProps={{ className: navLinkActiveClass }}
                 >
-                  Profile
+                  Account
                 </Link>
                 <Link
                   to="/providers"
@@ -175,7 +175,7 @@ export default function Header() {
                   className={navLinkClass}
                   activeProps={{ className: navLinkActiveClass }}
                 >
-                  Providers
+                  Models
                 </Link>
                 {auth.isAdmin && (
                   <Link

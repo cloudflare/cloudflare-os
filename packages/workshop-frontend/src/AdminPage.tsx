@@ -518,7 +518,7 @@ export default function AdminPage() {
       <div>
         <h1 className="text-2xl font-semibold text-kumo-default">Admin</h1>
         <p className="text-sm text-kumo-subtle mt-1">
-          Deployment-wide settings. Changes apply to all users on their next connection.
+          Deployment-wide settings. Changes apply to each user on their next connection.
         </p>
       </div>
 
@@ -636,8 +636,8 @@ export default function AdminPage() {
               <div className="flex-1 min-w-0">
                 <h2 className="text-lg font-semibold text-kumo-strong">Allow user search</h2>
                 <p className="text-sm text-kumo-subtle mt-0.5">
-                  Let users find other accounts by name or email when sharing a workspace. When off,
-                  people can only be invited by their exact username or email. Applies on each
+                  Let users find other accounts by name or email when sharing a project. When off,
+                  collaborators can only be added by their exact username or email. Applies on each
                   user&rsquo;s next connection.
                 </p>
               </div>
@@ -659,7 +659,7 @@ export default function AdminPage() {
                 <h2 className="text-lg font-semibold text-kumo-strong">Allow view-only gadget sharing</h2>
                 <p className="text-sm text-kumo-subtle mt-0.5">
                   Let people share a read-only snapshot of a gadget, which shows the gadget&rsquo;s
-                  saved data to recipients without checking their access to its connections. When
+                  saved data to recipients without checking their access to its gatekeepers. When
                   off, gadgets can only be shared for full use, and existing view-only shares stop
                   opening until this is turned back on.
                 </p>

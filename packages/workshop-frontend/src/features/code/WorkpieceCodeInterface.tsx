@@ -426,7 +426,7 @@ export default function WorkpieceCodeInterface({
       },
       onLocalEditsDiscarded: () => {
         toastsRef.current.add({
-          title: "Your latest code edits were discarded — this conversation's changes were " +
+          title: "Your latest code edits were discarded: this chat's changes were " +
             'reverted or changed by someone else at the same time.',
           variant: 'warning',
         })
@@ -1094,7 +1094,7 @@ export default function WorkpieceCodeInterface({
   // content has loaded.
   const isEditingLocked = !branchMode || isAgentActive || !clientReady
   // Outside a chat nothing on screen says why the code is read-only, so say how to unlock it.
-  const lockedHint = branchMode ? undefined : 'Select or start a conversation to edit'
+  const lockedHint = branchMode ? undefined : 'Open a chat to edit'
 
   // Apply whole-file operations (create / delete / rename) as local changes. `set` and `remove`
   // need no base text; the seeding call matters for an unpinned gadget, which it makes part of
@@ -1539,7 +1539,7 @@ export default function WorkpieceCodeInterface({
             <Banner
               variant="error"
               size="sm"
-              title="Some of this draft's changes could not be loaded"
+              title="Some of this branch's changes could not be loaded"
               action={
                 <Banner.Action onClick={() => setMergedRetryToken(token => token + 1)}>
                   Try again
@@ -1557,8 +1557,8 @@ export default function WorkpieceCodeInterface({
                   </p>
                   <p className="mt-1.5 mb-0 text-[13px] leading-[19px] tracking-[-0.25px] text-kumo-subtle">
                     {branchMode
-                      ? 'Keep building with the agent in chat and files will appear here as it works, or create one yourself.'
-                      : 'Open a conversation and build with the agent, and its accepted files will appear here.'}
+                      ? 'Files the agent writes on this branch appear here, or create one yourself.'
+                      : 'Mainline has no files yet. Open a chat to write some.'}
                   </p>
                   {branchMode && (
                     <div className="mt-4 flex justify-center">

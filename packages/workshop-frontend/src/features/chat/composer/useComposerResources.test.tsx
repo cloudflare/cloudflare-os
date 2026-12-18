@@ -464,7 +464,7 @@ describe("useComposerResources", () => {
   it("offers to configure a URL whose connection was not created", async () => {
     const { title, detail, configure } = await failPaste(async () => null);
 
-    expect(title).toBe("Failed to create resource connection");
+    expect(title).toBe("Failed to create gatekeeper");
     expect(detail).toBeUndefined();
     expect(configure).toBeTypeOf("function");
   });
@@ -755,7 +755,7 @@ describe("useComposerResources", () => {
       act(() => harness.controls.resources.openAttachModal(0));
       expect(harness.controls.resources.attachModalOpen).toBe(false);
       expect(harness.onError).toHaveBeenCalledWith(
-        "Please wait for the resource connection to finish");
+        "Wait for the gatekeeper to finish connecting");
 
       await act(async () =>
         harness.controls.replaceSession(sessionOverseer(createdGatekeeper().stub).getOverseer));
@@ -785,7 +785,7 @@ describe("useComposerResources", () => {
 
       act(() => configure());
       const [title, , configureAgain] = harness.onError.mock.calls.at(-1)!;
-      expect(title).toBe("Please wait for the resource connection to finish");
+      expect(title).toBe("Wait for the gatekeeper to finish connecting");
       expect(harness.controls.resources.attachModalOpen).toBe(false);
 
       await act(async () =>

@@ -250,7 +250,7 @@ describe('BlueprintLandingPage model configuration', () => {
     expect(trigger.textContent).toContain('Model one')
 
     const save = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button'))
-      .find(button => button.textContent === 'Save connection')!
+      .find(button => button.textContent === 'Save binding')!
     expect(save.disabled).toBe(false)
   })
 
@@ -385,8 +385,8 @@ describe('BlueprintLandingPage gatekeeper configuration', () => {
 
   async function saveCalendarConnection() {
     await act(async () => findButton('Configure')!.click())
-    await vi.waitFor(() => expect(findButton('Save connection')!.disabled).toBe(false))
-    await act(async () => findButton('Save connection')!.click())
+    await vi.waitFor(() => expect(findButton('Save binding')!.disabled).toBe(false))
+    await act(async () => findButton('Save binding')!.click())
     await vi.waitFor(() => expect(findButton('Create Gadget')).toBeDefined())
   }
 
@@ -410,7 +410,7 @@ describe('BlueprintLandingPage gatekeeper configuration', () => {
       })
 
       await act(async () => findButton('Configure')!.click())
-      await vi.waitFor(() => expect(findButton('Save connection')!.disabled).toBe(!canConfigure))
+      await vi.waitFor(() => expect(findButton('Save binding')!.disabled).toBe(!canConfigure))
       expect(harness.startResourceConfigurator.mock.calls).toEqual(canConfigure ? [[7, 'calendar']] : [])
       expect(Boolean(findButton('Grant access'))).toBe(!canConfigure)
     })
@@ -426,7 +426,7 @@ describe('BlueprintLandingPage gatekeeper configuration', () => {
 
       expect(document.body.textContent).toContain('does not support connecting an existing resource')
       expect(findButton('Connect Google')).toBeUndefined()
-      expect(findButton('Save connection')!.disabled).toBe(true)
+      expect(findButton('Save binding')!.disabled).toBe(true)
       expect(harness.startResourceConfigurator).not.toHaveBeenCalled()
     },
   )
@@ -441,10 +441,10 @@ describe('BlueprintLandingPage gatekeeper configuration', () => {
       ...CALENDAR_RESOURCE, connectable: false, creatable: true,
     }]))
 
-    expect(findButton('Configure 1 remaining connection')).toBeDefined()
+    expect(findButton('Configure 1 remaining binding')).toBeDefined()
     await act(async () => findButton('Configure')!.click())
     expect(document.body.textContent).toContain("Your connected Google account can't be used")
-    expect(findButton('Save connection')!.disabled).toBe(true)
+    expect(findButton('Save binding')!.disabled).toBe(true)
     expect(harness.startResourceConfigurator).not.toHaveBeenCalled()
   })
 
@@ -461,7 +461,7 @@ describe('BlueprintLandingPage gatekeeper configuration', () => {
   it('shows the recommendation without prefilling it into the configurator', async () => {
     const harness = gatekeeperApi([CALENDAR_PATTERN])
     await render(harness)
-    expect(findButton('Configure 1 remaining connection')).toBeDefined()
+    expect(findButton('Configure 1 remaining binding')).toBeDefined()
 
     await act(async () => findButton('Configure')!.click())
     await vi.waitFor(() => expect(testState.configuratorMounts).toEqual([{
@@ -500,7 +500,7 @@ describe('BlueprintLandingPage gatekeeper configuration', () => {
     await vi.waitFor(() => expect(
       testState.configuratorMounts.at(-1)?.initialResourceUrl,
     ).toBeUndefined())
-    expect(findButton('Save connection')!.disabled).toBe(true)
+    expect(findButton('Save binding')!.disabled).toBe(true)
   })
 
   it('invalidates a saved connection when its account disconnects', async () => {
@@ -510,7 +510,7 @@ describe('BlueprintLandingPage gatekeeper configuration', () => {
 
     await act(async () => harness.removeAccount(7))
 
-    await vi.waitFor(() => expect(findButton('Configure 1 remaining connection')).toBeDefined())
+    await vi.waitFor(() => expect(findButton('Configure 1 remaining binding')).toBeDefined())
     expect(findButton('Change')).toBeUndefined()
   })
 
@@ -541,7 +541,7 @@ describe('BlueprintLandingPage gatekeeper configuration', () => {
 
     await act(async () => harness.updateGrants([GMAIL_PATTERN]))
 
-    await vi.waitFor(() => expect(findButton('Configure 1 remaining connection')).toBeDefined())
+    await vi.waitFor(() => expect(findButton('Configure 1 remaining binding')).toBeDefined())
     expect(findButton('Change')).toBeUndefined()
   })
 

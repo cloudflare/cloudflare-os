@@ -666,14 +666,14 @@ function getToolCallSummary(
       };
     case "setBindingHook":
       return {
-        verb: "Connected",
+        verb: "Set hook on",
         target: tc.input.entrypoint
           ? `${tc.input.bindingName} → ${tc.input.entrypoint}`
           : tc.input.bindingName,
       };
     case "setGadgetBinding":
       return {
-        verb: "Wired up",
+        verb: "Bound",
         target: formatGadgetBindingTarget(tc.input.gadget, tc.input.name ?? tc.input.source),
       };
     // Obsolete predecessor of `setGadgetBinding`; appears only in old chat logs.
@@ -720,7 +720,7 @@ function getToolCallSummary(
     case "listConnectableResources":
       return { verb: "Listed connectable resources", target: tc.input.vendorId };
     case "requestConnection":
-      return { verb: "Requested connection", target: tc.input.vendorId };
+      return { verb: "Requested gatekeeper", target: tc.input.vendorId };
     case "createExternalResource":
       return { verb: "Created", target: tc.input.title };
   }
@@ -803,9 +803,9 @@ function describeToolCallCount(toolName: AiToolCall["toolName"], count: number):
     case "describeBinding":
       return `Inspected ${pluralize(count, "binding")}`;
     case "setBindingHook":
-      return `Connected ${pluralize(count, "binding")}`;
+      return `Set hooks on ${pluralize(count, "binding")}`;
     case "setGadgetBinding":
-      return `Wired up ${pluralize(count, "binding")}`;
+      return `Set ${pluralize(count, "binding")}`;
     case "saveCapsuleAsBinding":
       return `Saved ${pluralize(count, "resource")}`;
     case "createGadget":
@@ -821,7 +821,7 @@ function describeToolCallCount(toolName: AiToolCall["toolName"], count: number):
     case "listConnectableResources":
       return `Listed connectable resources`;
     case "requestConnection":
-      return count === 1 ? "Requested a connection" : `Requested ${count} connections`;
+      return count === 1 ? "Requested a gatekeeper" : `Requested ${count} gatekeepers`;
     case "createExternalResource":
       return `Created ${pluralize(count, "external resource")}`;
   }
@@ -882,9 +882,9 @@ function getProvisionalToolLabel(toolName: AiToolCall["toolName"] | null | undef
     case "describeBinding":
       return "Inspecting binding";
     case "setBindingHook":
-      return "Connecting binding";
+      return "Setting hook";
     case "setGadgetBinding":
-      return "Wiring up binding";
+      return "Setting binding";
     case "saveCapsuleAsBinding":
       return "Saving resource";
     case "createGadget":
@@ -916,8 +916,8 @@ function getProvisionalToolVerb(toolName: AiToolCall["toolName"]): string {
     case "editFile": return "Editing";
     case "grep": return "Searching";
     case "describeBinding": return "Inspecting";
-    case "setBindingHook": return "Connecting";
-    case "setGadgetBinding": return "Wiring up";
+    case "setBindingHook": return "Setting hook";
+    case "setGadgetBinding": return "Binding";
     case "saveCapsuleAsBinding": return "Saving";
     case "createGadget": return "Creating gadget";
     case "createWorktree": return "Creating worktree";
@@ -927,7 +927,7 @@ function getProvisionalToolVerb(toolName: AiToolCall["toolName"]): string {
     case "giveUp": return "Stopping";
     case "listBlueprints": return "Listing blueprints";
     case "listConnectableResources": return "Listing connectable resources";
-    case "requestConnection": return "Requesting a connection";
+    case "requestConnection": return "Requesting a gatekeeper";
     case "createExternalResource": return "Creating external resource";
   }
   const _exhaustive: never = toolName;
@@ -945,8 +945,8 @@ function describeProvisionalToolCount(toolName: AiToolCall["toolName"], count: n
     case "webFetch": return `Fetching ${pluralize(count, "page")}`;
     case "executeCode": return count === 1 ? "Running code" : `Running code ${formatTimes(count)}`;
     case "describeBinding": return `Inspecting ${pluralize(count, "binding")}`;
-    case "setBindingHook": return `Connecting ${pluralize(count, "binding")}`;
-    case "setGadgetBinding": return `Wiring up ${pluralize(count, "binding")}`;
+    case "setBindingHook": return `Setting hooks on ${pluralize(count, "binding")}`;
+    case "setGadgetBinding": return `Setting ${pluralize(count, "binding")}`;
     case "saveCapsuleAsBinding": return `Saving ${pluralize(count, "resource")}`;
     case "createGadget": return `Creating ${pluralize(count, "gadget")}`;
     case "createWorktree": return `Creating ${pluralize(count, "worktree")}`;
@@ -954,7 +954,7 @@ function describeProvisionalToolCount(toolName: AiToolCall["toolName"], count: n
     case "giveUp": return "Stopping";
     case "listBlueprints": return "Listing blueprints";
     case "listConnectableResources": return "Listing connectable resources";
-    case "requestConnection": return `Requesting ${pluralize(count, "connection")}`;
+    case "requestConnection": return `Requesting ${pluralize(count, "gatekeeper")}`;
     case "createExternalResource": return `Creating ${pluralize(count, "external resource")}`;
   }
   const _exhaustive: never = toolName;
@@ -1861,8 +1861,8 @@ function getDiscardLabel(
   createdWorkpieces?: CreatedWorkpieceName[],
 ): string {
   const base = isTrailing
-    ? "Discard changes from this response"
-    : "Discard changes from this response and later responses";
+    ? "Revert changes from this response"
+    : "Revert changes from this response and later responses";
   return base + describeCreatedWorkpieceDeletion(createdWorkpieces);
 }
 
@@ -1871,8 +1871,8 @@ function getSavedEditsDiscardLabel(
   createdWorkpieces?: CreatedWorkpieceName[],
 ): string {
   const base = isTrailing
-    ? "Discard saved edits"
-    : "Discard saved edits and later changes";
+    ? "Revert saved edits"
+    : "Revert saved edits and later changes";
   return base + describeCreatedWorkpieceDeletion(createdWorkpieces);
 }
 
@@ -1898,7 +1898,7 @@ function DiscardPendingChangesPopover({
             disabled={disabled}
             className="inline-flex h-[30px] cursor-pointer items-center justify-center rounded-md border border-kumo-fill bg-kumo-base px-2.5 text-[12px] font-medium leading-[18px] tracking-[-0.25px] text-kumo-default transition-colors enabled:hover:bg-kumo-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring disabled:cursor-not-allowed disabled:opacity-40"
           >
-            Discard…
+            Revert…
           </button>
         }
       />
@@ -1911,14 +1911,14 @@ function DiscardPendingChangesPopover({
       >
         <div className="px-3.5 pb-2.5 pt-3">
           <Popover.Title className="text-[13px] font-medium leading-[18px] tracking-[-0.25px] text-kumo-default">
-            Discard all pending changes?
+            Revert all proposed changes?
           </Popover.Title>
           <p className="mt-0.5 text-[11.5px] leading-4 tracking-[-0.15px] text-kumo-subtle">
-            Return to the last accepted version. Any gadgets or worktrees created by these
-            changes will be permanently deleted. Pending changes can&apos;t be restored.
+            Return the branch to mainline. Gadgets and worktrees these changes created are
+            deleted, and this chat&apos;s pending actions are rejected. This can&apos;t be undone.
           </p>
           <p className="mt-2 border-t border-kumo-line pt-2 text-[11px] leading-[15px] tracking-[-0.1px] text-kumo-inactive">
-            Use the <ArrowUUpLeft size={12} className="mx-0.5 inline-block align-[-2px]" aria-hidden="true" /><span className="sr-only">undo arrow</span> under any agent response to discard from that turn onward.
+            Use the <ArrowUUpLeft size={12} className="mx-0.5 inline-block align-[-2px]" aria-hidden="true" /><span className="sr-only">undo arrow</span> under any agent response to revert from that turn onward.
           </p>
         </div>
         <div className="flex items-center justify-end gap-0.5 border-t border-kumo-line px-2 py-1.5">
@@ -1936,7 +1936,7 @@ function DiscardPendingChangesPopover({
             onClick={onConfirm}
             className="flex h-6 cursor-pointer items-center rounded-md px-2 text-[12px] font-medium tracking-[-0.15px] text-kumo-default transition-colors enabled:hover:bg-kumo-tint enabled:hover:text-kumo-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring disabled:cursor-not-allowed disabled:opacity-40"
           >
-            {isDiscarding ? "Discarding..." : "Discard changes"}
+            {isDiscarding ? "Reverting..." : "Revert"}
           </button>
         </div>
       </Popover.Content>
@@ -2876,7 +2876,7 @@ function ChatInterface({
     onError: (err) => {
       console.error("Failed to finalize connection after the workspace reconnected:", err);
       toasts.add({
-        title: "Failed to add connection",
+        title: "Failed to add gatekeeper",
         description: rpcFailureDescription(err),
         variant: "error",
       });
@@ -3200,7 +3200,7 @@ function ChatInterface({
   );
   // While one of these is pending, neither the composer nor a view's Send can add a message.
   const sendBlockedReason = hasPendingConnectionRequest
-    ? "Set up or deny the connection request above to continue."
+    ? "Set up or deny the gatekeeper request above to continue."
     : hasPendingAwaitedAction
       ? "Approve or reject the pending action above to continue."
       : pendingWebFetchRequestIds.length > 0
@@ -3303,7 +3303,7 @@ function ChatInterface({
     codeChatId !== null ? cacheRef.current.chats.get(codeChatId) : null;
   const returnChat =
     returnChatId != null ? cacheRef.current.chats.get(returnChatId) : undefined;
-  const backLabel = returnChat ? `Back to ${returnChat.title}` : "Back to conversations";
+  const backLabel = returnChat ? `Back to ${returnChat.title}` : "Back to chats";
   const codeProposedWorkpieces = codeChatMetadata?.branchGadgets;
   const codeProposedWorkpiecesKey = codeProposedWorkpieces?.join(",") ?? "";
   const codeMetadataLoaded = codeChatMetadata !== undefined;
@@ -3994,7 +3994,7 @@ function ChatInterface({
         if (isMounted) setModelsLoading(false);
         if (!logRpcFailure("Failed to subscribe to chats:", err)) {
           reportIssue('chat.subscription-load', err)
-          toasts.add({ title: "Unable to load conversations", variant: "error" });
+          toasts.add({ title: "Unable to load chats", variant: "error" });
         }
       }
     };
@@ -4269,7 +4269,7 @@ function ChatInterface({
     } catch (err) {
       if (!logRpcFailure("Failed to create new chat:", err, { reportSite: "chat.new" })) {
         toasts.add({
-          title: "Failed to start conversation",
+          title: "Failed to start chat",
           description: rpcFailureDescription(err),
           variant: "error",
         });
@@ -4415,17 +4415,17 @@ function ChatInterface({
       }
       if (result.outcome === "failed") {
         toasts.add({
-          title: "A request could not be applied",
-          description: "The chat's code changes were not accepted.",
+          title: "An action could not be applied",
+          description: "Nothing was merged.",
           variant: "error",
         });
         return;
       }
-      toasts.add({ title: "Changes accepted", variant: "success" });
+      toasts.add({ title: "Merged", variant: "success" });
     } catch (err) {
       console.error("Failed to accept changes:", err);
       toasts.add({
-        title: "Failed to accept changes",
+        title: "Failed to merge",
         description: rpcFailureDescription(err),
         variant: "error",
       });
@@ -4460,7 +4460,7 @@ function ChatInterface({
       // one that removed the last marker.
       if (conflicted.length > 0 && reader.hasLocalEdits()) {
         toasts.add({
-          title: "Your latest edits are still being saved. Try accepting again in a moment.",
+          title: "Your latest edits are still being saved. Try merging again in a moment.",
         });
         return;
       }
@@ -4502,14 +4502,14 @@ function ChatInterface({
       setStaleAcceptChatId(null);
       if (conflictPaths.length > 0) {
         toasts.add({
-          title: `Updated this draft with the gadget's latest changes. ` +
+          title: `Updated from mainline. ` +
             `${conflictPaths.length} ${conflictPaths.length === 1 ? "file has" : "files have"} ` +
-            `conflicts marked in the code -- resolve them (or ask the agent to), then accept again.`,
+            `conflicts marked in the code. Resolve them (or ask the agent to), then merge again.`,
           variant: "warning",
         });
       } else {
         toasts.add({
-          title: "Updated this draft with the gadget's latest changes. Review and accept again.",
+          title: "Updated from mainline. Review and merge again.",
           variant: "success",
         });
       }
@@ -4519,7 +4519,7 @@ function ChatInterface({
       console.error("Failed to update from mainline:", err);
       toasts.add({
         title: err instanceof Error && err.message
-          ? err.message : "Failed to bring in the latest changes",
+          ? err.message : "Failed to update from mainline",
         variant: "error",
       });
     } finally {
@@ -4532,7 +4532,7 @@ function ChatInterface({
 
     try {
       await overseer.finalizeChatDraft(selectedChatId);
-      toasts.add({ title: "Changes saved", variant: "success" });
+      toasts.add({ title: "Draft saved", variant: "success" });
     } catch (err) {
       console.error("Failed to save changes:", err);
       toasts.add({ title: "Failed to save changes", variant: "error" });
@@ -4546,10 +4546,10 @@ function ChatInterface({
       // The destructive generation bump this causes prunes the buffered rows when its
       // metadata arrives (see the metadata handler).
       await overseer.discardChatDraftChanges(selectedChatId);
-      toasts.add({ title: "Changes discarded", variant: "success" });
+      toasts.add({ title: "Edits discarded", variant: "success" });
     } catch (err) {
       console.error("Failed to discard changes:", err);
-      toasts.add({ title: "Failed to discard changes", variant: "error" });
+      toasts.add({ title: "Failed to discard edits", variant: "error" });
     }
   };
 
@@ -4566,13 +4566,13 @@ function ChatInterface({
       setDiscardChangesTarget((current) =>
         current?.chatId === target.chatId ? null : current,
       );
-      toasts.add({ title: "Pending changes discarded", variant: "success" });
+      toasts.add({ title: "Proposed changes reverted", variant: "success" });
     } catch (err) {
       console.error("Failed to discard pending changes:", err);
       // See handleRevertChanges: the server's refusals are instructive, so surface them.
       toasts.add({
         title: err instanceof Error && err.message
-          ? err.message : "Failed to discard pending changes",
+          ? err.message : "Failed to revert",
         variant: "error",
       });
     } finally {
@@ -4671,13 +4671,13 @@ function ChatInterface({
 
     try {
       await overseer.revertChanges(selectedChatId, revertFrom);
-      toasts.add({ title: "Draft rewound", variant: "success" });
+      toasts.add({ title: "Reverted", variant: "success" });
     } catch (err) {
       console.error("Failed to rewind draft:", err);
       // The server's refusals here are instructive (e.g. a still-proposed update-from-mainline
       // batch can't be reverted), so surface them rather than a generic failure.
       toasts.add({
-        title: err instanceof Error && err.message ? err.message : "Failed to rewind draft",
+        title: err instanceof Error && err.message ? err.message : "Failed to revert",
         variant: "error",
       });
     }
@@ -4897,10 +4897,10 @@ function ChatInterface({
       <div className={`themed-surface-inset relative flex items-center gap-2 overflow-hidden border-b border-kumo-line bg-kumo-elevated px-3.5 py-2 ${isTop ? "rounded-t-[calc(1rem-1px)]" : ""}`}>
         <span className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-kumo-brand/40 to-transparent" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate text-[12px] font-medium leading-4 tracking-[-0.2px] text-kumo-default">
-          {nothingHeld ? "No pending changes" : "Pending changes"}
+          {nothingHeld ? "No proposed changes" : "Proposed changes"}
           {acceptsItself && !nothingHeld && (
             <span className="font-normal text-kumo-inactive">
-              {" · accepted when the agent finishes"}
+              {" · merged when the agent finishes"}
             </span>
           )}
         </span>
@@ -4917,14 +4917,14 @@ function ChatInterface({
               onConfirm={handleDiscardPendingChanges}
             />
             <Tooltip content={isAgentActive
-              ? "Wait for the agent to finish before accepting changes."
+              ? "Wait for the agent to finish before merging."
               : isDiscardingChanges
-                ? "Wait for pending changes to finish discarding."
+                ? "Wait for the revert to finish."
                 : awaitingDecision
                   ? "Decide what the agent is waiting on first."
                   : acceptBlocked ?? (branchRequests.length > 0
-                    ? "Apply the requests above, then keep any code changes as the gadget's current version."
-                    : "Keep this draft and make it the gadget's current version.")} asChild>
+                    ? "Apply the pending actions above, then merge the branch into mainline."
+                    : "Merge the branch into mainline.")} asChild>
               <span className="inline-flex flex-shrink-0 [&>button:disabled]:pointer-events-none">
                 <WorkshopButton
                   disabled={nothingHeld || changesActionsDisabled || awaitingDecision ||
@@ -4934,7 +4934,7 @@ function ChatInterface({
                   className="!h-7 !cursor-pointer !rounded-md !border-transparent !shadow-none gap-1 text-[12px]"
                 >
                   <Check size={11} weight="bold" />
-                  Accept changes
+                  Merge
                 </WorkshopButton>
               </span>
             </Tooltip>
@@ -5011,7 +5011,7 @@ function ChatInterface({
         deferred = true;
       } else {
         console.error("Failed to finalize connection:", err);
-        toasts.add({ title: "Failed to add connection", variant: "error" });
+        toasts.add({ title: "Failed to add gatekeeper", variant: "error" });
       }
     } finally {
       gk[Symbol.dispose]();
@@ -5036,7 +5036,7 @@ function ChatInterface({
       }
     } catch (err) {
       console.error("Failed to deny connection:", err);
-      toasts.add({ title: "Failed to deny connection", variant: "error" });
+      toasts.add({ title: "Failed to deny gatekeeper request", variant: "error" });
     } finally {
       setProcessingConnections((prev) => {
         const next = new Set(prev);
@@ -5574,7 +5574,7 @@ function ChatInterface({
     const actionControls = isPending ? (
       <>
         {autoApproveTarget && (
-          <Tooltip content="Always approve this type of action on this connection, without future prompts." asChild>
+          <Tooltip content="Always approve this action kind on this gatekeeper." asChild>
             <span className="flex">
               <AlwaysApproveButton
                 onClick={() => setAutoApproveConfirm(autoApproveTarget)}
@@ -5838,7 +5838,7 @@ function ChatInterface({
           agents.length === 0 ? (
             <div className="py-8 text-center">
               <p className="text-[13px] leading-[18px] text-kumo-inactive">
-                No agents have run yet
+                No background agents
               </p>
             </div>
           ) : (
@@ -5876,7 +5876,7 @@ function ChatInterface({
           )
         ) : chatList.length === 0 ? (
           <p className="text-sm text-kumo-inactive text-center py-8">
-            No conversations yet
+            No chats
           </p>
         ) : (
           <div className="flex flex-col gap-1">
@@ -5885,14 +5885,14 @@ function ChatInterface({
               // while the Agents tab has all of them.
               <div className="py-8 text-center">
                 <p className="text-[13px] leading-[18px] text-kumo-inactive">
-                  No conversations of your own yet
+                  No chats of your own
                 </p>
                 <button
                   type="button"
                   onClick={() => setListTab("agents")}
                   className="mt-2 cursor-pointer rounded-md px-2 py-1 text-[12px] leading-4 font-medium text-kumo-subtle transition-colors duration-150 ease-out hover:text-kumo-default focus-visible:text-kumo-default focus-visible:outline-none"
                 >
-                  See agents
+                  Background agents
                 </button>
               </div>
             ) : (
@@ -5964,10 +5964,10 @@ function ChatInterface({
                             Working
                           </span>
                         ) : !isRenaming && chatHasProposedChanges(chat) ? (
-                          <Tooltip content="This conversation has pending changes" asChild>
+                          <Tooltip content="This chat has proposed changes" asChild>
                             <span className="inline-flex flex-shrink-0 cursor-pointer items-center gap-1 text-[11px] leading-4 font-medium text-kumo-warning">
                               <span className="h-1.5 w-1.5 rounded-full bg-kumo-warning" />
-                              Pending changes
+                              Proposed changes
                             </span>
                           </Tooltip>
                         ) : null}
@@ -6021,10 +6021,10 @@ function ChatInterface({
                         >
                           <DropdownMenu.Item disabled={!unread?.chats || unreadMessageCount === 0} onClick={() => {
                             void unread?.markRead(overseer, chat.id).catch(() => {});
-                          }}>Mark thread read</DropdownMenu.Item>
+                          }}>Mark read</DropdownMenu.Item>
                           <DropdownMenu.Item disabled={!unread?.chats || unreadMessageCount > 0} onClick={() => {
                             void unread?.markUnread(overseer, chat.id).catch(() => {});
-                          }}>Mark thread unread</DropdownMenu.Item>
+                          }}>Mark unread</DropdownMenu.Item>
                           <ChatNotificationsMenu overseer={overseer} chatId={chat.id}
                             enabled={notificationsEnabled} override={readState?.notificationsEnabledOverride}
                             disabled={!unread?.chats} />
@@ -6327,9 +6327,9 @@ function ChatInterface({
                         const mainlineMerge = entry.message.mainlineMerge;
                         const conflictCount = mainlineMerge?.conflictPaths.length ?? 0;
                         const label = mainlineMerge
-                          ? `${actor} brought the gadget's latest changes into this draft${
+                          ? `${actor} updated from mainline${
                               conflictCount > 0
-                                ? ` — ${conflictCount} ${conflictCount === 1 ? "file has" : "files have"} conflicts marked in the code`
+                                ? ` · ${conflictCount} ${conflictCount === 1 ? "file has" : "files have"} conflicts marked in the code`
                                 : ""}`
                           : createdGadgets.length > 0
                           ? `${actor} created ${createdGadgets.length === 1 ? "gadget" : "gadgets"} ${
@@ -6343,11 +6343,11 @@ function ChatInterface({
                         const irrevocableMerge =
                           mainlineMerge !== undefined && mainlineMerge.gadgets === undefined;
                         const discardLabel = irrevocableMerge
-                          ? "This update can't be discarded: it brought in changes already accepted elsewhere. Edit the files instead."
+                          ? "This update can't be reverted: it brought in changes already merged elsewhere. Edit the files instead."
                           : mainlineMerge
                           ? entry.message.sequence === lastDurablePendingChange?.sequence
-                            ? "Discard this update"
-                            : "Discard this update and later changes"
+                            ? "Revert this update"
+                            : "Revert this update and later changes"
                           : getSavedEditsDiscardLabel(
                               entry.message.sequence === lastDurablePendingChange?.sequence,
                               createdWorkpiecesOf(entry.message),
@@ -6708,8 +6708,8 @@ function ChatInterface({
                                 <Tooltip
                                   content={
                                     isMerge
-                                      ? `Accepted draft changes${ts ? ` through ${formatFullTimestamp(ts)}` : ""}.`
-                                      : `Returned to the gadget state before the prompt sent ${ts ? `at ${ts.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "earlier"}.`
+                                      ? `Merged into mainline${ts ? `, with changes through ${formatFullTimestamp(ts)}` : ""}.`
+                                      : `Reverted the branch to before the prompt sent ${ts ? `at ${ts.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "earlier"}.`
                                   }
                                   asChild
                                 >
@@ -6720,8 +6720,8 @@ function ChatInterface({
                                     <span className="font-medium">
                                       {msg.author.name}{" "}
                                       {isMerge
-                                        ? "accepted changes"
-                                        : "discarded changes"}
+                                        ? "merged"
+                                        : "reverted changes"}
                                     </span>
                                   </span>
                                 </Tooltip>
@@ -6898,15 +6898,15 @@ function ChatInterface({
                               <Pencil size={16} />
                             </span>
                             <Tooltip
-                              content={`Your edits are still a live draft.${lastEditedAt !== null ? ` Last edited ${formatFullTimestamp(lastEditedAt)}` : ''}`}
+                              content={`Your edits are live on the branch but not yet recorded as a change.${lastEditedAt !== null ? ` Last edited ${formatFullTimestamp(lastEditedAt)}` : ''}`}
                               asChild
                             >
                               <span className="font-medium text-kumo-subtle">
-                                Draft changes pending
+                                Draft edits
                               </span>
                             </Tooltip>
                             <div className="flex flex-wrap items-center gap-2 text-[13px] leading-4">
-                              <Tooltip content="Throw away these draft edits." asChild>
+                              <Tooltip content="Discard these edits." asChild>
                                 <button
                                   type="button"
                                   disabled={isAgentActive}
@@ -6916,7 +6916,7 @@ function ChatInterface({
                                   Discard
                                 </button>
                               </Tooltip>
-                              <Tooltip content="Save these edits as a draft version. They won't affect the gadget until you accept changes." asChild>
+                              <Tooltip content="Record these edits as a change on the branch. Mainline is unchanged until you merge." asChild>
                                 <button
                                   type="button"
                                   disabled={isAgentActive}
@@ -7191,13 +7191,12 @@ function ChatInterface({
           <div className="flex items-start justify-between gap-4 border-b border-kumo-line px-5 py-4">
             <div className="min-w-0">
               <Dialog.Title className="text-[15px] leading-5 font-medium tracking-[-0.3px] text-kumo-default">
-                The gadget changed since this draft started
+                Mainline has moved
               </Dialog.Title>
               <Dialog.Description className="mt-1 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
-                Someone else&apos;s changes were accepted in the meantime, so this draft&apos;s
-                changes can&apos;t be applied as-is. Bring the latest changes into this draft
-                first; any conflicts will be marked in the code for you (or the agent) to resolve
-                before accepting again.
+                Another chat merged since this branch was pinned, so it can&apos;t merge as it is.
+                Update from mainline first; conflicts are marked in the code for you (or the
+                agent) to resolve before merging again.
               </Dialog.Description>
             </div>
             <Dialog.Close
@@ -7232,7 +7231,7 @@ function ChatInterface({
               disabled={isUpdatingFromMainline}
               className="!h-9 min-w-[64px]"
             >
-              {isUpdatingFromMainline ? "Updating..." : "Bring in latest changes"}
+              {isUpdatingFromMainline ? "Updating..." : "Update from mainline"}
             </WorkshopButton>
           </div>
         </Dialog>
@@ -7252,7 +7251,7 @@ function ChatInterface({
 
       <DeleteConfirmationDialog
         open={deleteTarget !== null}
-        title="Delete conversation?"
+        title="Delete chat?"
         description={<>This removes <span className="font-medium text-kumo-default">{deleteTarget?.title}</span>. You can&apos;t undo this.</>}
         isDeleting={isDeleting}
         onOpenChange={(open) => {

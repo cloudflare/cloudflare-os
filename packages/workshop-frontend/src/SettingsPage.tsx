@@ -195,7 +195,7 @@ const CommitEmailRow = ({ initialCommitEmail }: { initialCommitEmail?: string })
 }
 
 export default function SettingsPage() {
-  useDocumentTitle('Profile')
+  useDocumentTitle('Account')
 
   const { authenticatedApi } = useAuthenticatedApi()
   const toasts = useKumoToastManager()
@@ -350,7 +350,7 @@ export default function SettingsPage() {
   if (loading) {
     return (
       <div className="flex min-h-[60vh] flex-1 items-center justify-center">
-        <p className="text-[13px] tracking-[-0.25px] text-kumo-subtle">Loading profile…</p>
+        <p className="text-[13px] tracking-[-0.25px] text-kumo-subtle">Loading account…</p>
       </div>
     )
   }
@@ -358,10 +358,7 @@ export default function SettingsPage() {
   return (
     <div className="mx-auto flex h-full w-full max-w-2xl flex-col px-4 pb-16 sm:px-10">
       <header className="px-1 pb-2 pt-6 sm:pt-10">
-        <h1 className="text-2xl font-semibold tracking-tight text-kumo-default">Profile</h1>
-        <p className="mt-1 text-[13px] leading-[18px] tracking-[-0.25px] text-kumo-subtle">
-          Manage your account details, avatar, and security.
-        </p>
+        <h1 className="text-2xl font-semibold tracking-tight text-kumo-default">Account</h1>
       </header>
 
       <div className="mt-6 flex flex-col gap-9">

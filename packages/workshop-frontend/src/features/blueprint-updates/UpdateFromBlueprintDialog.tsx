@@ -82,7 +82,7 @@ const APPLYING_NOTE =
 const SWITCH_NOTE =
   'The new blueprint must be derived from the same base as this gadget, such as a remix of the ' +
   'blueprint the gadget was made from. If the two share no history, you are warned before ' +
-  'anything is merged. Once you accept the update, the gadget follows the new blueprint.'
+  'anything is merged. Once you merge the update, the gadget follows the new blueprint.'
 
 const describeChoice = (choice: BlueprintChoice, status: string | null) => (
   <>
@@ -355,8 +355,8 @@ export const UpdateFromBlueprintDialog = ({
                 />
               </div>
               <p className={BODY_TEXT}>
-                The update opens in a new chat, where you can check the result before accepting
-                it. Nothing changes until you do.
+                The update opens in a new chat, where you can check the result before merging
+                it. Mainline is unchanged until you do.
               </p>
             </div>
             <div className="shrink-0 border-t border-kumo-line px-4 py-4 sm:px-6">
@@ -383,7 +383,7 @@ export const UpdateFromBlueprintDialog = ({
             {header(
               'Update from blueprint',
               `Merge a blueprint's latest version into ${gadget.title}. The update opens in a ` +
-                'new chat, where you can try it before accepting it.',
+                'new chat, where you can try it before merging it.',
             )}
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-5 sm:px-6">
               {load.status === 'loading' ? (

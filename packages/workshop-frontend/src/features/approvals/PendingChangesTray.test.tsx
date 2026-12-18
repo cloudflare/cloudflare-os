@@ -109,14 +109,14 @@ describe('PendingChangesTray', () => {
   it('counts the requests waiting', async () => {
     await render({ groups: [group([request(1), request(2)])] })
 
-    expect(document.body.textContent).toContain('2 requests waiting')
+    expect(document.body.textContent).toContain('2 pending actions')
     expect(document.body.textContent).not.toContain('nothing applied yet')
   })
 
   it('says so while the workspace is restricted', async () => {
     await render({ groups: [group([request(1), request(2)])], restricted: true })
 
-    expect(document.body.textContent).toContain('every request is reviewed on its own')
+    expect(document.body.textContent).toContain('every action is reviewed on its own')
   })
 
   it('offers "Always approve" only where a rule could apply the request', async () => {
@@ -244,7 +244,7 @@ describe('PendingChangesTray', () => {
     const many = Array.from({ length: 40 }, (_, i) => request(i + 1))
     await render({ groups: [group(many)] })
 
-    expect(document.body.textContent).toContain('holding 40 unresolved requests')
+    expect(document.body.textContent).toContain('holding 40 pending actions')
   })
 })
 
@@ -259,7 +259,7 @@ describe('PendingChangesTray approval', () => {
     const calls: string[] = []
     await render({ groups: [group([request(1), request(2)])], actions: branch(calls) })
     await openGroup()
-    expect(buttons().filter(b => b.textContent?.trim() === 'Deny')).toHaveLength(2)
+    expect(buttons().filter(b => b.textContent?.trim() === 'Reject')).toHaveLength(2)
     expect(buttons().filter(b => b.textContent?.trim() === 'Approve')).toHaveLength(1)
   })
 

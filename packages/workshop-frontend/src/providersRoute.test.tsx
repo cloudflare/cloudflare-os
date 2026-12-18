@@ -78,7 +78,7 @@ describe('ProvidersPage quick model', () => {
     await act(async () => nameOf('Chat model').closest<HTMLElement>('[role="button"]')!.click())
     expect(api.setQuickModel).toHaveBeenCalledWith('chat-model')
 
-    const [chatMenu, decisionMenu] = document.body.querySelectorAll<HTMLElement>('[aria-label="Provider actions"]')
+    const [chatMenu, decisionMenu] = document.body.querySelectorAll<HTMLElement>('[aria-label="Model actions"]')
     expect(await menuItems(chatMenu)).toContain('Clear quick model')
     expect(await menuItems(decisionMenu)).not.toContainEqual(expect.stringContaining('quick model'))
   })
@@ -102,7 +102,7 @@ describe('ProvidersPage quick model', () => {
     expect(nameOf('Chat model').closest('[role="button"]')).toBeNull()
     await act(async () => nameOf('Chat model').click())
     expect(api.setQuickModel).not.toHaveBeenCalled()
-    const [chatMenu] = document.body.querySelectorAll<HTMLElement>('[aria-label="Provider actions"]')
+    const [chatMenu] = document.body.querySelectorAll<HTMLElement>('[aria-label="Model actions"]')
     expect(await menuItems(chatMenu)).not.toContainEqual(expect.stringContaining('quick model'))
   })
 })

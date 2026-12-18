@@ -110,7 +110,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
       // silently render "no connected resources".
       console.error('Failed to load gatekeepers:', err)
       reportIssue('connections.load', err)
-      toasts.add({ title: 'Failed to load connections', variant: 'error' })
+      toasts.add({ title: 'Failed to load bindings', variant: 'error' })
     } finally {
       setLoading(false)
     }
@@ -121,8 +121,8 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
     await gadget.bindWithSuggestedName(gatekeeperId, bindChatId)
     toasts.add({
       title: bindChatId === undefined
-        ? 'Connection created successfully'
-        : "Connection created — accept the chat's changes to keep it",
+        ? 'Binding added'
+        : 'Binding added on this chat\'s branch; merge to keep it',
       variant: 'success',
     })
     await loadGatekeepers()
@@ -192,7 +192,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
     pendingBind.current = undefined
     bindConnection(pending.gatekeeperId, pending.chatId).catch((err) => {
       console.error('Failed to bind connection:', err)
-      toasts.add({ title: 'Failed to add connection', description: rpcFailureDescription(err), variant: 'error' })
+      toasts.add({ title: 'Failed to add binding', description: rpcFailureDescription(err), variant: 'error' })
     })
   }, [gadget])
 
@@ -239,7 +239,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
     }
     const saveRenameOnly = async (nextBindingName: string) => {
       if (await renameBinding(nextBindingName)) {
-        toasts.add({ title: 'Connection updated', variant: 'success' })
+        toasts.add({ title: 'Binding updated', variant: 'success' })
         await loadGatekeepersRef.current()
         latestSessionRef.current.onConnectionsChange?.()
       }
@@ -270,7 +270,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
         if (!isCurrent()) return
         const spawner = spawners.find(s => s.id === binding.target)
         if (!spawner) {
-          toasts.add({ title: 'Agent spawner not found', variant: 'error' })
+          toasts.add({ title: 'Background agent not found', variant: 'error' })
           return
         }
         const envRows: SpawnerEnvRow[] = (spawner.env ?? []).map(entry => ({
@@ -336,7 +336,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
               if (configChanged) {
                 await current.overseer.updateAgentSpawner(binding.target, config)
               }
-              toasts.add({ title: 'Connection updated', variant: 'success' })
+              toasts.add({ title: 'Binding updated', variant: 'success' })
             } finally {
               if (renamedThisSave || configChanged) {
                 await loadGatekeepersRef.current()
@@ -378,12 +378,12 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                 } finally {
                   created[Symbol.dispose]()
                 }
-                toasts.add({ title: 'Connection updated', variant: 'success' })
+                toasts.add({ title: 'Binding updated', variant: 'success' })
                 await loadGatekeepersRef.current()
                 current.onConnectionsChange?.()
               } else if (renamed) {
                 await current.gadget.renameBinding(binding.name, renamed)
-                toasts.add({ title: 'Connection updated', variant: 'success' })
+                toasts.add({ title: 'Binding updated', variant: 'success' })
                 await loadGatekeepersRef.current()
                 current.onConnectionsChange?.()
               }
@@ -407,7 +407,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
           ...(accountId !== null ? { accountId } : {}),
           ...(hookCount > 0
             ? {
-                notice: `This connection has ${hookCount === 1 ? '1 hook' : `${hookCount} hooks`} on this gadget. Editing this binding won’t update or remove existing hooks.`,
+                notice: `This gatekeeper has ${hookCount === 1 ? '1 hook' : `${hookCount} hooks`} on this gadget. Editing this binding won’t update or remove existing hooks.`,
               }
             : {}),
           onSave: async (nextAccountId, nextResourceUrl, nextBindingName) => {
@@ -420,7 +420,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
               nextResourceUrl,
               renamed,
             )
-            toasts.add({ title: 'Connection updated', variant: 'success' })
+            toasts.add({ title: 'Binding updated', variant: 'success' })
             await loadGatekeepersRef.current()
             current.onConnectionsChange?.()
           },
@@ -433,7 +433,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
       if (!isCurrent()) return
       console.error('Failed to load connection for editing:', err)
       toasts.add({
-        title: 'Failed to edit connection',
+        title: 'Failed to edit binding',
         description: rpcFailureDescription(err),
         variant: 'error',
       })
@@ -450,7 +450,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
       onConnectionsChange?.()
     } catch (err) {
       console.error('Failed to remove binding:', err)
-      toasts.add({ title: 'Failed to remove connection', variant: 'error' })
+      toasts.add({ title: 'Failed to remove binding', variant: 'error' })
     } finally {
       setDeleteTarget(null)
     }
@@ -463,10 +463,10 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
           <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0">
               <h2 className="m-0 text-[17px] leading-6 font-medium tracking-[-0.35px] text-kumo-default">
-                Connections
+                Bindings
               </h2>
               <p className="mt-1 text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">
-                External resources this gadget can use.
+                Names in this gadget's <span className="font-mono">env</span> and the workpieces they point at.
               </p>
             </div>
             <WorkshopButton
@@ -474,19 +474,19 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
               onClick={openAddModal}
               className="self-start"
             >
-              Connect resource
+              Add binding
             </WorkshopButton>
           </div>
 
           {loading ? (
             <div className="rounded-xl border border-kumo-line bg-kumo-base px-4 py-6 text-center text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">
-              Loading connections...
+              Loading bindings...
             </div>
           ) : bindings.length === 0 ? (
             <EmptyState
-              title="No connected resources"
-              description="Connect Google Docs, GitHub, Google Sheets, and other services so this gadget can safely use external data."
-              actionLabel="Connect resource"
+              title="No bindings"
+              description="Bind a gatekeeper, gadget or background agent to give this gadget access to it."
+              actionLabel="Add binding"
               onAction={openAddModal}
             />
           ) : (
@@ -543,7 +543,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                           <p className="flex items-center gap-2 truncate text-[13px] leading-[18px] font-medium tracking-[-0.25px] text-kumo-default">
                             <span className="min-w-0 truncate">{gk.resourceTitle}</span>
                             {isPending && (
-                              <Tooltip content="Added in this chat; kept when you accept the chat's changes" asChild>
+                              <Tooltip content="Added on this chat's branch; kept when you merge" asChild>
                                 <span className="flex-shrink-0 rounded-full bg-kumo-fill px-1.5 py-0.5 text-[10px] leading-none font-medium text-kumo-subtle">
                                   Draft
                                 </span>
@@ -551,7 +551,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                             )}
                             {creation && (canSave ? unsavedPill : (
                               <Tooltip
-                                content="Exists only in this workspace. Accept the chat's changes, then save it to an account"
+                                content="Exists only in this workspace. Merge, then save it to a connected account"
                                 asChild
                               >
                                 {unsavedPill}
@@ -559,7 +559,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                             ))}
                           </p>
                           <p className="mt-0.5 truncate text-[11px] leading-4 tracking-[-0.1px] text-kumo-inactive">
-                            Referenced in code as: <span className="font-mono text-kumo-subtle">{gk.name}</span>
+                            <span className="font-mono">env.</span><span className="font-mono text-kumo-subtle">{gk.name}</span>
                           </p>
                         </div>
                         <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -572,11 +572,11 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                               Save to account
                             </WorkshopButton>
                           )}
-                          <Tooltip content="Edit connection" asChild>
+                          <Tooltip content="Edit binding" asChild>
                             <WorkshopIconButton
                               onClick={() => void handleEditConnectionStart(gk)}
                               disabled={loadingEditBinding !== null}
-                              aria-label="Edit connection"
+                              aria-label="Edit binding"
                             >
                               <Pencil size={14} />
                             </WorkshopIconButton>
@@ -591,11 +591,11 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                               </WorkshopIconButton>
                             </Tooltip>
                           )}
-                          <Tooltip content="Delete connection" asChild>
+                          <Tooltip content="Delete binding" asChild>
                             <WorkshopIconButton
                               danger
                               onClick={() => setDeleteTarget({ name: gk.name, resourceTitle: gk.resourceTitle })}
-                              aria-label="Delete connection"
+                              aria-label="Delete binding"
                             >
                               <Trash size={14} />
                             </WorkshopIconButton>
@@ -617,7 +617,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                 Hooks
               </h2>
               <p className="mt-1 text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">
-                Callbacks that let connected resources wake up this gadget when events happen.
+                Callbacks from gatekeepers that wake this gadget when events happen.
               </p>
             </div>
 
@@ -774,7 +774,7 @@ function BlueprintAnnotationModal({
           if (loaded) {
             setData(loaded)
           } else {
-            setLoadError('Connection not found.')
+            setLoadError('Binding not found.')
           }
         }
       } catch (err: any) {
@@ -816,7 +816,7 @@ function BlueprintAnnotationModal({
                 Blueprint settings
               </Dialog.Title>
               <Dialog.Description className="mt-1 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
-                How this connection appears in blueprints.
+                How this binding appears in blueprints.
               </Dialog.Description>
             </div>
             <Dialog.Close
@@ -835,7 +835,7 @@ function BlueprintAnnotationModal({
               <div className="py-2 text-center text-[13px] text-kumo-subtle">Loading...</div>
             ) : !inBlueprints(data.creationSpec) ? (
               <div className="text-[13px] text-kumo-subtle">
-                Blueprints leave this connection out, so it has no blueprint settings.
+                Blueprints leave this binding out, so it has no blueprint settings.
               </div>
             ) : (
               <>

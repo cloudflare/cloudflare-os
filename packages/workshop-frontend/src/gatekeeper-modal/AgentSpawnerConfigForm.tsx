@@ -97,10 +97,10 @@ export function AgentSpawnerConfigForm({
     <section className="grid gap-4">
       <ConnectionConfigField
         label="Display name"
-        description="Name this agent capability for this connection."
+        description="Name of this background agent."
       >
         <WorkshopInput
-          aria-label="Agent display name"
+          aria-label="Background agent display name"
           placeholder="e.g. Email Responder"
           value={displayName}
           onChange={(e) => onDisplayNameChange(e.target.value)}
@@ -110,10 +110,10 @@ export function AgentSpawnerConfigForm({
 
       <ConnectionConfigField
         label="Model"
-        description="Choose the model spawned agents will use."
+        description="The model its runs use."
       >
         <Select
-          aria-label="Agent model"
+          aria-label="Background agent model"
           className="w-full text-sm [&_button]:!h-9"
           container={selectContainer}
           placeholder="Select a model"
@@ -145,8 +145,8 @@ export function AgentSpawnerConfigForm({
       </ConnectionConfigField>
 
       <ConnectionConfigField
-        label="Agent bindings"
-        description="What spawned agents may use, and the names they see it under."
+        label="Run bindings"
+        description="What its runs may use, and the binding names they see."
       >
         {env.length === 0 ? (
           <p className="text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
@@ -158,7 +158,7 @@ export function AgentSpawnerConfigForm({
             {env.map((row, index) => (
               <div key={`${row.target}:${index}`} className="flex items-center gap-2">
                 <Checkbox
-                  aria-label={`Give spawned agents access to ${row.targetTitle}`}
+                  aria-label={`Give runs access to ${row.targetTitle}`}
                   checked={row.enabled}
                   disabled={row.pending}
                   onCheckedChange={(checked) => updateRow(index, { enabled: checked === true })}

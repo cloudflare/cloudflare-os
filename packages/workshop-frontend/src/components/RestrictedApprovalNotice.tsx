@@ -5,7 +5,7 @@ import { ShieldWarning } from '@phosphor-icons/react'
  * data: the kernel does not check the action for that data, the approver does.
  */
 export const RESTRICTED_APPROVAL_COPY =
-  'This workspace has read sensitive data. Read the full request below before approving — you ' +
+  'This workspace has read restricted data. Read the full action below before approving: you ' +
   'are responsible for making sure it contains none of that data.'
 
 /**

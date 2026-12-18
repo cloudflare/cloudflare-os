@@ -205,7 +205,7 @@ export default function AddModelModal({ visible, onCancel, onSuccess, authentica
       if (!modelId.trim()) newErrors.modelId = 'Please enter the model ID'
       // The caller lists only language models, so a decision model saved here would never show up there.
       else if (chatModelsOnly && modelKind(selection.provider, modelId.trim()) === 'decision') {
-        newErrors.modelId = "This is a decision model, which can't chat. Add it from AI Providers instead."
+        newErrors.modelId = "This is a decision model, which can't chat. Add it from Models instead."
       }
       if (!displayName.trim()) newErrors.displayName = 'Please enter a display name'
     }

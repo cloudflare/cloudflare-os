@@ -12,7 +12,7 @@ type FeedbackSearch = {
 
 const MyFeedbackPage = () => {
   const { report } = Route.useSearch()
-  useDocumentTitle('Feedback')
+  useDocumentTitle('Feedback reports')
   const loading = useServerConfig() === null
   const failed = useServerConfigError()
   const refresh = useRefreshServerConfig()

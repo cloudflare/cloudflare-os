@@ -46,7 +46,7 @@ export type ShareTarget =
 // verify their own access to its connections, or only a view of its static snapshot ("view"; see
 // CollaboratorGrant), which verifies nothing. The workspace's dialog hands out only the workspace.
 type GadgetAccess = 'use' | 'view'
-const ACCESS_LABELS: Record<GadgetAccess, string> = { use: 'Can use', view: 'Can view' }
+const ACCESS_LABELS: Record<GadgetAccess, string> = { use: 'Use', view: 'View' }
 
 function grantFor(gadgetId: WorkpieceId | undefined, access: GadgetAccess): CollaboratorGrant {
   if (gadgetId === undefined) return 'workspace'
@@ -612,8 +612,8 @@ export default function ShareModal({
   const advancedShareLinks = visibleShareLinks.filter(link => link !== myDefaultLink &&
     (isOwner || link.createdBy.id === currentUser?.id))
   const myLinkAccess: GadgetAccess | undefined = myDefaultLink && (myDefaultLink.mode ?? 'use')
-  const myLinkLabel = myLinkAccess === undefined ? 'Requires invite'
-    : gadgetId === undefined ? 'Can join' : ACCESS_LABELS[myLinkAccess]
+  const myLinkLabel = myLinkAccess === undefined ? 'Off'
+    : gadgetId === undefined ? 'Build' : ACCESS_LABELS[myLinkAccess]
   // Someone who can't invite has no recipient to verify. While loading, show nothing rather than
   // reserve space for an answer we don't have yet.
   const showResourcesPill = canInvite && (requirementsFailed || (requirements?.length ?? 0) > 0)
@@ -668,7 +668,7 @@ export default function ShareModal({
     const reasons = scopedEdges(info).flatMap(edge => {
       if (edge.type === 'user') {
         if (ownerInvitesOnly ? edge.sharer !== ownerProfile?.id : !sourceConfers(edge.sharer)) return []
-        return [`Invited by ${sharerName(edge.sharer)}`]
+        return [`Added by ${sharerName(edge.sharer)}`]
       }
       const link = shareLinks.find(item => item.linkId === edge.keyId)
       const creator = link?.createdBy
@@ -697,7 +697,7 @@ export default function ShareModal({
     } else if (await copyToClipboard(accessUrl)) {
       toasts.add({ title: 'Link copied to clipboard.', variant: 'success' })
     } else {
-      toasts.add({ title: 'Could not copy the workspace link.', variant: 'error' })
+      toasts.add({ title: 'Could not copy the link.', variant: 'error' })
     }
   }
 
@@ -1016,7 +1016,7 @@ export default function ShareModal({
         held = info && holdsOnlyView(info.access, gadgetId) ? 'view' : 'use'
       }
       toasts.add(held === access
-        ? { title: `${profile.name} ${ACCESS_LABELS[access].toLowerCase()} this gadget.`, variant: 'success' }
+        ? { title: `${profile.name} now has ${ACCESS_LABELS[access]} access to this gadget.`, variant: 'success' }
         : { title: `${profile.name} can still use this gadget through someone else’s share.`, variant: 'info' })
       showLandedRow('person', [profile.id])
     } catch (err: unknown) {
@@ -1153,7 +1153,7 @@ export default function ShareModal({
     // A gadget dialog lists only the people given that gadget, who use or view it rather than belong.
     const held: GadgetAccess | undefined = gadgetId === undefined ? undefined
       : holdsOnlyView(info.access, gadgetId) ? 'view' : 'use'
-    const accessLabel = held === undefined ? 'Member' : ACCESS_LABELS[held]
+    const accessLabel = held === undefined ? 'Build' : ACCESS_LABELS[held]
     const removable = canRemove(info)
     // Anyone who can share can give the full gadget, but narrowing removes their grant first.
     const changeable = held !== undefined && canInvite &&
@@ -1221,7 +1221,7 @@ export default function ShareModal({
         key={profile.id}
         avatar={<PersonAvatar api={authenticatedApi} userId={profile.id} name={profile.name} size={32} />}
         title={profile.name}
-        detail={describeAccess(info) ?? 'Member'}
+        detail={describeAccess(info) ?? 'Collaborator'}
         trailing={trailing}
         highlighted={landedPersonIds.has(profile.id)}
       >
@@ -1267,11 +1267,11 @@ export default function ShareModal({
                 <CaretLeft size={16} />
               </WorkshopIconButton>
               <Dialog.Title className="truncate text-[18px] leading-6 font-medium tracking-[-0.4px] text-kumo-default">
-                {shownSubpage === 'resources' ? 'Protected resources' : shownSubpage === 'snapshot' ? 'Snapshot' : 'Advanced'}
+                {shownSubpage === 'resources' ? 'Gatekeepers to verify' : shownSubpage === 'snapshot' ? 'Snapshot' : 'Share links'}
               </Dialog.Title>
               <Dialog.Description className="sr-only">
                 {shownSubpage === 'resources'
-                  ? 'What recipients must verify before they can open what you share.'
+                  ? 'The gatekeepers collaborators must verify access to before they can open what you share.'
                   : shownSubpage === 'snapshot'
                     ? 'What people who can only view this gadget see.'
                     : 'Manage share links.'}
@@ -1285,10 +1285,10 @@ export default function ShareModal({
             </Dialog.Title>
             <Dialog.Description className="mt-1 text-[13px] leading-[18px] tracking-[-0.15px] text-kumo-subtle">
               {target.kind === 'gadget'
-                ? `People you add can ${snapshotSharingEnabled ? 'use or view' : 'use'} this gadget without seeing anything else in the workspace.`
+                ? `Collaborators get ${snapshotSharingEnabled ? 'Use or View' : 'Use'} access to this gadget only.`
                 : ownerInvitesOnly
-                  ? 'People you add can create chats and edit gadgets.'
-                  : 'People you add can create chats, edit gadgets, and invite other users.'}
+                  ? 'Collaborators get Build access: they can start chats and edit gadgets.'
+                  : 'Collaborators get Build access: they can start chats, edit gadgets and share.'}
               {target.kind === 'workspace' && chatOutsideProject && (
                 <span className="mt-1 block">
                   Chats aren’t shared one by one: this shares the chat’s whole workspace, with any
@@ -1310,12 +1310,12 @@ export default function ShareModal({
         {shownSubpage === 'resources' && (
           <div className="chat-panel min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 sm:px-6">
             <p className="mb-4 text-[14px] leading-5 tracking-[-0.2px] text-kumo-subtle">
-              People you add must verify access to these resources before they can use
-              this {gadgetId === undefined ? 'workspace' : 'gadget'}.
+              Collaborators must verify their own access to these gatekeepers before they can
+              open this {gadgetId === undefined ? 'workspace' : 'gadget'}.
             </p>
             {!vendorsSettled && !requirementsFailed ? (
               <p role="status" className="py-6 text-center text-[13px] text-kumo-subtle">
-                Loading resources…
+                Loading gatekeepers…
               </p>
             ) : (
               <ProtectedResourceList
@@ -1350,7 +1350,7 @@ export default function ShareModal({
           <div className="chat-panel min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 sm:px-6">
             <p inert={coveredByPreview} className="mb-4 text-[14px] leading-5 tracking-[-0.2px] text-kumo-subtle">
               Viewers open a read-only snapshot of this gadget with {ownerData} stored data. Snapshots come
-              with no connections and any writes stay in the viewer’s own copy.
+              with no gatekeepers, and any writes stay in the viewer’s own copy.
             </p>
             <div className="overflow-hidden rounded-2xl border border-kumo-line/80 bg-kumo-base">
               <ShareSnapshotPreview
@@ -1387,16 +1387,16 @@ export default function ShareModal({
               </div>
               {ownerInvitesOnly ? (
                 <p className="text-[12px] leading-[18px] tracking-[-0.1px] text-kumo-default">
-                  This workspace has read data from a connection that doesn’t allow share links, so
-                  only the owner can add people. People the owner invites are asked to verify their
-                  own access to the connections it uses — some may be unable to
-                  open it. Anything the workspace has already saved is visible to everyone who can.
+                  This workspace has read data from a gatekeeper that doesn’t allow share links, so
+                  only the owner can add collaborators. They are asked to verify their own access
+                  to its gatekeepers, and some may be unable to open it. Anything it has already
+                  saved is visible to every collaborator who can.
                 </p>
               ) : (
                 <p className="text-[12px] leading-[18px] tracking-[-0.1px] text-kumo-default">
-                  This workspace has read sensitive data. People you invite are asked to verify their
-                  own access to the connections it uses — some may be unable to
-                  open it. Anything the workspace has already saved is visible to everyone who can.
+                  This workspace has read restricted data. Collaborators you add are asked to verify
+                  their own access to its gatekeepers, and some may be unable to open it. Anything
+                  it has already saved is visible to every collaborator who can.
                 </p>
               )}
             </div>
@@ -1429,7 +1429,7 @@ export default function ShareModal({
                 ref={peopleInputRef}
                 type="search"
                 role={userSearchEnabled ? 'combobox' : undefined}
-                placeholder={userSearchEnabled ? 'Add emails or names…' : 'Username or email'}
+                placeholder={userSearchEnabled ? 'Add collaborators by name or email…' : 'Add collaborator by username or email'}
                 aria-label={userSearchEnabled ? 'Search people' : 'Username or email'}
                 aria-autocomplete={userSearchEnabled ? 'list' : undefined}
                 aria-expanded={userSearchEnabled ? directoryOpen : undefined}
@@ -1460,7 +1460,7 @@ export default function ShareModal({
               <DropdownMenu>
                 <DropdownMenu.Trigger
                   render={(
-                    <button type="button" aria-label={`Invite access: ${ACCESS_LABELS[inviteAccess]}`} className={ACCESS_MENU_TRIGGER} disabled={adding}>
+                    <button type="button" aria-label={`Collaborator access: ${ACCESS_LABELS[inviteAccess]}`} className={ACCESS_MENU_TRIGGER} disabled={adding}>
                       {ACCESS_LABELS[inviteAccess]} <CaretDown size={13} />
                     </button>
                   )}
@@ -1483,7 +1483,7 @@ export default function ShareModal({
               onClick={submitInvite}
               disabled={inviteDisabled}
             >
-              {adding ? 'Inviting…' : inviteCount > 1 ? `Invite ${inviteCount} people` : 'Invite'}
+              {adding ? 'Adding…' : inviteCount > 1 ? `Add ${inviteCount}` : 'Add'}
             </WorkshopButton>
             {directoryOpen && directoryPortalContainer && createPortal(
               <div
@@ -1576,7 +1576,7 @@ export default function ShareModal({
           )}
           {inviteAccessForbidden && (
             <p role="alert" className="mt-1.5 px-1 text-[12px] leading-4 text-kumo-danger">
-              View-only sharing is turned off on this deployment. Choose Can use to give live access.
+              View-only sharing is turned off on this deployment. Choose Use to give live access.
             </p>
           )}
 
@@ -1598,31 +1598,31 @@ export default function ShareModal({
                 onMouseDown={keepHighlight}
                 onClick={() => void handleInvite(typedRecipient)}
               >
-                {gadgetId !== undefined ? 'Share anyway' : 'Invite anyway'}
+                {gadgetId !== undefined ? 'Share anyway' : 'Add anyway'}
               </WorkshopButton>
             </ShareWarning>
           )}
 
           <section aria-labelledby="people-heading" className="mt-3">
-            <h3 id="people-heading" className="sr-only">People with access</h3>
+            <h3 id="people-heading" className="sr-only">Collaborators</h3>
             {gadgetId !== undefined ? (
               <AccessRow
                 avatar={<div className={ROW_ICON}><UsersThree size={15} /></div>}
-                title={<>Members of this workspace <span className="text-kumo-subtle">(You)</span></>}
-                trailing={<span className={ACCESS_LABEL}>Can edit</span>}
+                title={<>Collaborators of this workspace <span className="text-kumo-subtle">(You)</span></>}
+                trailing={<span className={ACCESS_LABEL}>Build</span>}
               />
             ) : currentUser && (
               <AccessRow
                 avatar={<PersonAvatar api={authenticatedApi} userId={currentUser.id} name={currentUser.name} size={32} />}
                 title={<>{currentUser.name} <span className="text-kumo-subtle">(You)</span></>}
-                detail={isOwner ? 'Created this workspace' : viewerAccessDetail}
-                trailing={<span className={ACCESS_LABEL}>{isOwner ? 'Owner' : 'Member'}</span>}
+                detail={isOwner ? undefined : viewerAccessDetail}
+                trailing={<span className={ACCESS_LABEL}>{isOwner ? 'Owner' : 'Build'}</span>}
               />
             )}
             {currentUser && canUseShareLinks && (
               <AccessRow
                 avatar={<div className={ROW_ICON}><Link size={15} /></div>}
-                title="Anyone with your link"
+                title="Your share link"
                 trailing={defaultLinkRevoke ? (
                   <InlineConfirm
                     label={defaultLinkRevoke.replaceWith ? 'Change' : 'Turn off'}
@@ -1637,7 +1637,7 @@ export default function ShareModal({
                       render={(
                         <button
                           type="button"
-                          aria-label={`Anyone with your link: ${myLinkLabel}`}
+                          aria-label={`Your share link: ${myLinkLabel}`}
                           className={ACCESS_MENU_TRIGGER}
                           disabled={creatingDefaultLink || confirmationBusy}
                         >
@@ -1656,7 +1656,7 @@ export default function ShareModal({
                       >
                         {gadgetId === undefined ? (
                           <DropdownMenu.RadioItem value="use" closeOnClick>
-                            Can join
+                            Build
                             <DropdownMenu.RadioItemIndicator />
                           </DropdownMenu.RadioItem>
                         ) : offeredAccess.map(access => (
@@ -1666,7 +1666,7 @@ export default function ShareModal({
                           </DropdownMenu.RadioItem>
                         ))}
                         <DropdownMenu.RadioItem value="none" closeOnClick>
-                          Requires invite
+                          Off
                           <DropdownMenu.RadioItemIndicator />
                         </DropdownMenu.RadioItem>
                       </DropdownMenu.RadioGroup>
@@ -1719,7 +1719,6 @@ export default function ShareModal({
               <AccessRow
                 avatar={<PersonAvatar api={authenticatedApi} userId={ownerProfile.id} name={ownerProfile.name} size={32} />}
                 title={ownerProfile.name}
-                detail="Created this workspace"
                 trailing={<span className={ACCESS_LABEL}>Owner</span>}
               />
             )}
@@ -1737,7 +1736,7 @@ export default function ShareModal({
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[14px] leading-5 tracking-[-0.25px] text-kumo-default">Viewers can see a snapshot</p>
                 <p className="text-[12px] leading-4 tracking-[-0.15px] text-kumo-subtle">
-                  A read-only copy with no connections that does not require verification
+                  A read-only copy with no gatekeepers and no verification
                 </p>
               </div>
               <CaretRight size={12} weight="bold" className="mr-1 shrink-0 text-kumo-subtle" />
@@ -1803,7 +1802,7 @@ export default function ShareModal({
             )}
             {showLinkComposer && newLinkAccessForbidden && (
               <p role="alert" className="mt-1.5 px-1 text-[12px] leading-4 text-kumo-danger">
-                View-only sharing is turned off on this deployment. Choose Can use to give live access.
+                View-only sharing is turned off on this deployment. Choose Use to give live access.
               </p>
             )}
           </div>
@@ -1968,7 +1967,7 @@ export default function ShareModal({
               onClick={() => openSubpage('resources')}
             >
               <LockSimple size={14} weight="bold" className="shrink-0" />
-              <span className="truncate">Protected resources</span>
+              <span className="truncate">Gatekeepers to verify</span>
               {!requirementsFailed && <span className="shrink-0 opacity-70">({total})</span>}
               <CaretRight size={12} weight="bold" className="shrink-0 opacity-70" />
             </button>
@@ -1977,7 +1976,7 @@ export default function ShareModal({
           <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
           {showAdvancedButton && (
             <WorkshopButton ref={advancedButtonRef} className="!h-9 !rounded-xl !border-0 !bg-kumo-tint enabled:hover:!bg-kumo-elevated" onClick={() => openSubpage('advanced')}>
-              Advanced settings
+              Share links
             </WorkshopButton>
           )}
           <WorkshopButton

@@ -12,9 +12,9 @@ const formatCost = (cost: number) => cost === 0 ? '$0' : cost < 0.01 ? '<$0.01' 
 
 /**
  * The title bar's overflow menu for the workspace: what the classic top bar offered that has no
- * place of its own in the title bar yet (its owner and cost, notifications, a feedback report,
- * delete), and pinning, which is how a chat outside a project becomes one. The details rail's
- * Project card is where most of these are headed.
+ * place of its own in the title bar yet (notifications, a feedback report, delete), and pinning,
+ * which is how a chat outside a project becomes one. Its owner and cost are on the details rail's
+ * Project card, so callers pass them here only where that rail cannot be opened.
  */
 const ProjectMenu = ({ kind, ownerName, totalCost, pinned, onTogglePin, mute, report, onRename, onDelete }: {
   /** What the sidebar shows the workspace as. */
@@ -41,7 +41,7 @@ const ProjectMenu = ({ kind, ownerName, totalCost, pinned, onTogglePin, mute, re
     <DropdownMenu>
       <DropdownMenu.Trigger
         render={(
-          <TitleBarButton ref={trigger} label={kind === 'project' ? 'Project actions' : 'Workspace actions'}>
+          <TitleBarButton ref={trigger} label={kind === 'project' ? 'Project actions' : 'More actions'}>
             <DotsThreeVertical size={16} weight="bold" />
           </TitleBarButton>
         )}

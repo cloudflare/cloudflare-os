@@ -256,7 +256,7 @@ it('opens one group at a time, and keeps focus on the row that was pressed', asy
   ] })
 
   const rows = () => [...host!.querySelectorAll('button[aria-expanded]')]
-    .filter(b => (b.textContent ?? '').includes('request'))
+    .filter(b => (b.textContent ?? '').includes('action'))
   const [slides, calendar] = rows()
 
   await input(() => userEvent.click(slides))
@@ -287,7 +287,7 @@ it('reaches every group and its decisions by keyboard alone', async () => {
   await input(() => userEvent.keyboard('{Tab}'))
   expect((document.activeElement as HTMLElement).textContent).toBe('Append a slide')
   await input(() => userEvent.keyboard('{Tab}'))
-  expect((document.activeElement as HTMLElement).textContent).toBe('Deny')
+  expect((document.activeElement as HTMLElement).textContent).toBe('Reject')
   await input(() => userEvent.keyboard('{Tab}'))
   expect((document.activeElement as HTMLElement).textContent).toBe('Approve')
 })

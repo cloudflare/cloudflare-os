@@ -222,7 +222,7 @@ describe("ComposerAddMenu", () => {
 
     await act(async () => trigger.click());
     const connection = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="option"]'))
-      .find((option) => option.textContent?.includes("Add a new connection"))!;
+      .find((option) => option.textContent?.includes("Add a gatekeeper"))!;
     await act(async () => connection.click());
     expect(onAddConnection).toHaveBeenCalledOnce();
     expect(document.activeElement).toBe(trigger);

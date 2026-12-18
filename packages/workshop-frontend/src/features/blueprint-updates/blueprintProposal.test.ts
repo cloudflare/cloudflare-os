@@ -18,7 +18,8 @@ const REVIEWED = { reviewed: true, decided: false }
 const UNREVIEWED = { reviewed: false, decided: false }
 
 // Words a reader who is not a developer should not meet outside the advanced details.
-const JARGON = /merge|conflict|commit|binding|base\b/i
+// "Merge" is the Workshop's own verb for landing a chat's changes, so the notice may say it.
+const JARGON = /conflict|commit|binding|base\b/i
 
 const plainText = (notice: ReturnType<typeof describeBlueprintProposal>) => [
   notice.summary, notice.customizations, notice.warning?.title, notice.warning?.description, notice.nextStep, notice.missingBindingsHint,
@@ -35,14 +36,14 @@ describe('describeBlueprintProposal', () => {
     const notice = describeBlueprintProposal(merge({ kind: 'follow' }), UNREVIEWED)
     expect(notice.summary).toContain('nothing in it changes')
     expect(notice.summary).toContain('future updates from this blueprint')
-    expect(notice.nextStep).toBe('Nothing changes until you accept.')
+    expect(notice.nextStep).toBe('Mainline is unchanged until you merge.')
     expect(notice.customizations).toBeUndefined()
   })
 
   it('says a fast-forward makes the gadget this version, and to try it first', () => {
     const notice = describeBlueprintProposal(merge({ kind: 'fastForward' }), UNREVIEWED)
     expect(notice.summary).toContain('it simply becomes this version')
-    expect(notice.nextStep).toBe('Nothing changes until you accept. Try this version in the preview first.')
+    expect(notice.nextStep).toBe('Mainline is unchanged until you merge. Try this version in the preview first.')
     // Nothing is combined, so there is nothing for anyone to check.
     expect(notice.customizations).toBeUndefined()
   })
@@ -60,7 +61,7 @@ describe('describeBlueprintProposal', () => {
       .toContain('No agent is checking that your customizations are compatible')
 
     expect(describeBlueprintProposal(merge({ conflictPaths: ['client.js'] }), UNREVIEWED).customizations)
-      .toContain('Ask in this chat to have them sorted out before accepting.')
+      .toContain('Ask in this chat to have them sorted out before merging.')
   })
 
   // A release that only deleted a file the gadget changed leaves the gadget's files as they
@@ -106,7 +107,7 @@ describe('describeBlueprintProposal', () => {
     const reviewedNotice = decided({}, true)
     expect(reviewedNotice.customizations).toContain('An agent was asked to make sure')
     expect(reviewedNotice.nextStep).toBeUndefined()
-    expect(reviewedNotice.warning?.description).not.toContain('before accepting')
+    expect(reviewedNotice.warning?.description).not.toContain('before merging')
     expect(reviewedNotice.missingBindings).toHaveLength(1)
 
     const unreviewed = decided({ conflictPaths: ['client.js'] }, false)

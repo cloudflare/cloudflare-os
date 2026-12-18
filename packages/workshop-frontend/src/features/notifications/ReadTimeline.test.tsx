@@ -175,7 +175,7 @@ describe("timeline read/unread experience", () => {
     await updateChat({...arrival, unreadChatCount: 1, unreadMessageCount: 1,
       chats: [{...arrival.chats[0], unreadMessageCount: 1}]});
     expect(container.querySelector("[data-unread-divider]")).toBeNull();
-    expect(container.textContent).not.toContain("Unread activity");
+    expect(container.textContent).not.toContain("Unread messages");
     await settle();
     expect(markChatRead).toHaveBeenCalledExactlyOnceWith(1, 3);
   });
@@ -204,7 +204,7 @@ describe("timeline read/unread experience", () => {
     await updateChat({...arrival, unreadChatCount: 1, unreadMessageCount: 1,
       chats: [{...arrival.chats[0], unreadMessageCount: 1}]});
     expect(container.querySelector("[data-unread-divider]")).not.toBeNull();
-    expect(container.textContent).toContain("Unread activity");
+    expect(container.textContent).toContain("Unread messages");
     await settle();
     expect(markChatRead).not.toHaveBeenCalled();
   });
@@ -544,7 +544,7 @@ describe("timeline read/unread experience", () => {
     await settle();
     const ack = Promise.withResolvers<void>();
     markChatRead.mockReturnValueOnce(ack.promise);
-    const markRead = [...container.querySelectorAll("button")].find(button => button.textContent === "Mark thread read")!;
+    const markRead = [...container.querySelectorAll("button")].find(button => button.textContent === "Mark read")!;
     await act(async () => markRead.click());
     await update(snapshot(2, 2)); // The read ran first, but its ACK is still in flight.
     await markUnreadFrom(1);
@@ -563,7 +563,7 @@ describe("timeline read/unread experience", () => {
     await settle();
     const failed = Promise.withResolvers<void>();
     markChatRead.mockReturnValueOnce(failed.promise);
-    await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "Mark thread read")!.click());
+    await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "Mark read")!.click());
     await update(snapshot(2, 0));
     await settle();
     await act(async () => failed.reject(new Error("Read command failed")));
@@ -581,7 +581,7 @@ describe("timeline read/unread experience", () => {
     await settle();
     markChatUnread.mockResolvedValueOnce(false);
     await markUnreadFrom(1); // The server is already at 0 and publishes no local echo.
-    await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "Mark thread read")!.click());
+    await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "Mark read")!.click());
     await updateChat(snapshot(2, 2));
     await updateChat(snapshot(3, horizon)); // A genuinely later command from another device.
     visibleBottom = 350;
@@ -832,7 +832,7 @@ describe("timeline read/unread experience", () => {
     expect(container.textContent).toContain("automatic reading paused");
     const ack = Promise.withResolvers<void>();
     markChatRead.mockReturnValueOnce(ack.promise);
-    const button = [...container.querySelectorAll("button")].find(button => button.textContent === "Mark thread read")!;
+    const button = [...container.querySelectorAll("button")].find(button => button.textContent === "Mark read")!;
     await act(async () => button.click());
     expect(markChatRead).toHaveBeenCalledExactlyOnceWith(1, 1);
     await render(<View oldest={oldest} latestSequence={2} />);
@@ -899,7 +899,7 @@ describe("timeline read/unread experience", () => {
     await settle();
     expect(markChatRead).not.toHaveBeenCalled();
     const markRead = [...container.querySelectorAll("button")].find(
-      (button) => button.textContent === "Mark thread read",
+      (button) => button.textContent === "Mark read",
     );
     await act(async () => markRead!.click());
     expect(markChatRead).toHaveBeenCalledOnce();

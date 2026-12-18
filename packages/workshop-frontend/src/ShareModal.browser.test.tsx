@@ -48,8 +48,8 @@ let previousViewport: { width: number, height: number } | undefined
 const countButton = (count = 2) => page.getByRole('button', { name: new RegExp(`^${count} gadgets`) })
 // Every test works on the dialog's Advanced page, where links other than the viewer's default
 // link live, so the dialog is named for it.
-const dialog = () => page.getByRole('dialog', { name: 'Advanced' })
-const openAdvanced = () => userEvent.click(page.getByRole('button', { name: 'Advanced settings', exact: true }))
+const dialog = () => page.getByRole('dialog', { name: 'Share links' })
+const openAdvanced = () => userEvent.click(page.getByRole('button', { name: 'Share links', exact: true }))
 
 // Importing Playwright's CDP augmentation would add Node globals to the browser TS project.
 const sendCdp = async (method: string, params: object) => {
@@ -133,10 +133,10 @@ it('keeps the protected-resources pill readable in a narrow viewport', async () 
   previousViewport = { width: window.innerWidth, height: window.innerHeight }
   await page.viewport(320, 640)
   renderModal(FROZEN_LINK, true, {}, [CRM_REQUIREMENT])
-  const pill = page.getByRole('button', { name: /Protected resources/ })
+  const pill = page.getByRole('button', { name: /Gatekeepers to verify/ })
   await expect.element(pill).toBeVisible()
 
-  const label = page.getByText('Protected resources', { exact: true }).element() as HTMLElement
+  const label = page.getByText('Gatekeepers to verify', { exact: true }).element() as HTMLElement
   expect(label.clientWidth).toBeGreaterThan(0)
   expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth)
   for (const icon of pill.element().querySelectorAll('svg')) {
@@ -154,7 +154,7 @@ it('keeps the protected-resources pill readable in a narrow viewport', async () 
 it('moves focus into a dialog page and back to the button that opened it', async () => {
   renderModal(FROZEN_LINK, true, {}, [CRM_REQUIREMENT])
   const back = page.getByRole('button', { name: 'Back to sharing' })
-  for (const name of ['Advanced settings', /Protected resources/]) {
+  for (const name of ['Share links', /Gatekeepers to verify/]) {
     const opener = page.getByRole('button', { name })
     await expect.element(opener).toBeVisible()
     ;(opener.element() as HTMLElement).focus()
@@ -216,7 +216,7 @@ const confirmPanel = (title: string) => page.getByRole('group', { name: `Delete 
 const confirmButton = (title: string) => confirmPanel(title).getByRole('button', { name: 'Delete', exact: true })
 
 const openResources = async () => {
-  const pill = page.getByRole('button', { name: /Protected resources/ })
+  const pill = page.getByRole('button', { name: /Gatekeepers to verify/ })
   await expect.element(pill).toBeVisible()
   ;(pill.element() as HTMLElement).focus()
   await userEvent.keyboard('{Enter}')
@@ -249,7 +249,7 @@ it('confirms a deletion in its row and hands focus on through the list', async (
   await userEvent.keyboard('{Escape}')
   await expect.element(confirmPanel('Q3 planning')).not.toBeInTheDocument()
   await expect.element(deleteDoc).toHaveFocus()
-  await expect.element(page.getByRole('heading', { name: 'Protected resources' })).toBeVisible()
+  await expect.element(page.getByRole('heading', { name: 'Gatekeepers to verify' })).toBeVisible()
 
   // Deleting hands focus to the next row, and deleting the last row to the people field.
   await pressDelete('Q3 planning')
@@ -285,7 +285,7 @@ it('requires confirmation again when another chat read through the connection me
   await expect.element(confirmPanel('Q3 planning').getByText('New research')).toBeVisible()
   expect(refused).toBe(true)
   await userEvent.click(confirmButton('Q3 planning'))
-  await expect.element(page.getByText('Connection and listed chats deleted.')).toBeVisible()
+  await expect.element(page.getByText('Gatekeeper and listed chats deleted.')).toBeVisible()
 })
 
 it('keeps the connection and refreshes the confirmation when a chat deletion fails', async () => {
@@ -302,7 +302,7 @@ it('keeps the connection and refreshes the confirmation when a chat deletion fai
   await openResources()
   await pressDelete('Q3 planning')
   await userEvent.click(confirmButton('Q3 planning'))
-  await expect.element(page.getByText('Connection kept because one chat could not be deleted.')).toBeVisible()
+  await expect.element(page.getByText('Gatekeeper kept because one chat could not be deleted.')).toBeVisible()
   await expect.element(confirmPanel('Q3 planning').getByText('New research')).toBeVisible()
   await expect.element(confirmPanel('Q3 planning').getByText('Quarterly review')).not.toBeInTheDocument()
   await expect.element(confirmButton('Q3 planning')).toBeEnabled()
@@ -349,10 +349,10 @@ it('holds the confirmation open while a deletion is in flight', async () => {
   // Neither the row nor the sharing dialog closes underneath the deletion.
   await userEvent.keyboard('{Escape}')
   await expect.element(confirmPanel('Q3 planning')).toBeVisible()
-  await expect.element(page.getByRole('heading', { name: 'Protected resources' })).toBeVisible()
+  await expect.element(page.getByRole('heading', { name: 'Gatekeepers to verify' })).toBeVisible()
   removal.resolve()
 
-  await expect.element(page.getByText('Connection deleted.')).toBeVisible()
+  await expect.element(page.getByText('Gatekeeper deleted.')).toBeVisible()
   await expect.element(page.getByRole('button', { name: 'Delete Pipeline dashboard from workspace' })).toHaveFocus()
   expect(removals).toBe(1)
 })
@@ -367,7 +367,7 @@ it('leaves focus where the user moved it while a deletion was in flight', async 
   ;(close.element() as HTMLElement).focus()
   removal.resolve()
 
-  await expect.element(page.getByText('Connection deleted.')).toBeVisible()
+  await expect.element(page.getByText('Gatekeeper deleted.')).toBeVisible()
   await expect.element(close).toHaveFocus()
 })
 
@@ -393,7 +393,7 @@ it('keeps an in-flight deletion in its row when refreshing the resources fails',
   await expect.element(confirmPanel('Q3 planning')).toHaveFocus()
 
   removal.resolve()
-  await expect.element(page.getByText('Connection deleted.')).toBeVisible()
+  await expect.element(page.getByText('Gatekeeper deleted.')).toBeVisible()
   await expect.element(confirmPanel('Q3 planning')).not.toBeInTheDocument()
 })
 
@@ -443,7 +443,7 @@ it('keeps the row the user moved to in view when the chat lookup of another fini
 it('stays on the sharing view when a refresh lists a connection after the last was deleted', async () => {
   const requirements = [CRM_REQUIREMENT]
   renderModal(FROZEN_LINK, true, {}, requirements)
-  const pill = page.getByRole('button', { name: /Protected resources/ })
+  const pill = page.getByRole('button', { name: /Gatekeepers to verify/ })
   await openResources()
   await pressDelete('Pipeline dashboard')
   await userEvent.click(confirmButton('Pipeline dashboard'))
@@ -463,12 +463,12 @@ it('stays on the sharing view when a refresh lists a connection after the last w
 
 it.each(['click', 'touch'] as const)('shows why an ambient connection can’t be deleted on %s', async (method) => {
   renderModal(FROZEN_LINK, true, {}, [AMBIENT_CRM_REQUIREMENT])
-  const pill = page.getByRole('button', { name: /Protected resources/ })
+  const pill = page.getByRole('button', { name: /Gatekeepers to verify/ })
   await expect.element(pill).toBeVisible()
   await userEvent.click(pill)
   const ambient = page.getByRole('button', { name: 'Pipeline dashboard can’t be deleted' })
   await expect.element(ambient).toBeVisible()
-  await userEvent.hover(page.getByRole('heading', { name: 'Protected resources' }))
+  await userEvent.hover(page.getByRole('heading', { name: 'Gatekeepers to verify' }))
   const activate = (element: Element) => method === 'touch' ? touch(element) : userEvent.click(element)
 
   await activate(ambient.element())
@@ -505,10 +505,10 @@ const touch = async (element: Element) => {
 
 it('keeps the access menus in the dialog’s accessibility tree and above it', async () => {
   renderModal()
-  await userEvent.click(page.getByRole('button', { name: 'Anyone with your link: Requires invite' }))
-  await expectReachableMenuItem('menuitemradio', 'Can join')
+  await userEvent.click(page.getByRole('button', { name: 'Your share link: Off' }))
+  await expectReachableMenuItem('menuitemradio', 'Build')
 
-  await userEvent.click(page.getByRole('button', { name: 'Bea: Member' }))
+  await userEvent.click(page.getByRole('button', { name: 'Bea: Build' }))
   await expectReachableMenuItem('menuitem', 'Remove Bea')
   // The dialog survives the menu's Escape.
   await expect.element(page.getByRole('dialog')).toBeVisible()
@@ -516,7 +516,7 @@ it('keeps the access menus in the dialog’s accessibility tree and above it', a
 
 it('puts a warning card exactly the size of the link row in its place once links are off', async () => {
   renderModal()
-  const linkTitle = page.getByText('Anyone with your link')
+  const linkTitle = page.getByText('Your share link')
   await expect.element(linkTitle).toBeVisible()
   const linkRow = linkTitle.element().closest('.group')!
   const rowHeight = linkRow.getBoundingClientRect().height
@@ -526,7 +526,7 @@ it('puts a warning card exactly the size of the link row in its place once links
   renderModal(FROZEN_LINK, true, { containsRestrictedData: true, ownerInvitesOnly: true })
   const card = page.getByRole('note', { name: 'Share links are off' })
   await expect.element(card).toBeVisible()
-  expect(page.getByText('Anyone with your link').query()).toBeNull()
+  expect(page.getByText('Your share link').query()).toBeNull()
   // To the nearest pixel: fractional heights can round apart, but a second line added 4px.
   expect(card.element().getBoundingClientRect().height).toBeCloseTo(rowHeight, 0)
 })
@@ -577,7 +577,7 @@ it.each(['click', 'touch'] as const)('toggles the gadget list with %s and dismis
   renderModal()
   await openAdvanced()
   await expect.element(countButton()).toBeVisible()
-  const heading = page.getByRole('heading', { name: 'Advanced' })
+  const heading = page.getByRole('heading', { name: 'Share links' })
   await userEvent.hover(heading)
   await expect.element(page.getByRole('tooltip')).not.toBeInTheDocument()
   const activate = (element: Element) => method === 'touch' ? touch(element) : userEvent.click(element)

@@ -51,8 +51,8 @@ describe("ComposerModeSelector", () => {
     const items = await openMenu();
 
     expect(items.map((item) => item.textContent)).toEqual([
-      expect.stringContaining("Applies the agent's changes when its turn ends"),
-      expect.stringContaining("Holds the agent's changes until you accept them."),
+      expect.stringContaining("Merges the agent's changes when its turn ends"),
+      expect.stringContaining("Holds the agent's changes on the branch until you merge."),
       expect.stringContaining("Holds every change, including your own in gadgets"),
     ]);
     await act(async () => items[2].click());
@@ -64,7 +64,7 @@ describe("ComposerModeSelector", () => {
     render({ mode: "review", restricted: true, onModeChange });
     const [auto] = await openMenu();
 
-    expect(auto.textContent).toContain("this workspace has read sensitive data");
+    expect(auto.textContent).toContain("this workspace has read restricted data");
     expect(auto.getAttribute("aria-disabled")).toBe("true");
     await act(async () => auto.click());
     expect(onModeChange).not.toHaveBeenCalled();

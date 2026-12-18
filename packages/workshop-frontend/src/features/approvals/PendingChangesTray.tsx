@@ -88,9 +88,9 @@ export const PendingChangesTray = ({
         <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-kumo-brand" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate text-[12px] font-medium leading-4 tracking-[-0.2px] text-kumo-default">
           {[
-            codeChanges.length > 0 && count(codeChanges.length, 'code change'),
-            all.length > 0 && count(all.length, 'request'),
-          ].filter(Boolean).join(' and ')} waiting
+            codeChanges.length > 0 && count(codeChanges.length, 'proposed change'),
+            all.length > 0 && count(all.length, 'pending action'),
+          ].filter(Boolean).join(' and ')}
           <span className="font-normal text-kumo-inactive">
             {elsewhere > 0 && (elsewhere === all.length
               ? ' · asked elsewhere in this workspace'
@@ -107,7 +107,7 @@ export const PendingChangesTray = ({
       <div className="min-h-0 shrink overflow-y-auto">
       {rules.restricted && (
         <p className="m-0 border-t border-kumo-line/70 px-3.5 py-1.5 text-[11.5px] leading-4 text-kumo-inactive">
-          This workspace has read sensitive data, so every request is reviewed on its own.
+          This workspace has read restricted data, so every action is reviewed on its own.
         </p>
       )}
 
@@ -115,8 +115,8 @@ export const PendingChangesTray = ({
         <p className="m-0 flex items-center gap-1.5 border-t border-kumo-line/70 px-3.5 py-1.5 text-[11.5px] leading-4 text-kumo-warning">
           <Warning size={12} weight="duotone" aria-hidden="true" />
           {pressured.length === 1
-            ? `${pressured[0].title} is holding ${pressured[0].entries.length} unresolved requests — resolve some before its queue fills up.`
-            : `${pressured.length} resources are holding large unresolved queues — resolve some before they fill up.`}
+            ? `${pressured[0].title} is holding ${pressured[0].entries.length} pending actions. Resolve some before its queue fills up.`
+            : `${pressured.length} gatekeepers are holding large queues of pending actions. Resolve some before they fill up.`}
         </p>
       )}
 

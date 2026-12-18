@@ -105,7 +105,7 @@ function BlueprintRow({
           <DropdownMenu.Content className={MENU_CONTENT}>
             <DropdownMenu.Item onClick={() => onTogglePin(item)} className={MENU_ITEM}>
               <Star size={13} weight={item.pinned ? 'fill' : 'regular'} />
-              {item.pinned ? 'Unfavorite' : 'Favorite'}
+              {item.pinned ? 'Unpin' : 'Pin'}
             </DropdownMenu.Item>
             {item.inLibrary && (
               <DropdownMenu.Item variant="danger" onClick={() => onRemoveFromLibrary(item)} className={MENU_ITEM_DANGER}>
@@ -275,7 +275,7 @@ export default function BlueprintList() {
           <div className="grid w-full grid-cols-2 gap-2 sm:w-auto sm:shrink-0">
             <Link to="/explore" className={ACTION_BUTTON}>
               <Compass size={14} />
-              Explore
+              Featured
             </Link>
             <button
               type="button"
@@ -316,13 +316,13 @@ export default function BlueprintList() {
               <div>
                 <p className="text-sm font-medium text-kumo-default">No blueprints yet</p>
                 <p className="mt-1 text-[13px] leading-[18px] text-kumo-subtle">
-                  Publish a workspace as a blueprint, or add one from Explore.
+                  Publish a project as a blueprint, or add a featured one.
                 </p>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <Link to="/explore" className={ACTION_BUTTON}>
                   <Compass size={14} />
-                  Explore blueprints
+                  Featured blueprints
                 </Link>
                 <button
                   type="button"

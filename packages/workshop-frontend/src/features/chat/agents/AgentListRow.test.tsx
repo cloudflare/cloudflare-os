@@ -83,7 +83,7 @@ it("names both kinds of attention when one count covers both", async () => {
 
   // The badge is a bare "2", and only one of those runs is waiting on an approval: saying so of
   // both would send someone looking for a request that was never made.
-  expect(labels()).toContain("1 run needing your review, 1 run with pending changes");
+  expect(labels()).toContain("1 run needing your review, 1 run with proposed changes");
 });
 
 it("answers a run's action approval without leaving the list", async () => {
