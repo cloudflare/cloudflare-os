@@ -60,7 +60,7 @@ const SidebarProjectRow = ({ project, expanded, onToggle, open, now }: {
                 render={(
                   <RowActionButton
                     label={`New chat in ${title}`}
-                    onClick={() => navigate({ to: '/workspace/$id', params: { id: workspace.id }, search: {} })}
+                    onClick={() => navigate({ to: '/', search: { project: workspace.id } })}
                   >
                     <Plus size={13} />
                   </RowActionButton>

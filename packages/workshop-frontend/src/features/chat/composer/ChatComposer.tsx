@@ -52,6 +52,7 @@ import { ComposerDictationButton } from "./ComposerDictationButton";
 import { ComposerDictationStrip } from "./ComposerDictationStrip";
 import { ComposerModelSelector, type SelectedModel } from "./ComposerModelSelector";
 import { ComposerModeSelector, type ComposerMode } from "./ComposerModeSelector";
+import { ComposerProjectPicker, type ComposerProject } from "./ComposerProjectPicker";
 import { useComposerDraft } from "./draft/useComposerDraft";
 import { buildComposerSubmission } from "./composerSubmission";
 import {
@@ -98,6 +99,7 @@ export const ChatComposer = ({
   modelsLoading,
   onModelChange,
   mode,
+  project,
   pendingConsoleLogCount = 0,
   consoleLogPreview = "",
   consoleLogSeverity = "info",
@@ -161,6 +163,8 @@ export const ChatComposer = ({
   onModelChange: (modelId: string | null) => void;
   /** The chat's mode, or for a new chat the mode it starts in, shown beside the model. */
   mode?: ComposerMode;
+  /** The project the chat is in, shown before the mode. */
+  project?: ComposerProject;
   pendingConsoleLogCount?: number;
   consoleLogPreview?: string;
   consoleLogSeverity?: "error" | "warn" | "info";
@@ -176,7 +180,7 @@ export const ChatComposer = ({
   autoFocus?: boolean;
   /** Minimum number of textarea rows at rest. Defaults to 2. */
   minRows?: number;
-  /** Optional starter text to drop into the composer (e.g. a Home task suggestion). Applied
+  /** Optional starter text to drop into the composer (e.g. a gatekeeper app's prompt). Applied
    * whenever `seedNonce` changes, so the same text can be re-seeded by bumping the nonce. */
   seedText?: string;
   seedNonce?: number;
@@ -385,8 +389,8 @@ export const ChatComposer = ({
     return () => cancelAnimationFrame(frame);
   }, [autoFocus, draftPresentationRequest, minRows, newChat]);
 
-  // Seed the composer from an external suggestion (Home task cards). Re-runs whenever the nonce
-  // changes so picking the same suggestion twice still works. Focus + move the cursor to the end.
+  // Seed the composer from outside (a gatekeeper app's prompt). Re-runs whenever the nonce
+  // changes so the same text can be seeded twice. Focus + move the cursor to the end.
   useEffect(() => {
     if (seedNonce === undefined) return;
     recordDraftEdit();
@@ -1078,7 +1082,7 @@ export const ChatComposer = ({
           />
         )}
 
-        {/* Footer row: add, voice typing, and options left; mode, model and send right. In the
+        {/* Footer row: add, voice typing, and options left; project, mode, model and send right. In the
             narrowest pane the right side, which the model name gives way to first, cannot fit
             beside the left with both Stop and Send showing, so it wraps to a line of its own. */}
         <div className="flex flex-wrap items-center justify-between gap-1.5 px-3 pb-1.5">
@@ -1150,6 +1154,7 @@ export const ChatComposer = ({
 
           {/* Right actions */}
           <div className="ml-auto flex min-w-0 flex-1 basis-[13rem] items-center justify-end gap-1.5">
+              {project && <ComposerProjectPicker {...project} />}
               {mode && <ComposerModeSelector {...mode} />}
               <ComposerModelSelector
                 models={models}

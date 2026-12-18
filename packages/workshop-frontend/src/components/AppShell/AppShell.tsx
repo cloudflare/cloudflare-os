@@ -5,6 +5,7 @@ import { OPEN_COMMAND_PALETTE_EVENT } from './commandPaletteBus'
 import { SidebarCollapseContext } from './sidebarCollapse'
 import { SidebarDataProvider } from '../../features/sidebar/SidebarDataProvider'
 import { WorkspaceActionsProvider } from '../../features/sidebar/WorkspaceActionsProvider'
+import { UpdateAvailableNotice } from '../../features/deployment-updates/UpdateAvailableNotice'
 
 const STORAGE_KEY_COLLAPSED = 'gadgets:sidebar-collapsed'
 
@@ -72,6 +73,7 @@ const AppShell = ({ children }: { children: React.ReactNode }) => {
           </WorkspaceActionsProvider>
           <main className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">{children}</main>
           <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+          <UpdateAvailableNotice />
         </div>
       </SidebarDataProvider>
     </SidebarCollapseContext.Provider>

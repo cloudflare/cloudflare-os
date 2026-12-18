@@ -29,14 +29,14 @@ vi.mock("@cloudflare/kumo", () => ({
   useKumoToastManager: () => ({ add: testState.addToast }),
 }));
 
-vi.mock("./AuthContext", () => ({
+vi.mock("../../AuthContext", () => ({
   useAuthenticatedApi: () => ({
     authenticatedApi: testState.authenticatedApi,
     currentUser: testState.currentUser,
   }),
 }));
 
-vi.mock("./features/chat/composer/ChatComposer", () => ({
+vi.mock("../../features/chat/composer/ChatComposer", () => ({
   ChatComposer: ({ seedText, seedNonce, draftStorageKey }: {
     seedText?: string;
     seedNonce?: number;
@@ -48,16 +48,16 @@ vi.mock("./features/chat/composer/ChatComposer", () => ({
   },
 }));
 
-vi.mock("./components/MeshBackground", () => ({ default: () => null }));
-vi.mock("./components/AppShell/HomeTaskSuggestions", () => ({ default: () => null }));
-vi.mock("./features/deployment-updates/UpdateAvailableNotice", () => ({ UpdateAvailableNotice: () => null }));
-vi.mock("./useDocumentTitle", () => ({ useDocumentTitle: () => {} }));
+vi.mock("../../features/sidebar/SidebarDataProvider", () => ({
+  useSidebarData: () => ({ model: { pinned: [], projects: [], chats: [] }, loading: false }),
+}));
+vi.mock("../../useDocumentTitle", () => ({ useDocumentTitle: () => {} }));
 
-import { HomePageContent } from "./routes/index";
+import { NewChatPage } from "./NewChatPage";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-describe("Home prompt route flow", () => {
+describe("New chat prompt route flow", () => {
   let container: HTMLDivElement | undefined;
   let root: Root | undefined;
 
@@ -74,13 +74,13 @@ describe("Home prompt route flow", () => {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    await act(async () => root!.render(<HomePageContent prompt="Create a daily brief." />));
+    await act(async () => root!.render(<NewChatPage prompt="Create a daily brief." />));
 
     expect(container.querySelector<HTMLTextAreaElement>('[aria-label="Prompt"]')?.value).toBe(
       "Create a daily brief.",
     );
     expect(Math.max(...testState.seeds.map(({ nonce }) => nonce ?? 0))).toBe(1);
-    expect(testState.navigate).toHaveBeenCalledWith({ to: "/", search: {}, replace: true });
+    expect(testState.navigate).toHaveBeenCalledWith({ to: "/", search: { project: undefined }, replace: true });
     expect(testState.newWorkspace).not.toHaveBeenCalled();
     expect(testState.draftStorageKeys).toContain("gadgets:composer-draft:v1:user-a:home");
   });
