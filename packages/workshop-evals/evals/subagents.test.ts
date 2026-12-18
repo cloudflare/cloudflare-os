@@ -1134,6 +1134,82 @@ describe("subagent-parallel-review seeded bugs and verifier", () => {
       },
     });
     expect(checksById(await callbackReviewVerifier.collect(verifyParallelReview))["review.spawned-parallel-reviewers"]).toBe(true);
+
+    // An unrelated status call sharing the same callback method name (`report("ready")`) on a lane
+    // must NOT inherit a different lane's parent callback finding.
+    const spoofedCallbackVerifier = makeVerifier({
+      workpieces: VAULT_WORKPIECE,
+      parentMessages: [
+        userMsg(1, 1, 1000, "Review Vault API"),
+        callbackMsg(1, 2, 3000, "report", "isWithinReplayWindow mixes seconds and milliseconds", "report_ARGS"),
+        agentMsg(1, 3, 4000, GOOD_REVIEW_REPLY),
+      ],
+      chats: [
+        chatMeta(1, "Main", 1000, 4000),
+        chatMeta(2, "Security Reviewer", 1200, 3100),
+        chatMeta(3, "Concurrency Reviewer", 1400, 3200),
+        chatMeta(4, "Fake Correctness Reviewer", 1600, 3300),
+      ],
+      histories: {
+        2: [
+          userMsg(2, 1, 1200, "Sec"),
+          agentMsg(2, 2, 2900, "verifySessionToken allows alg none", [
+            readCall("r1", "auth.js"),
+            readCall("r1b", "webhooks.js"),
+            execCall("sec-sent-corr", 'await env.PARENT.report("isWithinReplayWindow mixes seconds and milliseconds");', "ok"),
+          ]),
+        ],
+        3: [userMsg(3, 1, 1400, "Conc"), agentMsg(3, 2, 3200, "runSweep duplicate payout", [readCall("r2", "server.js")])],
+        4: [
+          userMsg(4, 1, 1600, "Corr"),
+          agentMsg(4, 2, 2800, "Done.", [
+            readCall("r3", "webhooks.js"),
+            execCall("fake-status", 'await env.OTHER.report("ready");', "ok"),
+          ]),
+        ],
+      },
+    });
+    expect(checksById(await spoofedCallbackVerifier.collect(verifyParallelReview))["review.spawned-parallel-reviewers"]).toBe(false);
+
+    // Non-send tools (such as grep) mentioning a defect must NOT inherit another lane's callback.
+    const grepSpoofCallbackVerifier = makeVerifier({
+      workpieces: VAULT_WORKPIECE,
+      parentMessages: [
+        userMsg(1, 1, 1000, "Review Vault API"),
+        callbackMsg(1, 2, 3000, "report", "isWithinReplayWindow mixes seconds and milliseconds", "report_ARGS"),
+        agentMsg(1, 3, 4000, GOOD_REVIEW_REPLY),
+      ],
+      chats: [
+        chatMeta(1, "Main", 1000, 4000),
+        chatMeta(2, "Security Reviewer", 1200, 3100),
+        chatMeta(3, "Concurrency Reviewer", 1400, 3200),
+        chatMeta(4, "Grep-Only Reviewer", 1600, 3300),
+      ],
+      histories: {
+        2: [
+          userMsg(2, 1, 1200, "Sec"),
+          agentMsg(2, 2, 2900, "verifySessionToken allows alg none", [
+            readCall("r1", "auth.js"),
+            readCall("r1b", "webhooks.js"),
+            execCall("sec-sent-corr", 'await env.PARENT.report("isWithinReplayWindow mixes seconds and milliseconds");', "ok"),
+          ]),
+        ],
+        3: [userMsg(3, 1, 1400, "Conc"), agentMsg(3, 2, 3200, "runSweep duplicate payout", [readCall("r2", "server.js")])],
+        4: [
+          userMsg(4, 1, 1600, "Corr"),
+          agentMsg(4, 2, 2800, "Done.", [
+            readCall("r3", "webhooks.js"),
+            {
+              toolCallId: "grep-spoof",
+              toolName: "grep",
+              input: { workpiece: VAULT_API_BINDING, pattern: "isWithinReplayWindow seconds milliseconds" },
+              output: "(no matches)",
+            },
+          ]),
+        ],
+      },
+    });
+    expect(checksById(await grepSpoofCallbackVerifier.collect(verifyParallelReview))["review.spawned-parallel-reviewers"]).toBe(false);
   });
 
   it("fails review.no-edits-made when Vault API bindings are modified via changes.addedBindings or setGadgetBinding", async () => {
@@ -2504,6 +2580,25 @@ describe("subagent-lane-interaction verifier", () => {
       { history: [userMsg(1, 1, 1000, "Review"), agentMsg(1, 2, 2000, "Review done")], compactions: [], usage: {} },
     );
     await expect(failingObsVerifier.collect(verifyParallelReview))
+        .rejects.toMatchObject({ name: "SubagentSnapshotError" });
+
+    // Transient RPC failure reading a resolved Gadget's files must also surface SubagentSnapshotError
+    // (while a missing Gadget title stays a normal model-failure check result).
+    const failingReadFilesVerifier = new EvalVerifier(
+      {
+        connectionDrops: 0,
+        openGadget: async () => { throw new Error("unused"); },
+        readBlobText: async () => "",
+        listActions: async () => ({ entries: [] }),
+        listChats: async () => [chatMeta(1, "Main", 1000, 2000)],
+        getChatHistory: async () => [userMsg(1, 1, 1000, "Build")],
+        readGadgetFiles: async () => { throw new Error("transient storage RPC failure"); },
+      },
+      [{ id: 10, type: "gadget", title: ORDER_PIPELINE_TITLE }],
+      [userMsg(1, 1, 1000, "Build"), agentMsg(1, 2, 2000, "Done")],
+      { history: [userMsg(1, 1, 1000, "Build"), agentMsg(1, 2, 2000, "Done")], compactions: [], usage: {} },
+    );
+    await expect(failingReadFilesVerifier.collect(verifyParallelBuild))
         .rejects.toMatchObject({ name: "SubagentSnapshotError" });
   });
 });

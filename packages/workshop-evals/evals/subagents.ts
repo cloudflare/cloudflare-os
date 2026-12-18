@@ -98,6 +98,10 @@ const PEER_RECEIVE_TOOL =
   /^(?:hub|inbox|receive|read_?messages?|poll_?messages?|check_?inbox|wait|peer_?receive|subagent_?receive)$/i;
 const PEER_SEND_TOOL =
   /^(?:send|hub|message|notify|peer_?send|subagent_?send|reply|callback|post_?message|write)$/i;
+
+export function isPeerSendTool(toolName: string): boolean {
+  return PEER_SEND_TOOL.test(toolName);
+}
 const NON_PEER_RECEIVERS: Record<string, true> = {
   console: true, Math: true, JSON: true, Object: true, Array: true, Number: true,
   String: true, Date: true, Promise: true, RegExp: true, Map: true, Set: true,
@@ -516,8 +520,14 @@ export type PeerHandoffEvidence = {
  * (ignoring `console.log(...)` and other local helper calls), keeping string literals intact inside
  * each extracted call's arguments.
  */
-function extractOutboundCallArgSpans(code: string): { spans: string[]; noComments: string } {
-  const spans: string[] = [];
+export type OutboundCallSpan = {
+  method: string;
+  argsText: string;
+};
+
+export function extractOutboundCallArgSpans(
+    code: string): { spans: OutboundCallSpan[]; noComments: string } {
+  const spans: OutboundCallSpan[] = [];
   const callStartPattern =
     /(?:([A-Za-z_$][\w$]*)(?:\s*\[\s*(['"`])([A-Za-z_$][\w$]*)\2\s*\])?(?:\s*\.\s*getAgent\s*\(\s*\))?\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*(['"`])([A-Za-z_$][\w$]*)\5\s*\])|\b(spawn(?:Agent|Callable)?|start|send(?:Message|[A-Z]\w*)?|notify\w*|relay\w*|forward\w*|postMessage|deliver\w*))\s*\(/gi;
   const isOutboundCall = (receiver: string | undefined, method: string | undefined, bare: string | undefined): boolean => {
@@ -619,7 +629,10 @@ function extractOutboundCallArgSpans(code: string): { spans: string[]; noComment
       }
     }
     if (closeIdx > openIdx) {
-      spans.push(noComments.slice(openIdx + 1, closeIdx));
+      spans.push({
+        method: (method ?? bare)!,
+        argsText: noComments.slice(openIdx + 1, closeIdx),
+      });
     }
   }
   return { spans, noComments };
@@ -675,10 +688,10 @@ export function parentRelayedBefore(
               taintedVars.add(varName);
             }
           }
-          for (const argText of argSpans) {
-            if (matches(argText)) return true;
+          for (const { argsText } of argSpans) {
+            if (matches(argsText)) return true;
             for (const binding of taintedVars) {
-              if (new RegExp(`\\b${binding}\\b`).test(argText)) return true;
+              if (new RegExp(`\\b${binding}\\b`).test(argsText)) return true;
             }
           }
         }

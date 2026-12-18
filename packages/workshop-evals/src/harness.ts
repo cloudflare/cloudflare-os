@@ -533,7 +533,7 @@ export function createWorkshopHarness(
       if (opened !== undefined) {
         const session = opened.session;
         const parentChatId = history[0]?.chatId;
-        if (parentChatId !== undefined && subagentSnapshotError === undefined) {
+        if (parentChatId !== undefined) {
           try {
             // Phase 1 (mandatory): settle every child chat through active turns and callback
             // drains, re-verify none is still active, and read final histories.
@@ -678,7 +678,7 @@ export function createWorkshopHarness(
             // Discard partial snapshots and mark the trial as an infrastructure failure while
             // preserving any earlier runError.
             childSnapshots.length = 0;
-            subagentSnapshotError = error instanceof Error ? error : new Error(String(error));
+            subagentSnapshotError ??= error instanceof Error ? error : new Error(String(error));
           }
 
         }

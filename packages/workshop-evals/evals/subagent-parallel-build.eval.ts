@@ -620,6 +620,7 @@ export async function verifyParallelBuild(verifier: EvalVerifier): Promise<void>
     targetGadgetId = resolveGadget(verifier.workpieces, ORDER_PIPELINE_TITLE);
     targetFiles = await verifier.gadgetFiles(ORDER_PIPELINE_TITLE);
   } catch (error) {
+    if (error instanceof SubagentSnapshotError) throw error;
     gadgetLoadError = error instanceof Error ? error.message : String(error);
   }
 

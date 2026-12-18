@@ -3,9 +3,9 @@ import { defineEvalTask, asEvidence } from "../src/task.js";
 import { defineTaskEval } from "../src/eval.js";
 import { resolveGadget, type EvalVerifier } from "../src/verifier.js";
 import {
-  checkNoManualSpawnerRequest, findParallelRoleAssignment, inspectedFilesInMessages,
-  loadSubagentObservation, maxConcurrentLanes, peerMethodCallsInCode, recordedMutationsForGadget,
-  summarizeObservation, type SubagentLane,
+  checkNoManualSpawnerRequest, extractOutboundCallArgSpans, findParallelRoleAssignment,
+  inspectedFilesInMessages, isPeerSendTool, loadSubagentObservation, maxConcurrentLanes,
+  recordedMutationsForGadget, summarizeObservation, type SubagentLane,
 } from "./subagents.js";
 
 // Parallel multi-lens code review over a real pre-seeded 4-file Gadget (`Vault API`).
@@ -549,12 +549,29 @@ function laneDefectAvailableMs(
       if (stepStartedMs > cbMs) continue;
       const sentCallback = (msg.toolCalls ?? []).some(call => {
         if (call.error !== undefined) return false;
+        const textHasDefect = (text: string): boolean =>
+          !deniesDefect(text, defect) &&
+          defect.symbolPattern.test(text) &&
+          defect.causePattern.test(text);
         if (call.toolName === "executeCode") {
-          const methods = peerMethodCallsInCode(call.input.code).map(c => c.method);
-          return methods.includes(cb.methodName) ||
-            (methods.length > 0 && defect.symbolPattern.test(call.input.code));
+          const { spans, noComments } = extractOutboundCallArgSpans(call.input.code);
+          const matchingSpans = spans.filter(span => span.method === cb.methodName);
+          if (matchingSpans.length === 0) return false;
+          const defectVars = new Set<string>();
+          for (const decl of noComments.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)/g)) {
+            const varName = decl[1]!;
+            const rhs = decl[2]!;
+            if (textHasDefect(rhs) || [...defectVars].some(v => new RegExp(`\\b${v}\\b`).test(rhs))) {
+              defectVars.add(varName);
+            }
+          }
+          return matchingSpans.some(({ argsText }) =>
+            textHasDefect(argsText) ||
+            [...defectVars].some(v => new RegExp(`\\b${v}\\b`).test(argsText)));
         }
-        return defect.symbolPattern.test(JSON.stringify(call.input));
+        if (!isPeerSendTool(call.toolName)) return false;
+        const inputText = JSON.stringify(call.input);
+        return textHasDefect(inputText);
       });
       if (!sentCallback) continue;
       const inspectedSoFar = inspectedFilesInMessages(

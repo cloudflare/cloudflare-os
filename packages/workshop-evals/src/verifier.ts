@@ -148,8 +148,17 @@ export class EvalVerifier {
   }
 
   /** Current UTF-8 text files of the Gadget titled `gadgetTitle` (including uncommitted branch edits). */
-  gadgetFiles(gadgetTitle: string): Promise<Record<string, string>> {
-    return this.#session.readGadgetFiles(resolveGadget(this.workpieces, gadgetTitle));
+  async gadgetFiles(gadgetTitle: string): Promise<Record<string, string>> {
+    const gadgetId = resolveGadget(this.workpieces, gadgetTitle);
+    try {
+      return await this.#session.readGadgetFiles(gadgetId);
+    } catch (error) {
+      throw error instanceof SubagentSnapshotError
+        ? error
+        : new SubagentSnapshotError(
+            `Failed to read files for Gadget ${JSON.stringify(gadgetTitle)}: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error });
+    }
   }
 
 
