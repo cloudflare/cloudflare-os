@@ -1154,7 +1154,8 @@ reads the name and makes one from the deployment's blueprint, and the feed draws
 `/connections` (the sidebar's Connections button) lists the services the app can use on the
 user's behalf, the way a store lists apps (`useConnections`): one entry for each account
 connected, and one for each service on offer that could be connected, which is every one but those
-added as they are that have their one account: a service that is signed in to takes another
+added as they are that have their one account, or that the deployment adds for everyone (not
+`listAddableGatekeepers()`'s), which have nothing to add: a service that is signed in to takes another
 account, so it is offered beside the accounts it has. It is the old app's Gatekeepers page,
 without a service's own page.
 
@@ -1285,7 +1286,8 @@ Approving what an agent asked to have created (`useApproveCreation`) asks which 
 there is a choice, or a form of the service's. A service added as it is, such as Linux Container,
 has none: it is created at once in its one account, added first where there is none
 (`ambientAccountOf`), and read on its own, as `useConnections` does not list one the deployment
-adds for everyone. Never offer such a service a sign-in: it has none, and `connectAccount()` throws.
+adds for everyone; it is found among the services on offer (`useConnections`' `services`), which
+the list leaves it out of. Never offer such a service a sign-in: it has none, and `connectAccount()` throws.
 
 ## The Settings page
 

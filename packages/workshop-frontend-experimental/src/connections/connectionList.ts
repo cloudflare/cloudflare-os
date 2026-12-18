@@ -32,23 +32,36 @@ export type Connection = {
 )
 
 /**
+ * The services on offer, each once: those the deployment has (`vendors`) and those that can be
+ * added as they are (`addable`), but for any that could not be reached. One added as it is that
+ * the deployment adds for everyone is among them where it has something to create, such as Linux
+ * Container, though it is not to be added.
+ */
+export const offeredServices = ({ vendors, addable }: { vendors: GatekeeperVendorInfo[]; addable: GatekeeperVendorInfo[] }): GatekeeperVendorInfo[] => {
+  const offered = new Map<string, GatekeeperVendorInfo>()
+  for (const vendor of [...vendors, ...addable]) {
+    if (!vendor.unavailable && !offered.has(vendor.id)) offered.set(vendor.id, vendor)
+  }
+  return [...offered.values()]
+}
+
+/**
  * What there is to list: each connected account, then each service on offer that could be
  * connected: one that has no account yet, and one that is signed in to, which takes another
  * beside those it has. A service is on offer when it can be signed in to (`vendors`) or added as
- * it is (`addable`), and can be reached. One that is added as it is has the one account. An
- * account is listed whether or not its service still is, as its own record says it, and as the
- * service is offered now where it is.
+ * it is (`addable`), and can be reached. One that is added as it is has the one account, and is
+ * offered only while it can be added: not one the deployment adds for everyone, which has nothing
+ * to add, whose account is not listed. An account is listed whether or not its service still is,
+ * as its own record says it, and as the service is offered now where it is.
  */
 export const connectionsOf = ({ vendors, addable, accounts }: {
   vendors: GatekeeperVendorInfo[]
   addable: GatekeeperVendorInfo[]
   accounts: ConnectedAccount[]
 }): Connection[] => {
-  const offered = new Map<string, GatekeeperVendorInfo>()
-  for (const vendor of [...vendors, ...addable]) {
-    if (!vendor.unavailable && !offered.has(vendor.id)) offered.set(vendor.id, vendor)
-  }
+  const offered = new Map(offeredServices({ vendors, addable }).map((vendor) => [vendor.id, vendor]))
   const connected = new Set(accounts.map(({ vendorId }) => vendorId))
+  const canAdd = new Set(addable.map(({ id }) => id))
   return [
     ...accounts.map((account): Connection => {
       const listed = offered.get(account.vendorId)
@@ -64,7 +77,7 @@ export const connectionsOf = ({ vendors, addable, accounts }: {
       }
     }),
     ...[...offered.values()]
-      .filter(({ id, description }) => !connected.has(id) || !description.autoProvisionsAccount)
+      .filter(({ id, description }) => (description.autoProvisionsAccount ? canAdd.has(id) && !connected.has(id) : true))
       .map((vendor): Connection => ({ kind: 'service', key: `service:${vendor.id}`, vendorId: vendor.id, vendor: vendor.description, resources: vendor.supportedResources })),
   ]
 }
