@@ -8135,6 +8135,7 @@ class OverseerImpl implements AgentHooks {
         createdAccountId?: number;
         afterPublish?: (id: WorkpieceId) => void;
       }): Promise<WorkpieceId> {
+    this.#refuseWhileHandedOver();
     let id = this.allocateWorkpieceId();
     let gatekeeperRecord: GatekeeperRecord = {
       id,
@@ -8161,6 +8162,8 @@ class OverseerImpl implements AgentHooks {
       gatekeeperRecord.resourceTitle = description.title;
       gatekeeperRecord.resourceUrl = description.url;
       gatekeeperRecord.hasSlashCommands = description.hasSlashCommands;
+      // It may have changed hands while the connection was described.
+      this.#refuseWhileHandedOver();
       this.storage.gatekeepers.put(gatekeeperRecord);
       options?.afterPublish?.(id);
     } catch (error) {
@@ -14823,6 +14826,15 @@ class OverseerImpl implements AgentHooks {
 
   // Set once this instance has given the workspace to a new owner, until the restart replaces it.
   #handedOver = false;
+
+  // No connection is published between a change of owner and the restart that follows it: the
+  // sessions opened under the previous owner are live until then, and were never verified
+  // against a connection that acts for the new one.
+  #refuseWhileHandedOver(): void {
+    if (this.#handedOver) {
+      throw new Error("This workspace has just changed owner and is restarting. Try again in a moment.");
+    }
+  }
 
   // The deleteSelf() calls now between their owner check and beginDeletion(), during which the
   // workspace does not change hands (see completeTransfer()).
