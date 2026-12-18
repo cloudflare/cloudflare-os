@@ -559,8 +559,36 @@ export function createWorkshopHarness(
             })(), 15_000, "Reading subagent chat snapshots timed out");
 
             // Phase 2 (best-effort, separate budget): wait for Gateway cost accounting on active
-            // children so an accounting timeout omits aggregate cost instead of discarding valid
-            // transcripts and tokens.
+            // children (and on a timed-out parent, since runTurn() skips cost waits on timeout) so
+            // pending charges omit aggregate cost instead of publishing a partial trial total.
+            const parentTimedOut = turns.some(turn => turn.outcome.status === "timedOut");
+            if (parentTimedOut) {
+              const parentSteps = measureHistory(history).modelTurns;
+              if (parentSteps > 0) {
+                if (typeof session.waitForChatCostAccounting === "function") {
+                  try {
+                    const waitedParent = await withTimeout(
+                        session.waitForChatCostAccounting(parentChatId, parentSteps),
+                        10_000, "Waiting for timed-out parent cost accounting timed out");
+                    if (waitedParent.settled && waitedParent.metadata?.totalCost !== undefined) {
+                      usage = {
+                        ...usage,
+                        observedCumulativeChatCostUsd: waitedParent.metadata.totalCost,
+                      };
+                    } else if (!waitedParent.settled) {
+                      const { observedCumulativeChatCostUsd: _omitted, ...restUsage } = usage;
+                      usage = restUsage;
+                    }
+                  } catch {
+                    const { observedCumulativeChatCostUsd: _omitted, ...restUsage } = usage;
+                    usage = restUsage;
+                  }
+                } else if (childSnapshots.length > 0) {
+                  const { observedCumulativeChatCostUsd: _omitted, ...restUsage } = usage;
+                  usage = restUsage;
+                }
+              }
+            }
             if (childSnapshots.length > 0 &&
                 typeof session.waitForChatCostAccounting === "function") {
               await Promise.all(childSnapshots.map(async snapshot => {
