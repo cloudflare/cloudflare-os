@@ -70,7 +70,7 @@ export type KeepChangesCardProps = {
   onToggle: () => void
   /**
    * Keeps them, and has the chat keep what it changes from now on without asking: offered under
-   * the question as "Keep and switch to Auto", which does both at once, as Auto is as easily
+   * the question as "Keep, and don’t ask again", which does both at once, as Auto is as easily
    * switched back in the composer's menu. Left out where the chat keeps its changes already, or
    * may not.
    */
@@ -298,7 +298,7 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
                     disabled={pending || waits !== undefined}
                     onClick={() => answer('keep', onKeepAlways)}
                   >
-                    {onDeny ? 'Approve, and let the agent go ahead without asking' : 'Keep, and let the agent go ahead without asking'}
+                    {onDeny ? 'Approve, and don’t ask again' : 'Keep, and don’t ask again'}
                   </Button>
                 )}
               </div>
