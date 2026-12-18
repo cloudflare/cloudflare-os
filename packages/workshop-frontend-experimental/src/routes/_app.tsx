@@ -82,10 +82,10 @@ import { useGatekeeperApps } from '@/gatekeeperApps/GatekeeperAppsContext'
 import { AppSearch, type SearchContext } from './-AppSearch'
 import { atSettingsStart, settingsExitSteps } from './-settingsSteps'
 
-/** Everything under here needs the backend; routes outside it (the gallery) work without one. */
 // The address's hash while what is shown fills the window.
 const FULL_SCREEN = 'fullscreen'
 
+/** Everything under here needs the backend; routes outside it (the gallery) work without one. */
 export const Route = createFileRoute('/_app')({
   component: () => (
     <SiteFrame>
@@ -263,12 +263,15 @@ const AppFrame = () => {
 
   // Full screen is in the address (`#fullscreen`, as the old Workshop had it), so that it can be
   // bookmarked and comes back on a reload; going anywhere leaves it behind, as the hash goes. Going
-  // full screen is a step Back undoes; leaving it is not one. It fills the window with an item's
-  // page, or with what is shown beside a chat or a workspace.
+  // full screen is a step Back undoes, and leaving it goes back over that step, so that it leaves
+  // no second one the same; one opened as it is, from a bookmark, is left in place. It fills the
+  // window with an item's page, or with what is shown beside a chat or a workspace.
   const hashed = useLocation({ select: (location) => location.hash === FULL_SCREEN })
   const [setFullScreen] = useState(() => (on: boolean) => {
-    if ((router.state.location.hash === FULL_SCREEN) === on) return
-    void router.navigate({ to: '.', search: true, params: true, hash: on ? FULL_SCREEN : undefined, replace: !on })
+    const { hash, state } = router.state.location
+    if ((hash === FULL_SCREEN) === on) return
+    if (!on && state.fullScreenHere) return router.history.back()
+    void router.navigate({ to: '.', search: true, params: true, hash: on ? FULL_SCREEN : undefined, replace: !on, state: on ? { fullScreenHere: true } : undefined })
   })
   const pathname = useLocation({ select: (location) => location.pathname })
   // A narrow screen is filled already.
