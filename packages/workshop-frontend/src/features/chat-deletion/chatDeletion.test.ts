@@ -15,7 +15,7 @@ const fakeOverseer = (chat: Partial<AiChatMetadata> | undefined, workpieces: Wor
     subscribeToWorkpieces: async (subscriber: WorkpiecesSubscriber) => {
       for (const workpiece of workpieces) subscriber.entry(workpiece)
       subscriber.ready()
-      return { [Symbol.dispose]: dispose }
+      return { [Symbol.dispose]: dispose, onRpcBroken: () => {} }
     },
   } as unknown as RpcStub<Overseer>
   return { overseer, dispose }
@@ -45,6 +45,18 @@ describe('readChatDeletion', () => {
     const { overseer } = fakeOverseer({ awaitingDecision: true }, [])
 
     expect((await readChatDeletion(overseer, 7)).agentWorking).toBe(true)
+  })
+
+  it('fails, rather than waiting for good, when the connection is lost before the list is done', async () => {
+    const { overseer } = fakeOverseer({}, [])
+    const lost = Object.assign(overseer, {
+      subscribeToWorkpieces: async () => ({
+        [Symbol.dispose]: () => {},
+        onRpcBroken: (callback: (error: unknown) => void) => callback(new Error('Connection lost.')),
+      }),
+    })
+
+    await expect(readChatDeletion(lost, 7)).rejects.toThrow('Connection lost.')
   })
 
   it('says so when the chat is already gone', async () => {

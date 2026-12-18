@@ -28,8 +28,14 @@ class WorkpieceLister extends RpcTarget implements WorkpiecesSubscriber {
 
 const listWorkpieces = async (overseer: RpcStub<Overseer>): Promise<WorkpieceSummary[]> => {
   let listed!: (found: WorkpieceSummary[]) => void
-  const found = new Promise<WorkpieceSummary[]>((resolve) => { listed = resolve })
+  let lost!: (error: unknown) => void
+  const found = new Promise<WorkpieceSummary[]>((resolve, reject) => {
+    listed = resolve
+    lost = reject
+  })
   const lease = await overseer.subscribeToWorkpieces(new WorkpieceLister(listed))
+  // A connection lost before the list is done would otherwise leave it waiting for good.
+  lease.onRpcBroken(lost)
   try {
     return await found
   } finally {

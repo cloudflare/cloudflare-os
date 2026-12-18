@@ -100,7 +100,7 @@ const renderModal = (
     getChatMetadata: async (id: number) => ({ id, title: '' }),
     subscribeToWorkpieces: async (subscriber: { ready(): void }) => {
       subscriber.ready()
-      return { [Symbol.dispose]() {} }
+      return { [Symbol.dispose]() {}, onRpcBroken() {} }
     },
     listAgentSpawners: async () => [],
     deleteChat,
