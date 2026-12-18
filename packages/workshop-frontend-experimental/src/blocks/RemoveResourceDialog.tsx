@@ -81,14 +81,17 @@ const RemoveResourceContent = ({ title, loadChats, onConfirm, onOpenChat, pendin
           <Dialog.Title className="text-lg font-medium wrap-anywhere text-kumo-default">
             {blocked ? `Can’t remove ${title} yet` : `Remove ${title}?`}
           </Dialog.Title>
-          <Dialog.Description aria-live="polite" className="text-sm text-pretty text-kumo-subtle">
-            {unknown
-              ? `Couldn’t check which chats use this resource: ${unknown}`
-              : !chats
-                ? 'Checking which chats use this resource…'
-                : blocked
-                  ? `${one ? 'This chat contains' : `These ${chats.length} chats contain`} data from it. Delete the ${one ? 'chat' : 'chats'} first, then come back here to remove the resource.`
-                  : 'People you add won’t need to verify access to this resource. Gadgets and agents won’t be able to read data from it.'}
+          <Dialog.Description className="text-sm text-pretty text-kumo-subtle">
+            {/* Dialog.Description passes on only its class and children, so the live region is inside. */}
+            <span aria-live="polite">
+              {unknown
+                ? `Couldn’t check which chats use this resource: ${unknown}`
+                : !chats
+                  ? 'Checking which chats use this resource…'
+                  : blocked
+                    ? `${one ? 'This chat contains' : `These ${chats.length} chats contain`} data from it. Delete the ${one ? 'chat' : 'chats'} first, then come back here to remove the resource.`
+                    : 'People you add won’t need to verify access to this resource. Gadgets and agents won’t be able to read data from it.'}
+            </span>
           </Dialog.Description>
         </div>
         <Dialog.Close render={(props) => <Button {...props} variant="ghost" icon={<Cancel01Icon weight="bold" />} aria-label="Close" disabled={pending} className="text-kumo-subtle hover:text-kumo-default focus-visible:text-kumo-default" />} />

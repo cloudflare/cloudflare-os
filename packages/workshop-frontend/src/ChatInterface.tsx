@@ -116,7 +116,7 @@ import { IncompleteDescriptionNotice, isDescriptionIncomplete } from "./componen
 import { ActionFields, entryFields } from "./components/ActionFields";
 import { ActionCardPreview, renderActionCardFor } from "./features/approvals/ActionCardPreview";
 import { DeleteChatDialog } from "./features/chat-deletion/DeleteChatDialog";
-import { readChatDeletion, type ChatDeletionLosses } from "./features/chat-deletion/chatDeletion";
+import { readChatDeletion } from "./features/chat-deletion/chatDeletion";
 import AutoApproveConfirmDialog from "./components/AutoApproveConfirmDialog";
 import { AlwaysApproveButton, ResolveButton } from "./components/ResolveButton";
 import { RestrictedApprovalNotice } from "./components/RestrictedApprovalNotice";
@@ -2810,12 +2810,14 @@ function ChatInterface({
   const [renamingChatId, setRenamingChatId] = useState<number | null>(null);
   const renamingChatIdRef = useRef<number | null>(null);
   const [renamingInput, setRenamingInput] = useState("");
-  const [deleteTarget, setDeleteTarget] = useState<{
-    id: number;
-    title: string;
-    // What deleting it takes with it, read as the confirmation opens (see DeleteChatDialog).
-    loadLosses: () => Promise<ChatDeletionLosses>;
-  } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: number; title: string } | null>(null);
+  // What deleting it takes with it, read as the confirmation opens (see DeleteChatDialog) and
+  // again over the new connection if the workspace reconnects.
+  const deleteTargetId = deleteTarget?.id;
+  const loadDeletionLosses = useCallback(
+    () => readChatDeletion(overseer, deleteTargetId!),
+    [overseer, deleteTargetId],
+  );
   const [isDeleting, setIsDeleting] = useState(false);
   const [discardChangesTarget, setDiscardChangesTarget] = useState<{
     chatId: number;
@@ -4402,7 +4404,7 @@ function ChatInterface({
     // The dialog names an untitled one itself.
     const title = chatTitle ?? currentChatMetadata?.title ?? "";
     if (id === null || id === undefined) return;
-    setDeleteTarget({ id, title, loadLosses: () => readChatDeletion(overseer, id) });
+    setDeleteTarget({ id, title });
   };
 
   const handleDeleteConfirm = async () => {
@@ -7373,7 +7375,7 @@ function ChatInterface({
       {deleteTarget && (
         <DeleteChatDialog
           title={deleteTarget.title}
-          loadLosses={deleteTarget.loadLosses}
+          loadLosses={loadDeletionLosses}
           isDeleting={isDeleting}
           onOpenChange={(open) => {
             if (!open) setDeleteTarget(null);
