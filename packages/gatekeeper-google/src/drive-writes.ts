@@ -409,6 +409,12 @@ export function lookForToken(
  */
 export type SendCommit = { (): void; undo(): void };
 
+/**
+ * What an earlier send of a write left behind: `found`, with what it made; or nothing, with
+ * `conclusive` saying whether that proves the send made nothing.
+ */
+export type Looked<Sent> = { found: Sent } | { conclusive: boolean; retry?: Error };
+
 /** One kind of write, as {@link sendOnce} drives it. */
 export type WriteStep<Sent> = {
   /** Logs `<events>.applied`, `<events>.reconciled` and `<events>.send.failed`. */
@@ -421,11 +427,10 @@ export type WriteStep<Sent> = {
    */
   applied?: { event: string; outcome: string };
   /**
-   * What an earlier send of this write left behind: `found`, with what it made; or nothing, with
-   * `conclusive` saying whether that proves the send made nothing. Throws
-   * ActionOutcomeUnknownError when it cannot tell.
+   * What an earlier send of this write left behind. Throws ActionOutcomeUnknownError when it
+   * cannot tell.
    */
-  look(prior: WriteAttempt): Promise<{ found: Sent } | { conclusive: boolean; retry?: Error }>;
+  look(prior: WriteAttempt): Promise<Looked<Sent>>;
   /**
    * The checks repeated at apply. Throws ActionApplyError to fail the write for good and any other
    * error to leave it pending. Resolves with what the marker should note of what is already there.
