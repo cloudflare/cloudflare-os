@@ -18,6 +18,50 @@ import { EvalVerifier } from "./verifier.js";
 
 class EvalDeadlineError extends Error {}
 
+function chatQuiescenceSignature(chats: readonly AiChatMetadata[]): string {
+  return chats.toSorted((a, b) => a.id - b.id).map(chat =>
+    `${chat.id}:${chat.lastActive.getTime()}:${chat.activeAgent ? 1 : 0}`).join(",");
+}
+
+async function stopAndSettleAllChats(
+    session: {
+      listChats(): Promise<AiChatMetadata[]>;
+      settleChat(chatId: number, options: { stop: boolean; timeoutMs: number }): Promise<void>;
+    },
+    parentChatId: number,
+    stopDeadline: number,
+    cause: unknown,
+    signal?: AbortSignal): Promise<AiChatMetadata[]> {
+  let tracked = await beforeDeadline(
+      () => session.listChats(), stopDeadline,
+      "Timed-out chat discovery exceeded stop deadline", signal);
+  for (;;) {
+    const remaining = stopDeadline - Date.now();
+    if (remaining <= 0) {
+      throw new Error("Timed-out parent and child chats did not settle", { cause });
+    }
+    const beforeStop = chatQuiescenceSignature(tracked);
+    const anyActive = tracked.some(chat => chat.activeAgent !== undefined);
+    await beforeDeadline(
+        () => Promise.all(tracked.map(chat => session.settleChat(chat.id, {
+          stop: chat.activeAgent !== undefined || chat.id === parentChatId,
+          timeoutMs: Math.max(1, stopDeadline - Date.now()) + 1_000,
+        }))),
+        stopDeadline,
+        "Timed-out parent and child chats did not settle", signal);
+    const nextAll = await beforeDeadline(
+        () => session.listChats(), stopDeadline,
+        "Timed-out chat discovery exceeded stop deadline", signal);
+    const afterStop = chatQuiescenceSignature(nextAll);
+    const stillRunning = nextAll.some(chat => chat.activeAgent !== undefined);
+    tracked = nextAll;
+    if (!stillRunning && !anyActive && afterStop === beforeStop) return tracked;
+    if (stillRunning && afterStop === beforeStop) {
+      throw new Error("Timed-out chats remained active after stop", { cause });
+    }
+  }
+}
+
 async function withTimeout<T>(operation: Promise<T>, timeoutMs: number, message: string): Promise<T> {
   const expired = Promise.withResolvers<never>();
   const timer = setTimeout(() => expired.reject(new EvalDeadlineError(message)), timeoutMs);
@@ -92,67 +136,73 @@ export function createWorkshopHarness(
               running, agentTurnBudget + verificationBudget,
               "Agent turn and canonical snapshot exceeded their time budget");
           let parentContinuationCostSettled = true;
-          // If this turn completed and spawned child chats, settle callback-driven parent
-          // continuations and child chats within the remaining agent turn budget before computing
-          // verification deadlines, refreshing canonical state, or grading.
+          // Discover child chats under a separate snapshot budget first so a completed solo run
+          // whose snapshot crossed turnStartedAt + agentTurnBudget never becomes an AgentTimeout.
           const turnParentChatId = result.history.at(0)?.chatId;
           const settleSession = opened.session;
           if (result.outcome.status === "completed" && !signal?.aborted &&
               turnParentChatId !== undefined && typeof settleSession.settleChat === "function") {
-            const continuationDeadline = turnStartedAt + agentTurnBudget;
-            const innerTimeoutPaddingMs = 5_000;
-            try {
-              const initialChats = await beforeDeadline(
-                  () => settleSession.listChats(), continuationDeadline,
-                  "Delegated chat discovery exceeded the turn budget", signal);
-              if (initialChats.some(chat => chat.id !== turnParentChatId)) {
-                const allSig = (chats: readonly AiChatMetadata[]): string =>
-                  chats.toSorted((a, b) => a.id - b.id).map(chat =>
-                    `${chat.id}:${chat.lastActive.getTime()}:${chat.activeAgent ? 1 : 0}`).join(",");
+            const discoveryDeadline = Date.now() + 10_000;
+            const initialChats = await beforeDeadline(
+                () => settleSession.listChats(), discoveryDeadline,
+                "Delegated chat discovery timed out", signal);
+            if (initialChats.some(chat => chat.id !== turnParentChatId)) {
+              const continuationDeadline = turnStartedAt + agentTurnBudget;
+              // Fixed one-shot snapshot window for verifying already-idle chats; never renewed on
+              // subsequent passes, and once any continuation activity is observed the strict agent
+              // turn deadline governs all remaining passes.
+              const fixedIdleCheckDeadline = Math.max(continuationDeadline, Date.now() + 10_000);
+              const innerTimeoutPaddingMs = 5_000;
+              try {
                 let tracked = initialChats;
+                let sawContinuationWork = tracked.some(chat => chat.activeAgent !== undefined);
                 let quiescent = false;
                 while (!quiescent) {
-                  const remainingMs = continuationDeadline - Date.now();
-                  if (remainingMs <= 0) {
+                  const hasActive = tracked.some(chat => chat.activeAgent !== undefined);
+                  if (hasActive) sawContinuationWork = true;
+                  const passDeadline = sawContinuationWork
+                    ? continuationDeadline
+                    : fixedIdleCheckDeadline;
+                  if (passDeadline - Date.now() <= 0) {
                     throw new EvalDeadlineError(
                         "Delegated parent and child chats did not settle within the turn budget");
                   }
-                  const beforeSig = allSig(tracked);
-                  const hadActive = tracked.some(chat => chat.activeAgent !== undefined);
+                  const beforeSig = chatQuiescenceSignature(tracked);
                   // Keep beforeDeadline as the single deadline owner so timeout expiry always
                   // surfaces EvalDeadlineError rather than a competing inner Error.
                   await beforeDeadline(
                       () => Promise.all(tracked.map(chat => settleSession.settleChat!(chat.id, {
                         stop: false,
-                        timeoutMs: Math.max(1, continuationDeadline - Date.now()) +
-                          innerTimeoutPaddingMs,
+                        timeoutMs: Math.max(1, passDeadline - Date.now()) + innerTimeoutPaddingMs,
                       }))),
-                      continuationDeadline,
+                      passDeadline,
                       "Delegated parent and child chats did not settle within the turn budget",
                       signal);
                   const next = await beforeDeadline(
-                      () => settleSession.listChats(), continuationDeadline,
+                      () => settleSession.listChats(), passDeadline,
                       "Delegated chat discovery exceeded the turn budget", signal);
-                  const afterSig = allSig(next);
+                  const afterSig = chatQuiescenceSignature(next);
                   const stillActive = next.some(chat => chat.activeAgent !== undefined);
                   tracked = next;
+                  if (stillActive || afterSig !== beforeSig) sawContinuationWork = true;
                   if (stillActive && afterSig === beforeSig) {
                     throw new EvalDeadlineError(
                         "Delegated chats remained active without progress while settling");
                   }
-                  if (!stillActive && !hadActive && afterSig === beforeSig) {
+                  if (!stillActive && !hasActive && afterSig === beforeSig) {
                     quiescent = true;
                   }
                 }
+                const refreshDeadline = Math.max(continuationDeadline, Date.now() + 10_000);
                 // Always refresh canonical parent state once children settle so a continuation
                 // that already finished between runTurn() and the first listChats() is captured.
                 const refreshed = typeof settleSession.refreshTurnSnapshot === "function"
                   ? await beforeDeadline(
                       () => settleSession.refreshTurnSnapshot!(
                           previousSequence,
-                          Math.max(1, continuationDeadline - Date.now()) + innerTimeoutPaddingMs),
-                      continuationDeadline,
-                      "Refreshing delegated turn snapshot exceeded the turn budget", signal)
+                          Math.max(1, refreshDeadline - Date.now()) + innerTimeoutPaddingMs),
+                      refreshDeadline,
+                      "Refreshing delegated turn snapshot exceeded its time budget", signal)
                   : null;
                 const previousHistoryLen = result.history.length;
                 if (refreshed !== null) {
@@ -162,8 +212,8 @@ export function createWorkshopHarness(
                   };
                 } else {
                   const refreshedHistory = await beforeDeadline(
-                      () => settleSession.getChatHistory(turnParentChatId), continuationDeadline,
-                      "Refreshing delegated parent history exceeded the turn budget", signal);
+                      () => settleSession.getChatHistory(turnParentChatId), refreshDeadline,
+                      "Refreshing delegated parent history exceeded its time budget", signal);
                   if (refreshedHistory.length > result.history.length) {
                     const newErr = refreshedHistory
                         .filter(m => m.sequence > previousSequence)
@@ -223,56 +273,35 @@ export function createWorkshopHarness(
                   const { observedCumulativeChatCostUsd: _omitted, ...restUsage } = result.usage;
                   result = { ...result, usage: restUsage };
                 }
-              }
-            } catch (error) {
-              if (error instanceof EvalDeadlineError && !signal?.aborted) {
-                const timedOutOutcome = {
-                  status: "timedOut" as const,
-                  phase: "agent" as const,
-                  limitMs: agentTurnBudget,
-                  message: error.message,
-                };
-                // Stop and settle the parent AND all children together in bounded quiescence
-                // before snapshotting so no still-running child can restart the parent afterwards.
-                try {
-                  const stopDeadline = Date.now() + 10_000;
-                  let activeAll = await settleSession.listChats();
-                  for (;;) {
-                    const remaining = stopDeadline - Date.now();
-                    if (remaining <= 0) {
-                      throw new Error("Timed-out parent and child chats did not settle", { cause: error });
+              } catch (error) {
+                if (error instanceof EvalDeadlineError && !signal?.aborted) {
+                  const timedOutOutcome = {
+                    status: "timedOut" as const,
+                    phase: "agent" as const,
+                    limitMs: agentTurnBudget,
+                    message: error.message,
+                  };
+                  try {
+                    await stopAndSettleAllChats(
+                        settleSession, turnParentChatId, Date.now() + 10_000, error, signal);
+                    if (typeof settleSession.refreshTurnSnapshot === "function") {
+                      result = await beforeDeadline(
+                          () => settleSession.refreshTurnSnapshot!(
+                              previousSequence, 11_000, timedOutOutcome),
+                          Date.now() + 10_000,
+                          "Timed-out parent snapshot exceeded stop deadline", signal);
+                    } else {
+                      result = { ...result, outcome: timedOutOutcome };
                     }
-                    const beforeStop = activeAll.toSorted((a, b) => a.id - b.id).map(chat =>
-                      `${chat.id}:${chat.lastActive.getTime()}:${chat.activeAgent ? 1 : 0}`).join(",");
-                    const anyActive = activeAll.some(chat => chat.activeAgent !== undefined);
-                    await Promise.all(activeAll.map(chat => settleSession.settleChat!(chat.id, {
-                      stop: chat.activeAgent !== undefined || chat.id === turnParentChatId,
-                      timeoutMs: remaining,
-                    })));
-                    const nextAll = await settleSession.listChats();
-                    const afterStop = nextAll.toSorted((a, b) => a.id - b.id).map(chat =>
-                      `${chat.id}:${chat.lastActive.getTime()}:${chat.activeAgent ? 1 : 0}`).join(",");
-                    const stillRunning = nextAll.some(chat => chat.activeAgent !== undefined);
-                    activeAll = nextAll;
-                    if (!stillRunning && !anyActive && afterStop === beforeStop) break;
-                    if (stillRunning && afterStop === beforeStop) {
-                      throw new Error("Timed-out chats remained active after stop", { cause: error });
-                    }
-                  }
-                  if (typeof settleSession.refreshTurnSnapshot === "function") {
-                    result = await settleSession.refreshTurnSnapshot(
-                        previousSequence, 10_000, timedOutOutcome);
-                  } else {
+                  } catch (snapshotErr) {
+                    subagentSnapshotError = snapshotErr instanceof Error
+                      ? snapshotErr
+                      : new Error(String(snapshotErr));
                     result = { ...result, outcome: timedOutOutcome };
                   }
-                } catch (snapshotErr) {
-                  subagentSnapshotError = snapshotErr instanceof Error
-                    ? snapshotErr
-                    : new Error(String(snapshotErr));
-                  result = { ...result, outcome: timedOutOutcome };
+                } else {
+                  throw error;
                 }
-              } else {
-                throw error;
               }
             }
           }
@@ -436,11 +465,56 @@ export function createWorkshopHarness(
 
               let childChats = await listChildren();
               if (childChats.length > 0) {
+                const parentTimedOut = turns.some(turn => turn.outcome.status === "timedOut");
                 if (typeof session.settleChat !== "function") {
                   const stillRunning = childChats.find(chat => chat.activeAgent !== undefined);
                   if (stillRunning !== undefined) {
                     throw new Error(
                         `Subagent chat #${stillRunning.id} was still active during snapshot`);
+                  }
+                } else if (parentTimedOut) {
+                  // When runTurn() itself timed out, stop and settle both parent and children
+                  // together and refresh the parent history so late callbacks into the parent are
+                  // captured while preserving the timedOut outcome.
+                  const allSettled = await stopAndSettleAllChats(
+                      session, parentChatId, Date.now() + 10_000, runError, signal);
+                  childChats = allSettled
+                      .filter(chat => chat.id !== parentChatId)
+                      .toSorted((a, b) => a.id - b.id);
+                  const refreshedParentHistory = await session.getChatHistory(parentChatId);
+                  if (refreshedParentHistory.length > history.length) {
+                    history = refreshedParentHistory;
+                    const settledParent = allSettled.find(chat => chat.id === parentChatId);
+                    const refreshedSteps = measureHistory(refreshedParentHistory).modelTurns;
+                    let settledParentCost: AiChatMetadata | undefined = settledParent;
+                    let parentCostSettled = false;
+                    if (refreshedSteps > 0 &&
+                        typeof session.waitForChatCostAccounting === "function") {
+                      try {
+                        const costResult = await beforeDeadline(
+                            () => session.waitForChatCostAccounting!(parentChatId, refreshedSteps),
+                            Date.now() + 5_000,
+                            "Timed-out parent cost accounting timed out", signal);
+                        parentCostSettled = costResult.settled;
+                        if (costResult.metadata !== undefined) {
+                          settledParentCost = costResult.metadata;
+                        }
+                      } catch {
+                        parentCostSettled = false;
+                      }
+                    }
+                    const { observedCumulativeChatCostUsd: _staleCost, ...baseUsage } = usage;
+                    usage = {
+                      ...baseUsage,
+                      ...(parentCostSettled && settledParentCost?.totalCost !== undefined
+                        ? { observedCumulativeChatCostUsd: settledParentCost.totalCost } : {}),
+                      ...(settledParentCost?.promptTokens !== undefined
+                        ? { cumulativePromptTokens: settledParentCost.promptTokens } : {}),
+                      ...(settledParentCost?.cacheReadTokens !== undefined
+                        ? { cumulativeCacheReadTokens: settledParentCost.cacheReadTokens } : {}),
+                      ...(settledParentCost?.cacheWriteTokens !== undefined
+                        ? { cumulativeCacheWriteTokens: settledParentCost.cacheWriteTokens } : {}),
+                    };
                   }
                 } else {
                   // Repeat bounded settle passes until the child set and activity stop changing, so
@@ -470,7 +544,6 @@ export function createWorkshopHarness(
                     if (stillActive === undefined && !hadActive && afterSig === beforeSig) {
                       settled = true;
                     }
-
                   }
                 }
               }
