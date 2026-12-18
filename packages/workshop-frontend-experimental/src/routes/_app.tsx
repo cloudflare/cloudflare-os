@@ -271,7 +271,11 @@ const AppFrame = () => {
     const { hash, state } = router.state.location
     if ((hash === FULL_SCREEN) === on) return
     if (!on && state.fullScreenHere) return router.history.back()
-    void router.navigate({ to: '.', search: true, params: true, hash: on ? FULL_SCREEN : undefined, replace: !on, state: on ? { fullScreenHere: true } : undefined })
+    // What the page was opened as goes with it; not what says the step before it was where it was
+    // opened from, which the step to full screen never is.
+    const { chatTitle, fromLibrary, fromLibraryTab, fromLibraryQuery } = state
+    const opened = { chatTitle, fromLibrary, fromLibraryTab, fromLibraryQuery }
+    void router.navigate({ to: '.', search: true, params: true, hash: on ? FULL_SCREEN : undefined, replace: !on, state: on ? { ...opened, fullScreenHere: true } : opened })
   })
   const pathname = useLocation({ select: (location) => location.pathname })
   // A narrow screen is filled already.
