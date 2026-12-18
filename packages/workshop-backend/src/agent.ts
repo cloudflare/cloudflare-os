@@ -214,12 +214,14 @@ export function alwaysAvailableResources(seeds: SeedBindingInfo[]): AlwaysAvaila
 }
 
 /**
- * The history one agent pass replays: the active compaction checkpoint, if any, the chat log from
- * it on, and the token total the provider reported for the chat's last model step (zero when none
- * is recorded). See AgentHooks.loadChatHistory.
+ * The history one agent pass replays: the active compaction checkpoint, if any, with the changes
+ * still proposed before it composed into one (see CompactionCheckpoint.proposedSequences), the
+ * chat log from it on, and the token total the provider reported for the chat's last model step
+ * (zero when none is recorded). See AgentHooks.loadChatHistory.
  */
 export type ChatHistory = {
   checkpoint?: CompactionCheckpoint;
+  compactedChange?: CodeChange;
   chatMessages: StoredChatMessage[];
   measuredTokens: number;
 };
@@ -1796,7 +1798,7 @@ async function runAgentPass(
     handle: ModelHandle,
     chatId: number,
     author: AiChatAuthorInfo,
-    {checkpoint, chatMessages, measuredTokens}: ChatHistory,
+    {checkpoint, compactedChange, chatMessages, measuredTokens}: ChatHistory,
     abortSignal: AbortSignal,
     initiator: AiChatAuthorInfo,
     modelConfig: AiModelConfig,
@@ -2479,9 +2481,9 @@ async function runAgentPass(
   for (let pin of checkpoint?.pins ?? []) {
     await applyReplayedPin(pin);
   }
-  if (checkpoint?.proposedChange) {
-    await seedWorktreeBasesForChange(checkpoint.proposedChange);
-    applyReplayedChange(checkpoint.proposedChange, false);
+  if (compactedChange) {
+    await seedWorktreeBasesForChange(compactedChange);
+    applyReplayedChange(compactedChange, false);
   }
 
   // Which images and PDFs go inline. Whether one does depends only on its own message, so a

@@ -874,10 +874,9 @@ export type ChatBindingEntry =
 
 /**
  * Stores replay state for one compacted chat prefix. A chat keeps every checkpoint it has
- * published, so reading history can select the newest checkpoint below any sequence. Code state
- * (`pins`, `proposedChange`) is not persisted on new checkpoints — it is derived on read from the
- * current epoch's durable `"changes"` messages in `chats` so uncommitted edits can never push a
- * checkpoint row past DO SQLite's 8 MiB limit.
+ * published, so reading history or reverting can select the newest checkpoint below any sequence.
+ * The summary never changes; a revert reaching below the boundary refolds the code state (`pins`,
+ * `epoch`, `proposedSequences`) from the log.
  */
 export type CompactionCheckpoint = {
   /** Chat this checkpoint belongs to. */
@@ -930,28 +929,47 @@ export type CompactionCheckpoint = {
   observedCodeVersion?: number;
 
   /**
-   * Historical: active pins at the boundary. No longer persisted on new checkpoints; `loadChatHistory`
-   * derives them on read from `chats`.
+   * The pins active at the boundary: each gadget's last surviving declaration before it (see
+   * ChatGadgetPinRecord). Replay establishes their base trees before applying the proposed
+   * changes.
    */
   pins?: ChatGadgetPinRecord[];
 
   /**
-   * Historical: sequence that opened the boundary's epoch. No longer persisted on new checkpoints.
+   * Sequence of the message that opened the epoch the boundary lies in, mirroring
+   * ChatCodeBase.epoch; absent when the boundary is in the chat's first epoch.
    */
   epoch?: number;
 
   /**
    * Historical (pre-git-storage): still-proposed and accepted Yjs updates from before the
    * boundary. Survive only as stored data on pre-conversion checkpoints, read by the migration's
-   * conversion; new checkpoints record `proposedChange` instead.
+   * conversion; new checkpoints record `proposedSequences` instead.
    */
   acceptedChanges?: Uint8Array;
   proposedChanges?: Uint8Array;
 
   /**
-   * Historical: composed proposed changes before the boundary. No longer persisted on new
-   * checkpoints (composing multiple steps' changes into one KV row can exceed DO SQLite's 8 MiB
-   * limit); `loadChatHistory` and `chatHistoryPage` derive it on read from `chats`.
+   * The sequences of the "changes" messages before the boundary that are still proposed, in log
+   * order. Replay and history pages compose them into one change over `pins` when they read
+   * the checkpoint (see Overseer's compactedChange). The checkpoint names the batches instead
+   * of holding their composition because a storage record is capped at 8 MiB, and the changes
+   * of a few steps can compose past that: each step's alone may come close to it. Absent on
+   * checkpoints written before batches were named.
+   */
+  proposedSequences?: number[];
+
+  /**
+   * On a checkpoint written before batches were named, the still-proposed changes from before
+   * the boundary, composed into one change over `pins`. A later checkpoint carries it forward
+   * unchanged, ahead of `proposedSequences`, until a merge accepts it.
+   *
+   * Together the two are content and nothing else: what replay applies over the pins' trees.
+   * That they are empty says nothing about whether the prefix proposes anything. A pin can be
+   * the whole of a proposal (a merge commit, see ChatGadgetPinRecord), and provisional gadget
+   * creations and binding additions are recorded by the registry rows they created
+   * (`GadgetRecord.pending`, `BindingRecord.pending`), untouched by compaction. What a chat
+   * proposes is read from that state, never from this (see mergeChanges).
    */
   proposedChange?: CodeChange;
 };

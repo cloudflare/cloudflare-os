@@ -995,18 +995,17 @@ describe("client delivery of worktree content", () => {
         .toEqual({ [id]: [["secret.txt", { set: "worktree content\n" }]] });
   }));
 
-  it("commits and hydrates a compaction checkpoint when uncommitted changes exceed 8 MiB",
+  // Each step's change fits a storage record, which is capped at 8 MiB, but the three composed
+  // would not: a checkpoint that held their composition could not be stored.
+  it("compacts a chat whose proposed changes compose past what one storage record holds",
       () => withClient(async (impl, client) => {
     addChat(impl, 1);
     let c1 = await commitFiles(impl, { "a.txt": "one\n" });
     let { id } = await createThroughBarrier(impl, 1, c1);
-    // Three valid steps (< MAX_CODE_CHANGE_SIZE each) whose composed text is 10.5 MiB (> 8 MiB DO
-    // SQLite row limit). Persisting proposedChange inline on the checkpoint throws SQLITE_TOOBIG.
-    let body = "x".repeat(3_500_000);
-    for (let i = 1; i <= 3; i++) {
-      await barrier(impl, 1, { changes: [
-        { change: { [id]: [[`part-${i}.txt`, { set: body }]] } },
-      ]});
+    let text = "x".repeat(3_500_000);
+    let paths = ["export-1.json", "export-2.json", "export-3.json"];
+    for (let path of paths) {
+      await barrier(impl, 1, { changes: [{ change: { [id]: [[path, { set: text }]] } }] });
     }
 
     let messages = chatMessages(impl, 1);
@@ -1016,37 +1015,9 @@ describe("client delivery of worktree content", () => {
       ...buildCompactionState(messages, compactedTo, [], undefined),
     });
 
-    let loaded = impl.loadChatHistory(1);
-    expect(loaded.checkpoint?.compactedTo).toBe(compactedTo);
-    expect(loaded.checkpoint?.proposedChange?.[id]).toHaveLength(3);
-
-    let page = await client.getChatHistory(1);
-    expect(page.compacted?.to).toBe(compactedTo);
-    expect(page.compacted?.proposedChange?.[id]).toHaveLength(3);
-  }));
-
-  it("hydrates a pre-merge checkpoint's epoch so tail edits before the merge still replay",
-      () => withImpl(async impl => {
-    addChat(impl, 1);
-    let c1 = await commitFiles(impl, { "a.txt": "one\n" });
-    let { id } = await createThroughBarrier(impl, 1, c1);
-    // Create a file before compactedTo, edit it after compactedTo, then accept changes (advancing
-    // codeBase.epoch past compactedTo).
-    await barrier(impl, 1, { changes: [
-      { change: { [id]: [["created.txt", { set: "hello\n" }]] } },
-    ]});
-    let compactedTo = chatMessages(impl, 1).at(-1)!.sequence + 1;
-    impl.commitChatCompaction(1, {
-      chatId: 1, compactedTo, summary: "summary",
-      ...buildCompactionState(chatMessages(impl, 1), compactedTo, [], undefined),
-    });
-    await barrier(impl, 1, { changes: [
-      { change: editChange(id, "created.txt", "hello\n", "hello world\n") },
-    ]});
-    await impl.mergeChanges(1, USER_META, "client-user");
-
-    let loaded = impl.loadChatHistory(1);
-    expect(loaded.checkpoint?.proposedChange?.[id]).toEqual([["created.txt", { set: "hello\n" }]]);
+    let proposed = { [id]: paths.map(path => [path, { set: text }]) };
+    expect(impl.loadChatHistory(1).compactedChange).toEqual(proposed);
+    expect((await client.getChatHistory(1)).compacted!.proposedChange).toEqual(proposed);
   }));
 
   // A page is one RPC reply, which fails past 32 MiB: ten 2 MiB images would take it most of the
@@ -1644,7 +1615,7 @@ describe("logs from the born-pinned version", () => {
     // A checkpoint whose boundary lies past the merge re-establishes the base from the merge's
     // worktreePins, exactly as before (pins clear at the boundary).
     let messages = chatMessages(impl, 1);
-    let state = impl.hydrateCompactedCode(1, messages.at(-1)!.sequence + 1);
+    let state = buildCompactionState(messages, messages.at(-1)!.sequence + 1, [], undefined);
     expect(state.pins).toContainEqual({ gadgetId: id, baseCommit: repin });
 
     // A client write under the legacy pin needs no declaration, like any pinned write.
