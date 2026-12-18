@@ -173,6 +173,10 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
   // Whether the requests have answered for the listing in force: until then no row is known to
   // be free of one, so none can be selected or transferred.
   const [requestsReady, setRequestsReady] = useState(false)
+  // Whether the directory has answered for the listing in force: the rows a reload keeps on
+  // screen are the last listing's until then, and are gone if it fails, so none can be selected
+  // or transferred.
+  const [listed, setListed] = useState(false)
   const { results, moved } = outcomes
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set())
   // The workspaces the open dialog asks about: those selected, or the one whose row asked.
@@ -203,6 +207,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
     const current = ++listing.current
     setFailed(false)
     setRequestsReady(false)
+    setListed(false)
     // A page still on its way belongs to the listing this one replaces, and is dropped.
     setLoadingMore(false)
     admin.listWorkspaces(queryFor(filter)).then(
@@ -210,6 +215,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
         if (stale) return
         setWorkspaces(page.workspaces)
         setNextCursor(page.nextCursor)
+        setListed(true)
         retireMoved(page.workspaces)
       },
       (err: unknown) => {
@@ -221,9 +227,9 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
     // The workspaces show without the requests: a failure to list those is said where the ones
     // waiting would be.
     admin.listContentAccessRequests().then(
-      (listed) => {
+      (answered) => {
         if (stale) return
-        setRequests(listed)
+        setRequests(answered)
         setRequestsFailed(false)
         setRequestsReady(true)
       },
@@ -288,7 +294,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
   const movedTo = (workspace: AdminWorkspaceRecord) =>
     moved[workspace.id]?.from === workspace.owner.id ? moved[workspace.id].to : undefined
   // A workspace with a request waiting can't be put in a transfer; one held for a new owner can.
-  const blocked = (workspace: AdminWorkspaceRecord) => !requestsReady ||
+  const blocked = (workspace: AdminWorkspaceRecord) => !requestsReady || !listed ||
     requestsOf(workspace, requests).waiting !== undefined || movedTo(workspace) !== undefined
   const selectable = shown.filter((workspace) => !blocked(workspace))
   const selected = selectable.filter((workspace) => selectedIds.has(workspace.id))
@@ -426,8 +432,17 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
                   userId={userId}
                   approvable
                   superAdmin={superAdmin}
-                  onDecided={() => {
+                  onDecided={(approved) => {
                     refocus.current = true
+                    // One that changed hands as it was approved may still be listed under the
+                    // owner it left, as after a transfer asked for here.
+                    if (approved?.transfer?.completed) {
+                      const { workspaceId, workspaceOwner, transfer: { newOwner } } = approved
+                      const from = shown.find((workspace) => workspace.id === workspaceId)?.owner.id ?? workspaceOwner
+                      onOutcomesChange((held) => ({
+                        ...held, moved: { ...held.moved, [workspaceId]: { from, to: newOwner } },
+                      }))
+                    }
                     reload()
                   }}
                 />
@@ -487,7 +502,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
               variant="primary"
               size="sm"
               icon={ArrowsLeftRight}
-              disabled={workspaces === null || !requestsReady}
+              disabled={!requestsReady || !listed}
               onClick={() => {
                 if (selected.length === 0) setHint(true)
                 else setAsking(selected)
@@ -611,6 +626,10 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
       {asking !== null && (
         <TransferOwnershipDialog
           workspaces={asking}
+          heldFor={Object.fromEntries(asking.flatMap((workspace) => {
+            const recipient = requestsOf(workspace, requests).held?.transfer?.newOwner
+            return recipient === undefined ? [] : [[workspace.id, recipient]]
+          }))}
           superAdmin={superAdmin}
           onCancel={() => setAsking(null)}
           onRequest={(request) => requestTransfers(asking, request)}

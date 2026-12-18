@@ -62,7 +62,8 @@ export const transferOutcome = ({ state, transfer }: AdminContentRequest): strin
  * Content level (`approvable` false), where the server refuses an approval, only Deny or Withdraw
  * is offered, so a request left from before the level was lowered can still be cleared. Each
  * outcome is said in a toast, and `onDecided` is called once a decision settles, whatever it said,
- * so that the log loads again with the decision's record and without the request as pending.
+ * so that the log loads again with the decision's record and without the request as pending. It
+ * is given the request as an approval the server answered left it.
  */
 export const RequestDecision = ({ admin, request, userId, approvable, superAdmin, onDecided }: {
   admin: RpcStub<AdminApi>
@@ -74,7 +75,7 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
   /** Whether the signed-in admin is a super admin, the only kind the server lets approve;
    * undefined from a backend older than super admins. */
   superAdmin: boolean | undefined
-  onDecided: () => void
+  onDecided: (approved?: AdminContentRequest) => void
 }) => {
   const toasts = useKumoToastManager()
   const [deciding, setDeciding] = useState<Decision | null>(null)
@@ -90,9 +91,10 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
     // Asked once: a second, while the first is on its way, would find the request decided.
     if (deciding !== null || decided) return
     setDeciding(decision)
+    let answered: AdminContentRequest | undefined
     try {
       if (decision === 'approve') {
-        const approved = transfer
+        const approved = answered = transfer
           ? await admin.approveOwnershipTransfer(request.id)
           : await admin.approveContentAccess(request.id)
         toasts.add(approved.state === 'failed'
@@ -134,7 +136,7 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
     } finally {
       setDeciding(null)
     }
-    onDecided()
+    onDecided(answered)
   }
 
   const busy = deciding !== null || decided

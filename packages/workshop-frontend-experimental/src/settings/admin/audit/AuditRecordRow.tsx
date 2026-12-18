@@ -160,7 +160,7 @@ export const AuditRecordRow = ({ record, decision, onFilterBy }: AuditRecordRowP
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="min-w-0 font-mono text-sm wrap-anywhere text-kumo-default">{record.method}</span>
             {/* A step of a transfer is a grant record that gives no access to content. */}
-            <Tag>{record.kind === 'grant' && record.transfer ? 'Ownership transfer' : KIND_NAMES[record.kind]}</Tag>
+            <Tag>{record.kind !== 'grant' ? KIND_NAMES[record.kind] : record.transfer ? 'Ownership transfer' : 'Content grant'}</Tag>
             {record.kind === 'workspace' && <ExposureTag exposed={record.exposed} />}
             {pending && <Tag className="border-kumo-info text-kumo-info">Pending</Tag>}
             {agent && <Tag>Admin connection</Tag>}

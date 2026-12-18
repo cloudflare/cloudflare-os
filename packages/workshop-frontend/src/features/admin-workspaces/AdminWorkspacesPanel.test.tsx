@@ -502,6 +502,54 @@ describe('AdminWorkspacesPanel', () => {
     }))
   })
 
+  it('offers nothing from the rows a refresh keeps until the directory answers, or if it fails', async () => {
+    const admin = await render()
+    let fail!: (err: Error) => void
+    admin.listWorkspaces.mockReturnValue(new Promise((_, reject) => { fail = reject }))
+    await click(button('Refresh'))
+
+    // The requests have answered; the rows shown are still the last listing's.
+    expect(container.textContent).toContain('Launch tracker')
+    expect(checkbox('Select Launch tracker').getAttribute('aria-disabled')).toBe('true')
+    expect(buttons('Transfer Launch tracker')).toEqual([])
+    expect(button('Transfer ownership').disabled).toBe(true)
+
+    await act(async () => fail(new Error('directory down')))
+    expect(container.textContent).toContain('Couldn’t load the workspaces.')
+    expect(button('Transfer ownership').disabled).toBe(true)
+  })
+
+  it('says, before it is asked for, which waiting transfer a new one replaces', async () => {
+    await render(fakeAdmin([LAUNCH, STANDUP], [transferRequest({
+      id: 'request-2', workspaceId: STANDUP.id, state: 'approved',
+      transfer: { newOwner: 'alice@example.test', keepPreviousOwner: false, completed: false },
+    })]))
+    await click(checkbox('Select every workspace shown'))
+    await click(button('Transfer 2 selected'))
+
+    const listed = [...document.body.querySelectorAll('[aria-label="Workspaces to transfer"] li')]
+      .map((item) => item.textContent)
+    expect(listed).toHaveLength(2)
+    expect(listed[0]).not.toContain('replaces')
+    expect(listed[1]).toContain('This replaces the transfer waiting for alice@example.test to open it.')
+  })
+
+  it('holds a workspace an approval gave away out of another transfer while it is still listed under the owner it left', async () => {
+    const admin = fakeAdmin([LAUNCH], [])
+    admin.listContentAccessRequests.mockResolvedValueOnce([transferRequest()])
+    admin.approveOwnershipTransfer.mockResolvedValue(transferRequest({
+      state: 'approved', transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true, completed: true },
+    }))
+    await render(admin)
+    await click(button('Approve'))
+
+    // The directory still lists it under its previous owner, and no request waits on it.
+    expect(admin.listWorkspaces).toHaveBeenCalledTimes(2)
+    expect(container.textContent).toContain('Transferred to alice@example.test')
+    expect(buttons('Transfer Launch tracker')).toEqual([])
+    expect(checkbox('Select Launch tracker').getAttribute('aria-disabled')).toBe('true')
+  })
+
   it('lets any admin deny a pending transfer', async () => {
     const admin = await render(
       fakeAdmin([LAUNCH], [transferRequest()]), { userId: 'dave@example.test', superAdmin: false })

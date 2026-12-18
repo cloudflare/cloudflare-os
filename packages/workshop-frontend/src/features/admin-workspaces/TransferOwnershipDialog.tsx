@@ -19,8 +19,11 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
  * `onRequest` makes the requests and resolves once they are made, with what is wrong with the new
  * owner when that is why none could be: the dialog then stays open and says so beside the field.
  */
-export const TransferOwnershipDialog = ({ workspaces, superAdmin, onCancel, onRequest }: {
+export const TransferOwnershipDialog = ({ workspaces, heldFor, superAdmin, onCancel, onRequest }: {
   workspaces: AdminWorkspaceRecord[]
+  /** By workspace id, who an approved transfer already waits for, which this one's approval
+   * replaces. */
+  heldFor: Record<string, string>
   /** Whether the signed-in admin is a super admin, whose transfer needs nobody else. */
   superAdmin: boolean | undefined
   onCancel: () => void
@@ -93,6 +96,12 @@ export const TransferOwnershipDialog = ({ workspaces, superAdmin, onCancel, onRe
                   {owners.length > 1 && <span className="text-kumo-subtle"> · from {workspace.owner.name}</span>}
                 </span>
                 <span className="block font-mono text-xs text-kumo-subtle break-all">{workspace.id}</span>
+                {heldFor[workspace.id] !== undefined && (
+                  <span className="block text-sm text-kumo-warning break-words">
+                    {atOnce ? 'This replaces' : 'Once approved, this replaces'} the transfer waiting
+                    for {heldFor[workspace.id]} to open it.
+                  </span>
+                )}
               </li>
             ))}
           </ul>
