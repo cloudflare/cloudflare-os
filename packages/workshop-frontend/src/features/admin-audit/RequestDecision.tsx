@@ -28,7 +28,8 @@ type Decision = 'approve' | 'deny'
 /** What approving a transfer does that cannot be taken back, for whoever is about to approve it. */
 export const transferConsequences = (transfer: NonNullable<AdminContentRequest['transfer']>): string =>
   `${transfer.newOwner} becomes the owner at once, or once they open it and confirm their accounts. ` +
-  'Built-in connections and the admin connection are removed, so a gadget bound to one has to be bound again. ' +
+  'Built-in connections and the admin connection are removed: a gadget bound to one has to be bound again, ' +
+  'scheduled tasks and other automations on one have to be created again, and requests waiting on one are rejected. ' +
   'A transfer of it still waiting for another new owner to open it is replaced. ' +
   (transfer.keepPreviousOwner
     ? 'The previous owner stays as a collaborator who can edit.'

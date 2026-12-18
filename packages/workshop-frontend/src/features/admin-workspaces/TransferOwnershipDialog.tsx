@@ -19,8 +19,11 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
  * `onRequest` makes the requests and resolves once they are made, with what is wrong with the new
  * owner when that is why none could be: the dialog then stays open and says so beside the field.
  */
-export const TransferOwnershipDialog = ({ workspaces, heldFor, superAdmin, onCancel, onRequest }: {
+export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, superAdmin, onCancel, onRequest }: {
   workspaces: AdminWorkspaceRecord[]
+  /** What waits on these workspaces is not known now, as while it is read again or after that
+   * failed: nothing is asked for until it is, since `heldFor` may be missing someone. */
+  unconfirmed: boolean
   /** By workspace id, who an approved transfer already waits for, which this one's approval
    * replaces. */
   heldFor: Record<string, string>
@@ -52,7 +55,7 @@ export const TransferOwnershipDialog = ({ workspaces, heldFor, superAdmin, onCan
 
   const request = async () => {
     setSubmitted(true)
-    if (newOwner === '' || reasonError) return
+    if (newOwner === '' || reasonError || unconfirmed) return
     setBusy(true)
     try {
       setRefused(await onRequest({
@@ -155,7 +158,8 @@ export const TransferOwnershipDialog = ({ workspaces, heldFor, superAdmin, onCan
                 replaced. Built-in ones are removed and set up again from the new owner&rsquo;s
                 accounts when they open the workspace. The admin connection is removed too, and
                 only a new owner who is an admin can add it again. A gadget bound to either has to
-                be bound again.
+                be bound again, scheduled tasks and other automations that ran through either have
+                to be created again, and requests still waiting on either are rejected.
               </li>
               <li>
                 A workspace whose connections ask the new owner to choose an account changes hands
@@ -167,9 +171,15 @@ export const TransferOwnershipDialog = ({ workspaces, heldFor, superAdmin, onCan
             </ul>
           </section>
 
+          {unconfirmed && !busy && (
+            <p role="alert" className="text-sm text-kumo-danger">
+              Which transfers are waiting on these workspaces isn&rsquo;t known right now, so this
+              can&rsquo;t be asked for. Close this and try again once the list has loaded.
+            </p>
+          )}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" disabled={busy} onClick={onCancel}>Cancel</Button>
-            <Button type="submit" variant="primary" loading={busy}>
+            <Button type="submit" variant="primary" loading={busy} disabled={unconfirmed && !busy}>
               {atOnce ? 'Transfer' : 'Request transfer'}
             </Button>
           </div>

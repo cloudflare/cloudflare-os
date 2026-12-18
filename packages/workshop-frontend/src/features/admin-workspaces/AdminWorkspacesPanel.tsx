@@ -727,6 +727,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
             const recipient = requestsOf(workspace, requests).held?.transfer?.newOwner
             return recipient === undefined ? [] : [[workspace.id, recipient]]
           }))}
+          unconfirmed={!requestsReady || !listed}
           superAdmin={superAdmin}
           onCancel={() => setAsking(null)}
           onRequest={(request) => requestTransfers(asking, request)}

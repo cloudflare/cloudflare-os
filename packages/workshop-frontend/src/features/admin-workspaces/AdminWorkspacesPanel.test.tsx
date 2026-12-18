@@ -728,6 +728,43 @@ describe('AdminWorkspacesPanel', () => {
       .toContain('It replaces the transfer waiting for erin@example.test to open it.')
   })
 
+  it('asks for nothing from a dialog left open once what waits on its workspaces can no longer be read', async () => {
+    const admin = fakeAdmin([LAUNCH, STANDUP], [
+      transferRequest(),
+      transferRequest({
+        id: 'request-2', workspaceId: STANDUP.id, state: 'approved',
+        transfer: { newOwner: 'erin@example.test', keepPreviousOwner: true, completed: false },
+      }),
+    ])
+    let answer!: (request: AdminContentRequest) => void
+    admin.approveOwnershipTransfer.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    await render(admin)
+    await click(button(APPROVE))
+    await click(button('Transfer Standup notes'))
+    expect(document.body.querySelector('[role="dialog"]')?.textContent)
+      .toContain('This replaces the transfer waiting for erin@example.test to open it.')
+
+    // The approval settles, and the requests cannot be read again: the warning is gone with them.
+    admin.listContentAccessRequests.mockRejectedValue(new Error('requests down'))
+    await act(async () => answer(transferRequest({
+      state: 'approved', transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true, completed: false },
+    })))
+    const dialog = document.body.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain('can’t be asked for')
+    await type(field('New owner'), 'bob@example.test')
+    await type(field<HTMLTextAreaElement>('Reason'), 'Its owner moved teams')
+    expect(button('Transfer').disabled).toBe(true)
+    await act(async () => { dialog?.querySelector('form')?.requestSubmit() })
+    expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
+  })
+
+  it('says, before a transfer is asked for, that automations on removed connections go', async () => {
+    await render(fakeAdmin([LAUNCH]))
+    await click(button('Transfer Launch tracker'))
+    expect(document.body.querySelector('[role="dialog"]')?.textContent)
+      .toContain('scheduled tasks and other automations that ran through either have to be created again')
+  })
+
   it('lets any admin deny a pending transfer', async () => {
     const admin = await render(
       fakeAdmin([LAUNCH], [transferRequest()]), { userId: 'dave@example.test', superAdmin: false })
