@@ -67,6 +67,31 @@ it('reads Markdown in a past version that is compared, not only its change', asy
   await vi.waitFor(() => expect(read()).toBe('new'))
 })
 
+const past = (comparing: string) => ({ history: { commits: { status: 'ready' as const, commits: [{ id: 'c1', summary: 'Plan' }, { id: 'c2', summary: 'Start' }] }, comparing, onCompare: () => {} } })
+
+it('reads Markdown in a past version at once, while what it was is still on its way', async () => {
+  render('modified', { ...past('c1'), before: { status: 'loading' } })
+  await vi.waitFor(() => expect(choices().length).toBe(3))
+  expect(read()).toBeUndefined()
+  choose('Preview')
+  await vi.waitFor(() => expect(read()).toBe('new'))
+})
+
+it('offers no change to show where what it was can’t be had', async () => {
+  render('modified', { before: undefined })
+  await vi.waitFor(() => expect(read()).toBe('new'))
+  expect(choices().map((each) => each.textContent)).toEqual(['Preview', 'Code'])
+})
+
+it('opens each past version as its change, whatever the last one was read as', async () => {
+  render('modified', past('c1'))
+  await vi.waitFor(() => expect(chosen()).toBe('Changes'))
+  choose('Preview')
+  await vi.waitFor(() => expect(read()).toBe('new'))
+  render('modified', past('c2'))
+  await vi.waitFor(() => expect(chosen()).toBe('Changes'))
+})
+
 it('shows a file that is not text as what it is, even as a change, and saves it from its menu', async () => {
   const onDownload = vi.fn<() => void>()
   const picture = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>')}`

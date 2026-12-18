@@ -265,14 +265,15 @@ export const CodeBrowser = ({
   const [status, setStatus] = useState<CodeEditorStatus>()
   const [copied, setCopied] = useState<'copied' | 'failed'>()
   const [source, setSource] = useState(false)
+  const comparing = history?.comparing
   // A file that changed is shown as its change, typed in or not, in one column, until it is asked
-  // for whole or in two, for as long as it is shown.
-  const [view, setView] = useState<{ path: string; whole: boolean; columns: 1 | 2 }>()
-  const viewed = view?.path === shown ? view : undefined
+  // for whole or in two, for as long as it is shown in that version.
+  const [view, setView] = useState<{ path: string; comparing?: string; whole: boolean; columns: 1 | 2 }>()
+  const viewed = view?.path === shown && view?.comparing === comparing ? view : undefined
   const whole = viewed?.whole ?? false
   const columns = viewed?.columns ?? 1
-  const setWhole = (next: boolean) => shown !== undefined && setView({ path: shown, whole: next, columns })
-  const setColumns = (next: 1 | 2) => shown !== undefined && setView({ path: shown, whole, columns: next })
+  const setWhole = (next: boolean) => shown !== undefined && setView({ path: shown, comparing, whole: next, columns })
+  const setColumns = (next: 1 | 2) => shown !== undefined && setView({ path: shown, comparing, whole, columns: next })
   const editor = useRef<CodeEditorHandle>(null)
   const root = useRef<HTMLDivElement>(null)
 
@@ -281,20 +282,22 @@ export const CodeBrowser = ({
     const timer = setTimeout(() => setCopied(undefined), SHOWN_FOR)
     return () => clearTimeout(timer)
   }, [copied])
-  // Each file starts as it reads; its source is a click away.
+  // Each file starts as it reads, in each version; its source is a click away.
   useEffect(() => {
     setSource(false)
-  }, [shown])
+  }, [shown, comparing])
 
-  const comparing = history?.comparing
   const commits = history?.commits.status === 'ready' ? history.commits.commits : []
   const compared = comparing ? commits.find(({ id }) => id === comparing) : undefined
   // Markdown is read, its source a click away, and its change one more where it was changed; one
   // that was added has no change to show but its source.
   const readable = language === 'markdown' && shownFile?.change !== 'removed'
-  const markdownChange = readable && shownFile?.change === 'modified'
-  const asDiff = (readable ? markdownChange && !whole : comparing !== undefined || !whole)
-    && shownFile?.change !== undefined && before?.status === 'text' && file.status === 'text'
+  // Its change is a choice only where what it was can be had.
+  const markdownChange = readable && shownFile?.change === 'modified' && before !== undefined
+  const wantsDiff = (readable ? markdownChange && !whole : comparing !== undefined || !whole) && shownFile?.change !== undefined
+  const asDiff = wantsDiff && before?.status === 'text' && file.status === 'text'
+  // A past version opens as its change, so it waits for what it was rather than showing it whole first.
+  const awaitsBefore = comparing !== undefined && wantsDiff && before?.status === 'loading'
   // What changed, apart from the rest, where it is not a past version that is compared.
   const changed = comparing === undefined ? list.filter(({ change }) => change !== undefined) : []
   const markdown = language === 'markdown' && !asDiff && file.status === 'text'
@@ -592,7 +595,7 @@ export const CodeBrowser = ({
           </header>
 
           <div className="relative min-h-0 flex-1">
-            {file.status === 'text' && (asDiff || !comparing || before?.status !== 'loading') ? (
+            {file.status === 'text' && !awaitsBefore ? (
               showMarkdown ? (
                 <div key={shown} className="appears h-full overflow-y-auto">
                   <div className="mx-auto max-w-3xl px-8 py-7 text-base text-kumo-default">
