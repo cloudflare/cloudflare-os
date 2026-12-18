@@ -149,7 +149,7 @@ export function deriveSpawnedAgentOutcome(
   const isDelegatedWorker = context?.delegation !== undefined;
   let lastSequence = 0;
   let repliesReverse: string[] = [];
-  let lastReplySeq = 0;
+  let lastReplySeq = -1;
   let terminalError: { message: string; code?: string } | undefined;
   let sawNewerSuccess = false;
 
@@ -170,9 +170,15 @@ export function deriveSpawnedAgentOutcome(
         terminalError = { message: msg.message, code: msg.code };
       }
     } else if (msg.type === "agentNudge") {
-      // On delegated workers, human Retry freezes humanTakeoverOutcome before writing a nudge,
-      // so any nudge reached here is an approval resumption that must preserve earlier findings.
-      if (!isDelegatedWorker && (sawNewerSuccess || terminalError !== undefined)) break;
+      // When lastAutomatedTaskSeq is recorded (all post-upgrade spawner tasks and delegated
+      // workers), taskStartSeq already bounds the scan and human Retry freezes
+      // humanTakeoverOutcome beforehand, so an approval-resumption nudge must not drop an
+      // earlier partial reply from the same task.
+      if (!isDelegatedWorker && context?.lastAutomatedTaskSeq === undefined &&
+          (sawNewerSuccess || terminalError !== undefined)) {
+        break;
+      }
+
     } else if (context?.lastAutomatedTaskSeq === undefined && !isDelegatedWorker && (
         msg.type === "agentCallback" ||
         (msg.type === "message" && !msg.steered && msg.author.type === "gadget"))) {

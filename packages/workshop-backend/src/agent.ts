@@ -1214,7 +1214,8 @@ The specific task is described in the first message in this chat. That message i
 // declarations verbatim.
 function formatCallableAgentPrompt({types, mainType}: SpawnCallableOptions): string {
   return `
-The Gadget expects you to implement the TypeScript interface \`${mainType}\`, declared below. Each time it calls a method of \`${mainType}\`, you will receive the call as a message, and the parameters to the call will be placed into your \`env\` for use in \`executeCode\`, under the name given in that message. Complete the task as described in the interface's doc comments. Calls return nothing to the caller: the only effect you have is through the capabilities available to you, including any RPC stubs passed as parameters. Any message in this chat that is not such a call is directly from a human user making additional requests regarding the task.
+The Gadget expects you to implement the TypeScript interface \`${mainType}\`, declared below. Each time it calls a method of \`${mainType}\`, you will receive the call as a message, and the parameters to the call will be placed into your \`env\` for use in \`executeCode\`, under the name given in that message. Complete the task as described in the interface's doc comments. Calls return nothing to the caller: the only effect you have is through the capabilities available to you, including any RPC stubs passed as parameters. Messages prefixed with \`[Message from <label>]:\` are automated text messages (for example from \`SpawnedAgent.sendMessage()\`). Any other message in this chat that is not a method call is directly from a human user making additional requests regarding the task.
+
 
 \`\`\`ts
 ${types.trim()}

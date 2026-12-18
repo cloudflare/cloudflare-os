@@ -1294,6 +1294,122 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
         impl.ownerId = savedOwner;
       }
 
+      // Stopping a chat that only has a queued kind:"text" task (during idle-wake lookup) must
+      // stamp stoppedAtSeq so getOutcome() reports "stopped" instead of "idle".
+      const queuedStopChatId = 88;
+      const queuedStopTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: queuedStopChatId, title: "Queued Text Lane",
+        created: queuedStopTs, lastActive: queuedStopTs,
+      });
+      impl.storage.chatContext.put({
+        chatId: queuedStopChatId,
+        spawnerConfig: {
+          spawnerId: 11, spawnerName: "Queued", creatorUserId: impl.ownerId!, modelId: "m",
+          bindings: {},
+        },
+        lastAutomatedTaskSeq: 1,
+        bindings: {},
+      });
+      impl.storage.chats.put({
+        chatId: queuedStopChatId, sequence: impl.nextChatSequence(queuedStopChatId),
+        timestamp: impl.getChatTimestamp(), author: { type: "agent", id: "a", name: "Bot" },
+        type: "message", message: "Previous finished reply.",
+      });
+      const queuedCallId = impl.storage.nextAgentCallId.get();
+      impl.storage.pendingAgentCalls.put({
+        kind: "text", chatId: queuedStopChatId, callId: queuedCallId,
+        text: "Next task waiting on model lookup", senderKind: "gadget", senderLabel: "App",
+        initiatorUserId: impl.ownerId!, initiatorModelId: "m",
+      });
+      impl.storage.nextAgentCallId.put(queuedCallId + 1);
+      expect(impl.getSpawnedAgentOutcome(queuedStopChatId).outcome).toEqual({ status: "running" });
+      impl.cancelAgent(queuedStopChatId);
+      expect(impl.getSpawnedAgentOutcome(queuedStopChatId).outcome).toEqual({
+        status: "stopped",
+      });
+
+      // Fresh empty callable chat (sequence 0, no messages): cancelling its first queued text task
+      // must return "stopped" (not "idle"), and a subsequent failing task must supersede stoppedAtSeq.
+      const emptyCallableId = 90;
+      const emptyTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: emptyCallableId, title: "Empty Callable", created: emptyTs, lastActive: emptyTs,
+        spawnerName: "Triage",
+      });
+      impl.storage.chatContext.put({
+        chatId: emptyCallableId,
+        spawnerConfig: { modelId: null, creatorUserId: impl.ownerId! },
+      });
+      impl.storage.pendingAgentCalls.put({
+        chatId: emptyCallableId, callId: 1, kind: "text",
+        senderKind: "gadget", senderLabel: "Triage", text: "First queued task",
+        initiatorUserId: impl.ownerId!, initiatorModelId: null,
+      });
+      impl.cancelAgent(emptyCallableId);
+      expect(impl.getSpawnedAgentOutcome(emptyCallableId).outcome).toEqual({ status: "stopped" });
+
+      // Subsequent automated task clears stoppedAtSeq; if it fails without a reply, status is "failed".
+      impl.storage.chats.put({
+        chatId: emptyCallableId, sequence: impl.nextChatSequence(emptyCallableId),
+        timestamp: impl.getChatTimestamp(), author: { type: "gadget", id: USER.id, name: "Triage" },
+        type: "message", message: "Second task", fromAgent: { label: "Triage" },
+      });
+      impl.storage.chats.put({
+        chatId: emptyCallableId, sequence: impl.nextChatSequence(emptyCallableId),
+        timestamp: impl.getChatTimestamp(), author: AGENT,
+        type: "error", message: "Second task failed",
+      });
+      const { stoppedAtSeq: _oldStop, ...emptyRest } = impl.storage.chatContext.get(emptyCallableId)!;
+      impl.storage.chatContext.put({ ...emptyRest, lastAutomatedTaskSeq: 0 });
+      expect(impl.getSpawnedAgentOutcome(emptyCallableId).outcome).toEqual({
+        status: "failed", error: "Second task failed",
+      });
+
+      // A Gadget spawner task with lastAutomatedTaskSeq must keep its earlier partial reply
+      // across an approval-resumption agentNudge when the resumed request later fails.
+      const approvalFailChatId = 89;
+      const approvalFailTs = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: approvalFailChatId, title: "Approval Resume Fail",
+        created: approvalFailTs, lastActive: approvalFailTs,
+      });
+      const firstCbSeq = impl.nextChatSequence(approvalFailChatId);
+      impl.storage.chatContext.put({
+        chatId: approvalFailChatId,
+        spawnerConfig: {
+          spawnerId: 12, spawnerName: "ApproveFail", creatorUserId: impl.ownerId!, modelId: "m",
+          bindings: {},
+        },
+        lastAutomatedTaskSeq: firstCbSeq,
+        bindings: {},
+      });
+      impl.storage.chats.put({
+        chatId: approvalFailChatId, sequence: firstCbSeq,
+        timestamp: impl.getChatTimestamp(), author: { type: "gadget", id: "g", name: "App" },
+        type: "agentCallback", methodName: "run", bindingName: "run_ARGS", argsSummary: "{}",
+      });
+      impl.storage.chats.put({
+        chatId: approvalFailChatId, sequence: impl.nextChatSequence(approvalFailChatId),
+        timestamp: impl.getChatTimestamp(), author: { type: "agent", id: "a", name: "Bot" },
+        type: "message", message: "Partial reply before approval pause.",
+      });
+      impl.storage.chats.put({
+        chatId: approvalFailChatId, sequence: impl.nextChatSequence(approvalFailChatId),
+        timestamp: impl.getChatTimestamp(), author: { type: "agent", id: "a", name: "Bot" },
+        type: "agentNudge",
+      });
+      impl.storage.chats.put({
+        chatId: approvalFailChatId, sequence: impl.nextChatSequence(approvalFailChatId),
+        timestamp: impl.getChatTimestamp(), author: { type: "agent", id: "a", name: "Bot" },
+        type: "error", message: "Upstream failed after approval.",
+      });
+      expect(impl.getSpawnedAgentOutcome(approvalFailChatId).outcome).toEqual({
+        status: "failed",
+        error: "Upstream failed after approval.",
+        lastReply: "Partial reply before approval pause.",
+      });
+
       // Deleting an individual child lane removes its stale entry from parent's pendingSpawnedTasks.
       await fakeDelClient.deleteChat(fencedSib1Id);
       expect(impl.storage.chatMeta.get(fencedSib1Id)).toBeUndefined();

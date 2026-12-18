@@ -2988,6 +2988,15 @@ class OverseerImpl implements AgentHooks {
   #subagentWaitListeners = new Map<number, Set<() => void>>();
   #delegatedRetryTimers = new Map<number, ReturnType<typeof setTimeout>>();
   #delegatedDrainAttempts = new Map<number, number>();
+  #deferredChatEvents: Array<() => void> | null = null;
+
+  deliverOrDeferChatEvent(deliver: () => void): void {
+    if (this.#deferredChatEvents !== null) {
+      this.#deferredChatEvents.push(deliver);
+    } else {
+      deliver();
+    }
+  }
 
   notifySubagentWaiters(chatId: number): void {
     this.#notifySubagentWaiters(chatId);
@@ -5298,6 +5307,7 @@ class OverseerImpl implements AgentHooks {
     let stagedBatch = this.#stagedDelegations.get(chatId);
     this.#stagedDelegations.delete(chatId);
 
+    this.#deferredChatEvents = [];
     try {
       let wroteChanges = this.storage.transaction(() => {
         let fresh = this.storage.chatMeta.get(chatId);
@@ -5681,6 +5691,11 @@ class OverseerImpl implements AgentHooks {
         return written !== undefined;
       });
 
+      let deferredEvents = this.#deferredChatEvents;
+      this.#deferredChatEvents = null;
+      if (deferredEvents) {
+        for (let deliver of deferredEvents) deliver();
+      }
       if (claimedChildren.length > 0 || peerSendTargets.size > 0) {
         this.#updateAlarm();
         this.#notifySubagentWaiters(chatId);
@@ -5697,6 +5712,7 @@ class OverseerImpl implements AgentHooks {
       }
       return wroteChanges;
     } catch (err) {
+      this.#deferredChatEvents = null;
       // The transaction rolled the rows back, but the append path already advanced the
       // in-memory caches to reflect them; drop both so later reads rebuild from storage.
       this.#chatContentCache.delete(chatId);
@@ -11299,7 +11315,7 @@ class OverseerImpl implements AgentHooks {
     if (hadActiveOrPausedTurn || hadPendingCalls) {
       this.#closeDelegatedChat(chatId);
     }
-    this.#discardPendingTextCalls(chatId);
+    let discardedTextCount = this.#discardPendingTextCalls(chatId);
     if (!options?.preserveQueuedSteers && meta?.queuedSteers) {
       delete meta.queuedSteers;
       meta.lastActive = this.getChatTimestamp();
@@ -11314,9 +11330,9 @@ class OverseerImpl implements AgentHooks {
     // request arrives as its own prompt.
     let author = this.storage.chatMeta.get(chatId)?.activeAgent ?? this.#decisionWait(chatId)?.agent;
     if (author) this.addChatMessages(chatId, author, [{type: "agentNudge"}]);
-    // Record an explicit stop boundary on spawned chats so getOutcome() reports "stopped" even
-    // when stopping a Gadget spawner run paused on a decision (where no error row is written).
-    if (hadActiveOrPausedTurn) {
+    // Record an explicit stop boundary on spawned chats so getOutcome() reports "stopped" when
+    // stopping an active, decision-paused, or queued-text task (without marking preserved RPCs).
+    if (hadActiveOrPausedTurn || discardedTextCount > 0) {
       let agentCtx = this.storage.chatContext.get(chatId);
       if (agentCtx && (agentCtx.spawnerConfig || agentCtx.delegation)) {
         let stopBoundary = author
@@ -12111,16 +12127,17 @@ class OverseerImpl implements AgentHooks {
     return !this.isPreparingChatMessage(chatId) && this.hasDurablyRecoverablePendingCalls(chatId);
   }
 
-  #discardPendingTextCalls(chatId: number): void {
-    let changed = false;
+  #discardPendingTextCalls(chatId: number): number {
+    let discarded = 0;
     for (let record of this.storage.pendingAgentCalls.list({prefix: chatKeyPrefix(chatId)})) {
       if (isTextPendingCall(record)) {
         this.storage.pendingAgentCalls.deleteRecord(record);
-        changed = true;
+        discarded++;
       }
     }
 
-    if (changed) this.#updateAlarm();
+    if (discarded > 0) this.#updateAlarm();
+    return discarded;
   }
 
   // Drain every chat that has runnable pending calls (a running or paused turn drains its own
@@ -12314,8 +12331,9 @@ class OverseerImpl implements AgentHooks {
       let nextTaskSeq = ctx.delegation !== undefined && ctx.lastAutomatedTaskSeq !== undefined
           ? ctx.lastAutomatedTaskSeq
           : latestSeq;
+      let { stoppedAtSeq: _clearedStop, ...restCtx } = ctx;
       this.storage.chatContext.put({
-        ...ctx,
+        ...restCtx,
         lastAutomatedTaskSeq: nextTaskSeq,
         ...(legacyTakeover !== undefined ? { humanTakeoverOutcome: legacyTakeover } : {}),
       });
@@ -18621,19 +18639,26 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let impl = this.impl;
     let metaSubscriber = {
       add(record: AiChatMetadata) {
-        subscriber.metadata(impl.chatMetaForClient(record)).catch(unsubscribe);
+        impl.deliverOrDeferChatEvent(() => {
+          subscriber.metadata(impl.chatMetaForClient(record)).catch(unsubscribe);
+        });
       },
       update(oldRecord: AiChatMetadata, newRecord: AiChatMetadata): void {
-        subscriber.metadata(impl.chatMetaForClient(newRecord)).catch(unsubscribe);
+        impl.deliverOrDeferChatEvent(() => {
+          subscriber.metadata(impl.chatMetaForClient(newRecord)).catch(unsubscribe);
+        });
       },
       remove(record: AiChatMetadata): void {
         subscriber.deleted(record.id);
       }
     }
 
+
     let self = this;
     function deliverMessage(record: AiChatMessage) {
-      subscriber.message(chatMessageForClient(self.impl, record)).catch(unsubscribe);
+      impl.deliverOrDeferChatEvent(() => {
+        subscriber.message(chatMessageForClient(self.impl, record)).catch(unsubscribe);
+      });
     }
 
     let msgSubscriber = {
