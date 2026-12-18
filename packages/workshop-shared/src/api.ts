@@ -3944,8 +3944,9 @@ export interface AdminApi {
    *
    *     Nothing outside the workspace goes back with it. What an action already did at a service
    *     stays done, and one that was pending at `to` and applied since is pending again. A hook
-   *     that was on at `to` and turned off since is on again in the workspace, though its
-   *     service no longer fires it until it is turned off and on. A blueprint published since
+   *     turned on since `to` is turned off first, so that its service stops firing it. One that
+   *     was on at `to` and turned off since is on again in the workspace, though its service
+   *     no longer fires it until it is turned off and on. A blueprint published since
    *     stays published. What its owner's account lists of the workspace (its title, outputs
    *     and hooks) keeps its newer value until that part next changes. The ids of chats,
    *     gadgets, connections, actions and hooks made since are given out again, so a record

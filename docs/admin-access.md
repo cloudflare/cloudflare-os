@@ -934,6 +934,12 @@ restore:
   it back. So is an instant less than a minute old, at which there is nothing to restore. A
   workspace that does not record when it was made is refused until it does: the directory feed
   records it when the workspace is next opened or used (see [Feeds](#feeds)).
+- **It leaves no hook firing that it turns off.** A hook turned on since `to` is off, or gone, in
+  what is restored, while its service would go on firing it and counting it against its quotas
+  (a recurring task keeps its schedule), with nothing left in the workspace to turn it off by.
+  Each hook that is on and was last turned on later than a minute before `to` is turned off
+  first, as a member would turn it off (`disableHook()`), and the rollback is refused while one
+  cannot be.
 - **It brings back no grant.** A rollback puts each grant the workspace stores back as it stood
   at the instant restored: one revoked since comes back unrevoked, and nothing the workspace
   stores can say so, after one rollback or after several (a second, into a stretch the first
@@ -959,12 +965,14 @@ restore:
   reads as read, and a muted chat is unmuted. Each call is bounded as fan-out's are, and the
   rollback is refused while an account does not take it.
 
-The platform resolves the instant before any account is told, so that one it cannot restore
-changes nothing, and the restore is asked for last. All of it, through the restart, is one
-critical section (`blockConcurrencyWhile()`): no other event is delivered to the workspace's
-object between the checks and the restart, so nothing a member does through it meanwhile is
-answered and then undone, a grant's ending least of all. A gadget's or a connection's facet
-takes its own events, and what it writes meanwhile is lost with everything else since `to`.
+The platform resolves the instant before anything is changed, so that one it cannot restore
+changes nothing, and the restore is asked for last. From the accounts through the restart it is
+one critical section (`blockConcurrencyWhile()`): no other event is delivered to the workspace's
+object between them, so nothing a member does through it meanwhile is answered and then undone.
+The hooks are turned off before it, since a hook's service is reached through a stub that
+restores through the workspace's object, which a critical section would hold off for good. A
+gadget's or a connection's facet takes its own events, and what it writes meanwhile is lost with
+everything else since `to`.
 
 **What does not go back.** Only the workspace's own object is restored:
 
@@ -982,16 +990,19 @@ takes its own events, and what it writes meanwhile is lost with everything else 
 - **Ids are given out again.** The ids of chats, gadgets, connections, actions and hooks made
   since `to` are the next ones the restored workspace assigns. A record kept elsewhere that
   names one (a feedback report's context, an earlier audit record's `chatId`, a `stopAgent`
-  waiting for approval in an admin's own workspace) may come to name another. A hook's id is
-  also what a service fires it by, through an initiator the service keeps, so each hook is
-  bound with a random identity that its initiator carries (`BoundHookRecord.binding`):
-  `startHook()` refuses an initiator made for a hook that is gone, whichever hook has taken its
-  id. Other capabilities that name a gadget, a connection or a chat by its id and are held
-  outside the workspace are not fenced this way.
+  waiting for approval in an admin's own workspace) may come to name another. Two kinds of
+  handle that are kept outside the workspace and name a thing by its id carry an identity given
+  when the thing was made, and reach nothing else that takes the id: the initiator a service
+  fires a hook through (`BoundHookRecord.binding`, checked by `startHook()`) and a worktree's
+  replica handle (`WorktreeRecord.identity`, checked when it is restored). A stub that names a
+  gadget, a connection or an agent's chat by its id alone is not fenced this way. A gadget's
+  worker is loaded under a key that names the workspace's instance, which a rollback replaces,
+  so no worker loaded for a revision that is gone answers for one that takes its number.
 - **A hook's registration at its service.** Turning a hook off or removing it tells its service,
   which no rollback reaches. A hook that was on at `to` and turned off since is on again in the
   workspace's records while its service no longer fires it, and turning it on is a no-op for a
-  hook already on: it fires again once it is turned off and then on.
+  hook already on: it fires again once it is turned off and then on. The other way round is
+  settled before the restore (see above).
 - **A blueprint published since stays published**, with no record in the workspace to unpublish
   it from; one unpublished since is published in the workspace's records only.
 - **Records of a grant given since.** The request a super admin approved and the feedback report
@@ -1027,10 +1038,11 @@ appended keeps its record and runs nothing (see [Run](#run)). A write cut short 
 midway) leaves its record and may have changed the workspace in part: a restart aborts the
 workspace about 100 ms after it answers, and an operation can throw partway. A rollback refused
 by its bounds (`rollbackOutOfRange`), or by the platform for an instant it cannot restore, has
-changed nothing. One refused because an account did not take a call, or because the platform
-refused the restore itself, has asked for no restore, and may have cleared what the accounts it
-reached held of the workspace's chats and recorded the rollback in the owner's, after which the
-grants the workspace stores no longer count. Once the restore is asked for it happens at the
+changed nothing. One refused later has asked for no restore, and may have turned off hooks that
+were turned on since `to`, which then show as off; if it was refused because an account did not
+take a call, or because the platform refused the restore itself, it may also have cleared what
+the accounts it reached held of the workspace's chats and recorded the rollback in the owner's,
+after which the grants the workspace stores no longer count. Once the restore is asked for it happens at the
 workspace's next start, whatever becomes of the restart.
 
 ## Through an agent
@@ -1764,16 +1776,18 @@ Writes add these, in the same directory:
   nothing, each action running its one operation, a stop that keeps the queued messages and reads
   as any stop, the record before the effect, a workspace deleted while its write runs, and an
   action log that gains no entry and tells its sessions of none. A rollback's order (the instant
-  resolved, the owner's account recording it and each account told to forget, the restore asked
-  for, the restart), its bounds with the minute's margin, a super admin's alone and never the
+  resolved, the hooks turned on since turned off, the owner's account recording it and each
+  account told to forget, the restore asked for, the restart), its bounds with the minute's
+  margin, a super admin's alone and never the
   admin connection's, and a call sent mid-rollback that is delivered only after the restart,
   with the platform's calls replaced: a local runtime keeps no history, so no test restores a
   workspace. The grants a content read may run under: none from before the last rollback, one
-  renewed since, and none while the owner's account cannot say.
+  renewed since, none ended while the owner's account was asked, and none while it cannot say.
 - `admin-grants.test.ts` also covers `adminGrantRenewedAt()`; `unread-state.test.ts`, an account
   that tracks a deleted chat afresh once it has forgotten the workspace's chats, and one that
   records a rollback of a workspace it owns alone; `overseer-hooks.test.ts`, an initiator
-  refused a hook that has taken its hook's id.
+  refused a hook that has taken its hook's id; `worktree-replica.test.ts`, a replica handle
+  refused a worktree that has taken its worktree's id.
 - `admin-api-impl.test.ts` also covers `AdminApiImpl.writeWorkspace()`: the checks before anything
   is touched, what the workspace is handed, and a missing workspace dropped from the directory.
 - `admin-audit.test.ts` also covers write records in the log's listing, filters and statistics,

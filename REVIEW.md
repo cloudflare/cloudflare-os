@@ -93,12 +93,15 @@ through logs and errors, then everything else.
   `ROLLBACK_MARGIN_MS` of the workspace's creation or of now, and after the owner's account has
   recorded it (`UserDurableObject.recordWorkspaceRollback()`). A content call runs under a stored
   grant only through `usableAdminGrants()`, which counts none given or last renewed before the
-  workspace was last rolled back and none while the owner's account cannot say;
-  `UserDurableObject.workspaceRolledBackAt()` is reached only from there. A hook's initiator
-  carries the identity its hook was bound with, which `startHook()` checks. Flag a second caller;
-  a rollback any admin or the admin connection can make; a restore asked for before those steps
-  or outside the critical section; a content path that takes a stored grant from
-  `liveAdminGrants()`; and a `startHook()` that goes by a hook's id alone.
+  workspace was last rolled back, none ended while the account was asked and none while it
+  cannot say; `UserDurableObject.workspaceRolledBackAt()` is reached only from there. Before the
+  critical section it turns off every hook turned on since the instant. A hook's initiator and a
+  worktree's replica handle each carry the identity their hook or worktree was made with, which
+  `startHook()` and `restore()` check, and a gadget's worker is loaded under a key that names the
+  instance. Flag a second caller; a rollback any admin or the admin connection can make; a
+  restore asked for before those steps or outside the critical section; a content path that
+  takes a stored grant from `liveAdminGrants()`; a `startHook()` or a replica handle that goes by
+  an id alone; and a loader key a rollback can repeat.
 - `OverseerDurableObject.grantAdminContent()` stays reachable only over the Durable Object binding
   and is called only by `AdminApiImpl.approveContentAccess()`, after `AdminSettings` has claimed a
   pending content access request for a super admin (`isSuperAdmin()`). It checks again, in its own

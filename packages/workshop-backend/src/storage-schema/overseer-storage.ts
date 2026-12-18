@@ -323,6 +323,14 @@ export type WorktreeRecord = {
   created: Date;
 
   /**
+   * A random identity given when the worktree is made, which a WorktreeReplicator handle to it
+   * carries (see OverseerImpl.getWorktreeReplicator()). An id is not enough to name a worktree
+   * for good: a rollback gives the ids of the workpieces it discards out again. Absent on a
+   * worktree made before worktrees had one, whose handles carry none either.
+   */
+  identity?: string;
+
+  /**
    * The chat this worktree belongs to. Permanent (never cleared): this is what keeps the
    * worktree chat-private for its whole life, independent of the `pending` lifecycle below --
    * acceptance makes the *record* permanent, not the worktree visible elsewhere. The worktree is

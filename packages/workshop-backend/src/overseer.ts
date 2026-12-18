@@ -939,6 +939,27 @@ function stampBindHookAction(storage: OverseerStorage, actionId: number, enabled
   storage.actions.put(actionRecord);
 }
 
+// Disable a bound hook at its service and here, updating its action-log record to match.
+async function disableBoundHook(
+    impl: Pick<OverseerImpl, "storage" | "sessionWatchers">, id: number): Promise<void> {
+  let record = impl.storage.boundHooks.get(id);
+  if (!record) throw new Error("Invalid hook ID.");
+
+  if (record.enabled) {
+    await record.controller.disable();
+
+    // Re-read after the await: a deleteHook/removeGatekeeper landing while disable() was in
+    // flight already reached the goal state (no hook), and putting the captured record back
+    // would resurrect it as a zombie -- deleting the record must stay the authoritative kill.
+    let current = impl.storage.boundHooks.get(id);
+    if (!current) return;
+    current.enabled = false;
+    impl.storage.boundHooks.put(current);
+    impl.sessionWatchers.end(`hook:${id}`);
+    stampBindHookAction(impl.storage, current.actionId, false);
+  }
+}
+
 // Validates a client-supplied commit oid before it reaches the git store.
 function validateOid(oid: string): string {
   if (!/^[0-9a-f]{40}$/.test(oid)) {
@@ -3090,6 +3111,7 @@ class OverseerImpl implements AgentHooks {
       id: this.allocateWorkpieceId(),
       title,
       created: new Date(),
+      identity: crypto.randomUUID(),
       chatId,
       baseCommit,
       headCommit: baseCommit,
@@ -3569,6 +3591,12 @@ class OverseerImpl implements AgentHooks {
       }
     }
     this.#deleteBindingEdges(edge => edge.pending?.chatId === chatId);
+  }
+
+  // What a rollback does first to a hook it would leave on at its service alone (see
+  // scheduleRollback()): a member's disableHook().
+  disableHook(id: number): Promise<void> {
+    return disableBoundHook(this, id);
   }
 
   // Disable (if needed) and delete a bound hook, updating its action-log record to match.
@@ -6640,7 +6668,12 @@ class OverseerImpl implements AgentHooks {
       codeVersion += `.${chatId}.${sequence}`;
     }
 
-    return this.env.LOADER.get(`${this.ctx.id}.${codeVersion}.${gadgetId}`, async () => {
+    // The loader keeps a worker under its key for as long as it likes, and a rollback puts the
+    // code version and the chats' sequences back, so the next edit would take the key of a
+    // revision that is gone, and run that revision's code and bindings. Keyed by this instance
+    // too, which a rollback always replaces, no load is ever answered from before one.
+    let key = `${this.ctx.id}.${this.streamGeneration}.${codeVersion}.${gadgetId}`;
+    return this.env.LOADER.get(key, async () => {
       // The snapshot meta above serves the as-of-`sequence` doc build; this re-read only keeps
       // the old fail-on-deleted-chat behavior (don't cache a load for a chat deleted mid-load).
       if (chatId !== undefined) this.getChatMetaOrThrow(chatId);
@@ -8762,6 +8795,7 @@ class OverseerImpl implements AgentHooks {
       id: this.allocateWorkpieceId(),
       title: "Attachments",
       created: new Date(),
+      identity: crypto.randomUUID(),
       chatId,
       baseCommit: prepared.commitId,
       headCommit: prepared.commitId,
@@ -9119,9 +9153,8 @@ class OverseerImpl implements AgentHooks {
    * nothing.
    */
   async usableAdminGrants(ownerOnly = false): Promise<AdminAccessGrant[]> {
-    let live = this.liveAdminGrants(ownerOnly);
     let ownerId = this.ownerId;
-    if (live.length === 0 || !ownerId) return [];
+    if (this.liveAdminGrants(ownerOnly).length === 0 || !ownerId) return [];
     let id = this.ctx.id.toString();
     // A raw stub rather than ownerUserDo(), since an admin's read must never restart the
     // workspace.
@@ -9130,7 +9163,12 @@ class OverseerImpl implements AgentHooks {
         this.logger).then(at => at?.getTime() ?? 0);
     try {
       let rolledBackAt = await asked;
-      return live.filter(grant => adminGrantRenewedAt(grant) > rolledBackAt);
+      // An answer about another owner's workspace, or from before a rollback was recorded, is
+      // none: the next call asks again.
+      if (this.ownerId !== ownerId || this.#rolledBackAt !== asked) return [];
+      // Read now rather than before the question: a grant ended while it was asked is not live.
+      return this.liveAdminGrants(ownerOnly)
+          .filter(grant => adminGrantRenewedAt(grant) > rolledBackAt);
     } catch (err) {
       // Asked again by the next call.
       if (this.#rolledBackAt === asked) this.#rolledBackAt = undefined;
@@ -9860,6 +9898,10 @@ class OverseerImpl implements AgentHooks {
   // - It must stay able to be undone, which takes a workspace applyAdminWrite() still finds: an
   //   instant before this one was made, in an earlier life of its id included, is refused. So is
   //   one that has not passed, at which there is nothing to restore.
+  // - It must leave no hook firing that it turns off. A hook turned on since `to` is off, or
+  //   gone, in what is restored, while its service would go on firing it and counting it
+  //   against its quotas, with nothing left here to turn it off by. Each is turned off first,
+  //   as a member would turn it off.
   // - It must bring back no grant. One revoked since the instant restored comes back unrevoked,
   //   and nothing stored here can say so, after one rollback or several. So the owner's account
   //   records the rollback where none reaches, and no grant stored before it lets content be
@@ -9870,29 +9912,36 @@ class OverseerImpl implements AgentHooks {
   //   back, and fences a deleted chat for good (see UserDurableObject.messageArrived()). Each
   //   drops what it holds first, so that a rollback never leaves a chat it brought back
   //   untracked.
-  // The platform resolves the instant before any account is told, so that one it cannot restore
+  // The platform resolves the instant before anything is changed, so that one it cannot restore
   // changes nothing, and the restore is asked for last: from then on it cannot be called off.
   //
-  // All of it, through the restart, is one critical section: no other event is delivered to this
-  // object between the checks and the restart, so nothing a member does through it meanwhile is
+  // From the accounts through the restart it is one critical section: no other event is
+  // delivered to this object between them, so nothing a member does through it meanwhile is
   // answered and then undone, and no turn sends an account more of what is about to go back. A
-  // facet's own events are not held off. The caller is answered from inside it, before the
-  // restart ends every call. A refusal is handed out rather than thrown, since a throw there
-  // would reset the object.
+  // facet's own events are not held off, and the hooks are turned off before it: a hook's
+  // service is reached through a stub that restores through this object, which a critical
+  // section would hold off for good. The caller is answered from inside it, before the restart
+  // ends every call. A refusal is handed out rather than thrown, since a throw there would reset
+  // the object.
   async scheduleRollback(to: Date): Promise<void> {
+    this.#rollbackOwner(to);
+    let bookmark = await this.ctx.storage.getBookmarkForTime(to);
+    for (let hook of Array.from(this.storage.boundHooks.list())) {
+      let action = this.storage.actions.get(hook.actionId);
+      // On at `to` only if it was last turned on by then. A time that is not known counts as
+      // since (NaN compares false): a hook left on here alone fires nothing, where one left on at
+      // its service alone cannot be turned off.
+      let turnedOnAt = action ? (action.appliedAt ?? action.createdAt).getTime() : NaN;
+      if (hook.enabled && !(turnedOnAt <= to.getTime() - ROLLBACK_MARGIN_MS)) {
+        await this.disableHook(hook.id);
+      }
+    }
+
     let scheduled = Promise.withResolvers<void>();
     this.ctx.blockConcurrencyWhile(async () => {
       try {
-        // Deleted since applyAdminWrite() last looked.
-        let ownerId = this.ownerId;
-        if (!ownerId) throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
-        let created = this.storage.createdAt.get();
-        if (!(created && created.getTime() <= to.getTime() - ROLLBACK_MARGIN_MS &&
-            to.getTime() + ROLLBACK_MARGIN_MS <= Date.now())) {
-          throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.rollbackOutOfRange);
-        }
-        let bookmark = await this.ctx.storage.getBookmarkForTime(to);
-
+        // Again: deleted since, or the minute's margin from now has gone by the other bound.
+        let ownerId = this.#rollbackOwner(to);
         let id = this.ctx.id.toString();
         let sharing = await this.getSharingManager();
         let accounts = new Set([ownerId,
@@ -9923,6 +9972,19 @@ class OverseerImpl implements AgentHooks {
       // Past the restore's scheduling, a failure resets the object, which restores it all the same.
     });
     await scheduled.promise;
+  }
+
+  // The owner of a workspace that can be rolled back to `to`: refuses one that is deleted, and
+  // an instant within ROLLBACK_MARGIN_MS of when it was made or of now (see scheduleRollback()).
+  #rollbackOwner(to: Date): string {
+    let ownerId = this.ownerId;
+    if (!ownerId) throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+    let created = this.storage.createdAt.get();
+    if (!(created && created.getTime() <= to.getTime() - ROLLBACK_MARGIN_MS &&
+        to.getTime() + ROLLBACK_MARGIN_MS <= Date.now())) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.rollbackOutOfRange);
+    }
+    return ownerId;
   }
 
   // Whether restartIfLoopLimited has scheduled a restart of this instance.
@@ -10068,8 +10130,10 @@ class OverseerImpl implements AgentHooks {
   // gatekeeper can store it. The WorktreeReplicator methods below throw once the worktree is
   // deleted (including with its chat), which ends the replicator's access.
   async getWorktreeReplicator(worktreeId: WorkpieceId): Promise<WorktreeReplicator> {
-    return await this.ctx.restore(
-        {type: "worktreeReplicator", worktreeId} satisfies OverseerRestoreParams);
+    let {identity} = this.getWorktreeRecord(worktreeId);
+    return await this.ctx.restore({
+      type: "worktreeReplicator", worktreeId, ...identity !== undefined && {identity},
+    } satisfies OverseerRestoreParams);
   }
 
   // WorktreeReplicatorHost: snapshot() and submit() act for `queue`'s execution, which must be
@@ -14765,7 +14829,11 @@ class OverseerImpl implements AgentHooks {
         WorktreeReplicatorImpl | SpawnedAgentImpl {
     switch (params.type) {
       case "worktreeReplicator":
-        this.getWorktreeRecord(params.worktreeId);  // validate it exists
+        // It exists, and is the worktree the handle was made for: a rollback gives the id of a
+        // worktree it discards to the next one made (see WorktreeRecord.identity).
+        if (this.getWorktreeRecord(params.worktreeId).identity !== params.identity) {
+          throw new Error(`No such worktree: ${params.worktreeId}`);
+        }
         return new WorktreeReplicatorImpl(this, params.worktreeId);
 
       case "gadget": {
@@ -14810,8 +14878,9 @@ class OverseerImpl implements AgentHooks {
 }
 
 type OverseerRestoreParams = {
-  // A WorktreeReplicator (see getWorktreeReplicator).
-  type: "worktreeReplicator"; worktreeId: number;
+  // A WorktreeReplicator (see getWorktreeReplicator), for the worktree that has this id and was
+  // made with this identity (WorktreeRecord.identity; absent for a worktree that has none).
+  type: "worktreeReplicator"; worktreeId: number; identity?: string;
 } | {
   // This is a stub pointing at the gadget. [restore]() will return the facet stub.
   type: "gadget";
@@ -16940,22 +17009,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 
   async disableHook(id: number): Promise<void> {
-    let record = this.impl.storage.boundHooks.get(id);
-    if (!record) throw new Error("Invalid hook ID.");
-
-    if (record.enabled) {
-      await record.controller.disable();
-
-      // Re-read after the await: a deleteHook/removeGatekeeper landing while disable() was in
-      // flight already reached the goal state (no hook), and putting the captured record back
-      // would resurrect it as a zombie -- deleting the record must stay the authoritative kill.
-      let current = this.impl.storage.boundHooks.get(id);
-      if (!current) return;
-      current.enabled = false;
-      this.impl.storage.boundHooks.put(current);
-      this.impl.sessionWatchers.end(`hook:${id}`);
-      stampBindHookAction(this.impl.storage, current.actionId, false);
-    }
+    return disableBoundHook(this.impl, id);
   }
 
   async deleteHook(id: number): Promise<void> {

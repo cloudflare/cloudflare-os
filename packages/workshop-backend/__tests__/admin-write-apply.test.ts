@@ -28,6 +28,7 @@ import type { AdminSettings } from "../src/admin-settings.js";
 import type { AdminWriteCall } from "../src/admin-writes.js";
 import { namedUser, type AdminContentGrantCall, type AdminGrantActor } from "../src/admin-access.js";
 import { ADMIN_CONFIG_KEY } from "../src/storage-schema/blueprints-kv.js";
+import { putAction } from "./fixtures.js";
 // Load the whole backend (the pool's `main`) up front, so its slow load does not count against the
 // first test's timeout.
 import "./test-worker.js";
@@ -78,8 +79,9 @@ type Workspace = {
   recorded: string[];
   // When the owner's account says the workspace was last rolled back, or a refusal to say.
   rolledBackAt?: Date | Error;
-  // How many times an account was asked that.
+  // How many times an account was asked that, and what happens while it answers.
   asked: number;
+  whileAsked?: () => void;
 };
 
 // The fake user objects: each answers what a workspace asks of an account, and nothing is kept.
@@ -109,6 +111,7 @@ function fakeUsers(ws: Workspace) {
       workspaceRolledBackAt: async (workspaceId: string) => {
         expect([id, workspaceId]).toStrictEqual([OWNER_USER_ID, ws.id]);
         ws.asked++;
+        ws.whileAsked?.();
         if (ws.rolledBackAt instanceof Error) throw ws.rolledBackAt;
         return ws.rolledBackAt ?? null;
       },
@@ -635,6 +638,50 @@ describe("a rollback", () => {
     expect(events.map(([step]) => step)).toStrictEqual(STEPS);
   }));
 
+  // A hook, on or off, last turned on or off `minutes` minutes ago.
+  function putHook(ws: Workspace, id: number, enabled: boolean, minutes: number): void {
+    putAction(ws.impl.storage, 100 + id, {
+      type: "bindHook", state: "approved", createdAt: minutesAgo(600), appliedAt: minutesAgo(minutes),
+    });
+    ws.impl.storage.boundHooks.put({
+      id, actionId: 100 + id, gatekeeperId: 1, controller: {} as any, callback: {} as any,
+      description: { title: `Hook ${id}`, description: "" }, enabled,
+    });
+  }
+
+  it("first turns off each hook turned on since the instant, which its service would go on " +
+      "firing, and no other", () => withWorkspace(async ws => {
+    madeHoursAgo(ws, 48);
+    putHook(ws, 1, true, 30);     // Turned on since: off, or gone, in what is restored.
+    putHook(ws, 2, true, 60.5);   // Turned on within the margin of the instant.
+    putHook(ws, 3, true, 90);     // On at the instant, and on in what is restored.
+    putHook(ws, 4, false, 30);    // Off now: its service fires nothing.
+    let events = recordRollback(ws);
+    vi.spyOn(ws.impl, "disableHook").mockImplementation(async (id: unknown) => {
+      events.push(["hook off", id]);
+    });
+
+    await rollback(ws);
+
+    expect(events.map(([step, id]) => step === "hook off" ? `hook ${id} off` : step))
+        .toStrictEqual(["bookmark", "hook 1 off", "hook 2 off", ...STEPS.slice(1)]);
+  }));
+
+  it("asks for no restore while a hook cannot be turned off, and turns none off for an " +
+      "instant it refuses", () => withWorkspace(async ws => {
+    madeHoursAgo(ws, 48);
+    putHook(ws, 1, true, 30);
+    let events = recordRollback(ws);
+    let off = vi.spyOn(ws.impl, "disableHook").mockRejectedValue(new Error("The service is down"));
+
+    await expect(rollback(ws)).rejects.toThrow("The service is down");
+    expect(events).toStrictEqual([["bookmark", new Date(ROLLBACK_TO)]]);
+
+    off.mockClear();
+    expect(await codeOf(rollback(ws, minutesAgo(-60).toISOString()))).toBe(rollbackOutOfRange);
+    expect(off).not.toHaveBeenCalled();
+  }));
+
   it("refuses a workspace deleted since the write was recorded", () => withWorkspace(async ws => {
     madeHoursAgo(ws, 48);
     let events = recordRollback(ws);
@@ -799,6 +846,24 @@ describe("the grants a content read may run under", () => {
 
     ws.rolledBackAt = undefined;
     expect(await ids(ws)).toStrictEqual([grant.id]);
+  }));
+
+  it("leave out a grant ended while the owner's account was asked", () => withWorkspace(async ws => {
+    let ended = putGrant(ws, givenAgo(30));
+    let kept = putOwnerGrant(ws, givenAgo(60));
+    ws.whileAsked = () => {
+      ws.impl.storage.adminGrants.put({ ...ended, revokedAt: new Date() });
+    };
+
+    expect(await ids(ws)).toStrictEqual([kept.id]);
+  }));
+
+  it("are none when the workspace is deleted while the owner's account was asked",
+      () => withWorkspace(async ws => {
+    putGrant(ws, givenAgo(30));
+    ws.whileAsked = () => { ws.impl.ownerId = undefined; };
+
+    expect(await ids(ws)).toStrictEqual([]);
   }));
 
   it("ask again once a rollback has been recorded", () => withWorkspace(async ws => {
