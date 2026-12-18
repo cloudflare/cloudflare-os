@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import Sidebar from './Sidebar'
+import Sidebar from '../../features/sidebar/Sidebar'
 import CommandPalette from './CommandPalette'
 import { OPEN_COMMAND_PALETTE_EVENT } from './commandPaletteBus'
 import { SidebarCollapseContext } from './sidebarCollapse'
 import { SidebarDataProvider } from '../../features/sidebar/SidebarDataProvider'
+import { WorkspaceActionsProvider } from '../../features/sidebar/WorkspaceActionsProvider'
 
 const STORAGE_KEY_COLLAPSED = 'gadgets:sidebar-collapsed'
 
@@ -66,7 +67,9 @@ const AppShell = ({ children }: { children: React.ReactNode }) => {
     <SidebarCollapseContext.Provider value={sidebarCollapse}>
       <SidebarDataProvider>
         <div className="flex h-full min-h-0 w-full overflow-hidden bg-kumo-base">
-          <Sidebar collapsed={collapsed} onToggleCollapsed={toggleCollapsed} />
+          <WorkspaceActionsProvider>
+            <Sidebar collapsed={collapsed} onToggleCollapsed={toggleCollapsed} />
+          </WorkspaceActionsProvider>
           <main className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">{children}</main>
           <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
         </div>
