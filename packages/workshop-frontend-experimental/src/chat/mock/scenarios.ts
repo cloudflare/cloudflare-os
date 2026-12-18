@@ -1166,7 +1166,7 @@ const inlineTimeline: Scenario = {
   description:
     'Exercises the whole live-to-history timeline with expansive multi-step traces and single-step traces: ' +
     'Floating ideas → multi-step Q3 metrics audit → intermediate reply + file read → multi-step template/binding inspection, ' +
-    'gadget creation, edits & validation → streaming inline reply → the turn’s waiting cards.',
+    'gadget creation, edits & validation → streaming inline reply → 4 stacked waiting cards in the floating dock.',
   history: history([
     user('Can you pull our Q2 support baseline so we have something to compare Q3 against?'),
     agent({
@@ -1302,7 +1302,7 @@ const inlineTimeline: Scenario = {
         delay: 240,
       },
       // Final inline reply with bold, code, and bullets streaming word-by-word, followed by
-      // several cards waiting on the user at the end of the turn.
+      // multiple pending interactive cards stacked in the floating dock above the composer.
       say(agent({
         text:
           'I’ve created **Q3 platform review** and populated `content.md` with the quarterly highlights, regional comparisons, and follow-up action items for the team to review before Friday’s checkpoint:\n\n' +
@@ -1336,6 +1336,7 @@ const inlineTimeline: Scenario = {
         message: webFetchRequest('https://www.cloudflarestatus.com/api/v2/summary.json'),
         delay: 200,
       },
+      // More than fit over the composer, so that the dock scrolls once it is laid out.
       {
         message: action({
           title: 'Create an epic for the Q4 follow-ups',

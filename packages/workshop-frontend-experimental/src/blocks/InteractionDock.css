@@ -1,0 +1,58 @@
+/* Cards hosted inside the composer's `InteractionDock` share the dock's own card frame, so their
+   own ring, shadow, width cap, and feed arrival animation step aside. */
+.interaction-dock-card [data-card] {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  border-radius: inherit;
+  background-color: transparent;
+  box-shadow: none;
+  animation: none;
+}
+
+/* A hairline round each card. It is see-through, not the line colour: it lies over other cards
+   and their shadow, where an opaque grey goes muddy. */
+.interaction-dock-card {
+  --dock-hairline: light-dark(rgb(0 0 0 / 0.055), rgb(255 255 255 / 0.08));
+  box-shadow: 0 0 0 1px var(--dock-hairline);
+  /* A shade further back for each place behind the front card (`--dock-shade`, in percent, which
+     the dock sets as the cards move, so that a card lightens as it comes forward, not after). */
+  background-color: color-mix(in oklch, var(--color-kumo-base), var(--color-kumo-contrast) calc(var(--dock-shade, 0) * 1%));
+}
+
+/* The pile has one shadow, of all of it together, soft and all the way round rather than cast
+   below, as a panel floating over a window has: a shadow to each card would darken the ones
+   under it. Drawn from the pile's own outline, so it follows the cards as they are flipped. */
+.interaction-dock-pile {
+  filter: drop-shadow(0 0 2px light-dark(rgb(0 0 0 / 0.03), rgb(0 0 0 / 0.2)))
+    drop-shadow(0 0 16px light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.32)));
+}
+
+/* All of the cards, one under another, with no shadow: the conversation is out of sight behind
+   them, so there is nothing for them to float over. It scrolls by itself once they are taller
+   than the room over the composer. Its padding is room for their outlines inside what it clips,
+   taken back by its margins, and what scrolls up out of it fades rather than being cut. */
+.interaction-dock-list {
+  max-height: calc(var(--chat-height, 100dvh) - var(--header-height, 4rem) - var(--composer-height, 5rem) - 4.5rem);
+  margin: 0 -1.5rem -1rem;
+  padding: 1.25rem 1.5rem 1.75rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  /* Faded at both ends: under the buttons over it, and into the composer's top edge, which is
+     half a rem above where it is clipped. Its padding keeps a card at either end clear of that. */
+  mask-image: linear-gradient(to bottom, transparent 0, #000 1.25rem, #000 calc(100% - 1.75rem), transparent calc(100% - 0.5rem));
+}
+
+.interaction-dock-backdrop {
+  opacity: 0;
+  transition: opacity 240ms ease-out;
+}
+
+.interaction-dock-backdrop[data-expanded] {
+  opacity: 1;
+}
+
+:root[data-motion='off'] .interaction-dock-backdrop {
+  transition: none;
+}
