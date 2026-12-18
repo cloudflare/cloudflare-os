@@ -1,7 +1,9 @@
-import type { ReactNode } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { Collapsible } from '@cloudflare/kumo/primitives/collapsible'
 import { cn } from '@cloudflare/kumo/utils'
+import { isMotionOff } from '@gadgets/ui'
 import '@/components/Disclosure.css'
+import { arrival } from './arrival'
 import { AssistantPresence } from './AssistantPresence'
 import { hasStepDetail, ToolStepDetail, type ToolStepEntry } from './ToolStep'
 import { traceSummary } from './traceSummary'
@@ -89,6 +91,42 @@ export const LiveTurn = ({
   const afterToggle = onToggleTrace
     ? { expanded: afterOpen, onToggle: onToggleTrace, controls: afterPanelId }
     : undefined
+  // The reply is held back while the mascot leaves, so it comes in with lines already written. What
+  // is under the turn (a card waiting on the user) would drop by all of them at once: the room the
+  // reply adds opens on the arrival clock instead, as a row's does, while the reply lays out and goes
+  // on streaming as it is. Only what the turn grew by opens: the mascot's row it replaces gave some back.
+  // On the turn, not the reply: the reply may become a row of the conversation before its room has
+  // opened, and the room still owed then has to go on opening rather than all at once.
+  const stage = useRef<HTMLDivElement>(null)
+  const stageHeight = useRef(0)
+  useLayoutEffect(() => {
+    const element = stage.current!
+    stageHeight.current = element.getBoundingClientRect().height
+    const watch = new ResizeObserver(() => {
+      stageHeight.current = element.getBoundingClientRect().height
+    })
+    watch.observe(element)
+    return () => watch.disconnect()
+  }, [])
+  const hasDraft = draft !== undefined
+  useLayoutEffect(() => {
+    const element = stage.current
+    if (!hasDraft || !element) return
+    const height = element.getBoundingClientRect().height
+    const grew = height - stageHeight.current
+    stageHeight.current = height
+    if (isMotionOff() || grew < 1) return
+    // A transition outranks an animation, so the stylesheet's own, of an idle turn's margin (`data-empty`)
+    // that may have begun as the reply came, is finished first; the margin this ends on is left to it.
+    for (const running of element.getAnimations()) {
+      if (running instanceof CSSTransition && running.transitionProperty === 'margin-bottom') running.finish()
+    }
+    element.animate(
+      [{ offset: 0, marginBottom: `${-grew}px`, clipPath: `inset(0 0 ${grew}px 0)` }, { offset: 1, clipPath: 'inset(0 0 0 0)' }],
+      arrival(),
+    )
+  }, [hasDraft])
+
   const stageEmpty =
     !beforeWorking &&
     !beforeExiting &&
@@ -102,6 +140,7 @@ export const LiveTurn = ({
 
   return (
     <div
+      ref={stage}
       data-live-turn=""
       data-empty={stageEmpty || undefined}
       className="live-turn-stage flex flex-col text-kumo-subtle"

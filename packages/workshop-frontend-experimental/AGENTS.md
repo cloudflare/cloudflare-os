@@ -285,9 +285,10 @@ conversation but there for whoever asks. How it came about is shown above the me
 up to it, the steps as the indicator draws them (`thinkingOf`, `MessageBubble`'s `trace`, as wide as the
 conversation), shown by a brain button among the message's actions (`thinking`; it opens as set by Always show
 thinking, below). What there is to know about the message (`messageInfo`: the model, the time, in developer
-mode how long it took) is a bubble of its own under it, shown by a click on the message, as in other messaging
-apps, and in more as Show details (a link, a button, a view or a selection in the message is not a click for
-that, and a click anywhere else puts it away). The two are independent, each with its own open state
+mode how long it took) is a bubble of its own under it, shown by Show details among the message's actions, or
+by a tap on a person's message on a touch screen (a mouse's click is not: it is as often the start of choosing
+a word; a link, a button, a view or a selection is not a tap for that either), and a click anywhere else puts
+it away. The two are independent, each with its own open state
 (`DisclosureStore` keys `item.key` and `item.key:thinking`), and neither opens by itself when a reply arrives,
 but for the one case below.
 

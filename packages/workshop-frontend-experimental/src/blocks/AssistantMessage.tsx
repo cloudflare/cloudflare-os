@@ -75,7 +75,7 @@ export type AssistantMessageProps = {
 export const AssistantDraft = ({ text, parts }: { text: string; parts?: AnswerPart[] }) => {
   const list: AnswerPart[] = parts && parts.length > 0 ? parts : [{ type: 'text', text }]
   return (
-    <div className="flex w-full flex-col gap-3 text-[15px]/6.5 text-pretty text-kumo-default/85 break-words [&_strong]:text-kumo-default [&_h1]:text-kumo-default [&_h2]:text-kumo-default [&_h3]:text-kumo-default">
+    <div className="flex w-full flex-col gap-3 text-[15px]/6.5 text-kumo-default/85 break-words [&_strong]:text-kumo-default [&_h1]:text-kumo-default [&_h2]:text-kumo-default [&_h3]:text-kumo-default">
       {list.map((part, index) =>
         part.type === 'text'
           ? <div key={index} className="px-3"><Markdown streaming>{part.text}</Markdown></div>

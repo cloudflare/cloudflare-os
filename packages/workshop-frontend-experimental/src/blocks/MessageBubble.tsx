@@ -214,13 +214,15 @@ export const MessageBubble = ({ role, children, media, view, bleed, joins, copyT
     document.addEventListener('click', tapElsewhere)
     return () => document.removeEventListener('click', tapElsewhere)
   }, [tapped])
-  // A click on a bubble shows its details, and puts them away: not one that was for something in it,
-  // such as a link or a button, nor one that ends choosing some of its text. A tap on a screen that is
-  // touched shows the actions too.
+  // A tap on a bubble from a touch screen, which has no pointer to show them, shows its actions and
+  // details, and puts them away: not one that was for something in it, such as a link or a button, nor
+  // one that ends choosing some of its text. A mouse's click does nothing: the actions are under the
+  // message, its details among them, and a click is as often the first of a double-click choosing a word.
   const tap = ({ target }: ReactMouseEvent) => {
+    if (!touched.current) return
     if (!(target instanceof Element) || target.closest(OWN_TAP)) return
     if (document.getSelection()?.isCollapsed === false) return
-    if (actions && touched.current) setTapped((shown) => !shown)
+    if (actions) setTapped((shown) => !shown)
     details?.onToggle()
   }
 
@@ -282,7 +284,10 @@ export const MessageBubble = ({ role, children, media, view, bleed, joins, copyT
         >
           <div
             className={cn(
-              'w-full text-[15px]/6.5 text-pretty text-kumo-default/85 break-words [&_strong]:text-kumo-default [&_h1]:text-kumo-default [&_h2]:text-kumo-default [&_h3]:text-kumo-default',
+              'w-full text-[15px]/6.5 text-kumo-default/85 break-words [&_strong]:text-kumo-default [&_h1]:text-kumo-default [&_h2]:text-kumo-default [&_h3]:text-kumo-default',
+              // Balanced wrapping weighs a whole paragraph, so words would hop lines as it grew, and again
+              // as the draft became this. A reply that streamed in keeps the lines it was written on.
+              !streamedAlready && 'text-pretty',
               view ? cn('rounded-[21px]', VIEW) : !bleed && 'px-3',
             )}
           >

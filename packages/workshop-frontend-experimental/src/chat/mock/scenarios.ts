@@ -64,6 +64,17 @@ const plain: Scenario = {
   ],
 }
 
+const wholeReply: Scenario = {
+  id: 'whole-reply',
+  title: 'A reply that lands whole',
+  description: 'The answer arrives in one piece, with none of it streamed first, as some models send it. Send a message to get another.',
+  history: history([user('hi')]),
+  script: [
+    ...turn({ message: agent({ text: 'Hi! What can I help you with today?' }), delay: 1500 }),
+    ...when('onSend', turn({ message: agent({ text: 'Hi again! Looks like you’ve said hi a few times. When you’re ready, just tell me what you need.' }), delay: 1500 })),
+  ],
+}
+
 const liveView: Scenario = {
   id: 'live-view',
   title: 'Hosting plans',
@@ -1382,6 +1393,7 @@ const inlineTimeline: Scenario = {
 export const SCENARIOS: Scenario[] = [
   inlineTimeline,
   plain,
+  wholeReply,
   liveView,
   dataView,
   toolRun,

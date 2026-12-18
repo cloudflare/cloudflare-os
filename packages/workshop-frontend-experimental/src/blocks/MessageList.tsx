@@ -1,6 +1,7 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from 'react'
 import { ArrowDown02Icon } from '@/components/icons'
-import { Button, isMotionOff, readMotionLevel, useScrollFadeFallback } from '@gadgets/ui'
+import { Button, isMotionOff, useScrollFadeFallback } from '@gadgets/ui'
+import { arrival } from './arrival'
 import { MessageScrollContext } from './messageScroll'
 import { MessagePage, type MessageListItem, type MessageListPage } from './MessagePage'
 import { useMessageScroll } from './useMessageScroll'
@@ -30,14 +31,6 @@ export type MessageListHandle = {
    */
   scrollToLatest: () => void
 }
-
-/** The clock of Arrival.css, which a row opens on so that what is below moves with what grows in. */
-const arrival = (): KeyframeAnimationOptions => ({
-  duration: 420,
-  easing: readMotionLevel() === 'full'
-    ? 'linear(0, 0.18 8%, 0.53 18%, 0.79 30%, 0.94 43%, 1.018 60%, 1.012 74%, 1)'
-    : 'linear(0, 0.18 8%, 0.53 18%, 0.79 30%, 0.94 43%, 0.99 60%, 1)',
-})
 
 /**
  * Lets a row arrive: it opens from nothing to its height, pushing what is below it down

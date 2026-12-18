@@ -27,6 +27,16 @@ const pinTopInset = (scroll: HTMLElement) => {
 const restTop = (element: HTMLElement) =>
   element.getBoundingClientRect().top - Math.min(0, Number.parseFloat(getComputedStyle(element).marginTop) || 0)
 
+// The `scrollTop` that shows the end of what is in the conversation. Not `scrollHeight`: the room a
+// pinned prompt is given below the reply (`syncMinHeight`) is empty, and is not "the latest".
+const endTop = (scroll: HTMLElement, content: HTMLElement) => {
+  const max = scroll.scrollHeight - scroll.clientHeight
+  const last = content.lastElementChild
+  if (!last) return max
+  const end = last.getBoundingClientRect().bottom + (Number.parseFloat(getComputedStyle(content).paddingBottom) || 0)
+  return Math.max(0, Math.min(max, scroll.scrollTop + end - scroll.getBoundingClientRect().bottom))
+}
+
 /**
  * Conversation scrolling without continuous auto-follow:
  * - Opens at the bottom of an existing conversation.
@@ -54,9 +64,9 @@ export const useMessageScroll = () => {
 
   const syncAtBottom = useCallback(() => {
     const scroll = scrollRef.current
-    if (!scroll) return
-    const distance = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop
-    setAtBottom(distance <= AT_BOTTOM_THRESHOLD)
+    const content = contentRef.current
+    if (!scroll || !content) return
+    setAtBottom(endTop(scroll, content) - scroll.scrollTop <= AT_BOTTOM_THRESHOLD)
   }, [])
 
   const capture = useCallback(() => {
@@ -137,7 +147,8 @@ export const useMessageScroll = () => {
     if (!scroll || !content) return
     syncMinHeight()
     if (performance.now() < followDisclosureUntil.current) {
-      scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight
+      // Down only: with a prompt pinned, the end of the reply may be above the bottom of the view.
+      scroll.scrollTop = Math.max(scroll.scrollTop, endTop(scroll, content))
       capture()
       return
     }
@@ -168,10 +179,11 @@ export const useMessageScroll = () => {
 
   const scrollToBottom = useCallback(() => {
     const scroll = scrollRef.current
-    if (!scroll) return
+    const content = contentRef.current
+    if (!scroll || !content) return
     holdPin.current = false
     scroll.scrollTo({
-      top: scroll.scrollHeight - scroll.clientHeight,
+      top: endTop(scroll, content),
       behavior: reducedMotion ? 'instant' : 'smooth',
     })
   }, [reducedMotion])
@@ -206,16 +218,17 @@ export const useMessageScroll = () => {
    */
   const revealLiveDisclosure = useCallback(() => {
     const scroll = scrollRef.current
-    if (!scroll) return
-    const distance = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop
-    if (distance > REJOIN_THRESHOLD) return
+    const content = contentRef.current
+    if (!scroll || !content) return
+    if (endTop(scroll, content) - scroll.scrollTop > REJOIN_THRESHOLD) return
     holdPin.current = false
     followDisclosureUntil.current = performance.now() + 500
     requestAnimationFrame(() => {
       const el = scrollRef.current
-      if (!el) return
+      const inner = contentRef.current
+      if (!el || !inner) return
       el.scrollTo({
-        top: el.scrollHeight - el.clientHeight,
+        top: Math.max(el.scrollTop, endTop(el, inner)),
         behavior: reducedMotion ? 'instant' : 'smooth',
       })
     })

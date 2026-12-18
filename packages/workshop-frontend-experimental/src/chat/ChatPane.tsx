@@ -126,6 +126,9 @@ const NO_IDS: number[] = []
 // ask afresh, folded, once the changes asked about before are kept.
 const keepKey = ({ epoch }: KeepAsk) => `keep:${epoch ?? ''}`
 
+// How long the agent may go on thinking after a reply before the mascot shows again under it.
+const REAPPEAR_MS = 900
+
 // Every gadget a chat's waiting changes are about, and what they reach.
 const keptGadgetIds = ({ created, edited, bindings, updates }: ProposedChanges) => [
   ...created.map(({ gadgetId }) => gadgetId), ...edited, ...bindings.flatMap(({ gadgetId, target }) => [gadgetId, target]), ...updates.map(({ gadgetId }) => gadgetId),
@@ -309,7 +312,27 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const reducedMotion = useReducedMotion()
   const hasDraft = working && writingEntry !== undefined
   const writingReply = hasDraft && chat.activity === WRITING
-  const presenceWorking = working && !writingReply
+  // Once a reply has landed, the agent is usually only ending its turn. The mascot comes back under
+  // the reply only when that lasts or work starts, so it does not flash where the reply just took over.
+  const lastItem = items?.at(-1)
+  const lastReplyId = lastItem?.kind === 'assistant' ? lastItem.id : undefined
+  const loaded = items !== undefined
+  const [afterReply, setAfterReply] = useState({ id: lastReplyId, loaded, quiet: false })
+  // Decided in the render the reply arrives in, not the one after: the mascot's exit below holds back
+  // what arrived since it last looked, and a render late it would count the reply as already there.
+  // Only a reply that arrives while the chat is open: one found as it loads has not just landed.
+  const replyLanded = afterReply.id !== lastReplyId && afterReply.loaded
+  if (afterReply.id !== lastReplyId || afterReply.loaded !== loaded) {
+    setAfterReply({ id: lastReplyId, loaded, quiet: replyLanded && working && lastReplyId !== undefined })
+  }
+  useEffect(() => {
+    if (!afterReply.quiet) return
+    const timer = setTimeout(() => setAfterReply((now) => (now.id === afterReply.id ? { ...now, quiet: false } : now)), REAPPEAR_MS)
+    return () => clearTimeout(timer)
+  }, [afterReply.id, afterReply.quiet])
+  const quiet = replyLanded ? lastReplyId !== undefined : afterReply.quiet
+  const endingTurn = quiet && working && chat.activity === THINKING && work.length === 0
+  const presenceWorking = working && !writingReply && !endingTurn
   const beforeWorking = presenceWorking && !hasDraft
   const afterWorking = presenceWorking && hasDraft
   // Always let the mascot finish animating out BEFORE rendering the assistant's message (either

@@ -97,9 +97,9 @@ const drawnOf = (text: string) => {
 const WORD_TOKEN = /(?:[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+)\s*|\s+/gu
 const NON_WHITESPACE = /\S/
 
-const WORD_FADE_MS = 300
-const WORD_STAGGER_MS = 18
-const WORD_MAX_STAGGER_MS = 90
+const WORD_FADE_MS = 200
+const WORD_STAGGER_MS = 12
+const WORD_MAX_STAGGER_MS = 60
 const WORD_EASING = 'cubic-bezier(0.4, 0, 0.2, 1)'
 
 const wrapWords = (node: ReactNode, counter: { count: number }): ReactNode => {
