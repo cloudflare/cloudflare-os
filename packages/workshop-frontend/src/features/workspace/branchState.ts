@@ -6,7 +6,7 @@ import type {
   WorkpieceSummary,
 } from '@gadgets/workshop-shared/api'
 
-/** What the title bar's branch chip says about a chat's branch. */
+/** What the details rail's Branch card says about a chat's branch. */
 export type BranchState = {
   mode: ChatMode
   /** Workpieces with proposed changes (`proposedChangeWorkpieces`). */
@@ -16,8 +16,6 @@ export type BranchState = {
   /** Mainline has moved past one of the chat's pins, so a merge would come back stale. */
   behindMainline: boolean
 }
-
-const MODE_LABELS: Record<ChatMode, string> = { auto: 'Auto', review: 'Review', fork: 'Fork' }
 
 /**
  * Whether a permanent gadget's head has moved past the mainline commit a pin includes. That is
@@ -44,15 +42,3 @@ export const branchStateOf = (
   actions: chat.pendingActions ?? 0,
   behindMainline: isBehindMainline(codeBase, workpieces),
 })
-
-/** Something on the branch waits on the user: changes to merge, actions, or mainline to bring in. */
-export const branchNeedsAttention = (state: BranchState): boolean =>
-  state.changed > 0 || state.actions > 0 || state.behindMainline
-
-/** `Auto`, `Review · 2 changed · 3 actions`, `Fork · behind mainline`. */
-export const branchLabel = (state: BranchState): string => [
-  MODE_LABELS[state.mode],
-  ...state.changed > 0 ? [`${state.changed} changed`] : [],
-  ...state.actions > 0 ? [`${state.actions} ${state.actions === 1 ? 'action' : 'actions'}`] : [],
-  ...state.behindMainline ? ['behind mainline'] : [],
-].join(' · ')

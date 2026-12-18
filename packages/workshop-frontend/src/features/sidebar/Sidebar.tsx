@@ -16,7 +16,8 @@ import { openCommandPalette } from '../../components/AppShell/commandPaletteBus'
 import SidebarStatus from '../../components/AppShell/SidebarStatus'
 import { useSidebarData } from './SidebarDataProvider'
 import { useOpenLocation } from './useOpenLocation'
-import { useSidebarView, type SidebarView } from './sidebarPrefs'
+import { useSidebarView, useSidebarWidth, type SidebarView } from './sidebarPrefs'
+import SidebarResizeHandle from './SidebarResizeHandle'
 import { SHORTCUTS, useSidebarKeys } from './useSidebarKeys'
 import SidebarRow, { type SidebarRowMainProps } from './SidebarRow'
 import SidebarProjectList from './SidebarProjectList'
@@ -54,7 +55,7 @@ const NavRow = ({ icon, label, shortcut, selected = false, renderMain }: {
 /**
  * The power UI's sidebar, as in the Claude Code and Codex desktop apps: New chat, Search and the
  * two inventories (Gadgets, Blueprints) on top; then the Chats | Projects lists; the user menu at
- * the foot. Collapsed (⌘B), it hides fully beside a page whose title bar has the toggle (the
+ * the foot. Expanded, its right edge drags to resize it. Collapsed (⌘B), it hides fully beside a page whose title bar has the toggle (the
  * workspace page), and is otherwise a slim rail holding only the way back, New chat and Search.
  * Render it inside WorkspaceActionsProvider, which holds the dialogs its rows open, so collapsing
  * it does not close them.
@@ -69,6 +70,7 @@ const Sidebar = ({ collapsed, onToggleCollapsed, pageOwnsToggle }: {
   const { model, loading } = useSidebarData()
   const open = useOpenLocation()
   const { view, onViewChange } = useSidebarView()
+  const { width, onWidthChange } = useSidebarWidth()
   useSidebarKeys(model, open)
   useMinuteTick()
   const now = Date.now()
@@ -100,7 +102,8 @@ const Sidebar = ({ collapsed, onToggleCollapsed, pageOwnsToggle }: {
   }
 
   return (
-    <aside aria-label="Sidebar" className="flex h-full w-[260px] shrink-0 flex-col border-r border-kumo-line bg-kumo-base">
+    <aside aria-label="Sidebar" className="relative flex h-full shrink-0 flex-col border-r border-kumo-line bg-kumo-base" style={{ width }}>
+      <SidebarResizeHandle width={width} onWidthChange={onWidthChange} />
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 pr-2 pl-4">
         <span className="truncate text-[13px] font-semibold text-kumo-strong">{siteName}</span>
         {!pageOwnsToggle && <Tooltip content={`Collapse sidebar (${SHORTCUTS.toggleSidebar})`} render={(

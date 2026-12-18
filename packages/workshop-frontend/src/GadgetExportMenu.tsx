@@ -21,7 +21,13 @@ type Props = {
   label?: string
 }
 
-export default function GadgetExportMenu({ gadget, gadgetTitle, chatId, saveScope, label = 'Export gadget' }: Props) {
+/**
+ * Exporting a gadget, as a menu's items: its formats, listed each time the menu opens, and the
+ * connected accounts it can be saved to. `items` go in the menu's content and `onOpenChange` on
+ * the menu (or submenu) holding them; `dialog`, the save dialog, goes outside the menu, so it
+ * outlives the menu closing.
+ */
+export function useGadgetExport({ gadget, gadgetTitle, chatId, saveScope }: Omit<Props, 'label'>) {
   const [formats, setFormats] = useState<GadgetExportFormat[] | null>(null)
   const [loading, setLoading] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
@@ -59,7 +65,7 @@ export default function GadgetExportMenu({ gadget, gadgetTitle, chatId, saveScop
     })
   }
 
-  const handleOpenChange = (open: boolean) => {
+  const onOpenChange = (open: boolean) => {
     if (open) {
       loadFormats()
       refreshSaveVendors()
@@ -93,80 +99,101 @@ export default function GadgetExportMenu({ gadget, gadgetTitle, chatId, saveScop
     }
   }
 
+  const items = (
+    <>
+      {loading || !saveVendors ? (
+        <div role="status" aria-label="Loading export formats" className="space-y-1 py-0.5">
+          {['w-20', 'w-14'].map(width => (
+            <div key={width} className="flex h-7 items-center gap-2 px-2.5">
+              <span className="h-3 w-3 animate-pulse rounded bg-kumo-elevated" />
+              <span className={`h-2.5 ${width} animate-pulse rounded bg-kumo-elevated`} />
+            </div>
+          ))}
+        </div>
+      ) : loadFailed ? (
+        <div className="px-2.5 py-2 text-[12px] leading-4 text-kumo-subtle">
+          <p>Export formats could not be loaded.</p>
+          <button
+            type="button"
+            onClick={loadFormats}
+            className="mt-1 font-medium text-kumo-default hover:underline"
+          >
+            Try again
+          </button>
+        </div>
+      ) : formats?.length === 0 ? (
+        <p className="px-2.5 py-2 text-[12px] leading-4 text-kumo-subtle">
+          This Gadget does not support exports.
+        </p>
+      ) : formats?.map(format => (
+        <DropdownMenu.Item
+          key={format.id}
+          icon={<DownloadSimple className="size-3" />}
+          onClick={() => { void download(format) }}
+          className="!h-auto rounded-md !px-2.5 !py-1.5 text-[12px] leading-4 tracking-[-0.2px] text-kumo-default transition-colors data-highlighted:bg-kumo-tint"
+        >
+          {format.label}
+        </DropdownMenu.Item>
+      ))}
+      {saveScope && gadget && formats && saveVendors && (
+        <GadgetSaveMenuItems
+          vendors={saveVendors}
+          formats={formats}
+          scope={saveScope}
+          onSelect={request => setSaving({ request, gadget, chatId })}
+        />
+      )}
+    </>
+  )
+
+  const dialog = gadget && saving?.gadget === gadget && saving.chatId === chatId ? (
+    <GadgetSaveDialog
+      gadget={gadget}
+      gadgetTitle={gadgetTitle}
+      chatId={chatId}
+      request={saving.request}
+      onClose={() => setSaving(current => current === saving ? null : current)}
+    />
+  ) : null
+
+  return {
+    items,
+    onOpenChange,
+    dialog,
+    exporting: exportingId !== null,
+    /** The format being exported, while one is and the formats are listed. */
+    exportingFormat: formats?.find(format => format.id === exportingId),
+  }
+}
+
+export default function GadgetExportMenu({ gadget, gadgetTitle, chatId, saveScope, label = 'Export gadget' }: Props) {
+  const { items, onOpenChange, dialog, exporting, exportingFormat } =
+    useGadgetExport({ gadget, gadgetTitle, chatId, saveScope })
+
   if (!gadget) return null
 
-  const exportingFormat = formats?.find(format => format.id === exportingId)
   const tooltip = exportingFormat ? `Exporting to ${exportingFormat.label}` : label
 
   return (
     <Tooltip content={tooltip} asChild>
       <span className="relative inline-flex">
-        <DropdownMenu onOpenChange={handleOpenChange}>
+        <DropdownMenu onOpenChange={onOpenChange}>
           <DropdownMenu.Trigger
             render={(
               <WorkshopIconButton
                 aria-label={label}
-                disabled={exportingId !== null}
+                disabled={exporting}
               >
                 <DownloadSimple size={17} />
               </WorkshopIconButton>
             )}
           />
           <DropdownMenu.Content className="themed-floating-shadow !z-[1100] !min-w-[144px] rounded-lg border border-kumo-line bg-kumo-base p-1" style={MENU_POSITIONER_STYLE}>
-            {loading || !saveVendors ? (
-              <div role="status" aria-label="Loading export formats" className="space-y-1 py-0.5">
-                {['w-20', 'w-14'].map(width => (
-                  <div key={width} className="flex h-7 items-center gap-2 px-2.5">
-                    <span className="h-3 w-3 animate-pulse rounded bg-kumo-elevated" />
-                    <span className={`h-2.5 ${width} animate-pulse rounded bg-kumo-elevated`} />
-                  </div>
-                ))}
-              </div>
-            ) : loadFailed ? (
-              <div className="px-2.5 py-2 text-[12px] leading-4 text-kumo-subtle">
-                <p>Export formats could not be loaded.</p>
-                <button
-                  type="button"
-                  onClick={loadFormats}
-                  className="mt-1 font-medium text-kumo-default hover:underline"
-                >
-                  Try again
-                </button>
-              </div>
-            ) : formats?.length === 0 ? (
-              <p className="px-2.5 py-2 text-[12px] leading-4 text-kumo-subtle">
-                This Gadget does not support exports.
-              </p>
-            ) : formats?.map(format => (
-              <DropdownMenu.Item
-                key={format.id}
-                icon={<DownloadSimple className="size-3" />}
-                onClick={() => { void download(format) }}
-                className="!h-auto rounded-md !px-2.5 !py-1.5 text-[12px] leading-4 tracking-[-0.2px] text-kumo-default transition-colors data-highlighted:bg-kumo-tint"
-              >
-                {format.label}
-              </DropdownMenu.Item>
-            ))}
-            {saveScope && formats && saveVendors && (
-              <GadgetSaveMenuItems
-                vendors={saveVendors}
-                formats={formats}
-                scope={saveScope}
-                onSelect={request => setSaving({ request, gadget, chatId })}
-              />
-            )}
+            {items}
           </DropdownMenu.Content>
         </DropdownMenu>
-        {saving?.gadget === gadget && saving.chatId === chatId && (
-          <GadgetSaveDialog
-            gadget={gadget}
-            gadgetTitle={gadgetTitle}
-            chatId={chatId}
-            request={saving.request}
-            onClose={() => setSaving(current => current === saving ? null : current)}
-          />
-        )}
-        {exportingId !== null && (
+        {dialog}
+        {exporting && (
           <span className="pointer-events-none absolute bottom-0 left-1 right-1 h-0.5 overflow-hidden rounded-full bg-kumo-fill">
             <span className="absolute inset-y-0 w-1/3 bg-kumo-brand animate-[thinking_1.5s_ease-in-out_infinite]" />
           </span>

@@ -19,7 +19,6 @@ import { GadgetSnapshotCard } from './GadgetSnapshotCard'
 import TitleBar from './features/workspace/TitleBar'
 import Breadcrumb, { type Crumb } from './features/workspace/Breadcrumb'
 import TitlePresence, { othersHere } from './features/workspace/TitlePresence'
-import ProjectMenu from './features/workspace/ProjectMenu'
 
 // What a "use" collaborator has: a gadget shared with them filling the page under a title bar like
 // the builder's gadget page, and nothing else. Collaborators with the "use" role may only render
@@ -57,9 +56,6 @@ type Props = {
   metadata: WorkspaceMetadata
   // The project's title as the sidebar shows it, once known.
   projectTitle: string | undefined
-  // Whether the user pinned the project, once known.
-  pinned: boolean | undefined
-  onTogglePin: () => void
   authenticatedApi: RpcStub<AuthenticatedApi>
   currentUserId: string | null
 }
@@ -76,8 +72,6 @@ export default function GadgetUseView({
   onSelectGadget,
   metadata,
   projectTitle,
-  pinned,
-  onTogglePin,
   authenticatedApi,
   currentUserId,
 }: Props) {
@@ -121,22 +115,6 @@ export default function GadgetUseView({
             />
             <TitlePresence others={others} authenticatedApi={authenticatedApi} />
             <ExpiredGatekeepersButton />
-            <ProjectMenu
-              kind="project"
-              ownerName={metadata.owner?.name}
-              totalCost={undefined}
-              pinned={pinned}
-              onTogglePin={onTogglePin}
-              mute={undefined}
-              // A "use" collaborator can let admins read nothing of the workspace, and has no chat
-              // open: the gadget in front of them is what a report from here is about.
-              report={{
-                workspace: { id: metadata.id, access: 'view', title: metadata.title },
-                ...(selectedGadgetId !== null && { gadgetId: selectedGadgetId }),
-              }}
-              onRename={undefined}
-              onDelete={undefined}
-            />
           </>
         )}
       />

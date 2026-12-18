@@ -21,7 +21,7 @@ const Glyph = ({ workpiece }: { workpiece: WorkpieceSummary | undefined }) =>
  * from mainline stay in the transcript, where their handlers live.
  */
 const BranchCard = ({
-  chat, state, workpieces, visibleIds, spawners, currentId, revealSignal, onOpenCode, onOpenWorkpiece, onOpenAgent, onOpenActions,
+  chat, state, workpieces, visibleIds, spawners, currentId, onOpenCode, onOpenWorkpiece, onOpenAgent, onOpenActions,
 }: {
   chat: Pick<AiChatMetadata, 'proposedChangeWorkpieces' | 'branchGadgets' | 'lastTurnFailed' | 'awaitingDecision'>
   state: BranchState
@@ -32,7 +32,6 @@ const BranchCard = ({
   spawners: readonly AgentSpawnerInfo[]
   /** The workpiece the pane shows, if any. */
   currentId: WorkpieceId | null
-  revealSignal: number
   onOpenCode: (id: WorkpieceId) => void
   onOpenWorkpiece: (id: WorkpieceId) => void
   onOpenAgent: (id: WorkpieceId) => void
@@ -45,7 +44,7 @@ const BranchCard = ({
     workpieces.get(id)?.title ?? spawnerOf(id)?.config.displayName ?? `Workpiece ${id}`
   const mode = MODES[state.mode]
   return (
-    <RailCard id="branch" label="Branch" revealSignal={revealSignal}>
+    <RailCard id="branch" label="Branch">
       <RailFact
         leading={<GitBranch size={13} />}
         title={mode.label}

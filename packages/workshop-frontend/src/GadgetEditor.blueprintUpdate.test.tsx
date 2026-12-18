@@ -148,6 +148,9 @@ vi.mock('@cloudflare/kumo', () => {
         disabled?: boolean
       }) => <button type="button" role="menuitem" onClick={onClick} disabled={disabled}>{children}</button>,
       Separator: () => <hr />,
+      Sub: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+      SubTrigger: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+      SubContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
     },
   )
   const Tooltip = ({ render }: { render: ReactElement }) => render
@@ -218,7 +221,6 @@ vi.mock('./features/details-rail/useProjectSharing', () => ({
 vi.mock('./features/details-rail/useGatekeepers', () => ({ useGatekeepers: () => null }))
 vi.mock('./features/details-rail/useBlueprintUpdates', () => ({ useBlueprintUpdates: () => new Set() }))
 vi.mock('./Activity', () => ({ default: () => null }))
-vi.mock('./ActivityNotifications', () => ({ default: () => null }))
 vi.mock('./BlueprintModal', () => ({ default: () => null }))
 vi.mock('./Connections', () => ({
   default: ({ chatId }: { chatId?: number }) => {
@@ -226,7 +228,17 @@ vi.mock('./Connections', () => ({
     return null
   },
 }))
-vi.mock('./GadgetExportMenu', () => ({ default: () => null }))
+vi.mock('./GadgetExportMenu', () => ({
+  default: () => null,
+  useGadgetExport: () => ({ items: null, onOpenChange: () => {}, dialog: null, exporting: false }),
+}))
+// A pane tab's right-click menu shows the items its `⋯` menu does, which are enough here.
+vi.mock('@cloudflare/kumo/primitives/context-menu', () => ({
+  ContextMenu: {
+    Root: ({ children }: { children: ReactNode[] }) => <>{children[0]}</>,
+    Trigger: ({ render }: { render: ReactElement }) => render,
+  },
+}))
 vi.mock('./features/connection-preview/ConnectionPreviewPane', () => ({
   ConnectionPreviewPane: ({ preview }: { preview: NonNullable<typeof mocks.preview> }) => {
     mocks.preview = preview
@@ -265,7 +277,7 @@ vi.mock('./features/feedback-reports/ReportFeedbackHost', () => ({
 }))
 vi.mock('./components/WorkspaceOpenErrorPage', () => ({ default: () => null }))
 vi.mock('./features/notifications/WorkspaceNotificationsMenu', () => ({ WorkspaceNotificationsMenu: () => null }))
-// A gadget's tab with its menu's Delete beside it, and the confirmation as one button.
+// A gadget's rail row with its menu's Delete beside it, and the confirmation as one button.
 vi.mock('./features/gadget-deletion/GadgetContextMenu', () => ({
   GadgetContextMenu: ({ trigger, onDelete }: { trigger: ReactElement<{ title: string }>; onDelete: () => void }) => (
     <>
@@ -653,7 +665,8 @@ describe("GadgetEditor, showing a spawned agent's chat over the working chat", (
   it("keeps the agent's chat over the working chat when its worktree is picked", async () => {
     await openWith({ chat: WORKING_CHAT, agent: AGENT_CHAT, w: DRAFT.id }, DRAFT, AGENT_WORKTREE)
 
-    await click('Show details')
+    // Beside the chat, with room for it, the rail is open already.
+    expect(hasButton('Hide details')).toBe(true)
     await act(async () => { container.querySelector<HTMLButtonElement>('button[title="Notes"]')!.click() })
 
     expect(lastNavigation()).toEqual({ chat: WORKING_CHAT, agent: AGENT_CHAT, w: AGENT_WORKTREE.id })
@@ -953,7 +966,7 @@ describe('GadgetEditor, deleting a gadget', () => {
   it("offers the menu on the open gadget's tab", async () => {
     await openWorkspace('trips', ['Itinerary'])
 
-    await click('delete Itinerary')
+    await click('Delete…')
     await click('confirm deleting Itinerary')
 
     expect(removed).toEqual(['trips:1'])
@@ -992,7 +1005,8 @@ describe('GadgetEditor, opening the preview a sent message was focused on', () =
   })
 })
 
-// The title bar's project menu has "Report feedback", saying where the reporter was.
+// The chat's menu has "Report feedback", saying where the reporter was. (The workspace's own menu,
+// its sidebar row's, has one about the workspace alone.)
 const reportItems = () => [...container.querySelectorAll('button')]
   .filter(candidate => candidate.textContent === 'Report feedback')
 
@@ -1018,7 +1032,7 @@ describe('GadgetEditor, reporting feedback', () => {
     expect(mocks.openReport).toHaveBeenCalledOnce()
     const [reported, opener] = mocks.openReport.mock.calls[0]
     expect(reported).toEqual(context)
-    expect(opener).toBe(container.querySelector('[aria-label="Project actions"]'))
+    expect(opener).toBe(container.querySelector('[aria-label="Chat actions"]'))
     expect(opener).not.toBeNull()
   })
 
@@ -1036,24 +1050,44 @@ describe('GadgetEditor, reporting feedback', () => {
     await act(async () => { reportItems()[0].click() })
     expect(mocks.openReport.mock.calls[0][0]).toEqual(context)
   })
+})
 
-  it('names no chat and no gadget when none is open', async () => {
-    const disposable = { [Symbol.dispose]() {} }
-    workspace.overseer = {
-      stub: {
-        ...original.overseer.stub,
-        subscribeToWorkpieces: async (subscriber: WorkpiecesSubscriber) => {
-          await subscriber.ready()
-          return disposable
-        },
-      },
-    }
+// A gadget's tab shows its UI; its menu opens the other views, each in a tab of its own.
+const tabTitles = () => [...container.querySelectorAll('[aria-label="Open in pane"] [role="tab"]')]
+  .map(tab => tab.textContent)
+
+describe("GadgetEditor, a gadget's views", () => {
+  beforeEach(() => { mocks.search = { w: GADGET.id } })
+
+  it('opens Code in its own tab, and goes back to the UI when that tab closes', async () => {
     await openEditor()
+    expect(tabTitles()).toEqual(['Itinerary'])
 
-    const context = { workspace: { id: 'workspace', access: 'owner', title: 'Trips' } }
-    await act(async () => { reportItems()[0].click() })
-    const reported = mocks.openReport.mock.calls[0][0]
-    expect(reported).toEqual(context)
-    expect(Object.keys(reported as object)).toEqual(['workspace'])
+    await click('Code')
+    expect(tabTitles()).toEqual(['Itinerary', 'Itinerary · Code'])
+    expect(activePaneTab()).toBe('Itinerary · Code')
+
+    // Its code view stays mounted, holding the chat's unsent edits, whichever tab is shown.
+    mocks.codeView = null
+    await click('Close Itinerary · Code')
+    expect(tabTitles()).toEqual(['Itinerary'])
+    expect(activePaneTab()).toBe('Itinerary')
+    expect(mocks.codeView).not.toBeNull()
+  })
+
+  it('brings an open view to the front rather than opening it twice', async () => {
+    await openEditor()
+    await click('Bindings')
+    await click('Close Itinerary · Bindings')
+    await click('Bindings')
+    expect(tabTitles()).toEqual(['Itinerary', 'Itinerary · Bindings'])
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="Open in pane"] [role="tab"]')!.click()
+    })
+    expect(activePaneTab()).toBe('Itinerary')
+    await click('Bindings')
+    expect(tabTitles()).toEqual(['Itinerary', 'Itinerary · Bindings'])
+    expect(activePaneTab()).toBe('Itinerary · Bindings')
   })
 })

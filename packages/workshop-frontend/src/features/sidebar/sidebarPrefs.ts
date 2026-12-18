@@ -1,7 +1,7 @@
 import { useState } from 'react'
 
-// The sidebar's per-browser choices, in localStorage: which list it shows, and which projects
-// the user expanded or collapsed by hand.
+// The sidebar's per-browser choices, in localStorage: which list it shows, its width, and which
+// projects the user expanded or collapsed by hand.
 
 /** Which list the sidebar shows under its nav. */
 export type SidebarView = 'projects' | 'chats'
@@ -31,6 +31,30 @@ export const useSidebarView = () => {
     write(VIEW_KEY, next)
   }
   return { view, onViewChange }
+}
+
+const WIDTH_KEY = 'gadgets:sidebar-width'
+
+export const SIDEBAR_DEFAULT_WIDTH = 260
+export const SIDEBAR_MIN_WIDTH = 220
+export const SIDEBAR_MAX_WIDTH = 480
+
+export const clampSidebarWidth = (width: number) =>
+  Math.round(Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width)))
+
+/** The expanded sidebar's width, as the user dragged it, remembered per browser. */
+export const useSidebarWidth = () => {
+  const [width, setWidth] = useState(() => {
+    const stored = Number(read(WIDTH_KEY))
+    return Number.isFinite(stored) && stored > 0 ? clampSidebarWidth(stored) : SIDEBAR_DEFAULT_WIDTH
+  })
+  /** Shows `next` at once; `persist` stores it, which a drag does only once it ends. */
+  const onWidthChange = (next: number, persist: boolean) => {
+    const clamped = clampSidebarWidth(next)
+    setWidth(clamped)
+    if (persist) write(WIDTH_KEY, String(clamped))
+  }
+  return { width, onWidthChange }
 }
 
 /** Projects the user expanded (true) or collapsed (false) by hand, by workspace id. */

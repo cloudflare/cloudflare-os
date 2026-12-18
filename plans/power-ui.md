@@ -25,8 +25,8 @@ put everything such a user wants within reach and still be calm to look at:
 
 1. **Say what it is.** Use the API's nouns. Show the identifiers people type or compare (binding
    names, workpiece ids, 7-character commits) in monospace, copyable.
-2. **State is on screen, not behind a mode.** A chat's mode and branch state are always in the
-   title bar. Nothing disappears because the project is small or nothing is pending.
+2. **State is on screen, not behind a mode.** A chat's mode and branch state are always on the
+   details rail. Nothing disappears because the project is small or nothing is pending.
 3. **The inventory is complete.** Every workpiece, action, hook and background agent of the
    project is listed on the rail, and anything opens in two clicks.
 4. **Depth goes into panes**, not dialogs or separate pages, so the chat stays in view.
@@ -109,12 +109,12 @@ a gadget without a chat" fall out naturally.
 ## Design
 
 ```
-┌────────────────┬────────────────────────────────────────────────┬────────────────────┐
-│ + New chat     │ Budget ▸ Fix totals  [Review·2 changed] ◐◐ ⇪ ▣ │ PROJECT            │
-│ ⌕ Search       │────────────────────────────────────────────────│ by Ana · 3 here    │
-│ Gadgets        │                                                │────────────────────│
-│ Blueprints     │  transcript                                    │ BRANCH             │
-│────────────────│                                                │ Review · behind 1  │
+┌────────────────┬────────────────────────────────────────────────────────────────────┐
+│ + New chat     │ Budget ▸ Fix totals ⋯                                       ◐◐  ▣  │
+│ ⌕ Search       │────────────────────────────────────────────────┬────────────────────│
+│ Gadgets        │                                                │ PROJECT            │
+│ Blueprints     │  transcript                                    │ by Ana · 3 here    │
+│────────────────│                                                │ BRANCH             │
 │ Chats│Projects │                                                │ ● Budget app       │
 │ ▾ Budget       │                                                │ 3 actions pending  │
 │    ▢ Budget app│                                                │────────────────────│
@@ -127,10 +127,11 @@ a gadget without a chat" fall out naturally.
 │ ◐ Kenton       │  Budget · Review · Model                       │ WORKTREES · …      │
 └────────────────┴────────────────────────────────────────────────┴────────────────────┘
 
-Title bar, left to right: project ▸ chat, branch chip, presence, Share (⇪), rail toggle (▣).
+Title bar, over the chat and the rail: project ▸ chat, the chat's ⋯, presence, rail toggle (▣).
 
-A gadget row in the sidebar:  sidebar │ [Budget app]  UI·Code·Bindings·Console    (no chat)
-A gadget row on the rail:     sidebar │ chat (narrower) │ [Budget app ×][Importer ×]  UI·Code·…
+A gadget row in the sidebar:  sidebar │ [Budget app ⋯ ×]                       (no chat)
+A gadget row on the rail:     sidebar │ title bar ─────────── │ [Budget app ⋯ ×][Budget app · Code ⋯ ×]
+                                      │ chat (narrower) │ rail │ the gadget's UI
 ```
 
 ### Sidebar
@@ -157,8 +158,10 @@ A gadget row on the rail:     sidebar │ chat (narrower) │ [Budget app ×][Im
 - **Rows:** title, relative age, then one status mark: spinner while the agent works, attention
   dot while the chat waits on someone, unread dot otherwise. A gadget row carries its count of
   waiting actions, and a collapsed project the sum of what is inside it. A project shared with
-  the user shows its owner's avatar. Hover `⋯`: rename, pin, share, delete (or leave, for a
-  shared one).
+  the user shows its owner's avatar. Hover `⋯`, the project's one menu (a loose chat's row has
+  the same, for its workspace): rename, pin, share, pending actions (the action log, opening the
+  project if need be), notifications, a feedback report, delete (or leave, for a shared one).
+- **Width:** its right edge drags (or takes arrow keys) to resize it, remembered per browser.
 - **Footer:** the user menu: Account, Models, Connected accounts, Admin, Feedback reports.
 - **Keys:** ⌘N new chat, ⌘B toggle sidebar, ⌘K search, and one for the next chat that needs
   attention.
@@ -187,11 +190,10 @@ A project still titled "Untitled Workspace" is shown under its latest chat's tit
 
 ### Centre
 
-- **Title bar:** sidebar toggle; `Project ▸ Chat` (each click-to-rename; a chat outside a
-  project shows only its title); the **branch chip**; presence avatars; Share; a toggle for the
-  details rail.
-- **Branch chip:** the chat's mode and what its branch holds, always shown: `Auto`,
-  `Review · 2 changed · 3 actions`, `Fork · behind mainline`. It opens the Branch card.
+- **Title bar:** over the chat and its rail only, as in Claude: sidebar toggle; `Project ▸ Chat`
+  (each click-to-rename; a chat outside a project shows only its title); the chat's `⋯`;
+  presence avatars; a toggle for the details rail. The project's own menu is its sidebar row's.
+  The chat's mode and branch are on the rail's Branch card and under the composer.
 - **Transcript and composer:** the existing `ChatInterface`, minus its own chat list and back
   button, centred at a readable width when nothing is open beside it.
 - **Under the composer:** project, mode, model. Mode and model exist today. The project picker
@@ -201,8 +203,10 @@ A project still titled "Untitled Workspace" is shown under its latest chat's tit
 
 ### Details rail
 
-Claude's session rail, as the project's full inventory. It sits right of the chat when nothing
-is open there, and collapses to its title-bar toggle (as an overlay) once a pane is open. Cards
+Claude's session rail, as the project's full inventory. It is a column right of the chat, under
+the title bar, and so between the chat and an open pane. Where the chat, the rail and the pane
+don't all fit at their minimum widths it becomes an overlay over the chat's right edge, opened
+from its title-bar toggle; on a gadget's page (no chat) an overlay at the pane's left edge. Cards
 collapse, and a card with nothing in it is not drawn. Every row opens something in the pane.
 
 | Card | Rows | From |
@@ -222,11 +226,15 @@ transcript, where their handlers (and the conflict check before a merge) live to
 
 ### Workpiece pane
 
-Opens on the right and pushes the chat left, with a draggable divider. One tab per opened
-workpiece, closable. Hiding the chat gives the pane the whole page.
+Opens on the right and pushes the chat left, with a draggable divider. A full-height column
+whose top row is its tabs, as tall as the chat's title bar beside it, with nothing under them.
+One tab per opened workpiece (or view of one), closable; each has a `⋯` menu, which is also its
+right-click menu. Hiding the chat gives the pane the whole page.
 
-- **Gadget:** UI, Code, Bindings, Console (its console logs, which the page already buffers:
-  the harness terminal's slot), Commits (`getCommitLog()`), plus export, share and full screen.
+- **Gadget:** its tab shows the UI. Its menu opens Code, Bindings, Console (its console logs,
+  which the page already buffers: the harness terminal's slot) and Commits (`getCommitLog()`),
+  each in a tab of its own (`Budget app · Code`), and holds share, export, full screen, rename,
+  publish, update from blueprint and delete.
 - **Gatekeeper:** its own UI and its description.
 - **Worktree:** Code.
 - **Actions:** the log, what waits, and the rules.
@@ -236,8 +244,7 @@ workpiece, closable. Hiding the chat gives the pane the whole page.
 ### A gadget without a chat
 
 A gadget's sidebar row opens `/workspace/$id?w=N` with no chat: the gadget on mainline fills
-the page, with the same tabs as in the pane. A "Chat" button in the title bar opens a new chat
-beside it, offering the gadget on screen as the message's focus (`MessageFocus`); the project's
+the page, its pane's tabs the top row. A "Chat" button at their end opens a new chat beside it, offering the gadget on screen as the message's focus (`MessageFocus`); the project's
 existing chats are one click away in the sidebar.
 
 This is also all a Use collaborator has, since they have no chat: a gadget shared with them is
@@ -248,11 +255,12 @@ a project whose rows are its gadgets.
 Neither harness has much here (Claude shares a read-only link; Codex copies a deep link), so
 this is ours to fit in, kept in the places a harness user would look:
 
-- **Share is in the title bar**, where Claude puts it, and opens the existing share dialog for
-  the project (Build). A gadget's tab has its own Share (Use, or View for a snapshot). Sharing
+- **Share is in the project's menu** (its sidebar row's `⋯`, or a loose chat's row's), for now,
+  and opens the existing share dialog for the project (Build). A gadget's tab menu has its own
+  Share (Use, or View for a snapshot). Sharing
   is per workspace or per gadget, never per chat, so sharing a chat that is not in a project
   shares its whole workspace, and the dialog says so.
-- **Who is here:** presence avatars in the title bar and on the Project card
+- **Who is here:** presence avatars in the top row and on the Project card
   (`subscribeToPresence()`, which is per workspace).
 - **Who has access and how:** the Project card lists collaborators with their role and the
   share links, not just a count.
@@ -317,6 +325,11 @@ working. Each step leaves the app usable.
    "Outputs" and the like.
 10. **Walkthrough.** Run it against `pnpm dev-server` with a second account, and capture
     screenshots of the scenarios under "Judging it".
+11. **Layout feedback.** The title bar spans only the chat and its rail; the rail moves between
+    the chat and the pane; the pane's tabs become its top row, a gadget's showing only its UI,
+    with the other views and the gadget's actions in the tab's `⋯` and right-click menu; the
+    branch chip goes; the project's menu, Share and pending actions move to the sidebar row; the
+    sidebar becomes resizable; the progress line under the title bar goes.
 
 Tests of the surfaces being replaced (the shell, sidebar, root route, home prompt flow, parts of
 the workspace page) are deleted on this branch rather than ported.

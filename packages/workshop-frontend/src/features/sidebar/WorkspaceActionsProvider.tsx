@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useKumoToastManager } from '@cloudflare/kumo'
+import { useNavigate, useRouter } from '@tanstack/react-router'
 import type { RpcStub } from 'capnweb'
 import type { Overseer, WorkspaceMetadataWithTimestamps } from '@gadgets/workshop-shared/api'
 import { useAuthenticatedApi } from '../../AuthContext'
@@ -37,6 +38,8 @@ export const WorkspaceActionsProvider = ({ children }: { children: ReactNode }) 
   const { authenticatedApi, currentUser } = useAuthenticatedApi()
   const toasts = useKumoToastManager()
   const { model, loading } = useSidebarData()
+  const navigate = useNavigate()
+  const router = useRouter()
 
   const [deleteTarget, setDeleteTarget] = useState<{ workspace: Workspace; title: string; kind: 'project' | 'chat' } | null>(null)
   const [chatDeleteTarget, setChatDeleteTarget] = useState<SidebarChat | null>(null)
@@ -125,6 +128,10 @@ export const WorkspaceActionsProvider = ({ children }: { children: ReactNode }) 
     try {
       if (workspace.owner) await authenticatedApi.dismissSharedWorkspace(workspace.id)
       else await withOverseer(workspace.id, (overseer) => overseer.deleteSelf())
+      // The page on screen was the workspace's, which is gone (or no longer listed).
+      if (router.state.location.pathname === `/workspace/${encodeURIComponent(workspace.id)}`) {
+        void navigate({ to: '/' })
+      }
     } catch (err) {
       console.error('Failed to delete workspace:', err)
       toasts.add({ title: workspace.owner ? 'Failed to leave' : 'Failed to delete', variant: 'error' })

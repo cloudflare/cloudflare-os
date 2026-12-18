@@ -1,15 +1,16 @@
-import { useState, useEffect, useCallback, useMemo, useRef, type PointerEvent as ReactPointerEvent } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { useParams, useNavigate, useSearch } from '@tanstack/react-router'
 import { useKumoToastManager } from '@cloudflare/kumo'
 import {
-  ShareNetwork,
-  ArrowsOutSimple,
   ChatCircle,
+  Code,
   GitBranch,
+  GitCommit,
   ListChecks,
   FileText,
+  Plugs,
   SidebarSimple,
-  Trash,
+  TerminalWindow,
   X,
   ArrowLineLeft,
   ArrowLineRight,
@@ -32,7 +33,6 @@ import {
   WorktreeSummary,
   BlueprintOutput,
   WorkpiecesSubscriber,
-  NotificationMute,
   AiChatMetadata,
   BoundHookInfo,
   SNAPSHOT_SHARING_ERROR_CODES,
@@ -55,7 +55,6 @@ import Connections from './Connections'
 import Activity, { type ActivityView } from './Activity'
 import type { ChatWithChanges } from './features/approvals/chatsWithChanges'
 import { useAutoApprovalChannel } from './features/approvals/autoApprovalChannel'
-import ActivityNotifications from './ActivityNotifications'
 import ChatInterface, {
   type ActiveFileTarget,
   type ChatCodeChanges,
@@ -71,7 +70,6 @@ import { useBlueprintUpdateAvailable } from './features/blueprint-updates/useBlu
 import { reportVisibleChat } from './features/notifications/visibleChat'
 import type { ReportFeedbackContext } from './features/feedback-reports/ReportFeedbackHost'
 import { reportWorkspaceAccess } from './features/feedback-reports/reportWorkspaceAccess'
-import { logRpcFailure } from './rpcErrors'
 import { ExpiredGatekeepersButton } from './components/ExpiredAccountsProvider'
 import { WorkspaceStorageBanner } from './features/workspace-storage/WorkspaceStorageBanner'
 import { WorkshopButton } from './components/WorkshopControls'
@@ -89,7 +87,7 @@ import ReconnectingChip from './components/ReconnectingChip'
 import WorkspaceOpenErrorPage from './components/WorkspaceOpenErrorPage'
 import { observerOpenFailureMessage, useWorkspaceOpen } from './useWorkspaceOpen'
 import { reportIssue } from './errorReporting'
-import GadgetExportMenu from './GadgetExportMenu'
+import { useGadgetExport } from './GadgetExportMenu'
 import type { TitledFocus } from './features/gadget-focus/paneFocus'
 import { useFocusUrl, withWorkpiece } from './features/gadget-focus/useFocusUrl'
 import { usePaneFocus } from './features/gadget-focus/usePaneFocus'
@@ -98,22 +96,23 @@ import { FullscreenExitHint } from './components/FullscreenExitHint'
 import TitleBar from './features/workspace/TitleBar'
 import TitleBarButton from './features/workspace/TitleBarButton'
 import Breadcrumb, { type Crumb } from './features/workspace/Breadcrumb'
-import BranchChip from './features/workspace/BranchChip'
 import { branchStateOf } from './features/workspace/branchState'
 import ChatActionsMenu from './features/workspace/ChatActionsMenu'
-import ProjectMenu from './features/workspace/ProjectMenu'
-import GadgetMenu from './features/workspace/GadgetMenu'
+import GadgetMenuItems from './features/workspace/GadgetMenuItems'
 import WorkpiecePane, { type PaneView } from './features/workspace/WorkpiecePane'
 import type { PaneTab } from './features/workspace/PaneTabStrip'
+import {
+  WORKPIECE_VIEWS, parseWorkpieceTabKey, primaryView, workpieceTabKey, type WorkpieceView,
+} from './features/workspace/paneTabs'
+import SidebarToggle from './features/workspace/SidebarToggle'
 import ConsoleTab, { type ConsoleEntry } from './features/workspace/ConsoleTab'
 import CommitsTab from './features/workspace/CommitsTab'
-import DetailsRail, { RAIL_TOGGLE_ATTRIBUTE } from './features/details-rail/DetailsRail'
+import DetailsRail, { DETAILS_RAIL_WIDTH, RAIL_TOGGLE_ATTRIBUTE } from './features/details-rail/DetailsRail'
 import { useDetailsRailOpen } from './features/details-rail/detailsRailPrefs'
 import ProjectCard from './features/details-rail/ProjectCard'
-import { linkIsLive, useProjectSharing } from './features/details-rail/useProjectSharing'
+import { useProjectSharing } from './features/details-rail/useProjectSharing'
 import { useSidebarSharingVersion } from './features/sidebar/WorkspaceActionsProvider'
 import TitlePresence, { othersHere } from './features/workspace/TitlePresence'
-import ShareButton from './features/workspace/ShareButton'
 import BranchCard from './features/details-rail/BranchCard'
 import GadgetsCard from './features/details-rail/GadgetsCard'
 import GatekeepersCard from './features/details-rail/GatekeepersCard'
@@ -216,19 +215,14 @@ function formatConsoleLogs(logs: ConsoleEntry[]): string {
 
 // ─── pane views ───────────────────────────────────────────────────────────────
 
-type RightTab = 'app' | 'code' | 'connections' | 'console' | 'commits'
+type RightTab = WorkpieceView
 
-// A gadget's views in the pane. A worktree has no UI, bindings or history of its own here, so it
-// gets only Code.
-function rightTabs(summary: WorkpieceSummary | undefined): PaneView<RightTab>[] {
-  if (summary?.type === 'worktree') return [{ value: 'code', label: 'Code' }]
-  return [
-    { value: 'app', label: 'UI' },
-    { value: 'code', label: 'Code' },
-    { value: 'connections', label: 'Bindings' },
-    { value: 'console', label: 'Console' },
-    { value: 'commits', label: 'Commits' },
-  ]
+// A view's glyph on its own tab; a workpiece's own tab is drawn with the workpiece's.
+const VIEW_GLYPHS: Record<Exclude<WorkpieceView, 'app'>, ReactNode> = {
+  code: <Code size={13} />,
+  connections: <Plugs size={13} />,
+  console: <TerminalWindow size={13} />,
+  commits: <GitCommit size={13} />,
 }
 
 // How a workpiece is drawn in tabs and labels: a gadget by its format, a worktree as a branch.
@@ -267,12 +261,13 @@ function clampChatWidth(width: number, containerWidth = isBrowser ? window.inner
 }
 
 // The page sits beside the shell's sidebar, so measure against the body row, which is the resize
-// handle's parent, rather than the viewport.
-function chatWidthAtPointer(e: ReactPointerEvent<HTMLDivElement>) {
+// handle's parent, rather than the viewport. A rail docked beside the chat is left of the handle
+// too, and not the chat's.
+function chatWidthAtPointer(e: ReactPointerEvent<HTMLDivElement>, railWidth: number) {
   const body = e.currentTarget.parentElement?.getBoundingClientRect()
   return body
-    ? clampChatWidth(e.clientX - body.left, body.width)
-    : clampChatWidth(e.clientX)
+    ? clampChatWidth(e.clientX - body.left - railWidth, body.width - railWidth)
+    : clampChatWidth(e.clientX - railWidth)
 }
 
 function getInitialChatWidth() {
@@ -312,8 +307,12 @@ export default function GadgetEditor() {
   const { authenticatedApi, currentUser, isCurrentUserConfirmed } = useAuthenticatedApi()
   const publicApi = useRpcStub()
 
-  const { chat: chatParam, agent: agentParam, w: workpieceParam, at: atParam, showChat: showChatParam } =
-    useSearch({ strict: false }) as { chat?: number; agent?: number; w?: number; at?: string; showChat?: true }
+  const {
+    chat: chatParam, agent: agentParam, w: workpieceParam, at: atParam, showChat: showChatParam,
+    showActions: showActionsParam,
+  } = useSearch({ strict: false }) as {
+    chat?: number; agent?: number; w?: number; at?: string; showChat?: true; showActions?: true
+  }
   const urlChatId = chatParam !== undefined ? chatParam : null
   const agentChatId = agentParam !== undefined ? agentParam : null
   const urlWorkpieceId = workpieceParam !== undefined ? workpieceParam : null
@@ -394,6 +393,11 @@ export default function GadgetEditor() {
   // ── layout ───────────────────────────────────────────────────────────────────
   const [chatWidth, setChatWidth] = useState(getInitialChatWidth)
   const chatWidthRef = useRef(chatWidth)
+  // The page's width beside the shell's sidebar, which decides whether the rail fits beside the
+  // chat; the window's until the page has been measured.
+  const [pageWidth, setPageWidth] = useState(() => isBrowser ? window.innerWidth : 0)
+  // The docked rail's width while one is, which the divider's drag leaves out of the chat's.
+  const dockedRailWidthRef = useRef(0)
   const [isResizing, setIsResizing] = useState(false)
   const [chosenTab, setActiveTab] = useState<RightTab>('app')
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView | null>(() =>
@@ -406,21 +410,20 @@ export default function GadgetEditor() {
   // pane's non-workpiece mode (`activity`); `otherTab` says which of the two is in front.
   const [agentTab, setAgentTab] = useState<WorkpieceId | null>(null)
   const [otherTab, setOtherTab] = useState<'actions' | 'agent'>('actions')
-  // The workpieces with a tab in the pane, in the order opened. The active one is the URL's `w`
-  // (see selectWorkpiece), so only the others are kept here, per workspace.
-  const [openTabs, setOpenTabs] = useState<readonly WorkpieceId[]>([])
+  // The pane's tabs of workpieces and of their views, by key (see workpieceTabKey), in the order
+  // opened, per workspace. The active one is the URL's `w` on the view chosen.
+  const [openTabs, setOpenTabs] = useState<readonly string[]>([])
   // The chat column, hidden by the user so the pane has the whole page.
   const [chatHidden, setChatHidden] = useState(false)
   // A new chat opened beside a gadget shown without one (the title bar's Chat button), by the
   // gadget it was opened for: another gadget's page is that gadget's again.
   const [chatBesideFor, setChatBesideFor] = useState<WorkpieceId | null>(null)
   const detailsRail = useDetailsRailOpen()
-  // Over an open pane the rail is an overlay, closed until asked for.
+  // Where the rail has no room beside the chat, or on a gadget's page, it is an overlay, closed
+  // until asked for.
   const [railOverlayOpen, setRailOverlayOpen] = useState(false)
-  // Asks the rail's Branch card to expand and scroll into view (the branch chip); reset while the
-  // rail is closed, so opening it otherwise leaves the cards as they were.
-  const [branchReveal, setBranchReveal] = useState(0)
-  // The same for the Project card (the title bar's presence).
+  // Asks the rail's Project card to expand and scroll into view (the title bar's presence); reset
+  // while the rail is closed, so opening it otherwise leaves the cards as they were.
   const [projectReveal, setProjectReveal] = useState(0)
   // Bumped as the share dialog closes, so the Project card reads who has access again.
   const [sharingVersion, setSharingVersion] = useState(0)
@@ -637,13 +640,6 @@ export default function GadgetEditor() {
   const selectedGadgetId = selectedGadgetSummary?.id ?? null
   const gadgetSaveScope = id !== undefined && selectedGadgetId !== null
     ? { workspaceId: id, workpieceId: selectedGadgetId } : undefined
-  // A gadget still pending in a chat has no committed code for an update to be merged into.
-  const canUpdateFromBlueprint = selectedGadgetSummary?.commitId !== undefined
-  // An upstream that names no blueprint records that the gadget was built from scratch, so there
-  // is no blueprint whose update it could sensibly take. No upstream at all is different: the
-  // gadget's origin is unknown, or this is a "use" collaborator's view, which is not told.
-  const builtFromScratch = selectedGadgetSummary?.upstream !== undefined &&
-    selectedGadgetSummary.upstream.blueprintId === undefined
   const blueprintUpdateAvailable =
     useBlueprintUpdateAvailable(publicApi, selectedGadgetSummary?.upstream)
   // A worktree has only Code; the chosen tab is remembered for the next gadget.
@@ -796,17 +792,36 @@ export default function GadgetEditor() {
     (gadgetOnly || (!composerOnly && workspaceView?.mode === 'app'))
   const paneOpen = showingActivity || paneShowsWorkpiece
   const chatShown = !paneOpen || (!gadgetOnly && !chatHidden)
-  const railDocked = !paneOpen && !composerOnly && detailsRail.open
-  if (!paneOpen && railOverlayOpen) setRailOverlayOpen(false)
-  // A workpiece the pane comes to show gets a tab, which it keeps once the pane moves on. Only on
-  // arrival: a tab closed while the URL still names its workpiece, until a navigation lands, stays
-  // closed.
+  // The rail is the chat's: beside it, between it and the pane, wherever a chat (or an action log
+  // beside a new chat's composer) is shown, as a column while it fits there with the chat and the
+  // pane at their minimum widths, else as an overlay over the chat's right edge. A gadget's page
+  // offers it as an overlay at the pane's left edge; a chat hidden behind the pane hides it too.
+  const railAllowed = chatShown ? !composerOnly || paneOpen : gadgetOnly
+  const railFits = chatShown &&
+    pageWidth >= MIN_CHAT_WIDTH + DETAILS_RAIL_WIDTH + (paneOpen ? MIN_WORKSPACE_WIDTH : 0)
+  if ((!railAllowed || railFits) && railOverlayOpen) setRailOverlayOpen(false)
+  const railDocked = railAllowed && railFits && detailsRail.open
+  const railShown = railDocked || railOverlayOpen
+  dockedRailWidthRef.current = railDocked ? DETAILS_RAIL_WIDTH : 0
+  // A workpiece view the pane comes to show gets a tab, which it keeps once the pane moves on.
+  // Only on arrival: a tab closed while the URL still names its workpiece, until a navigation
+  // lands, stays closed.
   // The log's tab in front doesn't count as leaving the workpiece; closing the pane does.
-  const [tabbedWorkpiece, setTabbedWorkpiece] = useState<WorkpieceId | null>(null)
-  if (!paneOpen && tabbedWorkpiece !== null) setTabbedWorkpiece(null)
-  if (paneShowsWorkpiece && selectedWorkpieceId !== null && selectedWorkpieceId !== tabbedWorkpiece) {
-    setTabbedWorkpiece(selectedWorkpieceId)
-    if (!openTabs.includes(selectedWorkpieceId)) setOpenTabs([...openTabs, selectedWorkpieceId])
+  const shownWorkpieceTab = paneShowsWorkpiece && selectedWorkpieceSummary
+    ? workpieceTabKey(selectedWorkpieceSummary.id, activeTab, selectedWorkpieceSummary.type)
+    : null
+  const [tabbedKey, setTabbedKey] = useState<string | null>(null)
+  // A workpiece picked whose navigation hasn't landed yet: its view is chosen already, and must not
+  // be recorded as a tab of the workpiece the URL still names.
+  const [requestedWorkpiece, setRequestedWorkpiece] = useState<WorkpieceId | null>(null)
+  // Landed, or gone (a deleted gadget can never be selected).
+  if (requestedWorkpiece !== null && (requestedWorkpiece === selectedWorkpieceId ||
+      !visibleWorkpieces.some(w => w.id === requestedWorkpiece))) setRequestedWorkpiece(null)
+  if (!paneOpen && tabbedKey !== null) setTabbedKey(null)
+  if (shownWorkpieceTab !== null && shownWorkpieceTab !== tabbedKey &&
+      (requestedWorkpiece === null || requestedWorkpiece === selectedWorkpieceId)) {
+    setTabbedKey(shownWorkpieceTab)
+    if (!openTabs.includes(shownWorkpieceTab)) setOpenTabs([...openTabs, shownWorkpieceTab])
   }
   if (showingActivity && otherTab === 'agent' && agentTab === null) setOtherTab('actions')
   const showingAgent = showingActivity && otherTab === 'agent' && agentTab !== null
@@ -825,6 +840,13 @@ export default function GadgetEditor() {
         selectedChatProposedWorkpieces.includes(selectedGadgetId)
       ? workingChatId
       : undefined
+  // Offered from the menu of the gadget's tab, which brings the tab to the front as it opens.
+  const gadgetExport = useGadgetExport({
+    gadget: selectedGadgetStub,
+    gadgetTitle: selectedGadgetSummary?.title ?? 'Gadget',
+    chatId: previewChatId,
+    saveScope: gadgetSaveScope,
+  })
 
   // ── console log buffering ────────────────────────────────────────────────────
   // Two buffers: what the chat offers its agent (consumed when sent), and the Console tab's
@@ -869,8 +891,10 @@ export default function GadgetEditor() {
 
   chatWidthRef.current = chatWidth
   // Clamped in CSS too, so the pane keeps its minimum when the shell's sidebar expands, which
-  // narrows the page before the body's observer below has caught up.
-  const shownChatWidth = `max(${MIN_CHAT_WIDTH}px, min(${chatWidth}px, 100% - ${MIN_WORKSPACE_WIDTH}px))`
+  // narrows the page before the body's observer below has caught up. A docked rail is the chat
+  // column's too, beside the chat's own width.
+  const railWidth = railDocked ? DETAILS_RAIL_WIDTH : 0
+  const shownChatWidth = `calc(max(${MIN_CHAT_WIDTH}px, min(${chatWidth}px, 100% - ${MIN_WORKSPACE_WIDTH + railWidth}px)) + ${railWidth}px)`
 
   const handleClientConsoleLog = useCallback((log: ConsoleLogEvent) => {
     const method = (console as any)[log.level] ?? console.log
@@ -894,7 +918,10 @@ export default function GadgetEditor() {
   // Keeps the stored chat width within the page body as the window or the shell's sidebar changes.
   const observeBody = useCallback((body: HTMLDivElement | null) => {
     if (!body) return
-    const observer = new ResizeObserver(() => setChatWidth(width => clampChatWidth(width, body.clientWidth)))
+    const observer = new ResizeObserver(() => {
+      setPageWidth(body.clientWidth)
+      setChatWidth(width => clampChatWidth(width, body.clientWidth - dockedRailWidthRef.current))
+    })
     observer.observe(body)
     return () => observer.disconnect()
   }, [])
@@ -1050,16 +1077,21 @@ export default function GadgetEditor() {
   const pendingPreviews = usePendingConnectionPreviews(overseerStub, offersPreview, workingChatId)
   const closedPreviews = pendingPreviews.filter(preview => previewKey(preview) !== shownPreview)
 
-  // The workpieces with a tab, in order, then the log's, then a background agent's.
+  // The workpieces' tabs, in order, then the log's, then a background agent's. A worktree has only
+  // its code, its own tab.
   const paneTabKeys: string[] = [
-    ...openTabs.filter(tab => visibleWorkpieces.some(w => w.id === tab)).map(String),
+    ...openTabs.filter(key => {
+      const tab = parseWorkpieceTabKey(key)
+      const workpiece = tab && visibleWorkpieces.find(w => w.id === tab.id)
+      return !!workpiece && (tab.view === null || workpiece.type === 'gadget')
+    }),
     ...actionsTabOpen ? [ACTIONS_TAB] : [],
     ...agentTab !== null ? [AGENT_TAB] : [],
   ]
   const activePaneTab = !paneOpen ? null
     : showingAgent ? AGENT_TAB
     : showingActivity ? ACTIONS_TAB
-    : selectedWorkpieceId !== null ? String(selectedWorkpieceId) : null
+    : shownWorkpieceTab
 
   // Leaving the page's gadget, with no chat to fall back to, is leaving for the project's page.
   const leaveGadget = () => navigate({
@@ -1235,7 +1267,8 @@ export default function GadgetEditor() {
     setActionsTabOpen(false)
     setAgentTab(null)
     setOpenTabs([])
-    setTabbedWorkpiece(null)
+    setTabbedKey(null)
+    setRequestedWorkpiece(null)
     setChatHidden(false)
     setChatBesideFor(null)
     setRenamingCrumb(null)
@@ -1268,6 +1301,20 @@ export default function GadgetEditor() {
       replace: true,
     })
   }, [showChatParam, id, navigate, exitGadgetFullscreen])
+
+  // ?showActions (the sidebar's "Pending actions") opens the action log on what waits, and is then
+  // dropped like ?showChat. Declared after the reset above for the same reason.
+  useEffect(() => {
+    if (!showActionsParam) return
+    exitGadgetFullscreen()
+    openActivity('review')
+    navigate({
+      to: '/workspace/$id',
+      params: { id: id! },
+      search: (prev: Record<string, unknown>) => ({ ...prev, showActions: undefined }),
+      replace: true,
+    })
+  }, [showActionsParam, id, navigate, exitGadgetFullscreen, openActivity])
 
   // Notifications and read receipts apply only to the chat on screen, not one covered by a
   // full-screen preview or hidden behind the pane.
@@ -1302,12 +1349,13 @@ export default function GadgetEditor() {
       chat.chatToken === undefined ? [] : [[chat.chatToken, chat.id] as const])))
   }, [chatTokens, id])
   // The sidebar lists the open project's chats, its runs and its background agents, those with no
-  // run yet included.
+  // run yet included, and its menu counts the actions waiting here.
   useEffect(() => {
     if (id && chatList) {
-      reportOpenProject(id, chatList, spawners.map(spawner => ({ id: spawner.id, name: spawner.config.displayName })))
+      reportOpenProject(id, chatList,
+        spawners.map(spawner => ({ id: spawner.id, name: spawner.config.displayName })), pendingActionCount)
     }
-  }, [id, chatList, spawners, reportOpenProject])
+  }, [id, chatList, spawners, reportOpenProject, pendingActionCount])
   const isSpawnedChat = (chatId: number) => spawnedByChatIdRef.current?.get(chatId) === true
   // Forgotten on leaving the workspace, before the next one's ChatInterface reports its own.
   useEffect(() => () => {
@@ -1447,7 +1495,7 @@ export default function GadgetEditor() {
   const handleResizePointerMove = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
       if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
-      setChatWidth(chatWidthAtPointer(e))
+      setChatWidth(chatWidthAtPointer(e, dockedRailWidthRef.current))
     },
     [],
   )
@@ -1458,7 +1506,7 @@ export default function GadgetEditor() {
       }
       const width = e.type === 'pointercancel'
         ? chatWidthRef.current
-        : chatWidthAtPointer(e)
+        : chatWidthAtPointer(e, dockedRailWidthRef.current)
       setChatWidth(width)
       persistChatWidth(width)
       setIsResizing(false)
@@ -1644,16 +1692,20 @@ export default function GadgetEditor() {
   }, [streamingActiveFile, selectedWorkpieceId, visibleWorkpieces, paneShowsWorkpiece, navigate, id])
 
   // ── opening workpieces ─────────────────────────────────────────────────────────
-  // Opens `tab`, by default the workpiece's app, or a worktree's code since that is all it has.
+  // Opens `tab`, by default the workpiece's app, or a worktree's code since that is all it has, in
+  // the view's own tab.
   const openWorkpiece = useCallback((workpieceId: WorkpieceId, tab?: RightTab) => {
     if (isAgentActive) userPickedWorkpieceThisTurnRef.current = true
     const picked = workpieces.get(workpieceId)
+    const view = picked?.type === 'worktree' ? 'code' : tab ?? primaryView(picked?.type)
     // Picking a workpiece is a deliberate move to its view, so the turn must not pull the tab
     // back.
-    handleTabSelect(tab ?? (picked?.type === 'worktree' ? 'code' : 'app'))
+    handleTabSelect(view)
     setWorkspaceVisibility('open', workpieceId)
     // Picked, it has a tab, even one closed while the URL still named it.
-    setOpenTabs(tabs => tabs.includes(workpieceId) ? tabs : [...tabs, workpieceId])
+    const key = workpieceTabKey(workpieceId, view, picked?.type)
+    setOpenTabs(tabs => tabs.includes(key) ? tabs : [...tabs, key])
+    if (workpieceId !== selectedWorkpieceIdRef.current && picked) setRequestedWorkpiece(workpieceId)
     setRailOverlayOpen(false)
     // Picking the gadget is a return to it, so the composer offers it again. A deleted one's card
     // leaves another selected, which the user hasn't picked.
@@ -1682,7 +1734,7 @@ export default function GadgetEditor() {
   const workpieceOf = useCallback(
     (workpieceId: WorkpieceId) => workpieces.get(workpieceId), [workpieces])
 
-  // A tab of the pane's strip, picked: the log's, or a workpiece's on the view last chosen.
+  // A tab of the pane's strip, picked: the log's, an agent's, or a workpiece's view.
   const selectPaneTab = (key: string) => {
     if (key === ACTIONS_TAB) {
       showActivityTab()
@@ -1692,8 +1744,8 @@ export default function GadgetEditor() {
       if (agentTab !== null) openAgent(agentTab)
       return
     }
-    const workpieceId = Number(key)
-    openWorkpiece(workpieceId, workpieces.get(workpieceId)?.type === 'worktree' ? 'code' : chosenTab)
+    const tab = parseWorkpieceTabKey(key)
+    if (tab) openWorkpiece(tab.id, tab.view ?? primaryView(workpieces.get(tab.id)?.type))
   }
 
   // Closing the active tab moves to its neighbour; closing the last closes the pane.
@@ -1706,8 +1758,7 @@ export default function GadgetEditor() {
       closeAgentTab()
       return
     }
-    const workpieceId = Number(key)
-    setOpenTabs(openTabs.filter(tab => tab !== workpieceId))
+    setOpenTabs(openTabs.filter(tab => tab !== key))
     if (key !== activePaneTab) return
     const index = paneTabKeys.indexOf(key)
     const remaining = paneTabKeys.filter(other => other !== key)
@@ -1830,25 +1881,6 @@ export default function GadgetEditor() {
     authenticatedApi.whoami().then(setUserInfo).catch(() => {})
   }, [authenticatedApi])
 
-  // ── notification mute ─────────────────────────────────────────────────────────
-  // The user's mute of this workspace lives on the workspace's record in their own list, which the
-  // Overseer's metadata doesn't carry. Tagged with its workspace because a toast's "Open task" or
-  // the browser's Back navigates between workspaces without remounting the editor.
-  const [workspaceMute, setWorkspaceMute] =
-    useState<{ workspaceId: string, mute?: NotificationMute }>()
-  useEffect(() => {
-    if (!id) return
-    let cancelled = false
-    authenticatedApi.listWorkspaces().then(gadgets => {
-      if (cancelled) return
-      setWorkspaceMute({
-        workspaceId: id,
-        mute: gadgets.find(workspace => workspace.id === id)?.notificationMute,
-      })
-    }, err => logRpcFailure('Failed to load workspace notification mute:', err))
-    return () => { cancelled = true }
-  }, [authenticatedApi, id])
-
   // ── renames ───────────────────────────────────────────────────────────────────
   const renameProject = async (title: string) => {
     if (!overseer) return
@@ -1882,21 +1914,7 @@ export default function GadgetEditor() {
   }
 
   // ── delete ────────────────────────────────────────────────────────────────────
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
-
-  const handleDeleteConfirm = async () => {
-    if (!overseer) return
-    setIsDeleting(true)
-    try {
-      await overseer.stub.deleteSelf()
-      navigate({ to: '/' })
-    } catch {
-      toasts.add({ title: looseEntry !== undefined ? 'Failed to delete chat' : 'Failed to delete project', variant: 'error' })
-      setIsDeleting(false)
-      setDeleteDialogOpen(false)
-    }
-  }
 
   const handleDeleteChatConfirm = async () => {
     if (!overseer || !chatToDelete) return
@@ -2014,8 +2032,6 @@ export default function GadgetEditor() {
           onRetryGadget={() => setGadgetOpenAttempt(attempt => attempt + 1)}
           metadata={metadata}
           projectTitle={projectTitle}
-          pinned={projectEntry ? projectEntry.workspace.pinned === true : undefined}
-          onTogglePin={togglePin}
           authenticatedApi={authenticatedApi}
           currentUserId={userInfo?.id ?? null}
         />
@@ -2057,27 +2073,15 @@ export default function GadgetEditor() {
       key: `chat:${workingChatId}`, title: shownChat?.title || 'Untitled chat', label: 'chat',
       action: { kind: 'rename', onRename: title => renameChat(workingChatId, title) },
     })
-  } else if (gadgetOnly && selectedGadgetSummary) {
-    const gadgetId = selectedGadgetSummary.id
-    crumbs.push({
-      key: `gadget:${gadgetId}`, title: selectedGadgetSummary.title, label: 'gadget',
-      action: { kind: 'rename', onRename: title => { void handleRenameWorkpiece(gadgetId, title) } },
-    })
   } else {
     crumbs.push({ key: 'new', title: 'New chat', label: 'chat', action: { kind: 'none' } })
   }
 
   const openDetails = () => {
-    if (paneOpen) setRailOverlayOpen(true)
-    else detailsRail.onOpenChange(true)
+    if (railFits) detailsRail.onOpenChange(true)
+    else setRailOverlayOpen(true)
   }
-  const railShown = paneOpen ? railOverlayOpen : railDocked
-  if (!railShown && branchReveal !== 0) setBranchReveal(0)
   if (!railShown && projectReveal !== 0) setProjectReveal(0)
-  const openBranchDetails = () => {
-    setBranchReveal(n => n + 1)
-    openDetails()
-  }
   const openProjectDetails = () => {
     setProjectReveal(n => n + 1)
     openDetails()
@@ -2092,93 +2096,59 @@ export default function GadgetEditor() {
     setChatBesideFor(urlWorkpieceId)
   }
 
+  // At the right end of the page's top row, over the rail's column.
+  const railToggle = railAllowed && (
+    <TitleBarButton
+      label={railShown ? 'Hide details' : 'Show details'}
+      pressed={railShown}
+      onClick={() => railFits ? detailsRail.onOpenChange(!detailsRail.open) : setRailOverlayOpen(open => !open)}
+      {...{ [RAIL_TOGGLE_ATTRIBUTE]: '' }}
+    >
+      <SidebarSimple size={16} mirrored />
+    </TitleBarButton>
+  )
+  // What the page's top row shows of the workspace, in the chat's title bar or, with no chat
+  // shown, at the end of the pane's tabs.
+  const workspaceStatus = (
+    <>
+      {showWorkspaceReconnecting && <ReconnectingChip />}
+      <ClosedPreviewsMenu previews={closedPreviews} onOpen={pickConnectionPreview} />
+      <ExpiredGatekeepersButton />
+      <TitlePresence
+        others={others}
+        authenticatedApi={authenticatedApi}
+        onOpen={railAllowed ? openProjectDetails : undefined}
+      />
+    </>
+  )
+
+  // The workspace's own menu (rename, pin, share, pending actions, notifications, delete) is its
+  // row's in the sidebar; the title bar is the chat's.
   const titleBar = (
     <TitleBar
       breadcrumb={<Breadcrumb crumbs={crumbs} editing={renamingCrumb} onEditingChange={setRenamingCrumb} />}
-      afterBreadcrumb={(
-        <>
-          {shownChatId !== null && (
-            <ChatActionsMenu
-              overseer={overseer.stub}
-              workspaceId={id!}
-              chatId={shownChatId}
-              notificationsRequireParticipation={shownChat?.notificationsRequireParticipation === true}
-              onRename={() => setRenamingCrumb(`chat:${shownChatId}`)}
-              onDelete={() => setChatToDelete({
-                workspaceId: id!, chatId: shownChatId, title: shownChat?.title || 'Untitled chat',
-              })}
-            />
-          )}
-          {shownBranch && (
-            <div className="ml-1 flex min-w-0 shrink-0">
-              <BranchChip state={shownBranch} onOpen={openBranchDetails} />
-            </div>
-          )}
-        </>
+      afterBreadcrumb={shownChatId !== null && (
+        <ChatActionsMenu
+          overseer={overseer.stub}
+          workspaceId={id!}
+          chatId={shownChatId}
+          notificationsRequireParticipation={shownChat?.notificationsRequireParticipation === true}
+          report={reportContext}
+          onRename={() => setRenamingCrumb(`chat:${shownChatId}`)}
+          onDelete={() => setChatToDelete({
+            workspaceId: id!, chatId: shownChatId, title: shownChat?.title || 'Untitled chat',
+          })}
+        />
       )}
       trailing={(
         <>
-          {showWorkspaceReconnecting && <ReconnectingChip />}
-          <ClosedPreviewsMenu previews={closedPreviews} onOpen={pickConnectionPreview} />
-          <ExpiredGatekeepersButton />
-          <ActivityNotifications
-            overseer={overseer.stub}
-            onViewActivity={openActivity}
-            restricted={metadata.containsRestrictedData === true}
-          />
-          <TitlePresence
-            others={others}
-            authenticatedApi={authenticatedApi}
-            // A new chat's page has no rail to show them on.
-            onOpen={!composerOnly || paneOpen ? openProjectDetails : undefined}
-          />
-          <ShareButton
-            people={sharing.collaborators?.length ?? 0}
-            links={sharing.links?.filter(link =>
-              linkIsLive(link, sharing, metadata.owner?.id ?? userInfo?.id, metadata.ownerInvitesOnly === true)).length ?? 0}
-            kind={looseEntry !== undefined ? 'chat' : 'project'}
-            onClick={() => openShareModal(null)}
-          />
-          {gadgetOnly && paneOpen && (
-            <TitleBarButton label="Chat about this gadget" onClick={openChatBeside}>
-              <ChatCircle size={16} />
+          {workspaceStatus}
+          {paneOpen && (
+            <TitleBarButton label="Hide chat" onClick={() => setChatHidden(true)}>
+              <ArrowLineLeft size={16} />
             </TitleBarButton>
           )}
-          {paneOpen && !gadgetOnly && (
-            <TitleBarButton
-              label={chatHidden ? 'Show chat' : 'Hide chat'}
-              pressed={chatHidden}
-              onClick={() => setChatHidden(hidden => !hidden)}
-            >
-              {chatHidden ? <ArrowLineRight size={16} /> : <ArrowLineLeft size={16} />}
-            </TitleBarButton>
-          )}
-          <ProjectMenu
-            kind={looseEntry !== undefined ? 'chat' : 'project'}
-            // The Project card shows both wherever the rail's toggle is offered (see below).
-            ownerName={composerOnly && !paneOpen ? metadata.owner?.name : undefined}
-            totalCost={composerOnly && !paneOpen ? metadata.totalCost ?? undefined : undefined}
-            pinned={workspaceEntry ? workspaceEntry.workspace.pinned === true : undefined}
-            onTogglePin={togglePin}
-            mute={workspaceMute && workspaceMute.workspaceId === id ? {
-              workspaceId: id,
-              value: workspaceMute.mute,
-              onChange: mute => setWorkspaceMute(prev => prev?.workspaceId === id ? { ...prev, mute } : prev),
-            } : undefined}
-            report={reportContext}
-            onRename={looseEntry === undefined ? () => setRenamingCrumb('project') : undefined}
-            onDelete={metadata.owner ? undefined : () => setDeleteDialogOpen(true)}
-          />
-          {(!composerOnly || paneOpen) && (
-            <TitleBarButton
-              label={railShown ? 'Hide details' : 'Show details'}
-              pressed={railShown}
-              onClick={() => paneOpen ? setRailOverlayOpen(open => !open) : detailsRail.onOpenChange(!detailsRail.open)}
-              {...{ [RAIL_TOGGLE_ATTRIBUTE]: '' }}
-            >
-              <SidebarSimple size={16} mirrored />
-            </TitleBarButton>
-          )}
+          {railToggle}
         </>
       )}
     />
@@ -2216,7 +2186,6 @@ export default function GadgetEditor() {
           visibleIds={new Set(visibleWorkpieces.map(w => w.id))}
           spawners={spawners}
           currentId={paneWorkpieceId}
-          revealSignal={branchReveal}
           onOpenCode={handleOpenWorkpieceCode}
           onOpenWorkpiece={handleSelectWorkpiece}
           onOpenAgent={openAgent}
@@ -2297,6 +2266,59 @@ export default function GadgetEditor() {
   const shownAgent = agentTab !== null ? spawners.find(spawner => spawner.id === agentTab) : undefined
 
   // ── the workpiece pane ────────────────────────────────────────────────────────
+  // The menu of a gadget's tab, whichever view it shows. What needs the gadget open (export,
+  // publishing, an update from its blueprint) waits for the tab to be in front, which opening the
+  // menu brings it to.
+  // Another view of the gadget shown stays where the page is (a run's chat over the working chat,
+  // a workpiece the URL doesn't name yet), only changing the tab; another gadget's is opened.
+  const openGadgetView = (gadgetId: WorkpieceId, view: WorkpieceView) => {
+    if (gadgetId !== selectedWorkpieceId || !paneShowsWorkpiece) {
+      openWorkpiece(gadgetId, view)
+      return
+    }
+    // Picked during a turn, it holds against the agent's edits to another gadget, as openWorkpiece's.
+    if (isAgentActive) userPickedWorkpieceThisTurnRef.current = true
+    handleTabSelect(view)
+    const key = workpieceTabKey(gadgetId, view, 'gadget')
+    setOpenTabs(tabs => tabs.includes(key) ? tabs : [...tabs, key])
+  }
+  const gadgetMenu = (key: string, summary: GadgetSummary, view: WorkpieceView): PaneTab['menu'] => {
+    const open = summary.id === selectedGadgetId && selectedGadgetStub !== null
+    // An upstream that names no blueprint records that the gadget was built from scratch, so there
+    // is no blueprint whose update it could sensibly take. No upstream at all is different: the
+    // gadget's origin is unknown, or this is a "use" collaborator's view, which is not told.
+    const fromScratch = summary.upstream !== undefined && summary.upstream.blueprintId === undefined
+    return {
+      label: `Actions for ${summary.title}`,
+      items: (
+        <GadgetMenuItems
+          view={view}
+          onOpenView={other => openGadgetView(summary.id, other)}
+          share={{ allowed: summary.chatId === undefined, onShare: () => openShareModal(summary.id) }}
+          // Unavailable while an export runs, which a second one would only wait behind.
+          exportMenu={open && !gadgetExport.exporting
+            ? { items: gadgetExport.items, onOpenChange: gadgetExport.onOpenChange }
+            : undefined}
+          onFullscreen={() => {
+            openGadgetView(summary.id, 'app')
+            enterGadgetFullscreen()
+          }}
+          onClearConsole={view === 'console' ? () => setConsoleHistory([]) : undefined}
+          draft={summary.chatId !== undefined || !open}
+          blueprintUpdate={fromScratch ? undefined : {
+            available: open && blueprintUpdateAvailable,
+            // A gadget still pending in a chat has no committed code for an update to be merged into.
+            allowed: open && summary.commitId !== undefined,
+            onOpen: () => setBlueprintUpdateDialogOpen(true),
+          }}
+          onRename={() => setRenamingTab(key)}
+          onPublish={() => setBlueprintModalOpen(true)}
+          onDelete={() => requestGadgetDeletion(summary)}
+        />
+      ),
+    }
+  }
+
   const paneTabs: PaneTab[] = paneTabKeys.map(key => {
     if (key === AGENT_TAB) {
       return { key, title: shownAgent?.config.displayName ?? 'Background agent', icon: <Robot size={13} /> }
@@ -2306,90 +2328,75 @@ export default function GadgetEditor() {
         ? { key, title: (panePreview ?? connectionPreview)!.title, icon: <FileText size={13} /> }
         : { key, title: 'Actions', icon: <ListChecks size={13} /> }
     }
-    const workpiece = visibleWorkpieces.find(w => w.id === Number(key))!
+    const tab = parseWorkpieceTabKey(key)!
+    const workpiece = visibleWorkpieces.find(w => w.id === tab.id)!
+    const view = tab.view ?? primaryView(workpiece.type)
+    const viewLabel = tab.view === null ? undefined : WORKPIECE_VIEWS.find(known => known.value === view)!.label
     return {
       key,
-      title: workpiece.title,
-      icon: <WorkpieceGlyph summary={workpiece} />,
+      title: viewLabel ? `${workpiece.title} · ${viewLabel}` : workpiece.title,
+      icon: view === 'app' || tab.view === null ? <WorkpieceGlyph summary={workpiece} /> : VIEW_GLYPHS[view],
       badge: workpiece.type === 'gadget' && workpiece.chatId !== undefined ? 'draft' : undefined,
-      onDelete: workpiece.type === 'gadget' ? () => requestGadgetDeletion(workpiece) : undefined,
+      renameTitle: workpiece.type === 'gadget' ? workpiece.title : undefined,
+      menu: workpiece.type === 'gadget' ? gadgetMenu(key, workpiece, view) : undefined,
     }
   })
 
-  const paneControls = showingActivity ? null : (
-    <>
-      {activeTab === 'console' && (
-        <WorkshopButton tone="secondary" className="!h-7" onClick={() => setConsoleHistory([])}>
-          <Trash size={13} /> Clear
-        </WorkshopButton>
-      )}
-      {selectedGadgetSummary && (
-        <>
-          <GadgetExportMenu
-            gadget={selectedGadgetStub}
-            gadgetTitle={selectedGadgetSummary.title}
-            chatId={previewChatId}
-            saveScope={gadgetSaveScope}
-          />
-          {/* A draft belongs to its chat until merged, and only merged gadgets can be shared. */}
-          <TitleBarButton
-            label={selectedGadgetSummary.chatId === undefined ? 'Share this gadget alone' : 'Merge this draft to share it'}
-            onClick={() => openShareModal(selectedGadgetSummary.id)}
-            disabled={selectedGadgetSummary.chatId !== undefined}
-          >
-            <ShareNetwork size={16} />
-          </TitleBarButton>
-          <TitleBarButton
-            label={activeTab === 'app' ? 'Full screen' : 'Full screen shows the UI'}
-            onClick={enterGadgetFullscreen}
-            disabled={activeTab !== 'app'}
-          >
-            <ArrowsOutSimple size={16} />
-          </TitleBarButton>
-          <GadgetMenu
-            draft={selectedGadgetSummary.chatId !== undefined || !selectedGadgetStub}
-            blueprintUpdate={builtFromScratch ? undefined : {
-              available: blueprintUpdateAvailable,
-              allowed: canUpdateFromBlueprint && selectedGadgetStub !== null,
-              onOpen: () => setBlueprintUpdateDialogOpen(true),
-            }}
-            onRename={() => setRenamingTab(String(selectedGadgetSummary.id))}
-            onPublish={() => setBlueprintModalOpen(true)}
-            onDelete={() => requestGadgetDeletion(selectedGadgetSummary)}
-          />
-        </>
-      )}
-    </>
+  // With no chat shown the pane's tabs are the page's top row, and take on the title bar's part.
+  const paneIsTopRow = paneOpen && !chatShown
+  const rail = railShown && (
+    <DetailsRail
+      placement={railDocked ? 'docked' : chatShown ? 'overlay-right' : 'overlay-left'}
+      onDismiss={() => setRailOverlayOpen(false)}
+    >
+      {railContent}
+    </DetailsRail>
   )
 
   // Kept mounted while closed, so the code view's client goes on holding the chat's unsent edits
-  // and the content merging checks for conflicts; the gadget's UI runs only while shown.
+  // and the content merging checks for conflicts; the gadget's UI runs only while shown. Closing
+  // a view's tab only changes what is shown, so neither depends on the tabs.
   const pane = (
-    <WorkpiecePane<RightTab | ActivityView>
+    <WorkpiecePane<ActivityView>
       strip={{
         tabs: paneTabs,
         activeKey: activePaneTab,
         renaming: renamingTab,
         onSelect: selectPaneTab,
         onClose: closePaneTab,
-        onRename: (key, title) => { void handleRenameWorkpiece(Number(key), title) },
+        onRename: (key, title) => {
+          const tab = parseWorkpieceTabKey(key)
+          if (tab) void handleRenameWorkpiece(tab.id, title)
+        },
         onRenamingChange: setRenamingTab,
+        leading: paneIsTopRow && <SidebarToggle />,
         trailing: (
-          <TitleBarButton label="Close pane" onClick={closePane}>
-            <X size={14} />
-          </TitleBarButton>
+          <>
+            {paneIsTopRow && workspaceStatus}
+            {paneIsTopRow && gadgetOnly && (
+              <TitleBarButton label="Chat about this gadget" onClick={openChatBeside}>
+                <ChatCircle size={16} />
+              </TitleBarButton>
+            )}
+            {paneIsTopRow && !gadgetOnly && (
+              <TitleBarButton label="Show chat" onClick={() => setChatHidden(false)}>
+                <ArrowLineRight size={16} />
+              </TitleBarButton>
+            )}
+            {paneIsTopRow && railToggle}
+            <TitleBarButton label="Close pane" onClick={closePane}>
+              <X size={14} />
+            </TitleBarButton>
+          </>
         ),
       }}
-      views={showingAgent ? [] : showingActivity ? (panePreview ? [] : ACTIVITY_TABS.map(tab =>
-        tab.value === 'review' ? { ...tab, count: pendingActionCount } : tab))
-        : rightTabs(selectedWorkpieceSummary)}
-      activeView={showingActivity ? activityView : activeTab}
-      onViewSelect={view => {
-        if (showingActivity) setActivityView(view as ActivityView)
-        else handleTabSelect(view as RightTab)
-      }}
-      controls={paneControls}
+      views={showingLog && !panePreview
+        ? ACTIVITY_TABS.map(tab => tab.value === 'review' ? { ...tab, count: pendingActionCount } : tab)
+        : []}
+      activeView={showingActivity ? activityView : null}
+      onViewSelect={setActivityView}
     >
+      {!chatShown && rail}
       {panePreview && previewPane.uiFocus && (
         <ConnectionPreviewPane
           key={`${previewKey(panePreview)} ${previewsCreated}`}
@@ -2523,76 +2530,79 @@ export default function GadgetEditor() {
     </WorkpiecePane>
   )
 
+  const storageBanner = metadata.storageBytes !== undefined && (
+    <WorkspaceStorageBanner storageBytes={metadata.storageBytes} />
+  )
+
+  // Columns, left to right: the chat (under its title bar, with the details rail beside it), the
+  // divider, and the pane, whose tabs are its top row, as tall as the title bar.
   return (
     <div className="relative flex h-full flex-col overflow-hidden bg-kumo-base">
-      {titleBar}
-
-      {metadata.storageBytes !== undefined && (
-        <WorkspaceStorageBanner storageBytes={metadata.storageBytes} />
-      )}
+      {!chatShown && storageBanner}
 
       <div ref={observeBody} className="relative flex min-h-0 flex-1 overflow-hidden">
-        {isViewActive && (
-          <div role="progressbar" aria-label="Agent working" className="absolute inset-x-0 top-0 z-10 h-0.5 overflow-hidden bg-kumo-fill">
-            <div className="absolute inset-y-0 w-1/3 bg-kumo-brand animate-[thinking_1.5s_ease-in-out_infinite]" />
-          </div>
-        )}
-
         {/* The chat stays mounted while hidden: it lists the workspace's chats for the sidebar
             and reports what the page follows (the branch, the agent's edits). */}
         <div
           className={`min-h-0 min-w-0 flex-col ${chatShown ? 'flex' : 'hidden'} ${paneOpen ? 'shrink-0' : 'flex-1'}`}
           style={paneOpen ? { width: shownChatWidth } : undefined}
         >
-          <ChatInterface
-            key={id}
-            workspaceId={id}
-            overseer={overseer.stub}
-            restricted={metadata.containsRestrictedData === true}
-            modeReadOnly={isUseOnly}
-            ownsWorkspace={!metadata.owner}
-            selectedChatId={shownChatId}
-            codeChatId={paneChatId}
-            returnChatId={agentChatId !== null ? workingChatId : null}
-            onNavigateToChat={navigateToChat}
-            onChatChangesChange={setChatChanges}
-            onLiveRowsChange={setLiveRows}
-            onLiveEditPreviewsChange={setLiveEditPreviews}
-            chatContent={chatContent}
-            onStreamingActiveFileChange={handleStreamingActiveFileChange}
-            pendingConsoleLogCount={shownConsoleLogCount}
-            consoleLogPreview={
-              shownConsoleLogCount > 0 ? formatConsoleLogs(consoleLogBufferRef.current) : ''
-            }
-            consoleLogSeverity={
-              consoleLogBufferRef.current.some(l => l.level === 'error')
-                ? 'error'
-                : consoleLogBufferRef.current.some(l => l.level === 'warn')
-                ? 'warn'
-                : 'info'
-            }
-            onConsumeConsoleLogs={consumeConsoleLogs}
-            onDiscardConsoleLogs={discardConsoleLogs}
-            constrainChatWidth
-            // The title bar titles the chat, and the sidebar lists and opens the chats.
-            chrome="none"
-            projectTitle={projectTitle}
-            onChatListChange={handleChatListChange}
-            onAgentActiveChange={handleAgentActiveChange}
-            autoApproval={autoApproval}
-            onViewActivity={openActivity}
-            connectionPreviews={{ offered: pendingPreviews, onOpen: pickConnectionPreview }}
-            onChatsWithChangesChange={setChatsWithChanges}
-            onSelectedChatProposedChangesChange={setSelectedChatProposedWorkpieces}
-            onSelectedChatForkedChange={setSelectedChatForked}
-            onOpenGadget={handleSelectWorkpiece}
-            onOpenWorkpieceCode={handleOpenWorkpieceCode}
-            workpieceOf={workpieceOf}
-            outputOfWorkpiece={outputOfWorkpiece}
-            paneFocus={paneFocus}
-            latestFocusOffer={latestFocusOffer}
-            onOpenFocus={handleOpenFocus}
-          />
+          {chatShown && titleBar}
+          {chatShown && storageBanner}
+          <div className="relative flex min-h-0 flex-1">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <ChatInterface
+              key={id}
+              workspaceId={id}
+              overseer={overseer.stub}
+              restricted={metadata.containsRestrictedData === true}
+              modeReadOnly={isUseOnly}
+              ownsWorkspace={!metadata.owner}
+              selectedChatId={shownChatId}
+              codeChatId={paneChatId}
+              returnChatId={agentChatId !== null ? workingChatId : null}
+              onNavigateToChat={navigateToChat}
+              onChatChangesChange={setChatChanges}
+              onLiveRowsChange={setLiveRows}
+              onLiveEditPreviewsChange={setLiveEditPreviews}
+              chatContent={chatContent}
+              onStreamingActiveFileChange={handleStreamingActiveFileChange}
+              pendingConsoleLogCount={shownConsoleLogCount}
+              consoleLogPreview={
+                shownConsoleLogCount > 0 ? formatConsoleLogs(consoleLogBufferRef.current) : ''
+              }
+              consoleLogSeverity={
+                consoleLogBufferRef.current.some(l => l.level === 'error')
+                  ? 'error'
+                  : consoleLogBufferRef.current.some(l => l.level === 'warn')
+                  ? 'warn'
+                  : 'info'
+              }
+              onConsumeConsoleLogs={consumeConsoleLogs}
+              onDiscardConsoleLogs={discardConsoleLogs}
+              constrainChatWidth
+              // The title bar titles the chat, and the sidebar lists and opens the chats.
+              chrome="none"
+              projectTitle={projectTitle}
+              onChatListChange={handleChatListChange}
+              onAgentActiveChange={handleAgentActiveChange}
+              autoApproval={autoApproval}
+              onViewActivity={openActivity}
+              connectionPreviews={{ offered: pendingPreviews, onOpen: pickConnectionPreview }}
+              onChatsWithChangesChange={setChatsWithChanges}
+              onSelectedChatProposedChangesChange={setSelectedChatProposedWorkpieces}
+              onSelectedChatForkedChange={setSelectedChatForked}
+              onOpenGadget={handleSelectWorkpiece}
+              onOpenWorkpieceCode={handleOpenWorkpieceCode}
+              workpieceOf={workpieceOf}
+              outputOfWorkpiece={outputOfWorkpiece}
+              paneFocus={paneFocus}
+              latestFocusOffer={latestFocusOffer}
+              onOpenFocus={handleOpenFocus}
+            />
+            </div>
+            {chatShown && rail}
+          </div>
         </div>
 
         {paneOpen && chatShown && (
@@ -2612,12 +2622,6 @@ export default function GadgetEditor() {
         )}
 
         <div className={paneOpen ? 'min-w-0 flex-1' : 'hidden'}>{pane}</div>
-
-        {railShown && (
-          <DetailsRail placement={paneOpen ? 'overlay' : 'docked'} onDismiss={() => setRailOverlayOpen(false)}>
-            {railContent}
-          </DetailsRail>
-        )}
       </div>
 
       {/* Share modal. Kept mounted while closed, so an invite still in flight reports back when
@@ -2642,6 +2646,8 @@ export default function GadgetEditor() {
           onConnectionDeleted={gatekeeperId => connectionGoneRef.current(id, gatekeeperId)}
         />
       )}
+      {/* Saving an export to a connected account, asked from a gadget tab's menu. */}
+      {gadgetExport.dialog}
       {selectedGadgetStub && (
         <BlueprintModal
           open={blueprintModalOpen}
@@ -2673,14 +2679,6 @@ export default function GadgetEditor() {
         />
       )}
 
-      <DeleteConfirmationDialog
-        open={deleteDialogOpen}
-        title={looseEntry !== undefined ? 'Delete chat and its workspace?' : 'Delete project?'}
-        description={<>This removes <span className="font-medium text-kumo-default">{projectTitle ?? metadata.title}</span> with all its chats and gadgets. You can&apos;t undo this.</>}
-        isDeleting={isDeleting}
-        onOpenChange={setDeleteDialogOpen}
-        onConfirm={handleDeleteConfirm}
-      />
       <DeleteConfirmationDialog
         open={chatToDelete !== null && chatToDelete.workspaceId === id}
         title="Delete chat?"

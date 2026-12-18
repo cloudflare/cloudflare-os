@@ -18,14 +18,16 @@ export type SidebarData = {
   model: SidebarModel
   /** True until the workspaces, recent chats and outputs have each delivered a first snapshot. */
   loading: boolean
+  /** The actions waiting on the user in the open workspace, as its page counts them live. */
+  openPendingActions: { workspaceId: string; count: number } | undefined
 }
 
 /**
- * Reports the open workspace's chats, runs included, as its page lists them, or `null` once the
- * page leaves that workspace.
+ * Reports the open workspace's chats, runs included, as its page lists them, and how many actions
+ * wait on the user there, or `null` once the page leaves that workspace.
  */
 export type ReportOpenProject = (
-  workspaceId: string, chats: readonly AiChatMetadata[] | null, agents?: OpenProject['agents'],
+  workspaceId: string, chats: readonly AiChatMetadata[] | null, agents?: OpenProject['agents'], pendingActions?: number,
 ) => void
 
 const SidebarDataContext = createContext<SidebarData | null>(null)
@@ -69,16 +71,16 @@ export const SidebarDataProvider = ({ children }: { children: ReactNode }) => {
   const summaries = useWorkspaceSummaries(authenticatedApi)
   const openReadStates = useUnreadState()?.chats
 
-  const [openProject, setOpenProject] = useState<OpenProject>()
+  const [openProject, setOpenProject] = useState<OpenProject & { pendingActions?: number }>()
   const [knownRuns, setKnownRuns] = useState<KnownRuns>(readKnownRuns)
   const knownRunsRef = useRef(knownRuns)
 
-  const report = useCallback<ReportOpenProject>((workspaceId, chats, agents) => {
+  const report = useCallback<ReportOpenProject>((workspaceId, chats, agents, pendingActions) => {
     if (!chats) {
       setOpenProject((previous) => previous?.workspaceId === workspaceId ? undefined : previous)
       return
     }
-    const project = { workspaceId, chats, agents }
+    const project = { workspaceId, chats, agents, pendingActions }
     setOpenProject(project)
     const known = rememberRuns(knownRunsRef.current, project)
     if (known !== knownRunsRef.current) {
@@ -101,6 +103,9 @@ export const SidebarDataProvider = ({ children }: { children: ReactNode }) => {
       currentUserId,
     }),
     loading: !workspaces || !recent || !outputs,
+    openPendingActions: openProject?.pendingActions === undefined
+      ? undefined
+      : { workspaceId: openProject.workspaceId, count: openProject.pendingActions },
   }), [workspaces, recent, outputs, summaries, openProject, openReadStates, knownRuns, currentUserId])
 
   return (

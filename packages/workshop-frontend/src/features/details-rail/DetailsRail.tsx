@@ -8,11 +8,12 @@ export const RAIL_TOGGLE_ATTRIBUTE = 'data-details-rail-toggle'
 
 /**
  * The details rail: the project's inventory as cards, one file each, given as `children`. Docked,
- * it sits right of the chat while no pane is open. Over an open pane it is an overlay on the
- * pane's right edge, which Escape or a click elsewhere closes.
+ * it is a column right of the chat, between it and any open pane. Where it doesn't fit there it
+ * is an overlay on the chat's right edge, and on a gadget's page (no chat) one on the pane's left
+ * edge, which Escape or a click elsewhere closes.
  */
 const DetailsRail = ({ placement, onDismiss, children }: {
-  placement: 'docked' | 'overlay'
+  placement: 'docked' | 'overlay-right' | 'overlay-left'
   /** Closes the overlay. */
   onDismiss: () => void
   children: ReactNode
@@ -22,7 +23,7 @@ const DetailsRail = ({ placement, onDismiss, children }: {
   onDismissRef.current = onDismiss
 
   useEffect(() => {
-    if (placement !== 'overlay') return
+    if (placement === 'docked') return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) onDismissRef.current()
     }
@@ -46,8 +47,10 @@ const DetailsRail = ({ placement, onDismiss, children }: {
     <aside
       ref={ref}
       aria-label="Details"
-      className={`flex shrink-0 flex-col overflow-y-auto border-l border-kumo-line bg-kumo-base ${
-        placement === 'overlay' ? 'absolute inset-y-0 right-0 z-20' : ''
+      className={`flex shrink-0 flex-col overflow-y-auto border-kumo-line bg-kumo-base ${
+        placement === 'docked' ? 'border-l'
+          : placement === 'overlay-right' ? 'absolute inset-y-0 right-0 z-20 border-l'
+          : 'absolute inset-y-0 left-0 z-20 border-r'
       }`}
       style={{ width: DETAILS_RAIL_WIDTH }}
     >

@@ -17,6 +17,9 @@ type GadgetSearch = {
   // Show the chat even where the workspace pane hides it (a notification's "Open task" asks for
   // this). The editor drops it once honoured.
   showChat?: true
+  // Open the action log in the pane, on what waits (the sidebar's "Pending actions"). The editor
+  // drops it once honoured.
+  showActions?: true
 }
 
 function parseIntParam(value: unknown): number | undefined {
@@ -43,5 +46,6 @@ export const Route = createFileRoute('/workspace/$id')({
     w: parseIntParam(search.w),
     at: typeof search.at === 'string' && search.at.length <= MAX_FOCUS_ANCHOR_LENGTH ? search.at : undefined,
     showChat: search.showChat === true || undefined,
+    showActions: search.showActions === true || undefined,
   }),
 })
