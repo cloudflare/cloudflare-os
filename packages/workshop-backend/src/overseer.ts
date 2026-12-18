@@ -4839,7 +4839,7 @@ class OverseerImpl implements AgentHooks {
 
     meta.lastActive = row.timestamp;
     this.storage.chatMeta.put(meta);
-    this.emitChatChangeApplied(row);
+    this.deliverOrDeferChatEvent(() => this.emitChatChangeApplied(row));
     return row;
   }
 
@@ -11422,9 +11422,16 @@ class OverseerImpl implements AgentHooks {
           this.storage.chatMeta.byListing.get(chatListingParentKey(chatId)),
           child => child.id);
       for (let childId of childIds) {
-        // Leave any child lane that a human took over or queued a human steer in for that lane's
-        // own Stop button so parent Stop never discards already-sent human steers.
-        if (this.isHumanProtectedFromRemoteStop(childId)) continue;
+        // Leave any child lane that a human took over, is compacting, or queued a human steer in
+        // for that lane's own Stop button, while still discarding any queued automated peer work
+        // and closing the delegated lane if unfinished peer work was queued.
+        if (this.isHumanProtectedFromRemoteStop(childId)) {
+          this.stopProtectedQueuedWork(childId, {
+            discardAllPendingCalls: false,
+            closeDelegation: true,
+          });
+          continue;
+        }
         this.cancelAgent(childId, options);
       }
     }
@@ -11457,6 +11464,27 @@ class OverseerImpl implements AgentHooks {
       ...(nextTaskSeq !== undefined ? { lastAutomatedTaskSeq: nextTaskSeq } : {}),
       stoppedAtSeq: opts.stopBoundary,
     });
+  }
+
+  // Discard queued automated work on a human-protected chat (e.g. human `/compact`, human turn, or
+  // queued human steers) without cancelling the human work or altering a frozen takeover outcome.
+  stopProtectedQueuedWork(
+      chatId: number,
+      opts: { discardAllPendingCalls: boolean; closeDelegation: boolean }): void {
+    let discarded = opts.discardAllPendingCalls
+        ? this.discardPendingCalls(chatId)
+        : this.#discardPendingTextCalls(chatId);
+    if (discarded === 0) return;
+    if (opts.closeDelegation) {
+      this.#closeDelegatedChat(chatId);
+    }
+    if (this.storage.chatContext.get(chatId)?.humanTakeoverOutcome === undefined) {
+      this.recordSpawnedStopBoundary(chatId, {
+        stopBoundary: this.nextChatSequencePeek(chatId),
+        advanceTaskSeq: true,
+      });
+    }
+    this.#notifySubagentWaiters(chatId);
   }
 
   // Shared guard for remote stop paths (parent Stop cascade and persistent SpawnedAgent.stop()):
@@ -21337,17 +21365,10 @@ class SpawnedAgentImpl extends NativeRpcTarget implements SpawnedAgent {
     }
     this.impl.getChatMetaOrThrow(this.agent.chatId);
     if (this.impl.isHumanProtectedFromRemoteStop(this.agent.chatId)) {
-      // Leave human-owned turns, human `/compact`, queued human steers, and frozen human takeover
-      // outcomes untouched, but still drop undrained automated calls queued by the gadget and
-      // record a stop boundary when no human takeover froze the outcome.
-      let discarded = this.impl.discardPendingCalls(this.agent.chatId);
-      if (discarded > 0 &&
-          this.impl.storage.chatContext.get(this.agent.chatId)?.humanTakeoverOutcome === undefined) {
-        this.impl.recordSpawnedStopBoundary(this.agent.chatId, {
-          stopBoundary: this.impl.nextChatSequencePeek(this.agent.chatId),
-          advanceTaskSeq: true,
-        });
-      }
+      this.impl.stopProtectedQueuedWork(this.agent.chatId, {
+        discardAllPendingCalls: true,
+        closeDelegation: false,
+      });
       return;
     }
     this.impl.cancelAgent(this.agent.chatId, {

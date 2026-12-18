@@ -1959,6 +1959,59 @@ describe("chat-delegation Overseer storage and lifecycle invariants", () => {
       expect(impl.storage.chatMeta.get(chatId)?.activeAgent).toBeDefined();
       expect(Array.from(impl.storage.pendingAgentCalls.list({ prefix: chatKeyPrefix(chatId) }))).toEqual([]);
       expect(impl.getSpawnedAgentOutcome(chatId).outcome).toEqual({ status: "stopped" });
+
+      // Parent Stop cascading onto a delegated child running `/compact` with a queued peer message
+      // must leave `/compact` running, discard the queued peer message, close delegation, and
+      // report "stopped".
+      const parentId = impl.nextChatId();
+      const tParent = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: parentId, title: "Parent Stop Compact Child", started: tParent, lastActive: tParent,
+        mode: "auto", activeAgent: AGENT,
+      });
+      const childId = impl.nextChatId();
+      const tChild = impl.getChatTimestamp();
+      impl.storage.chatMeta.put({
+        id: childId, title: "Compacting Delegated Lane", started: tChild, lastActive: tChild,
+        parentChatId: parentId, mode: "auto", activeAgent: AGENT,
+      });
+      impl.storage.chatContext.put({
+        chatId: childId, bindings: {}, alwaysAvailableCapsuleIds: [],
+        delegation: {
+          parentChatId: parentId, delegationId: "del-compact-stop",
+          initiatorUserId: impl.ownerId!, initiatorModelId: "m",
+        },
+        lastAutomatedTaskSeq: 0,
+      });
+      impl.storage.chats.put({
+        chatId: childId, sequence: impl.nextChatSequence(childId), timestamp: impl.getChatTimestamp(),
+        author: AGENT, type: "message", message: "Initial child result.",
+      });
+      impl.storage.chats.put({
+        chatId: childId, sequence: impl.nextChatSequence(childId), timestamp: impl.getChatTimestamp(),
+        author: USER, type: "slashCommand",
+        request: { id: { builtin: true, commandId: "compact" }, args: "" },
+      });
+      impl.storage.activeAgents.put({
+        chatId: childId, initiator: USER, initiatorUserId: impl.ownerId!,
+        modelId: "m", mode: "auto", callbackInitiated: false,
+      });
+      const peerCallId = impl.storage.nextAgentCallId.get();
+      impl.storage.pendingAgentCalls.put({
+        kind: "text", chatId: childId, callId: peerCallId, text: "Queued sibling message",
+        senderKind: "agent", senderChatId: 999, senderLabel: "Sibling",
+        delegationId: "del-compact-stop", initiatorUserId: impl.ownerId!, initiatorModelId: "m",
+      });
+      impl.storage.nextAgentCallId.put(peerCallId + 1);
+
+      impl.cancelAgent(parentId);
+      expect(impl.storage.chatMeta.get(childId)?.activeAgent).toBeDefined();
+      expect(Array.from(impl.storage.pendingAgentCalls.list({ prefix: chatKeyPrefix(childId) }))).toEqual([]);
+      expect(impl.storage.chatContext.get(childId)?.delegationClosed).toBe(true);
+      expect(impl.getSpawnedAgentOutcome(childId).outcome).toEqual({
+        status: "stopped",
+        lastReply: "Initial child result.",
+      });
     });
   });
 
