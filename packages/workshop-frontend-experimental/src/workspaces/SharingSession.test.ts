@@ -22,6 +22,7 @@ const fakeOverseer = ({ collaborators = [] as CollaboratorInfo[], own = undefine
     getMetadata: vi.fn<Overseer['getMetadata']>(async () => ({ id: 'ws', title: 'Engineering', ...metadata })),
     listCollaborators: vi.fn<Overseer['listCollaborators']>(async () => people),
     listObserverRequirements: vi.fn<Overseer['listObserverRequirements']>(async () => []),
+    preflightShare: vi.fn<Overseer['preflightShare']>(async () => ({ connections: [] })),
     getGatekeeperById: vi.fn<SharingOverseer['getGatekeeperById']>((id) => fakeGatekeeper(id)),
     deleteChat: vi.fn<Overseer['deleteChat']>(async () => {}),
     addCollaborator: vi.fn<Overseer['addCollaborator']>(async (username) => {

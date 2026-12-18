@@ -76,7 +76,8 @@ export async function preflightConnect(
   return { ownerOnly: true, blocked, unknown: [] }
 }
 
-const formatNames = (names: readonly string[]) => {
+/** Names as a line has room for: "Bob", "Bob and Ryan", "Bob, Ryan and 2 others". */
+export const formatNames = (names: readonly string[]) => {
   if (names.length === 1) return names[0]!
   if (names.length === 2) return `${names[0]} and ${names[1]}`
   const rest = names.length - 2
