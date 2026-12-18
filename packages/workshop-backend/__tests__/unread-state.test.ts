@@ -2105,6 +2105,26 @@ describe("source authorization and removal", () => {
     expect(tracked).not.toHaveProperty("deleted");
   });
 
+  it("records a rollback of a workspace the user owns, and of no other", async () => {
+    const fixture = await setup(); const {reader} = await addReader(fixture);
+    expect(await fixture.user.workspaceRolledBackAt(fixture.workspaceId)).toBeNull();
+    const before = Date.now();
+
+    await fixture.user.recordWorkspaceRollback(fixture.workspaceId);
+
+    expect((await fixture.user.workspaceRolledBackAt(fixture.workspaceId))!.getTime()).toBeGreaterThanOrEqual(before);
+    // A collaborator's account records none, nor one that does not list the workspace. Called
+    // on the instance: a refusal thrown across the stub is also reported as uncaught.
+    await runInDurableObject(reader, instance =>
+      expect(instance.recordWorkspaceRollback(fixture.workspaceId)).rejects.toThrow("does not own that workspace"));
+    await runInDurableObject(fixture.user, instance =>
+      expect(instance.recordWorkspaceRollback("elsewhere")).rejects.toThrow("does not own that workspace"));
+    expect(await reader.workspaceRolledBackAt(fixture.workspaceId)).toBeNull();
+    // It goes with the workspace's listing.
+    await fixture.user.workspaceRemoved(fixture.workspaceId);
+    expect(await fixture.user.workspaceRolledBackAt(fixture.workspaceId)).toBeNull();
+  });
+
   it.each(["thread", "workspace", "all"] as const)("does not carry a %s read into a new workspace admission", async action => {
     const fixture = await setup(); const {reader, owner} = await addReader(fixture);
     const notifying = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();

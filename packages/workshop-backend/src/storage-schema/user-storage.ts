@@ -346,6 +346,15 @@ export function makeUserStorage(storage: DurableObjectStorage) {
       listingRevs: collection<{workspaceId: string; rev: number}>()({
         primaryKey: "workspaceId",
       }),
+
+      // When each workspace this user owns was last rolled back (see
+      // UserDurableObject.recordWorkspaceRollback()). Kept here because a rollback rewinds
+      // everything its workspace stores: the workspace asks before it lets admins read content
+      // under a grant it holds, and none from before this time counts. Deleted with the
+      // workspace's listing.
+      workspaceRollbacks: collection<{workspaceId: string; at: Date}>()({
+        primaryKey: "workspaceId",
+      }),
     },
     singletons: {
       // AI Gateway billing state (selected account + cached balance) for the optional top-up flow;

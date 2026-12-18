@@ -679,6 +679,14 @@ export type BoundHookRecord = {
   callback: NativeRpcStub<RpcTarget>;
   description: HookDescription;
   enabled: boolean;
+
+  /**
+   * A random identity given when the hook is bound, which the initiator its service fires it
+   * through carries (see OverseerDurableObject.startHook()). An id is not enough to name a hook
+   * for good: a rollback gives the ids of the hooks it discards out again. Absent on a hook
+   * bound before hooks had one, whose initiators carry none either.
+   */
+  binding?: string;
 };
 
 /** A user opt-in to auto-approve actions carrying a given `actionKind` on a given gatekeeper, in

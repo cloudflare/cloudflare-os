@@ -30,7 +30,7 @@ surface. The API itself is documented on `AdminApi`, `AdminWorkspaceView` and `A
 | What a write is computed from alone: the arguments each action takes (`adminWriteArgs`) | `packages/workshop-backend/src/admin-writes.ts` |
 | Calling a write (`AdminApiImpl.writeWorkspace`) | `packages/workshop-backend/src/admin-settings.ts` |
 | Running a write (`applyAdminWrite`, `runAdminWrite`), a rollback among them (`scheduleRollback`) | `packages/workshop-backend/src/overseer.ts` |
-| What a grant is computed from alone: whether it is live, whether it can be deleted, whether a rollback could make it live again, a fresh one (`isAdminGrantLive`, `isLiveAccountGrant`, `isAdminGrantPrunable`, `couldRollbackRevive`, `newAdminGrant`) | `packages/workshop-backend/src/admin-grants.ts` |
+| What a grant is computed from alone: whether it is live, whether it can be deleted, when it was given or last renewed, a fresh one (`isAdminGrantLive`, `isLiveAccountGrant`, `isAdminGrantPrunable`, `adminGrantRenewedAt`, `newAdminGrant`) | `packages/workshop-backend/src/admin-grants.ts` |
 | What each view method's answer can hold (`ADMIN_METHOD_ANSWERS`), why a call may return no content (`adminContentRefusal`), a user as a grant names them (`namedUser`) | `packages/workshop-backend/src/admin-access.ts` |
 | The owner's grant methods, the grant a content call runs under (`contentGrant`), ending an approval's grant (`endAdminGrant`) | `packages/workshop-backend/src/overseer.ts` |
 | The account-wide grant | `packages/workshop-backend/src/user.ts` |
@@ -599,8 +599,7 @@ returns to `"content"` reads again (see [Access levels and their bounds](#access
 a longer id is kept as the audit log keeps an owner's, as its start and a digest of the whole.
 
 **An ended grant is kept at least as long as the audit log keeps its records**
-(`isAdminGrantPrunable()`), and one revoked early at least until it would have expired, so that
-a rollback's check finds it (see [Rolling back](#rolling-back)). An approval's ended grants are deleted when an approval next gives a
+(`isAdminGrantPrunable()`). An approval's ended grants are deleted when an approval next gives a
 grant on the workspace after that. Ending one with `endWorkspaceGrant()` reads no retention and
 deletes nothing, so that nothing it depends on can stop it, and nothing else prunes them: a
 workspace no approval gives a grant on again keeps its ended ones until it is deleted. An owner's
@@ -837,7 +836,8 @@ trace: the workspace keeps none.
 CLI's and an agent's included
 (`cf-os api get-admin-api write-workspace <workspaceId> <action> <args> <reason>`).
 `AdminApiImpl` checks that the caller is still an admin (`notAdmin`), that writes are on
-(`writesOff`), for a rollback that the caller is a super admin (`superAdminRequired`), and the
+(`writesOff`), for a rollback that the caller is a super admin and is not the admin connection
+(`superAdminRequired`), and the
 workspace id's form (`workspaceNotFound` for a malformed one), and then calls
 `OverseerDurableObject.applyAdminWrite(call)`, which nothing else calls. The call carries the
 action, its arguments and the reason, and the admin, `sessionId` and `via` of the capability. A
@@ -861,7 +861,8 @@ Audit tab, never by the workspace's members.
   `AdminWriteArgs` lists them, and only what the action takes is kept);
 - **re-checks the admin and the switch** through the workspace's own environment (`impl.env`): the
   caller must still be an admin (`notAdmin`), writes still on (`writesOff`) and, for a rollback,
-  the caller a super admin (`superAdminRequired`), whatever the Worker that called believed;
+  the caller a super admin and not the admin connection (`superAdminRequired`), whatever the
+  Worker that called believed;
 - **appends the write record before anything changes.** A write whose record cannot be written
   does not happen. Nor does one whose workspace is deleted while the record is appended: the
   record is kept, and nothing follows it;
@@ -898,12 +899,15 @@ than carried into the next month.
 **Who may.** A rollback is the one write that can give its caller something, so only a super
 admin may make it (`adminWriteNeedsSuperAdmin()`, checked where the switch is: by `AdminApiImpl`
 and again by the workspace). Any other admin is refused `superAdminRequired`, with nothing
-recorded. What it can give:
+recorded. So is a rollback through the admin connection, whoever owns it: an action there is
+applied as the connection's owner by whoever approves it, an ordinary admin or any collaborator
+who can edit that workspace, so the connection refuses to queue one and the Admin API to make
+one. What it can give:
 
 - **What was deleted since `to` is back for everyone who can read the workspace**: its members,
-  and admins under a grant, whether its owner's, the owner's account-wide one, or one a super
-  admin approves afterwards. For the 30 days the platform keeps, deleting something from a
-  workspace does not put it out of a super admin's reach.
+  and admins under a grant given after the rollback, the owner's account-wide one, or one a
+  super admin approves afterwards. For the 30 days the platform keeps, deleting something from
+  a workspace does not put it out of a super admin's reach.
 - **Whoever had access at `to` has it again**: a collaborator removed since, a share link revoked
   since, under the owner-invites-only rule as it stood then. An admin who had access then is
   among them, as a member, with no grant. Every session ends with the restart and is admitted
@@ -930,21 +934,24 @@ restore:
   it back. So is an instant less than a minute old, at which there is nothing to restore. A
   workspace that does not record when it was made is refused until it does: the directory feed
   records it when the workspace is next opened or used (see [Feeds](#feeds)).
-- **It brings back no grant that was ended.** A grant revoked since `to` is unrevoked in what is
-  restored, and would be live again until it expires. While any stored grant, the owner's or an
-  approval's, was revoked later than a minute before `to` and would not have expired yet
-  (`couldRollbackRevive()`), the rollback is refused `rollbackRevivesGrant`: it can be made once
-  that grant would have expired, at most 72 hours after it was given or renewed. An approval's
-  grant given more than a minute after `to` does not count, since what is restored does not
-  hold it. The owner's always counts: it may have replaced an ended one that the workspace held
-  then and no longer stores, and stands in for it, since it was given after that one ended and
-  so expires later. A revoked grant is kept on record at least until it would have expired,
-  whatever the audit retention (`isAdminGrantPrunable()`). The check reads the grants as the
-  workspace stores them now: an instant in a stretch that an earlier rollback erased can hold a
-  grant it has no record of.
+- **It brings back no grant.** A rollback puts each grant the workspace stores back as it stood
+  at the instant restored: one revoked since comes back unrevoked, and nothing the workspace
+  stores can say so, after one rollback or after several (a second, into a stretch the first
+  erased, restores a record the workspace no longer has at all). So the answer is kept where no
+  rollback reaches: the owner's account records when the workspace is rolled back
+  (`UserDurableObject.recordWorkspaceRollback()`), and no grant given or last renewed before
+  that lets content be read (`usableAdminGrants()`, which `contentGrant()` and a view's
+  `describe()` read). Reading what a rollback brought back takes a grant given or renewed after
+  it, or the owner's account-wide one, which lives in their account and is untouched. A grant
+  from before still shows as given to its owner, who can end it or renew it; renewed, it counts
+  again. The account is asked once per workspace instance, since a rollback starts a new one,
+  and only while a stored grant is live; while it cannot be asked, none counts. The rollback is
+  refused while the owner's account does not record it.
 - **Accounts drop what they hold of the workspace's chats**
-  (`UserDurableObject.forgetWorkspaceUnread()`, for the owner and every collaborator who can
-  edit, the accounts chat state reaches). An account follows each chat by its id and by sequence
+  (`UserDurableObject.forgetWorkspaceUnread()`), for everyone chat state reaches or is still
+  owed a change: the owner, every collaborator who can edit, and anyone a removal or a narrowing
+  has yet to reach (`pendingUserUpdates`), whom what is restored may list again while the
+  restore erases what they were owed. An account follows each chat by its id and by sequence
   numbers that are about to go back, and it fences a deleted chat for good, so a chat the
   rollback brings back would never be tracked again. What is dropped is each chat's read
   positions, its place among the account's recent chats, the user's mute of it and the fence of
@@ -975,16 +982,24 @@ takes its own events, and what it writes meanwhile is lost with everything else 
 - **Ids are given out again.** The ids of chats, gadgets, connections, actions and hooks made
   since `to` are the next ones the restored workspace assigns. A record kept elsewhere that
   names one (a feedback report's context, an earlier audit record's `chatId`, a `stopAgent`
-  waiting for approval in an admin's own workspace) may come to name another.
+  waiting for approval in an admin's own workspace) may come to name another. A hook's id is
+  also what a service fires it by, through an initiator the service keeps, so each hook is
+  bound with a random identity that its initiator carries (`BoundHookRecord.binding`):
+  `startHook()` refuses an initiator made for a hook that is gone, whichever hook has taken its
+  id. Other capabilities that name a gadget, a connection or a chat by its id and are held
+  outside the workspace are not fenced this way.
+- **A hook's registration at its service.** Turning a hook off or removing it tells its service,
+  which no rollback reaches. A hook that was on at `to` and turned off since is on again in the
+  workspace's records while its service no longer fires it, and turning it on is a no-op for a
+  hook already on: it fires again once it is turned off and then on.
 - **A blueprint published since stays published**, with no record in the workspace to unpublish
   it from; one unpublished since is published in the workspace's records only.
 - **Records of a grant given since.** The request a super admin approved and the feedback report
   a grant came with still name a grant the workspace no longer holds.
 
 **Following one with another.** A second rollback, to an instant just before the first one's
-record (`at`), brings back what the workspace held then. It is a rollback like any other: it is
-refused as one is, a grant ended since the first included, and it gives members' accounts
-nothing back.
+record (`at`), brings back what the workspace held then. It is a rollback like any other: it
+gives members' accounts nothing back, and no grant it restores counts.
 
 **Where it cannot run.** A local runtime (`pnpm dev-server`, the tests) keeps no history, so the
 platform call is refused there, once recorded, and nothing changes. A deleted workspace cannot be
@@ -993,7 +1008,7 @@ rolled back: no write reaches one (`workspaceNotFound`).
 The restored workspace cannot yet be told that it was restored. The runtime's
 `onNextSessionRestore()` takes key-value pairs to write after a restore, before the object
 starts, which would let the workspace stop the turns it finds, send each account the whole
-listing again and end every grant it holds; it is experimental.
+listing again and register its hooks again; it is experimental.
 
 ### Who sees a write in the workspace
 
@@ -1011,11 +1026,12 @@ as a `stopAgent` of a chat that does not exist, shows as the caller's error and 
 appended keeps its record and runs nothing (see [Run](#run)). A write cut short (the object lost
 midway) leaves its record and may have changed the workspace in part: a restart aborts the
 workspace about 100 ms after it answers, and an operation can throw partway. A rollback refused
-by one of its checks (`rollbackOutOfRange`, `rollbackRevivesGrant`), or by the platform for an
-instant it cannot restore, has changed nothing. One refused because an account did not take the
-call, or because the platform refused the restore itself, has asked for no restore and may have
-cleared what the accounts it reached held of the workspace's chats. Once the restore is asked for
-it happens at the workspace's next start, whatever becomes of the restart.
+by its bounds (`rollbackOutOfRange`), or by the platform for an instant it cannot restore, has
+changed nothing. One refused because an account did not take a call, or because the platform
+refused the restore itself, has asked for no restore, and may have cleared what the accounts it
+reached held of the workspace's chats and recorded the rollback in the owner's, after which the
+grants the workspace stores no longer count. Once the restore is asked for it happens at the
+workspace's next start, whatever becomes of the restart.
 
 ## Through an agent
 
@@ -1047,13 +1063,13 @@ queues an action on the connection's facet (`admin-gatekeeper-actions.ts`, the k
 `defineActions` over an `ActionJournal` in the facet's storage) and reads nothing, so it marks
 nothing restricted. Before anything is queued the session checks the workspace id's form and the
 arguments as the Admin API would (`adminWriteArgs()`, `validateAdminAccessReason()`), refuses a
-write to the connection's own workspace, and requires the owner to be an admin and the connection
-on. The write may not be approved by a rule (`autoApprovable: false`: write-gatekeeper rule 4);
+rollback (see [Rolling back](#rolling-back)) and a write to the connection's own workspace, and
+requires the owner to be an admin and the connection on. The write may not be approved by a rule (`autoApprovable: false`: write-gatekeeper rule 4);
 it awaits its decision, so the agent's turn pauses on its card, and is claimed before it applies,
 so it never runs twice. Applying opens an `AdminApiImpl` as the owner, through the connection
 (`AdminCaller` `{via: "gatekeeper", workspaceId}`), once the owner is still an admin and the
 connection still on, else the action stays pending, and makes the one call. A refusal the Admin
-API makes before it changes anything (`TERMINAL_REFUSALS`) fails the action for good; a demoted
+API makes before it writes anything (`TERMINAL_REFUSALS`) fails the action for good; a demoted
 owner leaves it pending; anything else is an outcome nobody knows, never run again. The facet
 applies through `applyActions()` (the kit's `applyList`), which reports a failure for good and an
 unknown outcome as not retryable, so that the approver can only reject them.
@@ -1748,13 +1764,16 @@ Writes add these, in the same directory:
   nothing, each action running its one operation, a stop that keeps the queued messages and reads
   as any stop, the record before the effect, a workspace deleted while its write runs, and an
   action log that gains no entry and tells its sessions of none. A rollback's order (the instant
-  resolved, each account told, the restore asked for, the restart), each of its refusals with
-  the minute's margin, a super admin's alone, and a call sent mid-rollback that is delivered
-  only after the restart, with the platform's calls replaced: a local runtime keeps no history,
-  so no test restores a workspace.
-- `admin-grants.test.ts` also covers `couldRollbackRevive()` and a revoked grant kept until it
-  would have expired; `unread-state.test.ts`, an account that tracks a deleted chat afresh once
-  it has forgotten the workspace's chats.
+  resolved, the owner's account recording it and each account told to forget, the restore asked
+  for, the restart), its bounds with the minute's margin, a super admin's alone and never the
+  admin connection's, and a call sent mid-rollback that is delivered only after the restart,
+  with the platform's calls replaced: a local runtime keeps no history, so no test restores a
+  workspace. The grants a content read may run under: none from before the last rollback, one
+  renewed since, and none while the owner's account cannot say.
+- `admin-grants.test.ts` also covers `adminGrantRenewedAt()`; `unread-state.test.ts`, an account
+  that tracks a deleted chat afresh once it has forgotten the workspace's chats, and one that
+  records a rollback of a workspace it owns alone; `overseer-hooks.test.ts`, an initiator
+  refused a hook that has taken its hook's id.
 - `admin-api-impl.test.ts` also covers `AdminApiImpl.writeWorkspace()`: the checks before anything
   is touched, what the workspace is handed, and a missing workspace dropped from the directory.
 - `admin-audit.test.ts` also covers write records in the log's listing, filters and statistics,

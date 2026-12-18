@@ -9,7 +9,7 @@ vi.mock("capnweb-validate", () => ({ validateRpc: () => () => undefined, skipRpc
 
 function makeOverseer(
     getConfig: () => Promise<string | null>,
-    hook: { enabled: boolean; vendorId?: string; callback?: object } | null =
+    hook: { enabled: boolean; vendorId?: string; callback?: object; binding?: string } | null =
         { enabled: true, vendorId: "email" },
     legacyVendorId?: string,
     creationSpec?: object,
@@ -63,6 +63,24 @@ describe("OverseerDurableObject.startHook", () => {
     // A firing is on no chat's branch: its actions are staged.
     expect(branch).toEqual({ branch: null });
     await expect(approvalQueue.getBranch()).resolves.toEqual({ branch: null });
+  });
+
+  it("reaches only the hook its initiator was made for", async () => {
+    // The hook the workspace stores under the id, bound with `binding`, or with none as a hook
+    // from before hooks had one.
+    let hookBoundWith = (binding?: string) => makeOverseer(
+        async () => serializeAdminConfig(DEFAULT_ADMIN_CONFIG),
+        { enabled: true, vendorId: "email", callback: {}, ...binding && { binding } });
+    let gone = "Hook has been deleted or disabled.";
+
+    await expect(hookBoundWith("first").startHook(1, "first")).resolves.toBeDefined();
+    // A rollback discarded that hook and another has taken its id: its initiator, which a
+    // service still holds, is refused as one for a deleted hook is.
+    await expect(hookBoundWith("second").startHook(1, "first")).rejects.toThrow(gone);
+    // An initiator from before hooks had an identity reaches a hook that has none, and no other.
+    await expect(hookBoundWith().startHook(1)).resolves.toBeDefined();
+    await expect(hookBoundWith("second").startHook(1)).rejects.toThrow(gone);
+    await expect(hookBoundWith().startHook(1, "first")).rejects.toThrow(gone);
   });
 
   it("allows delivery for a function-valued callback invoked directly", async () => {

@@ -66,8 +66,9 @@ function keepWriteArg<Name extends keyof WriteArgValues>(
   kept[name] = clean;
 }
 
-/** Whether only a super admin may make `action`: a rollback, the one write that can give its
- * caller something (see AdminApi.writeWorkspace()). */
+/** Whether only a super admin may make `action`, themselves and never through the admin
+ * connection: a rollback, the one write that can give its caller something (see
+ * AdminApi.writeWorkspace()). */
 export function adminWriteNeedsSuperAdmin(action: AdminWriteAction): boolean {
   return action === "rollbackWorkspace";
 }

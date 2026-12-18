@@ -72,8 +72,14 @@ type Workspace = {
   id: string;
   // The accounts that exist, by name: what whoami() and whoamiIfExists() answer.
   accounts: Map<string, AiChatAuthorInfo>;
-  // The ids of the user objects told to forget what they hold of the workspace's unread state.
+  // The ids of the user objects told to forget what they hold of the workspace's chats, and of
+  // those told to record that it is being rolled back.
   forgot: string[];
+  recorded: string[];
+  // When the owner's account says the workspace was last rolled back, or a refusal to say.
+  rolledBackAt?: Date | Error;
+  // How many times an account was asked that.
+  asked: number;
 };
 
 // The fake user objects: each answers what a workspace asks of an account, and nothing is kept.
@@ -95,6 +101,16 @@ function fakeUsers(ws: Workspace) {
       forgetWorkspaceUnread: async (workspaceId: string) => {
         expect(workspaceId).toBe(ws.id);
         ws.forgot.push(id);
+      },
+      recordWorkspaceRollback: async (workspaceId: string) => {
+        expect(workspaceId).toBe(ws.id);
+        ws.recorded.push(id);
+      },
+      workspaceRolledBackAt: async (workspaceId: string) => {
+        expect([id, workspaceId]).toStrictEqual([OWNER_USER_ID, ws.id]);
+        ws.asked++;
+        if (ws.rolledBackAt instanceof Error) throw ws.rolledBackAt;
+        return ws.rolledBackAt ?? null;
       },
       getWorkspace: async () => null,
       getGadget: async () => null,
@@ -131,7 +147,7 @@ async function withWorkspace(fn: (ws: Workspace) => Promise<void>,
     let ws: Workspace = {
       impl, instance, state, id: state.id.toString(),
       accounts: new Map([[OWNER.id, OWNER], [ADMIN, ADMIN_PROFILE], [BOB.id, BOB]]),
-      forgot: [],
+      forgot: [], recorded: [], asked: 0,
     };
     setEnv(ws);
     if (opts.seed ?? true) seed(ws);
@@ -500,7 +516,8 @@ function recordRollback(ws: Workspace, refuse?: "bookmark" | "restore"): unknown
     return "bookmark-then";
   });
   vi.spyOn(storage, "onNextSessionRestoreBookmark").mockImplementation(async (bookmark: unknown) => {
-    events.push(["forgot", ws.forgot.toSorted()], ["restore", bookmark]);
+    events.push(["recorded", [...ws.recorded]], ["forgot", ws.forgot.toSorted()],
+        ["restore", bookmark]);
     fail("restore");
     return "bookmark-undo";
   });
@@ -532,18 +549,18 @@ function addCollaborator(ws: Workspace, profile: AiChatAuthorInfo, role: "build"
 }
 
 describe("a rollback", () => {
-  const { superAdminRequired, rollbackOutOfRange, rollbackRevivesGrant, workspaceNotFound } =
-      ADMIN_ACCESS_ERROR_CODES;
+  const { superAdminRequired, rollbackOutOfRange, workspaceNotFound } = ADMIN_ACCESS_ERROR_CODES;
   const UMA: AiChatAuthorInfo = { type: "user", id: "uma@example.test", name: "Uma" };
   const VIC: AiChatAuthorInfo = { type: "user", id: "vic@example.test", name: "Vic" };
+  const STEPS = ["bookmark", "recorded", "forgot", "restore", "restart"];
 
   let rollback = (ws: Workspace, to = ROLLBACK_TO, overrides: Partial<AdminWriteCall> = {}) =>
       ws.instance.applyAdminWrite(callOf("rollbackWorkspace", { to }, overrides));
   let minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60 * 1000);
   let methods = async (ws: Workspace) => (await deploymentRecords(ws)).map(record => record.method);
 
-  it("resolves the instant, has the account of everyone chat state reaches forget the " +
-      "workspace's chats, asks for the restore, and only then restarts",
+  it("resolves the instant, has the owner's account record it and every account chat state " +
+      "reaches forget the workspace's chats, asks for the restore, and only then restarts",
       () => withWorkspace(async ws => {
     madeHoursAgo(ws, 48);
     addCollaborator(ws, BOB);
@@ -551,13 +568,17 @@ describe("a rollback", () => {
     // Chat state never reaches someone who can only use a gadget, so their account holds none.
     addCollaborator(ws, VIC, "use");
     expect((await ws.impl.getSharingManager()).listCollaborators()).toHaveLength(3);
+    // Someone removed whose account has yet to be told: what is restored may list them again.
+    ws.impl.storage.pendingUserUpdates.put({ userId: userIdOf("zed@example.test"), role: null });
     let events = recordRollback(ws);
 
     await rollback(ws);
 
     expect(events).toStrictEqual([
       ["bookmark", new Date(ROLLBACK_TO)],
-      ["forgot", [OWNER_USER_ID, userIdOf(BOB.id), userIdOf(UMA.id)].toSorted()],
+      ["recorded", [OWNER_USER_ID]],
+      ["forgot", [OWNER_USER_ID, userIdOf(BOB.id), userIdOf(UMA.id),
+          userIdOf("zed@example.test")].toSorted()],
       ["restore", "bookmark-then"],
       // The reason any restart gives: a member's call it ends does not say why.
       ["restart", "Gadget restarted."],
@@ -565,19 +586,24 @@ describe("a rollback", () => {
     expect(await methods(ws)).toStrictEqual(["rollbackWorkspace"]);
   }));
 
-  it("is a super admin's alone: another admin's is refused, writing and recording nothing",
-      () => withWorkspace(async ws => {
+  it.each<[string, Partial<AdminWriteCall>]>([
+    ["another admin's", { admin: REQUESTER }],
+    // Whoever approved the action made the write, and need not be a super admin.
+    ["one made through the admin connection, a super admin's own included",
+        { via: "gatekeeper", agent: { workspaceId: "agent-workspace" } }],
+  ])("is a super admin's alone: %s is refused, writing and recording nothing",
+      (_name, overrides) => withWorkspace(async ws => {
     madeHoursAgo(ws, 48);
     let events = recordRollback(ws);
     let before = stored(ws);
 
-    expect(await codeOf(rollback(ws, ROLLBACK_TO, { admin: REQUESTER }))).toBe(superAdminRequired);
+    expect(await codeOf(rollback(ws, ROLLBACK_TO, overrides))).toBe(superAdminRequired);
 
     expect(events).toStrictEqual([]);
     expect(stored(ws)).toStrictEqual(before);
     expect(await methods(ws)).toStrictEqual([]);
-    // Her other writes run.
-    await ws.instance.applyAdminWrite(callOf("restartWorkspace", {}, { admin: REQUESTER }));
+    // The same caller's other writes run.
+    await ws.instance.applyAdminWrite(callOf("restartWorkspace", {}, overrides));
     expect(await methods(ws)).toStrictEqual(["restartWorkspace"]);
   }));
 
@@ -597,7 +623,7 @@ describe("a rollback", () => {
     expect(await codeOf(rollback(ws, to()))).toBe(rollbackOutOfRange);
 
     expect(events).toStrictEqual([]);
-    expect(ws.forgot).toStrictEqual([]);
+    expect([ws.forgot, ws.recorded]).toStrictEqual([[], []]);
     // It was recorded before it was refused, and the record stays.
     expect(await methods(ws)).toStrictEqual(["rollbackWorkspace"]);
   }));
@@ -606,48 +632,7 @@ describe("a rollback", () => {
     madeHoursAgo(ws, 61.5 / 60);
     let events = recordRollback(ws);
     await rollback(ws);
-    expect(events.map(([step]) => step)).toStrictEqual(["bookmark", "forgot", "restore", "restart"]);
-  }));
-
-  // A grant given three hours ago, so that the workspace as it was an hour ago holds it.
-  let given = { grantedAt: minutesAgo(180) };
-
-  it.each<[string, (ws: Workspace) => unknown]>([
-    ["an approval's grant ended since the instant",
-        ws => putGrant(ws, { ...given, revokedAt: minutesAgo(30) })],
-    ["the owner's grant ended since the instant",
-        ws => putOwnerGrant(ws, { ...given, revokedAt: minutesAgo(30) })],
-    ["a grant ended less than a minute before the instant",
-        ws => putGrant(ws, { ...given, revokedAt: minutesAgo(60.5) })],
-    // It may have replaced an ended one that the workspace held then.
-    ["the owner's grant given and ended since the instant",
-        ws => putOwnerGrant(ws, { grantedAt: minutesAgo(40), revokedAt: minutesAgo(30) })],
-  ])("refuses while %s would be live again", (_name, put) => withWorkspace(async ws => {
-    madeHoursAgo(ws, 48);
-    put(ws);
-    let events = recordRollback(ws);
-
-    expect(await codeOf(rollback(ws))).toBe(rollbackRevivesGrant);
-
-    expect(events).toStrictEqual([]);
-    expect(ws.forgot).toStrictEqual([]);
-  }));
-
-  it("runs when no ended grant could be live again", () => withWorkspace(async ws => {
-    madeHoursAgo(ws, 48);
-    // Already revoked then: it is revoked in what is restored.
-    putGrant(ws, { ...given, revokedAt: minutesAgo(90) });
-    // Revoked since, and expired since: restored unrevoked, it is past its end.
-    putGrant(ws, { ...given, revokedAt: minutesAgo(30), expiresAt: minutesAgo(1) });
-    // An approval's, given and ended since: what is restored does not hold it.
-    putGrant(ws, { grantedAt: minutesAgo(40), revokedAt: minutesAgo(30) });
-    // Live now, so live either way.
-    putOwnerGrant(ws, given);
-    let events = recordRollback(ws);
-
-    await rollback(ws);
-
-    expect(events.map(([step]) => step)).toStrictEqual(["bookmark", "forgot", "restore", "restart"]);
+    expect(events.map(([step]) => step)).toStrictEqual(STEPS);
   }));
 
   it("refuses a workspace deleted since the write was recorded", () => withWorkspace(async ws => {
@@ -667,26 +652,32 @@ describe("a rollback", () => {
     await expect(rollback(ws)).rejects.toThrow("The platform refused the bookmark.");
 
     expect(events).toStrictEqual([["bookmark", new Date(ROLLBACK_TO)]]);
-    expect(ws.forgot).toStrictEqual([]);
+    expect([ws.forgot, ws.recorded]).toStrictEqual([[], []]);
   }));
 
-  // Replaces what BOB's account answers when it is told to forget.
-  function bobAnswers(ws: Workspace, forgetWorkspaceUnread: () => Promise<void>): void {
+  // Replaces what the account behind `profile` answers to one call.
+  function accountAnswers(ws: Workspace, profile: AiChatAuthorInfo, method: string,
+                          answer: () => Promise<void>): void {
     let users = ws.impl.users;
-    ws.impl.users = { ...users, get: (id: string) => id === userIdOf(BOB.id)
-        ? { ...users.get(id), forgetWorkspaceUnread } : users.get(id) };
+    ws.impl.users = { ...users, get: (id: string) => id === userIdOf(profile.id)
+        ? { ...users.get(id), [method]: answer } : users.get(id) };
   }
 
-  it.each<[string, () => Promise<void>, string]>([
-    ["cannot be told", async () => { throw new Error("Bob's account is down"); },
-        "Bob's account is down"],
+  it.each<[string, AiChatAuthorInfo, string, () => Promise<void>, string]>([
+    ["a collaborator's account cannot be told to forget", BOB, "forgetWorkspaceUnread",
+        async () => { throw new Error("Bob's account is down"); }, "Bob's account is down"],
     // Bounded, so that the critical section is never held until the platform resets the object.
-    ["does not answer", () => new Promise<void>(() => {}), "User DO handoff timed out."],
-  ])("asks for no restore while an account %s", (_name, answer, message) =>
+    ["a collaborator's account does not answer", BOB, "forgetWorkspaceUnread",
+        () => new Promise<void>(() => {}), "User DO handoff timed out."],
+    // Unrecorded, the grants it brings back would count.
+    ["the owner's account does not record it", OWNER, "recordWorkspaceRollback",
+        async () => { throw new Error("This account does not own that workspace."); },
+        "This account does not own that workspace."],
+  ])("asks for no restore while %s", (_name, profile, method, answer, message) =>
       withWorkspace(async ws => {
     madeHoursAgo(ws, 48);
     addCollaborator(ws, BOB);
-    bobAnswers(ws, answer);
+    accountAnswers(ws, profile, method, answer);
     let events = recordRollback(ws);
 
     await expect(rollback(ws)).rejects.toThrow(message);
@@ -700,7 +691,7 @@ describe("a rollback", () => {
 
     await expect(rollback(ws)).rejects.toThrow("The platform refused the restore.");
 
-    expect(events.map(([step]) => step)).toStrictEqual(["bookmark", "forgot", "restore"]);
+    expect(events.map(([step]) => step)).toStrictEqual(STEPS.slice(0, -1));
   }));
 
   it("answers its caller, then restarts as any restart does", () => withWorkspace(async ws => {
@@ -739,8 +730,90 @@ describe("a rollback", () => {
     await rollback(ws);
     await other;
 
-    expect(events.map(([step]) => step))
-        .toStrictEqual(["bookmark", "forgot", "restore", "restart", "other event"]);
+    expect(events.map(([step]) => step)).toStrictEqual([...STEPS, "other event"]);
+  }));
+});
+
+// A rollback puts a grant back as it stood then, so its owner's account, which no rollback
+// reaches, says when the workspace was last rolled back, and no grant from before counts.
+describe("the grants a content read may run under", () => {
+  const LIFETIME_MS = ADMIN_GRANT_LIFETIME_SECONDS * 1000;
+  // A stored grant given or last renewed `minutes` minutes ago, as one is: ending a lifetime on.
+  let givenAgo = (minutes: number) => {
+    let at = Date.now() - minutes * 60 * 1000;
+    return { grantedAt: new Date(at), expiresAt: new Date(at + LIFETIME_MS) };
+  };
+  let ids = async (ws: Workspace, ownerOnly = false) =>
+      (await ws.impl.usableAdminGrants(ownerOnly)).map((grant: AdminAccessGrant) => grant.id);
+
+  it("are every live one while the workspace was never rolled back", () => withWorkspace(async ws => {
+    let approval = putGrant(ws, givenAgo(30));
+    let own = putOwnerGrant(ws, givenAgo(60));
+    putGrant(ws, { ...givenAgo(90), revokedAt: new Date() });
+
+    expect(await ids(ws)).toStrictEqual([approval.id, own.id]);
+    expect(await ids(ws, true)).toStrictEqual([own.id]);
+    expect(await ws.impl.contentGrant()).toStrictEqual(approval);
+  }));
+
+  it("leave out one given before the last rollback, and keep one given or renewed after it",
+      () => withWorkspace(async ws => {
+    ws.rolledBackAt = new Date(Date.now() - 45 * 60 * 1000);
+    // Given before it: brought back by it, unrevoked whatever was done to it since.
+    let before = putGrant(ws, givenAgo(60));
+    // The owner's, given long before and renewed since: fresh consent.
+    let renewed = putOwnerGrant(ws,
+        { grantedAt: new Date(Date.now() - 48 * 60 * 60 * 1000), expiresAt: givenAgo(30).expiresAt });
+
+    expect(await ids(ws)).toStrictEqual([renewed.id]);
+    expect(await ws.impl.contentGrant()).toStrictEqual(renewed);
+    // It is still live by its own record, which the owner and the admins see and can end.
+    expect(ws.impl.liveAdminGrants().map((grant: AdminAccessGrant) => grant.id))
+        .toContain(before.id);
+
+    ws.impl.storage.ownerAdminGrant.put(null);
+    expect(await ids(ws)).toStrictEqual([]);
+    // With none usable, only the owner's account-wide grant is left, and this account has none.
+    expect(await ws.impl.contentGrant()).toBeUndefined();
+  }));
+
+  it("ask the owner's account once per instance, and not at all with no live grant",
+      () => withWorkspace(async ws => {
+    expect(await ids(ws)).toStrictEqual([]);
+    expect(ws.asked).toBe(0);
+
+    putGrant(ws, givenAgo(30));
+    await ids(ws);
+    await ids(ws);
+    await ws.impl.contentGrant();
+    expect(ws.asked).toBe(1);
+  }));
+
+  it("are none while the owner's account cannot say, and it is asked again",
+      () => withWorkspace(async ws => {
+    let grant = putGrant(ws, givenAgo(30));
+    ws.rolledBackAt = new Error("The account is unavailable");
+
+    expect(await ids(ws)).toStrictEqual([]);
+    expect(await ws.impl.contentGrant()).toBeUndefined();
+
+    ws.rolledBackAt = undefined;
+    expect(await ids(ws)).toStrictEqual([grant.id]);
+  }));
+
+  it("ask again once a rollback has been recorded", () => withWorkspace(async ws => {
+    madeHoursAgo(ws, 48);
+    let grant = putGrant(ws, givenAgo(30));
+    expect(await ids(ws)).toStrictEqual([grant.id]);
+
+    // The restore is refused, so this instance lives on: it must not go by what it was told
+    // before the account recorded the rollback.
+    recordRollback(ws, "restore");
+    await expect(ws.instance.applyAdminWrite(
+        callOf("rollbackWorkspace", { to: ROLLBACK_TO }))).rejects.toThrow();
+    ws.rolledBackAt = new Date();
+
+    expect(await ids(ws)).toStrictEqual([]);
   }));
 });
 

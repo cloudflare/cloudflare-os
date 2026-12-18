@@ -84,16 +84,21 @@ through logs and errors, then everything else.
   effect, so that a write whose record cannot be written does not happen. Flag a path that changes
   a workspace for an admin without these, and any code that reads `ADMIN_WORKSPACE_WRITES` other
   than through `adminWorkspaceWritesEnabled()`.
-- A rollback (`OverseerImpl.scheduleRollback()`) is reached only through that write, and only for
-  a super admin: `adminWriteNeedsSuperAdmin()` and `isSuperAdmin()` are asked by
-  `AdminApiImpl.writeWorkspace()` and again by `applyAdminWrite()`, before the record. It asks the
-  platform for the restore last, inside the one critical section that runs through the restart,
-  after refusing an instant too close to the workspace's creation or to now and one that would
-  make a revoked grant live again (`couldRollbackRevive()` over the owner's grant and every
-  approval's), each with `ROLLBACK_MARGIN_MS` to the safe side. Flag a second caller; a rollback
-  any admin can make; a restore asked for before those checks or outside the critical section; a
-  check that skips a stored grant or compares without the margin; and a change to
-  `isAdminGrantPrunable()` that deletes a revoked grant before it would have expired.
+- A rollback (`OverseerImpl.scheduleRollback()`) is reached only through that write, only for a
+  super admin and never through the admin connection, where whoever approves an action applies it
+  as the owner: `adminWriteNeedsSuperAdmin()`, `isSuperAdmin()` and the call's `via` are checked
+  by `AdminApiImpl.writeWorkspace()` and again by `applyAdminWrite()`, before the record, and
+  `AdminReads.writeWorkspace()` queues none. It asks the platform for the restore last, inside
+  the one critical section that runs through the restart, after refusing an instant within
+  `ROLLBACK_MARGIN_MS` of the workspace's creation or of now, and after the owner's account has
+  recorded it (`UserDurableObject.recordWorkspaceRollback()`). A content call runs under a stored
+  grant only through `usableAdminGrants()`, which counts none given or last renewed before the
+  workspace was last rolled back and none while the owner's account cannot say;
+  `UserDurableObject.workspaceRolledBackAt()` is reached only from there. A hook's initiator
+  carries the identity its hook was bound with, which `startHook()` checks. Flag a second caller;
+  a rollback any admin or the admin connection can make; a restore asked for before those steps
+  or outside the critical section; a content path that takes a stored grant from
+  `liveAdminGrants()`; and a `startHook()` that goes by a hook's id alone.
 - `OverseerDurableObject.grantAdminContent()` stays reachable only over the Durable Object binding
   and is called only by `AdminApiImpl.approveContentAccess()`, after `AdminSettings` has claimed a
   pending content access request for a super admin (`isSuperAdmin()`). It checks again, in its own

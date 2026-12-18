@@ -928,7 +928,7 @@ export const getSnapshotSharingErrorCode = snapshotSharingErrors.getCode;
  * Stable error codes attached to expected refusals of AdminApi.inspectWorkspace() and
  * AdminApi.inspectUser(), and of AdminWorkspaceView and AdminUserView calls, and of
  * AdminApi.writeWorkspace(). `contentOff` is also what the grant methods and a request for content
- * access are refused with while the level in force is below "content". The last three are a
+ * access are refused with while the level in force is below "content". The last two are a
  * rollback's alone (see AdminApi.writeWorkspace()).
  */
 export const ADMIN_ACCESS_ERROR_CODES = {
@@ -943,7 +943,6 @@ export const ADMIN_ACCESS_ERROR_CODES = {
   writesOff: "ADMIN_WORKSPACE_WRITES_OFF",
   superAdminRequired: "ADMIN_SUPER_ADMIN_REQUIRED",
   rollbackOutOfRange: "ADMIN_ROLLBACK_OUT_OF_RANGE",
-  rollbackRevivesGrant: "ADMIN_ROLLBACK_REVIVES_GRANT",
 } as const;
 
 /** An expected refusal code from ADMIN_ACCESS_ERROR_CODES. */
@@ -970,14 +969,11 @@ const adminAccessErrors = codedErrorFamily<AdminAccessErrorCode>({
       "Admin writes to workspaces are turned off on this deployment. Only its " +
       "ADMIN_WORKSPACE_WRITES environment variable can turn them on.",
   [ADMIN_ACCESS_ERROR_CODES.superAdminRequired]:
-      "Only a super admin can roll a workspace back.",
+      "Only a super admin can roll a workspace back, and not through the admin connection.",
   [ADMIN_ACCESS_ERROR_CODES.rollbackOutOfRange]:
       "A workspace can be rolled back only to a time at least a minute after it was made and at " +
       "least a minute ago. One that does not record when it was made yet cannot be rolled " +
       "back until it is next used.",
-  [ADMIN_ACCESS_ERROR_CODES.rollbackRevivesGrant]:
-      "A grant to read this workspace's content was ended after that time, and rolling back " +
-      "would make it live again. Roll back once that grant would have expired.",
 });
 
 /** Creates an expected admin-access refusal with a machine-readable code. */
@@ -3938,30 +3934,33 @@ export interface AdminApi {
    *     rules in force then.
    *
    *     It is the one write that can give its caller something, so only a super admin may make
-   *     it (see approveContentAccess()). What was deleted since `to` is back for everyone who can
-   *     read the workspace, admins under a grant included. Whoever had access at `to` has it
-   *     again, a collaborator removed or a link revoked since included, and an admin among them
-   *     as anyone else.
+   *     it (see approveContentAccess()), and never through the admin connection, where whoever
+   *     approves an action need not be one. What was deleted since `to` is back for everyone who
+   *     can read the workspace. Whoever had access at `to` has it again, a collaborator removed
+   *     or a link revoked since included, and an admin among them as anyone else. No grant the
+   *     workspace stores from before the rollback (AdminAccessGrant) lets admins read its
+   *     content afterwards, whatever state it comes back in: reading what a rollback brought
+   *     back takes a grant given or renewed after it, or the owner's account-wide one.
    *
    *     Nothing outside the workspace goes back with it. What an action already did at a service
-   *     stays done, and one that was pending at `to` and applied since is pending again. A
-   *     blueprint published since stays published. What its owner's account lists of the
-   *     workspace (its title, outputs and hooks) keeps its newer value until that part next
-   *     changes. The ids of chats, gadgets, connections, actions and hooks made since are given
-   *     out again, so a record kept elsewhere that names one may come to name another. What its
-   *     members' accounts held of its chats (what each had read, and which they muted) is
-   *     dropped first, so that a chat deleted since is tracked again.
+   *     stays done, and one that was pending at `to` and applied since is pending again. A hook
+   *     that was on at `to` and turned off since is on again in the workspace, though its
+   *     service no longer fires it until it is turned off and on. A blueprint published since
+   *     stays published. What its owner's account lists of the workspace (its title, outputs
+   *     and hooks) keeps its newer value until that part next changes. The ids of chats,
+   *     gadgets, connections, actions and hooks made since are given out again, so a record
+   *     kept elsewhere that names one may come to name another. What its members' accounts
+   *     held of its chats (what each had read, and which they muted) is dropped first, so that
+   *     a chat deleted since is tracked again.
    *
    * Refused `notAdmin` for a caller who is no longer a deployment admin, `writesOff` unless
    * ADMIN_WORKSPACE_WRITES is "on", `superAdminRequired` for a rollback by an admin who is no
-   * super admin, and `workspaceNotFound` for an id that names no workspace. Rejects arguments
-   * the action does not take. A write that fails once recorded keeps its record: a stopAgent of
-   * a chat that does not exist, and a rollback refused before it changes anything, which is one
-   * to an instant less than a minute old or less than a minute after the workspace was made
-   * (`rollbackOutOfRange`), one that would make live again a grant to read the workspace's
-   * content (AdminAccessGrant) that was ended after `to` (`rollbackRevivesGrant`, until that
-   * grant would have expired), one to an instant the platform cannot restore, and one made
-   * while a member's account cannot be reached.
+   * super admin or through the admin connection, and `workspaceNotFound` for an id that names
+   * no workspace. Rejects arguments the action does not take. A write that fails once recorded
+   * keeps its record: a stopAgent of a chat that does not exist, and a rollback refused before
+   * it changes anything, which is one to an instant less than a minute old or less than a
+   * minute after the workspace was made (`rollbackOutOfRange`), one to an instant the platform
+   * cannot restore, and one made while a member's account cannot be reached.
    */
   writeWorkspace(workspaceId: string, action: AdminWriteAction, args: AdminWriteArgs,
                  reason: string): Promise<void>;
@@ -4146,8 +4145,9 @@ export interface AdminBinding extends Pick<AdminApi,
    * listAdminAudit({ kind: "write" }).
    *
    * Throws TypeError, asking nothing, for a workspace id not in the form listWorkspaces() gives,
-   * a reason or arguments AdminApi.writeWorkspace() refuses, and for this workspace itself: a
-   * write to it would end the turn that asked for it. Refused `writesOff`, asking nothing, unless
+   * a reason or arguments AdminApi.writeWorkspace() refuses, for a rollback, which only a super
+   * admin makes and whoever approves an action here need not be one, and for this workspace
+   * itself: a write to it would end the turn that asked for it. Refused `writesOff`, asking nothing, unless
    * ADMIN_WORKSPACE_WRITES is "on". Approved, the write can still be refused as
    * AdminApi.writeWorkspace() refuses one, and is then not made.
    */

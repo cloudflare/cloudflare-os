@@ -64,34 +64,22 @@ export function newestAdminGrantFirst(a: AdminAccessGrant, b: AdminAccessGrant):
   return b.grantedAt.getTime() - a.grantedAt.getTime();
 }
 
-/** Whether an ended grant has been kept long enough to delete: its `expiresAt` has passed, and
- * it ended (`revokedAt`, else `expiresAt`) more than `retentionDays` days before `now`. One
- * revoked early is kept until it would have expired, whatever the retention: a rollback could
- * bring it back live until then, and must find it on record (see couldRollbackRevive()). A
- * record whose end is not a valid time is deletable. */
+/** Whether an ended grant has been kept long enough to delete: it is not live, and it ended
+ * (`revokedAt`, else `expiresAt`) more than `retentionDays` days before `now`. A record whose
+ * end is not a valid time is deletable. */
 export function isAdminGrantPrunable(grant: AdminAccessGrant, retentionDays: number,
     now: number = Date.now()): boolean {
-  if (grant.expiresAt instanceof Date && now < grant.expiresAt.getTime()) return false;
+  if (isAdminGrantLive(grant, now)) return false;
   let end = grant.revokedAt ?? grant.expiresAt;
   let endedAt = end instanceof Date ? end.getTime() : NaN;
   // NaN compares false, so an end that is not a valid time is past any retention.
   return !(now - endedAt <= retentionDays * DAY_MS);
 }
 
-/**
- * Whether restoring a workspace to what it held at some instant from `earliest` to `latest` could
- * make `grant`, as it is stored now, live again: it was revoked after `earliest`, so what is
- * restored may hold it unrevoked, and it would not have expired by `now`. A grant still live is
- * none: it is live either way. Nor is an approval's grant given after `latest`, which what is
- * restored does not hold. The owner's is never excused that way: it may have replaced an ended
- * one that is no longer stored, and stands in for it, since it was given after that one ended and
- * so expires later. It fails closed: a time that is not valid counts against the rollback (NaN
- * compares false).
- */
-export function couldRollbackRevive(
-    grant: Pick<AdminAccessGrant, "source" | "grantedAt" | "expiresAt" | "revokedAt">,
-    earliest: number, latest: number, now: number = Date.now()): boolean {
-  if (grant.revokedAt === undefined || Number(grant.revokedAt) <= earliest) return false;
-  if (grant.source === "admins" && Number(grant.grantedAt) > latest) return false;
-  return !(Number(grant.expiresAt) <= now);
+/** When `grant` was given or last renewed: ADMIN_GRANT_LIFETIME_SECONDS before its end, which
+ * both set that far ahead. NaN for an end that is not a valid time, which compares false: such a
+ * grant is from before any time it is held against. */
+export function adminGrantRenewedAt(grant: Pick<AdminAccessGrant, "expiresAt">): number {
+  return grant.expiresAt instanceof Date
+      ? grant.expiresAt.getTime() - ADMIN_GRANT_LIFETIME_SECONDS * 1000 : NaN;
 }

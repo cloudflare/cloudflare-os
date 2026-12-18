@@ -2022,7 +2022,10 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     if (!adminWorkspaceWritesEnabled(this.env)) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.writesOff);
     }
-    if (adminWriteNeedsSuperAdmin(action) && !isSuperAdmin(this.env, this.adminUserId)) {
+    // Never through the admin connection, whoever its owner is: the write would be made for
+    // whoever approved its action, who need not be a super admin.
+    if (adminWriteNeedsSuperAdmin(action) &&
+        (this.via === "gatekeeper" || !isSuperAdmin(this.env, this.adminUserId))) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.superAdminRequired);
     }
     let id: DurableObjectId;

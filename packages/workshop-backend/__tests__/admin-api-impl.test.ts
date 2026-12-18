@@ -741,6 +741,17 @@ describe("AdminApiImpl.writeWorkspace", () => {
     expect(handed()).toMatchObject([{ action: "rollbackWorkspace", admin: ADMIN }]);
   });
 
+  it("refuses a rollback through the admin connection, a super admin's own included",
+      async () => {
+    // Whoever approved the action made the write as the connection's owner, and need not be a
+    // super admin.
+    const { mint, calls } = deployment({ vars: ON });
+    const error = await rejection(mint(ADMIN, "gatekeeper").writeWorkspace(
+        workspaceId(), "rollbackWorkspace", { to: "2026-01-31T12:00:00Z" }, REASON));
+    expect(getAdminAccessErrorCode(error)).toBe(ADMIN_ACCESS_ERROR_CODES.superAdminRequired);
+    expect(calls).toEqual([]);
+  });
+
   it("refuses a malformed id as not found, before any workspace is reached", async () => {
     const { mint, calls } = deployment({ vars: ON });
     const error = await rejection(
