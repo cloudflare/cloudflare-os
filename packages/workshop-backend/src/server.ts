@@ -2,7 +2,7 @@ import { RpcStub, RpcTarget, newHttpBatchRpcResponse, newWebSocketRpcSession, Rp
 import { validateRpc } from "capnweb-validate";
 import type { JWTPayload } from "jose";
 import { PublicApi, ROUTER_TAG_PROBE_PATH, VERSION_PATH, AuthenticatedApi, Overseer, WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, RedactedAiModelConfig, AiGatewayInfo, ModelKind, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, ObserverConfigCallback, BlueprintLibrarySummary, BlueprintPublicInfo, BlueprintUserSummary, BlueprintBindingAssignment, AgentSpawnerConfig, WorkpieceId, BLUEPRINT_SCREENSHOT_PATH_PREFIX, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ServerConfig, CloudflareUsageInfo, CloudflareAccountOption, LoginAttempt, GatekeeperAppInfo, AdminApi, GatekeeperVendorInfo, OutputFormatOffer, ListOutputsResult, UserDirectoryRecord, createOpenWorkspaceError, getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES, AUTH_ERROR_CODES, createAuthError, ConnectFlowStart, NotificationSubscriber, NotificationMute, WebPushSubscription, type UnreadStateSubscriber, AdminVia, type AdminAccessGrant, type FeedbackReportEntry, type FeedbackReportImage, type FeedbackReportInput, type OwnFeedbackReport, type OwnFeedbackReportPage, FEEDBACK_REPORT_ERROR_CODES, createFeedbackReportError } from '@gadgets/workshop-shared/api';
-import type { UiFeatureFlags } from "@gadgets/workshop-shared/feature-flags";
+import { NEXT_UI_VARIANT, UI_VARIANT_COOKIE, type UiFeatureFlags } from "@gadgets/workshop-shared/feature-flags";
 import { MAX_OUTPUT_THUMBNAIL_TARGETS, type OutputsSubscriber, type OutputThumbnailStatus, type OutputThumbnailTarget, type OwnBlueprintsSubscriber, type UnreadStateScope, type UserPreferencesUpdate, type UserPreferencesSubscriber, type WorkspaceHooksSubscriber, type WorkspaceSummarySubscriber, type WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
 import { backendVersion, getServerConfig } from "./deployment-config.js";
 import { isDeploymentAdmin, isPasswordAuthEnabled, getAuthGatekeeperAllowlist } from "./auth/config.js";
@@ -28,6 +28,7 @@ import { UserDirectoryDurableObject } from "./user-directory.js";
 import { AdminAuditDurableObject } from "./admin-audit.js";
 import { FeedbackReportsDurableObject } from "./feedback-reports.js";
 import {
+  EAGER_DEMAND_LEASE_TTL_MS,
   readOutputThumbnail,
   ThumbnailPoolDurableObject,
 } from "./thumbnails.js";
@@ -128,12 +129,28 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
       userId: DurableObjectId,
       private abortSession: (reason: Error) => void,
       private via: Exclude<AdminVia, "gatekeeper">,
-      private accessSession?: { jwt: string; expiresAt: number }) {
+      private accessSession?: { jwt: string; expiresAt: number },
+      isNextUi = false) {
     super();
 
     this.#userId = userId;
     this.overseers = this.ctx.exports.OverseerDurableObject;
     this.users = this.ctx.exports.UserDurableObject;
+
+    // When the browser connects from the reworked UI (cfos-ui=next) and the deployment enables it,
+    // stamp the account-level demand lease so brand-new gadgets capture eagerly on mergeChanges.
+    if (isNextUi) {
+      let profileId = userId.name;
+      if (profileId) {
+        this.ctx.waitUntil((async () => {
+          let flags = await resolveUiFeatureFlags(this.env, profileId)
+            .catch(() => ({ "workshop-frontend-experimental": false }));
+          if (flags["workshop-frontend-experimental"] || this.env.DEV) {
+            await this.#user.recordThumbnailDemand(Date.now() + EAGER_DEMAND_LEASE_TTL_MS);
+          }
+        })().catch(() => {}));
+      }
+    }
   }
 
   private overseers: DurableObjectNamespace<OverseerDurableObject>;
@@ -462,6 +479,11 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
       resolveUiFeatureFlags(this.env, profileId).catch(() => ({ "workshop-frontend-experimental": false })),
     ]);
     let touchDemandLease = Boolean(flags["workshop-frontend-experimental"] || this.env.DEV);
+    if (touchDemandLease) {
+      this.ctx.waitUntil(
+        this.#user.recordThumbnailDemand(Date.now() + EAGER_DEMAND_LEASE_TTL_MS).catch(() => {}),
+      );
+    }
 
     // Group targets by authorized workspace so each workspace pays at most one DO RPC.
     let byWorkspace = new Map<string, WorkpieceId[]>();
@@ -1052,7 +1074,8 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
       private abortSession: (reason: Error) => void,
       private accessSession: { payload: JWTPayload; jwt: string } | undefined,
       private cliAdminsOnly: boolean,
-      private via: Exclude<AdminVia, "gatekeeper">) {
+      private via: Exclude<AdminVia, "gatekeeper">,
+      private isNextUi = false) {
     super();
     this.users = this.ctx.exports.UserDurableObject;
   }
@@ -1134,7 +1157,8 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
       user_id: userId.toString(),
       source: "session_token",
     });
-    return new AuthenticatedApiImpl(this.ctx, this.env, userId, this.abortSession, this.via);
+    return new AuthenticatedApiImpl(
+      this.ctx, this.env, userId, this.abortSession, this.via, undefined, this.isNextUi);
   }
 
   async authenticateFromCfAccess(): Promise<AuthenticatedApi> {
@@ -1161,7 +1185,8 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
       source: "cf_access",
     });
     return new AuthenticatedApiImpl(this.ctx, this.env, userId, this.abortSession, this.via,
-        { jwt: this.accessSession.jwt, expiresAt: (this.accessSession.payload.exp ?? 0) * 1000 });
+        { jwt: this.accessSession.jwt, expiresAt: (this.accessSession.payload.exp ?? 0) * 1000 },
+        this.isNextUi);
   }
 
   async login(username: string, passwordHash: Uint8Array): Promise<string | null> {
@@ -1377,10 +1402,12 @@ export default {
       // labels admin audit records (AdminVia).
       let local = env.WORKSHOP_ENVIRONMENT === "development" || env.WORKSHOP_ENVIRONMENT === "test";
       let cli = CF_OS_CLI_USER_AGENT.test(req.headers.get("User-Agent") ?? "");
+      let nextUiCookie = `${UI_VARIANT_COOKIE}=${NEXT_UI_VARIANT}`;
+      let isNextUi = (req.headers.get("Cookie") ?? "").split(";").some(c => c.trim() === nextUiCookie);
 
       return await newWorkersRpcResponse(req,
           new PublicApiImpl(ctx, env, abortSession, accessSession,
-              !local && cli, cli ? "cli" : "api"),
+              !local && cli, cli ? "cli" : "api", isNextUi),
           { abortSignal: abortController.signal });
     }
 

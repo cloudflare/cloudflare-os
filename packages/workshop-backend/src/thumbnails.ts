@@ -20,7 +20,10 @@ export const EAGER_DEMAND_LEASE_TTL_MS = 7 * 24 * 60 * 60_000;
 /** Minimum spacing between state-only recaptures for the same gadget (code changes bypass it). */
 export const STATE_RECAPTURE_COOLDOWN_MS = 5 * 60_000;
 
-/** Quiet period after an edit before debounced eager capture runs. */
+/** Fast debounce for a brand-new gadget's first-ever capture right after mergeChanges lands. */
+export const FIRST_CAPTURE_DEBOUNCE_MS = 2_000;
+
+/** Quiet period after an edit before debounced eager capture runs on subsequent edits. */
 export const EAGER_DEBOUNCE_MS = 30_000;
 
 /** Maximum wait from first edit before debounced eager capture runs despite continuous activity. */

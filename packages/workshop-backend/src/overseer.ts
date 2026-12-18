@@ -174,6 +174,7 @@ import {
   EAGER_DEBOUNCE_MS,
   EAGER_DEMAND_LEASE_TTL_MS,
   EAGER_MAX_WAIT_MS,
+  FIRST_CAPTURE_DEBOUNCE_MS,
   outputThumbnailR2Key,
   STATE_RECAPTURE_COOLDOWN_MS,
   thumbnailLogger,
@@ -9599,6 +9600,8 @@ class OverseerImpl implements AgentHooks {
   #agentThumbnailHolds = new Map<object, Map<WorkpieceId, () => void>>();
   // Keys with an in-process R2 PUT: skipped by expiry/delete sweeps so DELETE cannot overtake PUT.
   #inFlightThumbnailUploads = new Set<string>();
+  // Throttles account-level demand lookups to UserDurableObject when a workspace has no local lease.
+  #userDemandCheckedAt = 0;
 
   #holdAgentThumbnail(chatId: number, gadgetId: WorkpieceId): void {
     let turnKey: object | undefined = this.#liveChats.get(chatId);
@@ -9684,9 +9687,12 @@ class OverseerImpl implements AgentHooks {
       if (!rec.capturedAt || codeDirty) return now;
       return Math.max(now, rec.capturedAt + STATE_RECAPTURE_COOLDOWN_MS);
     }
+    // Capture brand-new gadgets right after mergeChanges lands so the first thumbnail is ready
+    // before the user switches to Library, while keeping 30 s debounce on subsequent edits.
+    if (!rec.capturedAt) return now + FIRST_CAPTURE_DEBOUNCE_MS;
     let firstDirty = rec.firstDirtyAt ?? now;
     let debounced = Math.min(now + EAGER_DEBOUNCE_MS, firstDirty + EAGER_MAX_WAIT_MS);
-    if (!rec.capturedAt || codeDirty) return debounced;
+    if (codeDirty) return debounced;
     return Math.max(debounced, rec.capturedAt + STATE_RECAPTURE_COOLDOWN_MS);
   }
 
@@ -9779,11 +9785,25 @@ class OverseerImpl implements AgentHooks {
 
   #scheduleEagerThumbnailEnqueue(gadgetId: WorkpieceId, forceDemand = false): void {
     if (this.storage.deleting.get() || !this.#hasThumbnailBrowser()) return;
-    if (!forceDemand && Date.now() > this.storage.thumbnailDemandUntil.get()) return;
+    let now = Date.now();
+    let needsAccountLeaseCheck = !forceDemand && now > this.storage.thumbnailDemandUntil.get();
+    if (needsAccountLeaseCheck && (!this.ownerId || now - this.#userDemandCheckedAt < 60_000)) return;
     if (this.#hasActiveMutableThumbnailHold(gadgetId)) return;
     this.ctx.waitUntil(Promise.resolve().then(async () => {
       if (this.storage.deleting.get() || this.#hasActiveMutableThumbnailHold(gadgetId)) return;
-      if (!forceDemand && Date.now() > this.storage.thumbnailDemandUntil.get()) return;
+      if (!forceDemand && Date.now() > this.storage.thumbnailDemandUntil.get()) {
+        if (!this.ownerId) return;
+        this.#userDemandCheckedAt = Date.now();
+        let accountUntil = 0;
+        try {
+          accountUntil = await this.users.get(this.users.idFromString(this.ownerId)).getThumbnailDemandUntil();
+        } catch {
+          return;
+        }
+        if (accountUntil <= Date.now()) return;
+        if (this.storage.deleting.get() || this.#hasActiveMutableThumbnailHold(gadgetId)) return;
+        this.storage.thumbnailDemandUntil.put(accountUntil);
+      }
       if (!this.#isGadgetThumbnailable(gadgetId)) return;
       let rec = this.#getOrInitThumbnailRecord(gadgetId);
       if (rec.capturedGeneration === rec.generation || rec.failedGeneration === rec.generation) return;

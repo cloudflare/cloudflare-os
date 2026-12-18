@@ -53,10 +53,27 @@ export async function waitForClientModule(): Promise<void> {
  * callers can distinguish gadget bootstrap failures from CDP / destroyed-context errors.
  */
 export function waitForThumbnailClientModule(): Promise<"ok" | "opted_out" | "module_error"> {
-  return globalThis.__workshopExportModulePromise.then(
-    () => (globalThis.__workshopThumbnailUnavailable === true ? ("opted_out" as const) : ("ok" as const)),
-    () => (globalThis.__workshopThumbnailUnavailable === true ? ("opted_out" as const) : ("module_error" as const)),
+  if (globalThis.__workshopThumbnailUnavailable === true) return Promise.resolve("opted_out");
+  const { promise, resolve } = Promise.withResolvers<"ok" | "opted_out" | "module_error">();
+  // Poll the opt-out flag so a gadget that sets __workshopThumbnailUnavailable and then hangs in
+  // main() still settles immediately as opted_out instead of waiting for the 15 s capture deadline.
+  const poll = setInterval(() => {
+    if (globalThis.__workshopThumbnailUnavailable === true) {
+      clearInterval(poll);
+      resolve("opted_out");
+    }
+  }, 100);
+  globalThis.__workshopExportModulePromise.then(
+    () => {
+      clearInterval(poll);
+      resolve(globalThis.__workshopThumbnailUnavailable === true ? "opted_out" : "ok");
+    },
+    () => {
+      clearInterval(poll);
+      resolve(globalThis.__workshopThumbnailUnavailable === true ? "opted_out" : "module_error");
+    },
   );
+  return promise;
 }
 
 // Functions that run in the isolated realm:

@@ -2306,6 +2306,18 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     return result;
   }
 
+  /** Records an account-level Library thumbnail demand lease (throttled to avoid redundant writes). */
+  async recordThumbnailDemand(untilMs: number): Promise<void> {
+    if (untilMs > this.storage.thumbnailDemandUntil.get() + 60_000) {
+      this.storage.thumbnailDemandUntil.put(untilMs);
+    }
+  }
+
+  /** Returns the account-level Library thumbnail demand expiry timestamp (0 if never active). */
+  async getThumbnailDemandUntil(): Promise<number> {
+    return this.storage.thumbnailDemandUntil.get();
+  }
+
   /** Classifies each requested workspace ID as owned or shared in this user's listing. */
   async getWorkspaceOwnership(workspaceIds: string[]): Promise<Record<string, "owned" | "shared">> {
     let result: Record<string, "owned" | "shared"> = {};

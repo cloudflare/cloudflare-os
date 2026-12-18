@@ -545,6 +545,41 @@ export const useLibraryThumbnails = ({
     }
   }, [outputs, dark, enabled, reconnecting, processVisibleKey])
 
+  // Clear shared preview authorization & cached bytes when the browser tab becomes hidden, and
+  // immediately reauthorize visible cards when the tab returns so owner redactions never flash.
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        let changed = false
+        for (const key of Array.from(sharedMetaRef.current.keys())) {
+          const out = outputsByKeyRef.current.get(key)
+          if (out?.owner && userIdRef.current) {
+            deleteCachedOutputThumbnail(userIdRef.current, out.workspaceId, out.workpieceId)
+          }
+          sharedMetaRef.current.delete(key)
+          changed = true
+        }
+        for (const key of visibleKeysRef.current) {
+          const out = outputsByKeyRef.current.get(key)
+          if (!out?.owner) continue
+          visibilityEpochRef.current.set(key, nextVisibilityEpochRef.current++)
+          resolvedSignatureRef.current.delete(key)
+          sharedPollCountsRef.current.delete(key)
+          clearTimeout(pendingTimersRef.current.get(key))
+          pendingTimersRef.current.delete(key)
+        }
+        if (changed) bump()
+      } else if (enabledRef.current && !reconnectingRef.current) {
+        for (const key of visibleKeysRef.current) {
+          processVisibleKey(key)
+        }
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+  }, [bump, processVisibleKey])
+
   const leaveVisibility = useCallback((key: string) => {
     visibleKeysRef.current.delete(key)
     visibilityEpochRef.current.set(key, nextVisibilityEpochRef.current++)
