@@ -15,13 +15,11 @@
 // program and its checker from a child process: every query is a round trip, so the walk asks for
 // a declaration's syntax only where its kind and file do not settle the question.
 
-import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { serverFS } from "typescript/fs";
 import {
-  canHaveModifiers, isArrayLiteralExpression, isExternalModule, isIdentifier, isModuleDeclaration,
-  isNewExpression, isNumericLiteral, isParameterDeclaration, isSourceFile, isVariableDeclaration, type Node,
-  type NumericLiteral, SyntaxKind,
+  canHaveModifiers, isArrayLiteralExpression, isNewExpression, isNumericLiteral, isParameterDeclaration,
+  isVariableDeclaration, type Node, type NumericLiteral, SyntaxKind,
 } from "typescript/ast";
 import {
   type BooleanLiteralType, type Checker, type Diagnostic, ElementFlags, formatDiagnostics, IndexKind,
@@ -86,10 +84,13 @@ export function extractSchema(options: ExtractOptions): Schema {
  * tell when it is stale.
  */
 export function extractSchemaAndSources(options: ExtractOptions): { schema: Schema; sources: string[] } {
-  const { compilerOptions, configFiles } = loadCompilerOptions(options);
-  const api = compilerIn(options.tsconfig ? dirname(options.tsconfig) : process.cwd());
-  using program = api.createProgram([options.entry], compilerOptions);
-  const source = program.getSourceFile(options.entry);
+  // From this process's directory, before a program runs in the config's.
+  const entryFile = resolve(options.entry);
+  const tsconfig = options.tsconfig && resolve(options.tsconfig);
+  const { compilerOptions, configFiles } = loadCompilerOptions(tsconfig, options.compilerOptions);
+  const api = compilerIn(tsconfig ? dirname(tsconfig) : process.cwd());
+  using program = api.createProgram([entryFile], compilerOptions);
+  const source = program.getSourceFile(entryFile);
   if (!source) throw new Error(`${options.entry}: not found`);
   // A type the checker cannot resolve becomes `any`, which would quietly turn capabilities, streams
   // and whole interfaces into untyped values: a missing dependency install looks like that.
@@ -100,7 +101,7 @@ export function extractSchemaAndSources(options: ExtractOptions): { schema: Sche
   }
   const project = program.getProject();
   const { checker } = project;
-  const moduleSymbol = checker.getSymbolOfSourceFile(options.entry);
+  const moduleSymbol = checker.getSymbolOfSourceFile(entryFile);
   const exports = moduleSymbol ? checker.getExportsOfModule(moduleSymbol) : [];
   const entrySymbol = exports.find((symbol) => symbol.name === options.entryName);
   if (!entrySymbol) throw new Error(`${options.entry}: no exported ${options.entryName}`);
@@ -162,51 +163,47 @@ function preEmitDiagnostics(program: Program): readonly Diagnostic[] {
   ];
 }
 
-/** The compiler options `options` asks for, and the config files they were read from (`extends` included). */
-function loadCompilerOptions(options: ExtractOptions): { compilerOptions: RawCompilerOptions; configFiles: string[] } {
-  if (!options.tsconfig) return { compilerOptions: { ...options.compilerOptions, noEmit: true }, configFiles: [] };
-  const parsed = compilerIn(process.cwd()).parseConfigFile(options.tsconfig);
-  if (parsed.errors.length) throw new Error(`${options.tsconfig}:\n${formatSome(parsed.errors)}`);
-  return {
-    compilerOptions: { ...parsed.options, ...options.compilerOptions, noEmit: true },
-    configFiles: extendsChain(options.tsconfig),
-  };
-}
-
 /**
- * `tsconfig` and every config it extends, transitively, in the order they are read. An `extends`
- * is resolved as tsc resolves it: a path from the config's directory, or a package's file.
+ * The compiler options of `tsconfig` (absolute) with `overrides` over them, and the files reading
+ * it read: the config, the configs it extends and what resolving them consulted, as tsc resolves
+ * `extends`.
  */
-function extendsChain(tsconfig: string): string[] {
-  const chain: string[] = [];
-  const visit = (file: string): void => {
-    if (chain.includes(file)) return;
-    chain.push(file);
-    const read = compilerIn(process.cwd()).readConfigFile(file);
-    if (read.error) throw new Error(`${file}:\n${formatSome([read.error])}`);
-    const extended = (read.config as { extends?: string | string[] } | undefined)?.extends;
-    for (const specifier of typeof extended === "string" ? [extended] : extended ?? []) {
-      visit(resolveExtends(file, specifier));
-    }
-  };
-  visit(tsconfig);
-  return chain;
+function loadCompilerOptions(tsconfig: string | undefined, overrides: RawCompilerOptions | undefined):
+  { compilerOptions: RawCompilerOptions; configFiles: string[] } {
+  if (!tsconfig) return { compilerOptions: { ...overrides, noEmit: true }, configFiles: [] };
+  const read: string[] = [];
+  configReads = read;
+  let parsed;
+  try {
+    parsed = configReader().parseConfigFile(tsconfig);
+  } finally {
+    configReads = undefined;
+  }
+  if (parsed.errors.length) throw new Error(`${tsconfig}:\n${formatSome(parsed.errors)}`);
+  return { compilerOptions: { ...parsed.options, ...overrides, noEmit: true }, configFiles: [...new Set(read)] };
 }
 
-function resolveExtends(from: string, specifier: string): string {
-  if (specifier.startsWith(".") || isAbsolute(specifier)) {
-    const path = resolve(dirname(from), specifier);
-    return existsSync(path) || path.endsWith(".json") ? path : `${path}.json`;
-  }
-  const require = createRequire(from);
-  for (const candidate of [specifier, `${specifier}.json`, `${specifier}/tsconfig.json`]) {
-    try {
-      return require.resolve(candidate);
-    } catch {
-      // The next form tsc tries.
-    }
-  }
-  throw new Error(`${from}: cannot resolve the config it extends, ${specifier}`);
+/** Where {@link configReader} records the files it reads, while a config is parsed. */
+let configReads: string[] | undefined;
+let reader: API | undefined;
+
+/** A compiler over the real file system that records each file it reads in {@link configReads}. */
+function configReader(): API {
+  return reader ??= new API({
+    fs: {
+      readFile: (name) => {
+        configReads?.push(name);
+        return serverFS.useOS;
+      },
+      fileExists: () => serverFS.useOS,
+      directoryExists: () => serverFS.useOS,
+      realpath: () => serverFS.useOS,
+      getAccessibleEntries: () => serverFS.useOS,
+      stat: serverFS.fakeStat,
+      writeFile: serverFS.noop,
+      removeFile: serverFS.noop,
+    },
+  });
 }
 
 function formatSome(diagnostics: readonly Diagnostic[]): string {
@@ -707,19 +704,12 @@ class Extractor {
   }
 
   /**
-   * True for a global declaration of the symbol's name (lib, or `declare global`), so a user type
-   * merely named `Date` or `Promise` is not taken for the built-in.
+   * True when the symbol is the global type of its name (lib, a script's, or merged in by `declare
+   * global`), so a user type merely named `Date` or `Promise`, in a module or a namespace that is
+   * itself named `global`, is not taken for the built-in.
    */
   #isGlobal(symbol: Symbol): boolean {
-    for (const handle of symbol.declarations) {
-      const declaration = handle.resolve(this.#project);
-      for (let node: Node | undefined = declaration?.parent; node; node = node.parent) {
-        // `declare global { ... }` is the module declaration named by the identifier `global`.
-        if (isModuleDeclaration(node)) return isIdentifier(node.name) && node.name.text === "global";
-        if (isSourceFile(node)) return !isExternalModule(node);
-      }
-    }
-    return false;
+    return this.#checker.resolveName(symbol.name, SymbolFlags.Type)?.id === symbol.id;
   }
 
   /** The global `Promise<T>` or `PromiseLike<T>`. */

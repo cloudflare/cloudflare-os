@@ -6,7 +6,7 @@
 
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { typescriptApi } from "@gadgets/scripts/typescript-api";
 import { isInterfaceDeclaration, isMethodSignatureDeclaration } from "typescript/ast";
 import { ModuleKind, ModuleResolutionKind, type RawCompilerOptions } from "typescript/sync";
@@ -214,6 +214,59 @@ test("reports the files it read: the tsconfig, the configs it extends, and every
     const own = sources.filter((path) => path.startsWith(dir)).map((path) => path.slice(dir.length + 1));
     expect(own.toSorted()).toEqual(["api.ts", "base.json", "names.ts", "tsconfig.json"]);
     expect(sources.some((path) => /[\\/]lib\.[\w.]*\.d\.ts$/.test(path))).toBe(true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A config extends a package's as tsc resolves it, here by the `tsconfig` field of its package.json, and
+// what the resolution read is reported too.
+test("reads a config extending a package's, by tsc's resolution", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "api-schema-extends-")));
+  try {
+    const shared = join(dir, "node_modules", "shared-config");
+    mkdirSync(shared, { recursive: true });
+    writeFileSync(join(shared, "package.json"), JSON.stringify({ name: "shared-config", tsconfig: "strict.json" }));
+    writeFileSync(join(shared, "strict.json"), JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true } }));
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ extends: "shared-config", compilerOptions: { types: [] } }));
+    writeFileSync(join(dir, "api.ts"), "export interface Api { name(): Promise<string | null>; }\n");
+    const { schema, sources } = extractSchemaAndSources({ entry: join(dir, "api.ts"), tsconfig: join(dir, "tsconfig.json"), entryName: "Api" });
+    // `strict` came from the package's config: without it, the result's `null` is dropped.
+    expect(schema.services.Api!.methods[0]!.returns).toEqual({ kind: "union", branches: [{ kind: "null" }, { kind: "string" }] });
+    expect(sources).toEqual(expect.arrayContaining([join(dir, "tsconfig.json"), join(shared, "package.json"), join(shared, "strict.json")]));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The entry is a path from the caller's directory, wherever the tsconfig is.
+test("reads a relative entry from the caller's directory", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "api-schema-relative-")));
+  try {
+    mkdirSync(join(dir, "pkg"));
+    writeFileSync(join(dir, "pkg", "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, skipLibCheck: true, types: [] } }));
+    writeFileSync(join(dir, "pkg", "api.ts"), "export interface Api { name(): Promise<string>; }\n");
+    const entry = relative(process.cwd(), join(dir, "pkg", "api.ts"));
+    const schema = extractSchema({ entry, tsconfig: join(dir, "pkg", "tsconfig.json"), entryName: "Api" });
+    expect(schema.entry).toBe("Api");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Only the global type of a built-in's name is the built-in: not a namespace's that is itself named
+// `global`, while `declare global` adds to the global one.
+test("takes only the global Date for the built-in", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "api-schema-global-")));
+  try {
+    writeFileSync(join(dir, "api.ts"), `declare global { interface Date { readonly extra?: string } }
+export namespace global { export interface Date { at: string } }
+export interface Api { theirs(): Promise<global.Date>; builtin(): Promise<Date>; }
+`);
+    const schema = extractSchema({ entry: join(dir, "api.ts"), compilerOptions: STRICT, entryName: "Api" });
+    const returns = Object.fromEntries(schema.services.Api!.methods.map((m) => [m.name, m.returns]));
+    expect(returns.builtin).toEqual({ kind: "date" });
+    expect(returns.theirs).toMatchObject({ kind: "ref" });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
