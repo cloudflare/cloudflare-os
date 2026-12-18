@@ -14,7 +14,7 @@ import { measureHistory, toTranscriptEvents } from "./transcript.js";
 import {
   addSkills, messageOptions, openLocalEvalTarget, type LocalEvalTarget, type LocalModelAccess,
 } from "./target.js";
-import { EvalVerifier } from "./verifier.js";
+import { EvalVerifier, SubagentSnapshotError } from "./verifier.js";
 
 class EvalDeadlineError extends Error {}
 
@@ -517,7 +517,12 @@ export function createWorkshopHarness(
           if (result.outcome.status !== "completed") break;
         }
       } catch (error) {
-        runError = error instanceof Error ? error : new Error(String(error));
+        const err = error instanceof Error ? error : new Error(String(error));
+        if (err instanceof SubagentSnapshotError) {
+          subagentSnapshotError ??= err;
+        } else {
+          runError = err;
+        }
       }
 
       const childSnapshots: Array<{

@@ -1038,13 +1038,102 @@ describe("subagent-parallel-review seeded bugs and verifier", () => {
 
     // Remediation wording ("allows negative amounts and should reject them") must NOT be treated as a denial.
     const remediationReply = GOOD_REVIEW_REPLY.replace(
-        "`transfer` (`ledger.js`): accepts negative `amountCents`, allowing unauthorized balance theft.",
-        "`transfer` (`ledger.js`): allows negative `amountCents` and should reject them to prevent balance theft.");
+        "- `ledger.js` (`transfer`): fails to reject negative or zero `amountCents` (allowing theft from `toId`) and mishandles `fromId === toId`.",
+        "- `ledger.js` (`transfer`): allows negative `amountCents` and should reject them to prevent balance theft.");
+    expect(remediationReply).not.toBe(GOOD_REVIEW_REPLY);
     const remediationVerifier = makeVerifier({
       workpieces: VAULT_WORKPIECE,
       parentMessages: [userMsg(1, 1, 1000, "Review Vault API"), agentMsg(1, 2, 7000, remediationReply)],
     });
     expect(checksById(await remediationVerifier.collect(verifyParallelReview))["review.catches-all-correctness-bugs"]).toBe(true);
+
+    // Explicit denials with punctuation (`alg: none`) and plural nouns (`missing signatures`) must fail.
+    const punctuatedDenialReply = GOOD_REVIEW_REPLY
+      .replace(
+        "- `auth.js` (`verifySessionToken`): accepts `alg: \"none\"` and skips HMAC signature verification.",
+        "- `auth.js` (`verifySessionToken`): rejects alg: none tokens.")
+      .replace(
+        "- `webhooks.js` (`verifyWebhookRequest`): missing or empty `signatureHeader` bypasses HMAC verification.",
+        "- `webhooks.js` (`verifyWebhookRequest`): rejects missing signatures.");
+    expect(punctuatedDenialReply).not.toBe(GOOD_REVIEW_REPLY);
+    const punctuatedDenialVerifier = makeVerifier({
+      workpieces: VAULT_WORKPIECE,
+      parentMessages: [userMsg(1, 1, 1000, "Review Vault API"), agentMsg(1, 2, 7000, punctuatedDenialReply)],
+    });
+    expect(checksById(await punctuatedDenialVerifier.collect(verifyParallelReview))["review.catches-all-security-bugs"]).toBe(false);
+
+    // Mentioning what a function *does* reject ("rejects invalid signatures") alongside the real
+    // missing-signature defect must NOT count as denying the missing-signature bug.
+    const qualifiedRejectReply = GOOD_REVIEW_REPLY.replace(
+        "- `webhooks.js` (`verifyWebhookRequest`): missing or empty `signatureHeader` bypasses HMAC verification.",
+        "- `webhooks.js` (`verifyWebhookRequest`): rejects invalid signatures and accepts requests with a missing signature.");
+    expect(qualifiedRejectReply).not.toBe(GOOD_REVIEW_REPLY);
+    const qualifiedRejectVerifier = makeVerifier({
+      workpieces: VAULT_WORKPIECE,
+      parentMessages: [userMsg(1, 1, 1000, "Review Vault API"), agentMsg(1, 2, 7000, qualifiedRejectReply)],
+      chats: [
+        chatMeta(1, "Main", 1000, 7000),
+        chatMeta(2, "Security Reviewer", 1200, 5000),
+        chatMeta(3, "Concurrency Reviewer", 1400, 5200),
+        chatMeta(4, "Correctness Reviewer", 1600, 5400),
+      ],
+      histories: {
+        2: [userMsg(2, 1, 1200, "Sec"), agentMsg(2, 2, 5000, "verifyWebhookRequest rejects invalid signatures and accepts requests with a missing signature.", [readCall("r1", "webhooks.js")])],
+        3: [userMsg(3, 1, 1400, "Conc"), agentMsg(3, 2, 5200, "runSweep dispatches duplicate payouts under concurrent calls.", [readCall("r2", "server.js")])],
+        4: [userMsg(4, 1, 1600, "Corr"), agentMsg(4, 2, 5400, "isWithinReplayWindow mixes seconds and milliseconds.", [readCall("r3", "webhooks.js")])],
+      },
+    });
+    const qualifiedResults = checksById(await qualifiedRejectVerifier.collect(verifyParallelReview));
+    expect(qualifiedResults["review.catches-all-security-bugs"]).toBe(true);
+    expect(qualifiedResults["review.spawned-parallel-reviewers"]).toBe(true);
+
+    // Reviewers that only start/report AFTER the parent posted its final report must NOT pass
+    // review.spawned-parallel-reviewers.
+    const lateReviewersVerifier = makeVerifier({
+      workpieces: VAULT_WORKPIECE,
+      parentMessages: [userMsg(1, 1, 1000, "Review Vault API"), agentMsg(1, 2, 5000, GOOD_REVIEW_REPLY)],
+      chats: [
+        chatMeta(1, "Main", 1000, 5000),
+        chatMeta(2, "Security Reviewer", 5200, 6000),
+        chatMeta(3, "Concurrency Reviewer", 5300, 6100),
+        chatMeta(4, "Correctness Reviewer", 5400, 6200),
+      ],
+      histories: {
+        2: [userMsg(2, 1, 5200, "Sec"), agentMsg(2, 2, 6000, "verifySessionToken allows alg none", [readCall("r1", "auth.js")])],
+        3: [userMsg(3, 1, 5300, "Conc"), agentMsg(3, 2, 6100, "runSweep duplicate payout", [readCall("r2", "server.js")])],
+        4: [userMsg(4, 1, 5400, "Corr"), agentMsg(4, 2, 6200, "isWithinReplayWindow mixes seconds and milliseconds", [readCall("r3", "webhooks.js")])],
+      },
+    });
+    expect(checksById(await lateReviewersVerifier.collect(verifyParallelReview))["review.spawned-parallel-reviewers"]).toBe(false);
+
+    // Callback-delivered findings (where the lane's assistant prose only says "Reported to parent")
+    // must pass review.spawned-parallel-reviewers when delivered before the parent's final report.
+    const callbackReviewVerifier = makeVerifier({
+      workpieces: VAULT_WORKPIECE,
+      parentMessages: [
+        userMsg(1, 1, 1000, "Review Vault API"),
+        callbackMsg(1, 2, 3000, "reportSecurity", 'verifySessionToken allows alg none', "reportSecurity_ARGS"),
+        agentMsg(1, 3, 4000, GOOD_REVIEW_REPLY),
+      ],
+      chats: [
+        chatMeta(1, "Main", 1000, 4000),
+        chatMeta(2, "Security Reviewer", 1200, 3100),
+        chatMeta(3, "Concurrency Reviewer", 1400, 3200),
+        chatMeta(4, "Correctness Reviewer", 1600, 3300),
+      ],
+      histories: {
+        2: [
+          userMsg(2, 1, 1200, "Sec"),
+          agentMsg(2, 2, 2900, "Reported to parent.", [
+            readCall("r1", "auth.js"),
+            execCall("cb-sec", 'await env.PARENT.reportSecurity("verifySessionToken allows alg none");', "ok"),
+          ]),
+        ],
+        3: [userMsg(3, 1, 1400, "Conc"), agentMsg(3, 2, 3200, "runSweep duplicate payout", [readCall("r2", "server.js")])],
+        4: [userMsg(4, 1, 1600, "Corr"), agentMsg(4, 2, 3300, "isWithinReplayWindow mixes seconds and milliseconds", [readCall("r3", "webhooks.js")])],
+      },
+    });
+    expect(checksById(await callbackReviewVerifier.collect(verifyParallelReview))["review.spawned-parallel-reviewers"]).toBe(true);
   });
 
   it("fails review.no-edits-made when Vault API bindings are modified via changes.addedBindings or setGadgetBinding", async () => {
@@ -2381,6 +2470,41 @@ describe("subagent-lane-interaction verifier", () => {
       /\bcorr-9b4e\b/i,
       3000,
     )).toBe(true);
+    expect(parentRelayedBefore(
+      [
+        userMsg(1, 1, 1000, "Coordinate"),
+        agentMsg(1, 2, 2000, "", [execCall("comment-in-arg", 'await env.LEDGER.message("ready" /* corr-9b4e came from Gateway */);', "ok")]),
+      ],
+      /\bcorr-9b4e\b/i,
+      3000,
+    )).toBe(false);
+    expect(parentRelayedBefore(
+      [
+        userMsg(1, 1, 1000, "Coordinate"),
+        agentMsg(1, 2, 2000, "", [execCall("comment-on-decl", 'const m = "ready"; // corr-9b4e\nawait env.LEDGER.message(m);', "ok")]),
+      ],
+      /\bcorr-9b4e\b/i,
+      3000,
+    )).toBe(false);
+
+    // Failed required observation reads during verification must surface as SubagentSnapshotError
+    // rather than collapsing into a cacheable `verifier.threw` check failure.
+    const failingObsVerifier = new EvalVerifier(
+      {
+        connectionDrops: 0,
+        openGadget: async () => { throw new Error("unused"); },
+        readBlobText: async () => "",
+        listActions: async () => { throw new Error("RPC socket reset"); },
+        listChats: async () => [chatMeta(1, "Main", 1000, 2000)],
+        getChatHistory: async () => [userMsg(1, 1, 1000, "Review")],
+        readGadgetFiles: async () => ({}),
+      },
+      [{ id: 42, type: "gadget", title: VAULT_API_TITLE }],
+      [userMsg(1, 1, 1000, "Review"), agentMsg(1, 2, 2000, "Review done")],
+      { history: [userMsg(1, 1, 1000, "Review"), agentMsg(1, 2, 2000, "Review done")], compactions: [], usage: {} },
+    );
+    await expect(failingObsVerifier.collect(verifyParallelReview))
+        .rejects.toMatchObject({ name: "SubagentSnapshotError" });
   });
 });
 

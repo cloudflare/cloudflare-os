@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { AiChatMessage, WorkpieceId } from "@gadgets/workshop-shared/api";
 import { defineEvalTask, asEvidence } from "../src/task.js";
 import { defineTaskEval } from "../src/eval.js";
-import { resolveGadget, type EvalVerifier } from "../src/verifier.js";
+import { resolveGadget, SubagentSnapshotError, type EvalVerifier } from "../src/verifier.js";
 import {
   checkNoManualSpawnerRequest, findParallelRoleAssignment, loadSubagentObservation,
   maxConcurrentLanes, successfulEditedFilesInMessages, summarizeObservation, type SubagentLane,
@@ -1122,9 +1122,18 @@ export async function verifyParallelBuildAfterAccept(verifier: EvalVerifier): Pr
     const preAcceptHistory = verifier.chat.history;
     const latestChangeSeq = latestChangeSequenceForGadget(preAcceptHistory, gadgetId);
     const mergedBeforeAccept = hasMergeCoveringGadget(preAcceptHistory, gadgetId, latestChangeSeq);
-    const postAcceptHistory = parentChatId === undefined
-      ? []
-      : await verifier.chatHistory(parentChatId);
+    let postAcceptHistory = [] as typeof preAcceptHistory;
+    if (parentChatId !== undefined) {
+      try {
+        postAcceptHistory = await verifier.chatHistory(parentChatId);
+      } catch (error) {
+        throw error instanceof SubagentSnapshotError
+          ? error
+          : new SubagentSnapshotError(
+              `Failed to read post-accept chat history: ${error instanceof Error ? error.message : String(error)}`,
+              { cause: error });
+      }
+    }
     const mergedByAccept = hasMergeCoveringGadget(postAcceptHistory, gadgetId, latestChangeSeq);
 
     using api = await verifier.connect<OrderPipelineApi>(ORDER_PIPELINE_TITLE);

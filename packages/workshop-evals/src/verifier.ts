@@ -11,6 +11,17 @@ import { RenderedView, ViewHostError } from "./view-host.js";
 const EVIDENCE_LIMIT = 2_000;
 const VERIFIER_THREW = "verifier.threw";
 
+/**
+ * Infrastructure error thrown when required subagent chat/observation reads fail during
+ * verification or snapshot capture, so the trial is never cached as a valid model failure.
+ */
+export class SubagentSnapshotError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "SubagentSnapshotError";
+  }
+}
+
 export type VerifierSession = Pick<
   WorkshopAgentSession,
   "openGadget" | "connectionDrops" | "readBlobText" | "listActions" | "listChats" |
@@ -61,7 +72,7 @@ export class EvalVerifier {
   readonly #session: VerifierSession;
   readonly #checks: EvalCheck[] = [];
   readonly #pending: Promise<void>[] = [];
-  #hostFailure: ViewHostError | undefined;
+  #hostFailure: ViewHostError | SubagentSnapshotError | undefined;
 
   constructor(
       session: VerifierSession, workpieces: readonly WorkpieceSummary[],
@@ -196,6 +207,8 @@ export class EvalVerifier {
   }
 
   #noteHostFailure(error: unknown): void {
-    if (error instanceof ViewHostError) this.#hostFailure ??= error;
+    if (error instanceof ViewHostError || error instanceof SubagentSnapshotError) {
+      this.#hostFailure ??= error;
+    }
   }
 }
