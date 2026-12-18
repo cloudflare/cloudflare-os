@@ -115,6 +115,11 @@ type Props = {
   authenticatedApi: RpcStub<AuthenticatedApi>
   /** Hears of each connection deleted from the workspace here, once its row is gone. */
   onConnectionDeleted?: (gatekeeperId: WorkpieceId) => void
+  /**
+   * Set when the workspace is shown as a chat rather than a project: the dialog names the chat,
+   * and says that sharing it shares the whole workspace, since chats aren't shared one by one.
+   */
+  chatOutsideProject?: { title: string }
 }
 
 function formatRelativeTime(date: Date): string {
@@ -258,7 +263,7 @@ function DottedDivider() {
 }
 
 export default function ShareModal({
-  open, onClose, overseer, metadata, target, currentUser, authenticatedApi, onConnectionDeleted,
+  open, onClose, overseer, metadata, target, currentUser, authenticatedApi, onConnectionDeleted, chatOutsideProject,
 }: Props) {
   const toasts = useKumoToastManager()
   const [collaborators, setCollaborators] = useState<CollaboratorInfo[]>([])
@@ -1275,8 +1280,8 @@ export default function ShareModal({
           ) : (
           <div className="min-w-0 pt-1">
             <Dialog.Title className="truncate text-[17px] leading-6 font-medium tracking-[-0.3px] text-kumo-default">
-              {target.kind === 'gadget' ? 'Share' : 'Invite to'}{' '}
-              <span className="text-kumo-subtle">“{target.kind === 'gadget' ? target.title : metadata.title}”</span>
+              Share{' '}
+              <span className="text-kumo-subtle">“{target.kind === 'gadget' ? target.title : chatOutsideProject?.title ?? metadata.title}”</span>
             </Dialog.Title>
             <Dialog.Description className="mt-1 text-[13px] leading-[18px] tracking-[-0.15px] text-kumo-subtle">
               {target.kind === 'gadget'
@@ -1284,6 +1289,12 @@ export default function ShareModal({
                 : ownerInvitesOnly
                   ? 'People you add can create chats and edit gadgets.'
                   : 'People you add can create chats, edit gadgets, and invite other users.'}
+              {target.kind === 'workspace' && chatOutsideProject && (
+                <span className="mt-1 block">
+                  Chats aren’t shared one by one: this shares the chat’s whole workspace, with any
+                  gadgets and chats it holds now or later.
+                </span>
+              )}
             </Dialog.Description>
           </div>
           )}

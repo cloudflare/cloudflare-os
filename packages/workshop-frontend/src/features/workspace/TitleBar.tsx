@@ -6,13 +6,12 @@ import TitleBarButton from './TitleBarButton'
 
 /**
  * The workspace page's one-row title bar, as a harness window has: the sidebar toggle, the
- * `Project ▸ Chat` breadcrumb with the chat's menu and branch chip after it, and the page's
- * controls at the right end.
+ * `Project ▸ Chat` breadcrumb with what qualifies it after it (the chat's menu and branch chip,
+ * or a shared gadget's owner), and the page's controls at the right end.
  */
-const TitleBar = ({ breadcrumb, chatMenu, branchChip, trailing }: {
+const TitleBar = ({ breadcrumb, afterBreadcrumb, trailing }: {
   breadcrumb: ReactNode
-  chatMenu: ReactNode
-  branchChip: ReactNode
+  afterBreadcrumb: ReactNode
   trailing: ReactNode
 }) => {
   const { collapsed, onToggle } = usePageSidebarToggle()
@@ -25,8 +24,7 @@ const TitleBar = ({ breadcrumb, chatMenu, branchChip, trailing }: {
         <SidebarSimple size={16} />
       </TitleBarButton>
       <nav aria-label="Breadcrumb" className="ml-1 flex min-w-0 items-center gap-0.5">{breadcrumb}</nav>
-      {chatMenu}
-      {branchChip && <div className="ml-1 flex min-w-0 shrink-0">{branchChip}</div>}
+      {afterBreadcrumb}
       <div className="min-w-4 flex-1" />
       <div className="flex shrink-0 items-center gap-1">{trailing}</div>
     </header>

@@ -15,7 +15,8 @@ export type WorkspaceActions = {
   onTogglePin: (workspace: Workspace) => void
   onRenameWorkspace: (workspace: Workspace, title: string) => void
   onRenameChat: (chat: SidebarChat, title: string) => void
-  onShare: (workspace: Workspace) => void
+  /** `chat` is set for a workspace the sidebar shows as a chat, whose whole workspace is shared. */
+  onShare: (workspace: Workspace, chat?: { title: string }) => void
   /** Asks first; deletes the user's own workspace, or leaves one shared with them. */
   onDelete: (workspace: Workspace, title: string, kind: 'project' | 'chat') => void
   /** Asks first. */
@@ -36,7 +37,7 @@ export const WorkspaceActionsProvider = ({ children }: { children: ReactNode }) 
   const [deleteTarget, setDeleteTarget] = useState<{ workspace: Workspace; title: string; kind: 'project' | 'chat' } | null>(null)
   const [chatDeleteTarget, setChatDeleteTarget] = useState<SidebarChat | null>(null)
   const [deleting, setDeleting] = useState(false)
-  const [share, setShare] = useState<{ overseer: RpcStub<Overseer>; metadata: Workspace } | null>(null)
+  const [share, setShare] = useState<{ overseer: RpcStub<Overseer>; metadata: Workspace; chat?: { title: string } } | null>(null)
 
   const shareRef = useRef(share)
   shareRef.current = share
@@ -78,14 +79,14 @@ export const WorkspaceActionsProvider = ({ children }: { children: ReactNode }) 
         toasts.add({ title: 'Failed to rename chat', variant: 'error' })
       })
     },
-    onShare: async (workspace) => {
+    onShare: async (workspace, chat) => {
       const request = ++shareRequest.current
       let overseer: RpcStub<Overseer> | null = authenticatedApi.openWorkspace(workspace.id)
       try {
         const metadata = await overseer.getMetadata()
         if (request !== shareRequest.current) return
         shareRef.current?.overseer[Symbol.dispose]()
-        const published = { overseer, metadata: { ...workspace, ...metadata } }
+        const published = { overseer, metadata: { ...workspace, ...metadata }, chat }
         // Owned by the ref at once, so an unmount before the next render still disposes it.
         shareRef.current = published
         setShare(published)
@@ -171,6 +172,7 @@ export const WorkspaceActionsProvider = ({ children }: { children: ReactNode }) 
           overseer={share.overseer}
           metadata={share.metadata}
           target={{ kind: 'workspace' }}
+          chatOutsideProject={share.chat}
           currentUser={currentUser}
           authenticatedApi={authenticatedApi}
         />

@@ -1,6 +1,5 @@
-import { FormatGlyph } from './components/format/FormatVisuals'
-import { RpcStub } from 'capnweb'
-import {
+import type { RpcStub } from 'capnweb'
+import type {
   AuthenticatedApi,
   Overseer,
   GadgetClient,
@@ -9,29 +8,31 @@ import {
   WorkpieceId,
   GadgetSummary,
 } from '@gadgets/workshop-shared/api'
+import { FormatGlyph } from './components/format/FormatVisuals'
 import GadgetUI, { type GadgetUIFocus } from './GadgetUI'
 import { WorkshopButton } from './components/WorkshopControls'
-import UserMenu from './components/UserMenu'
-import { GadgetPresence } from './components/GadgetPresence'
 import { usePresence } from './components/usePresence'
 import { ExpiredGatekeepersButton } from './components/ExpiredAccountsProvider'
 import GadgetExportMenu from './GadgetExportMenu'
 import { GadgetSnapshotStatus } from './GadgetSnapshotStatus'
 import { GadgetSnapshotCard } from './GadgetSnapshotCard'
-import { GadgetUseTitle } from './GadgetUseTitle'
+import TitleBar from './features/workspace/TitleBar'
+import Breadcrumb, { type Crumb } from './features/workspace/Breadcrumb'
+import TitlePresence, { othersHere } from './features/workspace/TitlePresence'
+import ProjectMenu from './features/workspace/ProjectMenu'
 
-// The minimal, "use"-only experience: a shared top bar plus the gadget's deployed UI, and nothing
-// else. Collaborators with the "use" role may only render and interact with the gadget's mainline
-// UI (see UseOverseerInterface in the backend), so we deliberately omit the chat sidebar, the
-// Gadget/Code/Connections controls, workspace activity, and every editor-only control. The
-// overseer and gadget passed in here are the restricted capabilities returned by openWorkspace() for
-// "use" sessions; calling anything outside getMetadata()/subscribeToMetadata()/subscribeToPresence()/
-// subscribeToWorkpieces()/getGadget() (and, on the gadget, UI connection and export methods)
-// would throw.
+// What a "use" collaborator has: a gadget shared with them filling the page under a title bar like
+// the builder's gadget page, and nothing else. Collaborators with the "use" role may only render
+// and interact with the gadget's mainline UI (see UseOverseerInterface in the backend), so there
+// is no chat, rail, pane or editor-only control. The overseer and gadget passed in here are the
+// restricted capabilities returned by openWorkspace() for "use" sessions; calling anything outside
+// getMetadata()/subscribeToMetadata()/subscribeToPresence()/subscribeToWorkpieces()/getGadget()
+// (and, on the gadget, UI connection and export methods) would throw.
 //
-// When the workspace has more than one gadget, a simple picker in the top bar switches between
-// them (selection is owned by the parent, in the URL's `?w=` search param). Pending gadgets are
-// never listed: the restricted overseer's workpiece subscription withholds them.
+// When the workspace has more than one gadget shared with them, the breadcrumb's gadget switches
+// between them (selection is owned by the parent, in the URL's `?w=` search param), as the
+// sidebar's gadget rows do. Pending gadgets are never listed: the restricted overseer's workpiece
+// subscription withholds them.
 type Props = {
   overseer: RpcStub<Overseer>
   // Null while the selected gadget is being admitted, or while the workspace has no gadgets.
@@ -54,12 +55,14 @@ type Props = {
   gadgets: GadgetSummary[]
   onSelectGadget: (id: WorkpieceId) => void
   metadata: WorkspaceMetadata
+  // The project's title as the sidebar shows it, once known.
+  projectTitle: string | undefined
+  // Whether the user pinned the project, once known.
+  pinned: boolean | undefined
+  onTogglePin: () => void
   authenticatedApi: RpcStub<AuthenticatedApi>
   currentUserId: string | null
 }
-
-// Matches the top bar height used by the full editor (and the home page header).
-const TOPBAR_H = 56
 
 export default function GadgetUseView({
   overseer,
@@ -72,92 +75,71 @@ export default function GadgetUseView({
   onRetryGadget,
   onSelectGadget,
   metadata,
+  projectTitle,
+  pinned,
+  onTogglePin,
   authenticatedApi,
   currentUserId,
 }: Props) {
   const participants = usePresence(overseer)
+  const others = othersHere(participants, currentUserId)
+  const selected = gadgets.find(g => g.id === selectedGadgetId)
+  const crumbs: Crumb[] = [{ key: 'project', title: projectTitle ?? metadata.title, label: 'project', action: { kind: 'none' } }]
+  if (selected) {
+    crumbs.push({
+      key: String(selected.id),
+      title: selected.title,
+      label: 'gadget',
+      action: gadgets.length > 1
+        ? {
+          kind: 'pick',
+          options: gadgets.map(g => ({
+            key: String(g.id),
+            title: g.title,
+            icon: <FormatGlyph output={g.output} size="sm" className="shrink-0" weight="regular" />,
+          })),
+          onPick: key => onSelectGadget(Number(key)),
+        }
+        : { kind: 'none' },
+    })
+  }
+
   return (
     <div className="relative flex h-full flex-col overflow-hidden bg-kumo-base">
-      {/* ═══ TOP BAR ════════════════════════════════════════════════════════════ */}
-      <div
-        className="relative flex items-center justify-between px-4 sm:px-6 border-b border-kumo-line bg-kumo-base flex-shrink-0 gap-3"
-        style={{ height: TOPBAR_H }}
-      >
-        {/* Left: title */}
-        <GadgetUseTitle workspaceTitle={metadata.title} ownerName={metadata.owner?.name} withLogo={false} />
-
-        {/* Center: gadget picker (only when there's a real choice) */}
-        {gadgets.length > 1 && (
-          <div className="hidden min-w-0 items-center gap-1 overflow-x-auto md:flex">
-            {gadgets.map(g => (
-              <button
-                key={g.id}
-                type="button"
-                onClick={() => onSelectGadget(g.id)}
-                aria-current={g.id === selectedGadgetId ? 'true' : undefined}
-                className={`flex-shrink-0 cursor-pointer rounded-full px-3 py-1 text-[12px] leading-4 tracking-[-0.2px] transition-colors duration-150 ease-out ${
-                  g.id === selectedGadgetId
-                    ? 'bg-kumo-contrast font-medium text-kumo-inverse'
-                    : 'bg-kumo-tint text-kumo-subtle hover:text-kumo-default'
-                }`}
-              >
-                <span className="flex items-center gap-1.5">
-                  <FormatGlyph output={g.output} size="sm" className="flex-shrink-0" weight="regular" />
-                  <span className="block max-w-[160px] truncate">{g.title}</span>
-                </span>
-              </button>
-            ))}
-          </div>
+      <TitleBar
+        breadcrumb={<Breadcrumb crumbs={crumbs} editing={null} onEditingChange={() => {}} />}
+        afterBreadcrumb={metadata.owner && (
+          <span className="ml-1 shrink-0 text-[12px] text-kumo-inactive">by {metadata.owner.name}</span>
         )}
-
-        {/* Right: snapshot status, presence and user menu */}
-        <div className="flex items-center gap-2 flex-shrink-0">
-          {snapshot && gadgetOpenFailure === null && (
-            <GadgetSnapshotStatus {...snapshot} />
-          )}
-          <GadgetExportMenu
-            gadget={gadgetOpenFailure === null ? gadget : null}
-            gadgetTitle={gadgets.find(g => g.id === selectedGadgetId)?.title ?? 'Gadget'}
-            label={snapshot ? 'Export snapshot' : undefined}
-          />
-          <span className="hidden md:inline-flex">
-            <GadgetPresence
-              participants={participants}
-              authenticatedApi={authenticatedApi}
-              currentUserId={currentUserId}
+        trailing={(
+          <>
+            {snapshot && gadgetOpenFailure === null && <GadgetSnapshotStatus {...snapshot} />}
+            <GadgetExportMenu
+              gadget={gadgetOpenFailure === null ? gadget : null}
+              gadgetTitle={selected?.title ?? 'Gadget'}
+              label={snapshot ? 'Export snapshot' : undefined}
             />
-          </span>
-          <ExpiredGatekeepersButton />
-          {/* A "use" collaborator can let admins read nothing of the workspace, and has no chat
-              open: the gadget in front of them is what a report from here is about. */}
-          <UserMenu
-            report={{
-              workspace: { id: metadata.id, access: 'view', title: metadata.title },
-              ...(selectedGadgetId !== null && { gadgetId: selectedGadgetId }),
-            }}
-          />
-        </div>
-      </div>
-
-      {gadgets.length > 1 && (
-        <div className="flex h-12 shrink-0 items-center gap-1 overflow-x-auto border-b border-kumo-line px-2 md:hidden">
-          {gadgets.map(g => (
-            <button
-              key={g.id}
-              type="button"
-              onClick={() => onSelectGadget(g.id)}
-              aria-current={g.id === selectedGadgetId ? 'true' : undefined}
-              className={`h-9 max-w-[180px] shrink-0 truncate rounded-lg px-3 text-[14px] font-medium ${
-                g.id === selectedGadgetId
-                  ? 'bg-kumo-tint text-kumo-default'
-                  : 'text-kumo-subtle'
-              }`}
-            >
-              {g.title}
-            </button>
-          ))}
-        </div>
-      )}
+            <TitlePresence others={others} authenticatedApi={authenticatedApi} />
+            <ExpiredGatekeepersButton />
+            <ProjectMenu
+              kind="project"
+              ownerName={metadata.owner?.name}
+              totalCost={undefined}
+              pinned={pinned}
+              onTogglePin={onTogglePin}
+              mute={undefined}
+              // A "use" collaborator can let admins read nothing of the workspace, and has no chat
+              // open: the gadget in front of them is what a report from here is about.
+              report={{
+                workspace: { id: metadata.id, access: 'view', title: metadata.title },
+                ...(selectedGadgetId !== null && { gadgetId: selectedGadgetId }),
+              }}
+              onRename={undefined}
+              onDelete={undefined}
+            />
+          </>
+        )}
+      />
 
       {/* ═══ GADGET UI ══════════════════════════════════════════════════════════ */}
       <div className="relative flex-1 min-h-0 overflow-hidden">
@@ -192,7 +174,7 @@ export default function GadgetUseView({
         ) : (
           <div className="flex h-full items-center justify-center px-6 text-center">
             <p className="text-sm text-kumo-subtle">
-              {selectedGadgetId === null ? 'This workspace has no gadgets yet.' : 'Loading gadget…'}
+              {selectedGadgetId === null ? 'No gadget of this project is shared with you.' : 'Loading gadget…'}
             </p>
           </div>
         )}

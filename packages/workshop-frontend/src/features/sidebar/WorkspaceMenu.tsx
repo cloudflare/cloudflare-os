@@ -32,7 +32,7 @@ const WorkspaceMenu = ({ workspace, kind, title, onStartRename }: {
         </DropdownMenu.Item>
         {/* A use collaborator cannot share; the server decides, the role only hides the item. */}
         {workspace.role !== 'use' && (
-          <DropdownMenu.Item className={MENU_ITEM} onClick={() => { void actions.onShare(workspace) }}>
+          <DropdownMenu.Item className={MENU_ITEM} onClick={() => { void actions.onShare(workspace, kind === 'chat' ? { title } : undefined) }}>
             <ShareNetwork size={14} /> Share…
           </DropdownMenu.Item>
         )}

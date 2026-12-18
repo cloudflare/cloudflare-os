@@ -11,17 +11,14 @@ import GadgetUseView from './GadgetUseView'
 const mocks = vi.hoisted(() => ({ reports: [] as unknown[] }))
 
 vi.mock('@tanstack/react-router', () => ({ Link: () => null }))
-vi.mock('./components/UserMenu', () => ({
+vi.mock('./features/workspace/ProjectMenu', () => ({
   default: ({ report }: { report: unknown }) => {
     mocks.reports.push(report)
     return null
   },
 }))
-vi.mock('./components/GadgetPresence', () => ({ GadgetPresence: () => null }))
 vi.mock('./components/usePresence', () => ({ usePresence: () => [] }))
-// Feedback reports on, as the deployment and the user's flag say (see useFeedbackReportsShown()).
-vi.mock('./features/feedback-reports/useFeedbackReportsShown', () => ({ useFeedbackReportsShown: () => true }))
-vi.mock('./components/SiteLogo', () => ({ default: () => null }))
+vi.mock('./components/ExpiredAccountsProvider', () => ({ ExpiredGatekeepersButton: () => null }))
 vi.mock('./GadgetExportMenu', () => ({ default: () => null }))
 vi.mock('./GadgetUI', () => ({ default: () => null }))
 
@@ -53,6 +50,9 @@ const reportFrom = async (
         onRetryGadget={() => {}}
         onSelectGadget={() => {}}
         metadata={{ id: 'w1', title: 'Shared plan' } as WorkspaceMetadata}
+        projectTitle={undefined}
+        pinned={undefined}
+        onTogglePin={() => {}}
         authenticatedApi={{} as Props['authenticatedApi']}
         currentUserId="profile-uma"
       />,

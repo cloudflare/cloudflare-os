@@ -4,7 +4,7 @@ import { PersonAvatar } from '../../components/PersonAvatar'
 
 /**
  * The small avatar a row carries for another person: a shared project's owner, or the author of
- * a chat's latest message. The seam where sharing's presence work (plan step 8) lands.
+ * a chat's latest message.
  */
 const SidebarAvatar = ({ person, role }: {
   person: Pick<AiChatAuthorInfo, 'id' | 'name'>

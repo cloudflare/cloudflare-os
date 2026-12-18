@@ -65,7 +65,6 @@ import ChatInterface, {
 import { FormatGlyph } from './components/format/FormatVisuals'
 import ShareModal from './ShareModal'
 import { DeleteGadgetDialog } from './features/gadget-deletion/DeleteGadgetDialog'
-import { GadgetPresence } from './components/GadgetPresence'
 import BlueprintModal from './BlueprintModal'
 import { UpdateFromBlueprintDialog } from './features/blueprint-updates/UpdateFromBlueprintDialog'
 import { useBlueprintUpdateAvailable } from './features/blueprint-updates/useBlueprintUpdateAvailable'
@@ -111,6 +110,9 @@ import CommitsTab from './features/workspace/CommitsTab'
 import DetailsRail, { RAIL_TOGGLE_ATTRIBUTE } from './features/details-rail/DetailsRail'
 import { useDetailsRailOpen } from './features/details-rail/detailsRailPrefs'
 import ProjectCard from './features/details-rail/ProjectCard'
+import { linkIsLive, useProjectSharing } from './features/details-rail/useProjectSharing'
+import TitlePresence, { othersHere } from './features/workspace/TitlePresence'
+import ShareButton from './features/workspace/ShareButton'
 import BranchCard from './features/details-rail/BranchCard'
 import GadgetsCard from './features/details-rail/GadgetsCard'
 import GatekeepersCard from './features/details-rail/GatekeepersCard'
@@ -417,6 +419,8 @@ export default function GadgetEditor() {
   // Asks the rail's Branch card to expand and scroll into view (the branch chip); reset while the
   // rail is closed, so opening it otherwise leaves the cards as they were.
   const [branchReveal, setBranchReveal] = useState(0)
+  // The same for the Project card (the title bar's presence).
+  const [projectReveal, setProjectReveal] = useState(0)
   // Bumped as the share dialog closes, so the Project card reads who has access again.
   const [sharingVersion, setSharingVersion] = useState(0)
   // A connection preview shows in the Activity pane's place and shares its open and close handling.
@@ -735,6 +739,12 @@ export default function GadgetEditor() {
   }, [pendingActions])
   // A use-only session's GadgetUseView subscribes for itself.
   const presence = usePresence(isUseOnly ? null : overseerStub)
+  // Read again as someone arrives, who may have just redeemed a share link. A use collaborator
+  // may not list who has access.
+  const sharing = useProjectSharing(
+    metadata !== null && !isUseOnly ? overseerStub : null,
+    `${sharingVersion}|${presence.map(p => `${p.user.id}:${p.role}`).toSorted().join()}`,
+  )
   // What the bindings of the visible gadgets (and so the rail's gatekeepers and background agents)
   // may have changed with: the gadgets and their commits, the chat's proposed changes, its runs.
   const bindingsVersion = [
@@ -1969,7 +1979,7 @@ export default function GadgetEditor() {
     )
   }
 
-  // ── "use"-role collaborators get the minimal UI: top bar + gadget iframe only ──
+  // ── "use"-role collaborators get the gadget alone, under its own title bar ──
   if (isUseOnly) {
     return (
       <>
@@ -1989,6 +1999,9 @@ export default function GadgetEditor() {
             : null}
           onRetryGadget={() => setGadgetOpenAttempt(attempt => attempt + 1)}
           metadata={metadata}
+          projectTitle={projectTitle}
+          pinned={projectEntry ? projectEntry.workspace.pinned === true : undefined}
+          onTogglePin={togglePin}
           authenticatedApi={authenticatedApi}
           currentUserId={userInfo?.id ?? null}
         />
@@ -2046,10 +2059,16 @@ export default function GadgetEditor() {
   }
   const railShown = paneOpen ? railOverlayOpen : railDocked
   if (!railShown && branchReveal !== 0) setBranchReveal(0)
+  if (!railShown && projectReveal !== 0) setProjectReveal(0)
   const openBranchDetails = () => {
     setBranchReveal(n => n + 1)
     openDetails()
   }
+  const openProjectDetails = () => {
+    setProjectReveal(n => n + 1)
+    openDetails()
+  }
+  const others = othersHere(presence, userInfo?.id ?? null)
 
   // A new chat beside the gadget on screen, which its composer offers as the message's focus.
   const openChatBeside = () => {
@@ -2062,23 +2081,26 @@ export default function GadgetEditor() {
   const titleBar = (
     <TitleBar
       breadcrumb={<Breadcrumb crumbs={crumbs} editing={renamingCrumb} onEditingChange={setRenamingCrumb} />}
-      chatMenu={shownChatId !== null && (
-        <ChatActionsMenu
-          overseer={overseer.stub}
-          workspaceId={id!}
-          chatId={shownChatId}
-          notificationsRequireParticipation={shownChat?.notificationsRequireParticipation === true}
-          onRename={() => setRenamingCrumb(`chat:${shownChatId}`)}
-          onDelete={() => setChatToDelete({
-            workspaceId: id!, chatId: shownChatId, title: shownChat?.title || 'Untitled chat',
-          })}
-        />
-      )}
-      branchChip={shownBranch && (
-        <BranchChip
-          state={shownBranch}
-          onOpen={openBranchDetails}
-        />
+      afterBreadcrumb={(
+        <>
+          {shownChatId !== null && (
+            <ChatActionsMenu
+              overseer={overseer.stub}
+              workspaceId={id!}
+              chatId={shownChatId}
+              notificationsRequireParticipation={shownChat?.notificationsRequireParticipation === true}
+              onRename={() => setRenamingCrumb(`chat:${shownChatId}`)}
+              onDelete={() => setChatToDelete({
+                workspaceId: id!, chatId: shownChatId, title: shownChat?.title || 'Untitled chat',
+              })}
+            />
+          )}
+          {shownBranch && (
+            <div className="ml-1 flex min-w-0 shrink-0">
+              <BranchChip state={shownBranch} onOpen={openBranchDetails} />
+            </div>
+          )}
+        </>
       )}
       trailing={(
         <>
@@ -2090,14 +2112,19 @@ export default function GadgetEditor() {
             onViewActivity={openActivity}
             restricted={metadata.containsRestrictedData === true}
           />
-          <GadgetPresence
-            participants={presence}
+          <TitlePresence
+            others={others}
             authenticatedApi={authenticatedApi}
-            currentUserId={userInfo?.id ?? null}
+            // A new chat's page has no rail to show them on.
+            onOpen={!composerOnly || paneOpen ? openProjectDetails : undefined}
           />
-          <TitleBarButton label="Share project" onClick={() => openShareModal(null)}>
-            <ShareNetwork size={16} />
-          </TitleBarButton>
+          <ShareButton
+            people={sharing.collaborators?.length ?? 0}
+            links={sharing.links?.filter(link =>
+              linkIsLive(link, sharing, metadata.owner?.id ?? userInfo?.id, metadata.ownerInvitesOnly === true)).length ?? 0}
+            kind={looseEntry !== undefined ? 'chat' : 'project'}
+            onClick={() => openShareModal(null)}
+          />
           {gadgetOnly && paneOpen && (
             <TitleBarButton label="Chat about this gadget" onClick={openChatBeside}>
               <ChatCircle size={16} />
@@ -2149,21 +2176,22 @@ export default function GadgetEditor() {
   const railContent = (
     <>
       <ProjectCard
-        overseer={overseer.stub}
-        sharingVersion={sharingVersion}
+        sharing={sharing}
         kind={looseEntry !== undefined ? 'chat' : 'project'}
-        ownerName={metadata.owner?.name}
-        role={metadata.role ?? 'build'}
+        owner={metadata.owner}
+        currentUser={userInfo}
         // Nobody until whoami() answers, so the user is never shown as someone else.
-        others={userInfo ? presence.filter(p => p.user.id !== userInfo.id) : []}
+        others={others}
+        gadgetTitleOf={gadgetTitleOf}
         authenticatedApi={authenticatedApi}
         restricted={metadata.containsRestrictedData === true}
         ownerInvitesOnly={metadata.ownerInvitesOnly === true}
         storageBytes={metadata.storageBytes}
         totalCost={metadata.totalCost}
         pinned={workspaceEntry ? workspaceEntry.workspace.pinned === true : undefined}
+        revealSignal={projectReveal}
         onTogglePin={togglePin}
-        onOpenSharing={() => openShareModal(null)}
+        onOpenSharing={openShareModal}
       />
       {shownChat && shownBranch && (
         <BranchCard
@@ -2290,7 +2318,7 @@ export default function GadgetEditor() {
           />
           {/* A draft belongs to its chat until merged, and only merged gadgets can be shared. */}
           <TitleBarButton
-            label={selectedGadgetSummary.chatId === undefined ? 'Share gadget' : 'Merge this draft to share it'}
+            label={selectedGadgetSummary.chatId === undefined ? 'Share this gadget alone' : 'Merge this draft to share it'}
             onClick={() => openShareModal(selectedGadgetSummary.id)}
             disabled={selectedGadgetSummary.chatId !== undefined}
           >
@@ -2592,6 +2620,7 @@ export default function GadgetEditor() {
           target={sharedGadget
             ? { kind: 'gadget', gadgetId: sharedGadget.id, title: sharedGadget.title }
             : { kind: 'workspace' }}
+          chatOutsideProject={looseEntry && { title: looseEntry.title }}
           currentUser={userInfo}
           authenticatedApi={authenticatedApi}
           // Of the workspace the deletion was started in, which may no longer be the one shown.

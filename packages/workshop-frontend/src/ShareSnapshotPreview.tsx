@@ -122,7 +122,7 @@ export const ShareSnapshotPreview = ({
     <div>
       {/* Covered in full screen, where the dialog keeps focus inside the overlay (see ShareModal). */}
       <div inert={fullscreen ? true : undefined} className="flex h-12 items-center justify-between gap-3 border-b border-kumo-line/70 pl-3 pr-1.5">
-        <GadgetUseTitle workspaceTitle={workspaceTitle} ownerName={ownerName} withLogo={false} />
+        <GadgetUseTitle workspaceTitle={workspaceTitle} ownerName={ownerName} />
         {ready && (
           <div className="flex flex-shrink-0 items-center gap-0.5">
             <SnapshotRefreshButton onRefresh={refresh} />

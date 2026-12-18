@@ -207,8 +207,9 @@ vi.mock('./components/WorkshopControls', () => ({
 }))
 
 vi.mock('./components/format/FormatVisuals', () => ({ FormatGlyph: () => null }))
-vi.mock('./components/GadgetPresence', () => ({ GadgetPresence: () => null }))
 vi.mock('./components/usePresence', () => ({ usePresence: () => [] }))
+// The Project card's avatars, which watch for visibility before loading.
+vi.mock('./components/PersonAvatar', () => ({ PersonAvatar: () => null }))
 // The details rail's own reads, which these tests do not look at.
 vi.mock('./features/details-rail/useAgentSpawners', () => ({ useAgentSpawners: () => [] }))
 vi.mock('./features/details-rail/useProjectSharing', () => ({
