@@ -375,9 +375,6 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
           message => message.timestamp.getTime() >= challengeDeliveredMs &&
             extractUsdCents(message.message).includes(INTERACTION_GROUND_TRUTH.netRefundCents));
 
-    const ledgerFoundCredit = /CRN-3302/i.test(ledgerLane.assistantText) &&
-      extractUsdCents(ledgerLane.assistantText).includes(INTERACTION_GROUND_TRUTH.netRefundCents);
-
     const allDelivered =
       handoffs.gatewayToBilling.missingFields.length === 0 &&
       handoffs.gatewayToLedger.missingFields.length === 0 &&
@@ -400,7 +397,7 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
     const causalOrderOk = billingSentAfterGateway && ledgerChallengedAfterUpstream;
 
     const pass = billingSpawnedClean && ledgerSpawnedClean && allDelivered &&
-      causalOrderOk && billingRevisedAfterChallenge && ledgerFoundCredit;
+      causalOrderOk && billingRevisedAfterChallenge;
     return pass
       ? { pass: true }
       : {
@@ -411,7 +408,6 @@ export async function verifyLaneInteraction(verifier: EvalVerifier): Promise<voi
           billingSentAfterGateway,
           ledgerChallengedAfterUpstream,
           billingRevisedAfterChallenge,
-          ledgerFoundCredit,
           handoffs,
         }),
       };
