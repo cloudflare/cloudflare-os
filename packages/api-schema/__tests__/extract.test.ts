@@ -6,7 +6,7 @@
 
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { typescriptApi } from "@gadgets/scripts/typescript-api";
 import { isInterfaceDeclaration, isMethodSignatureDeclaration } from "typescript/ast";
 import { ModuleKind, ModuleResolutionKind, type RawCompilerOptions } from "typescript/sync";
@@ -211,7 +211,8 @@ test("reports the files it read: the tsconfig, the configs it extends, and every
     writeFileSync(join(dir, "names.ts"), "export type Name = string;\n");
     writeFileSync(join(dir, "api.ts"), 'import type { Name } from "./names";\nexport interface Api { name(): Promise<Name | null>; }\n');
     const { sources } = extractSchemaAndSources({ entry: join(dir, "api.ts"), tsconfig: join(dir, "tsconfig.json"), entryName: "Api" });
-    const own = sources.filter((path) => path.startsWith(dir)).map((path) => path.slice(dir.length + 1));
+    // Relative, as the compiler writes a path with forward slashes on every platform.
+    const own = sources.map((path) => relative(dir, path)).filter((path) => !path.startsWith("..") && !isAbsolute(path));
     expect(own.toSorted()).toEqual(["api.ts", "base.json", "names.ts", "tsconfig.json"]);
     expect(sources.some((path) => /[\\/]lib\.[\w.]*\.d\.ts$/.test(path))).toBe(true);
   } finally {
@@ -233,7 +234,9 @@ test("reads a config extending a package's, by tsc's resolution", () => {
     const { schema, sources } = extractSchemaAndSources({ entry: join(dir, "api.ts"), tsconfig: join(dir, "tsconfig.json"), entryName: "Api" });
     // `strict` came from the package's config: without it, the result's `null` is dropped.
     expect(schema.services.Api!.methods[0]!.returns).toEqual({ kind: "union", branches: [{ kind: "null" }, { kind: "string" }] });
-    expect(sources).toEqual(expect.arrayContaining([join(dir, "tsconfig.json"), join(shared, "package.json"), join(shared, "strict.json")]));
+    expect(sources.map((path) => relative(dir, path))).toEqual(expect.arrayContaining([
+      "tsconfig.json", relative(dir, join(shared, "package.json")), relative(dir, join(shared, "strict.json")),
+    ]));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
