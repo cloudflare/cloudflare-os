@@ -1266,7 +1266,7 @@ All five are variables of the backend Worker (`workshop-backend`):
   and `ADMIN_WORKSPACE_ACCESS_MAX` is `content` in each preview, so that writes, grants and content
   reads can be tried there, and both keep their defaults in the shared baseline the previews branch
   from. The two retention floors keep their defaults, and `SUPER_ADMINS` is unset, so an approval
-  there is refused.
+  there is refused, and so is a rollback.
 
 **The feedback reports' floor** works as the audit log's does. `FEEDBACK_REPORT_RETENTION_MIN_DAYS`
 is the fewest days a report is kept from its filing, whatever admins choose;
