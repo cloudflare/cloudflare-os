@@ -178,7 +178,11 @@ const RemoveResourceContent = ({ title, loadChats, onConfirm, loadChatLosses, on
         {problem && (unknown || chats?.length === 0) && <Banner title={`Couldn’t remove ${title}`} description={problem} />}
         <div ref={footerRef} className="flex justify-end gap-2">
           {blocked ? (
-            <Dialog.Close render={(props) => <Button {...props}>Cancel</Button>} />
+            <>
+              <Dialog.Close render={(props) => <Button {...props}>Cancel</Button>} />
+              {/* The check again after a deletion failed: what is listed may be out of date. */}
+              {unknown && <Button variant="primary" onClick={() => refreshChats(true)}>Try again</Button>}
+            </>
           ) : unknown ? (
             <>
               <Dialog.Close render={(props) => <Button {...props}>Cancel</Button>} />

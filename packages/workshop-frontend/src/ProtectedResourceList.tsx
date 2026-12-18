@@ -155,7 +155,12 @@ export const ProtectedResourceList = ({
   const loadChats = async (requirement: ObserverBindingNeed): Promise<ConnectionDeletion['chats'] | undefined> => {
     if (!deletion) return undefined
     const pending: ConnectionDeletion = { requirement, chats: 'loading' }
-    flushSync(() => setConfirmation(pending))
+    // A chat asked about belongs to the confirmation it was asked from.
+    returnToChatRef.current = null
+    flushSync(() => {
+      setConfirmation(pending)
+      setChatToDelete(null)
+    })
     panelRef.current?.scrollIntoView({ block: 'nearest' })
     using gatekeeper = deletion.overseer.getGatekeeperById(requirement.gatekeeperId)
     let chats: ConnectionDeletion['chats']
@@ -322,7 +327,7 @@ export const ProtectedResourceList = ({
           danger
           className="!h-7 !w-7 shrink-0"
           data-resource-control
-          disabled={deleting}
+          disabled={deleting || chatDeleting}
           aria-expanded={expanded}
           aria-controls={expanded ? `${rowTextId}-confirm` : undefined}
           onClick={() => expanded ? collapse() : void loadChats(requirement)}

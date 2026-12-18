@@ -327,6 +327,24 @@ it('deletes each chat in the way from the row, asking there, then offers the con
   await expect.poll(() => removals).toBe(1)
 })
 
+it('leaves a chat asked about behind when another connection’s deletion is started', async () => {
+  const deleted: number[] = []
+  renderModal(FROZEN_LINK, true, {}, [DOC_REQUIREMENT, CRM_REQUIREMENT], {
+    listChatsUsing: async () => [chat(11, 'New research')],
+    deleteChat: async (chatId) => { deleted.push(chatId) },
+  })
+  await openResources()
+  await userEvent.click(page.getByRole('button', { name: 'Delete Q3 planning from workspace' }))
+  await userEvent.click(page.getByRole('group', { name: 'Can’t delete Q3 planning yet' }).getByRole('button', { name: 'Delete New research' }))
+  await expect.element(page.getByRole('group', { name: 'Delete “New research”?' })).toBeVisible()
+
+  await userEvent.click(page.getByRole('button', { name: `Delete ${CRM_REQUIREMENT.resourceTitle} from workspace` }))
+
+  await expect.element(page.getByRole('group', { name: `Can’t delete ${CRM_REQUIREMENT.resourceTitle} yet` })).toBeVisible()
+  await expect.element(page.getByRole('group', { name: 'Delete “New research”?' })).not.toBeInTheDocument()
+  expect(deleted).toEqual([])
+})
+
 it('waits for the chat list before deleting, and keeps Cancel in view of a long one', async () => {
   previousViewport = { width: window.innerWidth, height: window.innerHeight }
   await page.viewport(320, 640)

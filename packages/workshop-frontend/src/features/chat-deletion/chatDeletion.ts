@@ -11,7 +11,7 @@ export type ChatDeletionLosses = {
   workingCopies: string[]
   /** Actions waiting for approval, which are turned down. */
   pendingActions: number
-  /** The agent is at work in it, and is stopped. */
+  /** The agent is at work in it, or paused on a decision, and is stopped. */
   agentWorking: boolean
 }
 
@@ -76,7 +76,8 @@ export const readChatDeletion = async (overseer: RpcStub<Overseer>, chatId: numb
     unaccepted: changed.filter(workpiece => workpiece.type !== 'worktree' && !isNew(workpiece)).map(({ title }) => title),
     workingCopies: workpieces.filter(workpiece => workpiece.type === 'worktree' && workpiece.chatId === chatId).map(({ title }) => title),
     pendingActions: chat.pendingActions ?? 0,
-    agentWorking: chat.activeAgent !== undefined,
+    // Paused on a decision, such as a connection request, its turn ends with the chat too.
+    agentWorking: chat.activeAgent !== undefined || chat.awaitingDecision === true,
   }
 }
 

@@ -41,6 +41,12 @@ describe('readChatDeletion', () => {
     expect(dispose).toHaveBeenCalledOnce()
   })
 
+  it('counts a turn paused on a decision, such as a connection request, as the agent’s work', async () => {
+    const { overseer } = fakeOverseer({ awaitingDecision: true }, [])
+
+    expect((await readChatDeletion(overseer, 7)).agentWorking).toBe(true)
+  })
+
   it('says so when the chat is already gone', async () => {
     await expect(readChatDeletion(fakeOverseer(undefined, []).overseer, 7)).rejects.toThrow('The chat has already been deleted.')
   })

@@ -13,7 +13,7 @@ export type ChatDeletionLosses = {
   workingCopies: string[]
   /** Actions waiting for approval, which are turned down. */
   pendingActions: number
-  /** The agent is at work in it, and is stopped. */
+  /** The agent is at work in it, or paused on a decision, and is stopped. */
   agentWorking: boolean
 }
 

@@ -110,6 +110,22 @@ it('asks about a chat in the dialog’s place, with no way to it, and goes back 
   expect(onDeleteChat).not.toHaveBeenCalled()
 })
 
+it('offers to check again beside the chats still listed when the check after a deletion fails', async () => {
+  let calls = 0
+  render(async () => {
+    if (++calls > 1) throw new Error('The workspace couldn’t be reached.')
+    return [{ id: 4, title: 'Triage' }, { id: 5, title: 'Research' }]
+  })
+
+  await userEvent.click(page.getByRole('button', { name: 'Delete Triage' }))
+  await userEvent.click(page.getByRole('button', { name: 'Delete chat' }))
+
+  await expect.element(page.getByRole('dialog')).toHaveAccessibleDescription(
+    'Couldn’t check which chats use this resource: The workspace couldn’t be reached.')
+  await expect.element(page.getByRole('button', { name: 'Delete Research' })).toBeVisible()
+  await expect.element(page.getByRole('button', { name: 'Try again' })).toBeVisible()
+})
+
 it('keeps the chat listed when deleting it fails, saying why in its confirmation', async () => {
   render(async () => [{ id: 4, title: 'Triage' }], undefined, vi.fn(async () => {
     throw new Error('The workspace couldn’t be reached.')

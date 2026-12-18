@@ -48,6 +48,12 @@ describe('readChatDeletion', () => {
     expect(await readChatDeletion(overseer, 7)).toEqual({ newGadgets: [], unkept: [], workingCopies: ['cloudflare-os'], pendingActions: 0, agentWorking: false })
   })
 
+  it('counts a turn paused on a decision, such as a connection request, as the agent’s work', async () => {
+    const { overseer } = fakeOverseer({ awaitingDecision: true }, [])
+
+    expect((await readChatDeletion(overseer, 7)).agentWorking).toBe(true)
+  })
+
   it('says so when the chat is already gone', async () => {
     const { overseer } = fakeOverseer(undefined, [])
 

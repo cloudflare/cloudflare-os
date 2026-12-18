@@ -64,7 +64,8 @@ export const readChatDeletion = async (overseer: RpcStub<Overseer>, chatId: numb
     unkept: changed.filter((workpiece) => workpiece.type !== 'worktree' && !isNew(workpiece)).map(({ title }) => title),
     workingCopies: workpieces.filter((workpiece) => workpiece.type === 'worktree' && workpiece.chatId === chatId).map(({ title }) => title),
     pendingActions: chat.pendingActions ?? 0,
-    agentWorking: chat.activeAgent !== undefined,
+    // Paused on a decision, such as a connection request, its turn ends with the chat too.
+    agentWorking: chat.activeAgent !== undefined || chat.awaitingDecision === true,
   }
 }
 
