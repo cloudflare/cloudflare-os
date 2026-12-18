@@ -120,6 +120,8 @@ export const TemplatePageView = ({ template, status, starred, onStarredChange, o
   const { noun, plural, icon } = templateType(template)
   const needs = templateNeeds(template)
   const names = needs.map(({ name }) => name).join(', ')
+  // A workspace never named is called as the workspaces' list calls it, so the link always has words.
+  const madeInTitle = owner?.madeIn?.title || 'Untitled workspace'
 
   return (
     <PageLayout header={header}>
@@ -140,10 +142,10 @@ export const TemplatePageView = ({ template, status, starred, onStarredChange, o
                     <LinkButton
                       href={owner.madeIn.href}
                       onClick={owner.madeIn.onOpen}
-                      title={`Go to ${owner.madeIn.title}`}
+                      title={`Go to ${madeInTitle}`}
                       className="rounded-sm font-medium text-kumo-default underline decoration-kumo-subtle/50 underline-offset-4 outline-none hover:decoration-kumo-default focus-visible:ring-2 focus-visible:ring-kumo-ring"
                     >
-                      {owner.madeIn.title}
+                      {madeInTitle}
                     </LinkButton>
                   </>
                 )}
