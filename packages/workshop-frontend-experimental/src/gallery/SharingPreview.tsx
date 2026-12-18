@@ -98,9 +98,11 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
     people
       .filter(({ profile, addedBy }) => profile.id === id || (addedBy.length > 0 && addedBy.every((edge) => edge.type === 'user' && edge.sharer === id)))
       .map(({ profile, addedBy, access }) => ({ profile, addedBy, oldAccess: access, newAccess: null }))
+  // The chat in the way of removing Gmail, until it is deleted from there.
+  let triage = true
   const linkFor = (grant: CollaboratorGrant): ShareLinkInfo =>
     ({ linkId: 'link', created: new Date(), createdBy: viewer, default: true, ...(grant === 'workspace' ? {} : { role: 'use' as const, gadgetId: grant.gadgetId, mode: grant.mode }) })
-  const overseer = {
+  const sharing = {
     getMetadata: () => later(() => {
       if (failing) throw new Error('The workspace couldn’t be reached.')
       return meta
@@ -111,7 +113,7 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
     preflightShare: () => later(() => ({ connections: [] })),
     getGatekeeperById: (id: number) => ({
       getId: () => later(() => id),
-      listChatsUsing: () => later(() => (id === 2 ? [{ id: 101, title: 'Weekly inbox triage', created: new Date(0), updated: new Date(0) }] : [])),
+      listChatsUsing: () => later(() => (id === 2 && triage ? [{ id: 101, title: 'Weekly inbox triage', created: new Date(0), updated: new Date(0) }] : [])),
       remove: () => later(() => { requirements = requirements.filter((need) => need.gatekeeperId !== id) }),
       [Symbol.dispose]: () => {},
     }),
@@ -147,6 +149,20 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
     onRpcBroken: () => {},
     [Symbol.dispose]: () => {},
   } satisfies SharingOverseer
+  const overseer = {
+    ...sharing,
+    // What deleting that chat takes with it (`readChatDeletion`): a change nobody kept.
+    getChatMetadata: (id: number) => later(() => (id === 101 && triage
+      ? { id, title: 'Weekly inbox triage', started: new Date(0), lastActive: new Date(0), mode: 'review', proposedChangeWorkpieces: [7] }
+      : null)),
+    subscribeToWorkpieces: (subscriber: { entry(summary: object): void; ready(): void }) => later(() => {
+      subscriber.entry({ id: 7, type: 'gadget', title: 'Inbox digest' })
+      subscriber.ready()
+      return { [Symbol.dispose]: () => {}, onRpcBroken: () => {} }
+    }),
+    listAgentSpawners: () => later(() => []),
+    deleteChat: () => later(() => { triage = false }),
+  }
   const api = {
     openWorkspace: () => overseer,
     listGatekeeperVendors: () => later(() => [
