@@ -259,6 +259,55 @@ it('takes a reader at the end down with a message someone else sends, and leaves
   expect(Math.abs(scroller().scrollTop - top)).toBeLessThanOrEqual(1)
 })
 
+const twoCards = (joined: boolean) => (
+  <LiveRows>
+    {joined && <LiveRows.Row key="output">{card}</LiveRows.Row>}
+    {joined && <LiveRows.Row key="keep">{card}</LiveRows.Row>}
+  </LiveRows>
+)
+
+for (const motion of ['full', 'off'] as const) {
+  it(`takes a reader at the end down with two cards that join together, with motion ${motion}`, async () => {
+    provideMotionLevel({ read: () => motion, subscribe: () => () => {} })
+    try {
+      act(() => root.render(<MessageList messages={long}>{twoCards(false)}</MessageList>))
+      await vi.waitFor(() => expect(fromEnd()).toBeLessThanOrEqual(1))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      act(() => root.render(<MessageList messages={long}>{twoCards(true)}</MessageList>))
+      await new Promise((resolve) => setTimeout(resolve, 700))
+      expect(fromEnd()).toBeLessThanOrEqual(1)
+    } finally {
+      provideMotionLevel(systemMotionLevel)
+    }
+  })
+}
+
+it('keeps a reader at the end there as a reply takes over from the live output and brings its actions', async () => {
+  // The reply as it was written in the live output, and then as a row of the conversation, with its actions under it.
+  act(() => root.render(<MessageList messages={long}><div style={{ height: 200 }}>reply</div></MessageList>))
+  await vi.waitFor(() => expect(fromEnd()).toBeLessThanOrEqual(1))
+  const reply = { id: 'assistant:30', sequence: 30, content: <div><div data-shown-already="" style={{ height: 200 }}>reply</div><div style={{ height: 34 }}>Copy</div></div> }
+  act(() => root.render(<MessageList messages={[...long, reply]}>{null}</MessageList>))
+  await new Promise((resolve) => setTimeout(resolve, 700))
+  expect(fromEnd()).toBeLessThanOrEqual(1)
+})
+
+it('pins a message sent while a card is still coming in', async () => {
+  const list = createRef<MessageListHandle>()
+  act(() => root.render(<MessageList ref={list} messages={long}>{twoCards(false)}</MessageList>))
+  await vi.waitFor(() => expect(fromEnd()).toBeLessThanOrEqual(1))
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  act(() => root.render(<MessageList ref={list} messages={long}>{twoCards(true)}</MessageList>))
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  const sent = [...long, userRow('user:sent', 30)]
+  list.current!.scrollToLatest()
+  act(() => root.render(<MessageList ref={list} messages={sent}>{twoCards(true)}</MessageList>))
+  await vi.waitFor(() => {
+    const top = anchor('user:sent').getBoundingClientRect().top - scroller().getBoundingClientRect().top
+    expect(Math.abs(top - 12)).toBeLessThanOrEqual(2)
+  })
+})
+
 it('scrolls a newly sent user message to the top and does not auto-follow streaming growth', async () => {
   const list = createRef<MessageListHandle>()
   act(() => root.render(<MessageList ref={list} messages={long}><div style={{ height: 40 }}>idle</div></MessageList>))

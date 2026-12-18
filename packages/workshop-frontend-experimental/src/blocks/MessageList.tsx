@@ -4,7 +4,7 @@ import { Button, isMotionOff, useScrollFadeFallback } from '@gadgets/ui'
 import { arrival } from './arrival'
 import { MessageScrollContext } from './messageScroll'
 import { MessagePage, type MessageListItem, type MessageListPage } from './MessagePage'
-import { useMessageScroll } from './useMessageScroll'
+import { type Arrival, useMessageScroll } from './useMessageScroll'
 
 const VIRTUAL_PAGE_SIZE = 50
 
@@ -143,6 +143,7 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
     const liveNow = liveRef.current?.getBoundingClientRect().height ?? 0
     let gaveUp: number | undefined = liveHeight.current - liveNow
     liveHeight.current = liveNow
+    const arrivals: Arrival[] = []
     for (const { id, sequence } of messages) {
       // Earlier history paged in, or a row that took its place among older ones, has not just arrived.
       if (before.ids.has(id) || sequence < before.last) continue
@@ -156,19 +157,20 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
       const row = contentRef.current?.querySelector(`[data-message-anchor="${CSS.escape(String(id))}"]`)
       if (row) {
         const tookOver = row.querySelector('[data-shown-already]') !== null
+        // What took over from the live output adds only what that did not give up, such as its actions.
+        arrivals.push({ row, less: tookOver ? Math.max(0, gaveUp ?? 0) : 0 })
         markArriving(row, liveRef.current, tookOver ? gaveUp : undefined)
         if (tookOver) gaveUp = undefined
         const sent = pendingPin.current !== undefined && performance.now() - pendingPin.current < SEND_WINDOW_MS
         if (sent && row.querySelector('[data-role="user"]')) pinId = String(id)
-        // What took over from the live output was on screen already, and the viewer's own message is pinned.
-        else if (!tookOver) followArrival(row)
       }
     }
+    // The viewer's own message is scrolled to instead.
     if (pinId !== undefined) {
       pendingPin.current = undefined
       pinnedOnStart.current = pinId
       pinTurnTop(pinId)
-    }
+    } else followArrival(arrivals)
   }, [messages, contentRef, pinTurnTop, followArrival])
   // When a live turn begins right after an already-loaded user prompt (such as opening a scenario
   // or refreshing mid-turn), scroll that prompt to the top of the viewport so the reply streams
@@ -187,13 +189,15 @@ export const MessageList = ({ messages, children, history, streaming, ref }: Mes
   // Likewise what joins the live output after it was first shown, such as a card an answer produced.
   useEffect(() => {
     const observer = new MutationObserver((changes) => {
+      const arrivals: Arrival[] = []
       for (const { addedNodes } of changes) {
         for (const node of addedNodes) {
           if (!(node instanceof Element)) continue
           markArriving(node)
-          followArrival(node)
+          arrivals.push({ row: node })
         }
       }
+      followArrival(arrivals)
     })
     observer.observe(liveRef.current!, { childList: true })
     return () => observer.disconnect()

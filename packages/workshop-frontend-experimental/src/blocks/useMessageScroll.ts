@@ -38,6 +38,12 @@ const openedBy = (row: Element) => {
   return height > 0 ? height + gap : 0
 }
 
+/** A row that joined the end, less what of it was on screen already (in the live output it took over from). */
+export type Arrival = { row: Element; less?: number }
+
+// What rows that joined have added to the conversation so far.
+const added = (rows: Arrival[]) => rows.reduce((sum, { row, less = 0 }) => sum + Math.max(0, openedBy(row) - less), 0)
+
 const endTop = (scroll: HTMLElement, content: HTMLElement) => {
   const max = scroll.scrollHeight - scroll.clientHeight
   const last = content.lastElementChild
@@ -76,17 +82,25 @@ export const useMessageScroll = () => {
   const followFrom = useRef<Element | undefined>(undefined)
   // What arrived at the end for a reader there, and where the view was then: the follow goes no further
   // than they have opened by, so the reply above them growing does not take the view along.
-  const followRows = useRef<{ rows: Element[]; from: number } | undefined>(undefined)
-  // How far a follow goes: to the end, but never so far that what was clicked leaves the top of the view.
+  const followRows = useRef<{ rows: Arrival[]; from: number } | undefined>(undefined)
+  // Whether the reader was at the end as last seen: rows that came together are in the end before any
+  // of them is told of, so one of them alone cannot say where the reader was.
+  const wasAtEnd = useRef(true)
+  // How far a follow goes: to the end, but never so far that what was clicked, or the start of what
+  // arrived, leaves the top of the view, as that is read from there.
   const followTop = (scroll: HTMLElement, content: HTMLElement) => {
     let top = endTop(scroll, content)
-    const from = followFrom.current
-    if (from?.isConnected) {
-      const limit = scroll.scrollTop + from.getBoundingClientRect().top - scroll.getBoundingClientRect().top - headerInset(scroll) - 8
+    const keepInView = (element: Element | undefined) => {
+      if (!element?.isConnected) return
+      const limit = scroll.scrollTop + element.getBoundingClientRect().top - scroll.getBoundingClientRect().top - headerInset(scroll) - 8
       top = Math.min(top, limit)
     }
+    keepInView(followFrom.current)
     const arrived = followRows.current
-    if (arrived) top = Math.min(top, arrived.from + arrived.rows.reduce((sum, row) => sum + openedBy(row), 0))
+    if (arrived) {
+      top = Math.min(top, arrived.from + added(arrived.rows))
+      keepInView(arrived.rows.find(({ less }) => !less)?.row)
+    }
     return Math.max(scroll.scrollTop, top)
   }
 
@@ -94,7 +108,8 @@ export const useMessageScroll = () => {
     const scroll = scrollRef.current
     const content = contentRef.current
     if (!scroll || !content) return
-    setAtBottom(endTop(scroll, content) - scroll.scrollTop <= AT_BOTTOM_THRESHOLD)
+    wasAtEnd.current = endTop(scroll, content) - scroll.scrollTop <= AT_BOTTOM_THRESHOLD
+    setAtBottom(wasAtEnd.current)
   }, [])
 
   const capture = useCallback(() => {
@@ -245,6 +260,9 @@ export const useMessageScroll = () => {
     if (!scroll || !content) return
     pinnedAnchor.current = id
     holdPin.current = true
+    // What was being followed in is not: the prompt is scrolled to instead.
+    followDisclosureUntil.current = 0
+    followRows.current = undefined
     syncMinHeight()
     const anchorEl = content.querySelector<HTMLElement>(`[data-message-anchor="${CSS.escape(id)}"]`)
     if (!anchorEl) return
@@ -283,19 +301,19 @@ export const useMessageScroll = () => {
   }, [reducedMotion])
 
   /**
-   * `row` joined the end of the conversation (a card to keep changes, someone else's message): a reader
-   * who was at the end is taken down by as much as it opens, so it does not open under the composer. One
-   * reading further up is left there, and so is a sent prompt held at the top: what comes under it is read
-   * from there.
+   * `rows` joined the end of the conversation together (a card to keep changes, someone else's message,
+   * a reply that took over from the live output): a reader who was at the end is taken down by as much
+   * as they open, so they do not open under the composer. One reading further up is left there, and so
+   * is a sent prompt held at the top: what comes under it is read from there.
    */
-  const followArrival = useCallback((row: Element) => {
+  const followArrival = useCallback((rows: Arrival[]) => {
     const scroll = scrollRef.current
     const content = contentRef.current
-    if (!scroll || !content || holdPin.current) return
-    // Where the reader was before it came: it may have its height already, with motion off.
-    if (endTop(scroll, content) - openedBy(row) - scroll.scrollTop > AT_BOTTOM_THRESHOLD) return
+    if (!scroll || !content || holdPin.current || rows.length === 0) return
     const following = performance.now() < followDisclosureUntil.current ? followRows.current : undefined
-    followRows.current = following ? { ...following, rows: [...following.rows, row] } : { rows: [row], from: scroll.scrollTop }
+    // Where the reader was before they came: they may have their height already, with motion off.
+    if (!following && !wasAtEnd.current && endTop(scroll, content) - added(rows) - scroll.scrollTop > AT_BOTTOM_THRESHOLD) return
+    followRows.current = following ? { ...following, rows: [...following.rows, ...rows] } : { rows, from: scroll.scrollTop }
     followFrom.current = undefined
     followDisclosureUntil.current = performance.now() + 500
     reconcile()
