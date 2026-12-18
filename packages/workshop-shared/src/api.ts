@@ -10315,7 +10315,6 @@ export type PreflightConnectOptions = {
   | {
       /** Concrete candidate resource for a live ACL check (or `ownerOnly` resolution from the URL). */
       resource: { accountId: number; resourceUrl: string };
-      assumeOwnerOnly?: never;
     }
   | {
       /**
@@ -10324,7 +10323,6 @@ export type PreflightConnectOptions = {
        * in-scope collaborators as `blocked` with no provider RPCs.
        */
       assumeOwnerOnly: true;
-      resource?: never;
     }
 );
 

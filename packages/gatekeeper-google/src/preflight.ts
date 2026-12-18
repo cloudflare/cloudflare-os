@@ -24,9 +24,16 @@ async function readAudience(drive: DriveApi, fileId: string)
     // A failed continuation leaves pageToken set: keep earlier grants as an incomplete list.
     let result = await drive.listPermissions(fileId, { pageToken }).catch((error: unknown) => {
       // Read as unknown, which warns of nothing: logged so that a check that never ran can be seen.
-      // Debug, as an account that may not read a file's sharing is ordinary.
+      // Debug, as an account that may not read a file's sharing is ordinary. Log bounded metadata
+      // only — token refresh errors can carry OAuth response text in error.message.
+      let httpStatus = typeof (error as { status?: unknown })?.status === "number"
+        ? (error as { status: number }).status
+        : undefined;
       logger.debug("could not read Drive permissions for an access check", {
-        event: "preflight.permissions.failed", page, error,
+        event: "preflight.permissions.failed",
+        page,
+        failure: error instanceof Error ? error.name : typeof error,
+        ...(httpStatus !== undefined ? { httpStatus } : {}),
       });
       return undefined;
     });
