@@ -487,6 +487,34 @@ export declare class Api implements Contract { status(): string }
     });
   });
 
+  test("docs are read where the compiler finds them, before what declares a member, with @inheritDoc's text", () => {
+    const { services } = extract(`export function make() {
+  return {
+    /** @param key The record key. */
+    lookup: (key: string): string => key,
+    /** Finds. @param id Which. */
+    find(id: string): string { return id; },
+  };
+}
+interface Base {
+  /** Base. */
+  more(): void;
+}
+export interface Api extends Base {
+  open(): ReturnType<typeof make>;
+  /** Mine. @inheritDoc And more. */
+  more(): void;
+}
+`);
+    const docs = Object.values(services).flatMap((service) => service.methods)
+      .map((method) => [method.name, method.doc, method.params.map((param) => param.doc)]);
+    expect(docs).toEqual(expect.arrayContaining([
+      ["find", "Finds.\n@param id Which.", ["Which."]],
+      ["lookup", "@param key The record key.", ["The record key."]],
+      ["more", "Base.\nMine.And more.\n@inheritDoc And more.", []],
+    ]));
+  });
+
   test("a variable's inline type takes the variable statement's docs, when it declares the type's variable first", () => {
     const { services } = extract(`/** Earlier. */
 /** The status capability. */

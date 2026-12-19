@@ -19,10 +19,9 @@
 import { dirname, resolve } from "node:path";
 import { serverFS } from "typescript/fs";
 import {
-  canHaveModifiers, isArrayLiteralExpression, isClassLikeDeclaration, isConstructorDeclaration, isIdentifier,
-  isInterfaceDeclaration, isJSDocParameterTag, isJSDocText, isNewExpression, isNumericLiteral, isParameterDeclaration,
-  isSignatureDeclaration, isVariableDeclaration, isVariableStatement, type JSDocComment, type Node, type NodeArray,
-  type NumericLiteral, SyntaxKind,
+  canHaveModifiers, getJSDocCommentsAndTags, getJSDocTags, isArrayLiteralExpression, isClassLikeDeclaration,
+  isConstructorDeclaration, isInterfaceDeclaration, isJSDoc, isJSDocText, isNewExpression, isNumericLiteral,
+  isParameterDeclaration, isVariableDeclaration, type JSDocComment, type Node, type NumericLiteral, SyntaxKind,
 } from "typescript/ast";
 import {
   all, type APIRequestGenerator, type BooleanLiteralType, type Checker, defer, type Diagnostic, ElementFlags,
@@ -1130,36 +1129,28 @@ function commentOf(declarations: readonly (Node | undefined)[]): string {
 }
 
 /**
- * A declaration's JSDoc comments, a parameter's own and its `@param` tags' in its signature's JSDoc:
- * those naming it, or for a destructured one, the one at its position. Only the last JSDoc block
- * before a node documents it, as the checker reads it.
+ * A declaration's JSDoc comments, where the compiler finds them: the last JSDoc block before it or
+ * before what declares it (a variable statement, a property assignment), and a parameter's `@param`
+ * tag in its signature's. A block's `@inheritDoc` text follows its comment, as in tsc's language
+ * service.
  */
-function ownComments(declaration: Node): NodeArray<JSDocComment>[] {
-  const comments: NodeArray<JSDocComment>[] = [];
-  for (const node of documentingNodes(declaration)) {
-    const own = node.jsDoc?.at(-1)?.comment;
-    if (own) comments.push(own);
-  }
-  const signature = declaration.parent as Node | undefined;
-  if (!isParameterDeclaration(declaration) || !signature || !isSignatureDeclaration(signature)) return comments;
-  const tags = documentingNodes(signature).flatMap((node) => [...node.jsDoc?.at(-1)?.tags ?? []]).filter(isJSDocParameterTag);
-  const { name } = declaration;
-  const named = isIdentifier(name)
-    ? tags.filter((tag) => isIdentifier(tag.name) && tag.name.text === name.text)
-    : tags.slice(signature.parameters.indexOf(declaration)).slice(0, 1);
-  for (const tag of named) if (tag.comment) comments.push(tag.comment);
-  return comments;
+function ownComments(declaration: Node): JSDocComment[][] {
+  return getJSDocCommentsAndTags(declaration).map((doc) => {
+    if (!isJSDoc(doc)) return [...doc.comment ?? []];
+    const inheritDoc = doc.tags?.find((tag) => INHERIT_DOC.has(tag.tagName.text));
+    return [...doc.comment, ...inheritDoc?.comment ?? []];
+  });
 }
 
 /**
  * The tags among `tags`, the checker's for the symbol `declarations` declare, that `carriers` carry:
- * the checker gives each declaration's last JSDoc block's, in the symbol's order of declarations.
+ * the checker gives each declaration's, in the symbol's order of declarations.
  */
 function tagsCarried(tags: readonly JSDocTagInfo[], declarations: readonly (Node | undefined)[], carriers: readonly Node[]): JSDocTagInfo[] {
   const carried: JSDocTagInfo[] = [];
   let next = 0;
   for (const declaration of declarations) {
-    const count = declaration?.jsDoc?.at(-1)?.tags?.length ?? 0;
+    const count = declaration ? getJSDocTags(declaration).length : 0;
     if (declaration && carriers.includes(declaration)) carried.push(...tags.slice(next, next + count));
     next += count;
   }
@@ -1172,17 +1163,6 @@ type AccessorKind = SyntaxKind.GetAccessor | SyntaxKind.SetAccessor;
 /** Whether `kind` is an {@link AccessorKind}. */
 function isAccessorKind(kind: SyntaxKind): kind is AccessorKind {
   return kind === SyntaxKind.GetAccessor || kind === SyntaxKind.SetAccessor;
-}
-
-/**
- * The nodes whose JSDoc documents a declaration: the declaration, and the variable statement whose
- * first variable it is, or is the type or value of.
- */
-function documentingNodes(declaration: Node): Node[] {
-  const variable = isVariableDeclaration(declaration) ? declaration : declaration.parent as Node | undefined;
-  if (!variable || !isVariableDeclaration(variable)) return [declaration];
-  const statement = variable.parent.parent;
-  return isVariableStatement(statement) && statement.declarationList.declarations[0] === variable ? [declaration, statement] : [declaration];
 }
 
 /**
