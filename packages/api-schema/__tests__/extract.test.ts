@@ -515,6 +515,15 @@ export interface Api extends Base {
     ]));
   });
 
+  test("a module's namespace is a capability, its exports its members", () => {
+    writeFileSync(join(dir, "records.ts"), "/** Looks a record up. */\nexport function lookup(key: string): string { return key; }\n");
+    const { services } = extract(`import * as Records from "./records.js";
+export interface Api { open(): typeof Records; }
+`);
+    const records = Object.values(services).find((service) => service !== services.Api)!;
+    expect(records.methods.map((method) => [method.name, method.doc])).toEqual([["lookup", "Looks a record up."]]);
+  });
+
   test("a variable's inline type takes the variable statement's docs, when it declares the type's variable first", () => {
     const { services } = extract(`/** Earlier. */
 /** The status capability. */

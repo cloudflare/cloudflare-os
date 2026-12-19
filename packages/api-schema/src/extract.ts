@@ -1173,9 +1173,11 @@ function baseTypeNodes(member: Node): Node[] {
   if (canHaveModifiers(member) && member.getModifiers()?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword)) {
     return [];
   }
-  // A constructor's parameter declares a property of the constructor's class.
-  const container = isConstructorDeclaration(member.parent) ? member.parent.parent : member.parent;
-  if (!isInterfaceDeclaration(container) && !isClassLikeDeclaration(container)) return [];
+  // A constructor's parameter declares a property of the constructor's class; a source file (a
+  // module's namespace) is in nothing.
+  const parent = member.parent as Node | undefined;
+  const container = parent && isConstructorDeclaration(parent) ? parent.parent : parent;
+  if (!container || (!isInterfaceDeclaration(container) && !isClassLikeDeclaration(container))) return [];
   return (container.heritageClauses ?? []).flatMap((clause) => [...clause.types]);
 }
 
