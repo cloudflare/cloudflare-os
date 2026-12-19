@@ -422,6 +422,31 @@ export class Impl extends Root implements Base {
     expect(shapes.Labelled).toMatchObject({ propertyDocs: { label: { doc: "The label.\n@secret" } } });
   });
 
+  test("an accessor takes its base member's accessors' of its kind, or the whole member's when they have none", () => {
+    const { shapes } = extract(`interface Base {
+  /** The token. @secret */
+  get token(): string;
+  /** Sets the token. @mutates */
+  set token(value: string);
+  get key(): string;
+  /** Writes the key. @secret */
+  set key(value: string);
+}
+export interface Config extends Base { get token(): string; get key(): string; }
+export interface Plain extends Base { token: string; }
+export interface Api { config(): Config; plain(): Plain; }
+`);
+    // Its tags mark where a CLI argument holds a secret.
+    expect(shapes.Config).toMatchObject({
+      propertyDocs: {
+        key: { doc: "Writes the key.\n@secret", tags: { secret: "" } },
+        token: { doc: "The token.\n@secret", tags: { secret: "" } },
+      },
+    });
+    // A property is no accessor: it takes the comment of both, and the tags of neither, as it is declared twice.
+    expect(shapes.Plain).toMatchObject({ propertyDocs: { token: { doc: "The token.\nSets the token." } } });
+  });
+
   test("a member that is its own base, through an interface extending the class that implements it, inherits nothing", () => {
     const { services } = extract(`export class Api implements Contract {
   ping(): void {}

@@ -783,6 +783,8 @@ class Facts {
   readonly #symbolTypes = new Map<number, Type>();
   readonly #nonNullableTypes = new Map<number, Type>();
   readonly #docs = new Map<number, SymbolDocs>();
+  /** An accessor's inherited docs, by the overridden member's id and the accessor's kind. */
+  readonly #accessorDocs = new Map<string, SymbolDocs>();
   readonly #served = new Map<number, boolean>();
   /** The types whose facts led on to what the walk asks next of them. */
   readonly #descended = new Set<number>();
@@ -1008,57 +1010,97 @@ class Facts {
   /**
    * A symbol's docs, as tsc's language service gives them. A comment the API's own declarations carry
    * is read from their syntax, where it holds its links as written: the checker gives `{@link
-   * Result.id | the id}` as `the id`. A member with no comment of its own, or no tags, or one tagged
-   * `@inheritDoc`, takes its base type's member's before its own, which the checker does only for a
-   * comment, and only through `extends`. A base member whose docs are being read below on `path`
-   * (a class can implement an interface that extends it) has none.
+   * Result.id | the id}` as `the id`.
    */
   *#docsOf(symbol: Symbol, path: ReadonlySet<number> = new Set()): APIRequestGenerator<SymbolDocs> {
     const known = this.#docs.get(symbol.id);
     if (known) return known;
     const declarations = symbol.declarations.filter((d) => !LIB_FILE.test(d.path) && !this.#isRuntime(d));
-    if (!declarations.length) {
+    let docs: SymbolDocs;
+    if (declarations.length) {
+      const [nodes, tags] = yield* all(
+        all(...declarations.map((declaration) => declaration.resolve.gen(this.#project))),
+        symbol.getJsDocTags.gen(this.#checker),
+      );
+      docs = yield* this.#inherit(symbol, nodes, { comment: commentOf(nodes), tags }, path);
+    } else {
       const [comment, tags] = yield* all(symbol.getDocumentationComment.gen(this.#checker), symbol.getJsDocTags.gen(this.#checker));
-      const docs = { comment, tags };
-      this.#docs.set(symbol.id, docs);
-      return docs;
+      docs = { comment, tags };
     }
-    const [nodes, ownTags] = yield* all(
-      all(...declarations.map((declaration) => declaration.resolve.gen(this.#project))),
-      symbol.getJsDocTags.gen(this.#checker),
-    );
-    const ownComment = commentOf(nodes);
-    const inheritDoc = ownTags.some((tag) => INHERIT_DOC.has(tag.name));
-    const inheritComment = !ownComment || inheritDoc;
-    const inheritTags = ownTags.length === 0 || inheritDoc;
-    let comment = ownComment;
-    let tags = ownTags;
-    if (inheritComment || inheritTags) {
-      const below = new Set([...path, symbol.id]);
-      const docsOf = (base: Symbol) => below.has(base.id) ? given(NO_DOCS) : this.#docsOf(base, below);
-      // As tsc's language service: per declaration, the first base member not taken already, and
-      // for tags, the first declared once.
-      const commentBases = new Set<number>();
-      const tagBases = new Set<number>();
-      for (const bases of yield* this.#basesOf(symbol.name, nodes)) {
-        const commentBase = inheritComment ? bases.find((base) => !commentBases.has(base.id)) : undefined;
-        if (commentBase) {
-          commentBases.add(commentBase.id);
-          const inherited = (yield* docsOf(commentBase)).comment;
-          if (inherited) comment = comment ? `${inherited}\n${comment}` : inherited;
-        }
-        for (const base of inheritTags ? bases : []) {
-          if (tagBases.has(base.id)) continue;
-          tagBases.add(base.id);
-          if (base.declarations.length !== 1) continue;
-          tags = [...(yield* docsOf(base)).tags, ...tags];
-          break;
-        }
-      }
-    }
-    const docs = { comment, tags };
     this.#docs.set(symbol.id, docs);
     return docs;
+  }
+
+  /**
+   * The docs an accessor of `kind` takes from `symbol`, the member it overrides: those of the
+   * member's own accessors of that kind, the comment and the tags each where they have one, else
+   * the member's.
+   */
+  *#accessorDocsOf(symbol: Symbol, kind: AccessorKind, path: ReadonlySet<number>): APIRequestGenerator<SymbolDocs> {
+    const key = `${symbol.id}:${kind}`;
+    const known = this.#accessorDocs.get(key);
+    if (known) return known;
+    const own = (declaration: NodeHandle) => declaration.kind === kind && !LIB_FILE.test(declaration.path) && !this.#isRuntime(declaration);
+    let docs: SymbolDocs;
+    if (symbol.declarations.some(own)) {
+      // The checker gives the tags of every declaration, which telling the accessors' apart takes.
+      const [nodes, tags] = yield* all(
+        all(...symbol.declarations.map((declaration) => declaration.resolve.gen(this.#project))),
+        symbol.getJsDocTags.gen(this.#checker),
+      );
+      const accessors = nodes.filter((node, i): node is NonNullable<typeof node> => !!node && own(symbol.declarations[i]!));
+      const accessorDocs = yield* this.#inherit(symbol, accessors, { comment: commentOf(accessors), tags: tagsCarried(tags, nodes, accessors) }, path);
+      const memberDocs = accessorDocs.comment && accessorDocs.tags.length ? accessorDocs : yield* this.#docsOf(symbol, path);
+      docs = {
+        comment: accessorDocs.comment || memberDocs.comment,
+        tags: accessorDocs.tags.length ? accessorDocs.tags : memberDocs.tags,
+      };
+    } else {
+      docs = yield* this.#docsOf(symbol, path);
+    }
+    this.#accessorDocs.set(key, docs);
+    return docs;
+  }
+
+  /**
+   * `own`, the docs `symbol`'s `declarations` carry, with what they inherit. A member with no comment
+   * of its own, or no tags, or one tagged `@inheritDoc`, takes its base type's member's before its
+   * own, which the checker does only for a comment, and only through `extends`. A base member whose
+   * docs are being read below on `path` (a class can implement an interface that extends it) has
+   * none.
+   */
+  *#inherit(symbol: Symbol, declarations: readonly (Node | undefined)[], own: SymbolDocs, path: ReadonlySet<number>): APIRequestGenerator<SymbolDocs> {
+    const inheritDoc = own.tags.some((tag) => INHERIT_DOC.has(tag.name));
+    const inheritComment = !own.comment || inheritDoc;
+    const inheritTags = own.tags.length === 0 || inheritDoc;
+    if (!inheritComment && !inheritTags) return own;
+    let { comment, tags } = own;
+    const below = new Set([...path, symbol.id]);
+    const docsOf = (base: Symbol, declaration: Node | undefined): APIRequestGenerator<SymbolDocs> => {
+      if (below.has(base.id)) return given(NO_DOCS);
+      return declaration && isAccessorKind(declaration.kind) ? this.#accessorDocsOf(base, declaration.kind, below) : this.#docsOf(base, below);
+    };
+    // As tsc's language service: per declaration, the first base member not taken already, and for
+    // tags, the first an accessor overrides or declared once.
+    const commentBases = new Set<number>();
+    const tagBases = new Set<number>();
+    for (const [i, bases] of (yield* this.#basesOf(symbol.name, declarations)).entries()) {
+      const declaration = declarations[i];
+      const commentBase = inheritComment ? bases.find((base) => !commentBases.has(base.id)) : undefined;
+      if (commentBase) {
+        commentBases.add(commentBase.id);
+        const inherited = (yield* docsOf(commentBase, declaration)).comment;
+        if (inherited) comment = comment ? `${inherited}\n${comment}` : inherited;
+      }
+      for (const base of inheritTags ? bases : []) {
+        if (tagBases.has(base.id)) continue;
+        tagBases.add(base.id);
+        if (!(declaration && isAccessorKind(declaration.kind)) && base.declarations.length !== 1) continue;
+        tags = [...(yield* docsOf(base, declaration)).tags, ...tags];
+        break;
+      }
+    }
+    return { comment, tags };
   }
 
   /**
@@ -1103,6 +1145,29 @@ function ownComments(declaration: Node): NodeArray<JSDocComment>[] {
     if (isJSDocParameterTag(tag) && tag.comment && isIdentifier(tag.name) && tag.name.text === name) comments.push(tag.comment);
   }
   return comments;
+}
+
+/**
+ * The tags among `tags`, the checker's for the symbol `declarations` declare, that `carriers` carry:
+ * the checker gives each declaration's last JSDoc block's, in the symbol's order of declarations.
+ */
+function tagsCarried(tags: readonly JSDocTagInfo[], declarations: readonly (Node | undefined)[], carriers: readonly Node[]): JSDocTagInfo[] {
+  const carried: JSDocTagInfo[] = [];
+  let next = 0;
+  for (const declaration of declarations) {
+    const count = declaration?.jsDoc?.at(-1)?.tags?.length ?? 0;
+    if (declaration && carriers.includes(declaration)) carried.push(...tags.slice(next, next + count));
+    next += count;
+  }
+  return carried;
+}
+
+/** A getter's or a setter's kind. */
+type AccessorKind = SyntaxKind.GetAccessor | SyntaxKind.SetAccessor;
+
+/** Whether `kind` is an {@link AccessorKind}. */
+function isAccessorKind(kind: SyntaxKind): kind is AccessorKind {
+  return kind === SyntaxKind.GetAccessor || kind === SyntaxKind.SetAccessor;
 }
 
 /**
