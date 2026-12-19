@@ -341,7 +341,7 @@ const AppFrame = () => {
       onOpenSettings={(output) => void navigate(outputSettings(output))}
     />
   ) : undefined
-  const picker = shownFrom && { key: chatLibraryKey(shownFrom.workspaceId, shownFrom.chatId), count: listedRows, reading: listed.reading, list: expanded ? undefined : libraryList }
+  const picker = shownFrom && { key: chatLibraryKey(shownFrom.workspaceId, shownFrom.chatId), count: listedRows, reading: listed.reading, list: expanded || fullScreen ? undefined : libraryList }
   // The sidebar out over a narrow screen, which, like full screen, is left behind with the page:
   // going anywhere puts it away.
   const [sidebarAt, setSidebarAt] = useState<string>()
@@ -470,7 +470,7 @@ const AppFrame = () => {
         onHide={aside.hide}
         // The library's button, which is the chat's header's while the chat is in sight: here only
         // where what is shown fills the window.
-        library={workspacePage === undefined ? { count: listedRows, list: expanded ? libraryList : undefined } : undefined}
+        library={workspacePage === undefined ? { count: listedRows, list: expanded || fullScreen ? libraryList : undefined } : undefined}
         expanded={expanded}
         onShrink={() => setExpanded(false)}
         onExpand={() => setExpanded(true)}

@@ -445,10 +445,10 @@ export const SidePane = (props: SidePaneProps) => {
                 <Button icon={PanelRightCloseIcon} aria-label="Hide pane" title="Hide pane" onClick={beside.onHide} />
               </HeaderBubble>
             ))}
-            {/* The library's button, last, where what is shown fills the window and the chat's header,
-                which has it otherwise, is out of sight: it opens the list over what is shown. Named as
-                the chat header's is, which it carries on from as it comes here. */}
-            {(beside?.library?.onShow || beside?.library?.list) && active && !fullScreen && !narrow && (
+            {/* The library's button, last, where what is shown fills the window or the screen and the
+                chat's header, which has it otherwise, is out of sight: it opens the list over what is
+                shown. Named as the chat header's is, which it carries on from as it comes here. */}
+            {(beside?.library?.onShow || beside?.library?.list) && active && !narrow && (
               <HeaderBubble key="library-button" name={LIBRARY_PICKER} origin="end">
                 <LibraryButton count={beside.library.count} onShow={beside.library.onShow} list={beside.library.list} />
               </HeaderBubble>

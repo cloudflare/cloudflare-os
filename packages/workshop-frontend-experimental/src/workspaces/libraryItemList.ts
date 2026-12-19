@@ -33,7 +33,8 @@ export const libraryItemList = (items: AsideItem[], waiting: (item: AsideItem) =
             label: noun,
             facet: 'type',
             icon: createElement(FormatIcon, { name: icon, className: 'size-4' }),
-            test: (item) => typeOf(item).noun === noun,
+            // A connected service is none of what is made, though listed with it, and searched.
+            test: (item) => item.kind !== 'connection' && typeOf(item).noun === noun,
           }))
   return {
     orders: ORDERS,
