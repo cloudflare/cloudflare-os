@@ -550,6 +550,107 @@ export interface Api { configure(config: Config, first: First, second: Second, b
     expect(shapes.Mixed).not.toHaveProperty("tags");
   });
 
+  test("a declaration's JSDoc is found where tsc's language service finds it", () => {
+    writeFileSync(join(dir, "placed.ts"), `/** The answer. */
+export const answer = 42;
+/** @overload */
+/** Overloaded. */
+export const lone = 1;
+/** Pair. */
+export const p1 = 1, p2 = 2;
+export const owned = /** Owned doc. @secret @type {{ x: number }} */ ({ x: 1 });
+/** Typed. @type {number} */
+export const typed = 1;
+export function make() {
+  /** The maker's product. */
+  return { run(): void {} };
+}
+export class H {
+  /** Inner doc. */
+  inner = { go(): void {} };
+}
+`);
+    writeFileSync(join(dir, "placed-default.ts"), `/** The default's doc. */
+export default { act(): void {} };
+`);
+    const entry = join(dir, `api-${files++}.ts`);
+    writeFileSync(entry, `import * as Placed from "./placed.js";
+import Default from "./placed-default.js";
+export interface Api {
+  placed(): typeof Placed;
+  made(): ReturnType<typeof Placed.make>;
+  inner(): Placed.H["inner"];
+  default(): typeof Default;
+}
+`);
+    const { services, shapes } = extractSchema({ entry, compilerOptions: STRICT, entryName: "Api", constants: [] });
+    // As tsc's language service gives each: a variable's from its statement, but only the first's; a
+    // value's from what holds it (a return, a field, a default export); an earlier block's
+    // `@overload` tag; and of a block before a parenthesized value, only the tags that are not the
+    // value's `@type`, while a variable's own `@type` stays.
+    expect(Object.fromEntries(Object.entries(services).map(([name, service]) => [name, service.doc]))).toEqual({
+      Api: "",
+      "{ act(): void; }": "The default's doc.",
+      "{ go(): void; }": "Inner doc.",
+      "{ run(): void; }": "The maker's product.",
+    });
+    const placed = Object.values(shapes).find((shape) => "propertyDocs" in shape && "answer" in shape.propertyDocs!);
+    expect(placed).toMatchObject({
+      propertyDocs: {
+        answer: { doc: "The answer." },
+        lone: { doc: "Overloaded.\n@overload", tags: { overload: "" } },
+        owned: { doc: "@secret", tags: { secret: "" } },
+        p1: { doc: "Pair." },
+        typed: { doc: "Typed.\n@type {number}", tags: { type: "{number}" } },
+      },
+    });
+    expect((placed as { propertyDocs: object }).propertyDocs).not.toHaveProperty("p2");
+  });
+
+  test("a dotted namespace takes the JSDoc before its first name", () => {
+    const { shapes } = extract(`/** The auth settings. @secret */
+export namespace Settings.Auth { export const token: string = ""; }
+/** Deep. @secret */
+export namespace A.B.C { export const key: string = ""; }
+export interface Api { auth(auth: typeof Settings.Auth, deep: typeof A.B.C): void; }
+`);
+    // As tsc's language service gives each: its tags mark where a CLI argument holds a secret.
+    expect(shapes.Auth).toMatchObject({ doc: "The auth settings.\n@secret", tags: { secret: "" } });
+    expect(shapes.C).toMatchObject({ doc: "Deep.\n@secret", tags: { secret: "" } });
+  });
+
+  test("a function assigned to an export takes its @param tags from the assignment's JSDoc", () => {
+    writeFileSync(join(dir, "records.js"), `/**
+ * Looks up a record.
+ * @param {string} key The record key.
+ */
+exports.lookup = (key) => key;
+
+/**
+ * Finds one.
+ * @param {string} id The id.
+ */
+module.exports.find = function (id) { return id; };
+
+/** Either. @param {string} name The name. */
+exports.first = exports.second = function (name) { return name; };
+`);
+    const entry = join(dir, `api-${files++}.ts`);
+    writeFileSync(entry, `import * as Records from "./records.js";
+export interface Api { records(): typeof Records; }
+`);
+    const { services } = extractSchema({ entry, compilerOptions: { ...STRICT, allowJs: true }, entryName: "Api", constants: [] });
+    const records = Object.values(services).find((service) => service.methods.some((method) => method.name === "lookup"))!;
+    // As tsc's language service gives each.
+    expect(Object.fromEntries(records.methods.map((method) => [method.name, [method.doc, ...method.params.map((param) => param.doc)]])))
+      .toEqual({
+        find: ["Finds one.\n@param id The id.", "The id."],
+        first: ["Either.\n@param name The name.", "The name."],
+        lookup: ["Looks up a record.\n@param key The record key.", "The record key."],
+        second: ["Either.\n@param name The name.", "The name."],
+      });
+  });
+
   test("an @inheritDoc in a block that defines a type still takes the base's docs", () => {
     const { shapes } = extract(`interface Base {
   /** The base token. @secret */
@@ -826,7 +927,7 @@ export interface Api { configure(config: Config): void; }
     expect(config).toMatchObject({ propertyDocs: { token: { doc: "The token.\n@secret", tags: { secret: "" } } } });
   });
 
-  test("a variable's inline type takes the variable statement's docs, when it declares the type's variable first", () => {
+  test("a variable's inline type takes the variable statement's docs, whichever variable it types", () => {
     const { services } = extract(`/** Earlier. */
 /** The status capability. */
 export declare const status: { getState(): string };
@@ -834,11 +935,12 @@ export declare const status: { getState(): string };
 export declare const first: { one(): void }, second: { two(): void };
 export interface Api { status(): typeof status; first(): typeof first; second(): typeof second; }
 `);
+    // As tsc's language service gives each.
     expect(Object.fromEntries(Object.entries(services).map(([name, service]) => [name, service.doc]))).toEqual({
       Api: "",
       "{ getState(): string; }": "The status capability.",
       "{ one(): void; }": "The first.",
-      "{ two(): void; }": "",
+      "{ two(): void; }": "The first.",
     });
   });
 

@@ -19,12 +19,15 @@
 import { dirname, resolve } from "node:path";
 import { serverFS } from "typescript/fs";
 import {
-  canHaveModifiers, getJSDocCommentsAndTags, getJSDocTags, isArrayLiteralExpression,
-  isClassLikeDeclaration, isConstructorDeclaration, isInterfaceDeclaration, isJSDoc, isJSDocAugmentsTag,
-  isJSDocCallbackTag, isJSDocImplementsTag, isJSDocParameterTag, isJSDocPropertyTag, isJSDocReturnTag, isJSDocSatisfiesTag,
-  isJSDocSeeTag, isJSDocTemplateTag, isJSDocText, isJSDocThrowsTag, isJSDocTypedefTag, isJSDocTypeExpression, isJSDocTypeLiteral, isJSDocTypeTag,
-  isNewExpression, isNumericLiteral, isParameterDeclaration, isVariableDeclaration, type JSDocComment,
-  type JSDocTag, type Node, type NumericLiteral, SyntaxKind,
+  type BinaryExpression, canHaveModifiers, hasInitializer, isArrayLiteralExpression, isAssignmentOperator,
+  isBinaryExpression, isClassLikeDeclaration, isConstructorDeclaration, isExportAssignment, isFunctionLike,
+  isIdentifier, isInterfaceDeclaration, isJSDoc, isJSDocAugmentsTag, isJSDocCallbackTag, isJSDocImplementsTag,
+  isJSDocOverloadTag, isJSDocParameterTag, isJSDocPropertyTag, isJSDocReturnTag, isJSDocSatisfiesTag, isJSDocSeeTag,
+  isJSDocTemplateTag, isJSDocText, isJSDocThrowsTag, isJSDocTypedefTag, isJSDocTypeExpression, isJSDocTypeLiteral,
+  isJSDocTypeTag, isLeftHandSideExpression, isModuleDeclaration, isNewExpression, isNumericLiteral,
+  isParameterDeclaration, isParenthesizedExpression, isPropertyAssignment, isPropertyDeclaration, isReturnStatement,
+  isVariableDeclaration, isVariableStatement, type JSDoc, type JSDocComment, type JSDocTag, type Node,
+  type NumericLiteral, type ParameterDeclaration, SyntaxKind,
 } from "typescript/ast";
 import {
   all, type APIRequestGenerator, type BooleanLiteralType, type Checker, defer, type Diagnostic, ElementFlags,
@@ -1180,22 +1183,103 @@ function commentOf(declarations: readonly (Node | undefined)[]): string {
   return parts.join("\n");
 }
 
+/**
+ * The JSDoc blocks and tags tsc finds for a node (its `getJSDocCommentsAndTags`): the last block
+ * before it or before what declares it, as far up as {@link nextJSDocLocation} climbs, and a
+ * parameter's `@param` tags in its signature's. The compiler's own, in `typescript/ast`, climbs
+ * less: not from a function to the assignment that holds it, nor from a namespace to the one its
+ * dotted name continues, nor from an inline type to a variable statement that declares it after
+ * another variable. Left out is what no declaration read here can reach: a type parameter's
+ * `@template` tags, a bare `x.y;` statement's JSDoc, which declares nothing to the compiler, and a
+ * function's in `x.y = x.y || function () {}`, which the compiler types as `any` or refuses.
+ */
+function jsDocCommentsAndTags(host: Node): (JSDoc | JSDocTag)[] {
+  const result: (JSDoc | JSDocTag)[] = [];
+  if (VARIABLE_LIKE.has(host.kind) && hasInitializer(host) && host.initializer?.jsDoc?.length) {
+    result.push(...ownedJSDoc(host.initializer.jsDoc));
+  }
+  for (let node: Node | undefined = host; node?.parent; node = nextJSDocLocation(node)) {
+    if (node.jsDoc?.length) result.push(...ownedJSDoc(node.jsDoc));
+    if (isParameterDeclaration(node)) return [...result, ...parameterTags(node)];
+  }
+  return result;
+}
+
+/** The tags of {@link jsDocCommentsAndTags}, tsc's `getJSDocTags`. */
+function jsDocTags(node: Node): JSDocTag[] {
+  return jsDocCommentsAndTags(node).flatMap((doc) => isJSDoc(doc) ? [...doc.tags ?? []] : [doc]);
+}
+
+/** tsc's `isVariableLike`. */
+const VARIABLE_LIKE: ReadonlySet<SyntaxKind> = new Set([
+  SyntaxKind.BindingElement, SyntaxKind.EnumMember, SyntaxKind.Parameter, SyntaxKind.PropertyAssignment,
+  SyntaxKind.PropertyDeclaration, SyntaxKind.PropertySignature, SyntaxKind.ShorthandPropertyAssignment,
+  SyntaxKind.VariableDeclaration,
+]);
+
+/**
+ * Of the JSDoc blocks before a node, the last, less a `@type` or `@satisfies` that a parenthesized
+ * expression owns, and the `@overload` tags of the rest (tsc's `filterOwnedJSDocTags`, for a
+ * declaration, which is never the parenthesized expression).
+ */
+function ownedJSDoc(blocks: readonly JSDoc[]): (JSDoc | JSDocTag)[] {
+  const last = blocks.at(-1);
+  return blocks.flatMap((block): (JSDoc | JSDocTag)[] => {
+    if (block !== last) return block.tags?.filter(isJSDocOverloadTag) ?? [];
+    const owned = block.tags?.filter((tag) =>
+      !(isJSDocTypeTag(tag) || isJSDocSatisfiesTag(tag)) || !isParenthesizedExpression(block.parent));
+    return !owned || owned.length === block.tags!.length ? [block] : owned;
+  });
+}
+
+/** A parameter's `@param` tags in its signature's JSDoc: by name, or a binding pattern's by position. */
+function parameterTags(param: ParameterDeclaration): JSDocTag[] {
+  const tags = jsDocTags(param.parent).filter(isJSDocParameterTag);
+  const { name } = param;
+  if (isIdentifier(name)) return tags.filter((tag) => isIdentifier(tag.name) && tag.name.text === name.text);
+  const i = isFunctionLike(param.parent) ? [...param.parent.parameters].indexOf(param) : -1;
+  return i >= 0 && i < tags.length ? [tags[i]!] : [];
+}
+
+/** Where tsc reads a node's JSDoc next (its `getNextJSDocCommentLocation`), if anywhere. */
+function nextJSDocLocation(node: Node): Node | undefined {
+  const parent = node.parent!;
+  if (isPropertyAssignment(parent) || isExportAssignment(parent) || isPropertyDeclaration(parent) || isReturnStatement(parent)
+    || isModuleDeclaration(parent) && !!parent.body && isModuleDeclaration(parent.body) || isAssignment(node)) {
+    return parent;
+  }
+  const grandparent = parent.parent;
+  if (grandparent && (firstDeclaration(grandparent) === node || isAssignment(parent))) return grandparent;
+  const above = grandparent?.parent;
+  if (above && firstDeclaration(above)) return above;
+  return undefined;
+}
+
+/** tsc's `isAssignmentExpression`. */
+function isAssignment(node: Node): node is BinaryExpression {
+  return isBinaryExpression(node) && isAssignmentOperator(node.operatorToken.kind) && isLeftHandSideExpression(node.left);
+}
+
+/** tsc's `getSingleVariableOfVariableStatement`: a variable statement's first declaration. */
+function firstDeclaration(node: Node): Node | undefined {
+  return isVariableStatement(node) ? node.declarationList.declarations[0] : undefined;
+}
+
+
 /** A JSDoc comment's text, its links as written. */
 function renderComment(comment: readonly JSDocComment[]): string {
   return comment.map((part) => isJSDocText(part) ? part.text : part.getText()).join("");
 }
 
 /**
- * A declaration's JSDoc comments, where the compiler finds them: the last JSDoc block before it or
- * before what declares it (a variable statement, a property assignment), and a parameter's `@param`
- * tag in its signature's. A block's `@inheritDoc` text follows its comment, as in tsc's language
+ * A declaration's JSDoc comments, where {@link jsDocCommentsAndTags tsc finds them}. A block's `@inheritDoc` text follows its comment, as in tsc's language
  * service, and a block that {@link definesType defines a type} is the type's: a JavaScript type
  * alias, which the compiler makes of a `@typedef` or `@callback` tag, takes that tag's text, then
  * the block's.
  */
 function ownComments(declaration: Node): JSDocComment[][] {
   const definedHere = declaration.kind === SyntaxKind.JSTypeAliasDeclaration;
-  return getJSDocCommentsAndTags(declaration).flatMap((doc) => {
+  return jsDocCommentsAndTags(declaration).flatMap((doc) => {
     if (!isJSDoc(doc)) return [[...doc.comment ?? []]];
     if (!definedHere && definesType(doc.tags ?? [])) return [];
     const inheritDoc = doc.tags?.find((tag) => INHERIT_DOC.has(tag.tagName.text));
@@ -1212,18 +1296,17 @@ function ownComments(declaration: Node): JSDocComment[][] {
  * defines a type} too, whose tags are not the declaration's, still asks for its base's docs.
  */
 function hasInheritDoc(declaration: Node): boolean {
-  return getJSDocTags(declaration).some((tag) => INHERIT_DOC.has(tag.tagName.text));
+  return jsDocTags(declaration).some((tag) => INHERIT_DOC.has(tag.tagName.text));
 }
 
 /**
- * A declaration's tags, as tsc's language service renders them, where the compiler finds them: a
- * JSDoc block before its value (but a `@type` or `@satisfies` there, which is the value's), then
- * its own.
+ * A declaration's tags, as tsc's language service renders them, where {@link jsDocCommentsAndTags
+ * tsc finds them}.
  */
 function declarationTags(declaration: Node): JSDocTagInfo[] {
   // The block that defines a JavaScript type alias holds the type's tags, but tsc gives it none.
   if (declaration.kind === SyntaxKind.JSTypeAliasDeclaration) return [];
-  const tags = getJSDocTags(declaration);
+  const tags = jsDocTags(declaration);
   return definesType(tags) ? [] : tags.flatMap(withNestedTags).map(tagInfo);
 }
 
