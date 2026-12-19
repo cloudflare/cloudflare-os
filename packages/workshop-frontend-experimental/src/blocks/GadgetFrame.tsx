@@ -50,6 +50,8 @@ export const GadgetFrame = ({ page, load, title, ref }: GadgetFrameProps) => {
           title={title}
           sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
           onLoad={() => setDrawn({ load })}
+          // Unseen while loading, it is not to be focused or used either.
+          inert={!loaded}
           className={cn('block min-h-0 w-full flex-1 border-0', loaded ? 'appears' : 'opacity-0')}
         />
       )}

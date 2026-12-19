@@ -262,7 +262,7 @@ const AppFrame = () => {
       ? { kind: 'output', workspaceId: besideOf.workspaceId, workpieceId: named.workpieceId }
       : undefined,
   )
-  const library = useChatLibrary(shownFrom)
+  const library = useChatLibrary(shownFrom, chatPage === undefined && newChatIn !== undefined)
   const { known } = library
   // The list, drawn as one once all of it is in, and only ever the page's: going to another chat,
   // its own as last drawn, or nothing until it is in, the list staying out meanwhile (`rows`). Its

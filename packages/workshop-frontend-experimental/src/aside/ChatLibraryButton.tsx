@@ -21,7 +21,7 @@ import { libraryCount, useChatLibrary } from './useChatLibrary'
 export const ChatLibraryButton = ({ workspaceId, chatId }: BesideRef) => {
   const picker = useLibraryPicker(workspaceId, chatId)
   const shared = useSharedChatLibrary(workspaceId, chatId)
-  const fallback = useChatLibrary(picker || shared ? undefined : { workspaceId, chatId })
+  const fallback = useChatLibrary(picker || shared ? undefined : { workspaceId, chatId }, chatId === undefined)
   const library = shared ?? fallback
   const count = picker?.count ?? libraryCount(library)
   const shown = parseAsideRef(useSearch({ strict: false, select: (search) => search.open })) !== undefined

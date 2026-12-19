@@ -99,7 +99,7 @@ export const libraryCount = (library: Pick<ChatLibrary, 'items' | 'connections' 
 // Each workspace's connections as last read (see useChatLibrary), for this page's life.
 const connectionsRead = new Map<string, WorkspaceConnection[]>()
 
-export const useChatLibrary = (beside: BesideRef | undefined): ChatLibrary => {
+export const useChatLibrary = (beside: BesideRef | undefined, newChat = false): ChatLibrary => {
   const workspaceId = beside?.workspaceId
   const chatId = beside?.chatId
   // Its outline, and not all of it: this is read by the app's frame, which a word of a reply must not draw again.
@@ -121,7 +121,8 @@ export const useChatLibrary = (beside: BesideRef | undefined): ChatLibrary => {
   const chatBindings = snapshot.status === 'ready' ? snapshot.bindings : undefined
   const chatReach = useMemo(() => reachOf(chatBindings), [chatBindings])
   const made = outputs?.flatMap((output) => (output.workspaceId === workspaceId ? [output.workpieceId] : [])).join()
-  const newChatReach = useNewChatBindings(chatId === undefined ? workspaceId : undefined, `${made}:${connections?.map(({ id }) => id).join()}`)
+  // Only for a chat still to be made (`newChat`): a workspace's own page lists none.
+  const newChatReach = useNewChatBindings(newChat && chatId === undefined ? workspaceId : undefined, `${made}:${connections?.map(({ id }) => id).join()}`)
   const reach = chatId === undefined ? newChatReach : chatReach
   // The connections the chat's actions go through, which may render cards, and those it reaches,
   // listed, any of which may draw what it reaches, so that it is opened beside the chat rather
