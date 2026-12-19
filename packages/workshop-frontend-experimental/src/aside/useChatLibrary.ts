@@ -73,7 +73,8 @@ export const chatsOwnKeys = (fromChat: readonly AsideItem[], outputs: readonly O
  * through two connections (each made on its own, say by a gadget and by a chat) as one.
  */
 export const listedConnections = ({ items, connections, reach }: Pick<ChatLibrary, 'items' | 'connections' | 'reach'>) => {
-  const withChat = new Set(items.flatMap((item) => (item.kind === 'connection' ? [item.connection.gatekeeperId] : [])))
+  // The whole of a connection, not one of what it reaches, such as one file of a folder, which is a row of its own.
+  const withChat = new Set(items.flatMap((item) => (item.kind === 'connection' && item.connection.item === undefined ? [item.connection.gatekeeperId] : [])))
   const seen = new Set<string>()
   return (connections ?? []).filter(({ kind, id, vendorId, url }) => {
     if (kind !== 'service' || !reach?.has(id) || withChat.has(id)) return false

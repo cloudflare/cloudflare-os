@@ -31,8 +31,7 @@ const subscribeRoom = (onChange: () => void) => {
   }
 }
 const roomNow = () => {
-  const { sidebar, libraryWidth } = readLayoutPrefs()
-  return roomForEnd(window.innerWidth, sidebar, libraryWidth ?? LIBRARY_SIDEBAR_WIDTH)
+  return roomForEnd(window.innerWidth, readLayoutPrefs().sidebar)
 }
 
 /**

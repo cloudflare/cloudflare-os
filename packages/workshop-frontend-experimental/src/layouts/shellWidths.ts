@@ -15,11 +15,12 @@ export const GAP = 12
 const PAGE_ROOM = 480
 
 /**
- * Whether a window `windowWidth` wide has room for a column along its far edge `endWidth` wide
- * (within its limits), beside the sidebar as it is (`sidebar`, as it starts out if not yet changed),
- * with the page between them still wide enough to read.
+ * Whether a window `windowWidth` wide has room for a column along its far edge at its narrowest,
+ * beside the sidebar as it is (`sidebar`, as it starts out if not yet changed), with the page
+ * between them still wide enough to read: at its narrowest, so that widening the column takes from
+ * the page rather than putting the column away, with its handle, where it could not be narrowed again.
  */
-export const roomForEnd = (windowWidth: number, sidebar: { collapsed: boolean; width: number } | undefined, endWidth: number) => {
+export const roomForEnd = (windowWidth: number, sidebar: { collapsed: boolean; width: number } | undefined) => {
   const near = sidebar?.collapsed ? RAIL : clampSize(sidebar?.width ?? SIDEBAR.initial, SIDEBAR.min, SIDEBAR.max)
-  return windowWidth >= near + GAP + PAGE_ROOM + GAP + clampSize(endWidth, END.min, END.max)
+  return windowWidth >= near + GAP + PAGE_ROOM + GAP + END.min
 }
