@@ -502,6 +502,54 @@ export interface Api extends Base {
     expect(shapes.Named).toMatchObject({ propertyDocs: { alias: { doc: "Base alias." } } });
   });
 
+  test("a JavaScript @typedef is documented by its tag's text, then its block's, and has no tags", () => {
+    writeFileSync(join(dir, "typedefs.js"), `/**
+ * Block prose.
+ * @typedef {object} Config Configuration settings.
+ * @property {string} name The name.
+ * @deprecated use Other
+ */
+
+/**
+ * Shared prose.
+ * @typedef {object} First The first.
+ * @property {string} a The a.
+ * @typedef {object} Second The second.
+ * @property {number} b The b. @secret
+ */
+
+/**
+ * @typedef {object} Bare
+ * @property {string} id The id.
+ */
+
+/** Same. @typedef {object} Dup Same. @property {string} q The q. */
+
+/** Mixed prose. @typedef {object} Mixed The mixed. @property {string} m The m. @param x The x. */
+
+export {};
+`);
+    const entry = join(dir, `api-${files++}.ts`);
+    writeFileSync(entry, `import type { Config, First, Second, Bare, Dup, Mixed } from "./typedefs.js";
+export interface Api { configure(config: Config, first: First, second: Second, bare: Bare, dup: Dup, mixed: Mixed): void; }
+`);
+    const { shapes } = extractSchema({ entry, compilerOptions: { ...STRICT, allowJs: true }, entryName: "Api", constants: [] });
+    // As tsc's language service gives each.
+    expect(Object.fromEntries(Object.entries(shapes).map(([name, shape]) => [name, (shape as { doc?: string }).doc])))
+      .toEqual({
+        Config: "Configuration settings.\nBlock prose.",
+        First: "The first.\nShared prose.",
+        Second: "The second.\nShared prose.",
+        Bare: undefined,
+        Dup: "Same.",
+        Mixed: "The mixed.\nMixed prose.",
+      });
+    expect(shapes.Config).not.toHaveProperty("deprecated");
+    expect(shapes.Second).toMatchObject({ propertyDocs: { b: { doc: "The b." } } });
+    expect(shapes.Second).not.toHaveProperty("tags");
+    expect(shapes.Mixed).not.toHaveProperty("tags");
+  });
+
   test("an @inheritDoc in a block that defines a type still takes the base's docs", () => {
     const { shapes } = extract(`interface Base {
   /** The base token. @secret */

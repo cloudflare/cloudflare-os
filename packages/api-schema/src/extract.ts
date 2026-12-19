@@ -1189,14 +1189,21 @@ function renderComment(comment: readonly JSDocComment[]): string {
  * A declaration's JSDoc comments, where the compiler finds them: the last JSDoc block before it or
  * before what declares it (a variable statement, a property assignment), and a parameter's `@param`
  * tag in its signature's. A block's `@inheritDoc` text follows its comment, as in tsc's language
- * service, and a block that {@link definesType defines a type} is the type's.
+ * service, and a block that {@link definesType defines a type} is the type's: a JavaScript type
+ * alias, which the compiler makes of a `@typedef` or `@callback` tag, takes that tag's text, then
+ * the block's.
  */
 function ownComments(declaration: Node): JSDocComment[][] {
-  return getJSDocCommentsAndTags(declaration).map((doc) => {
-    if (!isJSDoc(doc)) return [...doc.comment ?? []];
-    if (definesType(doc.tags ?? [])) return [];
+  const definedHere = declaration.kind === SyntaxKind.JSTypeAliasDeclaration;
+  return getJSDocCommentsAndTags(declaration).flatMap((doc) => {
+    if (!isJSDoc(doc)) return [[...doc.comment ?? []]];
+    if (!definedHere && definesType(doc.tags ?? [])) return [];
     const inheritDoc = doc.tags?.find((tag) => INHERIT_DOC.has(tag.tagName.text));
-    return [...doc.comment, ...inheritDoc?.comment ?? []];
+    const own = [...doc.comment, ...inheritDoc?.comment ?? []];
+    if (!definedHere) return [own];
+    // One block can define several types: this one's tag spans the alias.
+    const tag = doc.tags?.find((tag) => tag.pos === declaration.pos && tag.end === declaration.end);
+    return [[...tag?.comment ?? []], own];
   });
 }
 
@@ -1214,6 +1221,8 @@ function hasInheritDoc(declaration: Node): boolean {
  * its own.
  */
 function declarationTags(declaration: Node): JSDocTagInfo[] {
+  // The block that defines a JavaScript type alias holds the type's tags, but tsc gives it none.
+  if (declaration.kind === SyntaxKind.JSTypeAliasDeclaration) return [];
   const tags = getJSDocTags(declaration);
   return definesType(tags) ? [] : tags.flatMap(withNestedTags).map(tagInfo);
 }
