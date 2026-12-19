@@ -25,6 +25,14 @@ test("names a config's error and where it is", () => {
   expect(() => extractSchema({ ...files, entryName: "Api" })).toThrow(/tsconfig\.json\(\d+,\d+\): error TS5024/);
 });
 
+test("names a syntax error in the config and where it is, which the compiler would recover from", () => {
+  for (const [name, text] of [["no-brace", '{ "compilerOptions": { "strict": true }\n'], ["no-comma", '{ "compilerOptions": { "strict": true "noEmit": true } }\n']]) {
+    const files = packageWith(name, {}, "export interface Api {}\n");
+    writeFileSync(files.tsconfig, text!);
+    expect(() => extractSchema({ ...files, entryName: "Api" })).toThrow(/tsconfig\.json\(\d+,\d+\): error TS1005/);
+  }
+});
+
 test("names a type error in the API and where it is", () => {
   const files = packageWith("bad-type", { compilerOptions: { strict: true, skipLibCheck: true, types: [] } },
     "export interface Api { a(): Promise<Missing>; }\n");

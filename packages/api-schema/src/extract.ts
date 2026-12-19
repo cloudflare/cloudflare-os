@@ -184,6 +184,9 @@ function loadCompilerOptions(tsconfig: string | undefined, overrides: RawCompile
   configReads = read;
   let parsed;
   try {
+    // Parsing recovers from the config's own syntax errors; reading it reports them.
+    const { error } = configReader().readConfigFile(tsconfig);
+    if (error) throw new Error(`${tsconfig}:\n${formatSome([error])}`);
     parsed = configReader().parseConfigFile(tsconfig);
   } finally {
     configReads = undefined;
