@@ -1170,7 +1170,8 @@ ${usage}
       // Each message with the probe's line it is on, which names the method checked.
       return diagnostics.map((diagnostic) => {
         const text = flattenDiagnosticMessage(diagnostic, "\n");
-        if (diagnostic.fileName !== file || diagnostic.startPosition === undefined) return text;
+        // The compiler names files with forward slashes on every platform.
+        if (diagnostic.fileName !== file.replaceAll("\\", "/") || diagnostic.startPosition === undefined) return text;
         return `${text}\n  at: ${readFileSync(file, "utf8").split("\n")[diagnostic.startPosition.line]!.trim()}`;
       });
     });
