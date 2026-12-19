@@ -19,7 +19,7 @@
 import { dirname, resolve } from "node:path";
 import { serverFS } from "typescript/fs";
 import {
-  canHaveModifiers, getJSDocCommentsAndTags, getJSDocTags, hasInitializer, isArrayLiteralExpression,
+  canHaveModifiers, getJSDocCommentsAndTags, getJSDocTags, isArrayLiteralExpression,
   isClassLikeDeclaration, isConstructorDeclaration, isInterfaceDeclaration, isJSDoc, isJSDocAugmentsTag,
   isJSDocCallbackTag, isJSDocImplementsTag, isJSDocParameterTag, isJSDocPropertyTag, isJSDocReturnTag, isJSDocSatisfiesTag,
   isJSDocSeeTag, isJSDocTemplateTag, isJSDocText, isJSDocThrowsTag, isJSDocTypedefTag, isJSDocTypeTag,
@@ -1041,12 +1041,9 @@ class Facts {
     const declarations = symbol.declarations.filter((d, i) => !libraries[i] && !this.#isRuntime(d));
     let found: PathDocs;
     if (declarations.length) {
-      const [nodes, tags] = yield* all(
-        all(...declarations.map((declaration) => declaration.resolve.gen(this.#project))),
-        symbol.getJsDocTags.gen(this.#checker),
-      );
-      const own = [...nodes.flatMap((node) => node ? initializerTags(node) : []), ...tags];
-      found = yield* this.#inherit(symbol, nodes, { comment: commentOf(nodes), tags: own }, path);
+      const nodes = yield* all(...declarations.map((declaration) => declaration.resolve.gen(this.#project)));
+      const tags = nodes.flatMap((node) => node ? declarationTags(node) : []);
+      found = yield* this.#inherit(symbol, nodes, { comment: commentOf(nodes), tags }, path);
     } else {
       const [comment, tags] = yield* all(symbol.getDocumentationComment.gen(this.#checker), symbol.getJsDocTags.gen(this.#checker));
       found = { docs: { comment, tags }, cut: NONE };
@@ -1071,7 +1068,7 @@ class Facts {
     if (declarations.length) {
       const nodes = yield* all(...declarations.map((declaration) => declaration.resolve.gen(this.#project)));
       const accessors = nodes.filter((node) => node !== undefined);
-      const accessor = yield* this.#inherit(symbol, accessors, { comment: commentOf(accessors), tags: accessors.flatMap(accessorTags) }, path);
+      const accessor = yield* this.#inherit(symbol, accessors, { comment: commentOf(accessors), tags: accessors.flatMap(declarationTags) }, path);
       const member = accessor.docs.comment && accessor.docs.tags.length ? accessor : yield* this.#docsOf(symbol, path);
       found = {
         docs: {
@@ -1192,24 +1189,35 @@ function renderComment(comment: readonly JSDocComment[]): string {
  * A declaration's JSDoc comments, where the compiler finds them: the last JSDoc block before it or
  * before what declares it (a variable statement, a property assignment), and a parameter's `@param`
  * tag in its signature's. A block's `@inheritDoc` text follows its comment, as in tsc's language
- * service.
+ * service, and a block that {@link definesType defines a type} is the type's.
  */
 function ownComments(declaration: Node): JSDocComment[][] {
   return getJSDocCommentsAndTags(declaration).map((doc) => {
     if (!isJSDoc(doc)) return [...doc.comment ?? []];
+    if (definesType(doc.tags ?? [])) return [];
     const inheritDoc = doc.tags?.find((tag) => INHERIT_DOC.has(tag.tagName.text));
     return [...doc.comment, ...inheritDoc?.comment ?? []];
   });
 }
 
 /**
- * The tags a JSDoc block before a declaration's initializer gives it, as the checker would render
- * them: the compiler reads them before the declaration's own, but the checker leaves them out. A
- * `@type` or `@satisfies` there is the initializer's.
+ * A declaration's tags, as tsc's language service renders them, where the compiler finds them: a
+ * JSDoc block before its value (but a `@type` or `@satisfies` there, which is the value's), then
+ * its own.
  */
-function initializerTags(declaration: Node): JSDocTagInfo[] {
-  const tags = hasInitializer(declaration) ? declaration.initializer?.jsDoc?.at(-1)?.tags ?? [] : [];
-  return tags.filter((tag) => !isJSDocTypeTag(tag) && !isJSDocSatisfiesTag(tag)).map(tagInfo);
+function declarationTags(declaration: Node): JSDocTagInfo[] {
+  const tags = getJSDocTags(declaration);
+  return definesType(tags) ? [] : tags.map(tagInfo);
+}
+
+/**
+ * Whether JSDoc tags define a type (`@typedef`, `@callback`) and document no parameter or return,
+ * so describe the type, not what they precede: tsc's language service takes no comment or tag of
+ * theirs for it.
+ */
+function definesType(tags: readonly JSDocTag[]): boolean {
+  return tags.some((tag) => isJSDocTypedefTag(tag) || isJSDocCallbackTag(tag))
+    && !tags.some((tag) => isJSDocParameterTag(tag) || isJSDocReturnTag(tag));
 }
 
 /** A tag as the checker gives it: its name, and its text if any. */
@@ -1240,18 +1248,6 @@ function tagText(tag: JSDocTag): string {
     return `${constraint}${constraint && names ? " " : ""}${names}${comment ? ` ${comment}` : ""}`;
   }
   return comment;
-}
-
-/**
- * An accessor's tags, as tsc's language service renders them, which gives none of a declaration
- * whose JSDoc defines a type (`@typedef`, `@callback`) and documents no parameter or return: those
- * describe the type, not the declaration.
- */
-function accessorTags(accessor: Node): JSDocTagInfo[] {
-  const tags = getJSDocTags(accessor);
-  if (tags.some((tag) => isJSDocTypedefTag(tag) || isJSDocCallbackTag(tag))
-    && !tags.some((tag) => isJSDocParameterTag(tag) || isJSDocReturnTag(tag))) return [];
-  return tags.map(tagInfo);
 }
 
 /** A getter's or a setter's kind. */

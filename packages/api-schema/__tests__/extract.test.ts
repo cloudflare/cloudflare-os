@@ -447,6 +447,39 @@ export interface Api { config(): Config; plain(): Plain; }
     expect(shapes.Plain).toMatchObject({ propertyDocs: { token: { doc: "The token.\nSets the token." } } });
   });
 
+  test("a block that defines a type and documents no parameter or return is no member's comment", () => {
+    const { services, shapes } = extract(`interface Base {
+  /** Rotates the current credential. @mutates */
+  rotate(): void;
+  /** Base keeps. */
+  keep(x: string): void;
+}
+interface Shape {
+  /** Base alias. */
+  alias: string;
+}
+interface Named extends Shape {
+  /** A type alias. @typedef {string} Alias */
+  alias: string;
+}
+export interface Api extends Base {
+  /** Arguments accepted by the notification callback. @callback OnRotation */
+  rotate(): void;
+  /** A local type. @typedef {string} Local @param x The x. */
+  keep(x: string): void;
+  named(): Named;
+}
+`);
+    // As tsc's language service gives each: the block describes the type it defines, so the member
+    // inherits, unless the block documents the member's parameters too.
+    expect(Object.fromEntries(services.Api!.methods.map((method) => [method.name, method.doc]))).toEqual({
+      rotate: "Rotates the current credential.\n@mutates",
+      keep: "A local type.\n@typedef Local\n@param x The x.",
+      named: "",
+    });
+    expect(shapes.Named).toMatchObject({ propertyDocs: { alias: { doc: "Base alias." } } });
+  });
+
   test("an accessor's tags are its own declarations', less a block that defines a type and documents no parameter", () => {
     const { shapes } = extract(`interface Base {
   /** @typedef {string} Alias */
