@@ -121,7 +121,7 @@ export const TemplatePageView = ({ template, status, starred, onStarredChange, o
   const needs = templateNeeds(template)
   const names = needs.map(({ name }) => name).join(', ')
   // A workspace never named is called as the workspaces' list calls it, so the link always has words.
-  const madeInTitle = owner?.madeIn?.title || 'Untitled workspace'
+  const madeInTitle = owner?.madeIn?.title.trim() || 'Untitled workspace'
 
   return (
     <PageLayout header={header}>
