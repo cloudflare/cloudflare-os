@@ -447,6 +447,24 @@ export interface Api { config(): Config; plain(): Plain; }
     expect(shapes.Plain).toMatchObject({ propertyDocs: { token: { doc: "The token.\nSets the token." } } });
   });
 
+  test("a static member takes its docs from the base class's static member, not its instance's", () => {
+    const { services } = extract(`class Base {
+  /** Instance token. */
+  token = "";
+  /** The token. @secret */
+  static get token(): string { return ""; }
+}
+export class Derived extends Base {
+  static override get token(): string { return ""; }
+}
+export interface Api { configure(options: Pick<typeof Derived, "token">): void; }
+`);
+    // Its tags mark where a CLI argument holds a secret.
+    expect(services.Api!.methods[0]!.params[0]!.type).toMatchObject({
+      propertyDocs: { token: { doc: "The token.\n@secret", tags: { secret: "" } } },
+    });
+  });
+
   test("a member that is its own base, through an interface extending the class that implements it, inherits nothing", () => {
     const { services } = extract(`export class Api implements Contract {
   ping(): void {}

@@ -1115,12 +1115,20 @@ class Facts {
 
   /**
    * For each of a member's declarations, the members named `name` of the types its class or
-   * interface extends or implements, in the order written.
+   * interface extends or implements, in the order written: of their instances for an instance
+   * member, of the constructors for a static one.
    */
   *#basesOf(name: string, declarations: readonly (Node | undefined)[]): APIRequestGenerator<Symbol[][]> {
     const nodes = declarations.map((declaration) => declaration ? baseTypeNodes(declaration) : []);
+    const statics = nodes.flatMap((list, i) => list.map(() => isStatic(declarations[i]!)));
     const types = nodes.some((list) => list.length) ? yield* this.#checker.getTypeAtLocation.gen(nodes.flat()) : [];
-    const members = yield* all(...types.map((type) => this.#checker.getPropertyOfType.gen(type, name)));
+    const symbols = yield* all(...types.map((type, i) => statics[i] ? type.getSymbol.gen() : given(undefined)));
+    const holders = yield* all(...types.map((type, i) => {
+      if (!statics[i]) return given(type);
+      const symbol = symbols[i];
+      return symbol ? this.#checker.getTypeOfSymbol.gen(symbol) : given(undefined);
+    }));
+    const members = yield* all(...holders.map((type) => type ? this.#checker.getPropertyOfType.gen(type, name) : given(undefined)));
     let next = 0;
     return nodes.map((list) => members.slice(next, next += list.length).filter((member) => member !== undefined));
   }
@@ -1218,14 +1226,13 @@ function isAccessorKind(kind: SyntaxKind): kind is AccessorKind {
   return kind === SyntaxKind.GetAccessor || kind === SyntaxKind.SetAccessor;
 }
 
-/**
- * The types an instance member's class or interface extends or implements, in order, as written; none
- * for a static member, which a base's instance type does not hold.
- */
+/** Whether a class member is static. */
+function isStatic(member: Node): boolean {
+  return canHaveModifiers(member) && !!member.getModifiers()?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword);
+}
+
+/** The types a member's class or interface extends or implements, in order, as written. */
 function baseTypeNodes(member: Node): Node[] {
-  if (canHaveModifiers(member) && member.getModifiers()?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword)) {
-    return [];
-  }
   // A constructor's parameter declares a property of the constructor's class; a source file (a
   // module's namespace) is in nothing.
   const parent = member.parent as Node | undefined;
