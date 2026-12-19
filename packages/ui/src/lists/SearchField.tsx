@@ -58,8 +58,10 @@ export const SearchField = ({ value, onValueChange, label, expanded = false, aut
         onKeyDown={(event) => {
           if (event.key !== 'Escape') return
           event.preventDefault()
-          if (value === '') event.currentTarget.blur()
-          else onValueChange('')
+          if (value === '') return event.currentTarget.blur()
+          // Clearing it is all this Escape does: not also closing what it is in, such as a popover.
+          event.stopPropagation()
+          onValueChange('')
         }}
         // Its text is the field's, which is 16px on a narrow screen: less, and iOS zooms the page in on it.
         className="min-w-0 flex-1 appearance-none border-0 bg-transparent p-0 pe-3 outline-none placeholder:text-kumo-subtle [&::-webkit-search-cancel-button]:hidden"
