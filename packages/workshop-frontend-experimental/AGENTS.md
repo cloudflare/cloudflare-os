@@ -2597,7 +2597,9 @@ in plain characters, which comes as text, is shown as its pages all the same. It
 change, only as it is now.
 
 A file is shown as what it is (`aside/filePreview.ts`, tested; `FileView` draws each kind): an
-image, audio, video, Markdown, and text or code as written. A PDF is drawn page by page with
+image, audio, video, Markdown, and text or code as written, which over a megabyte (`TEXT_SHOWN`)
+is shown only to its last whole line within it, saying how much of how much with its download
+beside, as laying out a page of many megabytes whole runs the tab out of memory. A PDF is drawn page by page with
 pdf.js (`PdfPreview`), white sheets on the pane as a Word document's are, each drawn only while near
 the screen and given up again far from it, with its text laid over it to select and find
 (`pdfTextLayer.css`, pdf.js's own rules) and its web links followed. A Word document, PowerPoint

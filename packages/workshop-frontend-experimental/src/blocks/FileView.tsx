@@ -1,13 +1,16 @@
 import { AlertCircleIcon, FileEmpty02Icon, MusicNote03Icon } from '@/components/icons'
-import { Markdown } from '@gadgets/ui'
+import { LinkButton, Markdown } from '@gadgets/ui'
 import { DrawnPreview, type DrawnPreviewKind } from './file-preview/DrawnPreview'
 import { PaneNotice } from './PaneNotice'
+
+const SIZE = new Intl.NumberFormat('en', { notation: 'compact', style: 'unit', unit: 'byte', unitDisplay: 'narrow' })
 
 /** What a file is shown as. */
 export type FileShown =
   /** Shown by the browser from `url`, which holds the file's bytes. */
   | { kind: 'image' | 'audio' | 'video'; url: string }
-  | { kind: 'markdown' | 'text'; text: string }
+  /** As written, or only its beginning (`cut`: how many bytes of how many), where it is too long. */
+  | { kind: 'markdown' | 'text'; text: string; cut?: { shown: number; size: number } }
   /** A PDF, Word document, PowerPoint deck, Excel workbook or CSV, drawn here from its bytes. */
   | { kind: DrawnPreviewKind; bytes: Uint8Array; mimeType: string }
   /** Not something that can be shown here. */
@@ -57,6 +60,12 @@ export const FileView = (props: FileViewProps) => {
     case 'text':
       return (
         <div className="appears min-h-0 flex-1 overflow-auto">
+          {props.cut && (
+            <p role="note" className="sticky top-0 flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-kumo-line bg-kumo-tint px-6 py-2 text-sm text-kumo-subtle">
+              <span>Showing the first {SIZE.format(props.cut.shown)} of {SIZE.format(props.cut.size)}.</span>
+              <LinkButton onClick={onDownload} className="text-kumo-default underline decoration-kumo-subtle/50 underline-offset-2 hover:decoration-current">Download it all</LinkButton>
+            </p>
+          )}
           <pre className="p-6 font-mono text-sm/6 break-words whitespace-pre-wrap text-kumo-default">{props.text}</pre>
         </div>
       )

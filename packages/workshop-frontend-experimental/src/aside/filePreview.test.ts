@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { decodeText, previewOf } from './filePreview'
+import { decodeText, previewOf, TEXT_SHOWN } from './filePreview'
 
 const text = (value: string) => new TextEncoder().encode(value)
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
@@ -73,5 +73,39 @@ describe('decodeText', () => {
     expect(decodeText(text('héllo'))).toBe('héllo')
     expect(decodeText(new Uint8Array([0xff, 0xfe]))).toBeUndefined()
     expect(decodeText(new Uint8Array([0x61, 0x00]))).toBeUndefined()
+  })
+})
+
+describe('previewOf, for text too long to lay out whole', () => {
+  it('shows text up to the limit whole', () => {
+    const whole = 'a'.repeat(TEXT_SHOWN - 1) + '\n'
+    expect(previewOf({ name: 'a.txt', mimeType: 'text/plain' }, text(whole))).toEqual({ kind: 'text', text: whole })
+  })
+
+  it('shows only the beginning of a longer one, to its last whole line, and says how much of how much', () => {
+    const line = '<tr><td>a row</td></tr>\n'
+    const page = line.repeat(Math.ceil((TEXT_SHOWN * 3) / line.length))
+    const shown = previewOf({ name: 'export.html', mimeType: 'text/html' }, text(page))
+    expect(shown.kind).toBe('text')
+    if (shown.kind !== 'text') return
+    expect(shown.text.endsWith('</tr>\n')).toBe(true)
+    expect(shown.text.length % line.length).toBe(0)
+    expect(shown.cut).toEqual({ shown: shown.text.length, size: page.length })
+  })
+
+  it('never cuts a character in two, even on one long line', () => {
+    const shown = previewOf({ name: 'a.txt', mimeType: 'text/plain' }, text('é'.repeat(TEXT_SHOWN)))
+    expect(shown.kind === 'text' && shown.text).toBe('é'.repeat(TEXT_SHOWN / 2))
+  })
+
+  it('shows Markdown that long as its text, as it cannot be read cut short', () => {
+    const shown = previewOf({ name: 'notes.md', mimeType: 'text/markdown' }, text('# Notes\n'.repeat(TEXT_SHOWN / 4)))
+    expect(shown.kind).toBe('text')
+  })
+
+  it('still tells a long binary file from text', () => {
+    const bytes = new Uint8Array(TEXT_SHOWN * 2).fill(0x61)
+    bytes[TEXT_SHOWN + 5] = 0
+    expect(previewOf({ name: 'a.txt', mimeType: 'text/plain' }, bytes)).toEqual({ kind: 'none' })
   })
 })
