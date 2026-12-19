@@ -149,7 +149,16 @@ const ShareContent = ({ workspaceId, title: knownTitle, page, target, expanded, 
     // who can only view it can still be let use it.
     ...collaborators.filter(({ access }) => covers(access, target) && !(gadget && inviteAccess === 'use' && holdsOnlyView(access, gadget.gadgetId))).map(({ profile }) => profile.id),
   ])
-  const removal = useRemoval({ session, people: [user, ...(standing ? [standing.owner] : []), ...collaborators] })
+  // Whoever is removed is no longer what was last said of them: that they were let in, or what they can do.
+  const removal = useRemoval({
+    session,
+    people: [user, ...(standing ? [standing.owner] : []), ...collaborators],
+    onRemoved: ({ id }) => {
+      invite.forget(id)
+      setChanged(undefined)
+      setUnverified(undefined)
+    },
+  })
   const [removingResource, setRemovingResource] = useState<ProtectedResource>()
   const resourcesBackRef = useRef<HTMLButtonElement>(null)
   const mainCloseRef = useRef<HTMLButtonElement>(null)

@@ -1,10 +1,10 @@
-import { useId, useState, type MouseEvent, type ReactNode } from 'react'
+import { useId, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react'
 import { useIsPresent } from 'motion/react'
 import { Collapsible } from '@cloudflare/kumo/primitives/collapsible'
 import { Loader } from '@cloudflare/kumo'
 import { cn } from '@cloudflare/kumo/utils'
 import { ArrowDown01Icon, ArrowUpRight01Icon, GitMergeIcon, SecurityCheckIcon } from '@/components/icons'
-import { Button, ConfirmMenu } from '@gadgets/ui'
+import { Button, ConfirmMenu, Tooltip } from '@gadgets/ui'
 import { Card } from '@/components/Card'
 import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
 import { ServiceLogo } from '@/components/ServiceLogo'
@@ -70,7 +70,7 @@ export type KeepChangesCardProps = {
   onToggle: () => void
   /**
    * Keeps them, and has the chat keep what it changes from now on without asking: offered under
-   * the question as "Keep and switch to Auto", which does both at once, as Auto is as easily
+   * the question as "Keep, and let the agent act on its own", which does both at once, as Auto is as easily
    * switched back in the composer's menu. Left out where the chat keeps its changes already, or
    * may not.
    */
@@ -286,23 +286,24 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
                     </span>
                   </Collapsible.Trigger>
                 </h3>
-                {(notes.length > 0 || onKeepAlways) && (
-                  <span className="-mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 text-sm text-kumo-subtle">
-                    {/* One run of words, which wraps as words do. */}
-                    {notes.length > 0 && <span className={cn(onKeepAlways && "after:ms-1.5 after:content-['·']")}>{notes.join(' · ')}</span>}
-                    {onKeepAlways && (
-                      // Said in full, as it is done at once: it answers the question too.
-                      <Button
-                        variant="ghost"
-                        className="-ms-2 h-6 px-2 text-sm font-normal text-kumo-subtle not-data-disabled:hover:text-kumo-default"
-                        title={waits ?? 'From now on this chat goes ahead, asking only where your organization requires it.'}
-                        disabled={pending || waits !== undefined}
-                        onClick={() => answer('keep', onKeepAlways)}
-                      >
-                        {onDeny ? 'Approve and switch to Auto' : 'Keep and switch to Auto'}
-                      </Button>
-                    )}
-                  </span>
+                {notes.length > 0 && <span className="-mt-0.5 text-sm text-kumo-subtle">{notes.join(' · ')}</span>}
+                {onKeepAlways && (
+                  // A button of its own under the question, quieter than the answers, saying in full
+                  // what it does at once: it answers the question too, and from now on the agent goes
+                  // ahead in this chat (the composer's Changes: Auto), said as what the agent does.
+                  // What Auto covers, and where it is switched back, is told on pointing and focus;
+                  // why it waits, while it does, as the answers beside it say it.
+                  <KeepAlwaysTip waits={waits}>
+                    <Button
+                      variant="ghost"
+                      className="mt-1.5 h-auto min-h-7 w-fit rounded-full px-3 py-1 text-left text-sm font-normal whitespace-normal text-kumo-subtle ring-1 ring-kumo-line not-data-disabled:hover:bg-kumo-tint not-data-disabled:hover:text-kumo-default"
+                      title={waits}
+                      disabled={pending || waits !== undefined}
+                      onClick={() => answer('keep', onKeepAlways)}
+                    >
+                      {onDeny ? 'Approve, and let the agent act on its own' : 'Keep, and let the agent act on its own'}
+                    </Button>
+                  </KeepAlwaysTip>
                 )}
               </div>
             </div>
@@ -402,3 +403,8 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
     </div>
   )
 }
+
+const AUTO_TOLD = 'Turns on Auto for this chat: from now on the agent keeps its changes to gadgets and takes actions for you without asking, except where your organization requires it. Switch back under Changes in the composer.'
+
+const KeepAlwaysTip = ({ waits, children }: { waits: string | undefined; children: ReactElement }) =>
+  waits === undefined ? <Tooltip content={AUTO_TOLD}>{children}</Tooltip> : children

@@ -554,7 +554,7 @@ export class MockOverseer {
 
   // A worktree's files at a commit: where it started, without what its agent changed since, which
   // is made up as added; any later, as kept.
-  #worktreeFiles(commitId: string): Record<string, string> | undefined {
+  #worktreeFiles(commitId: string): MockWorktree['files'] | undefined {
     const worktree = this.#worktreeAt(commitId)
     if (!worktree || !commitId.startsWith('b')) return worktree?.files
     return Object.fromEntries(Object.entries(worktree.files).filter(([path]) => !worktree.changed.includes(path)))
@@ -570,7 +570,10 @@ export class MockOverseer {
 
   async readFilesAtCommit(commitId: string, paths: string[]): Promise<Array<[string, FileAtCommit]>> {
     const files = this.#filesAt(commitId) ?? this.#worktreeFiles(commitId) ?? {}
-    return paths.map((path) => [path, path in files ? { kind: 'text', text: files[path] } : { kind: 'absent' }])
+    return paths.map((path): [string, FileAtCommit] => {
+      const content = files[path]
+      return [path, content === undefined ? { kind: 'absent' } : typeof content === 'string' ? { kind: 'text', text: content } : { kind: 'blob', blob: content }]
+    })
   }
 
   async listChangedPaths(fromCommit: string, toCommit: string): Promise<string[]> {

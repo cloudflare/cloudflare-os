@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { CommitInfo, FileAtCommit } from '@gadgets/workshop-shared/api'
+import type { BytesRef } from '@gadgets/workshop-shared/code-change'
 import { useApi } from '@/rpc/ApiContext'
 import { readChangedPaths, readCodeFiles, readCodeText, readCommitLog } from './codeReads'
 import { changedFiles, shownFile, type CodeFile } from './gadgetCode'
@@ -14,7 +15,9 @@ export type CodeFilesState =
 export type CodeFileState =
   | { status: 'loading' }
   | { status: 'text'; text: string }
-  /** It has no text to show: not UTF-8, a symlink or a submodule, with what it is. */
+  /** It is not text, as a picture or a PDF is not: its bytes, to read and show as what they are. */
+  | { status: 'bytes'; blob: BytesRef }
+  /** It has nothing to show: a symlink, a submodule or unreadable, with what it is. */
   | { status: 'other'; message: string }
   | { status: 'failed'; message: string }
 
@@ -48,6 +51,7 @@ const stateOf = (kind: CodeFile['kind'], read: FileAtCommit | undefined): CodeFi
   if (kind === 'submodule') return { status: 'other', message: 'It’s another project’s code, kept apart, so there’s nothing here to show.' }
   switch (read?.kind) {
     case 'text': return { status: 'text', text: read.text }
+    case 'blob': return { status: 'bytes', blob: read.blob }
     case 'unreadable': return { status: 'other', message: read.message }
     default: return { status: 'failed', message: 'It isn’t in this version of the code.' }
   }

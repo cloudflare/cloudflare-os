@@ -65,6 +65,11 @@ export type NewChatPaneProps = {
    * will be, so that nothing moves as it opens.
    */
   sendingHeader?: ReactNode
+  /**
+   * At the far end of the header, both before and while the message is sent, as the chat's is: what
+   * its workspace has made (`ChatLibraryPicker`), so that it is there before the chat is.
+   */
+  headerEnd?: ReactNode
   /** Greet with this and the composer in the middle of the page until the first message is sent. */
   greeting?: string
   /** Shown in place of the mascot and greeting when starting a chat in an existing workspace. */
@@ -122,7 +127,7 @@ export type NewChatPaneProps = {
  * is made for it as its composer is first pointed at or written in, so that its commands are
  * read by the time they are looked for, and never for a page that is only seen.
  */
-export const NewChatPane = ({ header, sendingHeader = header, greeting, workspaceHero, format, shortcuts, start, onStarted, startIn, listCommands, ensureWorkspace, madeWorkspaceId, initialText, draftKey, storageBytes }: NewChatPaneProps) => {
+export const NewChatPane = ({ header, sendingHeader = header, headerEnd, greeting, workspaceHero, format, shortcuts, start, onStarted, startIn, listCommands, ensureWorkspace, madeWorkspaceId, initialText, draftKey, storageBytes }: NewChatPaneProps) => {
   const model = useDefaultModel()
   // What the viewer is looking at in a gadget beside the page, which the first message can say
   // where it starts in that gadget's workspace.
@@ -244,7 +249,7 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, workspac
   // nothing was, and the page is as it was.
   if (greeting !== undefined && !pending) {
     return (
-      <StartLayout header={header}>
+      <StartLayout header={header} headerEnd={headerEnd}>
         <ChatStart ref={composer} greeting={greeting} workspaceHero={workspaceHero} notice={storage} onSend={send} initialDraft={unsent} draftKey={draftKey} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={composerFormat} viewing={viewing} uploads={uploads?.composer} problem={composerProblem} shortcuts={shortcuts} addActions={addActions} links={links?.draft} endSlot={modelPicker} autoFocus />
         {startIn !== undefined && <AddConnection workspaceId={startIn} open={adding.open} start={adding.start} onOpenChange={changeAdding} to="this chat" onAdded={onAdded} />}
         {linkForm}
@@ -258,7 +263,7 @@ export const NewChatPane = ({ header, sendingHeader = header, greeting, workspac
     // Its links are the greeting's composer's, where that is what was sent from, and so are the
     // uploads: a file given to this one while the greeting's message goes is not the draft's, which
     // comes back without it if the message does not go, and would hold a place among its files unseen.
-    <ChatLayout header={sendingHeader} composer={<>{storage}<Composer ref={composer} onSend={send} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={pending ? undefined : composerFormat} viewing={pending ? undefined : viewing} uploads={greeting === undefined ? uploads?.composer : undefined} problem={composerProblem} addActions={addActions} links={greeting === undefined ? links?.draft : undefined} endSlot={modelPicker} /></>}>
+    <ChatLayout header={sendingHeader} headerEnd={headerEnd} composer={<>{storage}<Composer ref={composer} onSend={send} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={pending ? undefined : composerFormat} viewing={pending ? undefined : viewing} uploads={greeting === undefined ? uploads?.composer : undefined} problem={composerProblem} addActions={addActions} links={greeting === undefined ? links?.draft : undefined} endSlot={modelPicker} /></>}>
       {/* In the conversation's own list, so it is where the conversation this becomes will be. */}
       <MessageList messages={[]}>
         {pending && <UserMessage {...shownOf(pending)} pending />}

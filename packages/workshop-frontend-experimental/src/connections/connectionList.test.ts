@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { GatekeeperVendorInfo } from '@gadgets/workshop-shared/api'
 import type { AccountDescription, SupportedResource } from '@gadgets/workshop-shared/gatekeeper'
 import { narrowList } from '@gadgets/ui'
-import { accessChoices, accountLabel, connectionList, connectionsOf, creationAccountOf, creationKindOf, groupedKinds, isGranted, resourceGroups, resourceOfUrl, missingAccess, newAccountOf, unreachableServices, type ConnectedAccount, type Connection } from './connectionList'
+import { accessChoices, accountLabel, connectionList, connectionsOf, creationAccountOf, creationKindOf, groupedKinds, isGranted, offeredServices, resourceGroups, resourceOfUrl, missingAccess, newAccountOf, unreachableServices, type ConnectedAccount, type Connection } from './connectionList'
 
 const resource = (title: string, grantable = false): SupportedResource => ({ urlPattern: `https://${title.toLowerCase()}.example/*`, title, description: '', grantable })
 const vendor = (id: string, displayName: string, rest: Partial<GatekeeperVendorInfo['description']> = {}, supportedResources: SupportedResource[] = []): GatekeeperVendorInfo => ({
@@ -50,6 +50,15 @@ describe('connectionsOf', () => {
 
   it('does not offer again a service that is added as it is, which has the one account', () => {
     expect(names(connectionsOf({ vendors: [], addable: [NOTES], accounts: [account(NOTES)] }))).toEqual(['Notes (-)'])
+  })
+
+  it('offers a service added as it is only while it can be added, not one the deployment adds for everyone', () => {
+    // Listed among the vendors for what it can create, but not addable: its account is the deployment's to make.
+    const CONTAINER = vendor('container', 'Linux Container', { autoProvisionsAccount: true }, [{ ...resource('Container'), creatable: true }])
+    expect(names(connectionsOf({ vendors: [CONTAINER], addable: [], accounts: [] }))).toEqual([])
+    expect(names(connectionsOf({ vendors: [CONTAINER], addable: [CONTAINER], accounts: [] }))).toEqual(['Linux Container'])
+    // Still offered, for what an agent creates in it.
+    expect(offeredServices({ vendors: [CONTAINER, WIKI], addable: [] }).map(({ id }) => id)).toEqual(['container'])
   })
 
   it('leaves out a service that could not be reached, and names it', () => {

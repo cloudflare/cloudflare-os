@@ -1,6 +1,6 @@
 import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
 import { LinkButton, Tooltip } from '@gadgets/ui'
-import { TemplateByline, type TemplateCreator } from './TemplateByline'
+import { TemplateByline, type TemplateBylineProps, type TemplateCreator } from './TemplateByline'
 
 export type TemplateListingProps = {
   title: string
@@ -12,8 +12,8 @@ export type TemplateListingProps = {
   icon?: FormatIconName
   /** Who it is by. */
   creator: TemplateCreator
-  /** The services it has to be connected to before it can be used, by name. */
-  connections?: string[]
+  /** The services it has to be connected to before it can be used, each with its logo where it is known. */
+  connections?: TemplateBylineProps['connections']
   /** Its page, so that it can be opened in another tab. */
   href?: string
   onSelect: () => void

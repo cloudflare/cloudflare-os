@@ -4,8 +4,8 @@ import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import type { SharingSession } from './SharingSession'
 import type { GadgetAccess } from './sharingRules'
 
-/** What the last invite did: why it failed, why it changed nothing, or who was just let in. */
-export type InviteFeedback = { tone: 'error' | 'info' | 'success'; message: string }
+/** What the last invite did: why it failed, why it changed nothing, or who was just let in (`of`). */
+export type InviteFeedback = { tone: 'error' | 'info' | 'success'; message: string; of?: string }
 
 // How long someone just let in is lit up in the list, before it lets go.
 const LANDED_FOR = 1200
@@ -49,7 +49,7 @@ export const useInvite = ({ session, access, refusal, admitted }: {
       const person = await session.invite(userId, effectiveAccess)
       if (!person) return setFeedback({ tone: 'error', message: 'There’s no account with that username or email.' })
       setValue('')
-      setFeedback({ tone: 'success', message: admitted(person, effectiveAccess) })
+      setFeedback({ tone: 'success', message: admitted(person, effectiveAccess), of: person.profile.id })
       setLanded(person.profile.id)
     } catch (error) {
       setFeedback({ tone: 'error', message: messageOf(error) })
@@ -69,5 +69,7 @@ export const useInvite = ({ session, access, refusal, admitted }: {
     feedback,
     landed,
     invite: (userId: string, accessOverride?: GadgetAccess) => void invite(userId, accessOverride),
+    /** `userId` lost their access: saying they were just let in would no longer be true. */
+    forget: (userId: string) => setFeedback((was) => (was?.of === userId ? undefined : was)),
   }
 }

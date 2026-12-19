@@ -4,6 +4,7 @@ import type { CodeLines } from '@/components/CodeEditor'
 import { ChatGadgetCodeView } from './ChatGadgetCodeView'
 import { historyEntry, keptWhen } from './codeHistory'
 import { useCodeEditing } from './useCodeEditing'
+import { useCodeFile } from './useCodeFile'
 import { useCodeHistory, useGadgetCode, type CodeComparison } from './useGadgetCode'
 
 export type GadgetCodeViewProps = {
@@ -54,16 +55,20 @@ const KeptGadgetCodeView = ({
   const commits = useMemo(() => log?.filter(({ parents }) => parents.length > 0).map(historyEntry), [log])
   const head = log?.[0]
   const shown = edit.present(code.files, code.shown, code.file)
+  const viewed = useCodeFile(workspaceId, code.shown, shown.file)
 
   return (
     <CodeBrowser
       files={shown.files}
       shown={code.shown}
       onShow={onShowFile}
-      file={shown.file}
+      file={viewed.file}
       editing={edit.editing(shown.files, code.shown, code.file, onShowFile)}
       before={code.before}
-      onRetry={code.retry}
+      onRetry={() => {
+        code.retry()
+        viewed.retry()
+      }}
       empty={empty ?? 'It has no code yet. Once a chat writes some and it’s kept, it shows here.'}
       history={{
         commits: history.status === 'ready' ? { status: 'ready', commits: commits ?? [] } : history,

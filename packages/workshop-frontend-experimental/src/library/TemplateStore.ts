@@ -16,6 +16,8 @@ export type TemplatesState =
       templates: Template[]
       /** The ids of the starred ones, in their order. */
       stars: string[]
+      /** The deployment's services, to name those of a template that is not listed (`withServices`). */
+      vendors: readonly GatekeeperVendorInfo[]
     }
   | { status: 'failed'; message: string }
 
@@ -165,7 +167,7 @@ export class TemplateStore {
     }
     const { templates, stars } = templatesOf({ ...this.#read, own: this.#own })
     const current = this.#state
-    this.#publish({ status: 'ready', templates, stars: readStars || current.status !== 'ready' ? stars : current.stars })
+    this.#publish({ status: 'ready', templates, stars: readStars || current.status !== 'ready' ? stars : current.stars, vendors: this.#read.vendors })
   }
 
   /** Stars and unstars them as `stars` says, in its order. */

@@ -5,6 +5,7 @@ import { chatCodeCommits } from './chatCodeFiles'
 import { historyEntry, keptWhen } from './codeHistory'
 import type { GadgetCodeViewProps } from './GadgetCodeView'
 import { useChatGadgetCode } from './useChatGadgetCode'
+import { useCodeFile } from './useCodeFile'
 import { useCodeHistory, useGadgetCode, type CodeComparison } from './useGadgetCode'
 import { useLiveCodeEditing } from './useLiveCodeEditing'
 
@@ -51,6 +52,7 @@ export const ChatGadgetCodeView = ({
     if (version !== undefined) edits?.shown(version)
   })
   const files = live.present(shown.files, shown.shown, shown.file)
+  const viewed = useCodeFile(workspaceId, shown.shown, shown.file)
   const changed = chat.files.status === 'ready' && chat.files.files.some(({ change }) => change !== undefined)
   const head = log?.[0]
 
@@ -59,10 +61,13 @@ export const ChatGadgetCodeView = ({
       files={files}
       shown={shown.shown}
       onShow={onShowFile}
-      file={shown.file}
+      file={viewed.file}
       editing={live.editing(files, shown.shown, onShowFile)}
       before={shown.before}
-      onRetry={shown.retry}
+      onRetry={() => {
+        shown.retry()
+        viewed.retry()
+      }}
       empty={empty ?? 'It has no code yet. Once the chat writes some, it shows here.'}
       history={{
         commits: history.status === 'ready' ? { status: 'ready', commits: commits ?? [] } : history,

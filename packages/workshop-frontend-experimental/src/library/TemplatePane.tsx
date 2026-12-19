@@ -1,11 +1,13 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
+import { useNavigate, useRouter } from '@tanstack/react-router'
+import { formatAsideRef } from '@/aside/asideItems'
 import { useConnections } from '@/connections/useConnections'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { withStar } from './libraryStars'
 import { recentlyAdded } from './templateList'
 import { TemplatePageView } from './TemplatePageView'
-import { templateHold, templateNeeds, templateType, type Template } from './templates'
+import { templateHold, templateNeeds, templateType, withServices, type Template } from './templates'
 import { templateScreenshot } from './templateScreenshot'
 import { UseTemplate, type MadeFromTemplate } from './UseTemplate'
 import { templateStore, useSharedTemplate, useTemplates } from './useTemplates'
@@ -37,6 +39,8 @@ export type TemplatePaneProps = {
  */
 export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack, onMade }: TemplatePaneProps) => {
   const { state, setStars } = useTemplates()
+  const navigate = useNavigate()
+  const router = useRouter()
   const { state: connections } = useConnections()
   const connection = useConnectionNotice()
   const [using, setUsing] = useState(false)
@@ -44,7 +48,11 @@ export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack,
   const stars = state.status === 'ready' ? state.stars : []
   const listed = templates.find(({ id }) => id === templateId)
   const shared = useSharedTemplate(templateId, state.status === 'ready' && !listed)
-  const template = listed ?? (shared.status === 'ready' ? shared.info : undefined)
+  // One not listed has its services named as the listed have, logos and all.
+  const vendors = state.status === 'ready' ? state.vendors : undefined
+  const sharedInfo = shared.status === 'ready' ? shared.info : undefined
+  const unlisted = useMemo(() => sharedInfo && withServices(sharedInfo, vendors ?? []), [sharedInfo, vendors])
+  const template = listed ?? unlisted
   useDocumentTitle(template?.metadata.title ?? 'Blueprint')
 
   // One the user made can be released to and deleted from the workspace it was made in, while
@@ -52,7 +60,20 @@ export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack,
   const hold = listed && templateHold(listed)
   const madeIn = hold?.kind === 'workspace' ? hold.workspaceId : undefined
   // The gadget it was made from, whose connections it says something of. One made before that was recorded names none.
-  const madeFrom = listed?.source?.type === 'workspace' ? listed.source.gadgetId : undefined
+  const source = listed?.source?.type === 'workspace' ? listed.source : undefined
+  const madeFrom = source?.gadgetId
+  // Where it was made, named on its page and gone to from there, with the gadget it was made from
+  // open beside, where that is known.
+  const madeInPage = (workspaceId: string) => ({
+    to: '/workspace/$workspaceId',
+    params: { workspaceId },
+    search: { open: madeFrom === undefined ? undefined : formatAsideRef({ kind: 'output', workpieceId: madeFrom }) },
+  } as const)
+  const madeInLink = source && {
+    title: source.workspaceTitle,
+    href: router.buildLocation(madeInPage(source.workspaceId)).href,
+    onOpen: () => void navigate(madeInPage(source.workspaceId)),
+  }
   // Deleted, or taken out of the library, there is nothing here to show: back to the templates.
   const owner = useTemplateOwner(madeIn, { onRemoved: onBack })
   // Someone else's that the user saved, as by starring it, is theirs to take out again. One the
@@ -85,6 +106,7 @@ export const TemplatePane = ({ templateId, onOpenTemplate, templateHref, onBack,
         }}
         connected={connected}
         owner={hold && {
+          madeIn: madeInLink,
           onEdit: madeIn ? (edits) => owner.edit(templateId, edits, madeFrom) : undefined,
           prepareScreenshot: templateScreenshot,
           readConnections: madeIn && madeFrom !== undefined ? () => templateStore.connections({ workspaceId: madeIn, workpieceId: madeFrom }) : undefined,

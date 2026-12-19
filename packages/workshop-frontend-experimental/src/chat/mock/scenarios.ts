@@ -1,5 +1,6 @@
 import type { ActionLogEntry, BlueprintOutput, GatekeeperVendorInfo } from '@gadgets/workshop-shared/api'
 import { EXAMPLE_AGENT_SPAWNERS, EXAMPLE_GADGETS } from '@/automations/exampleAgents'
+import { HELLO_PDF_TEXT, ROUNDING, ROUNDING_PDF, SMILEY, SMILEY_PNG } from './binaryFiles'
 import { PLANS_ANSWER, SPENDING_ANSWER, SPENDING_FILE, SPENDING_JSON, SPENDING_OID } from './liveViews'
 import { agentRuns, team } from './teamScenario'
 import { BUDGET_XLSX, Q2_REVIEW_PDF, Q3_PLAN_DOCX, ROADMAP_PPTX } from './officeFiles'
@@ -528,7 +529,7 @@ const worktree: Scenario = {
   title: 'Rates fix',
   description:
     'The agent checked out a repository and fixed it there. Its card opens the worktree beside the chat: ' +
-    'what changed and its commits, which open, then its code, the changed files first.',
+    'its code as it is, with what changed since it was made and its commits in its history.',
   history: history([
     user('The expenses tool rounds conversions wrong. Can you fix it in the rates repo?'),
     agent({ toolCalls: [checkout] }),
@@ -542,15 +543,48 @@ const worktree: Scenario = {
         'src/rates.test.ts': "import { expect, it } from 'vitest'\nimport { convert } from './rates'\n\nit('rounds to the cent', () => {\n  expect(convert(10, 1.23456)).toBe(12.35)\n})\n",
         'src/index.ts': "export * from './rates'\n",
         'README.md': '# Rates\n\nCurrency conversion for the expenses tool.\n',
+        'docs/rounding.md': '# Rounding\n\nEvery conversion rounds **to the cent**, half away from zero:\n\n| Amount | Rate | Converted |\n| --- | --- | --- |\n| 10 | 1.23456 | 12.35 |\n| 3 | 0.3333 | 1.00 |\n\nThe test in `src/rates.test.ts` holds it there.\n',
+        'docs/rounding.pdf': ROUNDING,
         'package.json': '{\n  "name": "rates",\n  "type": "module"\n}\n',
       },
-      changed: ['src/rates.ts', 'src/rates.test.ts'],
+      changed: ['src/rates.ts', 'src/rates.test.ts', 'docs/rounding.md', 'docs/rounding.pdf'],
       commits: [
         { message: 'Round conversions to the cent', minutesAgo: 3 },
         { message: 'Add a test for rounding', minutesAgo: 5 },
       ],
     },
   },
+  blobs: { [ROUNDING.oid]: ROUNDING_PDF },
+  script: [],
+}
+
+const JOKES_BASE = 'b000000000000000000000000000000000000053'
+const jokesCheckout = call(
+  'createWorktree',
+  { title: 'Jokes', bindingName: 'JOKES', commitId: JOKES_BASE },
+  { output: { worktreeId: 53, baseCommit: JOKES_BASE } },
+)
+
+const worktreePending: Scenario = {
+  id: 'worktree-pending',
+  title: 'Jokes, not kept yet',
+  description:
+    'The agent made a new worktree and wrote a Markdown file, a picture and a PDF in it, which wait to be kept. ' +
+    'Its card opens the worktree beside the chat, showing the files as the chat has them: the picture and the PDF as what they are.',
+  history: history([
+    user('Make a markdown file in a worktree with a joke.'),
+    agent({ toolCalls: [jokesCheckout] }),
+    changes({ author: AGENT, change: { 53: [
+      ['joke.md', { set: '# A joke\n\n**Why don’t scientists trust atoms?** Because they make up everything.\n' }],
+      ['smiley.png', { setBytes: SMILEY }],
+      ['hello.pdf', { set: HELLO_PDF_TEXT }],
+    ] } }),
+    agent({ text: 'I made a Markdown file with a joke in it, a smiley and a PDF to go with it, in the Jokes worktree.' }),
+  ]),
+  worktrees: {
+    53: { title: 'Jokes', files: {}, changed: [], commits: [] },
+  },
+  blobs: { [SMILEY.oid]: SMILEY_PNG },
   script: [],
 }
 
@@ -1422,6 +1456,7 @@ export const SCENARIOS: Scenario[] = [
   resourceCards,
   gadgetAsks,
   worktree,
+  worktreePending,
   errors,
   outOfCredits,
   storageFull,

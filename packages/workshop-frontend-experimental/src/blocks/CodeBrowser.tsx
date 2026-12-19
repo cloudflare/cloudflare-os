@@ -15,6 +15,7 @@ import { changeLabel, CodeChangeList, CodeFileTree, editLabel, type CodeFileEdit
 import { CodeFileStrip } from './CodeFileStrip'
 import { CodeIconButton } from './CodeIconButton'
 import { CodeQuickOpen } from './CodeQuickOpen'
+import { FileView, type FileShown } from './FileView'
 
 // The editor and its languages load the first time code is shown: they are most of what it weighs.
 const CodeEditor = lazy(() => import('@/components/CodeEditor').then((module) => ({ default: module.CodeEditor })))
@@ -86,7 +87,9 @@ export type CodeBrowserProps = {
   file:
     | { status: 'loading' }
     | { status: 'text'; text: string }
-    /** It has no text to show, and why. */
+    /** It is not text, so it is shown as what it is: a picture, a PDF, a document; its size in `details`. */
+    | { status: 'preview'; preview: FileShown; details: string; onDownload: () => void }
+    /** It has nothing to show, and why. */
     | { status: 'other'; message: string }
     | { status: 'failed'; message: string }
   /**
@@ -231,7 +234,8 @@ const DraftStatus = ({ editing, note }: { editing: CodeBrowserDraft & { blocked?
  *
  * Its history goes back through each time the code was kept; choosing one lists only what changed
  * then, each file as the change to it, in one column or, where there is room, two. Markdown is
- * shown as it reads, with its source a click away. Where it is narrow, as beside a chat, the files
+ * shown as it reads, with its source a click away, and where it was changed its change one more
+ * (Preview, Code, Changes); one that was added is read, as its change would only be its source. Where it is narrow, as beside a chat, the files
  * are not a tree but a row of pills along the top of the code (`CodeFileStrip`).
  *
  * Where it can be edited (`editing`), the code is typed in and its files changed from the tree. As
@@ -261,14 +265,15 @@ export const CodeBrowser = ({
   const [status, setStatus] = useState<CodeEditorStatus>()
   const [copied, setCopied] = useState<'copied' | 'failed'>()
   const [source, setSource] = useState(false)
+  const comparing = history?.comparing
   // A file that changed is shown as its change, typed in or not, in one column, until it is asked
-  // for whole or in two, for as long as it is shown.
-  const [view, setView] = useState<{ path: string; whole: boolean; columns: 1 | 2 }>()
-  const viewed = view?.path === shown ? view : undefined
+  // for whole or in two, for as long as it is shown in that version.
+  const [view, setView] = useState<{ path: string; comparing?: string; whole: boolean; columns: 1 | 2 }>()
+  const viewed = view?.path === shown && view?.comparing === comparing ? view : undefined
   const whole = viewed?.whole ?? false
   const columns = viewed?.columns ?? 1
-  const setWhole = (next: boolean) => shown !== undefined && setView({ path: shown, whole: next, columns })
-  const setColumns = (next: 1 | 2) => shown !== undefined && setView({ path: shown, whole, columns: next })
+  const setWhole = (next: boolean) => shown !== undefined && setView({ path: shown, comparing, whole: next, columns })
+  const setColumns = (next: 1 | 2) => shown !== undefined && setView({ path: shown, comparing, whole, columns: next })
   const editor = useRef<CodeEditorHandle>(null)
   const root = useRef<HTMLDivElement>(null)
 
@@ -277,15 +282,22 @@ export const CodeBrowser = ({
     const timer = setTimeout(() => setCopied(undefined), SHOWN_FOR)
     return () => clearTimeout(timer)
   }, [copied])
-  // Each file starts as it reads; its source is a click away.
+  // Each file starts as it reads, in each version; its source is a click away.
   useEffect(() => {
     setSource(false)
-  }, [shown])
+  }, [shown, comparing])
 
-  const comparing = history?.comparing
   const commits = history?.commits.status === 'ready' ? history.commits.commits : []
   const compared = comparing ? commits.find(({ id }) => id === comparing) : undefined
-  const asDiff = (comparing !== undefined || !whole) && shownFile?.change !== undefined && before?.status === 'text' && file.status === 'text'
+  // Markdown is read, its source a click away, and its change one more where it was changed; one
+  // that was added has no change to show but its source.
+  const readable = language === 'markdown' && shownFile?.change !== 'removed'
+  // Its change is a choice only where what it was can be had.
+  const markdownChange = readable && shownFile?.change === 'modified' && before !== undefined
+  const wantsDiff = (readable ? markdownChange && !whole : comparing !== undefined || !whole) && shownFile?.change !== undefined
+  const asDiff = wantsDiff && before?.status === 'text' && file.status === 'text'
+  // A past version opens as its change, so it waits for what it was rather than showing it whole first.
+  const awaitsBefore = comparing !== undefined && wantsDiff && before?.status === 'loading'
   // What changed, apart from the rest, where it is not a past version that is compared.
   const changed = comparing === undefined ? list.filter(({ change }) => change !== undefined) : []
   const markdown = language === 'markdown' && !asDiff && file.status === 'text'
@@ -302,6 +314,7 @@ export const CodeBrowser = ({
 
   const copy = (text: string) => navigator.clipboard.writeText(text).then(() => setCopied('copied'), () => setCopied('failed'))
   const download = () => {
+    if (file.status === 'preview') return file.onDownload()
     if (file.status !== 'text' || !name) return
     const url = URL.createObjectURL(new Blob([file.text], { type: 'text/plain' }))
     const link = Object.assign(document.createElement('a'), { href: url, download: name })
@@ -455,7 +468,7 @@ export const CodeBrowser = ({
             prefs.files && '@4xl:border-s @4xl:border-kumo-contrast/12',
           )}
         >
-          <header className="flex h-14 shrink-0 items-center gap-1 border-b border-kumo-line ps-2 pe-2">
+          <header className="flex shrink-0 flex-wrap items-center gap-x-1 border-b border-kumo-line ps-2 pe-2">
             {/* Where the tree is beside the code, the way to put it away. */}
             <span className="hidden @4xl:inline">
               <Button
@@ -468,7 +481,7 @@ export const CodeBrowser = ({
                 className="text-kumo-subtle"
               />
             </span>
-            <h3 className="flex min-w-0 flex-1 items-center gap-2 ps-1 text-(length:--control-text) leading-5">
+            <h3 className="flex h-14 min-w-0 flex-1 items-center gap-2 ps-1 text-(length:--control-text) leading-5">
               {shown ? (
                 <button
                   type="button"
@@ -494,8 +507,23 @@ export const CodeBrowser = ({
                 </span>
               )}
             </h3>
-            {markdown && (
-              <Segmented label="Show it" value={source ? 'code' : 'preview'} options={[{ value: 'preview', label: 'Preview' }, { value: 'code', label: 'Code' }]} onChange={(value) => setSource(value === 'code')} />
+            {/* Narrow, on a row of its own, so the file's name and its menu still fit beside each other. */}
+            {readable && file.status === 'text' && (
+              <div className="order-last flex w-full pb-3 ps-1 @md:order-none @md:w-auto @md:p-0">
+                <Segmented
+                  label="Show it"
+                  value={asDiff ? 'changes' : source ? 'code' : 'preview'}
+                  options={[
+                    { value: 'preview', label: 'Preview' },
+                    { value: 'code', label: 'Code' },
+                    ...(markdownChange ? [{ value: 'changes' as const, label: 'Changes' }] : []),
+                  ]}
+                  onChange={(value) => {
+                    setWhole(value !== 'changes')
+                    setSource(value === 'code')
+                  }}
+                />
+              </div>
             )}
             {asDiff && (
               <span className="hidden @3xl:flex">
@@ -552,7 +580,7 @@ export const CodeBrowser = ({
                 <span className="min-w-0 flex-1">Go to line</span>
                 <span className="text-sm text-kumo-subtle">⌃G</span>
               </DropdownMenu.Item>
-              {comparing === undefined && shownFile?.change !== undefined && shownFile.change !== 'removed' && (
+              {comparing === undefined && shownFile?.change !== undefined && shownFile.change !== 'removed' && !readable && file.status === 'text' && (
                 <DropdownMenu.Item icon={GitCompareIcon} onSelect={() => setWhole(!whole)}>
                   <span className="min-w-0 flex-1">Show the change</span>
                   {!whole && <Tick02Icon aria-label="On" weight="bold" className="size-4" />}
@@ -565,12 +593,12 @@ export const CodeBrowser = ({
                   {lines ? (lines.from === lines.to ? `Copy link to line ${lines.from}` : `Copy link to lines ${lines.from}–${lines.to}`) : 'Copy link to file'}
                 </DropdownMenu.Item>
               )}
-              <DropdownMenu.Item icon={Download01Icon} disabled={file.status !== 'text'} onSelect={download}>Download</DropdownMenu.Item>
+              <DropdownMenu.Item icon={Download01Icon} disabled={file.status !== 'text' && file.status !== 'preview'} onSelect={download}>Download</DropdownMenu.Item>
             </DropdownMenu>
           </header>
 
           <div className="relative min-h-0 flex-1">
-            {file.status === 'text' && (asDiff || !comparing || before === undefined) ? (
+            {file.status === 'text' && !awaitsBefore ? (
               showMarkdown ? (
                 <div key={shown} className="appears h-full overflow-y-auto">
                   <div className="mx-auto max-w-3xl px-8 py-7 text-base text-kumo-default">
@@ -599,6 +627,10 @@ export const CodeBrowser = ({
                   />
                 </Suspense>
               )
+            ) : file.status === 'preview' ? (
+              <div key={shown} className="flex h-full flex-col">
+                <FileView name={name} details={file.details} onDownload={file.onDownload} {...file.preview} />
+              </div>
             ) : file.status === 'other' ? (
               <Notice>{file.message}</Notice>
             ) : file.status === 'failed' ? (
@@ -620,6 +652,7 @@ export const CodeBrowser = ({
             <span className="ms-auto flex min-w-0 items-center gap-3">
               {file.status === 'text' && language && <span className={cn('hidden shrink-0', !drafting && '@md:inline')}>{CODE_LANGUAGE_NAMES[language]}</span>}
               {file.status === 'text' && status && !showMarkdown && <span className={cn('hidden shrink-0 tabular-nums', !drafting && '@sm:inline')}>{plural(status.lines, 'line')}</span>}
+              {file.status === 'preview' && <span className={cn('hidden shrink-0 tabular-nums', !drafting && '@sm:inline')}>{file.details}</span>}
               {draft ? <DraftStatus editing={draft} note={note} /> : live ? <LiveStatus editing={live} note={note} /> : note && !comparing && <span className="truncate">{note}</span>}
             </span>
           </footer>

@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from 'react'
 import { createFileRoute, useNavigate, useRouter, useRouterState } from '@tanstack/react-router'
 import { outputPage, spotFor, validateAsideParam } from '@/aside/asideItems'
 import { rememberShown } from '@/aside/lastShown'
+import { ChatLibraryPicker } from '@/aside/ChatLibraryPicker'
 import { carryAside } from '@/aside/useAsideNavigation'
 import { ChatHeader } from '@/blocks/ChatHeader'
 import { shortcutKey, type StartShortcutChoice, type StartShortcutsProps } from '@/blocks/StartShortcuts'
@@ -299,6 +300,7 @@ function Home() {
       // said to its admins where main's home page said it.
       header={chosen ? chatHeader : <UpdateNotice onOpen={() => navigate({ to: '/settings', search: { section: 'admin-updates' } })} />}
       sendingHeader={chatHeader}
+      headerEnd={chosen && <ChatLibraryPicker workspaceId={chosen.id} />}
       greeting={greeting(user.name, about)}
       workspaceHero={chosen && {
         id: chosen.id,

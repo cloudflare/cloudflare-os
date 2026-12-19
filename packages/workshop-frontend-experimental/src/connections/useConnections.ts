@@ -2,13 +2,18 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { GatekeeperVendorInfo } from '@gadgets/workshop-shared/api'
 import { useApi } from '@/rpc/ApiContext'
 import { ConnectedAccounts } from './ConnectedAccounts'
-import { connectionsOf, unreachableServices, type ConnectedAccount, type Connection } from './connectionList'
+import { connectionsOf, offeredServices, unreachableServices, type ConnectedAccount, type Connection } from './connectionList'
 
 export type ConnectionsState =
   | { status: 'loading' }
   | {
       status: 'ready'
       connections: Connection[]
+      /**
+       * Every service on offer (`offeredServices`), those `connections` does not list among them,
+       * such as one the deployment adds for everyone, which an agent can still create something in.
+       */
+      services: GatekeeperVendorInfo[]
       /** The services that could not be asked what they offer, by name, which are not listed. */
       unreachable: string[]
       /**
@@ -87,7 +92,7 @@ export const useConnections = (): {
   // What was read stays up when reading it again fails, as over a connection that then drops.
   // The same until what it is read from changes, for whoever is drawn again far more often, as a chat is.
   const state = useMemo((): ConnectionsState => {
-    if (vendors && accounts) return { status: 'ready', connections: connectionsOf({ vendors, addable, accounts }), unreachable: unreachableServices(vendors), complete: addableAsked }
+    if (vendors && accounts) return { status: 'ready', connections: connectionsOf({ vendors, addable, accounts }), services: offeredServices({ vendors, addable }), unreachable: unreachableServices(vendors), complete: addableAsked }
     if (problem === undefined) return { status: 'loading' }
     const retry = () => {
       setProblem(undefined)
