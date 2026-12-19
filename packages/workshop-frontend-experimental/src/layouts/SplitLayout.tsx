@@ -307,6 +307,16 @@ export const SplitLayout = ({
     onCloseAside?.()
   }
 
+  // Coming, it keeps to its limits, which the share it was left at, in a window that was wider, may
+  // be outside of: as wide as what is in it is laid out at (`settledWidth`), so it is never laid out
+  // again once open. The share it was left at is still the one kept.
+  const keepWithin = useEffectEvent(() => {
+    if (reopensAt.current === undefined) share.jump(within(share.get()))
+  })
+  useLayoutEffect(() => {
+    if (shown) keepWithin()
+  }, [shown])
+
   // Back before it had gone.
   useEffect(() => {
     if (!shown || reopensAt.current === undefined) return

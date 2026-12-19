@@ -117,3 +117,16 @@ it('shows a file that is not text as what it is, even as a change, and saves it 
   await userEvent.click(download)
   expect(onDownload).toHaveBeenCalledOnce()
 })
+
+it('keeps its menu in reach as narrow as a pane can be, with Markdown’s change to choose', async () => {
+  container.style.width = '320px'
+  render('modified', { history: { commits: { status: 'ready', commits: [] }, onCompare: () => {} } })
+  await vi.waitFor(() => expect(chosen()).toBe('Changes'))
+  const header = container.querySelector('header')!.getBoundingClientRect()
+  const beyond = [...container.querySelectorAll('header button')]
+    .filter((button) => button.getBoundingClientRect().right > header.right)
+    .map((button) => button.getAttribute('aria-label') ?? button.textContent)
+  expect(beyond).toEqual([])
+  // And the file's name is still there to read.
+  expect(container.querySelector('h3 button')!.getBoundingClientRect().width).toBeGreaterThan(48)
+})

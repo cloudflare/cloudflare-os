@@ -120,10 +120,13 @@ describe('SplitLayout, with something beside the page', () => {
     expect(shown(container).parentElement!.style.width).not.toMatch(/px/)
   })
 
-  it('lays it out at the width it will have while it opens, and lets it follow its card once open', async () => {
-    await page.viewport(1200, 600)
+  it.each([
+    ['its share', 1200, undefined],
+    ['a share it was left at in a wider window, kept to its limits in this one', 1000, 0.8],
+  ])('lays it out at the width it will have while it opens, and lets it follow its card once open: %s', async (_, viewport, initialAsideShare) => {
+    await page.viewport(viewport, 600)
     const container = frame()
-    root!.render(<SplitLayout>The page</SplitLayout>)
+    root!.render(<SplitLayout initialAsideShare={initialAsideShare}>The page</SplitLayout>)
     await vi.waitFor(() => expect(container.querySelector('main')).not.toBeNull())
     // Each width it is given, however soon it opens.
     const widths: string[] = []
@@ -132,8 +135,9 @@ describe('SplitLayout, with something beside the page', () => {
       if (content) widths.push(content.style.width)
     })
     watching.observe(container, { subtree: true, childList: true, attributes: true, attributeFilter: ['style'] })
-    root!.render(<SplitLayout aside={<div data-beside>Beside</div>}>The page</SplitLayout>)
-    await vi.waitFor(() => expect(widths.at(-1)).not.toMatch(/px/))
+    root!.render(<SplitLayout initialAsideShare={initialAsideShare} aside={<div data-beside>Beside</div>}>The page</SplitLayout>)
+    // However slowly it opens, with others running.
+    await vi.waitFor(() => expect(widths.at(-1)).not.toMatch(/px/), { timeout: 5000 })
     watching.disconnect()
     const opening = widths.find((width) => width.endsWith('px'))
     expect(opening).toBeDefined()

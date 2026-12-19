@@ -2510,6 +2510,8 @@ of tabs along its top (`CodeFileStrip`, with Go to file before them, New file af
 file's menu inside its tab, which `CodeFileMenu` shares with the tree; a new file is a tab at once,
 after the others, with its name typed in it until Enter, and a file is renamed in its own tab; the
 tree does the same in a row at the end of its folder, both by `useCodeNaming` and `CodeNameField`).
+Under 28rem, Markdown's choice of Preview, Code or Changes takes a row of its own under the file's
+name, so the name and the file's menu still fit.
 The code is not a card on the surface it is on: a line (`kumo-contrast` at 12%, stronger than the
 hairline, so that the files read as apart from it) sets it off from the files: under the tabs where
 they are along its top, and beside it where they are the tree, never both. Its controls are the
@@ -2590,10 +2592,12 @@ plain-text PDF wait to be kept, and the `output` scenario's gadget has a history
 
 A file of any code that is not text (a `blob` at a commit, a chat's `setBytes`) is shown as what it
 is, as a file sent in a chat is: its blob read whole (`codeReads.readCodeBytes`, kept by its id for
-the last few up to 8 MB each; one over 32 MB is not read, only offered to download as it streams) and shown by the same rules and drawing (`gadgets/useCodeFile` over
+the last few up to 8 MB each; one over 32 MB is not read, only offered to download as it streams,
+saying why where that fails) and shown by the same rules and drawing (`gadgets/useCodeFile` over
 `useShownBytes`, `FileView` in `CodeBrowser`), a picture as a picture and a PDF as its pages, its
 size in the status line, and anything that can't be shown offered as a download. A PDF written all
-in plain characters, which comes as text, is shown as its pages all the same. It is never shown as a
+in plain characters, which comes as text, is shown as its pages all the same, and text over a
+megabyte, kept or not, as text sent in a chat is: only its beginning. It is never shown as a
 change, only as it is now.
 
 A file is shown as what it is (`aside/filePreview.ts`, tested; `FileView` draws each kind): an

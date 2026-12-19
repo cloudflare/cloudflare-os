@@ -62,7 +62,7 @@ export const readCodeBytes = (open: Open, { oid, byteLength }: BytesRef): Promis
 /** Saves a file of the code to the device as it streams, without holding it whole where the browser can. */
 export const saveCodeBytes = (open: Open, { oid }: BytesRef, name: string) => {
   const overseer = open()
-  void saveStream(() => overseer.readBlob(oid), name).finally(() => overseer[Symbol.dispose]())
+  return saveStream(() => overseer.readBlob(oid), name).finally(() => overseer[Symbol.dispose]())
 }
 
 /** The commits from `head` back, newest first, up to `depth`. */

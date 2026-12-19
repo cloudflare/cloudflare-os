@@ -468,7 +468,7 @@ export const CodeBrowser = ({
             prefs.files && '@4xl:border-s @4xl:border-kumo-contrast/12',
           )}
         >
-          <header className="flex h-14 shrink-0 items-center gap-1 border-b border-kumo-line ps-2 pe-2">
+          <header className="flex shrink-0 flex-wrap items-center gap-x-1 border-b border-kumo-line ps-2 pe-2">
             {/* Where the tree is beside the code, the way to put it away. */}
             <span className="hidden @4xl:inline">
               <Button
@@ -481,7 +481,7 @@ export const CodeBrowser = ({
                 className="text-kumo-subtle"
               />
             </span>
-            <h3 className="flex min-w-0 flex-1 items-center gap-2 ps-1 text-(length:--control-text) leading-5">
+            <h3 className="flex h-14 min-w-0 flex-1 items-center gap-2 ps-1 text-(length:--control-text) leading-5">
               {shown ? (
                 <button
                   type="button"
@@ -507,20 +507,23 @@ export const CodeBrowser = ({
                 </span>
               )}
             </h3>
+            {/* Narrow, on a row of its own, so the file's name and its menu still fit beside each other. */}
             {readable && file.status === 'text' && (
-              <Segmented
-                label="Show it"
-                value={asDiff ? 'changes' : source ? 'code' : 'preview'}
-                options={[
-                  { value: 'preview', label: 'Preview' },
-                  { value: 'code', label: 'Code' },
-                  ...(markdownChange ? [{ value: 'changes' as const, label: 'Changes' }] : []),
-                ]}
-                onChange={(value) => {
-                  setWhole(value !== 'changes')
-                  setSource(value === 'code')
-                }}
-              />
+              <div className="order-last flex w-full pb-3 ps-1 @md:order-none @md:w-auto @md:p-0">
+                <Segmented
+                  label="Show it"
+                  value={asDiff ? 'changes' : source ? 'code' : 'preview'}
+                  options={[
+                    { value: 'preview', label: 'Preview' },
+                    { value: 'code', label: 'Code' },
+                    ...(markdownChange ? [{ value: 'changes' as const, label: 'Changes' }] : []),
+                  ]}
+                  onChange={(value) => {
+                    setWhole(value !== 'changes')
+                    setSource(value === 'code')
+                  }}
+                />
+              </div>
             )}
             {asDiff && (
               <span className="hidden @3xl:flex">
