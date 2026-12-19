@@ -502,6 +502,42 @@ export interface Api extends Base {
     expect(shapes.Named).toMatchObject({ propertyDocs: { alias: { doc: "Base alias." } } });
   });
 
+  test("an @inheritDoc in a block that defines a type still takes the base's docs", () => {
+    const { shapes } = extract(`interface Base {
+  /** The base token. @secret */
+  token: string;
+  /** The base key. @secret */
+  key: string;
+  /** The base id. @secret */
+  id: string;
+}
+export interface Config extends Base {
+  /** @typedef {string} Label @inheritDoc */
+  token: string;
+  /** @typedef {string} Other */
+  key: string;
+  /** @typedef {string} Ix @inheritDoc Its own. */
+  id: string;
+}
+export interface Config {
+  /** @since 1 */
+  token: string;
+  /** @since 2 */
+  key: string;
+  /** Own id. @since 3 */
+  id: string;
+}
+export interface Api { config(): Config; }
+`);
+    // As tsc's language service gives each: the block's tags and text are the type's, its marker the
+    // member's.
+    expect((shapes.Config as { propertyDocs: unknown }).propertyDocs).toEqual({
+      token: { doc: "The base token.\n@secret\n@since 1", tags: { secret: "", since: "1" } },
+      key: { doc: "The base key.\n@since 2", tags: { since: "2" } },
+      id: { doc: "The base id.\nOwn id.\n@secret\n@since 3", tags: { secret: "", since: "3" } },
+    });
+  });
+
   test("an accessor's tags are its own declarations', less a block that defines a type and documents no parameter", () => {
     const { shapes } = extract(`interface Base {
   /** @typedef {string} Alias */

@@ -1097,7 +1097,7 @@ class Facts {
    * none, and docs that leave it out hold only on this path: they name it in `cut`.
    */
   *#inherit(symbol: Symbol, declarations: readonly (Node | undefined)[], own: SymbolDocs, path: ReadonlySet<number>): APIRequestGenerator<PathDocs> {
-    const inheritDoc = own.tags.some((tag) => INHERIT_DOC.has(tag.name));
+    const inheritDoc = declarations.some((declaration) => declaration && hasInheritDoc(declaration));
     const inheritComment = !own.comment || inheritDoc;
     const inheritTags = own.tags.length === 0 || inheritDoc;
     if (!inheritComment && !inheritTags) return { docs: own, cut: NONE };
@@ -1198,6 +1198,14 @@ function ownComments(declaration: Node): JSDocComment[][] {
     const inheritDoc = doc.tags?.find((tag) => INHERIT_DOC.has(tag.tagName.text));
     return [...doc.comment, ...inheritDoc?.comment ?? []];
   });
+}
+
+/**
+ * Whether a declaration is tagged `@inheritDoc`, in any of its blocks: one that {@link definesType
+ * defines a type} too, whose tags are not the declaration's, still asks for its base's docs.
+ */
+function hasInheritDoc(declaration: Node): boolean {
+  return getJSDocTags(declaration).some((tag) => INHERIT_DOC.has(tag.tagName.text));
 }
 
 /**
