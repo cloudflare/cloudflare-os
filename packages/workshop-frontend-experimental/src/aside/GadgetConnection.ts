@@ -199,6 +199,7 @@ class ChatListener extends RpcTarget implements AiChatSubscriber {
   streamGeneration() {}
   message() {}
   stream() {}
+  bindings() {}
   deleted() {}
 }
 

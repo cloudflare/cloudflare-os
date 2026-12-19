@@ -295,6 +295,7 @@ class ChangeRecorder extends RpcTarget implements AiChatSubscriber {
     this.changes.set(chatId, [...this.changes.get(chatId) ?? [], change]);
   }
   stream(): void {}
+  bindings(): void {}
 }
 
 class ActionsRecorder extends RpcTarget implements ActionsSubscriber {
