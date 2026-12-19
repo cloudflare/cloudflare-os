@@ -462,6 +462,31 @@ export declare class Api implements Contract { status(): string }
     expect(declaredTwice.services.Api!.methods.map((method) => [method.name, method.doc])).toEqual([["status", ""]]);
   });
 
+  test("a destructured parameter takes the @param tag at its position", () => {
+    const { services } = extract(`export interface Api {
+  /**
+   * @param options The options to open with.
+   * @param mode How.
+   */
+  open({ key }: { key: string }, [mode]: [string]): void;
+  /**
+   * @param first One.
+   * @param second.inner Nested.
+   * @param third Three.
+   */
+  pair(first: string, { b }: { b: string }, third: string): void;
+  /** @param a Only. */
+  many(a: string, { c }: { c: string }): void;
+}
+`);
+    expect(Object.fromEntries(services.Api!.methods.map((method) => [method.name, method.params.map((param) => param.doc)]))).toEqual({
+      many: ["Only.", ""],
+      open: ["The options to open with.", "How."],
+      // Each `@param` tag counts, a nested one too, as in tsc's language service.
+      pair: ["One.", "Nested.", "Three."],
+    });
+  });
+
   test("a variable's inline type takes the variable statement's docs, when it declares the type's variable first", () => {
     const { services } = extract(`/** Earlier. */
 /** The status capability. */

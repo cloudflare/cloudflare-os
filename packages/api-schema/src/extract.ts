@@ -21,7 +21,7 @@ import { serverFS } from "typescript/fs";
 import {
   canHaveModifiers, isArrayLiteralExpression, isClassLikeDeclaration, isConstructorDeclaration, isIdentifier,
   isInterfaceDeclaration, isJSDocParameterTag, isJSDocText, isNewExpression, isNumericLiteral, isParameterDeclaration,
-  isVariableDeclaration, isVariableStatement, type JSDocComment, type Node, type NodeArray,
+  isSignatureDeclaration, isVariableDeclaration, isVariableStatement, type JSDocComment, type Node, type NodeArray,
   type NumericLiteral, SyntaxKind,
 } from "typescript/ast";
 import {
@@ -1130,8 +1130,9 @@ function commentOf(declarations: readonly (Node | undefined)[]): string {
 }
 
 /**
- * A declaration's JSDoc comments, a parameter's own and its `@param` tags' in its signature's JSDoc.
- * Only the last JSDoc block before a node documents it, as the checker reads it.
+ * A declaration's JSDoc comments, a parameter's own and its `@param` tags' in its signature's JSDoc:
+ * those naming it, or for a destructured one, the one at its position. Only the last JSDoc block
+ * before a node documents it, as the checker reads it.
  */
 function ownComments(declaration: Node): NodeArray<JSDocComment>[] {
   const comments: NodeArray<JSDocComment>[] = [];
@@ -1139,11 +1140,14 @@ function ownComments(declaration: Node): NodeArray<JSDocComment>[] {
     const own = node.jsDoc?.at(-1)?.comment;
     if (own) comments.push(own);
   }
-  if (!isParameterDeclaration(declaration) || !isIdentifier(declaration.name)) return comments;
-  const name = declaration.name.text;
-  for (const tag of declaration.parent.jsDoc?.at(-1)?.tags ?? []) {
-    if (isJSDocParameterTag(tag) && tag.comment && isIdentifier(tag.name) && tag.name.text === name) comments.push(tag.comment);
-  }
+  const signature = declaration.parent as Node | undefined;
+  if (!isParameterDeclaration(declaration) || !signature || !isSignatureDeclaration(signature)) return comments;
+  const tags = documentingNodes(signature).flatMap((node) => [...node.jsDoc?.at(-1)?.tags ?? []]).filter(isJSDocParameterTag);
+  const { name } = declaration;
+  const named = isIdentifier(name)
+    ? tags.filter((tag) => isIdentifier(tag.name) && tag.name.text === name.text)
+    : tags.slice(signature.parameters.indexOf(declaration)).slice(0, 1);
+  for (const tag of named) if (tag.comment) comments.push(tag.comment);
   return comments;
 }
 
