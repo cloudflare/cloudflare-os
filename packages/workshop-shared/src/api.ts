@@ -6723,6 +6723,19 @@ export interface Overseer extends RpcTarget {
   listAgentSpawners(chatId?: number): Promise<AgentSpawnerInfo[]>;
 
   /**
+   * List the workpieces a chat's agent env binds (see ChatBinding): the gadgets, worktrees and
+   * connections the chat was handed, then those it brought in itself. A chat that has not run
+   * yet, or with no `chatId` a new chat, lists what it would start with. Empty if no chat has
+   * that id. Not available in use-only sessions.
+   *
+   * Fetch it alongside `getChatHistory()`; a chat's changes arrive through
+   * `AiChatSubscriber.bindings()`. What a chat would start with is not pushed as the workspace
+   * changes, and neither is what a started chat takes in from the workspace (such as a service
+   * turned on for every chat) until its next turn takes it in.
+   */
+  listChatBindings(chatId?: number): Promise<ChatBinding[]>;
+
+  /**
    * Fetch one page of action history, newest first by id (creation order). "all" (the default)
    * pages every record and a record type pages that type — pending records included, each at its
    * creation position; `filter: "pending"` pages only the currently-pending records — the query
@@ -9323,6 +9336,13 @@ export interface AiChatSubscriber {
 
   /** Delivers one provisional streaming event. Clients may ignore event types they don't support. */
   stream(chatId: number, event: AiChatStreamEvent): void;
+
+  /**
+   * The workpieces chat `chatId`'s agent env binds changed (see `Overseer.listChatBindings()`):
+   * the chat brought one in, or took in what it was handed at the start of a turn. Sent once
+   * per change, whole.
+   */
+  bindings(chatId: number, bindings: ChatBinding[]): void;
 }
 
 /**
@@ -9663,6 +9683,31 @@ export type GadgetBindingInfo = {
    * is deleted if those changes are reverted.
    */
   chatId?: number;
+};
+
+/**
+ * A workpiece a chat's agent env binds, as `Overseer.listChatBindings()` and
+ * `AiChatSubscriber.bindings()` give it. It is what the env holds, not a description of the
+ * workpiece, which may since have been deleted: a client shows it only while the workspace still
+ * lists it, with what the workspace says of it.
+ */
+export type ChatBinding = {
+  /**
+   * The name it is bound under in the agent's executeCode `env`, the first where it has several.
+   * Absent for an always-available (ambient) resource a chat not run yet will take in, which its
+   * first turn names.
+   */
+  name?: string;
+
+  /** The workpiece: a gadget, a worktree or a connection. */
+  target: WorkpieceId;
+
+  /**
+   * Whether the chat was handed it -- the workspace's default bindings or its spawner's, and the
+   * ambient resources -- rather than bringing it in itself: pasted into or pointed at by a
+   * message, created, or connected on request. A chat's scratch worktree is its own.
+   */
+  inherited: boolean;
 };
 
 /**

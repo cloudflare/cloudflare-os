@@ -47,6 +47,7 @@ class ChatMetadataRecorder extends RpcTarget implements AiChatSubscriber {
   message(): void {}
   changeApplied(): void {}
   stream(): void {}
+  bindings(): void {}
 }
 
 /** The client.js edit from `before` to `after` in gadget `gadgetId`. */

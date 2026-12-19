@@ -5,6 +5,7 @@ import { applyCodeChange, codeChangeSerializedSize, isGitlinkRef, MAX_CODE_CHANG
   type FileChange } from '@gadgets/workshop-shared/code-change';
 import { PDF_MIME_TYPE, modelApiSupportsPdfAttachments } from './chat-attachment-pdf';
 import { snapshotChatEmbeds } from './chat-embeds';
+import { ChatEnv } from './chat-env';
 import type { ChatEmbeds } from '@gadgets/workshop-shared/api';
 import { canInlineChatAttachmentImage, decodeChatAttachmentText, isAllowedChatAttachmentImageMimeType, MAX_INLINE_ATTACHMENT_BYTES, MAX_INLINE_ATTACHMENTS, MAX_INLINE_ATTACHMENTS_TOTAL_BYTES, MAX_INLINE_MESSAGE_BYTES, MAX_INLINE_REPLAY_BYTES } from './chat-attachment-validation';
 import { AgentCatalog } from '@gadgets/workshop-shared/gatekeeper';
@@ -2026,18 +2027,14 @@ async function runAgentPass(
     }
   };
 
-  // The chat's binding map: what each name in the agent's executeCode `env` resolves to. Starts
-  // from the seed layer (see AgentHooks.prepareChatBindings) and accumulates chat-local entries
-  // during history replay (pasted resources, accepted connections, created gadgets, agent
-  // callbacks) and live tool calls (createGadget). Names are never rebound, so resolution is
-  // replay-deterministic. Iteration order is insertion order; the first name inserted for a
-  // target wins reverse lookups (see chatNameFor).
-  let chatBindings = new Map<string, ChatBindingEntry>(checkpoint?.chatBindings ?? []);
-
-  // Names claimed in the chat's scope by connection requests that are still pending: the name is
-  // reserved from request time (so nothing else takes it before acceptance) but doesn't resolve
-  // to anything yet. A denied request releases its name (log-derived, so replay agrees).
-  let claimedNames = new Set<string>();
+  // The chat's env (see ChatEnv): what each name in the agent's executeCode `env` resolves to,
+  // and the names pending connection requests claim. Starts from the seed layer (see
+  // AgentHooks.prepareChatBindings), takes in what each message introduces as history replays,
+  // and live tool calls (createGadget) add to it. Iteration order is insertion order; the first
+  // name inserted for a target wins reverse lookups (see chatNameFor).
+  let env = new ChatEnv(checkpoint?.chatBindings);
+  let chatBindings = env.bindings;
+  let claimedNames = env.claimed;
 
   // Whether a name is unavailable for a new chat binding. GIT_BINDING_NAME counts as in scope
   // because the automatic env.GIT occupies it; only new bindings are refused -- a chat binding
@@ -2046,12 +2043,7 @@ async function runAgentPass(
       name === GIT_BINDING_NAME || chatBindings.has(name) || claimedNames.has(name);
 
   // Reverse lookup: the chat env name for a workpiece, if the agent holds one.
-  let chatNameFor = (id: WorkpieceId): string | undefined => {
-    for (let [name, entry] of chatBindings) {
-      if (entry.type === "workpiece" && entry.id === id) return name;
-    }
-    return undefined;
-  };
+  let chatNameFor = (id: WorkpieceId): string | undefined => env.nameOf(id);
   // The `<user-focus>` block ending a user message, "" when it carries no focus.
   let focusBlock = (focus: StampedMessageFocus | undefined) =>
       focus ? formatUserFocus(focus, chatNameFor(focus.gadgetId)) : "";
@@ -2436,11 +2428,7 @@ async function runAgentPass(
   // the prompt doesn't list (see below), so the prompt content derived from it stays in the
   // cacheable prefix; chat-local bindings accumulate on top during replay.
   let seedBindings = await hooks.prepareChatBindings(chatId, chatMessages);
-  for (let seed of seedBindings) {
-    if (!chatBindings.has(seed.name)) {
-      chatBindings.set(seed.name, {type: "workpiece", id: seed.target});
-    }
-  }
+  for (let seed of seedBindings) env.bind(seed.name, {type: "workpiece", id: seed.target});
   // Read after prepareChatBindings, which seeds (and persists) the context on first use.
   let agentContext = hooks.getChatAgentContext(chatId);
 
@@ -2568,6 +2556,8 @@ async function runAgentPass(
   for (let [msgIndex, msg] of chatMessages.entries()) {
     let modelMessageStart = modelMessages.length;
     let msgTimestamp = msg.timestamp.getTime();
+    // What the message introduces enters the env before it is rendered, as its names are used there.
+    env.take(msg);
     switch (msg.type) {
       case "message": {
         let content = msg.message;
@@ -2581,15 +2571,11 @@ async function runAgentPass(
 
           // Rewrite the content to replace each pasted resource with `[<title>](env.<name>)`,
           // where <name> is the binding name stamped onto the message at the turn-start naming
-          // chokepoint (see prepareChatBindings). If the same workpiece already had a name in
-          // scope, the stamp reused it, so the map entry is a no-op.
+          // chokepoint (see prepareChatBindings), which the env took in above.
           let parts: string[] = [];
           let pos = 0;
           for (let capsule of srcCaps) {
             let name = capsule.bindingName;
-            if (name !== undefined && !chatBindings.has(name)) {
-              chatBindings.set(name, {type: "workpiece", id: capsule.gatekeeperId});
-            }
             parts.push(content.slice(pos, capsule.position));
             // A missing name should be impossible (the chokepoint stamps before replay), but
             // never let it break the whole turn: degrade to a plain title.
@@ -2600,11 +2586,6 @@ async function runAgentPass(
           }
           parts.push(content.slice(pos));
           content = parts.join("");
-        }
-        // What the message was focused on is bound as a pasted resource is, where the chat held
-        // no binding for it (see ChatMessageOptions.focus).
-        if (msg.focus?.bindingName !== undefined && !chatBindings.has(msg.focus.bindingName)) {
-          chatBindings.set(msg.focus.bindingName, {type: "workpiece", id: msg.focus.gadgetId});
         }
 
         // The step's persisted model-facing snapshot, if it has one (agent steps persisted since
@@ -2950,8 +2931,6 @@ async function runAgentPass(
                   if (toolCall.output === undefined) {
                     throw new Error("createGadget tool call in log is missing its result");
                   }
-                  chatBindings.set(toolCall.input.bindingName,
-                      {type: "workpiece", id: toolCall.output.gadgetId});
                   toolOutput = {text: jsonToolResultText(toolCall.output)};
                   break;
                 }
@@ -2964,8 +2943,6 @@ async function runAgentPass(
                   if (toolCall.output === undefined) {
                     throw new Error("createWorktree tool call in log is missing its result");
                   }
-                  chatBindings.set(toolCall.input.bindingName,
-                      {type: "workpiece", id: toolCall.output.worktreeId});
                   toolOutput = {text: jsonToolResultText(toolCall.output)};
                   break;
                 }
@@ -3017,8 +2994,6 @@ async function runAgentPass(
                     throw new Error(
                         "createExternalResource tool call in log is missing its result");
                   }
-                  chatBindings.set(toolCall.input.bindingName,
-                      {type: "workpiece", id: toolCall.output.gatekeeperId});
                   toolOutput = {text: jsonToolResultText(toolCall.output)};
                   break;
                 default:
@@ -3062,22 +3037,6 @@ async function runAgentPass(
       }
 
       case "changes": {
-        // User-created gadgets enter the chat's binding map (agent creations were already added
-        // by their createGadget tool-call replay; the has() check makes this a no-op for those).
-        for (let {gadgetId, bindingName} of msg.createdGadgets ?? []) {
-          if (!chatBindings.has(bindingName)) {
-            chatBindings.set(bindingName, {type: "workpiece", id: gadgetId});
-          }
-        }
-        // Likewise worktree creations (always agent-made, so normally a no-op after the
-        // createWorktree tool-call replay -- but a compaction boundary can swallow the call
-        // while this message survives).
-        for (let {worktreeId, bindingName} of msg.createdWorktrees ?? []) {
-          if (!chatBindings.has(bindingName)) {
-            chatBindings.set(bindingName, {type: "workpiece", id: worktreeId});
-          }
-        }
-
         // A migrated chat's conversion boundary acts as an epoch boundary that re-seeds at
         // (pin bases + this change): everything before it is text-only history whose code payloads
         // are unrecoverable (pre-conversion reads were elided above). The reset applies *even
@@ -3235,7 +3194,6 @@ async function runAgentPass(
               `A callback was received: \`self.${msg.methodName}()\`. ` +
               `Its arguments are no longer available.`;
         } else {
-          chatBindings.set(name, { type: "value", messageSequence: msg.sequence });
           let call = agentContext.spawnerTypes
               ? `The Gadget called \`${msg.methodName}()\` on your interface.`
               : `A callback was received: \`self.${msg.methodName}()\`.`;
@@ -3265,18 +3223,13 @@ async function runAgentPass(
         // isn't resumed (and the name is released), but the note is still surfaced here so the
         // agent sees the outcome the next time the user messages it.
         if (msg.state === "pending") {
-          if (msg.bindingName !== undefined) {
-            claimedNames.add(msg.bindingName);
-          }
+          // Its name is claimed (see ChatEnv.take); there is nothing to report.
         } else if (msg.state === "accepted") {
           if (msg.gatekeeperId !== undefined && msg.bindingName !== undefined) {
-            // The accepted resource enters the chat's env under the name recorded on the request
+            // The accepted resource entered the chat's env under the name recorded on the request
             // (chosen by the agent, or stamped lazily for requests made before agents named their
             // own).
             let name = msg.bindingName;
-            if (!chatBindings.has(name)) {
-              chatBindings.set(name, { type: "workpiece", id: msg.gatekeeperId });
-            }
             modelMessages.push({
               role: "user",
               content:

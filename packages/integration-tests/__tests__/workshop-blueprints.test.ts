@@ -170,6 +170,7 @@ class ChatRecorder extends RpcTarget implements AiChatSubscriber {
   message() {}
   changeApplied() {}
   stream() {}
+  bindings() {}
 }
 
 /** What the workspace tells one of its members of a committed gadget, as of now. */
