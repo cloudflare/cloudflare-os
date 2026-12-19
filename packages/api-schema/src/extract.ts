@@ -21,7 +21,7 @@ import { serverFS } from "typescript/fs";
 import {
   canHaveModifiers, isArrayLiteralExpression, isClassLikeDeclaration, isConstructorDeclaration, isIdentifier,
   isInterfaceDeclaration, isJSDocParameterTag, isJSDocText, isNewExpression, isNumericLiteral, isParameterDeclaration,
-  isVariableDeclaration, type JSDocComment, type Node, type NodeArray,
+  isVariableDeclaration, isVariableStatement, type JSDocComment, type Node, type NodeArray,
   type NumericLiteral, SyntaxKind,
 } from "typescript/ast";
 import {
@@ -1089,17 +1089,31 @@ function commentOf(declarations: readonly (Node | undefined)[]): string {
 
 /**
  * A declaration's JSDoc comments, a parameter's own and its `@param` tags' in its signature's JSDoc.
- * Only the last JSDoc block before a declaration documents it, as the checker reads it.
+ * Only the last JSDoc block before a node documents it, as the checker reads it.
  */
 function ownComments(declaration: Node): NodeArray<JSDocComment>[] {
-  const own = declaration.jsDoc?.at(-1)?.comment;
-  const comments = own ? [own] : [];
+  const comments: NodeArray<JSDocComment>[] = [];
+  for (const node of documentingNodes(declaration)) {
+    const own = node.jsDoc?.at(-1)?.comment;
+    if (own) comments.push(own);
+  }
   if (!isParameterDeclaration(declaration) || !isIdentifier(declaration.name)) return comments;
   const name = declaration.name.text;
   for (const tag of declaration.parent.jsDoc?.at(-1)?.tags ?? []) {
     if (isJSDocParameterTag(tag) && tag.comment && isIdentifier(tag.name) && tag.name.text === name) comments.push(tag.comment);
   }
   return comments;
+}
+
+/**
+ * The nodes whose JSDoc documents a declaration: the declaration, and the variable statement whose
+ * first variable it is, or is the type or value of.
+ */
+function documentingNodes(declaration: Node): Node[] {
+  const variable = isVariableDeclaration(declaration) ? declaration : declaration.parent as Node | undefined;
+  if (!variable || !isVariableDeclaration(variable)) return [declaration];
+  const statement = variable.parent.parent;
+  return isVariableStatement(statement) && statement.declarationList.declarations[0] === variable ? [declaration, statement] : [declaration];
 }
 
 /**

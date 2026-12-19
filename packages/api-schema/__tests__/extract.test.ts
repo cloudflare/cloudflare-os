@@ -431,6 +431,26 @@ export class Impl extends Root implements Base {
 interface Contract extends Api {}
 `);
     expect(services.Api!.methods.map((method) => [method.name, method.doc])).toEqual([["ping", ""], ["pong", "Mine."]]);
+    const declaredTwice = extract(`interface Contract extends Api { status(): string }
+export declare class Api implements Contract { status(): string }
+`);
+    expect(declaredTwice.services.Api!.methods.map((method) => [method.name, method.doc])).toEqual([["status", ""]]);
+  });
+
+  test("a variable's inline type takes the variable statement's docs, when it declares the type's variable first", () => {
+    const { services } = extract(`/** Earlier. */
+/** The status capability. */
+export declare const status: { getState(): string };
+/** The first. */
+export declare const first: { one(): void }, second: { two(): void };
+export interface Api { status(): typeof status; first(): typeof first; second(): typeof second; }
+`);
+    expect(Object.fromEntries(Object.entries(services).map(([name, service]) => [name, service.doc]))).toEqual({
+      Api: "",
+      "{ getState(): string; }": "The status capability.",
+      "{ one(): void; }": "The first.",
+      "{ two(): void; }": "",
+    });
   });
 
   test("a non-method member is a property, an optional method still a method", () => {
