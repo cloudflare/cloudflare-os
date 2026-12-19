@@ -100,7 +100,7 @@ export function extractSchemaAndSources(options: ExtractOptions): { schema: Sche
   if (!source) throw new Error(`${options.entry}: not found`);
   // A type the checker cannot resolve becomes `any`, which would quietly turn capabilities, streams
   // and whole interfaces into untyped values: a missing dependency install looks like that.
-  const diagnostics = preEmitDiagnostics(program);
+  const diagnostics = preEmitDiagnostics(api, program);
   if (diagnostics.length) {
     throw new Error(`${options.entry} does not type-check, so its types cannot be read (are its dependencies installed?):\n` +
       formatSome(diagnostics));
@@ -161,15 +161,20 @@ function compilerIn(directory: string): API {
   return lastCompiler.api;
 }
 
-/** What `tsc --noEmit` reports of a program: its options, then every file's syntax and types. */
-function preEmitDiagnostics(program: Program): readonly Diagnostic[] {
-  return [
-    ...program.getConfigFileParsingDiagnostics(),
-    ...program.getProgramDiagnostics(),
-    ...program.getSyntacticDiagnostics(),
-    ...program.getGlobalDiagnostics(),
-    ...program.getSemanticDiagnostics(),
-  ];
+/**
+ * What `tsc --noEmit` reports of a program, asked in one round trip: its options, every file's syntax
+ * and types, then the declarations it would emit, when its options emit them.
+ */
+function preEmitDiagnostics(api: API, program: Program): readonly Diagnostic[] {
+  const { declaration, composite } = program.getCompilerOptions();
+  return api.batch(
+    program.getConfigFileParsingDiagnostics.gen(),
+    program.getProgramDiagnostics.gen(),
+    program.getSyntacticDiagnostics.gen(),
+    program.getGlobalDiagnostics.gen(),
+    program.getSemanticDiagnostics.gen(),
+    declaration || composite ? program.getDeclarationDiagnostics.gen() : given([]),
+  ).flat();
 }
 
 /**

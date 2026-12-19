@@ -38,3 +38,15 @@ test("names a type error in the API and where it is", () => {
     "export interface Api { a(): Promise<Missing>; }\n");
   expect(() => extractSchema({ ...files, entryName: "Api" })).toThrow(/api\.ts\(1,\d+\): error TS2304: Cannot find name 'Missing'/);
 });
+
+test("names an error in the declarations the config would emit, for declaration and composite", () => {
+  const api = "export const make = () => class { private state = ''; ping() { return 'pong'; } };\n" +
+    "export interface Api { open(): Promise<InstanceType<ReturnType<typeof make>>>; }\n";
+  for (const [name, emit] of [["declaration", { declaration: true }], ["composite", { composite: true }]] as const) {
+    const files = packageWith(name, { compilerOptions: { strict: true, skipLibCheck: true, types: [], ...emit } }, api);
+    expect(() => extractSchema({ ...files, entryName: "Api" })).toThrow(/api\.ts\(1,\d+\): error TS4094/);
+  }
+  // Without declarations to emit, the same API type-checks.
+  const files = packageWith("no-declaration", { compilerOptions: { strict: true, skipLibCheck: true, types: [] } }, api);
+  expect(() => extractSchema({ ...files, entryName: "Api" })).not.toThrow();
+});
