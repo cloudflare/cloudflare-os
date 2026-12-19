@@ -447,6 +447,28 @@ export interface Api { config(): Config; plain(): Plain; }
     expect(shapes.Plain).toMatchObject({ propertyDocs: { token: { doc: "The token.\nSets the token." } } });
   });
 
+  test("a @param tag's nested property tags follow it, as deep as they go", () => {
+    const { services } = extract(`export interface Api {
+  /**
+   * Looks up.
+   * @param {object} options Lookup options.
+   * @param {string} options.key The record key.
+   * @param {object} options.deep Deeper.
+   * @param {number} options.deep.n The n.
+   * @param {Object[]} rows The rows.
+   * @param {string} rows[].id A row's id.
+   * @returns The record.
+   */
+  find(options: { key: string; deep: { n: number } }, rows: { id: string }[]): string;
+}
+`);
+    // As tsc's language service lists them, each nested tag after the one whose object type holds it.
+    expect(services.Api!.methods[0]!.doc).toBe(["Looks up.", "@param options Lookup options.", "@param options.key The record key.",
+      "@param options.deep Deeper.", "@param options.deep.n The n.", "@param rows The rows.", "@param rows[].id A row's id.",
+      "@returns The record."].join("\n"));
+    expect(services.Api!.methods[0]!.params.map((param) => param.doc)).toEqual(["Lookup options.", "The rows."]);
+  });
+
   test("a block that defines a type and documents no parameter or return is no member's comment", () => {
     const { services, shapes } = extract(`interface Base {
   /** Rotates the current credential. @mutates */

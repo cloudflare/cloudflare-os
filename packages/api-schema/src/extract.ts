@@ -22,7 +22,7 @@ import {
   canHaveModifiers, getJSDocCommentsAndTags, getJSDocTags, isArrayLiteralExpression,
   isClassLikeDeclaration, isConstructorDeclaration, isInterfaceDeclaration, isJSDoc, isJSDocAugmentsTag,
   isJSDocCallbackTag, isJSDocImplementsTag, isJSDocParameterTag, isJSDocPropertyTag, isJSDocReturnTag, isJSDocSatisfiesTag,
-  isJSDocSeeTag, isJSDocTemplateTag, isJSDocText, isJSDocThrowsTag, isJSDocTypedefTag, isJSDocTypeTag,
+  isJSDocSeeTag, isJSDocTemplateTag, isJSDocText, isJSDocThrowsTag, isJSDocTypedefTag, isJSDocTypeExpression, isJSDocTypeLiteral, isJSDocTypeTag,
   isNewExpression, isNumericLiteral, isParameterDeclaration, isVariableDeclaration, type JSDocComment,
   type JSDocTag, type Node, type NumericLiteral, SyntaxKind,
 } from "typescript/ast";
@@ -1207,7 +1207,23 @@ function ownComments(declaration: Node): JSDocComment[][] {
  */
 function declarationTags(declaration: Node): JSDocTagInfo[] {
   const tags = getJSDocTags(declaration);
-  return definesType(tags) ? [] : tags.map(tagInfo);
+  return definesType(tags) ? [] : tags.flatMap(withNestedTags).map(tagInfo);
+}
+
+/**
+ * A tag, then the `@param` or `@property` tags of the object type it gives, each followed by its
+ * own (`@param {object} options` holds `@param options.key`), as tsc's language service lists them.
+ */
+function withNestedTags(tag: JSDocTag): JSDocTag[] {
+  if (!(isJSDocParameterTag(tag) || isJSDocPropertyTag(tag)) || !tag.isNameFirst) return [tag];
+  const type = tag.typeExpression && isJSDocTypeExpression(tag.typeExpression) ? tag.typeExpression.type : tag.typeExpression;
+  if (!type || !isJSDocTypeLiteral(type)) return [tag];
+  // The literal's `jsdocPropertyTags` reaches this process as its first tag alone: its children are all of them.
+  const nested: JSDocTag[] = [];
+  type.forEachChild((child) => {
+    if (isJSDocParameterTag(child) || isJSDocPropertyTag(child)) nested.push(child);
+  });
+  return [tag, ...nested.flatMap(withNestedTags)];
 }
 
 /**
