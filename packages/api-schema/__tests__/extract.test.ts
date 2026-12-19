@@ -480,6 +480,48 @@ export declare class Api implements Contract { status(): string }
     expect(declaredTwice.services.Api!.methods.map((method) => [method.name, method.doc])).toEqual([["status", ""]]);
   });
 
+  test("a member's docs read while its base's are below do not stand for its own", () => {
+    const source = (params: string) => `interface Documented extends Credentials {
+  /** @secret */
+  token: string;
+}
+export class Credentials implements Documented {
+  token = "";
+}
+export interface Api { configure(${params}): void; }
+`;
+    // Reading Documented's token reads Credentials' token with Documented's below it, which a later
+    // read of Credentials' own token must not take for its docs.
+    for (const params of ["credentials: Credentials, documented: Documented", "documented: Documented, credentials: Credentials"]) {
+      const { shapes } = extract(source(params));
+      for (const name of ["Credentials", "Documented"]) {
+        expect(shapes[name], `${name} of ${params}`).toMatchObject({ propertyDocs: { token: { doc: "@secret", tags: { secret: "" } } } });
+      }
+    }
+    // Further down: Documented's token reads Sub's, which reads Credentials' getter for Sub's getter.
+    const accessors = (params: string) => `interface Documented extends Sub {
+  /** @secret */
+  readonly token: string;
+}
+export class Credentials implements Documented {
+  get token(): string { return ""; }
+}
+export class Sub extends Credentials {
+  override get token(): string { return ""; }
+}
+export interface Api { configure(${params}): void; }
+`;
+    // The lookups run side by side, so the type read alone is reached deeper, at some depth after the
+    // walk through the other has left the docs it reads out of.
+    for (const [alone, other] of [["Sub", "Documented"], ["Credentials", "Documented"], ["Sub", "Credentials"]]) {
+      for (let depth = 0; depth <= 12; depth++) {
+        const params = `first: ${other}, later: ${"{ next: ".repeat(depth)}${alone}${" }".repeat(depth)}`;
+        const { shapes } = extract(accessors(params));
+        expect(shapes[alone], params).toMatchObject({ propertyDocs: { token: { doc: "@secret", tags: { secret: "" } } } });
+      }
+    }
+  });
+
   test("a destructured parameter takes the @param tag at its position", () => {
     const { services } = extract(`export interface Api {
   /**

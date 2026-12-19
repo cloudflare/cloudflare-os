@@ -262,6 +262,15 @@ interface SymbolDocs {
 }
 
 /**
+ * A member's docs as read on a path of members inheriting them, and the members on that path they
+ * left out, whose docs were being read already. Docs that left none out hold on any path.
+ */
+interface PathDocs {
+  docs: SymbolDocs;
+  cut: ReadonlySet<number>;
+}
+
+/**
  * Normalized JSDoc: the comment, then (unless `withTags` is false) its tags as text, trimmed, with
  * `\n` newlines. A parameter's comment is its `@param` text.
  */
@@ -1022,25 +1031,25 @@ class Facts {
    * is read from their syntax, where it holds its links as written: the checker gives `{@link
    * Result.id | the id}` as `the id`.
    */
-  *#docsOf(symbol: Symbol, path: ReadonlySet<number> = new Set()): APIRequestGenerator<SymbolDocs> {
+  *#docsOf(symbol: Symbol, path: ReadonlySet<number> = new Set()): APIRequestGenerator<PathDocs> {
     const known = this.#docs.get(symbol.id);
-    if (known) return known;
+    if (known) return { docs: known, cut: NONE };
     const libraries = yield* all(...symbol.declarations.map((declaration) => this.#isLibrary(declaration)));
     const declarations = symbol.declarations.filter((d, i) => !libraries[i] && !this.#isRuntime(d));
-    let docs: SymbolDocs;
+    let found: PathDocs;
     if (declarations.length) {
       const [nodes, tags] = yield* all(
         all(...declarations.map((declaration) => declaration.resolve.gen(this.#project))),
         symbol.getJsDocTags.gen(this.#checker),
       );
       const own = [...nodes.flatMap((node) => node ? initializerTags(node) : []), ...tags];
-      docs = yield* this.#inherit(symbol, nodes, { comment: commentOf(nodes), tags: own }, path);
+      found = yield* this.#inherit(symbol, nodes, { comment: commentOf(nodes), tags: own }, path);
     } else {
       const [comment, tags] = yield* all(symbol.getDocumentationComment.gen(this.#checker), symbol.getJsDocTags.gen(this.#checker));
-      docs = { comment, tags };
+      found = { docs: { comment, tags }, cut: NONE };
     }
-    this.#docs.set(symbol.id, docs);
-    return docs;
+    if (!found.cut.size) this.#docs.set(symbol.id, found.docs);
+    return found;
   }
 
   /**
@@ -1048,13 +1057,13 @@ class Facts {
    * member's own accessors of that kind, the comment and the tags each where they have one, else
    * the member's.
    */
-  *#accessorDocsOf(symbol: Symbol, kind: AccessorKind, path: ReadonlySet<number>): APIRequestGenerator<SymbolDocs> {
+  *#accessorDocsOf(symbol: Symbol, kind: AccessorKind, path: ReadonlySet<number>): APIRequestGenerator<PathDocs> {
     const key = `${symbol.id}:${kind}`;
     const known = this.#accessorDocs.get(key);
-    if (known) return known;
+    if (known) return { docs: known, cut: NONE };
     const libraries = yield* all(...symbol.declarations.map((declaration) => this.#isLibrary(declaration)));
     const own = (declaration: NodeHandle, i: number) => declaration.kind === kind && !libraries[i] && !this.#isRuntime(declaration);
-    let docs: SymbolDocs;
+    let found: PathDocs;
     if (symbol.declarations.some(own)) {
       // The checker gives the tags of every declaration, which telling the accessors' apart takes.
       const [nodes, tags] = yield* all(
@@ -1062,17 +1071,20 @@ class Facts {
         symbol.getJsDocTags.gen(this.#checker),
       );
       const accessors = nodes.filter((node, i): node is NonNullable<typeof node> => !!node && own(symbol.declarations[i]!, i));
-      const accessorDocs = yield* this.#inherit(symbol, accessors, { comment: commentOf(accessors), tags: tagsCarried(tags, nodes, accessors) }, path);
-      const memberDocs = accessorDocs.comment && accessorDocs.tags.length ? accessorDocs : yield* this.#docsOf(symbol, path);
-      docs = {
-        comment: accessorDocs.comment || memberDocs.comment,
-        tags: accessorDocs.tags.length ? accessorDocs.tags : memberDocs.tags,
+      const accessor = yield* this.#inherit(symbol, accessors, { comment: commentOf(accessors), tags: tagsCarried(tags, nodes, accessors) }, path);
+      const member = accessor.docs.comment && accessor.docs.tags.length ? accessor : yield* this.#docsOf(symbol, path);
+      found = {
+        docs: {
+          comment: accessor.docs.comment || member.docs.comment,
+          tags: accessor.docs.tags.length ? accessor.docs.tags : member.docs.tags,
+        },
+        cut: new Set([...accessor.cut, ...member.cut]),
       };
     } else {
-      docs = yield* this.#docsOf(symbol, path);
+      found = yield* this.#docsOf(symbol, path);
     }
-    this.#accessorDocs.set(key, docs);
-    return docs;
+    if (!found.cut.size) this.#accessorDocs.set(key, found.docs);
+    return found;
   }
 
   /** Whether a declaration is in one of TypeScript's own libraries, whose docs the checker gives. */
@@ -1085,19 +1097,17 @@ class Facts {
    * of its own, or no tags, or one tagged `@inheritDoc`, takes its base type's member's before its
    * own, which the checker does only for a comment, and only through `extends`. A base member whose
    * docs are being read below on `path` (a class can implement an interface that extends it) has
-   * none.
+   * none, and docs that leave it out hold only on this path: they name it in `cut`.
    */
-  *#inherit(symbol: Symbol, declarations: readonly (Node | undefined)[], own: SymbolDocs, path: ReadonlySet<number>): APIRequestGenerator<SymbolDocs> {
+  *#inherit(symbol: Symbol, declarations: readonly (Node | undefined)[], own: SymbolDocs, path: ReadonlySet<number>): APIRequestGenerator<PathDocs> {
     const inheritDoc = own.tags.some((tag) => INHERIT_DOC.has(tag.name));
     const inheritComment = !own.comment || inheritDoc;
     const inheritTags = own.tags.length === 0 || inheritDoc;
-    if (!inheritComment && !inheritTags) return own;
+    if (!inheritComment && !inheritTags) return { docs: own, cut: NONE };
     let { comment, tags } = own;
     const below = new Set([...path, symbol.id]);
-    const docsOf = (base: Symbol, declaration: Node | undefined): APIRequestGenerator<SymbolDocs> => {
-      if (below.has(base.id)) return given(NO_DOCS);
-      return declaration && isAccessorKind(declaration.kind) ? this.#accessorDocsOf(base, declaration.kind, below) : this.#docsOf(base, below);
-    };
+    const cut = new Set<number>();
+    const docsOf = (base: Symbol, declaration: Node | undefined) => this.#baseDocs(base, declaration, below, cut);
     // As tsc's language service: per declaration, the first base member not taken already, and for
     // tags, the first an accessor overrides or declared once.
     const commentBases = new Set<number>();
@@ -1118,7 +1128,25 @@ class Facts {
         break;
       }
     }
-    return { comment, tags };
+    // A member that is its own base leaves out only itself, on whatever path reaches it.
+    cut.delete(symbol.id);
+    return { docs: { comment, tags }, cut };
+  }
+
+  /**
+   * The docs `declaration` takes from `base`, read on `below`: none if `base` is on it, which
+   * `cut` then names, as it does what reading them left out.
+   */
+  *#baseDocs(base: Symbol, declaration: Node | undefined, below: ReadonlySet<number>, cut: Set<number>): APIRequestGenerator<SymbolDocs> {
+    if (below.has(base.id)) {
+      cut.add(base.id);
+      return NO_DOCS;
+    }
+    const found = declaration && isAccessorKind(declaration.kind)
+      ? yield* this.#accessorDocsOf(base, declaration.kind, below)
+      : yield* this.#docsOf(base, below);
+    for (const id of found.cut) cut.add(id);
+    return found.docs;
   }
 
   /**
@@ -1256,6 +1284,9 @@ function* given<T>(value: T): Generator<never, T, unknown> {
 }
 
 const NO_DOCS: SymbolDocs = { comment: "", tags: [] };
+
+/** No member left out. */
+const NONE: ReadonlySet<number> = new Set();
 
 /** The tag asking for a base type's docs as well as a member's own. */
 const INHERIT_DOC = new Set(["inheritDoc", "inheritdoc"]);
