@@ -1,10 +1,10 @@
-import { useId, useState, type MouseEvent, type ReactNode } from 'react'
+import { useId, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react'
 import { useIsPresent } from 'motion/react'
 import { Collapsible } from '@cloudflare/kumo/primitives/collapsible'
 import { Loader } from '@cloudflare/kumo'
 import { cn } from '@cloudflare/kumo/utils'
 import { ArrowDown01Icon, ArrowUpRight01Icon, GitMergeIcon, SecurityCheckIcon } from '@/components/icons'
-import { Button, ConfirmMenu } from '@gadgets/ui'
+import { Button, ConfirmMenu, Tooltip } from '@gadgets/ui'
 import { Card } from '@/components/Card'
 import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
 import { ServiceLogo } from '@/components/ServiceLogo'
@@ -291,15 +291,19 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
                   // A button of its own under the question, quieter than the answers, saying in full
                   // what it does at once: it answers the question too, and from now on the agent goes
                   // ahead in this chat (the composer's Changes: Auto), said as what the agent does.
-                  <Button
-                    variant="ghost"
-                    className="mt-1.5 h-7 w-fit rounded-full px-3 text-sm font-normal text-kumo-subtle ring-1 ring-kumo-line not-data-disabled:hover:bg-kumo-tint not-data-disabled:hover:text-kumo-default"
-                    title={waits ?? 'Turns on Auto for this chat: from now on the agent keeps its changes to gadgets and takes actions for you without asking, except where your organization requires it. Switch back under Changes in the composer.'}
-                    disabled={pending || waits !== undefined}
-                    onClick={() => answer('keep', onKeepAlways)}
-                  >
-                    {onDeny ? 'Approve, and let the agent act on its own' : 'Keep, and let the agent act on its own'}
-                  </Button>
+                  // What Auto covers, and where it is switched back, is told on pointing and focus;
+                  // why it waits, while it does, as the answers beside it say it.
+                  <KeepAlwaysTip waits={waits}>
+                    <Button
+                      variant="ghost"
+                      className="mt-1.5 h-auto min-h-7 w-fit rounded-full px-3 py-1 text-left text-sm font-normal whitespace-normal text-kumo-subtle ring-1 ring-kumo-line not-data-disabled:hover:bg-kumo-tint not-data-disabled:hover:text-kumo-default"
+                      title={waits}
+                      disabled={pending || waits !== undefined}
+                      onClick={() => answer('keep', onKeepAlways)}
+                    >
+                      {onDeny ? 'Approve, and let the agent act on its own' : 'Keep, and let the agent act on its own'}
+                    </Button>
+                  </KeepAlwaysTip>
                 )}
               </div>
             </div>
@@ -399,3 +403,8 @@ export const KeepChangesCard = (props: KeepChangesCardProps) => {
     </div>
   )
 }
+
+const AUTO_TOLD = 'Turns on Auto for this chat: from now on the agent keeps its changes to gadgets and takes actions for you without asking, except where your organization requires it. Switch back under Changes in the composer.'
+
+const KeepAlwaysTip = ({ waits, children }: { waits: string | undefined; children: ReactElement }) =>
+  waits === undefined ? <Tooltip content={AUTO_TOLD}>{children}</Tooltip> : children
