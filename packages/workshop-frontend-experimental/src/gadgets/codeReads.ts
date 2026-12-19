@@ -2,6 +2,7 @@ import type { CommitInfo, FileAtCommit, Overseer } from '@gadgets/workshop-share
 import type { BytesRef } from '@gadgets/workshop-shared/code-change'
 import type { RpcStub } from 'capnweb'
 import { readBlobBytes } from '@/chat/readAttachment'
+import { saveStream } from '@/files/saveStream'
 import { codeFiles, type CodeFile } from './gadgetCode'
 
 // What has been read of a workspace's code, by commit, and its files that are not text, by blob.
@@ -46,8 +47,23 @@ export const readCodeFiles = (open: Open, commit: string) => keep('trees', commi
 export const readCodeText = (open: Open, commit: string, path: string) => keep('texts', `${commit}\n${path}`, open, (overseer) =>
   overseer.readFilesAtCommit(commit, [path]).then((entries) => entries.find(([found]) => found === path)?.[1]))
 
-/** A file that is not text, its bytes as they were written. */
-export const readCodeBytes = (open: Open, { oid, byteLength }: BytesRef) => keep('blobs', oid, open, (overseer) => readBlobBytes(overseer, oid, byteLength))
+// A blob larger than this is read each time it is shown rather than kept, so that a few large ones
+// are not held on to after they are put away.
+const KEPT_BLOB = 8 * 1024 * 1024
+
+/** A file that is not text, or is large, its bytes as they were written. */
+export const readCodeBytes = (open: Open, { oid, byteLength }: BytesRef): Promise<Uint8Array> => {
+  const read = (overseer: RpcStub<Overseer>) => readBlobBytes(overseer, oid, byteLength)
+  if (byteLength <= KEPT_BLOB) return keep('blobs', oid, open, read)
+  const overseer = open()
+  return read(overseer).finally(() => overseer[Symbol.dispose]())
+}
+
+/** Saves a file of the code to the device as it streams, without holding it whole where the browser can. */
+export const saveCodeBytes = (open: Open, { oid }: BytesRef, name: string) => {
+  const overseer = open()
+  void saveStream(() => overseer.readBlob(oid), name).finally(() => overseer[Symbol.dispose]())
+}
 
 /** The commits from `head` back, newest first, up to `depth`. */
 export const readCommitLog = (open: Open, head: string, depth: number) => keep('logs', `${head}\n${depth}`, open, (overseer) => overseer.getCommitLog(head, depth))

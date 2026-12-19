@@ -159,10 +159,12 @@ const AsideCard = ({ share, open, alone, isPage, dim, fullScreen, settledWidth, 
     // At once, but still as an animation: what follows the value is updated on the next frame, and
     // a value only jumped to would be lost when development runs this twice.
     const instant = reduceMotion || asPage()
-    contentWidth.jump(isPresent ? (instant ? 'auto' : widthOpen()) : content.current!.offsetWidth)
+    // Open already, as on arriving with it shown, it has nowhere to come from: nor is the layout's
+    // own width to be had yet, as this runs before the layout around it is attached.
+    const coming = isPresent && !instant && open.get() < 1
+    contentWidth.jump(isPresent ? (coming ? widthOpen() : 'auto') : content.current!.offsetWidth)
     // Open, or stopped on the way, as by the divider taken hold of, it follows its card again.
     const settled = () => isPresent && contentWidth.jump('auto')
-    const stopped = open.on('animationCancel', settled)
     const opening = animate(open, to, {
       ...(instant ? { duration: 0 } : OPENING_TIMING),
       onComplete: () => {
@@ -170,6 +172,8 @@ const AsideCard = ({ share, open, alone, isPage, dim, fullScreen, settledWidth, 
         closed()
       },
     })
+    // Heard only once it has started: starting it stops whatever was animating it before.
+    const stopped = open.on('animationCancel', settled)
     return () => {
       stopped()
       opening.stop()

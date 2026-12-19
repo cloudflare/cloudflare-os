@@ -544,12 +544,14 @@ const WorktreeContent = ({ worktree }: { worktree: AsideOutput }) => {
   const { workspaceId, workpieceId, chatId } = worktree
   const { code: chatCode } = useChatCode(chatId === undefined ? undefined : { workspaceId, chatId })
   const own = chatCode.status === 'ready' ? chatCode.gadgets.get(workpieceId) : undefined
-  const pending = own !== undefined && own.files.size > 0
   const { pinBase, asked, changes, code, show, comparing, compare } = useWorktree(worktree)
+  const commits = chatCodeCommits(own, pinBase)
+  // Its files changed, or its commit moved, as a command run in it that committed moves it.
+  const pending = own !== undefined && (own.files.size > 0 || commits.base !== commits.review)
   const inChat = useChatGadgetCode({
     workspaceId,
     code: own,
-    commits: chatCodeCommits(own, pinBase),
+    commits,
     known: pinBase !== undefined,
     asked,
     active: pending && comparing === undefined,

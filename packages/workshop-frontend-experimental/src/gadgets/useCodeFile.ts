@@ -3,12 +3,14 @@ import type { CodeBrowserProps } from '@/blocks/CodeBrowser'
 import { useShownBytes } from '@/aside/useFilePreview'
 import { saveBytes } from '@/files/saveBytes'
 import { useApi } from '@/rpc/ApiContext'
-import { readCodeBytes } from './codeReads'
+import { readCodeBytes, saveCodeBytes } from './codeReads'
 import type { CodeFileState } from './useGadgetCode'
 
 const SIZE = new Intl.NumberFormat('en', { notation: 'compact', style: 'unit', unit: 'byte', unitDisplay: 'narrow' })
 // A PDF says so in its name and in its first bytes, whichever way it arrives.
 const isPdf = (name: string, text: string) => /\.pdf$/i.test(name) && text.startsWith('%PDF-')
+// Past this a file is not read to be shown, only offered to download: reading it would hold it all.
+const SHOWN_MOST = 32 * 1024 * 1024
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
@@ -21,7 +23,9 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 export const useCodeFile = (workspaceId: string, path: string | undefined, file: CodeFileState): { file: CodeBrowserProps['file']; retry: () => void } => {
   const { api, reconnecting } = useApi()
   const open = useMemo(() => () => api.openWorkspace(workspaceId), [api, workspaceId])
-  const blob = file.status === 'bytes' ? file.blob : undefined
+  const bytesFile = file.status === 'bytes' ? file.blob : undefined
+  const tooLarge = bytesFile !== undefined && bytesFile.byteLength > SHOWN_MOST
+  const blob = tooLarge ? undefined : bytesFile
   const oid = blob?.oid
   const byteLength = blob?.byteLength ?? 0
   const [read, setRead] = useState<{ oid: string; bytes?: Uint8Array; failed?: string }>()
@@ -49,6 +53,10 @@ export const useCodeFile = (workspaceId: string, path: string | undefined, file:
     setAttempt((count) => count + 1)
   }
   if (file.status !== 'bytes' && pdfBytes === undefined) return { file, retry }
+  if (tooLarge) {
+    const whole = bytesFile
+    return { file: { status: 'preview', preview: { kind: 'none' }, details: `${SIZE.format(whole.byteLength)}, too large to show here`, onDownload: () => saveCodeBytes(open, whole, name) }, retry }
+  }
   if (done?.failed !== undefined) return { file: { status: 'failed', message: done.failed }, retry }
   if (!bytes || !shown) return { file: { status: 'loading' }, retry }
   return { file: { status: 'preview', preview: shown, details: SIZE.format(bytes.length), onDownload: () => saveBytes(bytes, name) }, retry }

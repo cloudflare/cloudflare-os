@@ -92,7 +92,8 @@ export const useSpotAddress = (): SpotAddress => {
   const router = useRouter()
   const anchor = useLocation({ select: (location) => validateSpotParam(location.search.at) })
   const [onChange] = useState(() => (at: string | undefined) => {
-    void router.navigate({ to: '.', search: (previous: Record<string, unknown>) => ({ ...previous, at }), replace: true, state: true })
+    // In place: full screen (`#fullscreen`) and where the page was opened from stay as they were.
+    void router.navigate({ to: '.', search: (previous: Record<string, unknown>) => ({ ...previous, at }), hash: true, replace: true, state: true })
   })
   return useMemo(() => ({ anchor, onChange }), [anchor, onChange])
 }

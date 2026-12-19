@@ -2583,14 +2583,14 @@ its code as it is, as what was kept is no longer a change to review; its history
 everything its agent changed since it was made (`baseCommit` to `pinBase`) where there is any,
 then its agent's commits (`getCommitLog` from `headCommit`, back to
 `baseCommit`). Where its chat has changes to it not kept yet (`useChatCode`, keyed by its id as a
-gadget's are), it opens to its code as the chat has it (`useChatGadgetCode` over `pinBase`), saying
+gadget's are, or its pin moved, as by a command that committed in it), it opens to its code as the chat has it (`useChatGadgetCode` over `pinBase`), saying
 it is only in this chat until it's kept, not to "It has no files yet". The `worktree` scenario plays
 one, with a PDF among its kept files, `worktree-pending` one whose Markdown file, picture and
 plain-text PDF wait to be kept, and the `output` scenario's gadget has a history of its code to view.
 
 A file of any code that is not text (a `blob` at a commit, a chat's `setBytes`) is shown as what it
 is, as a file sent in a chat is: its blob read whole (`codeReads.readCodeBytes`, kept by its id for
-the last few) and shown by the same rules and drawing (`gadgets/useCodeFile` over
+the last few up to 8 MB each; one over 32 MB is not read, only offered to download as it streams) and shown by the same rules and drawing (`gadgets/useCodeFile` over
 `useShownBytes`, `FileView` in `CodeBrowser`), a picture as a picture and a PDF as its pages, its
 size in the status line, and anything that can't be shown offered as a download. A PDF written all
 in plain characters, which comes as text, is shown as its pages all the same. It is never shown as a
