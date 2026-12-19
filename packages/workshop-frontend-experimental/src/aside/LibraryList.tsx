@@ -55,22 +55,23 @@ export const LibraryList = ({ workspaceId, library, current, onOpen, onTint = fa
   // With what is renamed or deleted from a row's menu here at once, ahead of the library hearing of it.
   const items = withItemEdits(library.items, edits)
   const list = useListView('library-list', libraryItemList(items, (item) => waitingOf(item) > 0))
-  // Searched or filtered only while the search is there to see, and to clear: a list that has
-  // come down to a few since, as another workspace's, is all there.
-  const searchable = items.length > SEARCHED_PAST
+  // The services the chat's agent can reach: with the chat, those it brought in itself (a doc
+  // pasted into a message, say), and the rest under their own heading.
+  const services = connectionItems(workspaceId, listedConnections(library))
+  // Searched or filtered, its services with the rest, only while the search is there to see, and
+  // to clear: a list that has come down to a few since, as another workspace's, is all there.
+  const searchable = items.length + services.length > SEARCHED_PAST
   const narrowed = searchable && list.narrowed
-  const shown = searchable ? list.narrow(items) : items
+  const shown = narrowed ? list.narrow(items) : items
+  const shownServices = narrowed ? list.narrow(services) : services
   const now = new Date()
   const scroller = useRef<HTMLDivElement>(null)
   useScrollFadeFallback(scroller)
   const ofThisChat = shown.filter(({ key }) => ofChat.has(key))
   const others = shown.filter(({ key }) => !ofChat.has(key))
-  // The services the chat's agent can reach: with the chat, those it brought in itself (a doc
-  // pasted into a message, say), and the rest under their own heading.
-  const services = connectionItems(workspaceId, listedConnections(library))
-  const broughtIn = services.filter((item) => item.kind === 'connection' && library.reach?.get(item.connection.gatekeeperId)?.inherited === false)
-  const connected = services.filter((item) => !broughtIn.includes(item))
-  const chatsOwn = narrowed ? 0 : broughtIn.length
+  const broughtIn = shownServices.filter((item) => item.kind === 'connection' && library.reach?.get(item.connection.gatekeeperId)?.inherited === false)
+  const connected = shownServices.filter((item) => !broughtIn.includes(item))
+  const chatsOwn = broughtIn.length
   // Where a connection is opened at its service, as its service draws nothing of it here: only an
   // address on the web, as what a gatekeeper says its resource is at can be anything.
   const away = (item: AsideItem) => (item.kind === 'connection' && !previews.has(item.connection.gatekeeperId) ? webUrl(item.connection.url) : undefined)
@@ -124,7 +125,7 @@ export const LibraryList = ({ workspaceId, library, current, onOpen, onTint = fa
       {/* Faded where there is more past an edge, so that rows go under the search rather than being cut off by it. */}
       <div ref={scroller} className={cn('chat-fade sidebar-fade flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto', !framed && 'pb-6')}>
         {problem && <p role="alert" className="px-3 text-base text-kumo-subtle">{problem}</p>}
-        {narrowed && shown.length === 0 && <NoMatches onShowAll={list.showAll} />}
+        {narrowed && shown.length + shownServices.length === 0 && <NoMatches onShowAll={list.showAll} />}
         {ofThisChat.length + chatsOwn > 0 && (
           <Section title="This chat" onTint={onTint}>
             {ofThisChat.map(row)}
@@ -133,9 +134,9 @@ export const LibraryList = ({ workspaceId, library, current, onOpen, onTint = fa
         )}
         {others.length > 0 && (
           // Named only where there is more than it to tell it from.
-          <Section title={ofThisChat.length + chatsOwn > 0 || (!narrowed && connected.length > 0) ? 'This workspace' : undefined} onTint={onTint}>{others.map(row)}</Section>
+          <Section title={ofThisChat.length + chatsOwn > 0 || connected.length > 0 ? 'This workspace' : undefined} onTint={onTint}>{others.map(row)}</Section>
         )}
-        {!narrowed && connected.length > 0 && <Section title="Connected" onTint={onTint}>{connected.map(connectionRow)}</Section>}
+        {connected.length > 0 && <Section title="Connected" onTint={onTint}>{connected.map(connectionRow)}</Section>}
         {dialogs}
       </div>
     </div>

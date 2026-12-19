@@ -11833,6 +11833,27 @@ class OverseerImpl implements AgentHooks {
     return this.#ambientIds().filter(id => !known.has(id));
   }
 
+  // What listChatBindings said of each chat since it last changed, until the microtasks queued with
+  // it have run: what each of the workspace's chat subscribers is sent of one change, read once
+  // (see subscribeToChat).
+  #chatBindingsNow = new Map<number, ChatBinding[]>();
+
+  // listChatBindings(chatId), shared by the subscribers sent one change (see #chatBindingsNow).
+  chatBindingsNow(chatId: number): ChatBinding[] {
+    let bindings = this.#chatBindingsNow.get(chatId);
+    if (bindings === undefined) {
+      if (this.#chatBindingsNow.size === 0) queueMicrotask(() => this.#chatBindingsNow.clear());
+      bindings = this.listChatBindings(chatId);
+      this.#chatBindingsNow.set(chatId, bindings);
+    }
+    return bindings;
+  }
+
+  // What the chat's env binds may have changed: chatBindingsNow reads it again.
+  chatBindingsChanged(chatId: number): void {
+    this.#chatBindingsNow.delete(chatId);
+  }
+
   // What a chat's env binds to workpieces (see Overseer.listChatBindings), read as the agent's
   // replay reads it (see #chatEnv); for a chat not seeded yet, with the ambient resources
   // prepareChatBindings would fold in, which have no names until then. Each workpiece once, under
@@ -11848,7 +11869,9 @@ class OverseerImpl implements AgentHooks {
     let bindings: ChatBinding[] = [];
     let listed = new Set<WorkpieceId>();
     let add = (name: string | undefined, target: WorkpieceId, inherited: boolean) => {
-      if (listed.has(target)) return;
+      // One blocked until the workspace restarts is left out, as prepareChatBindings leaves it out
+      // of the agent's env.
+      if (listed.has(target) || !this.gatekeeperUsable(target)) return;
       listed.add(target);
       bindings.push(name === undefined ? {target, inherited} : {name, target, inherited});
     };
@@ -17557,6 +17580,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let sentBindings = new Map<number, string>();
     let bindingsDue = new Set<number>();
     function deliverBindings(chatId: number) {
+      impl.chatBindingsChanged(chatId);
       if (bindingsDue.size === 0) queueMicrotask(sendBindings);
       bindingsDue.add(chatId);
     }
@@ -17565,7 +17589,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       bindingsDue.clear();
       if (disposed) return;
       for (let chatId of due) {
-        let bindings = impl.listChatBindings(chatId);
+        let bindings = impl.chatBindingsNow(chatId);
         let sent = JSON.stringify(bindings);
         if (sentBindings.get(chatId) === sent) continue;
         sentBindings.set(chatId, sent);

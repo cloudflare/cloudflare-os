@@ -5,6 +5,7 @@ import { cn } from '@cloudflare/kumo/utils'
 import { ResizeHandle } from '@/components/ResizeHandle'
 import { clampSize, resistSize, settleSize } from '@/components/resizing'
 import { SplitLayout, type SplitLayoutProps } from './SplitLayout'
+import { END, GAP, RAIL, SIDEBAR } from './shellWidths'
 import { CLOSING_DIM, OPENING_TIMING } from './paneMotion'
 import { SCROLLBARS_AWAY, useScrollbarsAway } from './useScrollbarsAway'
 
@@ -37,20 +38,13 @@ export type AppShellProps = {
   children: ReactNode
 } & Pick<SplitLayoutProps, 'status' | 'aside' | 'asideAlone' | 'asideFullScreen' | 'onCloseAside' | 'onExpandAside' | 'initialAsideShare' | 'onAsideShareChange' | 'withPage'>
 
-// What is along the far edge: its width, which an arrow key moves by a step, as the sidebar's.
-const END = { min: 208, max: 400, step: 8 }
 // Dragged this far past its narrowest, it dims to say that letting go puts it away, as the pane
 // beside the page does (`SplitLayout`).
 const END_PUT_AWAY_AT = END.min - 96
 
-// The sidebar's width expanded, in pixels. An arrow key moves it by a step.
-const SIDEBAR = { min: 208, initial: 248, max: 400, step: 8 }
-// Collapsed, it is a rail one button wide (36), with room around it (the rail's `px-2` in `Sidebar`).
-const RAIL = 52
 // Dragged narrower than midway between the rail and its narrowest expanded, the sidebar collapses
 // to the rail, and dragged back past there it expands again.
 const COLLAPSES_AT = (RAIL + SIDEBAR.min) / 2
-const GAP = 12
 // Over the rail, the handle's pill comes out only for a pointer in the gap or the rail's padding,
 // not one on the rail's buttons. Over the page it reaches as far as ever.
 const RAIL_REACH = { left: GAP / 2 + 4, right: 28 }

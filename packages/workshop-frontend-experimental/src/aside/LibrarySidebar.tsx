@@ -5,8 +5,6 @@ import { LibrariesIcon, PanelRightCloseIcon } from '@/components/icons'
 import { passFocus, useTakesFocus } from '@/hooks/focusHandoff'
 import { LibraryList, type LibraryListProps } from './LibraryList'
 
-/** How wide the library is along the window's far edge: narrow, as a list is, so that what it opens is wide. */
-export const LIBRARY_SIDEBAR_WIDTH = 248
 
 export type LibrarySidebarProps = Omit<LibraryListProps, 'onTint'> & {
   /** Puts it away. */

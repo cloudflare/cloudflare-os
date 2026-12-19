@@ -7,9 +7,9 @@ import { asideItemFor, carriedOpen, formatAsideRef, itemPage as itemPageTo, item
 import { GadgetLinkPane } from '@/aside/GadgetLinkPane'
 import { AsideLibrary } from '@/aside/AsideLibrary'
 import { LibraryList } from '@/aside/LibraryList'
-import { LIBRARY_SIDEBAR_WIDTH, LibrarySidebar } from '@/aside/LibrarySidebar'
+import { LibrarySidebar } from '@/aside/LibrarySidebar'
 import { AsidePane } from '@/aside/AsidePane'
-import { useLibraryOut } from '@/aside/libraryOut'
+import { LIBRARY_SIDEBAR_WIDTH, useLibraryOut, useRoomForLibrary } from '@/aside/libraryOut'
 import { useSettledLibrary } from '@/aside/useSettledLibrary'
 import { rememberAway, rememberShown } from '@/aside/lastShown'
 import { asideGoingTo, useAsideNavigation, useSpotAddress, type BesideRef } from '@/aside/useAsideNavigation'
@@ -321,15 +321,16 @@ const AppFrame = () => {
   const expandable = !narrow && besideOf !== undefined && named !== undefined
   if (expandedAt !== undefined && (expandedAt !== pathname || !expandable)) setExpandedAt(undefined)
   const expanded = expandable && expandedAt === pathname
-  // The library's list while something is shown beside a chat, which has the list's room: opened
-  // over the chat from its header's button (`ChatLibraryButton`), or over what is shown from the
-  // pane's where that fills the window, choosing from it showing that instead.
-  const libraryList = besideOf && named && workspacePage === undefined ? (close: () => void) => (
+  // The library's list while something is shown beside a chat, which has the list's room, or where
+  // the window has none for it: opened over the chat from its header's button (`ChatLibraryButton`),
+  // or over what is shown from the pane's where that fills the window, choosing from it showing that instead.
+  const roomForLibrary = useRoomForLibrary()
+  const libraryList = besideOf && (named || (!narrow && !roomForLibrary)) && workspacePage === undefined ? (close: () => void) => (
     <LibraryList
       key={listedBeside?.workspaceId ?? besideOf.workspaceId}
       workspaceId={listedBeside?.workspaceId ?? besideOf.workspaceId}
       library={listed}
-      current={formatAsideRef(named)}
+      current={named && formatAsideRef(named)}
       framed
       onOpen={(key) => {
         close()

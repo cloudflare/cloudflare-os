@@ -2398,7 +2398,9 @@ it (`useLibraryRows`: its menu, link, waiting asks and pin), set as the Settings
 What is clicked opens in the pane between it and the chat, its row marked (`FileListItem`'s
 `current`), and the library steps aside while anything is shown there, so that the window has
 three columns and what is shown is wide, and comes back once that is put away, unless it was put
-away itself. Meanwhile its button stays at the end of the chat's header, where it was, and opens
+away itself. It stays in the same way while the window has no room for it beside the sidebar and a
+chat still wide enough to read (`useRoomForLibrary`, from the widths in `layouts/shellWidths.ts`).
+Meanwhile its button stays at the end of the chat's header, where it was, and opens
 the same list over the chat rather than over what is shown, which stays in sight
 (`ChatLibraryButton`, given the list by the frame through `LibraryPickerContext`, apart from
 `ChatLibraryContext` so that the chat is not drawn again with it; `LibraryButton`'s `list`, a Kumo

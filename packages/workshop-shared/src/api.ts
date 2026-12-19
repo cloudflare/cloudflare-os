@@ -6723,8 +6723,8 @@ export interface Overseer extends RpcTarget {
   listAgentSpawners(chatId?: number): Promise<AgentSpawnerInfo[]>;
 
   /**
-   * List the workpieces a chat's agent env binds (see ChatBinding): the gadgets, worktrees and
-   * connections the chat was handed, then those it brought in itself. A chat that has not run
+   * List the workpieces a chat's agent env binds (see ChatBinding): those the chat was handed,
+   * then those it brought in itself. A chat that has not run
    * yet, or with no `chatId` a new chat, lists what it would start with. Empty if no chat has
    * that id. Not available in use-only sessions.
    *
