@@ -11870,8 +11870,16 @@ class OverseerImpl implements AgentHooks {
     let listed = new Set<WorkpieceId>();
     let add = (name: string | undefined, target: WorkpieceId, inherited: boolean) => {
       // One blocked until the workspace restarts is left out, as prepareChatBindings leaves it out
-      // of the agent's env.
+      // of the agent's env, and so is a name from before names were checked, which the agent's env
+      // skips (see getEnvForAgent).
       if (listed.has(target) || !this.gatekeeperUsable(target)) return;
+      if (name !== undefined) {
+        try {
+          validateBindingName(name);
+        } catch {
+          return;
+        }
+      }
       listed.add(target);
       bindings.push(name === undefined ? {target, inherited} : {name, target, inherited});
     };

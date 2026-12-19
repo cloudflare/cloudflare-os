@@ -15,7 +15,8 @@ import { clampSize, resistSize } from '@/components/resizing'
 import { CopyLinkButton } from './CopyLinkButton'
 import { ExportItems, type ExportItemsProps } from './ExportItems'
 import { GadgetChatMenu, type GadgetChatMenuProps } from './GadgetChatMenu'
-import { LIBRARY_PICKER, LibraryButton } from './LibraryButton'
+import { passFocus, useTakesFocus } from '@/hooks/focusHandoff'
+import { LIBRARY_BUTTON_FOCUS, LIBRARY_FOCUS, LIBRARY_PICKER, LibraryButton } from './LibraryButton'
 import type { PinSource } from './pinDrag'
 import { SidePaneTitle } from './SidePaneTitle'
 
@@ -298,6 +299,11 @@ export const SidePane = (props: SidePaneProps) => {
     if (next === 'beside' && beside?.expanded) beside.onShrink?.()
   }
   const stepDown = beside ? beside.onHide : page?.onBack
+  // The library's list alone on a narrow screen (`AsideLibrary`), brought out by its button, has
+  // focus on Back, which hands it back to that button, as `LibrarySidebar` does along the edge.
+  const listAlone = narrow && beside?.library !== undefined && active === undefined
+  const back = useRef<HTMLButtonElement>(null)
+  useTakesFocus(LIBRARY_FOCUS, back)
   const openPage = beside?.openPage
 
   return (
@@ -306,7 +312,16 @@ export const SidePane = (props: SidePaneProps) => {
         <header ref={header} style={{ height: HEADER_HEIGHT }} className="flex items-center gap-1.5 px-3">
           {narrow && stepDown && (
             <HeaderBubble key="back">
-              <Button icon={ArrowLeft02Icon} aria-label="Back" title="Back" onClick={stepDown} />
+              <Button
+                ref={listAlone ? back : undefined}
+                icon={ArrowLeft02Icon}
+                aria-label="Back"
+                title="Back"
+                onClick={() => {
+                  if (listAlone) passFocus(LIBRARY_BUTTON_FOCUS)
+                  stepDown()
+                }}
+              />
             </HeaderBubble>
           )}
           {/* But on a phone, which has it at the end. */}

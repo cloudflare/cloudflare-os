@@ -271,7 +271,8 @@ const AppFrame = () => {
   const openListed = (key: string) => {
     if (besideOf === undefined || listedBeside?.workspaceId !== besideOf.workspaceId) return
     if (listedBeside.chatId !== chatId && listed.ofChat.has(key)) return
-    aside.show(key, { workspaceId: besideOf.workspaceId, chatId })
+    // A new chat's, unsent, is remembered as nothing's: not as the workspace's own page's.
+    aside.show(key, chatId === undefined ? undefined : { workspaceId: besideOf.workspaceId, chatId })
   }
   // Beside a chat or a new one in a workspace, the list of what the workspace has, while it is out
   // and there is anything to list: along the window's far edge, or on a narrow screen, as the
