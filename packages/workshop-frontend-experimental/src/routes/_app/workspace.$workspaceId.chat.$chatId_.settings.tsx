@@ -1,10 +1,9 @@
 import { createFileRoute, notFound, useLocation, useNavigate, useRouter } from '@tanstack/react-router'
 import type { AsideItem } from '@/aside/asideItems'
-import { rememberShown } from '@/aside/lastShown'
+import { rememberAway, rememberShown } from '@/aside/lastShown'
 import { asideFor } from '@/aside/useAsideNavigation'
 import { CHAT_SETTINGS_TABS, ChatSettingsPane, type ChatSettingsTab } from '@/chat/ChatSettingsPane'
 import { useEscapeBack } from '@/hooks/useEscapeBack'
-import { writeLayoutPrefs } from '@/prefs/layoutPrefs'
 import { usePreferences } from '@/prefs/UserPreferencesContext'
 
 const validateTab = (value: unknown): ChatSettingsTab | undefined =>
@@ -67,7 +66,7 @@ function ChatSettings() {
       onOpenWorkspace={() => navigate({ to: '/workspace/$workspaceId', params: { workspaceId } })}
       onOpenItem={(item: AsideItem) => {
         rememberShown(preferences, workspaceId, chatId, item.key)
-        writeLayoutPrefs({ asideOpen: true })
+        rememberAway(workspaceId, chatId, false)
         void navigate(chat(item.key))
       }}
       itemHref={(item) => router.buildLocation(chat(item.key)).href}

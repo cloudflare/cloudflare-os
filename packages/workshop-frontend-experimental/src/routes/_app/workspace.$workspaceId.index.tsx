@@ -1,6 +1,6 @@
 import { createFileRoute, useNavigate, useRouter } from '@tanstack/react-router'
 import { carriedOpen, outputPage, outputSettings, spotFor, validateAsideParam } from '@/aside/asideItems'
-import { asideFor, carryAside, useAsideNavigation } from '@/aside/useAsideNavigation'
+import { asideGoingTo, useAsideNavigation } from '@/aside/useAsideNavigation'
 import { usePreferences } from '@/prefs/UserPreferencesContext'
 import { WORKSPACE_TABS, WorkspacePane, type WorkspaceTab } from '@/workspaces/WorkspacePane'
 
@@ -45,13 +45,13 @@ function Workspace() {
       onTabChange={(next) =>
         navigate({ to: '/workspace/$workspaceId', params: { workspaceId }, search: { tab: next === 'chats' ? undefined : next, open }, replace: true })
       }
-      // What is shown beside the workspace stays beside the chat, so that it is there from one
-      // chat to the next; otherwise the chat has what was last shown beside it.
+      // The chat as it was left; where nothing was ever shown beside it, what is shown beside the
+      // workspace stays beside it, so that it is there from one chat to the next.
       onOpenChat={({ id, title }) =>
         navigate({
           to: '/workspace/$workspaceId/chat/$chatId',
           params: { workspaceId, chatId: id },
-          search: { open: carryAside(preferences, open, { workspaceId, chatId: id }) ?? asideFor(preferences, { workspaceId, chatId: id }) },
+          search: { open: asideGoingTo(preferences, open, { workspaceId, chatId: id }) },
           state: { chatTitle: title },
         })
       }
@@ -61,7 +61,7 @@ function Workspace() {
       onOpenItem={(item) => aside.show(item.key, { workspaceId })}
       itemHref={(item) => router.buildLocation({ to: '/workspace/$workspaceId', params: { workspaceId }, search: { tab: 'library', open: item.key } }).href}
       outputHref={(output) => router.buildLocation(outputPage(output)).href}
-      onOpenSettings={(output, pickingIcon) => navigate(outputSettings(output, pickingIcon))}
+      onOpenSettings={(output) => navigate(outputSettings(output))}
       onOpenOutput={(output) => navigate(outputPage(output))}
       onOpenLibrary={() => navigate({ to: '/library' })}
       inviteRequested={invite === true}

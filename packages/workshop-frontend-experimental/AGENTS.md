@@ -1849,8 +1849,8 @@ are one order, by their keys (`prefs/pinKeys.ts`), the preferences' `pinOrder`
 (`workspaces/pinOrder.ts`), what it does not have coming first, as what is pinned from a more
 menu does. Whether a workspace is pinned is the account's; an app is pinned in the preferences (`pinnedApps`, `library/pinnedApps.ts`), with its
 title and icon to draw its tile by until the library has it, and one the library no longer has is
-not shown. An app's tile opens its own page, and its menu has Open in new tab, Change icon (its
-settings, for one whose settings the user can change) and Unpin from sidebar. On the rail it is its icon among the pinned workspaces', in their order (`AppRailItem`).
+not shown. An app's tile opens its own page, and its menu has Open in new tab, Change icon (for one
+whose settings the user can change) and Unpin from sidebar. On the rail it is its icon among the pinned workspaces', in their order (`AppRailItem`).
 
 Which chats are recent is `workspaces/recentChats.ts` (plain and tested): what waits on
 the viewer and the chats people had that they take part in, all by when they were last active, the
@@ -2331,9 +2331,10 @@ it may change either (`GadgetClient.setLook()`), and one with none is drawn as i
 an app (`gadgetLookOf`). Whatever draws a gadget from something other than its own summary takes
 its look from `useGadgetLooks`, which has it as the library does now: a pinned tile, a card in a
 chat, search, the tab beside a page. It is changed where a workspace's is, on the icon at the top
-of the gadget's settings (`GadgetIconPicker`), which Change icon
-goes to with the picker already open (`pickingIcon` in the route's state), from a pinned
-gadget's menu and from an output's more menu in the Library. A new picture is a glyph of that set
+of the gadget's settings (`GadgetIconPicker`), and in place from a pinned gadget's menu and an
+output's more or right-click menu in a library, under Change icon (`GadgetLookSubmenu`): the same
+pictures over the same colours, a colour seen on the pictures as it is chosen and the menu kept
+open, and a picture closing it, chosen. A new picture is a glyph of that set
 that is still itself at the size of the rail's tile (14px) and weighs what the others do, and a
 format's own glyph where it pictures one; check it beside the rest in the gallery (Workspace icons).
 
@@ -2353,7 +2354,7 @@ The pane can be put away with things still open in it: by Hide in the size menu 
 dragging the gap far past the pane's narrowest, where the pane dims to say that letting go closes
 it. It goes at the width it has then, with what is in it keeping that width and sliding out under
 the edge, and opens again as wide as before it was dragged. It is only ever opened on something:
-there is no empty pane to pick from. Opening something shows it (the library's picker, an app
+there is no empty pane to pick from. Opening something shows it (the library, an app
 card, a row, a link, or the edge, below), and closing the last thing open puts the pane away with
 it.
 
@@ -2368,32 +2369,87 @@ over a workspace's page, labelled for the one it is over (`SidePane`'s `besideCh
 chat" or "Show the workspace"). It is not a Chat menu, as the page it took the room of may not be a
 chat. It is as wide when it comes back beside the page as before it was dragged over.
 
-With the pane away, what the page's workspace has made is offered along the page's far edge, as a
-Mac's dock offers apps (`SplitLayout`'s `asideChoices`, drawn by `LibraryRail`), beside a chat, a
-new chat or a workspace's page alike: an icon each, all of them, latest first, as close together as
-the window's height needs, keeping some room spare for those that grow when there are many. A
-pointer near the edge (the last few pixels of the page, below the header and clear of the window's
-foot) moves the page in a little to show them in room of their own, as if they were under it. The
-icons magnify about their middles towards the pointer, pushing the others apart, the one under it
-staying under it, and no further than the room's ends (`layOut`); each has its name beside it over
-the page, as a tooltip, smaller and cut shorter in its middle with distance, as Finder cuts a name
-(`fitMiddle`, measured, and written into the bubble rather than rendered as the pointer moves),
-going, fading and tucking in towards its icon, before it would keep fewer than two characters
-either side of its ellipsis. Clicking one shows it. Once out it stays for a pointer anywhere by
-it, over the end of the page too, so that what moved in with the page, such as its scrollbar, is
-reached there. Tabbing to it brings it out too, the focused one magnified as if pointed at, with
-Up, Down, Home and End along it. As the pane is put away the page stops a little short of the edge
-and the icons are out for a moment, with no names, to show where it went. Each time, the page
-comes back over them, which cut them off at its edge as it does (`covered`). It is not pulled out,
-and the gap there is not a divider. A narrow screen has nothing at its edge: the chat header's
-picker is the way there.
+Beside a chat or a new chat in a workspace, the library is along the window's far edge as the
+sidebar is along its near one (`LibrarySidebar` in `AppShell`'s `end`, an `EndColumn`; a scripted chat, with no sidebar, has
+the same through `PageWithEnd`), and resized
+as it is: by the gap before it (`ResizeHandle`), dragged, stepped with the arrow keys or reset to
+`LIBRARY_SIDEBAR_WIDTH` with a double click, from 208 to 400 pixels and kept on this device
+(`libraryWidth`); dragged well past its narrowest it dims, and let go there it is put away, as the
+pane is. It starts narrow, as a list is, so that what it opens is wide: what the workspace has made and can reach
+(`LibraryList`): first, where there is any, "This chat", what is the chat's alone and not the
+workspace's yet (`ChatLibrary.ofChat`: a gadget whose changes are still to be accepted, its
+worktree, what a change of its waits on through a connection, a service it brought in itself, as a
+doc pasted into a message), as what it made and kept is the
+workspace's like the rest, and which chat made what is not kept; then "This workspace", named only
+where there is another section, and "Connected": the services the chat's agent can reach
+(`ChatLibrary.reach`: the chat's `ChatSnapshot.bindings`, read with its history and kept live by
+`AiChatSubscriber.bindings`; for a new chat, `useNewChatBindings`, read again as the workspace's
+items or connections change), agents and the deployment's ambient resources left out
+for now. Each connection is asked whether its service draws what it reaches, so that a Google Doc,
+say, is opened beside the page, else opened at the service, else only named. Each is listed once:
+not again under its heading where it is with the chat, and one resource reached through two
+connections as one (`listedConnections`); each row is as the workspace's Library tab has
+it (`useLibraryRows`: its menu, link, waiting asks and pin), set as the Settings sidebar sets its lines (`FileListItem`'s `dense`: the control text size, medium, its group labels small), with a search and filter over them past eight, kept above the list as it scrolls and the list fading under it (`/mock/big-library` has a hundred).
+What is clicked opens in the pane between it and the chat, its row marked (`FileListItem`'s
+`current`), and the library steps aside while anything is shown there, so that the window has
+three columns and what is shown is wide, and comes back once that is put away, unless it was put
+away itself. Meanwhile its button stays at the end of the chat's header, where it was, and opens
+the same list over the chat rather than over what is shown, which stays in sight
+(`ChatLibraryButton`, given the list by the frame through `LibraryPickerContext`, apart from
+`ChatLibraryContext` so that the chat is not drawn again with it; `LibraryButton`'s `list`, a Kumo
+`Popover` anchored below it, drawn as `HoverCard` is, and `LibraryList`'s `framed`), the open item
+marked; only where what is shown fills the window, the chat out of sight, is the button at the end
+of the pane's header; a pick shows that instead and closes it, as do a click away and Escape (which
+first only clears a search with text in it, `SearchField`), and it is kept while closed
+(`keepMounted`), so that it opens again with its search, filter and scroll as left. Each action moves the window once: where the library
+comes or goes with what is shown (opening one from it, putting that away), it goes or comes on the
+pane's own curve, from the same commit (`AppShell`'s `endSwapsWithAside`, `OPENING_TIMING`), so that
+the page between them moves once and one way rather than jumping for one and easing for the other,
+and only that edge moves. Opening, the pane covers the list where it is, what it shows laid out
+from the start at the width it will have once the library's room is its (`SplitLayout`'s
+`roomToCome`) and drawn with the card rather than faded in after it, so that it is never an empty
+or short card on the way. Closing, the two cross where they are rather than sliding against each
+other: the pane fades out where it is (`AsideCard`'s `fadesAway`, as when it is dragged shut,
+small and dimmed already; `asideHandsOver`), and the list is drawn whole where it will be over it
+and fades in. Shown or hidden by itself, it slides on its own spring. Come or gone as another page
+is gone to, as a chat comes back as it was left, neither moves: the page is laid out as it is from
+its first frame (`useArrivedWith`, read from the address; `SplitLayout`'s `withPage`), as motion is
+for what is done on a page, not for going to one. Focus is never left on the page's body:
+putting the library away by its button focuses the button that brings it back, and bringing it out
+focuses its own button that puts it away (`passFocus` and `useTakesFocus`, `hooks/focusHandoff.ts`);
+the pane, opened from a row that makes way for it, takes focus itself, and going, hands focus back to
+what opened it, or to the page beside it where that is gone (`SplitLayout`'s `AsideCard`). A pane on its way out is `inert`, and what is in it goes with it: its header's bubbles
+do not pop out on their own (`HeaderBubble`), and its size menu's Hide closes the menu at once
+(`DropdownMenu.Item`'s `removesMenu`) rather than back into a button that is going too. With nothing shown it is out until it is
+put away by the button at the end of its header, which is put away for good, and either is as it
+was left on this device (`libraryOpen` in the layout prefs, `useLibraryOut`, `showLibrary` and
+`hideLibrary`). The list is drawn as one, once everything it is drawn from is in
+(`ChatLibrary.settled`: the library, the chat's outline, the workspace's connections, the agent's
+reach and how each service listed opens), rather than in pieces as each comes, and is only ever
+the page's chat's: going to a chat, its own as last drawn until then, or where it has none, an
+empty list for a second at most, the column staying out (`useSettledLibrary`'s `rows`), never the
+last chat's. A workspace's connections, and what its new chat is handed, are as last read there
+until read again, so that a chat in a workspace gone to before waits on neither. What describes
+what is shown is the live library's. Put away, its button (`LibraryButton`: its icon and how many rows it has,
+`libraryCount`) is at the end of the chat's header (`ChatLayout`'s `headerEnd`, `ChatLibraryButton`,
+a new chat's in a workspace too, `StartLayout`'s `headerEnd`), there too while something is shown
+beside the chat (opening its list, as above), and of the pane's only while that fills the window,
+sliding between them (`LIBRARY_PICKER`, a `HeaderBubble` name). With nothing in the library, once
+it is read, the button is drawn disabled but stays focusable and says so in a tooltip. A
+workspace's own page has none, as its Library tab is that list.
+
+Nothing is offered along the page's own far edge: with the library put away, its button in the
+header is the way to it, on a narrow screen too.
 
 A workspace's page (`/workspace/<id>`) has the aside as a chat does (`?open=`): what its Library
-tab lists opens beside it, as the workspace has it, with no chat's changes, and what it has made
-is offered along the edge the same way. What the workspace has made stays beside the page from one of its pages to
+tab lists opens beside it, as the workspace has it, with no chat's changes. What the workspace has made stays beside the page from one of its pages to
 another (`carryAside`): from its own page to a chat or a new one, and back by the workspace's
 crumb or the sidebar, so that the same output is in sight from one chat to the next. A file is its
-chat's, and is left there.
+chat's, and is left there. A page that has had something beside it before is gone back to as it
+was left instead (`asideGoingTo`): with what was last shown there (`lastShown`, in the account),
+or with the aside away where it was put away there last (`asideAway`, `rememberAway`, the layout
+prefs' `asideAwayIn`, on this device), from the sidebar, the workspace's list of chats, an agent's
+runs and a chat's settings; a link that names what to show shows that.
 
 What is listed beside a chat is everything its workspace has made
 (`useChatLibrary`): the library (`useLibrary()`, the app's one outputs feed), and what the chat has
@@ -2412,17 +2468,8 @@ metadata, on opening, reconnecting and before keeping changes, comes from
 
 The card (`SidePane`) is a header, then what is shown on a tinted surface that fills the rest of the
 card out to its sides and bottom, with rounded top corners and a line along its top only. The header
-starts with the name of the one shown (`SidePaneTitle`). Beside the page, where it has anything to show,
-that name comes after the library's button (`choices`, `LibraryPicker`): its icon, how many there are and a
-caret, which opens to all of them under a field to find one by (`OptionPicker`),
-the one shown ticked, to show another. The picker is with the library, so there is only ever one: in the
-pane's header while the pane is open, beside a chat as much as anywhere, and at the end of a chat's header
-(`ChatLayout`'s `headerEnd`) while it is not, as the sign that the library is there: a new chat's in a
-workspace too (`ChatLibraryPicker`, `StartLayout`'s `headerEnd`), before its first message, so what the
-chat will have to hand is seen before it starts. It slides from the one to
-the other as the pane opens and is put away (`LIBRARY_PICKER`, a `HeaderBubble` name, which carries on from
-one still on its way out with its pane too). With nothing in the library, once it is read, the button is drawn disabled
-but stays focusable, and pointing at it, focusing it or clicking it says so in a tooltip, opening no menu. The way to its code is always in more ("Show the code", or "Show the gadget" back), never in the
+starts with the name of the one shown (`SidePaneTitle`). Beside the page, while the library is put
+away, its header ends with the library's button (`SidePane`'s `library`, above). The way to its code is always in more ("Show the code", or "Show the gadget" back), never in the
 header. At its far end: who else has the workspace
 open, more (its own page, reload, its settings), the Share menu where the one shown can be shared, or else a link
 to copy, and its size. Beside the page that is one menu, last of all, of the sizes it can have, each with the
@@ -2444,7 +2491,7 @@ code is loaded into a page for a sandboxed frame with no origin (`gadgetSandbox.
 the page is connected once it asks, with a port it posts, to a `GadgetFrameRoot`: the gadget's
 server side and the app as its host (`GadgetHost`), and what the page's runtime reports, its
 console and Escape. A UI of modules is started by `main(gadget, host)`, and a legacy one gets
-`gadget` as a global. Only messages from the pane's own frame are listened to. Beside a chat, a
+`gadget` as a global. Only messages from the pane's own frame are listened to. From when its page is asked for until that page has loaded, one `GadgetFrame` says it is loading (held back as a pane's note is) with its frame unseen, then fades the frame in once, so that the page's empty canvas is never shown before what the gadget draws. Beside a chat, a
 gadget shows that chat's proposed changes; anywhere else, as it is kept, so that its own page loads
 it again. It is loaded again when its code changes: a
 change to its files in that chat, the chat's changes being accepted or thrown away, or its head
@@ -2692,7 +2739,7 @@ works on a document sees what it says without another tab. It is not edited here
 opens it at its service (a file made in the chat at the address its saving gave it, which the
 changes made to it before have none of: the action that made it says it, and so does the
 workspace's connection, `drawnWith`), and the frame has no way out of its own. Ways in: an action card's resource, a request's row in the Keep card, the
-library's picker beside the chat, and by itself, the first time a chat changes a thing while it
+library beside the chat, and by itself, the first time a chat changes a thing while it
 is open, as the change is queued. That is on the terms a new gadget opens on, which is shown when
 it is made and not when it is changed again: once, so not for a later change to the thing, nor to
 one the chat had changed before it was opened, nor to one that gave way to something made after
@@ -2746,8 +2793,9 @@ served securely, which has no `crypto.randomUUID()` and no clipboard: make ids s
 A named header bubble that carries on from one elsewhere along the header slides over from there.
 
 What is beside a chat on a wider screen comes over all of it from the far edge, as the page moves
-a little aside beneath it, from the chat header's library picker, as there is nothing at the edge
-to tap. It goes by a back button at the start of its header. Neither is swiped: the system's own gestures at the
+a little aside beneath it, from the chat header's library button, as there is nothing at the edge
+to tap; the library itself comes the same way, as the list (`AsideLibrary`), from which what is
+chosen replaces it. It goes by a back button at the start of its header. Neither is swiped: the system's own gestures at the
 window's edges, such as Android's back, would take the swipe. Everything here that moves on its
 own after a tap (the sidebar, the page, the aside) is the browser's own animation of `translate`
 (`NarrowShell`'s `useSlide`), never a value moved from script each frame, which Chrome on Android

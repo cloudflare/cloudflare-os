@@ -53,8 +53,6 @@ const openSizes = async (container: HTMLElement) => {
 const sizeItems = () => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
 const sizes = () => sizeItems().map((item) => `${item.textContent}${item.getAttribute('aria-checked') === 'true' ? ' ✓' : ''}`)
 const sizeItem = (name: string) => sizeItems().find((item) => item.textContent === name)!
-// What the library's picker lists, as narrowed by its field, the one shown ticked.
-const options = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((item) => `${item.textContent}${item.getAttribute('aria-selected') === 'true' ? ' ✓' : ''}`)
 
 describe('SidePane header', () => {
   it('has the way to the code in more, and back to the gadget once it is shown, never in the header', async () => {
@@ -97,33 +95,28 @@ describe('SidePane header', () => {
     expect(await firstControl(container)).toBe('More for Slides')
   })
 
-  it('starts with the library, how many it has, which opens to them to find one by, the one shown ticked, to show another', async () => {
+  it('ends with the way to show the library while it is put away, with how many it has', async () => {
     await page.viewport(1024, 640)
-    const onSelect = vi.fn<(key: string) => void>()
-    const items = [ACTIVE, { key: 'notes', title: 'Notes' }, { key: 'budget', title: 'Budget' }]
-    const container = mount({ placement: 'beside', onHide: () => {}, choices: { items, onSelect } })
+    const onShow = vi.fn<() => void>()
+    const container = mount({ placement: 'beside', onHide: () => {}, library: { count: 3, onShow } })
 
-    expect(await firstControl(container)).toBe('Library, 3 to show here')
-    expect(container.querySelector('header button')!.textContent).toBe('3')
-    await userEvent.click(page.elementLocator(container).getByRole('button', { name: 'Library, 3 to show here' }))
-    await vi.waitFor(() => expect(options()).toEqual(['Slides ✓', 'Notes', 'Budget']))
-    await userEvent.keyboard('bud')
-    await vi.waitFor(() => expect(options()).toEqual(['Budget']))
-    await userEvent.keyboard('{Enter}')
-    expect(onSelect).toHaveBeenCalledExactlyOnceWith('budget')
+    await vi.waitFor(() => expect(lastControl(container)).toBe('Show the library, 3 in it'))
+    await userEvent.click(page.elementLocator(container).getByRole('button', { name: 'Show the library, 3 in it' }))
+    expect(onShow).toHaveBeenCalledOnce()
   })
 
-  it('has the library\'s button where the one shown is all there is, and lists one opened from elsewhere among them', async () => {
+  it('names the library where it is the list that is shown, with only the way to put it away', async () => {
     await page.viewport(1024, 640)
-    const only = mount({ placement: 'beside', onHide: () => {}, choices: { items: [ACTIVE], onSelect: () => {} }, onReload: () => {} })
-    expect(await firstControl(only)).toBe('Library, 1 to show here')
-    root?.unmount()
-    host?.remove()
+    const onHide = vi.fn<() => void>()
+    host = document.createElement('div')
+    host.style.cssText = 'display: flex; height: 400px; width: 600px'
+    document.body.appendChild(host)
+    root = createRoot(host)
+    root.render(<SidePane placement="beside" onHide={onHide} library={{ count: 3 }}><p>The list</p></SidePane>)
 
-    const elsewhere = mount({ placement: 'beside', onHide: () => {}, choices: { items: [{ key: 'notes', title: 'Notes' }], onSelect: () => {} } })
-    expect(await firstControl(elsewhere)).toBe('Library, 1 to show here')
-    await userEvent.click(page.elementLocator(elsewhere).getByRole('button', { name: 'Library, 1 to show here' }))
-    await vi.waitFor(() => expect(options()).toEqual(['Slides ✓', 'Notes']))
+    await vi.waitFor(() => expect(host!.querySelector('h2')?.textContent).toBe('Library3'))
+    expect(host.querySelector('section')!.getAttribute('aria-label')).toBe('Library')
+    expect([...host.querySelectorAll('header button')].map((button) => button.getAttribute('aria-label'))).toEqual(['Hide pane'])
   })
 
   it('has its sizes in one menu at the end of the header, the one it has ticked, with the way to put it away', async () => {

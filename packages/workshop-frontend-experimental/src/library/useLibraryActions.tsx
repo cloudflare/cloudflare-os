@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import type { OutputSummary } from '@gadgets/workshop-shared/api'
 import type { LibraryMoreActions } from '@/blocks/LibraryMoreMenu'
 import { DeleteGadgetDialog } from '@/blocks/DeleteGadgetDialog'
+import { gadgetLookOf, type DrawnGadgetLook } from '@/components/gadgetLook'
 import { useGadgetChanges } from '@/gadgets/useGadgetChanges'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { ShareWorkspaceDialog } from '@/workspaces/ShareWorkspaceDialog'
@@ -15,8 +16,8 @@ export type LibraryActionsOptions = {
   read: readonly OutputSummary[]
   /** An output's own page, which sharing it lets people in to. Without it, nothing is shared. */
   outputHref?: (output: OutputSummary) => string
-  /** Goes to an output's settings, with what its icon can be drawn as open where it is to be changed. */
-  onOpenSettings?: (output: OutputSummary, pickingIcon?: boolean) => void
+  /** Goes to an output's settings. */
+  onOpenSettings?: (output: OutputSummary) => void
   /** An output was deleted, for whatever else is kept of it to go with it, as its star. */
   onDeleted?: (output: OutputSummary) => void
 }
@@ -26,7 +27,7 @@ export type LibraryActions = {
   edits: LibraryEdits
   /** What the viewer may do to an output from its more menu; nothing for whoever may do nothing. */
   actionsOf: (output: OutputSummary) => LibraryMoreActions | undefined
-  /** Why the last rename was not made. */
+  /** Why the last rename or change of icon was not made. */
   problem: string | undefined
   /** The dialogs that deleting and sharing ask in, to be put on the page. */
   dialogs: ReactNode
@@ -37,7 +38,7 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 /**
  * What can be done to the outputs a list shows from their more menus, wherever the list is (the
  * Library page, a workspace's Library tab, a chat's): rename one, which shows at once and is put
- * back if it is refused; invite people to it from its own page; go to its settings; create a template from it; and delete it, which asks
+ * back if it is refused; change its icon; invite people to it from its own page; go to its settings; create a template from it; and delete it, which asks
  * first and leaves the list once it is gone. Only for whoever builds in its workspace
  * (`mayChange`); the server checks again.
  */
@@ -63,6 +64,15 @@ export const useLibraryActions = ({ read, outputHref, onOpenSettings, onDeleted 
       setProblem(`Couldn’t rename “${outputTitle(was)}”: ${messageOf(error)}`)
     })
   }
+  // Shown as it is chosen, in the menu it is chosen from; the library has it once it is kept.
+  const setLook = (output: OutputSummary, look: DrawnGadgetLook) => {
+    setProblem(undefined)
+    if (connection?.blocked()) return Promise.reject(new Error('Not connected'))
+    return changes.setLook(output, look).catch((error: unknown) => {
+      setProblem(`Couldn’t change the icon of “${outputTitle(output)}”: ${messageOf(error)}`)
+      throw error
+    })
+  }
   const confirmDelete = async () => {
     if (!deleting || connection?.blocked()) return
     const { output } = deleting
@@ -78,7 +88,7 @@ export const useLibraryActions = ({ read, outputHref, onOpenSettings, onDeleted 
       onRename: (title: string) => rename(output, title),
       // Shared from its own page, which is what its link lets anyone in to.
       onInvite: outputHref && (() => setSharing({ output, open: true })),
-      onChangeIcon: onOpenSettings && (() => onOpenSettings(output, true)),
+      changeIcon: { look: gadgetLookOf(output.look, output.output?.icon), onLookChange: (look: DrawnGadgetLook) => setLook(output, look) },
       onOpenSettings: onOpenSettings && (() => onOpenSettings(output)),
       onCreateTemplate: () => setCreating({ output, open: true }),
       onDelete: () => setDeleting({ output, open: true }),

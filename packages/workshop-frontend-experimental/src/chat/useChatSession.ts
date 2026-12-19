@@ -32,11 +32,12 @@ export const useChatSession = (workspaceId: string, chatId: number): { chat: Cha
   return { chat, actions: session }
 }
 
-const OUTLINE = ['title', 'items', 'pinned', 'mode', 'agentActive'] as const
+const OUTLINE = ['title', 'items', 'pinned', 'mode', 'agentActive', 'bindings'] as const
 
 /**
  * What of a chat outlasts a word of its reply: its rows, what it is called, how its changes are
- * kept and whether its agent is at work. Not what is being written, which is new many times a second.
+ * kept, whether its agent is at work and what its env binds. Not what is being written, which is
+ * new many times a second.
  */
 export type ChatOutline =
   | Exclude<ChatSnapshot, { status: 'ready' }>
@@ -46,8 +47,8 @@ export type ChatOutline =
 export const chatOutline = (was: ChatOutline, now: ChatSnapshot): ChatOutline => {
   if (now.status !== 'ready') return now
   if (was.status === 'ready' && OUTLINE.every((part) => was[part] === now[part])) return was
-  const { status, title, items, pinned, mode, agentActive } = now
-  return { status, title, items, pinned, mode, agentActive }
+  const { status, title, items, pinned, mode, agentActive, bindings } = now
+  return { status, title, items, pinned, mode, agentActive, bindings }
 }
 
 /**
