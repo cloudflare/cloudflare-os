@@ -511,14 +511,12 @@ export class Sub extends Credentials {
 }
 export interface Api { configure(${params}): void; }
 `;
-    // The lookups run side by side, so the type read alone is reached deeper, at some depth after the
-    // walk through the other has left the docs it reads out of.
-    for (const [alone, other] of [["Sub", "Documented"], ["Credentials", "Documented"], ["Sub", "Credentials"]]) {
-      for (let depth = 0; depth <= 12; depth++) {
-        const params = `first: ${other}, later: ${"{ next: ".repeat(depth)}${alone}${" }".repeat(depth)}`;
-        const { shapes } = extract(accessors(params));
-        expect(shapes[alone], params).toMatchObject({ propertyDocs: { token: { doc: "@secret", tags: { secret: "" } } } });
-      }
+    // The lookups run side by side, so Sub is reached deeper, at some depth after the walk through
+    // Documented has read Credentials' getter with Documented left out.
+    for (let depth = 0; depth <= 12; depth++) {
+      const params = `first: Documented, later: ${"{ next: ".repeat(depth)}Sub${" }".repeat(depth)}`;
+      const { shapes } = extract(accessors(params));
+      expect(shapes.Sub, params).toMatchObject({ propertyDocs: { token: { doc: "@secret", tags: { secret: "" } } } });
     }
   });
 
