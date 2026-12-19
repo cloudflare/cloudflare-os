@@ -447,6 +447,47 @@ export interface Api { config(): Config; plain(): Plain; }
     expect(shapes.Plain).toMatchObject({ propertyDocs: { token: { doc: "The token.\nSets the token." } } });
   });
 
+  test("an accessor's tags are its own declarations', less a block that defines a type and documents no parameter", () => {
+    const { shapes } = extract(`interface Base {
+  /** @typedef {string} Alias */
+  get alias(): string;
+  /** Sets the alias. @secret */
+  set alias(value: string);
+  /** @typedef {string} Token */
+  set token(value: string);
+  /** The token. @secret @since 1 */
+  get token(): string;
+  /** The key. @secret */
+  get key(): string;
+  /** @typedef {Object} Shape @param value The value. */
+  set shaped(value: string);
+  get shaped(): string;
+  /** @typedef {string} Ret @returns The ret. */
+  get ret(): string;
+  /** @callback Done @returns {void} */
+  get done(): string;
+}
+export interface Config extends Base {
+  get alias(): string;
+  get token(): string;
+  /** @typedef {string} Key */
+  get key(): string;
+  set shaped(value: string);
+  get ret(): string;
+  get done(): string;
+}
+export interface Api { config(): Config; }
+`);
+    // As tsc's language service gives each of Config's accessors.
+    expect((shapes.Config as { propertyDocs: unknown }).propertyDocs).toEqual({
+      alias: { doc: "Sets the alias.\n@secret", tags: { secret: "" } },
+      token: { doc: "The token.\n@secret\n@since 1", tags: { secret: "", since: "1" } },
+      key: { doc: "The key.\n@secret", tags: { secret: "" } },
+      shaped: { doc: "@typedef Shape\n@param value The value.", tags: { typedef: "Shape" } },
+      ret: { doc: "@typedef Ret\n@returns The ret.", tags: { typedef: "Ret" } },
+    });
+  });
+
   test("a static member takes its docs from the base class's static member, not its instance's", () => {
     const { services } = extract(`class Base {
   /** Instance token. */

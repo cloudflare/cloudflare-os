@@ -21,7 +21,7 @@ import { serverFS } from "typescript/fs";
 import {
   canHaveModifiers, getJSDocCommentsAndTags, getJSDocTags, hasInitializer, isArrayLiteralExpression,
   isClassLikeDeclaration, isConstructorDeclaration, isInterfaceDeclaration, isJSDoc, isJSDocAugmentsTag,
-  isJSDocCallbackTag, isJSDocImplementsTag, isJSDocParameterTag, isJSDocPropertyTag, isJSDocSatisfiesTag,
+  isJSDocCallbackTag, isJSDocImplementsTag, isJSDocParameterTag, isJSDocPropertyTag, isJSDocReturnTag, isJSDocSatisfiesTag,
   isJSDocSeeTag, isJSDocTemplateTag, isJSDocText, isJSDocThrowsTag, isJSDocTypedefTag, isJSDocTypeTag,
   isNewExpression, isNumericLiteral, isParameterDeclaration, isVariableDeclaration, type JSDocComment,
   type JSDocTag, type Node, type NumericLiteral, SyntaxKind,
@@ -1067,14 +1067,11 @@ class Facts {
     const libraries = yield* all(...symbol.declarations.map((declaration) => this.#isLibrary(declaration)));
     const own = (declaration: NodeHandle, i: number) => declaration.kind === kind && !libraries[i] && !this.#isRuntime(declaration);
     let found: PathDocs;
-    if (symbol.declarations.some(own)) {
-      // The checker gives the tags of every declaration, which telling the accessors' apart takes.
-      const [nodes, tags] = yield* all(
-        all(...symbol.declarations.map((declaration) => declaration.resolve.gen(this.#project))),
-        symbol.getJsDocTags.gen(this.#checker),
-      );
-      const accessors = nodes.filter((node, i): node is NonNullable<typeof node> => !!node && own(symbol.declarations[i]!, i));
-      const accessor = yield* this.#inherit(symbol, accessors, { comment: commentOf(accessors), tags: tagsCarried(tags, nodes, accessors) }, path);
+    const declarations = symbol.declarations.filter(own);
+    if (declarations.length) {
+      const nodes = yield* all(...declarations.map((declaration) => declaration.resolve.gen(this.#project)));
+      const accessors = nodes.filter((node) => node !== undefined);
+      const accessor = yield* this.#inherit(symbol, accessors, { comment: commentOf(accessors), tags: accessors.flatMap(accessorTags) }, path);
       const member = accessor.docs.comment && accessor.docs.tags.length ? accessor : yield* this.#docsOf(symbol, path);
       found = {
         docs: {
@@ -1212,10 +1209,13 @@ function ownComments(declaration: Node): JSDocComment[][] {
  */
 function initializerTags(declaration: Node): JSDocTagInfo[] {
   const tags = hasInitializer(declaration) ? declaration.initializer?.jsDoc?.at(-1)?.tags ?? [] : [];
-  return tags.filter((tag) => !isJSDocTypeTag(tag) && !isJSDocSatisfiesTag(tag)).map((tag) => {
-    const text = tagText(tag);
-    return text ? { name: tag.tagName.text, text } : { name: tag.tagName.text };
-  });
+  return tags.filter((tag) => !isJSDocTypeTag(tag) && !isJSDocSatisfiesTag(tag)).map(tagInfo);
+}
+
+/** A tag as the checker gives it: its name, and its text if any. */
+function tagInfo(tag: JSDocTag): JSDocTagInfo {
+  const text = tagText(tag);
+  return text ? { name: tag.tagName.text, text } : { name: tag.tagName.text };
 }
 
 /**
@@ -1243,18 +1243,15 @@ function tagText(tag: JSDocTag): string {
 }
 
 /**
- * The tags among `tags`, the checker's for the symbol `declarations` declare, that `carriers` carry:
- * the checker gives each declaration's, in the symbol's order of declarations.
+ * An accessor's tags, as tsc's language service renders them, which gives none of a declaration
+ * whose JSDoc defines a type (`@typedef`, `@callback`) and documents no parameter or return: those
+ * describe the type, not the declaration.
  */
-function tagsCarried(tags: readonly JSDocTagInfo[], declarations: readonly (Node | undefined)[], carriers: readonly Node[]): JSDocTagInfo[] {
-  const carried: JSDocTagInfo[] = [];
-  let next = 0;
-  for (const declaration of declarations) {
-    const count = declaration ? getJSDocTags(declaration).length - initializerTags(declaration).length : 0;
-    if (declaration && carriers.includes(declaration)) carried.push(...tags.slice(next, next + count));
-    next += count;
-  }
-  return carried;
+function accessorTags(accessor: Node): JSDocTagInfo[] {
+  const tags = getJSDocTags(accessor);
+  if (tags.some((tag) => isJSDocTypedefTag(tag) || isJSDocCallbackTag(tag))
+    && !tags.some((tag) => isJSDocParameterTag(tag) || isJSDocReturnTag(tag))) return [];
+  return tags.map(tagInfo);
 }
 
 /** A getter's or a setter's kind. */
