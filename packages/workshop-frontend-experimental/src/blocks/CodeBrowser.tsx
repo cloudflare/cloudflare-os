@@ -577,7 +577,7 @@ export const CodeBrowser = ({
                 <span className="min-w-0 flex-1">Go to line</span>
                 <span className="text-sm text-kumo-subtle">⌃G</span>
               </DropdownMenu.Item>
-              {comparing === undefined && shownFile?.change !== undefined && shownFile.change !== 'removed' && !readable && (
+              {comparing === undefined && shownFile?.change !== undefined && shownFile.change !== 'removed' && !readable && file.status === 'text' && (
                 <DropdownMenu.Item icon={GitCompareIcon} onSelect={() => setWhole(!whole)}>
                   <span className="min-w-0 flex-1">Show the change</span>
                   {!whole && <Tick02Icon aria-label="On" weight="bold" className="size-4" />}
