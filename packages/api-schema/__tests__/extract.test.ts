@@ -533,6 +533,11 @@ export interface Api { open(): typeof Records; }
    * @example
    *   code here
    * @see {@link Api | the api} and more
+   * @see Api.configure
+   * @see https://example.com/docs the docs
+   * @throws {TypeError} If the ID is invalid.
+   * @throws Bare.
+   * @template T, U the types
    * @param x The x.
    */
   plain: "" as string,
@@ -540,6 +545,11 @@ export interface Api { open(): typeof Records; }
    * @example
    *   code here
    * @see {@link Api | the api} and more
+   * @see Api.configure
+   * @see https://example.com/docs the docs
+   * @throws {TypeError} If the ID is invalid.
+   * @throws Bare.
+   * @template T, U the types
    * @param x The x.
    */ ("" as string),
 };
@@ -552,7 +562,16 @@ export interface Api { configure(options: typeof defaults): void; }
     expect(docs.token).toEqual({ doc: "@secret", tags: { secret: "" } });
     expect(docs.name).toEqual({ doc: "Inner.\nNamed.\n@deprecated old\n@mutates", deprecated: "old" });
     expect(docs.inner).toEqual(docs.plain);
-    expect(docs.plain!.doc).toBe("@example   code here\n@see {@link Api | the api} and more\n@param x The x.");
+    expect(docs.plain!.doc).toBe([
+      "@example   code here",
+      "@see {@link Api | the api} and more",
+      "@see Api.configure",
+      "@see https://example.com/docs the docs",
+      "@throws {TypeError} If the ID is invalid.",
+      "@throws Bare.",
+      "@template T, U the types",
+      "@param x The x.",
+    ].join("\n"));
   });
 
   test("a file named like one of TypeScript's libraries is the API's own, its members inheriting docs", () => {

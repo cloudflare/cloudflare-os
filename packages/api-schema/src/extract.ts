@@ -20,9 +20,11 @@ import { dirname, resolve } from "node:path";
 import { serverFS } from "typescript/fs";
 import {
   canHaveModifiers, getJSDocCommentsAndTags, getJSDocTags, hasInitializer, isArrayLiteralExpression,
-  isClassLikeDeclaration, isConstructorDeclaration, isInterfaceDeclaration, isJSDoc, isJSDocParameterTag,
-  isJSDocPropertyTag, isJSDocSatisfiesTag, isJSDocText, isJSDocTypeTag, isNewExpression, isNumericLiteral,
-  isParameterDeclaration, isVariableDeclaration, type JSDocComment, type Node, type NumericLiteral, SyntaxKind,
+  isClassLikeDeclaration, isConstructorDeclaration, isInterfaceDeclaration, isJSDoc, isJSDocAugmentsTag,
+  isJSDocCallbackTag, isJSDocImplementsTag, isJSDocParameterTag, isJSDocPropertyTag, isJSDocSatisfiesTag,
+  isJSDocSeeTag, isJSDocTemplateTag, isJSDocText, isJSDocThrowsTag, isJSDocTypedefTag, isJSDocTypeTag,
+  isNewExpression, isNumericLiteral, isParameterDeclaration, isVariableDeclaration, type JSDocComment,
+  type JSDocTag, type Node, type NumericLiteral, SyntaxKind,
 } from "typescript/ast";
 import {
   all, type APIRequestGenerator, type BooleanLiteralType, type Checker, defer, type Diagnostic, ElementFlags,
@@ -1164,11 +1166,33 @@ function ownComments(declaration: Node): JSDocComment[][] {
 function initializerTags(declaration: Node): JSDocTagInfo[] {
   const tags = hasInitializer(declaration) ? declaration.initializer?.jsDoc?.at(-1)?.tags ?? [] : [];
   return tags.filter((tag) => !isJSDocTypeTag(tag) && !isJSDocSatisfiesTag(tag)).map((tag) => {
-    const comment = renderComment(tag.comment ?? []);
-    const name = isJSDocParameterTag(tag) || isJSDocPropertyTag(tag) ? tag.name.getText() : "";
-    const text = name && comment ? `${name} ${comment}` : name || comment;
+    const text = tagText(tag);
     return text ? { name: tag.tagName.text, text } : { name: tag.tagName.text };
   });
+}
+
+/**
+ * A JSDoc tag's text as tsc's language service renders it: what the tag names or types (a `@param`'s
+ * name, a `@throws`'s type, a `@see`'s reference), then its comment.
+ */
+function tagText(tag: JSDocTag): string {
+  const comment = renderComment(tag.comment ?? []);
+  const withNode = (node: Node | undefined) => {
+    const text = node?.getText();
+    return text && comment ? `${text} ${comment}` : text || comment;
+  };
+  if (isJSDocThrowsTag(tag) || isJSDocTypeTag(tag) || isJSDocSatisfiesTag(tag)) return withNode(tag.typeExpression);
+  if (isJSDocImplementsTag(tag) || isJSDocAugmentsTag(tag)) return withNode(tag.className);
+  if (isJSDocSeeTag(tag)) return withNode(tag.nameExpression);
+  if (isJSDocParameterTag(tag) || isJSDocPropertyTag(tag) || isJSDocTypedefTag(tag) || isJSDocCallbackTag(tag)) {
+    return withNode(tag.name);
+  }
+  if (isJSDocTemplateTag(tag)) {
+    const constraint = tag.constraint?.getText() ?? "";
+    const names = tag.typeParameters.map((parameter) => parameter.getText()).join(", ");
+    return `${constraint}${constraint && names ? " " : ""}${names}${comment ? ` ${comment}` : ""}`;
+  }
+  return comment;
 }
 
 /**
