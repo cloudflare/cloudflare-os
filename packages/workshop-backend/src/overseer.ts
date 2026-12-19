@@ -11335,6 +11335,8 @@ class OverseerImpl implements AgentHooks {
       let pending = Array.from(this.storage.pendingAgentCalls.list(
           {prefix: chatKeyPrefix(chatId)}));
       if (pending.length === 0) return;  // cleared while awaiting getChatContext (e.g. stop())
+      // If stop() dropped `first` meanwhile and another call arrived, the batch is still charged
+      // to `first`'s initiator. Accepted: attribution is already per batch, not per call.
 
       // Move every recorded call into the chat log. No awaits from here to the turn start, so a
       // crash cannot leave a call half-delivered, and a call recorded after this point waits for
