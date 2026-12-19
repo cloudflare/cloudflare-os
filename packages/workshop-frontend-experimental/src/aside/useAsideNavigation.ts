@@ -86,7 +86,13 @@ export const useAsideNavigation = () => {
         to: '.',
         search: (previous: Record<string, unknown>) => ({ ...previous, open, at: spotFor(previous, open, at) }),
         replace: showing,
-        state: { chatTitle: location.state.chatTitle, asideOpenedHere: showing ? location.state.asideOpenedHere : true },
+        // In the place of what is shown, as big as that is: full screen stays, as the step that went to it.
+        hash: showing && location.hash !== '' ? location.hash : undefined,
+        state: {
+          chatTitle: location.state.chatTitle,
+          asideOpenedHere: showing ? location.state.asideOpenedHere : true,
+          fullScreenHere: showing ? location.state.fullScreenHere : undefined,
+        },
       })
     },
     /**

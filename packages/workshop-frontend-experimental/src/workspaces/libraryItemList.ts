@@ -22,7 +22,9 @@ const ORDERS: ListOrder<AsideItem>[] = [
  * anything of the viewer (`waiting`), and by what it is, once it is more than one kind.
  */
 export const libraryItemList = (items: AsideItem[], waiting: (item: AsideItem) => boolean): ListViewSpec<AsideItem, ListOrder<AsideItem>> => {
-  const types = new Map(items.map((item) => [typeOf(item).noun, typeOf(item)]))
+  // A connected service is none of what is made, though listed with it, and searched.
+  const made = items.filter((item) => item.kind !== 'connection')
+  const types = new Map(made.map((item) => [typeOf(item).noun, typeOf(item)]))
   const typeFilters: ListFilter<AsideItem>[] =
     types.size < 2
       ? []
@@ -33,7 +35,6 @@ export const libraryItemList = (items: AsideItem[], waiting: (item: AsideItem) =
             label: noun,
             facet: 'type',
             icon: createElement(FormatIcon, { name: icon, className: 'size-4' }),
-            // A connected service is none of what is made, though listed with it, and searched.
             test: (item) => item.kind !== 'connection' && typeOf(item).noun === noun,
           }))
   return {

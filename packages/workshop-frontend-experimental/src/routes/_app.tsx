@@ -335,7 +335,8 @@ const AppFrame = () => {
       framed
       onOpen={(key) => {
         close()
-        openListed(key)
+        // What is shown already, picked, is only the list put away.
+        if (named === undefined || key !== formatAsideRef(named)) openListed(key)
       }}
       outputHref={(output) => router.buildLocation(outputPage(output)).href}
       onOpenSettings={(output) => void navigate(outputSettings(output))}
