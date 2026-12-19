@@ -1,7 +1,7 @@
 /* eslint-disable react/react-in-jsx-scope */
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { page, userEvent } from 'vitest/browser'
+import { page } from 'vitest/browser'
 import '@/styles.css'
 import { SplitLayout } from './SplitLayout'
 
@@ -13,93 +13,6 @@ afterEach(() => {
   host?.remove()
   host = undefined
   root = undefined
-})
-
-const INSET = 8
-const ITEMS = [
-  { key: 'a', title: 'Q3 review doc' },
-  { key: 'b', title: 'Tip jar' },
-  { key: 'c', title: 'Budget sheet' },
-]
-
-/** The layout with nothing beside the page, in a frame that leaves it `INSET` of room at its far edge. */
-const mount = (onSelect: (key: string) => void) => {
-  host = document.createElement('div')
-  host.style.cssText = `position: fixed; inset: 0; display: flex; padding: ${INSET}px`
-  document.body.appendChild(host)
-  root = createRoot(host)
-  root.render(<SplitLayout asideChoices={{ items: ITEMS, onSelect }} edgeInset={INSET}>The page</SplitLayout>)
-  return host
-}
-
-const pageEdge = (container: HTMLElement) => container.querySelector('main')!.getBoundingClientRect().right
-const rail = (container: HTMLElement) => container.querySelector<HTMLElement>('nav[aria-label="Library"]')!
-// Out, what it offers takes the pointer, and the page has moved off its icons.
-const isOut = (container: HTMLElement) => getComputedStyle(rail(container).querySelector('[data-rail-item]')!).pointerEvents === 'auto'
-const iconShown = (container: HTMLElement) => getComputedStyle(rail(container).querySelector('[data-rail-item] > :last-child')!).clipPath === 'none'
-const pillWidth = (name: string) => document.querySelector(`[data-rail-item][aria-label="${name}"]`)!.getBoundingClientRect().width
-const pointerAt = (x: number, y: number) => window.dispatchEvent(new PointerEvent('pointermove', { clientX: x, clientY: y, pointerType: 'mouse' }))
-
-describe('SplitLayout, with the aside put away', () => {
-  it('brings what can be shown out along the far edge for a pointer near it, magnified and named towards it, and shows the one clicked', async () => {
-    await page.viewport(900, 600)
-    const onSelect = vi.fn<(key: string) => void>()
-    const container = mount(onSelect)
-    await vi.waitFor(() => expect(container.querySelector('main')).not.toBeNull())
-    const edge = pageEdge(container)
-    expect(container.querySelectorAll('nav [data-rail-item]')).toHaveLength(ITEMS.length)
-
-    // Not for one further in, where the page's own things are.
-    pointerAt(edge - 60, 300)
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    expect(isOut(container)).toBe(false)
-
-    expect(iconShown(container)).toBe(false)
-    pointerAt(edge - 10, 300)
-    await vi.waitFor(() => expect(isOut(container)).toBe(true))
-    await vi.waitFor(() => expect(iconShown(container)).toBe(true))
-    // In room the page makes for it.
-    await vi.waitFor(() => expect(pageEdge(container)).toBeLessThan(edge - 30))
-    // The middle one is at the middle of the rail, and is named.
-    await vi.waitFor(() => expect(pillWidth('Tip jar')).toBeGreaterThan(60))
-    // Above the first, the last is its icon alone again.
-    pointerAt(edge - 10, 220)
-    await vi.waitFor(() => expect(pillWidth('Budget sheet')).toBeLessThan(40))
-    expect(pillWidth('Q3 review doc')).toBeGreaterThan(60)
-
-    // Still out over the end of the page that moved in, so that what is there is reached.
-    pointerAt(pageEdge(container) - 10, 300)
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    expect(isOut(container)).toBe(true)
-
-    await userEvent.click(page.getByRole('button', { name: 'Budget sheet' }))
-    expect(onSelect).toHaveBeenCalledWith('c')
-  })
-
-  it('leaves the page where it is for a pointer at the edge beside its header', async () => {
-    await page.viewport(900, 600)
-    const container = mount(() => {})
-    await vi.waitFor(() => expect(container.querySelector('main')).not.toBeNull())
-    const edge = pageEdge(container)
-
-    pointerAt(edge - 4, 30)
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    expect(isOut(container)).toBe(false)
-    expect(pageEdge(container)).toBe(edge)
-  })
-
-  it('comes out for the keyboard, moving along with the arrow keys', async () => {
-    await page.viewport(900, 600)
-    const onSelect = vi.fn<(key: string) => void>()
-    const container = mount(onSelect)
-    await vi.waitFor(() => expect(container.querySelector('main')).not.toBeNull())
-
-    container.querySelector<HTMLElement>('nav [data-rail-item]')!.focus()
-    await vi.waitFor(() => expect(isOut(container)).toBe(true))
-    await vi.waitFor(() => expect(pillWidth('Q3 review doc')).toBeGreaterThan(60))
-    await userEvent.keyboard('{ArrowDown}{Enter}')
-    expect(onSelect).toHaveBeenCalledWith('b')
-  })
 })
 
 describe('SplitLayout, with something beside the page', () => {
@@ -143,5 +56,42 @@ describe('SplitLayout, with something beside the page', () => {
     expect(opening).toBeDefined()
     // Its width all along was the one it came to.
     expect(Math.abs(parseFloat(opening!) - shown(container).parentElement!.getBoundingClientRect().width)).toBeLessThan(2)
+  })
+
+  it('hands focus back to what opened it as it goes, and to the page where that is gone', async () => {
+    await page.viewport(1200, 600)
+    frame()
+    const view = (opener: boolean, beside: boolean) => (
+      <SplitLayout aside={beside ? <button type="button" data-beside>Inside</button> : null}>
+        {opener ? <button type="button" data-opener>Open</button> : 'The page'}
+      </SplitLayout>
+    )
+    const found = (selector: string) => vi.waitFor(() => {
+      const element = host!.querySelector<HTMLElement>(selector)
+      if (!element) throw new Error(`No ${selector} yet`)
+      return element
+    })
+    root!.render(view(true, false))
+    const opener = await found('[data-opener]')
+    opener.focus()
+    root!.render(view(true, true))
+    const inside = await found('[data-beside]')
+    // Opened from a control that stays, which keeps focus.
+    expect(document.activeElement).toBe(opener)
+    inside.focus()
+    root!.render(view(true, false))
+    await vi.waitFor(() => expect(document.activeElement).toBe(opener))
+    // Gone, all the way, before it is opened again.
+    await vi.waitFor(() => expect(host!.querySelector('[data-beside]')).toBeNull())
+
+    root!.render(view(false, true))
+    ;(await found('[data-beside]')).focus()
+    root!.render(view(false, false))
+    const main = host!.querySelector('main')!
+    await vi.waitFor(() => expect(document.activeElement).toBe(main))
+    // Focusable only while it has focus so: a click in it afterwards is the browser's to place,
+    // so that the keys scroll what was clicked.
+    main.blur()
+    expect(main.hasAttribute('tabindex')).toBe(false)
   })
 })

@@ -60,8 +60,6 @@ export type GadgetSettingsViewProps = {
   look?: GadgetLook
   /** Has its icon drawn another way, for everyone: left out, it is only shown. */
   onLookChange?: (look: GadgetLook) => void
-  /** What its icon can be drawn as starts open, for a page opened to change it, and opens again as this changes. */
-  pickingIcon?: number
   /** What its template says it is for. */
   description?: string
   /**
@@ -167,7 +165,7 @@ export type GadgetSettingsViewProps = {
  * gets here: anyone it was shared with to use is told that its settings are not theirs.
  */
 export const GadgetSettingsView = ({
-  state, gadgetId, title, icon, look, onLookChange, pickingIcon, description, templateUpdate, templateSwitch, template, exports, status: exported, workspace, tab, onTabChange, onRename, problem, bindings, services, onConnect, onAdd, onUnbind, onRenameBinding, models, onChangeModel, onEditService, onUpdateAgent, onDelete, onBack, onOpenWorkspace, onOpenAgent, agentHref, agentAttention, ids = [], showsCodeNames = false,
+  state, gadgetId, title, icon, look, onLookChange, description, templateUpdate, templateSwitch, template, exports, status: exported, workspace, tab, onTabChange, onRename, problem, bindings, services, onConnect, onAdd, onUnbind, onRenameBinding, models, onChangeModel, onEditService, onUpdateAgent, onDelete, onBack, onOpenWorkspace, onOpenAgent, agentHref, agentAttention, ids = [], showsCodeNames = false,
 }: GadgetSettingsViewProps) => {
   const made = template?.made ?? []
   const offersCreate = template !== undefined && made.length === 0
@@ -258,7 +256,7 @@ export const GadgetSettingsView = ({
           {/* Its icon, as it is drawn wherever it is listed, which opens what it can be drawn as. It is the gadget's, for everyone, so whoever may rename it may choose. */}
           <span className="mb-2 flex">
             {onLookChange
-              ? <GadgetIconPicker key={pickingIcon} look={gadgetLookOf(look, icon)} onLookChange={onLookChange} startsOpen={pickingIcon !== undefined} />
+              ? <GadgetIconPicker look={gadgetLookOf(look, icon)} onLookChange={onLookChange} />
               : <span className={GADGET_TILE}><GadgetIcon {...gadgetLookOf(look, icon)} className="size-5.5" /></span>}
           </span>
           {/* Its own heading, which can be renamed once the gadget is there to rename. */}

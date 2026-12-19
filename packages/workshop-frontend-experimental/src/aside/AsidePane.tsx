@@ -79,8 +79,8 @@ export type AsidePaneProps = {
       /** Beside the page: one of what can be shown beside the chat. */
       placement: 'beside'
       onHide: () => void
-      /** Everything the page has to show beside it, and showing another of them (see `SidePane`). */
-      choices?: { items: readonly AsideItem[]; onSelect: (key: string) => void }
+      /** The list of everything the page has to show beside it, and the way back to it (see `SidePane`). */
+      library?: { count: number; onShow?: () => void; list?: (close: () => void) => ReactNode }
       /** Goes to its own page, where it is as it is kept, without the changes of the chat beside it. */
       onOpenPage?: () => void
       /** It takes all of the page's room, and `onShrink` has it back beside the page (see `SidePane`). */
@@ -420,7 +420,7 @@ export const AsidePane = (props: AsidePaneProps) => {
       {...shared}
       placement="beside"
       onHide={props.onHide}
-      choices={props.choices && { items: props.choices.items.map((choice) => paneItem(choice, gadgetLook)), onSelect: props.choices.onSelect }}
+      library={props.library}
       expanded={props.expanded}
       onShrink={props.onShrink}
       onExpand={props.onExpand}
@@ -506,7 +506,8 @@ const GadgetView = ({ title, ui, frame, question, offer, onReload, onAskAccess }
 const gadgetBody = ({ title, ui, frame, question, onReload, onAskAccess }: Omit<Parameters<typeof GadgetView>[0], 'offer'>) => {
   switch (ui.status) {
     case 'loading':
-      return question || <PaneNotice title="Loading…" />
+      // The frame says it is loading until its page has drawn, the same note on from here.
+      return question || <GadgetFrame title={title} />
     case 'none':
       return <UiUnderway title="Its UI shows here" description="As soon as the gadget builds one." />
     case 'unconfirmed':
@@ -531,8 +532,7 @@ const gadgetBody = ({ title, ui, frame, question, onReload, onAskAccess }: Omit<
         />
       )
     case 'ready':
-      // Keyed by the load, so that a reload starts the page over.
-      return <GadgetFrame key={ui.load} ref={frame} page={ui.page} title={title} />
+      return <GadgetFrame ref={frame} page={ui.page} load={ui.load} title={title} />
   }
 }
 

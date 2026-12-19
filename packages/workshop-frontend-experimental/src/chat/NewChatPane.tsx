@@ -68,7 +68,7 @@ export type NewChatPaneProps = {
   sendingHeader?: ReactNode
   /**
    * At the far end of the header, both before and while the message is sent, as the chat's is: what
-   * its workspace has made (`ChatLibraryPicker`), so that it is there before the chat is.
+   * its workspace has made (`ChatLibraryButton`), so that it is there before the chat is.
    */
   headerEnd?: ReactNode
   /** Greet with this and the composer in the middle of the page until the first message is sent. */

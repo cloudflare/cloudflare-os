@@ -4,7 +4,7 @@ import { Badge } from '@cloudflare/kumo'
 import { Button, DropdownMenu, HeaderBubble, motionTransition, useReducedMotion } from '@gadgets/ui'
 import {
   ArrowLeft02Icon, ArrowRightFromLineIcon, Cancel01Icon, CodeIcon, CollapseIcon, Download01Icon, FileDownIcon, FullScreenIcon,
-  LayoutTwoColumnIcon, LinkSquare02Icon, MoreHorizontalIcon, PanelRightCloseIcon, RedoIcon,
+  LayoutTwoColumnIcon, LibrariesIcon, LinkSquare02Icon, MoreHorizontalIcon, PanelRightCloseIcon, RedoIcon,
   Settings02Icon, Share08Icon, SquareIcon, Tick02Icon, ViewIcon,
 } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
@@ -15,7 +15,7 @@ import { clampSize, resistSize } from '@/components/resizing'
 import { CopyLinkButton } from './CopyLinkButton'
 import { ExportItems, type ExportItemsProps } from './ExportItems'
 import { GadgetChatMenu, type GadgetChatMenuProps } from './GadgetChatMenu'
-import { LIBRARY_PICKER, LibraryPicker } from './LibraryPicker'
+import { LIBRARY_PICKER, LibraryButton } from './LibraryButton'
 import type { PinSource } from './pinDrag'
 import { SidePaneTitle } from './SidePaneTitle'
 
@@ -36,11 +36,12 @@ type Placement =
       /** Puts the pane away. */
       onHide: () => void
       /**
-       * Everything the page has to show beside it, such as what its workspace has made, and
-       * showing another of them: with more than one, the header starts with how many there are,
-       * which opens to them. The one shown need not be among them: it was opened from elsewhere.
+       * The list of everything the page has to show beside it, such as what its workspace has
+       * made, and how many there are in it: over one of them, the button that shows the list while
+       * it is put away (`LibraryButton`), at the header's far end; on a narrow screen, with none
+       * shown, the list is what is shown (`AsideLibrary`), which the header names.
        */
-      choices?: { items: readonly SidePaneItem[]; onSelect: (key: string) => void }
+      library?: { count: number; onShow?: () => void; list?: (close: () => void) => ReactNode }
       /**
        * It takes all of the page's room, as the divider dragged all the way over has it do, and
        * `onShrink` has it back beside the page: Hide's first step, before it puts it away.
@@ -187,9 +188,9 @@ const AWAY_AFTER = 1000
  * settings, which is where it is made into a template, updated, renamed and deleted), and sharing
  * it where it can be shared (a menu of Invite user and Create template), which goes into more as a
  * submenu of its own where the header has no room for it, or else a button to copy the link. The header starts with
- * the name of the one shown, which for a gadget goes to its settings, after the library it is a view of, with
- * how many the page has to show beside it, where that is more than one, which opens to them under
- * a field to find one by. Where it took all of a page's
+ * the name of the one shown, which for a gadget goes to its settings; on a narrow screen, with none
+ * shown, the library's list is what is shown, and the header is its name. The library's button,
+ * where its list is put away, ends the header. Where it took all of a page's
  * room, a button that puts that page back comes first, ahead of the name, but on a phone, where the
  * back button starts the header, at its end. As the page, Chat, to a chat with it beside it, is at
  * the header's far end. Both are gone in full screen.
@@ -296,14 +297,11 @@ export const SidePane = (props: SidePaneProps) => {
     if (next === 'expanded' && !beside?.expanded) beside?.onExpand?.()
     if (next === 'beside' && beside?.expanded) beside.onShrink?.()
   }
-  // What there is to show instead of the one shown, which is among them even where it was opened from elsewhere.
-  const listed = beside?.choices?.items.some(({ key }) => key === active?.key) ?? true
-  const others = beside?.choices && (listed || !active ? beside.choices.items : [active, ...beside.choices.items])
   const stepDown = beside ? beside.onHide : page?.onBack
   const openPage = beside?.openPage
 
   return (
-    <section aria-label={active?.title ?? 'Side pane'} className="flex min-h-0 flex-1 flex-col">
+    <section aria-label={active?.title ?? (beside?.library ? 'Library' : 'Side pane')} className="flex min-h-0 flex-1 flex-col">
       <motion.div style={{ marginTop: headerOffset }} inert={!headerShown} className="shrink-0">
         <header ref={header} style={{ height: HEADER_HEIGHT }} className="flex items-center gap-1.5 px-3">
           {narrow && stepDown && (
@@ -313,12 +311,14 @@ export const SidePane = (props: SidePaneProps) => {
           )}
           {/* But on a phone, which has it at the end. */}
           {!narrow && lead}
-          {/* It is one of several: the library it is a view of, with how many it has, which opens to
-              them under a field to find one by, the one shown ticked, to show another. */}
-          {beside?.choices && others && others.length > 0 && (
-            // Named as the chat header's is, which it carries on from as it comes here.
-            <HeaderBubble key="choices" name={LIBRARY_PICKER}>
-              <LibraryPicker items={others} count={beside.choices.items.length} shown={active?.key} onSelect={beside.choices.onSelect} />
+          {/* On a narrow screen, with none shown, the library's list is what is shown: its name. */}
+          {beside?.library && !active && (
+            <HeaderBubble key="library" name={LIBRARY_PICKER} className="min-w-0">
+              <h2 className="flex items-center gap-2 ps-2 text-(length:--control-text) font-medium text-kumo-default">
+                <LibrariesIcon aria-hidden="true" className="size-5 text-kumo-subtle" />
+                Library
+                {beside.library.count > 0 && <span className="font-normal text-kumo-subtle tabular-nums">{beside.library.count}</span>}
+              </h2>
             </HeaderBubble>
           )}
           {active && (
@@ -421,7 +421,7 @@ export const SidePane = (props: SidePaneProps) => {
                     )}
                   </DropdownMenu.RadioGroup>
                   <DropdownMenu.Separator />
-                  <DropdownMenu.Item icon={PanelRightCloseIcon} onSelect={beside.onHide}>Hide</DropdownMenu.Item>
+                  <DropdownMenu.Item icon={PanelRightCloseIcon} onSelect={beside.onHide} removesMenu>Hide</DropdownMenu.Item>
                 </DropdownMenu>
               </HeaderBubble>
             ) : (
@@ -430,6 +430,14 @@ export const SidePane = (props: SidePaneProps) => {
                 <Button icon={PanelRightCloseIcon} aria-label="Hide pane" title="Hide pane" onClick={beside.onHide} />
               </HeaderBubble>
             ))}
+            {/* The library's button, last, where what is shown fills the window and the chat's header,
+                which has it otherwise, is out of sight: it opens the list over what is shown. Named as
+                the chat header's is, which it carries on from as it comes here. */}
+            {(beside?.library?.onShow || beside?.library?.list) && active && !fullScreen && !narrow && (
+              <HeaderBubble key="library-button" name={LIBRARY_PICKER} origin="end">
+                <LibraryButton count={beside.library.count} onShow={beside.library.onShow} list={beside.library.list} />
+              </HeaderBubble>
+            )}
             {/* On a phone, where the back button starts the header, the way back to the page is at its far end. */}
             {narrow && lead}
             {/* As the page, the header's one primary action is at its far end. */}
@@ -437,8 +445,9 @@ export const SidePane = (props: SidePaneProps) => {
           </span>
         </header>
       </motion.div>
-      {/* With nothing shown, there is nothing to make room for: no surface, and no bar. */}
-      {!active ? (
+      {/* With nothing shown, there is nothing to make room for: no surface, and no bar. The
+          library's list is on the surface, as what is shown is, but has no header to put away. */}
+      {!active && !beside?.library ? (
         <div className="flex min-h-0 flex-1 flex-col">{children}</div>
       ) : (
         // Its top corners are the card's, so that they meet them with the header away.
@@ -450,7 +459,7 @@ export const SidePane = (props: SidePaneProps) => {
             style={{ opacity: lineOpacity, borderTopLeftRadius: corner, borderTopRightRadius: corner }}
             className="pointer-events-none absolute inset-0 z-10 border-t border-kumo-line"
           />
-          <div
+          {active && <div
             className={cn(
               'absolute top-0 left-1/2 z-10 flex -translate-x-1/2 transition-opacity duration-300 has-focus-visible:opacity-100 motion-reduce:transition-none',
               barAway && 'opacity-0',
@@ -496,7 +505,7 @@ export const SidePane = (props: SidePaneProps) => {
                 showHeader(!headerShown)
               }}
             />
-          </div>
+          </div>}
           {children}
         </motion.div>
       )}

@@ -31,8 +31,6 @@ export type GadgetSettingsPaneProps = {
   workpieceId: number
   /** The title to show until the gadget's own arrives, e.g. from the gadget it was opened from. */
   initialTitle?: string
-  /** It was opened to change its icon (`HistoryState.pickingIcon`): what the icon can be drawn as starts open, and opens again for each time it is asked. */
-  pickingIcon?: number
   tab: GadgetSettingsTab
   onTabChange: (tab: GadgetSettingsTab) => void
   /** Back to the gadget itself. */
@@ -61,7 +59,7 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  * bound to, with the way to add to it (`AddConnection`), the user's models its code can be given, its code as it was last kept, read once the Code tab is shown, and what its template
  * says of it, with whether it has a newer version to update it from, or another template to update it from (`UpdateFromTemplate`).
  */
-export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, pickingIcon, tab, onTabChange, onBack, onDeleted, onOpenWorkspace, namesTab = true, chatId, onUpdateProposed, onConnect, onOpenAgent, agentHref }: GadgetSettingsPaneProps) => {
+export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, tab, onTabChange, onBack, onDeleted, onOpenWorkspace, namesTab = true, chatId, onUpdateProposed, onConnect, onOpenAgent, agentHref }: GadgetSettingsPaneProps) => {
   const { settings, snapshot } = useGadgetSettings(workspaceId, workpieceId)
   const workspaces = useWorkspaces()
   const workspace = workspaces.status === 'ready' ? workspaces.workspaces.find(({ id }) => id === workspaceId) : undefined
@@ -152,7 +150,6 @@ export const GadgetSettingsPane = ({ workspaceId, workpieceId, initialTitle, pic
         title={title}
         icon={gadget?.output?.icon}
         look={chosenLook ?? gadget?.look}
-        pickingIcon={pickingIcon}
         // Shown at once, as it is chosen, and put back if the server refuses.
         onLookChange={gadget && ((next) => {
           if (connection?.blocked()) return

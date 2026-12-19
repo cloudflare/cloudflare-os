@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSP
 import { AnimatePresence, spring, usePresence } from 'motion/react'
 import { Button, HeaderBubble, useReducedMotion } from '@gadgets/ui'
 import { PanelLeftIcon } from '@/components/icons'
-import { OPENING_TIMING } from './useEdgeHint'
+import { OPENING_TIMING } from './paneMotion'
 
 export type NarrowShellProps = {
   /** The page. */

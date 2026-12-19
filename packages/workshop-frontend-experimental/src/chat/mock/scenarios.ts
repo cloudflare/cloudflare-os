@@ -1439,9 +1439,46 @@ const inlineTimeline: Scenario = {
   ],
 }
 
+// What the workspace in a scenario with a long library has made: these, then again numbered.
+const MADE = [
+  'Inbox triage',
+  'Reply drafts',
+  'Standup notes',
+  'Hiring pipeline',
+  'Q4 budget',
+  'Release checklist',
+  'Incident log',
+  'On-call rota',
+  'Customer feedback',
+  'Roadmap board',
+  'Design review',
+  'Expense tracker',
+  'Reading list',
+  'Travel planner',
+  'Sprint retro',
+  'Launch plan',
+  'Pricing calculator',
+  'Team directory',
+  'Weekly digest',
+  'Bug triage',
+]
+
+// A workspace that has made a hundred things, for the library at its longest.
+const bigLibrary: Scenario = {
+  ...plain,
+  id: 'big-library',
+  title: 'A hundred things made',
+  description: 'The same short answer, in a workspace whose library has a hundred things in it, to find one in by its search and filter.',
+  library: Array.from({ length: 100 }, (_, index) => {
+    const round = Math.floor(index / MADE.length)
+    return round === 0 ? MADE[index] : `${MADE[index % MADE.length]} ${round + 1}`
+  }),
+}
+
 export const SCENARIOS: Scenario[] = [
   inlineTimeline,
   plain,
+  bigLibrary,
   wholeReply,
   liveView,
   dataView,
