@@ -28,7 +28,7 @@
     "esbuild": "^0.28.2",
     "preact": "^11.3.0",
     "tailwindcss": "^4.3.5",
-    "typescript6": "catalog:"
+    "typescript": "catalog:"
   },
   "devDependencies": {
     "@gadgets/scripts": "workspace:*",
@@ -40,7 +40,6 @@
     "playwright": "catalog:",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "typescript": "catalog:",
     "vitest": "catalog:"
   }
 }

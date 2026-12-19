@@ -76,7 +76,7 @@ const frameHtml = async (source: string, frontendReporting: boolean) => {
       buildConfiguratorRuntime({ frontendReporting, sourceUrl: `${sourceBase}/runtime.js` }));
   }
   const runtime = await runtimes.get(frontendReporting)!;
-  const module = transpileConfiguratorModule(source, { fileName: "test-ui.tsx", sourceBase, frontendReporting });
+  const module = transpileConfiguratorModule(source, { path: "test-ui.tsx", sourceBase, frontendReporting });
   return configuratorHtml(runtime, module);
 };
 

@@ -1,7 +1,6 @@
-// typescript6 = npm:typescript@6.0.3. The transpileModule compiler API this relies on is not shipped
-// by the TypeScript 7 package (it only exports version metadata); type-checking uses the workspace
-// "typescript" (7.x, tsgo), build-time transpilers stay on the JS-based 6.x line.
-import ts from "typescript6";
+import { basename, resolve } from "node:path";
+import { typescriptApi } from "@gadgets/scripts/typescript-api";
+import { formatDiagnosticsWithColorAndContext, JsxEmit, ModuleKind, ScriptTarget } from "typescript/sync";
 import { CONFIGURATOR_MODULE_GLOBAL } from "../src/runtime/moduleGlobal.ts";
 import { sourceTrailer } from "./sourceTrailer.ts";
 
@@ -15,8 +14,8 @@ export type ConfiguratorModule = {
 
 /** How to transpile a {@link ConfiguratorModule}. */
 export type ConfiguratorModuleOptions = {
-  /** The `.tsx` file's name, which diagnostics and the source map refer to. */
-  fileName: string;
+  /** The `.tsx` file's path, which diagnostics name; its base name names the module and its source map's source. */
+  path: string;
   /** Where the module and its original source are named in stack traces. */
   sourceBase: string;
   /** Whether the deployment collects frontend errors, which adds a source map. */
@@ -59,28 +58,27 @@ const MODULE_SCRIPT_LINE_OFFSET = 1;
  */
 export const transpileConfiguratorModule = (
   source: string,
-  { fileName, sourceBase, frontendReporting }: ConfiguratorModuleOptions,
+  { path, sourceBase, frontendReporting }: ConfiguratorModuleOptions,
 ): ConfiguratorModule => {
-  const output = ts.transpileModule(source, {
+  const fileName = basename(path);
+  const api = typescriptApi();
+  const output = api.transpileModule(source, {
     compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
-      jsx: ts.JsxEmit.React,
+      target: ScriptTarget.ES2022,
+      module: ModuleKind.ESNext,
+      jsx: JsxEmit.React,
       jsxFactory: "h",
       jsxFragmentFactory: "Fragment",
       removeComments: false,
       sourceMap: frontendReporting,
       inlineSources: frontendReporting,
     },
-    fileName,
+    // Absolute, since the compiler takes a bare name to be at the file system's root.
+    fileName: resolve(path),
     reportDiagnostics: true,
   });
   if (output.diagnostics?.length) {
-    throw new Error(ts.formatDiagnosticsWithColorAndContext(output.diagnostics, {
-      getCanonicalFileName: name => name,
-      getCurrentDirectory: () => process.cwd(),
-      getNewLine: () => "\n",
-    }));
+    throw new Error(formatDiagnosticsWithColorAndContext(output.diagnostics, api));
   }
 
   const body = asciiOnly(toFunctionBody(output.outputText));

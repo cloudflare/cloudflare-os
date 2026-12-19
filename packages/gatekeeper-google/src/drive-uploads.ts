@@ -33,7 +33,7 @@ import { corpusOf, type SimulatedEntry } from "./drive-session";
 import type { DriveEntry, DriveNativeType } from "./drive-types";
 import {
   driveRefusal, lookForToken, pendingId, readForApproval, requireWritable, sendOnce,
-  type DriveWritesHost, type QueuedWrite, type RefusalRow,
+  type DriveWritesHost, type Looked, type QueuedWrite, type RefusalRow,
 } from "./drive-writes";
 import { nativeCopyName, officeLabel } from "./office-conversion";
 import { obsContext } from "./observability";
@@ -689,7 +689,7 @@ function uploadReserved(
   return sendOnce<string>(host, id, {
     log: logger.with({ actionId: id, actionKind: "uploadFile", fileId }),
     events: "drive.uploads",
-    look: () => readForApproval(async signal => {
+    look: () => readForApproval<Looked<string>>(async signal => {
       let [made, destination] = await host.api.getScopeNodes([fileId, toFolderId], { signal });
       return made ? { found: fileId }
         : { conclusive: destination !== undefined && isListableFolderNode(destination) };
