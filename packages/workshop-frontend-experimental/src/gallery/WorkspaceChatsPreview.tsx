@@ -111,7 +111,7 @@ export const HistoryPreview = () => {
             <ActivityRow outcome="approved" title="Create issue “Theme: onboarding is slow”" status="Approved by Ada Lovelace" time="25 min ago" resource={{ title: 'Linear · Research', url: 'https://example.com' }} chat="Customer interview notes" description="Creates an issue in **Research**." fields={[{ label: 'Labels', kind: 'list', items: ['research', 'onboarding'] }]} when="Asked Nov 20, 10:07 AM · approved Nov 20, 10:12 AM" links={<Button>Open chat</Button>} open onToggle={() => {}} />
             <ActivityRow outcome="auto" title="Push 2 commits to fix/login-redirect" status="Auto-approved by your rule" time="1 hour ago" resource={{ title: 'cloudflare/workshop' }} description="" fields={[]} {...of('c')} />
             <ActivityRow outcome="denied" title="Book a table for 12" status="Denied by Alan Turing" time="3 hours ago" resource={{ title: 'OpenTable' }} chat="Offsite agenda" description="" fields={[]} {...of('d')} />
-            <ActivityRow outcome="read" title="Read Interview transcripts" status="Read" time="Yesterday" description="Read 6 files." fields={[]} {...of('e')} />
+            <ActivityRow outcome="read" title="Read Interview transcripts" status="Read" time="Yesterday" chat="Customer interview notes" description="Read 6 files." fields={[]} {...of('e')} />
             <ActivityRow outcome="automation" title="Ticket digest every Monday" status="Automation on" time="Monday" resource={{ title: 'Every Monday at 9:00' }} description="" fields={[]} {...of('f')} />
           </ListGroup>
         </div>

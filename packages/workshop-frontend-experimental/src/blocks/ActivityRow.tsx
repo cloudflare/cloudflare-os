@@ -76,7 +76,8 @@ export const ActivityRow = ({ outcome, title, status, time, resource, chat, open
       {open && (
         <div id={`${id}-details`} className="flex flex-col gap-3 px-3 pb-3 @md:ps-11">
           {(resource || chat) && (
-            <span className="text-sm text-kumo-subtle">
+            // Only the chat, which the row says where it is wide: nothing to take room for there.
+            <span className={cn('text-sm text-kumo-subtle', !resource && '@2xl:hidden')}>
               {resource?.title}
               {resource && chat && <span className="@2xl:hidden"> · </span>}
               {chat && <span className="@2xl:hidden">in “{chat}”</span>}
