@@ -958,12 +958,15 @@ class Facts {
     const own = !!owner && !GLOBAL_NAMES.has(owner.name) && owner.declarations.length > 0
       && !owner.declarations.some((d) => LIB_FILE.test(d.path) || INSTALLED.test(d.path) || this.#isRuntime(d));
     const structured = (type.flags & (TypeFlags.Object | TypeFlags.Intersection)) !== 0;
+    // The walk reads the type arguments of an array, a tuple, a promise and a built-in; any other
+    // type's reach it through its members, as far as those hold them.
+    const readsArguments = facts.isArray || facts.isTuple || (!!facts.symbol && GLOBAL_NAMES.has(facts.symbol.name));
     yield* this.#ahead([
       ...named ? [this.#fetchDocs([named])] : [],
       ...structured && own ? [this.#fetchSymbols(properties, true)] : [],
       ...stubBrand ? [this.#fetchSymbols([stubBrand])] : [],
       ...(own ? callSignatures : []).map((signature) => this.#fetchSignature(signature)),
-      ...[...typeArguments, ...types, origin, constraint, facts.stringIndex, facts.numberIndex]
+      ...[...readsArguments ? typeArguments : [], ...types, origin, constraint, facts.stringIndex, facts.numberIndex]
         .filter((t) => t !== undefined).map((t) => this.#fetchType(t)),
     ]);
   }

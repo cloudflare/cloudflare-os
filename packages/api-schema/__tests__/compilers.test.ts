@@ -57,3 +57,13 @@ export declare class Api { private internal(): Tree<string>; status(): string; }
   expect(schema.services.Api!.methods.map((method) => method.name)).toEqual(["status"]);
   expect(compilers.started.at(-1)!.getTimingInfo().totals.requestCount).toBeLessThan(100);
 });
+
+test("asks nothing ahead about the type arguments of a type whose members the walk reads instead", () => {
+  // `Wrapper` names a `Tree<T>`, which names a `Tree<T[]>` without end, but has no member that holds one.
+  const schema = extractFrom("arguments", `interface Wrapper<T> { name: string }
+interface Tree<T> { value: T; children: Tree<T[]>[] }
+export interface Api { get(): Promise<Wrapper<Tree<string>>>; }
+`);
+  expect(schema.shapes.Wrapper).toEqual({ kind: "object", properties: { name: { kind: "string" } } });
+  expect(compilers.started.at(-1)!.getTimingInfo().totals.requestCount).toBeLessThan(100);
+});
