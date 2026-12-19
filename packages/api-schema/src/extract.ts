@@ -1014,7 +1014,8 @@ class Facts {
   *#docsOf(symbol: Symbol, path: ReadonlySet<number> = new Set()): APIRequestGenerator<SymbolDocs> {
     const known = this.#docs.get(symbol.id);
     if (known) return known;
-    const declarations = symbol.declarations.filter((d) => !LIB_FILE.test(d.path) && !this.#isRuntime(d));
+    const libraries = yield* all(...symbol.declarations.map((declaration) => this.#isLibrary(declaration)));
+    const declarations = symbol.declarations.filter((d, i) => !libraries[i] && !this.#isRuntime(d));
     let docs: SymbolDocs;
     if (declarations.length) {
       const [nodes, tags] = yield* all(
@@ -1039,7 +1040,8 @@ class Facts {
     const key = `${symbol.id}:${kind}`;
     const known = this.#accessorDocs.get(key);
     if (known) return known;
-    const own = (declaration: NodeHandle) => declaration.kind === kind && !LIB_FILE.test(declaration.path) && !this.#isRuntime(declaration);
+    const libraries = yield* all(...symbol.declarations.map((declaration) => this.#isLibrary(declaration)));
+    const own = (declaration: NodeHandle, i: number) => declaration.kind === kind && !libraries[i] && !this.#isRuntime(declaration);
     let docs: SymbolDocs;
     if (symbol.declarations.some(own)) {
       // The checker gives the tags of every declaration, which telling the accessors' apart takes.
@@ -1047,7 +1049,7 @@ class Facts {
         all(...symbol.declarations.map((declaration) => declaration.resolve.gen(this.#project))),
         symbol.getJsDocTags.gen(this.#checker),
       );
-      const accessors = nodes.filter((node, i): node is NonNullable<typeof node> => !!node && own(symbol.declarations[i]!));
+      const accessors = nodes.filter((node, i): node is NonNullable<typeof node> => !!node && own(symbol.declarations[i]!, i));
       const accessorDocs = yield* this.#inherit(symbol, accessors, { comment: commentOf(accessors), tags: tagsCarried(tags, nodes, accessors) }, path);
       const memberDocs = accessorDocs.comment && accessorDocs.tags.length ? accessorDocs : yield* this.#docsOf(symbol, path);
       docs = {
@@ -1059,6 +1061,11 @@ class Facts {
     }
     this.#accessorDocs.set(key, docs);
     return docs;
+  }
+
+  /** Whether a declaration is in one of TypeScript's own libraries, whose docs the checker gives. */
+  *#isLibrary(declaration: NodeHandle): APIRequestGenerator<boolean> {
+    return (yield* this.#project.program.getSourceFileMetadataByPath.gen(declaration.path))?.isDefaultLibrary ?? false;
   }
 
   /**

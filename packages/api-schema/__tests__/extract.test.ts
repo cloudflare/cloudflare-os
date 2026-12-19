@@ -524,6 +524,20 @@ export interface Api { open(): typeof Records; }
     expect(records.methods.map((method) => [method.name, method.doc])).toEqual([["lookup", "Looks a record up."]]);
   });
 
+  test("a file named like one of TypeScript's libraries is the API's own, its members inheriting docs", () => {
+    writeFileSync(join(dir, "lib.config.d.ts"), `export interface Base {
+  /** The token. @secret */
+  token: string;
+}
+export interface Config extends Base { token: string; }
+`);
+    const { services, shapes } = extract(`import type { Config } from "./lib.config.js";
+export interface Api { configure(config: Config): void; }
+`);
+    const config = shapes.Config ?? services.Api!.methods[0]!.params[0]!.type;
+    expect(config).toMatchObject({ propertyDocs: { token: { doc: "The token.\n@secret", tags: { secret: "" } } } });
+  });
+
   test("a variable's inline type takes the variable statement's docs, when it declares the type's variable first", () => {
     const { services } = extract(`/** Earlier. */
 /** The status capability. */
