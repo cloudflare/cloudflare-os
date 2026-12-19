@@ -19,8 +19,9 @@
 import { dirname, resolve } from "node:path";
 import { serverFS } from "typescript/fs";
 import {
-  canHaveModifiers, getJSDocCommentsAndTags, getJSDocTags, isArrayLiteralExpression, isClassLikeDeclaration,
-  isConstructorDeclaration, isInterfaceDeclaration, isJSDoc, isJSDocText, isNewExpression, isNumericLiteral,
+  canHaveModifiers, getJSDocCommentsAndTags, getJSDocTags, hasInitializer, isArrayLiteralExpression,
+  isClassLikeDeclaration, isConstructorDeclaration, isInterfaceDeclaration, isJSDoc, isJSDocParameterTag,
+  isJSDocPropertyTag, isJSDocSatisfiesTag, isJSDocText, isJSDocTypeTag, isNewExpression, isNumericLiteral,
   isParameterDeclaration, isVariableDeclaration, type JSDocComment, type Node, type NumericLiteral, SyntaxKind,
 } from "typescript/ast";
 import {
@@ -1022,7 +1023,8 @@ class Facts {
         all(...declarations.map((declaration) => declaration.resolve.gen(this.#project))),
         symbol.getJsDocTags.gen(this.#checker),
       );
-      docs = yield* this.#inherit(symbol, nodes, { comment: commentOf(nodes), tags }, path);
+      const own = [...nodes.flatMap((node) => node ? initializerTags(node) : []), ...tags];
+      docs = yield* this.#inherit(symbol, nodes, { comment: commentOf(nodes), tags: own }, path);
     } else {
       const [comment, tags] = yield* all(symbol.getDocumentationComment.gen(this.#checker), symbol.getJsDocTags.gen(this.#checker));
       docs = { comment, tags };
@@ -1129,10 +1131,15 @@ class Facts {
 function commentOf(declarations: readonly (Node | undefined)[]): string {
   const parts: string[] = [];
   for (const comment of declarations.flatMap((declaration) => declaration ? ownComments(declaration) : [])) {
-    const text = comment.map((part) => isJSDocText(part) ? part.text : part.getText()).join("");
+    const text = renderComment(comment);
     if (text && !parts.includes(text)) parts.push(text);
   }
   return parts.join("\n");
+}
+
+/** A JSDoc comment's text, its links as written. */
+function renderComment(comment: readonly JSDocComment[]): string {
+  return comment.map((part) => isJSDocText(part) ? part.text : part.getText()).join("");
 }
 
 /**
@@ -1150,6 +1157,21 @@ function ownComments(declaration: Node): JSDocComment[][] {
 }
 
 /**
+ * The tags a JSDoc block before a declaration's initializer gives it, as the checker would render
+ * them: the compiler reads them before the declaration's own, but the checker leaves them out. A
+ * `@type` or `@satisfies` there is the initializer's.
+ */
+function initializerTags(declaration: Node): JSDocTagInfo[] {
+  const tags = hasInitializer(declaration) ? declaration.initializer?.jsDoc?.at(-1)?.tags ?? [] : [];
+  return tags.filter((tag) => !isJSDocTypeTag(tag) && !isJSDocSatisfiesTag(tag)).map((tag) => {
+    const comment = renderComment(tag.comment ?? []);
+    const name = isJSDocParameterTag(tag) || isJSDocPropertyTag(tag) ? tag.name.getText() : "";
+    const text = name && comment ? `${name} ${comment}` : name || comment;
+    return text ? { name: tag.tagName.text, text } : { name: tag.tagName.text };
+  });
+}
+
+/**
  * The tags among `tags`, the checker's for the symbol `declarations` declare, that `carriers` carry:
  * the checker gives each declaration's, in the symbol's order of declarations.
  */
@@ -1157,7 +1179,7 @@ function tagsCarried(tags: readonly JSDocTagInfo[], declarations: readonly (Node
   const carried: JSDocTagInfo[] = [];
   let next = 0;
   for (const declaration of declarations) {
-    const count = declaration ? getJSDocTags(declaration).length : 0;
+    const count = declaration ? getJSDocTags(declaration).length - initializerTags(declaration).length : 0;
     if (declaration && carriers.includes(declaration)) carried.push(...tags.slice(next, next + count));
     next += count;
   }

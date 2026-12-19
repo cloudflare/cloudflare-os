@@ -524,6 +524,37 @@ export interface Api { open(): typeof Records; }
     expect(records.methods.map((method) => [method.name, method.doc])).toEqual([["lookup", "Looks a record up."]]);
   });
 
+  test("a JSDoc block before a property's value documents it, its tags rendered as the checker renders tags", () => {
+    const { services } = extract(`export const defaults = {
+  token: /** @secret */ ("" as string),
+  /** Named. @mutates */
+  name: /** Inner. @deprecated old */ ("" as string),
+  /**
+   * @example
+   *   code here
+   * @see {@link Api | the api} and more
+   * @param x The x.
+   */
+  plain: "" as string,
+  inner: /**
+   * @example
+   *   code here
+   * @see {@link Api | the api} and more
+   * @param x The x.
+   */ ("" as string),
+};
+export interface Api { configure(options: typeof defaults): void; }
+`);
+    const options = services.Api!.methods[0]!.params[0]!.type;
+    if (options.kind !== "object") throw new Error(`options: ${options.kind}`);
+    const docs = options.propertyDocs!;
+    // Its tags mark where a CLI argument holds a secret.
+    expect(docs.token).toEqual({ doc: "@secret", tags: { secret: "" } });
+    expect(docs.name).toEqual({ doc: "Inner.\nNamed.\n@deprecated old\n@mutates", deprecated: "old" });
+    expect(docs.inner).toEqual(docs.plain);
+    expect(docs.plain!.doc).toBe("@example   code here\n@see {@link Api | the api} and more\n@param x The x.");
+  });
+
   test("a file named like one of TypeScript's libraries is the API's own, its members inheriting docs", () => {
     writeFileSync(join(dir, "lib.config.d.ts"), `export interface Base {
   /** The token. @secret */
