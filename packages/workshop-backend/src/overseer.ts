@@ -3120,6 +3120,7 @@ class OverseerImpl implements AgentHooks {
     // blockConcurrencyWhile already aborted the object; consume its rejection and retry on wake.
     }).then(() => {
       this.#resumeInterruptedAgents();
+      if (this.storage.hooksToRearm.get().length > 0) this.ctx.waitUntil(this.rearmHooks());
       if (this.storage.deleting.get() || this.#userUpdatesQueued()) {
         this.ctx.waitUntil(this.deliverUserUpdates());
       }
@@ -10353,6 +10354,13 @@ class OverseerImpl implements AgentHooks {
         try {
           // Again: deleted since, or the margin from now has gone by the other bound.
           let ownerId = this.#rollbackOwner(to);
+          // And the addresses again: a gadget deleted while the hooks were being turned off
+          // had its entry taken out after the pass above.
+          let late = this.storage.retiredUrlIds.get()
+              .filter(({at}) => at > instant - ROLLBACK_MARGIN_MS).map(({urlId}) => urlId)
+              .filter(urlId => !readdressed.includes(urlId));
+          readdressed.push(...late);
+          await Promise.all(late.map(urlId => this.env.URL_IDS.put(urlId, id)));
           let sharing = await this.getSharingManager();
           let accounts = new Set([ownerId,
             ...sharing.listCollaborators().filter(reader => reader.access.role === "build")
@@ -10385,6 +10393,11 @@ class OverseerImpl implements AgentHooks {
 
           let undo = await this.ctx.storage.onNextSessionRestoreBookmark(bookmark);
           recording = undefined;
+          // What is written from here on is discarded by the restore, and is in what `undo`
+          // names: the moment just before it. The hooks turned off above were on before this
+          // rollback, so they are listed there for the workspace an undo brings back to turn
+          // on again (see rearmHooks()).
+          this.storage.hooksToRearm.put(swept);
           // With the hooks that are on in what the bookmark names: an undo leaves those on.
           let hooksOn = Array.from(this.storage.boundHooks.list()).filter(hook => hook.enabled)
               .map(({id: hookId, binding}) => ({id: hookId, ...binding !== undefined && {binding}}));
@@ -10429,6 +10442,21 @@ class OverseerImpl implements AgentHooks {
       })));
       throw err;
     }
+  }
+
+  // Turns on again the hooks a rollback had turned off, in a workspace the undoing of that
+  // rollback has brought back: they were on before it, and what an undo restores holds them as
+  // the rollback left them, off (see scheduleRollback()). Once, as the workspace starts: one
+  // whose service does not take it stays off, as it shows.
+  async rearmHooks(): Promise<void> {
+    let hookIds = this.storage.hooksToRearm.get();
+    this.storage.hooksToRearm.put([]);
+    if (this.storage.deleting.get()) return;
+    await Promise.all(hookIds.map(hookId => enableBoundHook(this, hookId).catch(error => {
+      this.logger.warn("failed to turn a hook back on after a rollback was undone", {
+        event: "admin.rollback.hook.rearm.failed", hookId, error,
+      });
+    })));
   }
 
   // Whether a rollback is under way (see scheduleRollback()), which admits no other and records

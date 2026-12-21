@@ -1598,8 +1598,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     if (record && !record.owner) {
       throw new Error("User owns this workspace; it's not shared with them.");
     }
-    // Starting points read before a rollback are of chats it discarded: the seed stays pending.
-    if (this.#discarded(workspaceId, generation)) notificationBaselines = null;
+    // An open from before a rollback is of what it discarded, its role and its starting points
+    // alike, and may arrive after the restored workspace has recorded one: nothing of it is
+    // taken (see #discarded()).
+    if (this.#discarded(workspaceId, generation)) return;
     let firstAdmission = !record || record.role !== "build" || record.chatSeedPending === true;
     let seedPending = role === "build" && firstAdmission && !notificationBaselines;
     let taken = this.storage.listingRevs.get(workspaceId)?.rev;

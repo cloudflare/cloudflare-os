@@ -841,6 +841,19 @@ describe("a rollback", () => {
       expect(await entries(urlIds)).toStrictEqual([null, ws.id, ws.id]);
     }));
 
+    it("are written again for a gadget deleted while the hooks were being turned off",
+        () => withWorkspace(async ws => {
+      madeHoursAgo(ws, 48);
+      putHook(ws, 1, true, 30);
+      let late: string[] = [];
+      vi.spyOn(ws.impl, "disableHook").mockImplementation(async () => { late.push(retire(ws, 0)); });
+      recordRollback(ws);
+
+      await rollback(ws);
+
+      expect(await entries(late)).toStrictEqual([ws.id]);
+    }));
+
     it("are taken out again when the rollback is refused", () => withWorkspace(async ws => {
       madeHoursAgo(ws, 48);
       let urlIds = [retire(ws, 30)];
@@ -962,6 +975,56 @@ describe("a rollback", () => {
     // The account's record of the attempt is withdrawn with it.
     expect(ws.withdrew).toStrictEqual([ws.impl.chatGeneration]);
     expect(ws.pending).toBeUndefined();
+  }));
+
+  // An undo brings the workspace back as it was the moment before the rollback's restore, by
+  // which time the rollback had turned off the hooks it was to discard.
+  it("lists the hooks it turned off in what the undo bookmark names, for the workspace an undo " +
+      "brings back to turn on again", () => withWorkspace(async ws => {
+    madeHoursAgo(ws, 48);
+    putHook(ws, 1, true, 30);   // Turned on since the instant: turned off for the rollback.
+    putHook(ws, 2, true, 90);
+    let events = recordRollback(ws);
+    vi.spyOn(ws.impl, "disableHook").mockImplementation(async () => {});
+    // Written only once the platform has taken the restore, which discards it.
+    let listed: number[][] = [];
+    let restore = vi.mocked(ws.impl.ctx.storage.onNextSessionRestoreBookmark);
+    let answer = restore.getMockImplementation()!;
+    restore.mockImplementation(async (...args: unknown[]) => {
+      listed.push(ws.impl.storage.hooksToRearm.get());
+      return answer(...args);
+    });
+
+    await rollback(ws);
+
+    expect(listed).toStrictEqual([[]]);
+    expect(ws.impl.storage.hooksToRearm.get()).toStrictEqual([1]);
+    expect(events.map(([step]) => step)).toStrictEqual(STEPS);
+  }));
+
+  it("turns the listed hooks on again once, as it starts, and leaves off one its service does " +
+      "not take", () => withWorkspace(async ws => {
+    ws.impl.storage.gatekeepers.put(
+        { id: 1, creationSpec: { type: "ambient", vendorId: "library", accountId: 3 } });
+    vi.spyOn(ws.impl.ctx.exports, "GatekeeperHookLoopback").mockReturnValue("initiator");
+    let enable = vi.fn(async () => {});
+    putHook(ws, 1, false, 30);
+    putHook(ws, 2, false, 30);
+    putHook(ws, 3, false, 30);   // Not listed: off before the rollback.
+    hookServices(ws, id => id === 2
+        ? { enable: async () => { throw new Error("The service is down"); } } : { enable });
+    // 9 names a hook that is gone.
+    ws.impl.storage.hooksToRearm.put([1, 2, 9]);
+
+    await ws.impl.rearmHooks();
+
+    expect(enable).toHaveBeenCalledTimes(1);
+    expect([1, 2, 3].map(id => ws.impl.storage.boundHooks.get(id).enabled))
+        .toStrictEqual([true, false, false]);
+    expect(ws.impl.storage.hooksToRearm.get()).toStrictEqual([]);
+    // Nothing is listed: nothing is done.
+    await ws.impl.rearmHooks();
+    expect(enable).toHaveBeenCalledTimes(1);
   }));
 
   it("keeps the times a hook was turned on and off for as long as the platform keeps what a " +

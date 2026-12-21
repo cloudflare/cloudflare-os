@@ -1616,6 +1616,12 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // platform keeps what a rollback restores from.
       retiredUrlIds: [] as {urlId: string; at: number}[],
 
+      // The hooks a rollback turned off, written once the platform has taken its restore: the
+      // restore discards it, and it is part of what the bookmark that undoes the rollback
+      // names. So only a workspace an undo brought back finds any here, and turns them on again
+      // when it starts: they were on before the rollback (see OverseerImpl.rearmHooks()).
+      hooksToRearm: [] as number[],
+
       // If present, this gadget was migrated from version zero, when a workspace had only one
       // gadget. Many stored records that normally contain a `gadgetId` might be missing it; they
       // should be treated as referring to this gadget ID.

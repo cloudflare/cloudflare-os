@@ -2169,8 +2169,9 @@ describe("source authorization and removal", () => {
     await user.messageArrived(workspaceId, 1, progress(6));
     expect(await cursor(fixture)).toMatchObject({latestVisibleSequence: 6});
 
-    // A collaborator's first open seeds where their chats start: starting points read before
-    // the reset seed nothing, and the seed stays pending for the next open.
+    // A collaborator's open says their role and seeds where their chats start. One from before
+    // the reset is dropped whole: it seeds nothing, and arriving after an open the restored
+    // workspace recorded, it changes neither the role nor what is tracked since.
     await append(fixture, 0);
     const {reader, owner} = await addReader(fixture, true, true);
     const seeded = () => runInDurableObject(reader, (_instance, ctx) =>
@@ -2181,6 +2182,9 @@ describe("source authorization and removal", () => {
     expect(await seeded()).toBeUndefined();
     await reader.recordSharedWorkspaceOpen(workspaceId, "Workspace", owner, "build", baselines, undefined, 8);
     expect(await seeded()).toMatchObject({unreadCount: 0});
+    await reader.recordSharedWorkspaceOpen(workspaceId, "Renamed", owner, "use", null, undefined, 7);
+    expect(await seeded()).toMatchObject({unreadCount: 0});
+    expect(await reader.getWorkspace(workspaceId)).toMatchObject({title: "Workspace", role: "build"});
   });
 
   it("is sent each chat's state and each read position stamped with the workspace's generation", async () => {

@@ -948,8 +948,9 @@ restore:
   and nothing would write the entry again. So the workspace remembers the url ids deletions
   took out (`retiredUrlIds`, for the 30 days the platform keeps), and a rollback writes again,
   first of all, each one taken out later than ten minutes before `to`. It is refused, with
-  nothing else changed, while one cannot be written. An entry written for a gadget that does
-  not come back opens nothing, as any entry left behind does.
+  nothing else changed, while one cannot be written. It writes those of gadgets deleted
+  meanwhile, while the hooks were being turned off, inside the critical section. An entry
+  written for a gadget that does not come back opens nothing, as any entry left behind does.
 - **It leaves no hook firing that it turns off.** A hook turned on since `to` is off, or gone, in
   what is restored, while its service would go on firing it and counting it against its quotas
   (a recurring task keeps its schedule), with nothing left in the workspace to turn it off by.
@@ -1012,8 +1013,9 @@ restore:
   stamps the chat state it hands an account with a generation (`chatGeneration`: when it
   started, and one more for each rollback it begins), the reset tells the account the
   generation it has moved to, and the account takes nothing stamped earlier
-  (`UserDurableObject.messageArrived()`, `applyReadHorizon()`, `setChatNotificationsEnabled()`
-  and the starting points of `recordSharedWorkspaceOpen()`). The instance that follows a restore started later, so what
+  (`UserDurableObject.messageArrived()`, `applyReadHorizon()`, `setChatNotificationsEnabled()`,
+  and a collaborator's open, `recordSharedWorkspaceOpen()`, whole: neither its role nor its
+  starting points). The instance that follows a restore started later, so what
   it sends is taken.
 
 The platform resolves the instant before anything is changed, so that one it cannot restore
@@ -1110,8 +1112,13 @@ rollback is lost. Members' accounts drop what they hold of its chats, and no gra
 counts. Which hooks the state it restores holds on is known exactly: they were the ones on as
 that rollback asked for its restore, and are kept with the bookmark, each by its id and the
 identity it was bound with (`keepWorkspaceRollbackUndo()`). An undo leaves those on and turns
-every other hook off first. It leaves a bookmark of its own, so undoing it brings the
-rolled-back workspace back.
+every other hook off first. The hooks the rollback itself had turned off were on before it,
+and what an undo restores holds them as the rollback left them, off. So once the platform has
+taken its restore, a rollback lists them in the workspace (`hooksToRearm`): the restore
+discards the list, and it is part of what the bookmark names, so only a workspace an undo
+brought back finds it, and turns those hooks on again as it starts (`rearmHooks()`). One whose
+service does not take it stays off, as the workspace shows. An undo leaves a bookmark of its
+own, so undoing it brings the rolled-back workspace back.
 
 Only the last rollback can be undone, for the 30 days the platform keeps
 (`ROLLBACK_RETENTION_MS`). The platform is not shown the bookmark until the restore is asked
@@ -1914,7 +1921,8 @@ Writes add these, in the same directory:
   waited for before a refusal, the generation its reset and its record carry, an undo by the
   kept bookmark and none by one the platform no longer keeps, the addresses of gadgets
   deleted since the instant written again, every hook turned off for an instant before the
-  last rollback, the hooks an undo's bookmark holds on left on, a hook left on when its times
+  last rollback, the hooks an undo's bookmark holds on left on and the ones the rollback
+  turned off listed for an undo to turn on again, a hook left on when its times
   show it on at the instant, the hooks turned back on and the record withdrawn when it is
   refused, a queued write refused when it
   was asked for before the workspace was last restored, a super admin's alone and never the

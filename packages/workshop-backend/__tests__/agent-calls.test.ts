@@ -870,7 +870,8 @@ describe("durable agent calls", () => {
 
     // The chat stays, and a later call starts a fresh turn (which fails on the broken model).
     expect(await spawned.getChatToken()).toBe(meta.chatToken);
-    await impl.deliverAgentCallback(chatId, "third", [], OWNER_USER_ID, "m");
+    await impl.deliverAgentCallback(chatId, "third", [], OWNER_USER_ID, "m",
+        impl.identityOf("chat", chatId));
     await waitFor(() => messages(impl).filter(msg => msg.type === "error").length === 2);
     expect(callbackNames(impl).map(([name]) => name)).toEqual(["first", "third"]);
   }));
