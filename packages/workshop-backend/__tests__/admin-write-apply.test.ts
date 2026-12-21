@@ -942,89 +942,60 @@ describe("a rollback", () => {
     expect(events.flatMap(([step, id]) => step === "hook off" ? [id] : [])).toStrictEqual(off);
   }));
 
-  it("turns the hooks it turned off back on when it is then refused, and keeps the times of " +
-      "both", () => withWorkspace(async ws => {
+  // Turning a hook on starts it afresh at its service: a task scheduled for so many runs counts
+  // them from none again. So nothing turns one on but a member.
+  it("leaves the hooks it turned off off when it is then refused, and withdraws its record",
+      () => withWorkspace(async ws => {
     madeHoursAgo(ws, 48);
-    ws.impl.storage.gatekeepers.put(
-        { id: 1, creationSpec: { type: "ambient", vendorId: "library", accountId: 3 } });
-    vi.spyOn(ws.impl.ctx.exports, "GatekeeperHookLoopback").mockReturnValue("initiator");
     let controller = { enable: vi.fn(async () => {}), disable: vi.fn(async () => {}) };
     putHook(ws, 1, true, 30);   // Turned on since the instant.
     putHook(ws, 2, true, 90);   // On at the instant.
-    putHook(ws, 3, true, 30);
-    // One whose service does not take it back stays off, as it shows.
-    hookServices(ws, id => id !== 3 ? controller : { ...controller,
-        enable: async () => { throw new Error("The service is down"); } });
+    hookServices(ws, () => controller);
     recordRollback(ws, "restore");
 
     await expect(rollback(ws)).rejects.toThrow("The platform refused the restore.");
 
-    expect(controller.disable).toHaveBeenCalledTimes(2);
-    expect(controller.enable.mock.calls).toStrictEqual(
-        [["initiator", { workspaceId: ws.id }]]);
-    let hooks = [1, 2, 3].map(id => ws.impl.storage.boundHooks.get(id));
-    expect(hooks.map(hook => hook.enabled)).toStrictEqual([true, true, false]);
-    // When it was last turned on, as its action said, then off, then on again.
-    let [on, off, onAgain] = hooks[0].toggledAt;
-    expect(hooks[0].toggledAt).toHaveLength(3);
+    expect(controller.disable).toHaveBeenCalledTimes(1);
+    expect(controller.enable).not.toHaveBeenCalled();
+    let hooks = [1, 2].map(id => ws.impl.storage.boundHooks.get(id));
+    expect(hooks.map(hook => hook.enabled)).toStrictEqual([false, true]);
+    // When it was last turned on, as its action said, and then off.
+    let [on, off] = hooks[0].toggledAt;
+    expect(hooks[0].toggledAt).toHaveLength(2);
     expect(Math.round((Date.now() - on) / 60_000)).toBe(30);
     expect(off).toBeGreaterThan(on);
-    expect(onAgain).toBeGreaterThanOrEqual(off);
     expect(hooks[1].toggledAt).toBeUndefined();
-    expect(hooks[2].toggledAt).toHaveLength(2);
-    // The account's record of the attempt is withdrawn with it.
+    // The account's record of the attempt is withdrawn.
     expect(ws.withdrew).toStrictEqual([ws.impl.chatGeneration]);
     expect(ws.pending).toBeUndefined();
   }));
 
-  // An undo brings the workspace back as it was the moment before the rollback's restore, by
-  // which time the rollback had turned off the hooks it was to discard.
-  it("lists the hooks it turned off in what the undo bookmark names, for the workspace an undo " +
-      "brings back to turn on again", () => withWorkspace(async ws => {
+  // Once the platform has taken the restore, the next start makes it: a workspace left running
+  // would answer its members and lose what they did.
+  it.each<[string, (ws: Workspace) => void]>([
+    ["the owner's account cannot be handed the bookmark that undoes it", ws => {
+      let users = ws.impl.users;
+      ws.impl.users = { ...users, get: (id: string) => ({ ...users.get(id),
+          keepWorkspaceRollbackUndo: () => { throw new Error("The call could not be made"); } }) };
+    }],
+    ["its hooks cannot be read once the restore is taken", ws => {
+      let hooks = ws.impl.storage.boundHooks;
+      let restore = vi.mocked(ws.impl.ctx.storage.onNextSessionRestoreBookmark);
+      let answer = restore.getMockImplementation()!;
+      restore.mockImplementation(async (...args: unknown[]) => {
+        vi.spyOn(hooks, "list").mockImplementation(() => { throw new Error("The storage is full"); });
+        return answer(...args);
+      });
+    }],
+  ])("restarts all the same when %s", (_name, fail) => withWorkspace(async ws => {
     madeHoursAgo(ws, 48);
-    putHook(ws, 1, true, 30);   // Turned on since the instant: turned off for the rollback.
-    putHook(ws, 2, true, 90);
     let events = recordRollback(ws);
-    vi.spyOn(ws.impl, "disableHook").mockImplementation(async () => {});
-    // Written only once the platform has taken the restore, which discards it.
-    let listed: number[][] = [];
-    let restore = vi.mocked(ws.impl.ctx.storage.onNextSessionRestoreBookmark);
-    let answer = restore.getMockImplementation()!;
-    restore.mockImplementation(async (...args: unknown[]) => {
-      listed.push(ws.impl.storage.hooksToRearm.get());
-      return answer(...args);
-    });
+    fail(ws);
 
     await rollback(ws);
 
-    expect(listed).toStrictEqual([[]]);
-    expect(ws.impl.storage.hooksToRearm.get()).toStrictEqual([1]);
     expect(events.map(([step]) => step)).toStrictEqual(STEPS);
-  }));
-
-  it("turns the listed hooks on again once, as it starts, and leaves off one its service does " +
-      "not take", () => withWorkspace(async ws => {
-    ws.impl.storage.gatekeepers.put(
-        { id: 1, creationSpec: { type: "ambient", vendorId: "library", accountId: 3 } });
-    vi.spyOn(ws.impl.ctx.exports, "GatekeeperHookLoopback").mockReturnValue("initiator");
-    let enable = vi.fn(async () => {});
-    putHook(ws, 1, false, 30);
-    putHook(ws, 2, false, 30);
-    putHook(ws, 3, false, 30);   // Not listed: off before the rollback.
-    hookServices(ws, id => id === 2
-        ? { enable: async () => { throw new Error("The service is down"); } } : { enable });
-    // 9 names a hook that is gone.
-    ws.impl.storage.hooksToRearm.put([1, 2, 9]);
-
-    await ws.impl.rearmHooks();
-
-    expect(enable).toHaveBeenCalledTimes(1);
-    expect([1, 2, 3].map(id => ws.impl.storage.boundHooks.get(id).enabled))
-        .toStrictEqual([true, false, false]);
-    expect(ws.impl.storage.hooksToRearm.get()).toStrictEqual([]);
-    // Nothing is listed: nothing is done.
-    await ws.impl.rearmHooks();
-    expect(enable).toHaveBeenCalledTimes(1);
+    expect(ws.withdrew).toStrictEqual([]);
   }));
 
   it("keeps the times a hook was turned on and off for as long as the platform keeps what a " +

@@ -51,6 +51,9 @@ const logger = createWorkshopLogger("workshop.user");
 const OUTPUTS_BACKFILL_PAGE = 16;
 
 const NOTIFICATION_RETRY_LIFETIME_MS = 10 * 60_000;
+// How long an account keeps the floor a rollback set for a workspace it does not list (see
+// UserDurableObject.forgetWorkspaceUnread()): far longer than a first open can be on its way.
+const UNLISTED_FLOOR_MS = 10 * 60_000;
 const NOTIFICATION_ATTEMPT_TIMEOUT_MS = 15_000;
 
 // Carries only failed destinations back to the local outbox; successful devices leave the retry set.
@@ -869,8 +872,16 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   // separate stubs arrive in no set order, so one sent first can arrive last. Chat state that
   // carries no stamp is from a workspace built before it carried one, which rolled nothing back.
   #discarded(workspaceId: string, generation: number | undefined): boolean {
-    let floor = this.storage.chatFloors.get(workspaceId)?.generation;
-    return floor !== undefined && generation !== undefined && generation < floor;
+    let floor = this.storage.chatFloors.get(workspaceId);
+    return floor !== undefined && generation !== undefined && generation < floor.generation &&
+        this.#floorHolds(floor);
+  }
+
+  // Whether a floor still holds: for as long as its workspace is listed, and for a workspace
+  // not listed (a first open may be on its way) until the time it was given.
+  #floorHolds(floor: {workspaceId: string; until?: number}): boolean {
+    return floor.until === undefined || Date.now() <= floor.until ||
+        this.storage.gadgets.get(floor.workspaceId) !== undefined;
   }
 
   #wasNotified(cursor: ChatReadCursor, event: {sequence: number; id: string}): boolean {
@@ -1325,7 +1336,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * in flight is of a message about to be discarded, so the listing's lifetime ends here as it
    * does when the listing is removed: what was begun under it commits nothing to a chat tracked
    * afresh (see #processChat()). Chat state the workspace sent before this may still be on its
-   * way, so the account takes none stamped before `generation` from now on (see #discarded()).
+   * way, so the account takes none stamped before `generation` from now on (see #discarded()):
+   * for a workspace it does not list too, for a time, since a first open may be what is on its
+   * way.
    * The rollback gives each account until `deadline`, in milliseconds, and may be refused once
    * one has not answered by then, after which its workspace goes on: a call that arrives later
    * is refused here, dropping nothing.
@@ -1333,10 +1346,16 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   async forgetWorkspaceUnread(workspaceId: string, deadline: number, generation: number)
       : Promise<void> {
     if (!(Date.now() <= deadline)) throw new Error("This rollback is no longer waiting.");
-    if (this.storage.gadgets.get(workspaceId)) {
-      let floor = this.storage.chatFloors.get(workspaceId)?.generation ?? generation;
-      this.storage.chatFloors.put({workspaceId, generation: Math.max(floor, generation)});
+    // Kept for a workspace not listed too: a collaborator's first open, sent before this, may
+    // arrive after it, and would list a workspace the rollback may no longer share with them.
+    // For a time only, and with those that time has run out for dropped here, so that an
+    // account keeps none for good of workspaces it never opened.
+    for (let floor of Array.from(this.storage.chatFloors.list())) {
+      if (!this.#floorHolds(floor)) this.storage.chatFloors.deleteRecord(floor);
     }
+    let floor = this.storage.chatFloors.get(workspaceId)?.generation ?? generation;
+    this.storage.chatFloors.put({workspaceId, generation: Math.max(floor, generation),
+      ...!this.storage.gadgets.get(workspaceId) && {until: Date.now() + UNLISTED_FLOOR_MS}});
     let admission = this.#unreadWorkspaces.get(workspaceId);
     if (admission) {
       admission.abort();

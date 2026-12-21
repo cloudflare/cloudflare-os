@@ -2187,6 +2187,39 @@ describe("source authorization and removal", () => {
     expect(await reader.getWorkspace(workspaceId)).toMatchObject({title: "Workspace", role: "build"});
   });
 
+  it("drops a first open sent before the reset, for a workspace it does not list yet", async () => {
+    const fixture = await setup(); const {workspaceId} = fixture;
+    const owner = await fixture.user.whoami();
+    // Added to the workspace, and their first open is on its way when the rollback resets them.
+    const id = `reader-${crypto.randomUUID()}`;
+    const reader = env.TEST_USER.getByName(id);
+    await runInDurableObject(reader, (_instance, ctx) =>
+      makeUserStorage(ctx.storage).profile.put({type: "user", id, name: "Reader"}));
+    let now = Date.now();
+    using _clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const open = (generation: number) =>
+      reader.recordSharedWorkspaceOpen(workspaceId, "Workspace", owner, "build", null, undefined, generation);
+
+    await reader.forgetWorkspaceUnread(workspaceId, now + 2_000, 8);
+    await open(7);
+    // The rollback may no longer share the workspace with them: nothing is listed.
+    expect(await reader.getWorkspace(workspaceId)).toBeNull();
+
+    // The floor is kept for a time only, for a workspace never listed.
+    now += 11 * 60_000;
+    await reader.forgetWorkspaceUnread("another", now + 2_000, 3);
+    expect(await runInDurableObject(reader, (_instance, ctx) =>
+      [...makeUserStorage(ctx.storage).chatFloors.list()].map(floor => floor.workspaceId))).toEqual(["another"]);
+
+    // An open the restored workspace sends is taken, and the floor then holds as for any listed.
+    await reader.forgetWorkspaceUnread(workspaceId, now + 2_000, 8);
+    await open(8);
+    expect(await reader.getWorkspace(workspaceId)).toMatchObject({role: "build"});
+    now += 11 * 60_000;
+    await reader.recordSharedWorkspaceOpen(workspaceId, "Renamed", owner, "use", null, undefined, 7);
+    expect(await reader.getWorkspace(workspaceId)).toMatchObject({title: "Workspace", role: "build"});
+  });
+
   it("is sent each chat's state and each read position stamped with the workspace's generation", async () => {
     const fixture = await setup(); const {user, workspaceId} = fixture;
     // A floor no instance has reached yet: what the workspace sends now is from before it.

@@ -4014,9 +4014,10 @@ export interface AdminApi {
    * or less than ten minutes after the workspace was made (`rollbackOutOfRange`), one to an
    * instant the platform cannot restore, one made while another is under way or while a
    * member's account cannot be reached, and an undo of a workspace with no rollback to undo.
-   * A rollback refused after it has begun turns the hooks it turned off on again, and leaves
-   * the workspace's grants and its last rollback as they were; a member's account that had
-   * already dropped what it held of the workspace's chats does not get it back.
+   * A rollback refused after it has begun leaves the workspace's grants and its last rollback
+   * as they were. The hooks it had turned off stay off, for a member to turn on, and a
+   * member's account that had already dropped what it held of the workspace's chats does not
+   * get it back.
    */
   writeWorkspace(workspaceId: string, action: AdminWriteAction, args: AdminWriteArgs,
                  reason: string): Promise<void>;

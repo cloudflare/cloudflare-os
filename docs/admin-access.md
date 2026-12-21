@@ -1015,7 +1015,9 @@ restore:
   generation it has moved to, and the account takes nothing stamped earlier
   (`UserDurableObject.messageArrived()`, `applyReadHorizon()`, `setChatNotificationsEnabled()`,
   and a collaborator's open, `recordSharedWorkspaceOpen()`, whole: neither its role nor its
-  starting points). The instance that follows a restore started later, so what
+  starting points). An account keeps the generation for a workspace it does not list yet too,
+  for ten minutes: a collaborator's first open may be what is on its way, and would list a
+  workspace the rollback may no longer share with them. The instance that follows a restore started later, so what
   it sends is taken.
 
 The platform resolves the instant before anything is changed, so that one it cannot restore
@@ -1112,13 +1114,11 @@ rollback is lost. Members' accounts drop what they hold of its chats, and no gra
 counts. Which hooks the state it restores holds on is known exactly: they were the ones on as
 that rollback asked for its restore, and are kept with the bookmark, each by its id and the
 identity it was bound with (`keepWorkspaceRollbackUndo()`). An undo leaves those on and turns
-every other hook off first. The hooks the rollback itself had turned off were on before it,
-and what an undo restores holds them as the rollback left them, off. So once the platform has
-taken its restore, a rollback lists them in the workspace (`hooksToRearm`): the restore
-discards the list, and it is part of what the bookmark names, so only a workspace an undo
-brought back finds it, and turns those hooks on again as it starts (`rearmHooks()`). One whose
-service does not take it stays off, as the workspace shows. An undo leaves a bookmark of its
-own, so undoing it brings the rolled-back workspace back.
+every other hook off first. The hooks the rollback itself had turned off come back off, as
+the rollback left them and as their services have them: turning one on starts it afresh at
+its service (a task scheduled for so many runs counts them from none again), which is a
+member's to choose, so nothing turns one on for them. An undo leaves a bookmark of its own,
+so undoing it brings the rolled-back workspace back.
 
 Only the last rollback can be undone, for the 30 days the platform keeps
 (`ROLLBACK_RETENTION_MS`). The platform is not shown the bookmark until the restore is asked
@@ -1135,12 +1135,14 @@ more than ten minutes before it, which restores what the workspace held about th
 
 A rollback can be refused after it has begun: a hook that cannot be turned off, an account
 that does not answer in two seconds, the platform refusing the restore. Nothing was restored,
-so it puts back what it changed on the way, as far as that can be put back:
+so it puts back what it changed on the way, as far as that can be put back. Once the platform
+has taken the restore there is no refusal: whatever fails after that, the workspace restarts,
+since one left running would answer its members and lose what they did at its next restart.
 
 - **The addresses it wrote again are taken out again**, as when their gadgets were deleted.
-- **The hooks it turned off are turned on again**, as a member would turn them on
-  (`enableBoundHook()`). One whose service does not take it stays off, as the workspace shows,
-  and is logged.
+- **The hooks it turned off stay off**, as the workspace shows. Turning one on starts it afresh
+  at its service: a task scheduled for so many runs would make them all again. So that is left
+  to a member.
 - **The owner's account's record of it is withdrawn** (`withdrawWorkspaceRollback()`), so the
   grants it would have set aside count as they did, and the last rollback can still be undone.
   If the account does not take that either, the record stays pending: no grant from before it
@@ -1921,9 +1923,9 @@ Writes add these, in the same directory:
   waited for before a refusal, the generation its reset and its record carry, an undo by the
   kept bookmark and none by one the platform no longer keeps, the addresses of gadgets
   deleted since the instant written again, every hook turned off for an instant before the
-  last rollback, the hooks an undo's bookmark holds on left on and the ones the rollback
-  turned off listed for an undo to turn on again, a hook left on when its times
-  show it on at the instant, the hooks turned back on and the record withdrawn when it is
+  last rollback, the hooks an undo's bookmark holds on left on, a restart whatever fails
+  once the restore is taken, a hook left on when its times
+  show it on at the instant, the hooks left off and the record withdrawn when it is
   refused, a queued write refused when it
   was asked for before the workspace was last restored, a super admin's alone and never the
   admin connection's, and a call sent mid-rollback that is delivered only after the restart,

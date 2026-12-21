@@ -354,7 +354,9 @@ export function makeUserStorage(storage: DurableObjectStorage) {
       // UserDurableObject.forgetWorkspaceUnread()): set when the workspace has this account drop
       // what it holds of its chats for a rollback, so that chat state sent before that, of what
       // the rollback discarded, is not taken when it arrives after. Dropped with the listing.
-      chatFloors: collection<{workspaceId: string; generation: number}>()({
+      // A workspace not listed yet has one too, for a first open sent before the reset: kept
+      // until `until`, in milliseconds, unless it is listed by then.
+      chatFloors: collection<{workspaceId: string; generation: number; until?: number}>()({
         primaryKey: "workspaceId",
       }),
 
