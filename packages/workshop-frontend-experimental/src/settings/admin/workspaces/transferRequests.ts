@@ -175,9 +175,10 @@ export const findWorkspace = async (list: (query: AdminWorkspaceQuery) => Promis
 /**
  * The guards for those of `chosen` that a transfer the server has carried out, as `latest` says,
  * took from the owner the dialog shows, which the directory may not list yet: by id, as
- * `TransferOutcomes.moved` keeps them. The latest transfer the workspace answered is what counts:
- * one held since, which says nothing of whether it has been opened, may have brought the
- * workspace back to the owner shown, so an older completed one is then no reason to guard it.
+ * `TransferOutcomes.moved` keeps them. The latest transfer the workspace answered is what counts.
+ * A completed one leaves the workspace its new owner's. A held one says nothing of whether it
+ * has been opened, so the workspace is then either side's: the owner shown may still have it
+ * where they are the one it is held from or for, and has left it where they are neither.
  */
 export const completedElsewhere = (chosen: readonly AdminWorkspaceRecord[], latest: readonly AdminContentRequest[]): TransferOutcomes['moved'] =>
   Object.fromEntries(chosen.flatMap((workspace) => {
@@ -185,7 +186,11 @@ export const completedElsewhere = (chosen: readonly AdminWorkspaceRecord[], late
     const last = latest
       .filter((request) => request.workspaceId === workspace.id && request.state === 'approved' && request.transfer?.completed !== undefined)
       .toSorted((a, b) => at(b) - at(a))[0]
-    return last?.transfer?.completed && sameOwner(last.workspaceOwner, workspace.owner.id) ? [[workspace.id, { from: workspace.owner.id, to: last.transfer.newOwner }]] : []
+    if (!last?.transfer) return []
+    const shown = workspace.owner.id
+    const mayOwn = sameOwner(last.transfer.newOwner, shown) || (!last.transfer.completed && sameOwner(last.workspaceOwner, shown))
+    // Whose it is known to be at least: its new owner's, or whoever a held one is taken from.
+    return mayOwn ? [] : [[workspace.id, { from: shown, to: last.transfer.completed ? last.transfer.newOwner : last.workspaceOwner }]]
   }))
 
 /**

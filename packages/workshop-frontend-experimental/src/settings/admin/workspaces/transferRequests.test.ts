@@ -163,6 +163,18 @@ describe('completedElsewhere', () => {
     ])).toEqual({})
   })
 
+  it('guards one a later transfer is held for someone else, from someone else', () => {
+    // Away at approval, then held from its new owner for a third: the owner shown is neither.
+    expect(completedElsewhere([LAUNCH], [
+      done('erin@example.test', { resolvedAt: new Date('2026-10-21T09:00:00Z') }),
+      held('dave@example.test', { workspaceOwner: 'erin@example.test', resolvedAt: new Date('2026-10-21T10:00:00Z') }),
+    ])).toEqual({ [LAUNCH.id]: { from: OWNER.id, to: 'erin@example.test' } })
+  })
+
+  it('does not guard one held from the owner shown, who has it until it is opened', () => {
+    expect(completedElsewhere([LAUNCH], [held('dave@example.test')])).toEqual({})
+  })
+
   it('goes by the latest completed transfer, so one given back to the owner shown is not guarded', () => {
     expect(completedElsewhere([LAUNCH], [
       done('erin@example.test', { resolvedAt: new Date('2026-10-21T09:00:00Z') }),

@@ -101,6 +101,9 @@ const WorkspaceParts = ({ admin, connected, superAdmin }: WorkspacePartsProps) =
   const pressedLoadMore = useLoadMoreFocus(list, '[data-workspace-id]', loadingMore)
 
   useEffect(() => {
+    // Nothing is read over a lost connection, which could only fail: what is shown stays, and
+    // the next connection's capability reads it again.
+    if (!connected) return
     let stale = false
     const current = ++listing.current
     setFailed(undefined)
@@ -173,7 +176,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin }: WorkspacePartsProps) =
       if (listing.current === current) listing.current++
     }
     // What the dialog asks about and what is guarded are read as they are when a listing begins.
-  }, [admin, filter, loads, settled])
+  }, [admin, connected, filter, loads, settled])
 
   // A card that held the focus has gone: the list takes it, rather than the page.
   useEffect(() => {
