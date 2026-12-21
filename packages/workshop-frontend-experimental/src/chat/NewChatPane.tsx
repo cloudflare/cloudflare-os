@@ -12,6 +12,7 @@ import type { ComposerCommand } from '@/blocks/composerCommand'
 import { MessageList } from '@/blocks/MessageList'
 import { UserMessage, type UserMessagePart } from '@/blocks/UserMessage'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
+import { useHandler } from '@/hooks/useHandler'
 import { useUnsentWork } from '@/hooks/unsentWork'
 import { ChatLayout } from '@/layouts/ChatLayout'
 import { StartLayout } from '@/layouts/StartLayout'
@@ -135,6 +136,9 @@ export const NewChatPane = ({ header, sendingHeader = header, headerEnd, greetin
   // Until they are read, the + menu's list of them says so.
   const { commands, loading: commandsLoading } = useChatCommands(startIn ?? '', listCommands, startIn !== undefined)
   const connection = useConnectionNotice()
+  // As the page has it once the conversation is made, not as the message was sent: what was
+  // opened from the library meanwhile is what it opens with beside it.
+  const started = useHandler(onStarted)
   // The message being sent, as it was written and with the skill or format it started with, shown
   // until the conversation opens; or why it could not be sent.
   const [pending, setPending] = useState<{ text: string; files: File[]; command?: ComposerCommand; format?: StartFormat; focus?: DraftFocus }>()
@@ -225,11 +229,11 @@ export const NewChatPane = ({ header, sendingHeader = header, headerEnd, greetin
       const message = asked ? startWithFormat(asked, text) : { text, formats: undefined }
       // The connections after the words, each where its capsule shows it. A skill takes none.
       const given = command ? [] : connections?.flatMap(({ key }) => added.current.get(key) ?? []) ?? []
-      const started = await start(message.text, uploads?.attachable(files) ?? files, model.id, command, message.formats, given, viewed && messageFocusOf(viewed), mode)
+      const chat = await start(message.text, uploads?.attachable(files) ?? files, model.id, command, message.formats, given, viewed && messageFocusOf(viewed), mode)
       if (!command) spendOffers()
       // Drawn by the chat as it is here until its history is read, so it doesn't blink out.
-      handOverFirstMessage(started.workspaceId, started.chatId, shownOf({ text, files, command, format: asked, focus: viewed }))
-      await onStarted(started)
+      handOverFirstMessage(chat.workspaceId, chat.chatId, shownOf({ text, files, command, format: asked, focus: viewed }))
+      await started(chat)
       return true
     } catch (error) {
       setProblem(error instanceof Error ? error.message : String(error))

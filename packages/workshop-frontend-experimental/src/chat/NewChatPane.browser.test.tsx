@@ -234,3 +234,23 @@ it('holds how the chat keeps its changes once the first message is on its way, w
   expect(start.mock.calls[0].at(-1)).toBe('review')
   expect(await choices()).toEqual([['Review', false], ['Auto', true]])
 })
+
+it('opens the chat as the page has it once it is made, not as it was when the message was sent', async () => {
+  let made: (chat: { workspaceId: string; chatId: number }) => void = () => {}
+  const start = vi.fn<Start>(() => new Promise((resolve) => { made = resolve }))
+  const then = vi.fn<NewChatPaneProps['onStarted']>(async () => {})
+  const now = vi.fn<NewChatPaneProps['onStarted']>(async () => {})
+  render({ start, startIn: MOCK_WORKSPACE_ID, onStarted: then })
+  await expect.poll(field, SOON).not.toBeNull()
+  field()!.focus()
+  await userEvent.keyboard('Hello')
+  sendButton()!.click()
+  await expect.poll(() => start.mock.calls.length, SOON).toBe(1)
+  // Something is opened from the library while it goes: the page is drawn again with it.
+  render({ start, startIn: MOCK_WORKSPACE_ID, onStarted: now, sendingHeader: <output>Opened</output> })
+  await expect.poll(() => container.querySelector('output'), SOON).not.toBeNull()
+  made({ workspaceId: MOCK_WORKSPACE_ID, chatId: 3 })
+  await expect.poll(() => now.mock.calls.length, SOON).toBe(1)
+  expect(now).toHaveBeenCalledWith({ workspaceId: MOCK_WORKSPACE_ID, chatId: 3 })
+  expect(then).not.toHaveBeenCalled()
+})

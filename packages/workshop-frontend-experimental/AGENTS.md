@@ -1296,8 +1296,9 @@ address, so in development it only finishes when that is this app's.
 
 Approving what an agent asked to have created (`useApproveCreation`) asks which account only where
 there is a choice, or a form of the service's. A service added as it is, such as Linux Container,
-has none: it is created at once in its one account, added first where there is none
-(`ambientAccountOf`), and read on its own, as `useConnections` does not list one the deployment
+has none: it is created at once in its one account, read first and added only where there is none
+(`ambientAccountOf`), as adding one the deployment adds for everyone while that is under way could
+leave two, and read on its own, as `useConnections` does not list one the deployment
 adds for everyone; it is found among the services on offer (`useConnections`' `services`), which
 the list leaves it out of. Never offer such a service a sign-in: it has none, and `connectAccount()` throws.
 
@@ -2205,7 +2206,9 @@ through where it asks nothing, and is refused as not asked where it would ask. I
 its own address, with `?at=` where the user is in it. A link that can't be opened says why, with
 Try again, which opens it afresh, as access may be given meanwhile: `useGadgetLink` gives the one
 failure with its description, for a session that lists no gadget, a link that finds nothing
-(`workspaceNotFound`), or else the error's own message. Switching to the classic design from it
+(`workspaceNotFound`), or else the error's own message. One opened full screen, as from a bookmark
+of a gadget since deleted, leaves full screen as it fails, as it has no header to leave it by, and
+the sidebar is the way elsewhere. Switching to the classic design from it
 stays on the same page, `?at=` and all (`classicRoute`).
 
 A workspace's pages name it in their address by its url id (`/workspace/<urlId>/…`,
@@ -2419,7 +2422,8 @@ the one shown ticked, to show another. The picker is with the library, so there 
 pane's header while the pane is open, beside a chat as much as anywhere, and at the end of a chat's header
 (`ChatLayout`'s `headerEnd`) while it is not, as the sign that the library is there: a new chat's in a
 workspace too (`ChatLibraryPicker`, `StartLayout`'s `headerEnd`), before its first message, so what the
-chat will have to hand is seen before it starts. It slides from the one to
+chat will have to hand is seen before it starts; one opened from it while that message is sent is
+what the chat opens with beside it (`NewChatPane` calls the `onStarted` it was last given). It slides from the one to
 the other as the pane opens and is put away (`LIBRARY_PICKER`, a `HeaderBubble` name, which carries on from
 one still on its way out with its pane too). With nothing in the library, once it is read, the button is drawn disabled
 but stays focusable, and pointing at it, focusing it or clicking it says so in a tooltip, opening no menu. The way to its code is always in more ("Show the code", or "Show the gadget" back), never in the
