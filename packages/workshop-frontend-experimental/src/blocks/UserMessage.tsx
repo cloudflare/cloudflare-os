@@ -7,7 +7,7 @@ import { CommandIcon } from './CommandIcon'
 import { commandTitle } from './composerCommand'
 import { linkSite, type FocusName } from './composerDraft'
 import { SentFocus } from './SentFocus'
-import { linkedParts, type ShownPart } from './linkedParts'
+import { linkedParts, writtenPart, type ShownPart } from './linkedParts'
 import { MessageAttachment } from './MessageAttachment'
 import { clampParts } from './clampParts'
 import { MessageBubble, type MessageBubbleProps, type MessageDetails, type MessageJoins } from './MessageBubble'
@@ -90,10 +90,6 @@ const Part = ({ part, describe }: { part: ShownPart; describe: UserMessageProps[
   }
 }
 
-// A part as it reads in plain text, for copying: what was mentioned, by its name.
-const written = (part: UserMessagePart) =>
-  part.type === 'text' ? part.text : part.type === 'capsule' ? part.title : part.type === 'format' ? part.noun : `/${part.name}`
-
 // How many characters of a long message are shown until the rest is asked for, as long things
 // said in a connection's dialog are (`ClampedText`).
 const LONG = 600
@@ -111,7 +107,7 @@ export const UserMessage = ({ parts, attachments = [], focus, onOpenFocus, descr
   const [whole, setWhole] = useState(false)
   const linked = linkedParts(parts)
   // A link's pill is as long as its site, which is what it shows.
-  const head = whole ? undefined : clampParts(linked, LONG, (part) => (part.type === 'link' ? linkSite(part.url).length : written(part).length))
+  const head = whole ? undefined : clampParts(linked, LONG, (part) => (part.type === 'link' ? linkSite(part.url).length : writtenPart(part).length))
   const shown = (head ?? linked).map((part, index) => <Part key={index} part={part} describe={describe} />)
   const more = head && (
     <>
@@ -153,7 +149,7 @@ export const UserMessage = ({ parts, attachments = [], focus, onOpenFocus, descr
             joins={{ above: attachments.length === 0 && joins?.above, below: joins?.below }}
             onMarkUnread={onMarkUnread}
             developerCopies={developerCopies}
-            copyText={parts.map(written).join('')}
+            copyText={parts.map(writtenPart).join('')}
             details={details}
           >
             {/* On lines a little taller than a reply's, with or without pills, which leave room

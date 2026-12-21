@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ActionHistoryPage, ActionLogEntry, AiChatMessage, AiChatMetadata } from '@gadgets/workshop-shared/api'
-import { plainLine, WorkspaceActivity, type ActivityOverseer } from './WorkspaceActivity'
+import { latestOf, plainLine, WorkspaceActivity, type ActivityOverseer } from './WorkspaceActivity'
 
 const at = (minutes: number) => new Date(Date.UTC(2026, 10, 20, 12, minutes))
 const chat = (id: number, more: Partial<AiChatMetadata> = {}): AiChatMetadata => ({ id, title: `Chat ${id}`, started: at(0), lastActive: at(0), ...more }) as AiChatMetadata
@@ -16,6 +16,9 @@ const action = (id: number, more: Partial<ActionLogEntry> = {}): ActionLogEntry 
 const message = (chatId: number, author: AiChatMessage['author'], more: Record<string, unknown> = {}) =>
   ({ chatId, sequence: 1, timestamp: at(0), author, type: 'message', message: 'Please', ...more }) as AiChatMessage
 const ada = { type: 'user', id: 'ada', name: 'Ada' } as const
+// A connection a message was sent with, standing on the three characters of its placeholder at `position`.
+const connection = (position: number, title: string, url: string) =>
+  ({ position, length: 3, gatekeeperId: 7, description: { url, title, snippet: '', suggestedBindingName: 'DOC', tsType: 'Doc' } })
 
 type Fake = {
   chats?: AiChatMetadata[]
@@ -128,6 +131,25 @@ describe('WorkspaceActivity', () => {
     await vi.waitFor(() => expect(ready(activity).pending).toHaveLength(1))
     events.chat!.message({ chatId: 1, sequence: 2, timestamp: at(0), author: ada, type: 'action', actionId: 7 } as unknown as AiChatMessage)
     expect(ready(activity).actionChats.get(7)).toBe(1)
+  })
+})
+
+describe('latestOf', () => {
+  it('reads a message as its bubble draws it: a connection by its name, not the placeholder it was sent as', () => {
+    const budget = 'https://docs.example.com/d/budget'
+    // As the old app sends one, among the words, and as this one does, after them.
+    expect(latestOf(message(1, ada, { message: 'Compare [0] with last quarter', capsules: [connection(8, 'Q3 Budget', budget)] }))?.text)
+      .toBe('Compare Q3 Budget with last quarter')
+    expect(latestOf(message(1, ada, { message: 'What is this good for? [0]', capsules: [connection(23, 'Claude Sonnet', 'https://example.com/model')] }))?.text)
+      .toBe('What is this good for? Claude Sonnet')
+    // A link made a connection is sent as both, and is the one name where the link was written.
+    expect(latestOf(message(1, ada, { message: `Summarize ${budget} today [0]`, capsules: [connection(50, 'Q3 Budget', budget)] }))?.text)
+      .toBe('Summarize Q3 Budget today')
+  })
+
+  it('leaves what mentions nothing as it was written', () => {
+    expect(latestOf(message(1, ada, { message: '\n See [the plan](https://example.com/plan) at https://example.com/x.\nMore' }))?.text)
+      .toBe('See the plan at https://example.com/x.')
   })
 })
 

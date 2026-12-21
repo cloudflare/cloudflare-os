@@ -8,6 +8,8 @@ import {
   type AiChatMetadata,
   type Overseer,
 } from '@gadgets/workshop-shared/api'
+import { linkedParts, writtenPart } from '@/blocks/linkedParts'
+import { messageParts } from '@/chat/chatItems'
 import { ActionUpdates, ChatSubscriber } from '@/chat/ChatSubscriber'
 import { isAgentRun } from '@gadgets/workshop-shared/api'
 import type { ActionEntry } from './activityEntries'
@@ -107,10 +109,15 @@ export const askOf = (message: AiChatMessage): LatestMessage | undefined => {
   return undefined
 }
 
-/** What a message says, as a list's line has it: its first line with words in it, if it has any. */
+/**
+ * What a message says, as a list's line has it: its first line with words in it, if it has any,
+ * read as its bubble draws it, so that a connection is its name and not the placeholder it was
+ * sent as.
+ */
 export const latestOf = (message: AiChatMessage): LatestMessage | undefined => {
   if (message.type !== 'message') return undefined
-  const line = message.message.split('\n').map((each) => plainLine(each.trim())).find(Boolean)
+  const words = linkedParts(messageParts(message)).map(writtenPart).join('')
+  const line = words.split('\n').map((each) => plainLine(each.trim())).find(Boolean)
   return line ? { text: line.slice(0, PREVIEW), author: message.author, at: message.timestamp } : undefined
 }
 
