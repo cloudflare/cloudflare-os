@@ -389,6 +389,7 @@ describe("gadget snapshots", () => {
     let keys = Array.from(impl.storage.shareKeys.list());
     await expectSharingDisabled(owner.addCollaborator("someone", view));
     await expectSharingDisabled(owner.setLinkPolicy({ gadgetId: GADGET_ID }, "view", []));
+    await expectSharingDisabled(owner.previewSetLinkPolicy({ gadgetId: GADGET_ID }, "view"));
     await expectSharingDisabled(owner.changeCollaboratorAccess(VIEWER, GADGET_ID, "view"));
     await expectSharingDisabled(owner.newShareLinkKey("view-link"));
     expect(impl.storage.collaborators.get(VIEWER)).toEqual(grants);

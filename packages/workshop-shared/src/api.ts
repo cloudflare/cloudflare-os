@@ -7456,11 +7456,16 @@ export interface Overseer extends RpcTarget {
    * which confers what the policy gives now. Turning it off deletes those edges, so turning it on
    * again admits only whoever reopens the link; narrowing it (a gadget's "use" to "view") leaves
    * them conferring only a view; and widening it widens nobody whose edge is a view until they
-   * reopen the link. A `link` edge has no
+   * reopen the link. Opening the link adds nothing for a gadget its opener holds through a share
+   * key that still confers it (see listShareLinks()): a view key stays a view though the policy
+   * gives "use", until its link is revoked. A `link` edge has no
    * sharer, so nobody's losing access takes it away, but people its holder shared with lose access
    * with it. `keepUsers` lists profile.ids of people who should keep what they would lose, through
    * fresh edges from the caller; `"everyone"` keeps all of them, as computed in the same step as
    * the change, so that someone the link admitted a moment before keeps their access too.
+   * `previewed` lists the profile.ids previewSetLinkPolicy() returned, the people the caller was
+   * asked about: anyone else whose access would narrow, such as someone the link admitted after
+   * the preview, is kept as if listed in `keepUsers`. Omitted, only `keepUsers` is kept.
    *
    * The caller must be the owner or a "build" collaborator. Throws, changing nothing, for a gadget
    * that can't be shared, for "view" while the deployment forbids snapshot sharing (see
@@ -7469,8 +7474,8 @@ export interface Overseer extends RpcTarget {
    * workspace's link turned off by someone whose access depends on it), since they could then keep
    * nobody. Returns the collaborators whose access actually narrowed.
    */
-  setLinkPolicy(target: ShareTarget, access: LinkAccess | null, keepUsers: string[] | "everyone")
-      : Promise<AffectedCollaborator[]>;
+  setLinkPolicy(target: ShareTarget, access: LinkAccess | null, keepUsers: string[] | "everyone",
+                previewed?: string[]): Promise<AffectedCollaborator[]>;
 
   /**
    * Preview what setLinkPolicy() would do with the same `target` and `access`: the collaborators
@@ -10425,7 +10430,8 @@ export type ShareTarget = "workspace" | {gadgetId: WorkpieceId};
  * "use" of it live or only a "view" of its snapshot (as `{gadgetId}` and
  * `{gadgetId, mode: "view"}` grant). While the deployment forbids snapshot sharing (see
  * ServerConfig.snapshotSharingEnabled), a "view" policy can't be turned on, and one already on
- * gives views that open nothing, as any view grant then is.
+ * gives views that open nothing, as any view grant then is. It gives nothing to someone holding
+ * the gadget through a share key that still confers it: their key's grant stands.
  */
 export type LinkAccess = "join" | "use" | "view";
 
@@ -10599,4 +10605,15 @@ export type ShareLinkInfo = {
     /** Set when it gives only a view of each (see CollaboratorGrant). */
     mode?: "view";
   };
+
+  // What tabs loaded before link policies read, mirroring `grant`; new code reads `grant`.
+
+  /** "build" for a link giving the workspace, "use" for one giving gadgets. Mirrors `grant`. */
+  role?: CollaboratorRole;
+  /** The one gadget a link to a single gadget names. Mirrors `grant`. */
+  gadgetId?: WorkpieceId;
+  /** Set when it gives only a view of each gadget. Mirrors `grant.mode`. */
+  mode?: "view";
+  /** What `grant.gadgets` lists, for a link that names several gadgets. Mirrors `grant`. */
+  gadgets?: {id: WorkpieceId; title: string}[];
 };

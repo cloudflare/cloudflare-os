@@ -341,6 +341,11 @@ export class SharingManager {
    * redeemShareKey(), `fetchProfile` is invoked only for a new collaborator. Returns whether it
    * wrote an edge.
    *
+   * Nothing is added for a gadget the person holds through a share key that still confers it (see
+   * computeEffectiveAccess): the grant they were sent stands, so a view key stays a view though
+   * the gadget's policy gives "use", on every open of theirs, with the key or without. Once the
+   * key's link is revoked, or stops conferring anything, the policy admits them as anyone else.
+   *
    * TODO: The edge is written before the open's observer verification runs, so a person whose
    * verification fails lingers in listCollaborators until removed or the policy is turned off.
    */
@@ -351,13 +356,16 @@ export class SharingManager {
   }): Promise<boolean> {
     if (opts.profileId === this.ownerProfileId) return false;
 
-    // The edge fields of what the policy gives, if their access doesn't cover it.
+    // The edge fields of what the policy gives, if their access doesn't cover it and no share key
+    // of theirs gives them the target.
     let missing = (): GrantFields | undefined => {
       let offered = this.#linkGrant(opts.target);
       if (!offered) return undefined;
       let fields = fieldsOf(offered);
       let held = this.getEffectiveAccess(opts.profileId);
-      return held && accessCovers(held, ceilingOf(fields)) ? undefined : fields;
+      if (held && accessCovers(held, ceilingOf(fields))) return undefined;
+      return offered !== "workspace" && this.#keyGivesGadget(opts.profileId, offered.gadgetId)
+          ? undefined : fields;
     };
     let fields = missing();
     if (!fields) return false;
@@ -379,6 +387,16 @@ export class SharingManager {
     ];
     this.storage.collaborators.put(record);
     return true;
+  }
+
+  // Whether `profileId` holds gadget `gadgetId` through a share key that still confers it: what
+  // their `shareKey` edges alone give them (see computeEffectiveAccess) includes it.
+  #keyGivesGadget(profileId: string, gadgetId: WorkpieceId): boolean {
+    let record = this.storage.collaborators.get(profileId);
+    if (!record?.addedBy.some(edge => edge.type === "shareKey")) return false;
+    let viaKeys = this.computeEffectiveAccess(
+        {severed: (id, edge) => id === profileId && edge.type !== "shareKey"}).get(profileId);
+    return viaKeys !== undefined && accessIncludesGadget(viaKeys, gadgetId);
   }
 
   /**
@@ -439,23 +457,23 @@ export class SharingManager {
     let created = new Date();
     let edges: PermissionEdge[] = grantFieldsFor(ceiling).map(fields =>
         ({type: "shareKey", keyId: linkId, created, ...fields}));
-    let existing = this.storage.collaborators.get(opts.profileId);
-    if (existing) {
-      // User is already a collaborator. Only add the edges they don't already have for this link
-      // (redeeming a second key of the same link is a no-op).
-      let held = existing.addedBy;
-      let missing = edges.filter(edge => !held.some(
-          e => e.type === "shareKey" && e.keyId === linkId && e.gadgetId === edge.gadgetId));
-      if (missing.length > 0) {
-        held.push(...missing);
-        this.storage.collaborators.put(existing);
-      }
-    } else {
+    let record = this.storage.collaborators.get(opts.profileId);
+    if (!record) {
       // New collaborator -- need full profile from their user DO. The RPC may race an observation
-      // setting ownerInvitesOnly, so check again right before the write.
+      // setting ownerInvitesOnly, or another open of theirs writing their record (a link
+      // admission, or another redemption), so check and read it again right before the write.
       let profile = await opts.fetchProfile();
       this.#requireShareLinksAllowed({ redeeming: true });
-      this.storage.collaborators.put({ profile, addedBy: edges });
+      record = this.storage.collaborators.get(opts.profileId) ?? {profile, addedBy: []};
+    }
+    // Only add the edges they don't already have for this link (redeeming a second key of the same
+    // link is a no-op).
+    let held = record.addedBy;
+    let missing = edges.filter(edge => !held.some(
+        e => e.type === "shareKey" && e.keyId === linkId && e.gadgetId === edge.gadgetId));
+    if (missing.length > 0) {
+      held.push(...missing);
+      this.storage.collaborators.put(record);
     }
   }
 
@@ -681,22 +699,20 @@ export class SharingManager {
    * they stay, conferring what it gives from now on (see computeEffectiveAccess). Each person in
    * `keepUsers` (everyone, for `"everyone"`) whose access narrows is given fresh edges from the
    * caller restoring what they lost (see `#reRootKeptUsers`), which is why a change that would
-   * take away the caller's own "build" is refused. Returns the collaborators whose access
-   * narrowed, kept people excluded.
+   * take away the caller's own "build" is refused. Given `previewed`, the profile.ids the
+   * caller's previewSetLinkPolicy() returned, anyone else whose access narrows is kept too, as
+   * nobody asked about them. Returns the collaborators whose access narrowed, kept people
+   * excluded.
    */
   setLinkPolicy(opts: {
     caller: SharingCaller;
     target: ShareTarget;
     access: LinkAccess | null;
     keepUsers: string[] | "everyone";
+    previewed?: string[];
   }): AffectedCollaborator[] {
     this.#requireCanShare(opts.caller);
     this.#requireLinkAccess(opts.target, opts.access);
-    if (opts.access && this.ownerInvitesOnly()) {
-      throw new Error(
-          "Link sharing is off for this workspace because it contains sensitive data. " +
-          "The owner must add each person directly.");
-    }
     this.#accessUnderPolicy(opts.caller, opts.target, opts.access);
 
     let baseline = this.computeEffectiveAccess();
@@ -717,13 +733,18 @@ export class SharingManager {
       }
     }
 
-    this.#reRootKeptUsers(opts.caller, baseline,
-        new Set(opts.keepUsers === "everyone" ? baseline.keys() : opts.keepUsers));
+    let keepSet = new Set(opts.keepUsers === "everyone" ? baseline.keys() : opts.keepUsers);
+    if (opts.previewed) {
+      let previewed = new Set(opts.previewed);
+      for (let id of baseline.keys()) if (!previewed.has(id)) keepSet.add(id);
+    }
+    this.#reRootKeptUsers(opts.caller, baseline, keepSet);
     return this.#computeAffected(baseline, this.computeEffectiveAccess());
   }
 
   // Throw unless `target`'s link policy can give `access` ("join" is the workspace's; "use" and
-  // "view" a gadget's, which must be one that can be shared). Off (null) always can be set.
+  // "view" a gadget's, which must be one that can be shared) and no `ownerInvitesOnly` keeps link
+  // sharing off. Off (null) always can be set.
   #requireLinkAccess(target: ShareTarget, access: LinkAccess | null): void {
     if (access === null) return;
     if ((target === "workspace") !== (access === "join")) {
@@ -733,6 +754,11 @@ export class SharingManager {
     }
     if (target !== "workspace" && !this.gadgetExists(target.gadgetId)) {
       throw new Error(`No such gadget: ${target.gadgetId}`);
+    }
+    if (this.ownerInvitesOnly()) {
+      throw new Error(
+          "Link sharing is off for this workspace because it contains sensitive data. " +
+          "The owner must add each person directly.");
     }
   }
 

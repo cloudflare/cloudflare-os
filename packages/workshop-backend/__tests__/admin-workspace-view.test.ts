@@ -360,15 +360,16 @@ function seededShareLinks(ws: Workspace): ShareLinkInfo[] {
   return [
     {
       linkId: OWNER_LINK_ID, note: "For the team", created: new Date(1000), createdBy: OWNER,
-      grant: "workspace",
+      grant: "workspace", role: "build",
     },
     {
       linkId: BOB_LINK_ID, note: "Demo", created: new Date(2000), createdBy: BOB,
-      grant: { gadgets: [{ id: ws.gadgetId, title: "Notes" }] },
+      grant: { gadgets: [{ id: ws.gadgetId, title: "Notes" }] }, role: "use", gadgetId: ws.gadgetId,
     },
     {
       linkId: STRANGER_LINK_ID, created: new Date(3000),
       createdBy: { type: "user", id: STRANGER_ID, name: STRANGER_ID }, grant: "workspace",
+      role: "build",
     },
   ];
 }
@@ -2060,6 +2061,8 @@ describe("sharing reads", () => {
     expect(links).toStrictEqual([...seededShareLinks(ws), {
       linkId, note: "Everything", created: new Date(4000), createdBy: BOB,
       grant: { gadgets: [{ id: ws.gadgetId, title: "Notes" }, { id: board.id, title: "Board" }] },
+      role: "use",
+      gadgets: [{ id: ws.gadgetId, title: "Notes" }, { id: board.id, title: "Board" }],
     }]);
     // A link is listed under its id, and no answer holds the hash of a key copied from it.
     expect(JSON.stringify(links)).not.toContain(copiedKeyHash);

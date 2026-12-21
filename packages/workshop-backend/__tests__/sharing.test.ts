@@ -366,6 +366,22 @@ describe("redeemShareKey", () => {
     expect(mgr.getEffectiveAccess("a")).toBeUndefined();
     expect(edgesOf(storage, "a")).toHaveLength(1);
   });
+
+  it("keeps the edges another open of theirs wrote while their profile was fetched", async () => {
+    let { storage, mgr } = makeManager();
+    setPolicy(mgr, { gadgetId: 2 }, "use");
+    let { key } = await shareLink(storage, { gadgetId: 1 });
+
+    expect(await mgr.redeemShareKey({ rawKey: key, profileId: "a", fetchProfile: async () => {
+      // A plain-link open of theirs completes during the fetch, making them a collaborator.
+      expect(await admit(mgr, "a", { gadgetId: 2 })).toBe(true);
+      return profile("a");
+    } })).toBeUndefined();
+
+    expect(edgesOf(storage, "a").map(edge => [edge.type, edge.gadgetId]))
+        .toEqual([["link", 2], ["shareKey", 1]]);
+    expect(mgr.getEffectiveAccess("a")).toEqual(only(1, 2));
+  });
 });
 
 describe("addCollaborator", () => {
@@ -1362,6 +1378,41 @@ describe("recordLinkAdmission", () => {
     expect(edges).toEqual(
         expect.arrayContaining([["link", 1, undefined], ["link", 2, undefined]]));
   });
+
+  it("leaves a share key's grant of a gadget standing until its link is revoked", async () => {
+    let { storage, mgr } = makeManager();
+    let { key, linkId } = await shareLink(storage, view(1));
+    expect(await redeem(mgr, key, "a")).toBeUndefined();
+    setPolicy(mgr, { gadgetId: 1 }, "use");
+
+    // Every open of theirs keeps the view they were sent, as do the keyless reopens after it.
+    expect(await admit(mgr, "a", { gadgetId: 1 })).toBe(false);
+    expect(await admit(mgr, "a", { gadgetId: 1 })).toBe(false);
+    expect(mgr.getEffectiveAccess("a")).toEqual(withViews([1], [1]));
+    expect(edgesOf(storage, "a")).toEqual([expect.objectContaining({ type: "shareKey" })]);
+
+    // Another gadget's policy admits them as anyone else.
+    setPolicy(mgr, { gadgetId: 2 }, "use");
+    expect(await admit(mgr, "a", { gadgetId: 2 })).toBe(true);
+
+    // A revoked key confers nothing, so it no longer holds the policy back.
+    revoke(mgr, owner, linkId);
+    expect(await admit(mgr, "a", { gadgetId: 1 })).toBe(true);
+    expect(mgr.getEffectiveAccess("a")).toEqual(only(1, 2));
+  });
+
+  it("admits by the policy someone whose share key's creator no longer holds build",
+      async () => {
+    let { storage, mgr } = makeManager();
+    invite(mgr, "sharer", "workspace");
+    let { key } = await shareLink(storage, view(1), "sharer");
+    await redeem(mgr, key, "a");
+    setPolicy(mgr, { gadgetId: 1 }, "use");
+    mgr.removeCollaborator(owner, "sharer", []);
+
+    expect(await admit(mgr, "a", { gadgetId: 1 })).toBe(true);
+    expect(mgr.getEffectiveAccess("a")).toEqual(only(1));
+  });
 });
 
 describe("setLinkPolicy", () => {
@@ -1545,12 +1596,31 @@ describe("setLinkPolicy", () => {
     }
   });
 
-  it("refuses anything but off once ownerInvitesOnly is set", () => {
+  it("keeps whoever the preview it was given did not show, as nobody asked about them",
+      async () => {
+    let { mgr } = makeManager();
+    setPolicy(mgr, "workspace", "join");
+    await admit(mgr, "a", "workspace");
+    let previewed = ids(mgr.previewSetLinkPolicy(owner, "workspace", null));
+    expect(previewed).toEqual(["a"]);
+    await admit(mgr, "b", "workspace");
+
+    expect(ids(mgr.setLinkPolicy(
+        { caller: owner, target: "workspace", access: null, keepUsers: [], previewed })))
+        .toEqual(["a"]);
+    expect(mgr.getEffectiveAccess("a")).toBeUndefined();
+    expect(mgr.getEffectiveAccess("b")).toEqual(BUILD);
+  });
+
+  it("refuses anything but off once ownerInvitesOnly is set, as does its preview", () => {
     let { flags, storage, mgr } = makeManagerWithFlag();
     storage.linkPolicies.put({ target: { gadgetId: 1 }, access: "use" });
     flags.ownerInvitesOnly = true;
     expect(() => setPolicy(mgr, "workspace", "join")).toThrow();
     expect(() => setPolicy(mgr, { gadgetId: 2 }, "view")).toThrow();
+    expect(() => mgr.previewSetLinkPolicy(owner, "workspace", "join")).toThrow();
+    expect(() => mgr.previewSetLinkPolicy(owner, { gadgetId: 2 }, "view")).toThrow();
+    expect(mgr.previewSetLinkPolicy(owner, { gadgetId: 1 }, null)).toEqual([]);
     expect(setPolicy(mgr, { gadgetId: 1 }, null)).toEqual([]);
     expect([...storage.linkPolicies.list()]).toEqual([]);
   });
@@ -2018,6 +2088,23 @@ class SharingModel {
   access(id: string): CollaboratorAccess | undefined {
     return id === OWNER ? BUILD : this.accesses().get(id);
   }
+
+  /**
+   * Whether `person` holds gadget `id` through the share links they opened alone, as
+   * SharingManager.recordLinkAdmission() asks: with every other grant to them cut.
+   */
+  keyGives(person: string, id: WorkpieceId): boolean {
+    let { invites, admitted } = this;
+    this.invites = new Map([...invites].filter(([to]) => to !== person));
+    this.admitted = new Map([...admitted].filter(([to]) => to !== person));
+    try {
+      let access = this.accesses().get(person);
+      return access !== undefined && accessIncludesGadget(access, id);
+    } finally {
+      this.invites = invites;
+      this.admitted = admitted;
+    }
+  }
 }
 
 type Change = { id: string; oldAccess: CollaboratorAccess; newAccess: CollaboratorAccess | null };
@@ -2195,14 +2282,17 @@ async function replaySharing(steps: Step[]) {
             : step.target === "workspace" ? "build"
             : `${access === "view" ? "view" : "use"}:${step.target}`;
         label += `: ${person} opens the link of ${step.target}`;
-        let covered = !offered || coversGrant(model.access(person), offered);
+        // A share link of theirs that still gives the gadget stands: its policy adds nothing.
+        let held = !offered || coversGrant(model.access(person), offered);
+        let keyStands = !held && step.target !== "workspace" && model.keyGives(person, step.target);
+        let covered = held || keyStands;
         let wrote = await admit(mgr, person, shareTarget(step.target));
         expect(wrote, `${label}: whether a link edge was written`).toBe(!covered);
         if (offered && !covered) {
           let recorded = model.admitted.get(person) ?? new Map<PolicyTarget, ModelGrant>();
           model.admitted.set(person, recorded.set(step.target, offered));
         }
-        if (offered) {
+        if (offered && !keyStands) {
           expect(coversGrant(mgr.getEffectiveAccess(person), offered),
               `${label}: whether ${person} holds what the policy gives`).toBe(true);
         }

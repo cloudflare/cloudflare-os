@@ -14829,18 +14829,25 @@ class OverseerImpl implements AgentHooks {
     let owner = sharing.listShareLinks().some(({link}) => link.createdBy === ownerProfileId)
         ? await ownerProfile() : undefined;
     // Listed again, as a gadget may have been deleted during that read: nothing below awaits.
-    return sharing.listShareLinks().map(({link, gives}) => ({
-      linkId: link.id,
-      ...link.note !== undefined ? {note: link.note} : {},
-      created: link.created,
-      createdBy: (link.createdBy === ownerProfileId ? owner
-          : sharing.getCreatorProfile(link.createdBy)) ??
-            {type: "user", id: link.createdBy, name: link.createdBy},
-      grant: gives.role === "build" ? "workspace" : {
-        gadgets: gives.gadgetIds.map(id => ({id, title: this.getGadgetRecord(id).title})),
-        ...link.mode === "view" ? {mode: "view" as const} : {},
-      },
-    }));
+    return sharing.listShareLinks().map(({link, gives}): ShareLinkInfo => {
+      let gadgets = gives.role === "build" ? undefined
+          : gives.gadgetIds.map(id => ({id, title: this.getGadgetRecord(id).title}));
+      let mode = link.mode === "view" ? {mode: "view" as const} : {};
+      return {
+        linkId: link.id,
+        ...link.note !== undefined ? {note: link.note} : {},
+        created: link.created,
+        createdBy: (link.createdBy === ownerProfileId ? owner
+            : sharing.getCreatorProfile(link.createdBy)) ??
+              {type: "user", id: link.createdBy, name: link.createdBy},
+        grant: gadgets ? {gadgets, ...mode} : "workspace",
+        // What tabs loaded before link policies read (see ShareLinkInfo.role).
+        role: gives.role,
+        ...link.gadgetId !== undefined ? {gadgetId: link.gadgetId} : {},
+        ...gadgets && link.gadgetIds !== undefined ? {gadgets} : {},
+        ...mode,
+      };
+    });
   }
 
   #codeIdMap = new Map<string, WorkerLoaderWorkerCode>;
@@ -15155,6 +15162,10 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       if (!isOwner) {
         open.stage = "access";
         let sharing = await this.impl.getSharingManager();
+        // The caller's profile, for a redemption or admission that makes them a collaborator, read
+        // through a fresh stub per attempt (see retryOnDoReset: a captured stub stays broken).
+        let fetchProfile = () => retryOnDoReset(() => this.impl.users.get(
+            this.impl.users.idFromString(userId)).whoami(), this.impl.logger);
 
         // If a share key was provided, redeem it. The owner already has full access and should not
         // appear in the collaborators table.
@@ -15164,7 +15175,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
           unredeemed = await sharing.redeemShareKey({
             rawKey: shareKey,
             profileId,
-            fetchProfile: () => clientUser.whoami(),
+            fetchProfile,
           });
         }
         open.stage = "access";
@@ -15179,7 +15190,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
           admittedByLink = await sharing.recordLinkAdmission({
             target: linkGadget === undefined ? "workspace" : {gadgetId: linkGadget},
             profileId,
-            fetchProfile: () => clientUser.whoami(),
+            fetchProfile,
           });
         }
 
@@ -18050,15 +18061,17 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 
   async previewSetLinkPolicy(target: ShareTarget, access: LinkAccess | null)
       : Promise<AffectedCollaborator[]> {
+    if (access === "view") await this.impl.requireSnapshotSharing();
     return (await this.impl.getSharingManager())
         .previewSetLinkPolicy(this.#sharingCaller(), target, access);
   }
 
   async setLinkPolicy(target: ShareTarget, access: LinkAccess | null,
-                      keepUsers: string[] | "everyone"): Promise<AffectedCollaborator[]> {
+                      keepUsers: string[] | "everyone", previewed?: string[])
+      : Promise<AffectedCollaborator[]> {
     if (access === "view") await this.impl.requireSnapshotSharing();
     let affected = (await this.impl.getSharingManager()).setLinkPolicy(
-        {caller: this.#sharingCaller(), target, access, keepUsers});
+        {caller: this.#sharingCaller(), target, access, keepUsers, previewed});
     this.impl.logger.info("set a link policy", {
       event: "sharing.link.policy.changed",
       shareTarget: target === "workspace" ? "workspace" : "gadget",
@@ -18533,7 +18546,8 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
       : Promise<AffectedCollaborator[]> { this.#deny(); }
   async listLinkPolicies(): Promise<LinkPolicyInfo[]> { this.#deny(); }
   async setLinkPolicy(_target: ShareTarget, _access: LinkAccess | null,
-                      _keepUsers: string[] | "everyone"): Promise<AffectedCollaborator[]> {
+                      _keepUsers: string[] | "everyone", _previewed?: string[])
+      : Promise<AffectedCollaborator[]> {
     this.#deny();
   }
   async previewSetLinkPolicy(_target: ShareTarget, _access: LinkAccess | null)
