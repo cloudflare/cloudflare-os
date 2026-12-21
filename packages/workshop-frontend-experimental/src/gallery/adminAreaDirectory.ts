@@ -6,8 +6,10 @@ import {
   type AdminApi,
   type AdminContentRequest,
   type AdminGatekeeperInfo,
+  type AdminObserver,
   type AdminUserRecord,
   type AdminWorkspaceRecord,
+  type AiChatMessage,
   type AiChatMetadata,
   type CollaboratorInfo,
 } from '@gadgets/workshop-shared/api'
@@ -50,6 +52,8 @@ type FakeWorkspace = AdminWorkspaceRecord & {
   connections: AdminGatekeeperInfo[]
   actions: ActionLogEntry[]
   restricted?: true
+  /** How each collaborator stands with its connections, where the workspace keeps a record. */
+  observers?: AdminObserver[]
 }
 
 const build = (profile: ReturnType<typeof person>): CollaboratorInfo => ({ profile, access: { role: 'build' }, addedBy: [] })
@@ -67,6 +71,24 @@ const connection = (id: number, vendorId: string, resourceTitle: string, created
 const action = (id: number, hoursAgo: number, resourceTitle: string, type: ActionLogEntry['type'], from: ActionLogEntry['from'], state: string) =>
   ({ id, type, from, resourceTitle, createdAt: ago(hoursAgo), state, chatId: 4, description: { title: '', description: '' } }) as unknown as ActionLogEntry
 
+// One who got in, and one a connection refused when they last tried.
+const verified = (profile: ReturnType<typeof person>, gatekeeperId: number, vendorId: string): AdminObserver =>
+  ({ profile, accountChoices: [{ gatekeeperId, accountId: 3, vendorId }] })
+const refusedBy = (profile: ReturnType<typeof person>, gatekeeperId: number, vendorId: string, hoursAgo: number, gadgetId?: number): AdminObserver =>
+  ({ profile, accountChoices: [], lastRefusal: { at: ago(hoursAgo), ...(gadgetId !== undefined && { gadgetId }), connections: [{ gatekeeperId, vendorId, cause: 'requirements_denied' }] } })
+
+// What was said in a chat, as a grant lets an admin read it.
+const CLAUDE = { type: 'agent' as const, id: 'claude', name: 'Claude' }
+const said = (sequence: number, hoursAgo: number, author: ReturnType<typeof person> | typeof CLAUDE, message: string, more: object = {}) =>
+  ({ chatId: 4, sequence, timestamp: ago(hoursAgo), author, type: 'message', message, ...more }) as AiChatMessage
+const CHART_CHAT: AiChatMessage[] = [
+  said(1, 30, RITA, 'Connect the Q3 numbers sheet and redraw the quarterly chart.'),
+  said(2, 30, CLAUDE, 'The sheet is connected. The chart reads A1:F20, but the data now starts in row 4, so every series is empty.', { toolCalls: [{}, {}] }),
+  { chatId: 4, sequence: 3, timestamp: ago(30), author: CLAUDE, type: 'changes' } as AiChatMessage,
+  said(4, 29, RITA, 'It worked last week. Can you make it follow the data wherever it starts?'),
+  said(5, 2, CLAUDE, 'I’m changing the gadget to find the header row instead of assuming it is the first.', { reasoning: '…' }),
+]
+
 const ownerGrant = (id: string, by: ReturnType<typeof person>, hoursLeft: number): AdminAccessGrant => ({
   id, level: 'content', source: 'owner', scope: 'workspace', grantedBy: { id: by.id, name: by.name }, reportId: 'r-1',
   grantedAt: ago(72 - hoursLeft), expiresAt: ahead(hoursLeft),
@@ -76,6 +98,7 @@ const WORKSPACES: FakeWorkspace[] = [
   {
     id: 'ws-quarterly', title: 'Quarterly numbers', owner: RITA, created: ago(24 * 48), lastActive: ago(2),
     collaborators: [build(LINUS), use(MARGARET)],
+    observers: [verified(LINUS, 11, 'google')],
     grant: ownerGrant('grant-1', RITA, 40),
     chats: [chat(4, 'Chart from the Q3 sheet', 2, { activeAgent: person('claude', 'Claude') }), chat(3, 'Weekly summary', 24 * 6), chat(1, 'Set up', 24 * 47)],
     connections: [connection(11, 'google', 'Q3 numbers', RITA, 2)],
@@ -95,6 +118,8 @@ const WORKSPACES: FakeWorkspace[] = [
   {
     id: 'ws-rca', title: 'Customer RCA generator', owner: KATHERINE, created: ago(24 * 90), lastActive: ago(20), restricted: true,
     collaborators: [build(TOMAS), use(PRIYA)],
+    // Tomás, who can edit it, and Priya, who was given one gadget of it to use.
+    observers: [refusedBy(TOMAS, 4, 'google', 21), refusedBy(PRIYA, 4, 'google', 20, 2)],
     chats: [chat(12, 'RCA for the November outage', 20, { awaitingDecision: true }), chat(7, 'Template tweaks', 24 * 19)],
     connections: [connection(3, 'wiki', 'Runbooks', KATHERINE, 1), connection(4, 'google', 'RCA drafts', KATHERINE, 1)],
     actions: [action(140, 20, 'Runbooks', 'observation', 'agent', 'approved'), action(139, 22, 'RCA drafts', 'action', 'agent', 'approved')],
@@ -160,6 +185,15 @@ const workspaceView = (workspace: FakeWorkspace) => held({
   listActions: async () => {
     await previewDelay()
     return { entries: workspace.actions }
+  },
+  listObservers: async () => {
+    await previewDelay()
+    return workspace.observers ?? []
+  },
+  getChat: async (_chatId: number, beforeSequence?: number) => {
+    await previewDelay()
+    // Two pages, so that the way to the earlier one shows.
+    return beforeSequence === undefined ? { messages: CHART_CHAT.slice(2), nextBeforeSequence: 3 } : { messages: CHART_CHAT.slice(0, 2) }
   },
 })
 
@@ -234,6 +268,17 @@ export const areaDirectoryAdmin = (requests: { add: (request: AdminContentReques
       }
       requests.add(request)
       return request
+    },
+    writeWorkspace: async (workspaceId, action, args) => {
+      await previewDelay()
+      const workspace = WORKSPACES.find(({ id }) => id === workspaceId)
+      // A stopped turn leaves the chat with no agent at work.
+      if (workspace && action === 'stopAgent') workspace.chats = workspace.chats.map((listed) => (listed.id === args.chatId ? { ...listed, activeAgent: undefined } : listed))
+    },
+    endWorkspaceGrant: async (workspaceId) => {
+      await previewDelay()
+      const workspace = WORKSPACES.find(({ id }) => id === workspaceId)
+      if (workspace) workspace.grant = undefined
     },
   })
 }

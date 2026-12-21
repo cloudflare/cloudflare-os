@@ -1533,7 +1533,9 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   with (`overviewText.ts`' `attentionOf`, plain and tested: a deployment changed outside the
   deploy flow, content requests, reports nobody holds, a newer release); what admins did in the
   last week; and how the deployment is set up where its settings cannot change it (the release,
-  how people sign in, the most admins may see, where models come from).
+  who its admins and super admins are, how people sign in, the most admins may see, whether
+  admins may change a workspace, where models come from). A backend older than
+  `AdminSettingsView.admins` says less.
 - Reports: the feedback reports users filed (`AdminReportSettings`), narrowed by status, priority
   and who holds them, or from a row by its reporter, workspace or holder, a page at a time; the
   filters last for the visit (it opens on the reports nobody holds when come to from the
@@ -1554,7 +1556,18 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   from the report it was opened from), as the reason is recorded with every call made on the
   view. Each call on a view is a record in the audit log, so a tab reads only what it shows, as it
   is shown. A workspace is opened for its metadata alone; where the deployment allows content, an
-  admin asks for it from the workspace's chats (`requestContentAccess`).
+  admin asks for it from the workspace's chats (`requestContentAccess`). While a grant lets
+  admins read it (one the workspace lists, or the one given with the feedback report it was
+  opened from, which is read under with `forFeedbackReport`), a chat is read from its line, on a
+  view of its own opened for content (`WorkspaceContent`), as a plain transcript
+  (`chatTranscriptText.ts`, plain and tested: what was written, with what else a message held
+  counted and not shown), and a grant the admins approved is ended from the summary. Who a
+  workspace is shared with says how each stands with its connections (`sharingStanding.ts`, plain
+  and tested, from `listObservers()`): refused when they last tried to open it, by which
+  connection and why, or got in. Where the deployment lets admins change a workspace
+  (`AdminSettingsView.adminWorkspaceWrites`), an agent's turn is stopped from its chat and the
+  workspace restarted from its summary (`ReasonedAction`, which asks why first, as each is
+  recorded with a reason).
 - Branding and notices: the site name, the logo (`SiteLogoPicker`, made a PNG by `siteLogo.ts`,
   ported and tested), the accent (`AccentColorMenu`; it is not applied to this app yet, which has
   its own theme), the banner and its colour, and the top-bar notice. This app shows none of the

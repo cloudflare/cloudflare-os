@@ -61,8 +61,9 @@ const known = ({ update, unassigned, pending }: AdminSummary, reports: boolean) 
  * Where the admin area opens: what waits for an admin now (feedback reports nobody has taken,
  * requests to read a workspace's content, a newer release, a deployment changed outside the
  * deploy flow), each a line that goes to where it is dealt with; what admins did in the last
- * week; and how the deployment is set up where its settings cannot change it, so that its limits
- * are seen before one is met.
+ * week; and how the deployment is set up where its settings cannot change it (who its admins
+ * are, how people sign in, how far admins may look and whether they may change a workspace), so
+ * that its limits are seen before one is met.
  */
 export const AdminOverview = ({ onOpen, sectionHref }: AdminOverviewProps) => {
   const admin = useAdmin()
@@ -117,9 +118,25 @@ export const AdminOverview = ({ onOpen, sectionHref }: AdminOverviewProps) => {
           )}
           {settings && (
             <>
-              <SettingRow title="You" description={settings.superAdmin ? 'A super admin approves requests to read a workspace’s content.' : 'A super admin approves requests to read a workspace’s content. You can ask, and deny.'}>
+              {/* A backend older than these says none of the three. */}
+              {Array.isArray(settings.admins) && (
+                <SettingRow title="Admins">
+                  <span className="text-right wrap-anywhere text-kumo-default">{settings.admins.join(', ') || 'None'}</span>
+                </SettingRow>
+              )}
+              {Array.isArray(settings.superAdmins) && (
+                <SettingRow title="Super admins" description="They approve requests to read a workspace’s content.">
+                  <span className="text-right wrap-anywhere text-kumo-default">{settings.superAdmins.join(', ') || 'None'}</span>
+                </SettingRow>
+              )}
+              <SettingRow title="You" description={settings.superAdmin ? undefined : 'You can ask to read a workspace’s content, and deny a request.'}>
                 <span className="text-kumo-default">{settings.superAdmin ? 'Super admin' : 'Admin'}</span>
               </SettingRow>
+              {typeof settings.adminWorkspaceWrites === 'boolean' && (
+                <SettingRow title="Admin changes to workspaces" description="Stopping an agent’s turn, and restarting a workspace.">
+                  <span className="text-kumo-default">{settings.adminWorkspaceWrites ? 'On' : 'Off'}</span>
+                </SettingRow>
+              )}
               <SettingRow title="The most admins may see" description="Of other people’s workspaces and accounts. The level in force is set under Admin access.">
                 <span className="text-kumo-default">{ACCESS_LEVEL_NAMES[settings.adminWorkspaceAccess.max]}</span>
               </SettingRow>

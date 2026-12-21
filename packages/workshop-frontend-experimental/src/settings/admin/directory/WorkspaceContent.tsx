@@ -1,0 +1,119 @@
+import { useCallback, useEffect, useState } from 'react'
+import type { AiChatMessage } from '@gadgets/workshop-shared/api'
+import { Banner, Button, SettingsCard, Tag } from '@gadgets/ui'
+import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
+import type { AdminCapability } from '../AdminContext'
+import { ChatTranscript } from './ChatTranscript'
+import { viewFailureOf, type ViewFailure } from './directoryText'
+import { useInspection } from './useInspection'
+
+
+// What has been read of one chat: its messages, oldest first, and where the page before them starts.
+type Read = { chatId: number; messages: AiChatMessage[]; before?: number }
+
+export type WorkspaceContentProps = {
+  admin: AdminCapability
+  workspaceId: string
+  /** Why the workspace was opened, which each read is recorded with. */
+  reason: string
+  /** The chat to read, by its id and the title it is listed by. */
+  chat: { id: number; title: string }
+  /**
+   * The feedback report the workspace was opened from, for the view to read under the grant its
+   * reporter gave, which may be one for all their workspaces that the workspace does not list.
+   */
+  forReport?: string
+  /** Puts the chat away. */
+  onClose: () => void
+}
+
+/**
+ * One chat of a workspace as an admin reads it under a grant, beneath the list it was chosen
+ * from: its latest messages, with the way to those before them. It holds a view of its own,
+ * opened for content, for as long as a chat is being read, so that one open serves each chat
+ * read after the first; every page read is a record in the audit log with the grant it ran
+ * under. A read the workspace refuses, as when the grant has ended, says why in its place.
+ */
+export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, onClose }: WorkspaceContentProps) => {
+  const notice = useConnectionNotice()
+  // Opened for content, which a view reads only where it was asked for: the view the workspace's
+  // page holds was not, so that looking at how it is set up never reads a chat. The same from
+  // render to render, as a view is opened anew when how it is opened changes.
+  const openForContent = useCallback((capability: AdminCapability, id: string, why: string) =>
+    capability.inspectWorkspace(id, why, { access: 'content', ...(forReport !== undefined && { forFeedbackReport: forReport }) }), [forReport])
+  const { view, ended, reopen } = useInspection(admin, openForContent, workspaceId, reason)
+  const [read, setRead] = useState<Read>()
+  const [failure, setFailure] = useState<ViewFailure>()
+  const [earlier, setEarlier] = useState(false)
+  // Each asking for the latest page again is one of these.
+  const [attempts, setAttempts] = useState(0)
+
+  useEffect(() => {
+    if (!view) return
+    let current = true
+    setFailure(undefined)
+    view.getChat(chat.id).then(
+      ({ messages, nextBeforeSequence }) => {
+        if (current) setRead({ chatId: chat.id, messages, before: nextBeforeSequence })
+      },
+      (error: unknown) => {
+        if (current) setFailure(viewFailureOf(error))
+      },
+    )
+    return () => {
+      current = false
+    }
+  }, [view, chat.id, attempts])
+
+  // What was read of another chat is not shown as this one's.
+  const shown = read?.chatId === chat.id ? read : undefined
+
+  const readEarlier = async () => {
+    if (!view || !shown || shown.before === undefined || earlier || notice?.blocked()) return
+    setEarlier(true)
+    try {
+      const { messages, nextBeforeSequence } = await view.getChat(chat.id, shown.before)
+      setRead((held) => held?.chatId === chat.id ? { chatId: chat.id, messages: [...messages, ...held.messages], before: nextBeforeSequence } : held)
+    } catch (error) {
+      setFailure(viewFailureOf(error))
+    } finally {
+      setEarlier(false)
+    }
+  }
+
+  const problem = ended ?? failure
+  return (
+    <SettingsCard>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-kumo-line py-3">
+        <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="truncate font-medium text-kumo-default">{chat.title || 'Untitled chat'}</span>
+          <Tag className="border-kumo-warning text-kumo-warning">Content, recorded</Tag>
+        </p>
+        <Button variant="ghost" onClick={onClose}>Close</Button>
+      </div>
+      {problem
+        ? (
+            <div className="py-3">
+              <Banner
+                tone="warning"
+                title={problem.message}
+                action={problem.refused ? { label: 'Open again', onSelect: reopen } : { label: 'Try again', onSelect: () => setAttempts((count) => count + 1) }}
+              />
+            </div>
+          )
+        : shown === undefined
+          ? <p role="status" className="appears-late py-4 text-kumo-subtle">Reading the chat…</p>
+          : (
+              <>
+                {shown.before !== undefined && (
+                  // Its words in line with the messages under it.
+                  <div className="-ml-4 py-2">
+                    <Button variant="ghost" disabled={earlier} onClick={() => void readEarlier()}>{earlier ? 'Reading…' : 'Earlier messages'}</Button>
+                  </div>
+                )}
+                <ChatTranscript messages={shown.messages} />
+              </>
+            )}
+    </SettingsCard>
+  )
+}

@@ -132,7 +132,7 @@ const pageOf = <Row,>(rows: Row[], says: (row: Row) => string[], { query, cursor
 }
 
 // The parts of each view the directory reads.
-type WorkspaceReads = Pick<AdminWorkspaceView, 'describe' | 'getDiagnostics' | 'listChats' | 'listGatekeepers' | 'listActions'>
+type WorkspaceReads = Pick<AdminWorkspaceView, 'describe' | 'getDiagnostics' | 'listChats' | 'listGatekeepers' | 'listActions' | 'listObservers' | 'getChat'>
 type UserReads = Pick<AdminUserView, 'describe' | 'listWorkspaces' | 'listConnectedAccounts' | 'listSessions'>
 
 const workspaceReads = (workspace: AdminWorkspaceRecord, expiresAt: Date): WorkspaceReads => {
@@ -183,6 +183,12 @@ const workspaceReads = (workspace: AdminWorkspaceRecord, expiresAt: Date): Works
       const last = entries.at(-1)
       return { entries, nextBeforeId: last && ACTIONS.some(({ id }) => id < last.id) ? last.id : undefined }
     },
+    // Nobody it is shared with has a record of getting in or of being refused.
+    listObservers: async () => [],
+    // What a grant lets an admin read of a chat: one thing said.
+    getChat: async (chatId) => ({
+      messages: [{ chatId, sequence: 1, timestamp: new Date(Date.now() - 3_600_000), author: by, type: 'message', message: 'Can you draft the summary from last week’s notes?' }],
+    }),
   }
 }
 

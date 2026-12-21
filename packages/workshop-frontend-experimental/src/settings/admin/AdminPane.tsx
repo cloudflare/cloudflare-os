@@ -121,6 +121,7 @@ export const AdminPane = ({
         reasons={reasons}
         onReason={(target, reason) => setReasons((given) => new Map(given).set(targetKey(target), reason))}
         suggestedReason={(target) => inspectedFrom?.key === targetKey(target) ? `Feedback report: ${firstLine(inspectedFrom.report.text)}` : undefined}
+        reportOf={(target) => inspectedFrom?.key === targetKey(target) ? { id: inspectedFrom.report.id, grant: inspectedFrom.report.grant } : undefined}
         onShowWorkspaceAudit={onShowWorkspaceAudit}
         workspaceAuditHref={workspaceAuditHref}
       />

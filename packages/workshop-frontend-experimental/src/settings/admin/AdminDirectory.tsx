@@ -6,7 +6,7 @@ import { useAdmin, type AdminCapability } from './AdminContext'
 import { useAdminSummary } from './AdminSummary'
 import { DirectoryListing, type DirectoryList } from './directory/DirectoryListing'
 import { targetLabel } from './directory/directoryText'
-import { targetKey, type InspectTarget } from './directory/inspectTarget'
+import { targetKey, type InspectionReport, type InspectTarget } from './directory/inspectTarget'
 import { ReasonDialog } from './directory/ReasonDialog'
 import { useDirectoryPages, type ReadDirectoryPage } from './directory/useDirectoryPages'
 import { UserInspection } from './directory/UserInspection'
@@ -29,6 +29,8 @@ export type AdminDirectoryProps = {
   onReason: (target: InspectTarget, reason: string) => void
   /** A reason to start the dialog from for a target, such as the feedback report it was opened from. */
   suggestedReason?: (target: InspectTarget) => string | undefined
+  /** The feedback report a target was opened from, whose grant lets its workspace's chats be read. */
+  reportOf?: (target: InspectTarget) => InspectionReport | undefined
   /** Goes to the Audit log narrowed to a workspace, and that address. */
   onShowWorkspaceAudit?: (workspaceId: string) => void
   workspaceAuditHref?: (workspaceId: string) => string
@@ -44,7 +46,7 @@ const readWorkspaces: ReadDirectoryPage<AdminWorkspaceRecord> = (admin, options)
   admin.listWorkspaces(options).then(({ workspaces, nextCursor }) => ({ rows: workspaces, nextCursor }))
 
 const DirectoryParts = ({
-  admin, list, onListChange, target, onOpen, targetHref, reasons, onReason, suggestedReason, onShowWorkspaceAudit, workspaceAuditHref,
+  admin, list, onListChange, target, onOpen, targetHref, reasons, onReason, suggestedReason, reportOf, onShowWorkspaceAudit, workspaceAuditHref,
 }: AdminDirectoryProps & { admin: AdminCapability }) => {
   const { settings } = useAdminSummary().summary
   const [search, setSearch] = useState('')
@@ -158,6 +160,7 @@ const DirectoryParts = ({
           reason={reason}
           knownTitle={name}
           settings={settings}
+          report={reportOf?.(target)}
           onOpen={open}
           targetHref={targetHref}
           onShowWorkspaceAudit={onShowWorkspaceAudit}

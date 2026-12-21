@@ -1,21 +1,25 @@
-import { useState } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import type { AdminGatekeeperInfo, AdminSettingsView, AdminWorkspaceDescription, AiChatMetadata } from '@gadgets/workshop-shared/api'
 import { cn } from '@cloudflare/kumo/utils'
-import { LinkButton, ListGroup, MemberListItem, SettingRow, SettingsCard, Tabs, Tag, formatActivity, type TabsTab } from '@gadgets/ui'
+import { Button, LinkButton, ListGroup, MemberListItem, SettingRow, SettingsCard, Tabs, Tag, formatActivity, type TabsTab } from '@gadgets/ui'
 import { useNow } from '@/hooks/useNow'
 import type { AdminCapability } from '../AdminContext'
 import { ContentAccess } from './ContentAccess'
-import { accessName, chatMarks, connectionFacts, connectionTitle, grantGiver, liveGrant, workspaceFigures, CHAT_MARK_NAMES, type ChatMark } from './directoryText'
+import { accessName, chatMarks, connectionFacts, connectionTitle, grantGiver, liveGrant, vendorName, workspaceFigures, CHAT_MARK_NAMES, type ChatMark } from './directoryText'
 import { Facts } from './Facts'
 import { Figures } from './Figures'
 import { InspectionHeader } from './InspectionHeader'
-import type { InspectTarget } from './inspectTarget'
+import type { InspectionReport, InspectTarget } from './inspectTarget'
+import { ReasonedAction } from './ReasonedAction'
+import { sharingStanding, type SharingStanding } from './sharingStanding'
 import { useActivityPages } from './useActivityPages'
 import { useInspection } from './useInspection'
 import { useViewRead } from './useViewRead'
 import { ViewAnswer } from './ViewAnswer'
 import { ViewEnded } from './ViewEnded'
 import { WorkspaceActivity } from './WorkspaceActivity'
+import { CHANGE_RECORDED, WorkspaceChanges } from './WorkspaceChanges'
+import { WorkspaceContent } from './WorkspaceContent'
 
 const TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
@@ -47,15 +51,43 @@ const MARK_LOOKS: Record<ChatMark, string | undefined> = {
   failed: 'border-kumo-danger text-kumo-danger',
 }
 
-const ChatRow = ({ chat }: { chat: AiChatMetadata }) => (
-  <li className={ROW}>
-    <span className="truncate font-medium text-kumo-default">{chat.title || 'Untitled chat'}</span>
-    <Facts>
-      {chatMarks(chat).map((mark) => <Tag key={mark} className={MARK_LOOKS[mark]}>{CHAT_MARK_NAMES[mark]}</Tag>)}
-      <time dateTime={chat.lastActive.toISOString()} title={chat.lastActive.toLocaleString()}>{formatActivity(chat.lastActive)}</time>
-    </Facts>
+// A chat by its name and how it stands, with what an admin may do to it at its end: read it,
+// while a grant lets admins, and stop its agent's turn, where the deployment lets admins.
+const ChatRow = ({ chat, reading, onRead, stop }: { chat: AiChatMetadata; reading: boolean; onRead?: () => void; stop?: ReactNode }) => (
+  <li className={cn(ROW, 'flex-row flex-wrap items-center justify-between gap-x-4')}>
+    <div className="flex min-w-0 flex-1 flex-col gap-1">
+      <span className="truncate font-medium text-kumo-default">{chat.title || 'Untitled chat'}</span>
+      <Facts>
+        {chatMarks(chat).map((mark) => <Tag key={mark} className={MARK_LOOKS[mark]}>{CHAT_MARK_NAMES[mark]}</Tag>)}
+        <time dateTime={chat.lastActive.toISOString()} title={chat.lastActive.toLocaleString()}>{formatActivity(chat.lastActive)}</time>
+      </Facts>
+    </div>
+    {(onRead || stop) && (
+      <div className="flex shrink-0 items-center gap-2">
+        {stop}
+        {onRead && <Button aria-pressed={reading} onClick={onRead}>{reading ? 'Reading' : 'Read'}</Button>}
+      </div>
+    )}
   </li>
 )
+
+// How someone the workspace is shared with stands with its connections, under their line: what
+// refused them when they last tried to open it, or that an open of theirs passed.
+const Standing = ({ standing }: { standing: SharingStanding }) => {
+  if (standing.kind === 'unknown') return null
+  if (standing.kind === 'verified') return <p className="px-4 pb-3 text-sm text-kumo-subtle">Got in when they last opened it.</p>
+  return (
+    <div className="flex flex-col gap-1 px-4 pb-3 text-sm">
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-kumo-subtle">
+        <Tag className="border-kumo-warning text-kumo-warning">Refused</Tag>
+        <span>when they last tried to open {standing.gadget ? 'a gadget they were given' : 'it'}, <time dateTime={standing.at.toISOString()}>{TIME.format(standing.at)}</time></span>
+      </p>
+      <ul className="flex flex-col gap-0.5 text-kumo-default">
+        {standing.connections.map(({ name, why }, index) => <li key={index} className="wrap-anywhere">{name}: {why}.</li>)}
+      </ul>
+    </div>
+  )
+}
 
 const ConnectionRow = ({ connection, vendors }: { connection: AdminGatekeeperInfo; vendors: AdminSettingsView['resourceVendors'] | undefined }) => (
   <li className={ROW}>
@@ -73,6 +105,8 @@ export type WorkspaceInspectionProps = {
   knownTitle?: string
   /** The deployment's settings, once read: how its services are named, and the level in force. */
   settings: AdminSettingsView | undefined
+  /** The feedback report it was opened from, whose grant lets its chats be read while it lasts. */
+  report?: InspectionReport
   /** Opens an account, by the name it is known by here. */
   onOpen: (target: InspectTarget, name?: string) => void
   targetHref?: (target: InspectTarget) => string
@@ -81,14 +115,22 @@ export type WorkspaceInspectionProps = {
 }
 
 /**
- * One workspace as an admin looks into it: how it is set up and how it stands, and none of what
- * is in it. The view is held for as long as this is shown, and each tab asks it only for what
- * that tab shows, once, the first time it is shown: every call on a view is a record in the
- * audit log. What the description says heads the page and is behind three of the tabs, so it is
- * read as the view opens. A view that ended says why in the tabs' place, with the way to open
- * another. Whoever renders this keys it by the workspace.
+ * One workspace as an admin looks into it: how it is set up and how it stands. The view is held
+ * for as long as this is shown, and each tab asks it only for what that tab shows, once, the
+ * first time it is shown: every call on a view is a record in the audit log. What the
+ * description says heads the page and is behind three of the tabs, so it is read as the view
+ * opens. A view that ended says why in the tabs' place, with the way to open another.
+ *
+ * The view is opened for metadata, so nothing here reads what is in the workspace but a chat an
+ * admin chooses to read while a grant lets them (`WorkspaceContent`, on a view of its own): a
+ * grant the workspace lists, or the one given with the feedback report it was opened from
+ * (`report`). Who it is shared with says how each of them stands with its connections
+ * (`sharingStanding`): what refused them when they last tried to open it. Where the deployment
+ * lets admins change a workspace, an agent's turn is stopped from its chat and the workspace
+ * restarted from the summary (`WorkspaceChanges`), each for a reason. Whoever renders this keys
+ * it by the workspace.
  */
-export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, settings, onOpen, targetHref, onShowWorkspaceAudit, workspaceAuditHref }: WorkspaceInspectionProps) => {
+export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, settings, report, onOpen, targetHref, onShowWorkspaceAudit, workspaceAuditHref }: WorkspaceInspectionProps) => {
   const now = useNow()
   const { view, ended, shown, reopen } = useInspection(admin, openWorkspace, workspaceId, reason)
   const [tab, setTab] = useState<Tab>('summary')
@@ -97,12 +139,18 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
   const description = useViewRead(view, (opened) => opened.describe(), true)
   const diagnostics = useViewRead(view, (opened) => opened.getDiagnostics(), tab === 'summary')
   const chats = useViewRead(view, (opened) => opened.listChats(), tab === 'chats')
-  const connections = useViewRead(view, (opened) => opened.listGatekeepers(), tab === 'connections')
+  // The connections name the ones a refusal counts, so the sharing tab reads them too.
+  const connections = useViewRead(view, (opened) => opened.listGatekeepers(), tab === 'connections' || tab === 'sharing')
+  const observers = useViewRead(view, (opened) => opened.listObservers(), tab === 'sharing')
   const activity = useActivityPages(view, tab === 'activity')
+  // The chat being read, under a grant.
+  const [reading, setReading] = useState<number>()
 
   const title = description.answer?.title ?? knownTitle
   const vendors = settings?.resourceVendors
   const grantOf = (workspace: AdminWorkspaceDescription) => liveGrant(workspace.grants, now)
+  // A reporter may give admins all their workspaces, which no one workspace lists: the report says so.
+  const reportGrant = report?.grant && report.grant.endedAt === undefined && report.grant.expiresAt.getTime() > now ? report.grant : undefined
 
   return (
     <div ref={shown} className="contents">
@@ -123,8 +171,31 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                             {workspace.owner.name || workspace.owner.id}
                           </LinkButton>
                         </SettingRow>
-                        <SettingRow title="What admins can see" description={grant ? `${grantGiver(grant)}. This page shows how it is set up either way.` : 'How it is set up, and none of what is in it.'}>
-                          <Tag>{grant ? `Content until ${TIME.format(grant.expiresAt)}` : 'Metadata'}</Tag>
+                        <SettingRow
+                          title="What admins can see"
+                          description={grant
+                            ? `${grantGiver(grant)}. Its chats can be read from the Chats tab, and each read is recorded.`
+                            : reportGrant
+                              ? 'Its owner gave admins access with the feedback report this was opened from. Its chats can be read from the Chats tab, and each read is recorded.'
+                              : 'How it is set up, and none of what is in it.'}
+                        >
+                          <Tag>{grant ?? reportGrant ? `Content until ${TIME.format((grant ?? reportGrant)!.expiresAt)}` : 'Metadata'}</Tag>
+                          {/* A grant the admins approved is theirs to end. One its owner gave is the owner's. */}
+                          {grant?.source === 'admins' && (
+                            <ReasonedAction
+                              label="End now"
+                              title={`Stop admins reading ${workspace.title || 'this workspace'}’s content?`}
+                              description="The grant ends now, for every admin. It is recorded in the audit log with your reason."
+                              initialReason={reason}
+                              confirmLabel="End grant"
+                              pendingLabel="Ending…"
+                              onConfirm={async (why) => {
+                                await admin.endWorkspaceGrant(workspaceId, grant.id, why)
+                                setReading(undefined)
+                                description.retry()
+                              }}
+                            />
+                          )}
                         </SettingRow>
                         <SettingRow title="Restricted data" description={workspace.containsRestrictedData ? 'So every action in it waits for a person’s approval.' : undefined}>
                           <span className="text-kumo-default">{workspace.containsRestrictedData ? 'Has read some' : 'None read'}</span>
@@ -144,13 +215,61 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                 <ViewAnswer read={diagnostics} what="how it stands" onReopen={reopen}>
                   {(state) => <Figures label="How the workspace stands now" figures={workspaceFigures(state, description.answer)} />}
                 </ViewAnswer>
+                {description.answer && typeof settings?.adminWorkspaceWrites === 'boolean' && (
+                  <WorkspaceChanges
+                    admin={admin}
+                    workspaceId={workspaceId}
+                    title={description.answer.title}
+                    reason={reason}
+                    enabled={settings.adminWorkspaceWrites}
+                    onChanged={diagnostics.retry}
+                  />
+                )}
               </Tabs.Panel>
               <Tabs.Panel value="chats" className="-mx-1 flex flex-col gap-3">
                 <ViewAnswer read={chats} what="the chats" onReopen={reopen}>
                   {(listed) => listed.length === 0
                     ? <p className="px-5 text-base text-kumo-subtle">This workspace has no chats.</p>
-                    : <ListGroup label="Chats"><ul className="flex flex-col">{listed.map((chat) => <ChatRow key={chat.id} chat={chat} />)}</ul></ListGroup>}
+                    : (
+                        <ListGroup label="Chats">
+                          <ul className="flex flex-col">
+                            {listed.map((chat) => (
+                              <ChatRow
+                                key={chat.id}
+                                chat={chat}
+                                reading={reading === chat.id}
+                                onRead={description.answer && (grantOf(description.answer) ?? reportGrant) ? () => setReading((current) => (current === chat.id ? undefined : chat.id)) : undefined}
+                                stop={chat.activeAgent && settings?.adminWorkspaceWrites === true && (
+                                  <ReasonedAction
+                                    label="Stop agent"
+                                    title={`Stop the agent in ${chat.title || 'this chat'}?`}
+                                    description={`Its turn ends where it is, as when someone in the chat stops it. ${CHANGE_RECORDED}`}
+                                    initialReason={reason}
+                                    confirmLabel="Stop agent"
+                                    pendingLabel="Stopping…"
+                                    onConfirm={async (why) => {
+                                      await admin.writeWorkspace(workspaceId, 'stopAgent', { chatId: chat.id }, why)
+                                      chats.retry()
+                                    }}
+                                  />
+                                )}
+                              />
+                            ))}
+                          </ul>
+                        </ListGroup>
+                      )}
                 </ViewAnswer>
+                {reading !== undefined && chats.answer?.some(({ id }) => id === reading) && (
+                  <WorkspaceContent
+                    admin={admin}
+                    workspaceId={workspaceId}
+                    reason={reason}
+                    chat={{ id: reading, title: chats.answer.find(({ id }) => id === reading)!.title }}
+                    // Under the report's own grant, unless the admins approved one for themselves.
+                    forReport={report && description.answer && grantOf(description.answer)?.source !== 'admins' ? report.id : undefined}
+                    onClose={() => setReading(undefined)}
+                  />
+                )}
                 {description.answer && (
                   <ContentAccess
                     admin={admin}
@@ -158,6 +277,7 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                     title={description.answer.title}
                     reason={reason}
                     grant={grantOf(description.answer)}
+                    reportGrantUntil={reportGrant?.expiresAt}
                     contentLevel={settings && settings.adminWorkspaceAccess.effective === 'content'}
                     asked={asked}
                     onAsked={setAsked}
@@ -182,11 +302,23 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                       <ListGroup label="People with access">
                         <MemberListItem name={workspace.owner.name || workspace.owner.id} role="Owner" detail={workspace.owner.name ? workspace.owner.id : undefined} />
                         {workspace.collaborators.map(({ profile, access }) => (
-                          <MemberListItem key={profile.id} name={profile.name || profile.id} role={accessName(access)} detail={profile.name ? profile.id : undefined} />
+                          <Fragment key={profile.id}>
+                            <MemberListItem name={profile.name || profile.id} role={accessName(access)} detail={profile.name ? profile.id : undefined} />
+                            {observers.answer && (
+                              <Standing standing={sharingStanding(profile.id, observers.answer, connections.answer ?? [], (vendorId) => vendorName(vendors, vendorId))} />
+                            )}
+                          </Fragment>
                         ))}
                       </ListGroup>
+                      {observers.failure && (
+                        <p role="alert" className="flex flex-wrap items-center gap-3 px-5 text-sm text-kumo-subtle">
+                          Couldn’t read how each of them stands with its connections: {observers.failure.message}
+                          <Button variant="ghost" onClick={observers.retry}>Try again</Button>
+                        </p>
+                      )}
                       <p className="px-5 text-sm text-kumo-subtle">
                         {workspace.ownerInvitesOnly ? 'Only its owner can invite people to it.' : 'Its owner and anyone who can edit it can invite people to it.'}
+                        {' '}A refusal is what a connection found when that person last tried, which may have changed since.
                       </p>
                     </>
                   )}
