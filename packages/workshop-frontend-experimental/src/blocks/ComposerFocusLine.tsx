@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { Button, useReducedMotion } from '@gadgets/ui'
-import { FormatIcon } from '@/components/FormatIcon'
+import { GadgetIcon } from '@/components/GadgetIcon'
 import { Cancel01Icon } from '@/components/icons'
 import { focusSpoken, spotParts, type DraftFocus } from './composerDraft'
 
@@ -28,7 +28,7 @@ const Line = ({ focus, onRemove }: { focus: DraftFocus; onRemove: () => void }) 
   const whole = focusSpoken(focus)
   return (
     <div className="flex h-9 items-center gap-2 rounded-[15px] bg-kumo-tint ps-3 pe-1.5 text-sm">
-      <FormatIcon name={focus.icon} className="size-4 shrink-0 text-kumo-subtle" />
+      <GadgetIcon {...focus.look} className="size-4 shrink-0 text-kumo-subtle" />
       <span title={whole} className="flex min-w-0 flex-1 items-center gap-1.5">
         <span className="shrink-0 text-kumo-subtle">Agent sees</span>
         <span className="flex min-w-0 text-kumo-default"><Name focus={focus} /></span>

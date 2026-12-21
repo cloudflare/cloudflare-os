@@ -42,7 +42,7 @@ globalThis.ResizeObserver ??= class {
 
 const PROPOSAL_CHAT_ID = 7
 
-const GADGET: GadgetSummary = { id: 1, type: 'gadget', title: 'Itinerary', commitId: 'head' }
+const GADGET: GadgetSummary = { id: 1, urlId: 'url-1', type: 'gadget', title: 'Itinerary', commitId: 'head' }
 
 const mocks = vi.hoisted(() => {
   const disposable = { [Symbol.dispose]() {} }
@@ -53,6 +53,10 @@ const mocks = vi.hoisted(() => {
     }) => void>(),
     search: {} as Record<string, unknown>,
     workspaceId: 'workspace',
+    // What the address names the workspace by, where not by its id: its url id.
+    workspaceUrlId: undefined as string | undefined,
+    // The url id of a /gadget/<urlId> address, on one.
+    urlId: undefined as string | undefined,
     // The editor's handler for its gadget UI's host.openAgentChat(), as last rendered.
     onOpenAgentChat: null as null | ((chatToken: string, signal: AbortSignal) => Promise<void>),
     // Reports the workspace's chats to the editor, as the chat pane does when its list changes.
@@ -129,7 +133,7 @@ const mocks = vi.hoisted(() => {
 })
 
 vi.mock('@tanstack/react-router', () => ({
-  useParams: () => ({ id: mocks.workspaceId }),
+  useParams: () => ({ id: mocks.workspaceUrlId ?? mocks.workspaceId, urlId: mocks.urlId }),
   useNavigate: () => mocks.navigate,
   useSearch: () => mocks.search,
   Link: ({ children, to }: { children: ReactNode; to: string }) => <a href={to}>{children}</a>,
@@ -157,7 +161,12 @@ vi.mock('./AuthContext', () => ({
 }))
 vi.mock('./RpcContext', () => ({ useConnectionLost: () => false, useRpcStub: () => ({}) }))
 vi.mock('./useWorkspaceOpen', () => ({
-  useWorkspaceOpen: () => mocks.workspace,
+  // The session says which workspace it is of, which a link to one gadget doesn't, once it is
+  // open: not yet, for an address by a url id this browser has yet to learn.
+  useWorkspaceOpen: () => ({
+    ...mocks.workspace,
+    workspaceId: mocks.workspaceUrlId === undefined ? mocks.workspaceId : undefined,
+  }),
   observerOpenFailureMessage: () => null,
 }))
 vi.mock('./useActions', () => ({ useActions: () => ({ pending: [] }), useActionEntries: () => {} }))
@@ -438,6 +447,19 @@ describe('GadgetEditor, opening a chat from a notification', () => {
     expect(search(mocks.search)).toEqual({ chat: 3, showChat: undefined })
   })
 
+  it('waits for the workspace an address names by a url id it has yet to learn', async () => {
+    mocks.navigate.mockClear()
+    mocks.workspaceUrlId = 'a'.repeat(22)
+    mocks.search = { chat: 3, showChat: true }
+    try {
+      await openEditor('desktop')
+    } finally {
+      mocks.workspaceUrlId = undefined
+    }
+    // Nothing has said which workspace it is, so there is no page of it to go to yet.
+    expect(mocks.navigate).not.toHaveBeenCalled()
+  })
+
   it('leaves full-screen preview, which would cover the chat', async () => {
     window.history.replaceState(null, '', '#fullscreen')
     await openEditor('desktop')
@@ -599,7 +621,7 @@ describe('GadgetEditor, opening a chat a gadget names', () => {
 describe("GadgetEditor, showing a spawned agent's chat over the working chat", () => {
   const WORKING_CHAT = 2
   const AGENT_CHAT = 5
-  const DRAFT: GadgetSummary = { id: 3, type: 'gadget', title: 'Draft', chatId: WORKING_CHAT }
+  const DRAFT: GadgetSummary = { id: 3, urlId: 'url-3', type: 'gadget', title: 'Draft', chatId: WORKING_CHAT }
   const AGENT_WORKTREE: WorkpieceSummary = {
     id: 6, type: 'worktree', title: 'Notes', chatId: AGENT_CHAT,
     pinBase: 'c', headCommit: 'c', baseCommit: 'c',
@@ -725,7 +747,7 @@ describe("GadgetEditor, showing a spawned agent's chat over the working chat", (
 // A use-only collaborator is verified as each gadget opens, so the view gets a gadget's stub only
 // once its admission resolves, and never one disposed when an earlier admission was abandoned.
 describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
-  const BUDGET: GadgetSummary = { id: 2, type: 'gadget', title: 'Budget', commitId: 'head' }
+  const BUDGET: GadgetSummary = { id: 2, urlId: 'url-2', type: 'gadget', title: 'Budget', commitId: 'head' }
   type Client = { gadgetId: WorkpieceId; disposed: boolean }
   const workspace = mocks.workspace
   const original = { overseer: workspace.overseer, metadata: workspace.metadata }
@@ -735,6 +757,8 @@ describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
   let viewOnly: ReadonlySet<WorkpieceId>
   // What getGadgetSnapshot() rejects with, as the server refuses while it forbids snapshots.
   let snapshotRefusal: Error | null
+  // The gadgets the session lists: one opened by a link to one gadget lists that gadget alone.
+  let listed: GadgetSummary[]
   type SnapshotClient = Client & Disposable & { refresh: () => Promise<Date> }
   const shownClient = () => mocks.useView?.gadget as Client | null | undefined
 
@@ -745,8 +769,7 @@ describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
       stub: {
         ...original.overseer.stub,
         subscribeToWorkpieces: async (subscriber: WorkpiecesSubscriber) => {
-          await subscriber.entry(GADGET)
-          await subscriber.entry(BUDGET)
+          for (const gadget of listed) await subscriber.entry(gadget)
           await subscriber.ready()
           return disposable
         },
@@ -786,6 +809,7 @@ describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
     snapshots = []
     viewOnly = new Set()
     snapshotRefusal = null
+    listed = [GADGET, BUDGET]
     mocks.useView = null
     mocks.observerModal = null
     workspace.metadata = { ...original.metadata, role: 'use' } as WorkspaceMetadata
@@ -796,6 +820,22 @@ describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
     workspace.overseer = original.overseer
     workspace.metadata = original.metadata
     workspace.observerConfig = null
+    mocks.urlId = undefined
+  })
+
+  it("opens a link to one gadget on it alone, leaving the workspace's saved pane and parameters alone", async () => {
+    const key = 'gadgets:workshop:workspaceVisibility:workspace'
+    localStorage.setItem(key, JSON.stringify({ mode: 'app', appId: GADGET.id }))
+    mocks.navigate.mockClear()
+    mocks.search = { showChat: true, w: GADGET.id, chat: PROPOSAL_CHAT_ID }
+    mocks.urlId = BUDGET.urlId
+    listed = [BUDGET]
+    await openEditor('desktop')
+    await act(async () => admissions.at(-1)!.resolve())
+    expect(shownClient()).toMatchObject({ gadgetId: BUDGET.id })
+    expect(localStorage.getItem(key)).toBe(JSON.stringify({ mode: 'app', appId: GADGET.id }))
+    expect(mocks.navigate.mock.calls.filter(([options]) => 'to' in options && options.to === '/workspace/$id'))
+      .toEqual([])
   })
 
   it('shows nothing while a gadget it left is admitted again', async () => {
@@ -928,7 +968,7 @@ describe('GadgetEditor, deleting a gadget', () => {
         ...original.stub,
         subscribeToWorkpieces: async (subscriber: WorkpiecesSubscriber) => {
           for (const [index, title] of titles.entries()) {
-            await subscriber.entry({ id: index + 1, type: 'gadget', title, commitId: 'head' })
+            await subscriber.entry({ id: index + 1, urlId: `url-${index + 1}`, type: 'gadget', title, commitId: 'head' })
           }
           await subscriber.ready()
           return disposable

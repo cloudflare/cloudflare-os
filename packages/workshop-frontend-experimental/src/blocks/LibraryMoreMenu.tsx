@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode } from 'react'
 import {
-  DashboardSquareAddIcon, DashboardSquareRemoveIcon, Delete02Icon, LayersPlusIcon, Link04Icon, LinkSquare02Icon, MoreHorizontalIcon, PenIcon,
+  DashboardSquareAddIcon, DashboardSquareRemoveIcon, Delete02Icon, LayersPlusIcon, Link04Icon, LinkSquare02Icon, MoreHorizontalIcon, PaintBoardIcon, PenIcon,
   Settings02Icon, UserAdd01Icon,
 } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
@@ -13,6 +13,8 @@ export type LibraryMoreActions = {
   onRename?: (title: string) => void
   /** Invites people to use it. */
   onInvite?: () => void
+  /** Goes to where its icon is changed, in its settings. */
+  onChangeIcon?: () => void
   /** Goes to its settings. */
   onOpenSettings?: () => void
   /** Creates a template from it, or releases its changes as a template's next version. */
@@ -59,10 +61,10 @@ export type LibraryMoreItemsProps = Omit<LibraryMoreMenuProps, 'title' | 'trigge
 /**
  * What else can be done with an output on the Library page: open it in another tab or copy its
  * link; pin it to the sidebar or add it to the start page; then, for whoever builds in its
- * workspace, rename it, invite people to it, go to its settings and create a template from it; and
+ * workspace, rename it, change its icon, invite people to it, go to its settings and create a template from it; and
  * after a line, delete it, which asks first. In a `DropdownMenu` or a `ContextMenu`.
  */
-export const LibraryMoreItems = ({ href, onRename, sidebar, star, onInvite, onOpenSettings, onCreateTemplate, onDelete }: LibraryMoreItemsProps) => grouped([
+export const LibraryMoreItems = ({ href, onRename, sidebar, star, onInvite, onChangeIcon, onOpenSettings, onCreateTemplate, onDelete }: LibraryMoreItemsProps) => grouped([
   [
     href && <DropdownMenu.Item key="tab" icon={LinkSquare02Icon} onSelect={() => window.open(href, '_blank', 'noopener')}>Open in new tab</DropdownMenu.Item>,
     href && <DropdownMenu.Item key="link" icon={Link04Icon} onSelect={() => copyLink(href)}>Copy link</DropdownMenu.Item>,
@@ -77,6 +79,7 @@ export const LibraryMoreItems = ({ href, onRename, sidebar, star, onInvite, onOp
   ],
   [
     onRename && <DropdownMenu.Item key="rename" icon={PenIcon} onSelect={onRename}>Rename</DropdownMenu.Item>,
+    onChangeIcon && <DropdownMenu.Item key="icon" icon={PaintBoardIcon} onSelect={onChangeIcon}>Change icon</DropdownMenu.Item>,
     onInvite && <DropdownMenu.Item key="invite" icon={UserAdd01Icon} onSelect={onInvite}>Invite user…</DropdownMenu.Item>,
     onOpenSettings && <DropdownMenu.Item key="settings" icon={Settings02Icon} onSelect={onOpenSettings}>Gadget settings</DropdownMenu.Item>,
     onCreateTemplate && <DropdownMenu.Item key="template" icon={LayersPlusIcon} onSelect={onCreateTemplate}>Create blueprint…</DropdownMenu.Item>,

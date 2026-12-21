@@ -11,6 +11,7 @@ import type {
   WorkpieceId,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
+import { findGadget, type ListingOverseer } from '@/aside/gadgetLink'
 import { grantOf, holdsOnlyView, removalOutcome, withShareKey, type GadgetAccess, type RemovalOutcome, type ShareTarget } from './sharingRules'
 
 type Calls =
@@ -18,7 +19,6 @@ type Calls =
   | 'listCollaborators'
   | 'listObserverRequirements'
   | 'preflightShare'
-  | 'deleteChat'
   | 'addCollaborator'
   | 'previewRemoveCollaborator'
   | 'removeCollaborator'
@@ -32,8 +32,11 @@ type Calls =
 /** The part of a gatekeeper stub that sharing uses when removing a protected resource. */
 export type SharingGatekeeper = Pick<GatekeeperClient<unknown>, 'getId' | 'listChatsUsing' | 'remove'> & Disposable
 
-/** The part of a workspace's Overseer that sharing uses, and the lease that must be disposed. */
-export type SharingOverseer = Pick<Overseer, Calls> & Disposable & {
+/**
+ * The part of a workspace's Overseer that sharing uses, its listing (for a shared gadget's link
+ * id) among it, and the lease that must be disposed.
+ */
+export type SharingOverseer = Pick<Overseer, Calls> & ListingOverseer & Disposable & {
   getGatekeeperById(id: WorkpieceId): SharingGatekeeper
   /** Calls `callback` once the workspace can no longer be reached through this, such as when it restarted. */
   onRpcBroken(callback: (error: unknown) => void): void
@@ -49,7 +52,7 @@ export type LinkState =
   | { status: 'failed' }
   | { status: 'off' }
   /** `access` is what a gadget's link gives: its use, or only a view of its snapshot. */
-  | { status: 'on'; linkId: string; access: GadgetAccess; url?: string }
+  | { status: 'on'; linkId: string; access: GadgetAccess; key?: string }
 
 export type SharingSnapshot =
   | { status: 'loading' }
@@ -72,6 +75,11 @@ export type SharingSnapshot =
       vendorsFailed?: true
       /** Unknown to whoever cannot share it, and where it is not being shared. */
       link?: LinkState
+      /**
+       * A shared gadget's url id (`GadgetSummary.urlId`), which its link names it by, once read,
+       * or why it could not be (`retryUrlId`).
+       */
+      urlId?: { status: 'ready'; urlId: string } | { status: 'failed'; message: string }
     }
 
 export type SharingSource = {
@@ -79,12 +87,11 @@ export type SharingSource = {
   open: () => SharingOverseer
   /**
    * For a dialog that shares it, rather than a page that lists who has it: what is shared (the
-   * workspace, or one of its gadgets), the page a link lets people in to, which its key is added
-   * to, and the services there are, for what its connections ask of whoever it is shared with.
-   * Without it only the people are read. `viewerId` is the viewer's profile id, whose own link is
-   * the one shown.
+   * workspace, or one of its gadgets), and the services there are, for what its connections ask
+   * of whoever it is shared with. Without it only the people are read. `viewerId` is the viewer's
+   * profile id, whose own link is the one shown.
    */
-  sharing?: { target: ShareTarget; page: string; viewerId: string; vendors: () => Promise<GatekeeperVendorInfo[]> }
+  sharing?: { target: ShareTarget; viewerId: string; vendors: () => Promise<GatekeeperVendorInfo[]> }
 }
 
 const LOADING: SharingSnapshot = { status: 'loading' }
@@ -108,6 +115,9 @@ export class SharingSession {
   // Bumped by every start() and stop(), so a read from an earlier one can tell it is stale.
   #run = 0
   #retry: ReturnType<typeof setTimeout> | undefined
+  // Abandons the run's lookup of a gadget's url id, whose listing may never finish once the
+  // workspace is let go.
+  #left: AbortController | undefined
 
   constructor(private readonly source: SharingSource) {}
 
@@ -133,6 +143,7 @@ export class SharingSession {
     if (this.source.sharing) this.#update({ requirementsSettled: false })
     const overseer = this.source.open()
     this.#overseer = overseer
+    this.#left = new AbortController()
     overseer.onRpcBroken(() => {
       if (run !== this.#run) return
       // What is shown stays up while the workspace is opened again.
@@ -144,6 +155,8 @@ export class SharingSession {
   stop() {
     this.#run++
     clearTimeout(this.#retry)
+    this.#left?.abort()
+    this.#left = undefined
     this.#overseer?.[Symbol.dispose]()
     this.#overseer = undefined
   }
@@ -173,7 +186,9 @@ export class SharingSession {
       requirementsSettled: false,
       vendors: before?.vendors,
       link: shares ? before?.link ?? { status: 'loading' } : undefined,
+      urlId: before?.urlId,
     })
+    if (before?.urlId?.status !== 'ready') this.#loadUrlId(run, overseer)
     if (!shares) return
     // None of these holds up the people, and none failing stops anyone being added.
     overseer.listObserverRequirements(grantOf(sharing.target)).then(
@@ -187,6 +202,28 @@ export class SharingSession {
       )
     }
     void this.#loadLink(run, overseer, sharing)
+  }
+
+  // A shared gadget's url id, which Copy link needs, from the listing of the workspace already
+  // open, rather than opening it again, which would verify the viewer's access all over. Whoever
+  // only uses the gadget copies its link too.
+  #loadUrlId(run: number, overseer: SharingOverseer) {
+    const target = this.source.sharing?.target
+    if (target?.kind !== 'gadget') return
+    this.#update({ urlId: undefined })
+    findGadget(overseer, ({ id }) => id === target.gadgetId, this.#left?.signal).then(
+      (found) => {
+        if (run === this.#run) this.#update({ urlId: found ? { status: 'ready', urlId: found.urlId } : { status: 'failed', message: 'It is no longer one of the workspace’s gadgets.' } })
+      },
+      (error: unknown) => {
+        if (run === this.#run) this.#update({ urlId: { status: 'failed', message: messageOf(error) } })
+      },
+    )
+  }
+
+  /** Reads a shared gadget's url id again, after it could not be. */
+  retryUrlId() {
+    if (this.#overseer) this.#loadUrlId(this.#run, this.#overseer)
   }
 
   async #loadLink(run: number, overseer: SharingOverseer, { target, viewerId }: NonNullable<SharingSource['sharing']>) {
@@ -205,17 +242,17 @@ export class SharingSession {
   }
 
   /**
-   * The address Copy link copies: the page while the viewer's own link is off, or else the link
-   * with a key, minted now unless the link was just turned on and came with one.
+   * The address Copy link copies: `page`, the one a link to what is shared lets people in to,
+   * while the viewer's own link is off, or else the link with a key, minted now unless the link
+   * was just turned on and came with one. Refused while the page is unknown.
    */
-  async linkToCopy(): Promise<string> {
+  async linkToCopy(page: string | undefined): Promise<string> {
     const snapshot = this.#snapshot
-    const sharing = this.source.sharing
+    if (page === undefined) throw new Error('The address to share is not known yet.')
     const link = snapshot.status === 'ready' ? snapshot.link : undefined
-    if (!sharing || link?.status !== 'on') return sharing?.page ?? ''
-    if (link.url) return link.url
-    const { key } = await this.#require().newShareLinkKey(link.linkId)
-    return withShareKey(sharing.page, key)
+    if (link?.status !== 'on') return page
+    const key = link.key ?? (await this.#require().newShareLinkKey(link.linkId)).key
+    return withShareKey(page, key)
   }
 
   /** Reads who it is shared with again, keeping what is shown up meanwhile. */
@@ -299,7 +336,7 @@ export class SharingSession {
 
   /**
    * Lists the chats that read data through any of `gatekeeperIds`, deduplicated by chat id.
-   * Called before removing a protected resource so those chats are shown before they are deleted.
+   * The resource can't be removed while any remains: the user deletes them first.
    */
   async chatsUsingResource(gatekeeperIds: readonly WorkpieceId[]): Promise<Pick<AiChatMetadata, 'id' | 'title'>[]> {
     const overseer = this.#require()
@@ -319,27 +356,18 @@ export class SharingSession {
   }
 
   /**
-   * Removes the connections in `gatekeeperIds` from the workspace, deleting `chatIds` first so no
-   * chat that read through them remains. Verifies each connection exists before deleting any chat;
-   * if any chat fails to delete, the connections are kept and the error is thrown. Refreshes the
-   * workspace's observer requirements and metadata afterward.
+   * Removes the connections in `gatekeeperIds` from the workspace. The server refuses while a chat
+   * that read through one remains (see `chatsUsingResource`); chats are never deleted here. Verifies
+   * each connection exists before removing any. Refreshes the workspace's observer requirements
+   * and metadata afterward.
    */
-  async removeResource(gatekeeperIds: readonly WorkpieceId[], chatIds: readonly number[]): Promise<void> {
+  async removeResource(gatekeeperIds: readonly WorkpieceId[]): Promise<void> {
     const overseer = this.#require()
     const run = this.#run
     const stubs = gatekeeperIds.map((id) => overseer.getGatekeeperById(id))
     let touched = false
     try {
-      // Resolved first: a lookup that fails must leave every chat in place.
       await Promise.all(stubs.map((stub) => stub.getId()))
-      const failed = (await Promise.allSettled(chatIds.map((id) => overseer.deleteChat(id))))
-        .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
-      if (failed.length > 0) {
-        throw new Error(failed.length === 1
-          ? 'Resource kept because one chat could not be deleted.'
-          : `Resource kept because ${failed.length} chats could not be deleted.`,
-        { cause: failed.map(({ reason }) => reason) })
-      }
       for (const stub of stubs) {
         await stub.remove()
         touched = true
@@ -382,7 +410,7 @@ export class SharingSession {
     if (link.status !== 'on') {
       if (access === 'off') return
       const { key, linkId } = await overseer.createShareLink(grantOf(sharing.target, access), undefined, { default: true })
-      if (run === this.#run) this.#update({ link: { status: 'on', linkId, access, url: withShareKey(sharing.page, key) } })
+      if (run === this.#run) this.#update({ link: { status: 'on', linkId, access, key } })
       return
     }
     if (access === 'off') {
@@ -392,7 +420,7 @@ export class SharingSession {
       // The change takes a list, not "everyone": whoever the old link would leave narrower keeps it.
       const keep = (await overseer.previewRevokeShareLink(link.linkId)).map(({ profile }) => profile.id)
       const { key, linkId } = await overseer.changeDefaultShareLink(link.linkId, grantOf(sharing.target, access), keep)
-      if (run === this.#run) this.#update({ link: { status: 'on', linkId, access, url: withShareKey(sharing.page, key) } })
+      if (run === this.#run) this.#update({ link: { status: 'on', linkId, access, key } })
     }
     await this.#reloadPeople()
   }

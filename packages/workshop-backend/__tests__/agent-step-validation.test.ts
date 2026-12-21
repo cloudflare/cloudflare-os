@@ -64,7 +64,7 @@ describe("agent transform validation boundaries", () => {
     const commitId = await impl.gitCache.writeFilesAsCommit(new Map([
       ["server.js", "original\n"], ["other.js", "untouched\n"],
     ]), {parents: [], author: {name: "Test", email: "test@example.com"}, message: "Initial", timestamp: new Date(0)});
-    const gadget = impl.createGadget("Board", "BOARD", undefined, undefined, commitId);
+    const gadget = impl.createGadget("Board", "BOARD", undefined, undefined, undefined, commitId);
     const faux = createFauxCore({models: [{id: "faux-model"}]});
     faux.setResponses([
       fauxAssistantMessage([
@@ -94,7 +94,7 @@ describe("agent transform validation boundaries", () => {
   it("refuses a NUL in text from the file tools as a tool error, so accepting the turn leaves a readable head", () => inKernel(async impl => {
     const commitId = await impl.gitCache.writeFilesAsCommit(new Map([["client.js", "const SEP = ',';\n"]]),
       {parents: [], author: {name: "Test", email: "test@example.com"}, message: "Initial", timestamp: new Date(0)});
-    const gadget = impl.createGadget("Board", "BOARD", undefined, undefined, commitId);
+    const gadget = impl.createGadget("Board", "BOARD", undefined, undefined, undefined, commitId);
     const faux = createFauxCore({models: [{id: "faux-model"}]});
     // A model that writes the JSON escape \u0000 where the source needs \\u0000 sends a real NUL.
     faux.setResponses([
@@ -123,7 +123,7 @@ describe("agent transform validation boundaries", () => {
   it("refuses an edit inserting a lone surrogate as a tool error, so the step's other edits persist", () => inKernel(async impl => {
     const commitId = await impl.gitCache.writeFilesAsCommit(new Map([["client.js", "const ICON = '?';\n"]]),
       {parents: [], author: {name: "Test", email: "test@example.com"}, message: "Initial", timestamp: new Date(0)});
-    const gadget = impl.createGadget("Board", "BOARD", undefined, undefined, commitId);
+    const gadget = impl.createGadget("Board", "BOARD", undefined, undefined, undefined, commitId);
     const faux = createFauxCore({models: [{id: "faux-model"}]});
     // Half of an emoji's surrogate pair, as a model's JSON escape \ud83d sends it.
     faux.setResponses([

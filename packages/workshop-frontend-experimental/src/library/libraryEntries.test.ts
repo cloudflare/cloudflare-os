@@ -24,6 +24,11 @@ describe('libraryEntries', () => {
     ])
   })
 
+  it('says what kind it is in place of a workspace named as it is', () => {
+    const entries = libraryEntries([output('jar', 1, 'Tip jar', 'Tip jar'), output('plan', 2, 'Q3 plan', 'Q3 plan', 'Document')], vi.fn())
+    expect(entries.map(({ detail }) => detail)).toEqual(['App', 'Document'])
+  })
+
   it('tells apart outputs that share a title, which keys by workspace as well', () => {
     const keys = build().entries.map(({ key }) => key)
     expect(new Set(keys).size).toBe(4)

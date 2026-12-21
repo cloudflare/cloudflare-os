@@ -5,11 +5,13 @@ import { nearestSlot } from '@/components/cardGridLayout'
 import { CardGridMotion } from '@/components/cardGridMotion'
 import { ContextMenu } from '@/components/ContextMenu'
 import { FOCUS_RING } from '@/components/focusRing'
-import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
+import type { FormatIconName } from '@/components/FormatIcon'
+import { GadgetIcon } from '@/components/GadgetIcon'
+import { gadgetLookOf } from '@/components/gadgetLook'
 import { Cancel01Icon, DashboardSquareAddIcon, Link04Icon, LinkSquare02Icon, PinIcon, PinOffIcon, PlusSignIcon } from '@/components/icons'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import { isAppPinKey, workspacePinKey } from '@/prefs/pinKeys'
-import type { WorkspaceLook } from '@/prefs/preferenceFields'
+import type { GadgetLook, WorkspaceLook } from '@/prefs/preferenceFields'
 import { AppPinIcon } from './AppPinIcon'
 import { ChatsPausedMark } from './ChatsPausedMark'
 import { PinDragScope, usePinDrag, usePinTrigger, usePinZone, type PinSource } from './pinDrag'
@@ -39,6 +41,8 @@ export type StartShortcutApp = {
   title: string
   /** What it was made as (`FormatIcon`). */
   icon?: FormatIconName
+  /** Its own picture, which is drawn instead of what it was made as (`AppPinIcon`). */
+  look?: GadgetLook
   /** How many things this app asks that wait on the viewer. */
   waiting?: number
   href?: string
@@ -58,7 +62,7 @@ export const shortcutKey = (shortcut: StartShortcut) =>
 /** One workspace or library item that can be added as a shortcut from the `+` tile. */
 export type StartShortcutChoice =
   | { kind: 'workspace'; key: string; label: string; workspaceLabel: string; workspaceLook?: WorkspaceLook }
-  | { kind: 'app'; key: string; label: string; icon?: FormatIconName; category?: 'app' | 'other' }
+  | { kind: 'app'; key: string; label: string; icon?: FormatIconName; look?: GadgetLook; category?: 'app' | 'other' }
 
 export type StartShortcutsProps = {
   /** The shortcuts on the start page, in the user's order. */
@@ -188,7 +192,7 @@ const ShortcutTile = ({
             )
           : (
               <>
-                <FormatIcon name={shortcut.app.icon} className="size-5 text-kumo-default" />
+                <GadgetIcon {...gadgetLookOf(shortcut.app.look, shortcut.app.icon)} className="size-5 text-kumo-default" />
                 {(shortcut.app.waiting ?? 0) > 0 && (
                   <span aria-hidden="true" className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-kumo-warning ring-2 ring-kumo-base" />
                 )}
@@ -299,7 +303,7 @@ const AddShortcutPicker = ({ addable, onChoose }: { addable: StartShortcutChoice
         label: choice.label,
         icon: choice.kind === 'workspace'
           ? <WorkspaceIcon label={choice.workspaceLabel} {...choice.workspaceLook} small />
-          : <FormatIcon name={choice.icon} className="size-4 shrink-0 text-kumo-default" />,
+          : <GadgetIcon {...gadgetLookOf(choice.look, choice.icon)} className="size-4 shrink-0 text-kumo-default" />,
       }))}
       value=""
       onValueChange={onChoose}
@@ -340,11 +344,11 @@ const StartShortcutsInner = ({ shortcuts, addable = [], autoSlots = 4, onSelect,
     }
     return {
       key,
-      ghost: <AppPinIcon icon={shortcut.app.icon} />,
+      ghost: <AppPinIcon icon={shortcut.app.icon} look={shortcut.app.look} />,
       pinned: true,
       sourceZone: START_ZONE,
       from,
-      app: { title: shortcut.app.title, icon: shortcut.app.icon },
+      app: { title: shortcut.app.title, icon: shortcut.app.icon, look: shortcut.app.look },
     }
   }
   const pinTrigger = usePinTrigger(pinSourceOf)

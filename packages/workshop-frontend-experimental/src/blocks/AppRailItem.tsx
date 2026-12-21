@@ -15,7 +15,7 @@ export type AppRailItemProps = PinnedApp & {
  * An app pinned to the sidebar, on the collapsed sidebar's rail: its icon alone, as a workspace's
  * is there (`WorkspaceRailItem`), which goes to its page, with its title in a tooltip at once.
  */
-export const AppRailItem = ({ id, title, icon, href, selected, menuOpen, onSelect }: AppRailItemProps) => (
+export const AppRailItem = ({ id, title, icon, look, href, selected, menuOpen, onSelect }: AppRailItemProps) => (
   <Tooltip side="right" delay={0} content={<span className="block font-medium">{title}</span>}>
     <LinkButton
       href={href}
@@ -33,7 +33,7 @@ export const AppRailItem = ({ id, title, icon, href, selected, menuOpen, onSelec
         selected && 'not-data-underlay:bg-kumo-contrast/8',
       )}
     >
-      <AppPinIcon icon={icon} small />
+      <AppPinIcon icon={icon} look={look} small />
     </LinkButton>
   </Tooltip>
 )

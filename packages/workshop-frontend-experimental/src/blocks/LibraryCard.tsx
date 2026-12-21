@@ -4,7 +4,7 @@ import { EditableTitle, LinkButton, Tooltip } from '@gadgets/ui'
 import { ContextMenu } from '@/components/ContextMenu'
 import type { FormatIconName } from '@/components/FormatIcon'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
-import type { WorkspaceLook } from '@/prefs/preferenceFields'
+import type { GadgetLook, WorkspaceLook } from '@/prefs/preferenceFields'
 import { AppPinIcon } from './AppPinIcon'
 import { LibraryMoreItems, type LibraryMoreActions } from './LibraryMoreMenu'
 import { PinTrigger, type PinSource } from './pinDrag'
@@ -18,6 +18,8 @@ export type LibraryCardProps = {
   kind: string
   /** What it is drawn as, when its blueprint says; otherwise an app. */
   icon?: FormatIconName
+  /** How its own icon is drawn (`GadgetLook`): as what it was made as, without it. */
+  look?: GadgetLook
   /**
    * How the item is drawn in a grid: a compact app tile (`AppPinIcon` over title, for Apps), or a
    * larger preview card (`TemplatePreview` with workspace badge, title, and type, for Outputs).
@@ -58,7 +60,7 @@ const TOOLTIP_DELAY = 150
  * formatted Outputs, opening with `TemplatePreview` and workspace badge over the title and type).
  * Right-clicked, or pressed and held on a touch screen, both open `LibraryMoreItems`.
  */
-export const LibraryCard = ({ title, kind, icon, variant = 'tile', workspace, starred, onStarredChange, href, onSelect, more, waiting = 0, sidebar, pin }: LibraryCardProps) => {
+export const LibraryCard = ({ title, kind, icon, look, variant = 'tile', workspace, starred, onStarredChange, href, onSelect, more, waiting = 0, sidebar, pin }: LibraryCardProps) => {
   const [renaming, setRenaming] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const { onRename } = more ?? {}
@@ -136,7 +138,7 @@ export const LibraryCard = ({ title, kind, icon, variant = 'tile', workspace, st
   const content = (name: ReactNode) => (
     <>
       <span data-pin-icon className="relative flex shrink-0">
-        <AppPinIcon icon={icon} />
+        <AppPinIcon icon={icon} look={look} />
         {waiting > 0 && (
           <span aria-hidden="true" className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-kumo-warning ring-2 ring-kumo-tint" />
         )}

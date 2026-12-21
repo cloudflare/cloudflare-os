@@ -56,3 +56,31 @@ it('keeps the place as the trace opens and closes, but not as a step in an open 
   render(scroll, { open: false, step: 440 })
   await expect.poll(() => keepPlace.mock.calls.reduce((total, [change]) => total + change, 0)).toBeLessThan(-400)
 })
+
+// A person's own message: what a click or a tap on its bubble does.
+const USER = 'user'
+
+const press = async (pointerType: string, clicks = 1) => {
+  const bubble = container.querySelector('.message-bubble-text')!
+  for (let detail = 1; detail <= clicks; detail++) {
+    bubble.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType }))
+    bubble.dispatchEvent(new MouseEvent('click', { bubbles: true, detail }))
+  }
+  await frames()
+}
+
+it('leaves the details alone when a mouse clicks the bubble, as the first of a double-click choosing a word', async () => {
+  const onToggle = vi.fn<() => void>()
+  root.render(<MessageBubble role={USER} copyText="Hello there" details={{ open: false, onToggle, summary: 'Sent just now' }}>Hello there</MessageBubble>)
+  await frames()
+  await press('mouse', 2)
+  expect(onToggle).not.toHaveBeenCalled()
+})
+
+it('shows the details when the bubble is tapped on a touch screen', async () => {
+  const onToggle = vi.fn<() => void>()
+  root.render(<MessageBubble role={USER} copyText="Hello there" details={{ open: false, onToggle, summary: 'Sent just now' }}>Hello there</MessageBubble>)
+  await frames()
+  await press('touch')
+  expect(onToggle).toHaveBeenCalledOnce()
+})

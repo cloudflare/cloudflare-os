@@ -37,6 +37,16 @@
   --color-workspace-pink: oklch(60% 0.2 355);
   --color-workspace-ink: #fff;
 
+  /* The same colours as a line, which a gadget's glyph is drawn in (`GadgetIcon`). A line is thin,
+     so each is deeper than the solid on light and lighter on dark, to read on `kumo-base`. */
+  --color-gadget-red: light-dark(oklch(55% 0.2 25), oklch(72% 0.16 25));
+  --color-gadget-orange: light-dark(oklch(57% 0.16 48), oklch(75% 0.15 55));
+  --color-gadget-green: light-dark(oklch(52% 0.14 150), oklch(74% 0.15 150));
+  --color-gadget-teal: light-dark(oklch(52% 0.09 205), oklch(74% 0.1 205));
+  --color-gadget-blue: light-dark(oklch(54% 0.18 258), oklch(72% 0.14 258));
+  --color-gadget-purple: light-dark(oklch(53% 0.2 295), oklch(72% 0.15 295));
+  --color-gadget-pink: light-dark(oklch(56% 0.2 355), oklch(73% 0.16 355));
+
   /* Code, as the editor shows it (`codeEditorTheme`): mostly the text colour, so a file reads as
      writing, with a few quiet hues for what tells its shape apart. Keywords lean to the brand's
      orange; each hue is the same in both themes, darker on light and lighter on dark, at a

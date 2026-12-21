@@ -35,6 +35,7 @@ import { ProtectedResourceList, protectedResourceIdentity } from './ProtectedRes
 import { ShareSnapshotPreview } from './ShareSnapshotPreview'
 import { getStoredSelectedModel, newChatMode } from './modelSelection'
 import { logRpcFailure } from './rpcErrors'
+import { workspaceAddressOf } from './workspaceUrlIds'
 
 /**
  * What a share dialog hands out: the workspace, whose members edit every gadget and use chat
@@ -42,7 +43,7 @@ import { logRpcFailure } from './rpcErrors'
  */
 export type ShareTarget =
   | { kind: 'workspace' }
-  | { kind: 'gadget'; gadgetId: WorkpieceId; title: string }
+  | { kind: 'gadget'; gadgetId: WorkpieceId; urlId: string; title: string }
 
 // What a gadget's dialog hands out: the gadget itself ("use"), which recipients open live once they
 // verify their own access to its connections, or only a view of its static snapshot ("view"; see
@@ -61,11 +62,16 @@ function holdsOnlyView(access: CollaboratorAccess, gadgetId: WorkpieceId): boole
   return access.role === 'use' && access.viewOnly?.includes(gadgetId) === true
 }
 
-// Where a recipient lands: the workspace, opened on the shared gadget if there is one. A share
-// link carries its key in the fragment, which browsers never send to a server.
-function destinationUrl(workspaceId: string, gadgetId: WorkpieceId | undefined, key?: string): string {
-  const url = new URL(`/workspace/${workspaceId}`, window.location.origin)
-  if (gadgetId !== undefined) url.searchParams.set('w', String(gadgetId))
+// Where a recipient lands: the workspace, as its address names it (its url id, which the session
+// this dialog was opened from said; see workspaceUrlIds.ts), or the shared gadget alone, named
+// by its url id (GadgetSummary.urlId; see routes/gadget.$id.tsx) and nothing of its workspace,
+// which a link to it keeps opening whatever wider access they are given later. A share link
+// carries its key in the fragment, which browsers never send to a server.
+function destinationUrl(workspaceId: string, gadgetUrlId: string | undefined, key?: string): string {
+  const path = gadgetUrlId === undefined
+    ? `/workspace/${workspaceAddressOf(workspaceId)}`
+    : `/gadget/${gadgetUrlId}`
+  const url = new URL(path, window.location.origin)
   if (key !== undefined) url.hash = `share=${key}`
   return url.href
 }
@@ -290,6 +296,7 @@ export default function ShareModal({
   const offeredAccess: readonly GadgetAccess[] = snapshotSharingEnabled ? ['use', 'view'] : ['use']
   const isOwner = !metadata.owner
   const gadgetId = target.kind === 'gadget' ? target.gadgetId : undefined
+  const gadgetUrlId = target.kind === 'gadget' ? target.urlId : undefined
   const containsRestrictedData = metadata.containsRestrictedData === true
   // The server refuses share links and non-owner invites once this is set; hide those controls.
   const ownerInvitesOnly = metadata.ownerInvitesOnly === true
@@ -684,7 +691,7 @@ export default function ShareModal({
 
   // Where someone who already has access opens what this dialog grants. Access was granted
   // already, so this carries no secret and is safe to show and re-show — unlike a share link's URL.
-  const accessUrl = destinationUrl(metadata.id, gadgetId)
+  const accessUrl = destinationUrl(metadata.id, gadgetUrlId)
 
   // The footer's link: the viewer's own link while it's on, else the plain URL, which opens only
   // for people who already have access. A view link mints no new URL while views are forbidden: a
@@ -958,7 +965,7 @@ export default function ShareModal({
     try {
       const { key, linkId } = await overseer.createShareLink(
         grantFor(gadgetId, newLinkAccess), newLinkNote.trim() || undefined)
-      const url = destinationUrl(metadata.id, gadgetId, key)
+      const url = destinationUrl(metadata.id, gadgetUrlId, key)
       setNewLinkNote('')
       setShowLinkComposer(false)
       // The new row's Copy reuses the key minted here, so its first copy needs no round trip.
@@ -979,7 +986,7 @@ export default function ShareModal({
     const { key, linkId } = await overseer.createShareLink(
       grantFor(gadgetId, access), undefined, { default: true })
     // Kept so the first Copy needs no round trip and lands within the click's user activation.
-    copiedUrlsRef.current.set(linkId, destinationUrl(metadata.id, gadgetId, key))
+    copiedUrlsRef.current.set(linkId, destinationUrl(metadata.id, gadgetUrlId, key))
   }
 
   // Turning "Anyone with your link" on. Turning it off, or changing what it gives, is a revocation,
@@ -1012,7 +1019,8 @@ export default function ShareModal({
       let url = copiedUrlsRef.current.get(linkId)
       if (!url) {
         const { key } = await overseer.newShareLinkKey(linkId)
-        url = destinationUrl(metadata.id, link.gadgetId, key)
+        // Every link listed here grants what this dialog does (see visibleShareLinks).
+        url = destinationUrl(metadata.id, gadgetUrlId, key)
         copiedUrlsRef.current.set(linkId, url)
       }
       const copied = await copyToClipboard(url)
@@ -1163,7 +1171,7 @@ export default function ShareModal({
         const { key, linkId } = await overseer.changeDefaultShareLink(
           target.linkId, grantFor(gadgetId, target.replaceWith), [...target.keepSet])
         // Kept so the first Copy needs no round trip, as createDefaultLink() does.
-        copiedUrlsRef.current.set(linkId, destinationUrl(metadata.id, gadgetId, key))
+        copiedUrlsRef.current.set(linkId, destinationUrl(metadata.id, gadgetUrlId, key))
       } else {
         await overseer.revokeShareLink(target.linkId, [...target.keepSet])
       }

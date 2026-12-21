@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ChatSnapshot } from '@/chat/ChatSession'
 import type { ActionItem, ChatItem, OutputItem, UserItem } from '@/chat/chatItems'
 import type { OutputSummary } from '@gadgets/workshop-shared/api'
-import { actedThrough, asideItemFor, carriedOpen, chatAsideItems, connectionItems, drawnWith, connectionsSeen, formatAsideRef, itemPageId, keptVersion, listedBesideChat, parseAsideRef, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, workspaceAsideItems } from './asideItems'
+import { actedThrough, asideItemFor, carriedOpen, chatAsideItems, connectionItems, drawnWith, connectionsSeen, formatAsideRef, gadgetLinkOfPath, itemPageId, keptVersion, listedBesideChat, parseAsideRef, parseItemPageId, spotFor, validateAsideParam, validateSpotParam, workspaceAsideItems } from './asideItems'
 
 const output = (id: number, workpieceId: number, title: string): OutputItem => ({
   kind: 'output', id, key: `output:${id}`, workpieceId, title, type: 'gadget', draft: false,
@@ -80,6 +80,22 @@ describe('aside refs', () => {
       expect(parseItemPageId(itemPageId(workspaceId, ref))).toEqual({ workspaceId, ref })
     }
     for (const id of ['3f9a0c2e', '3f9a0c2e-', '3f9a0c2e-abc', '-12', '3f9a0c2e-file-']) expect(parseItemPageId(id)).toBeUndefined()
+  })
+
+  it('finds the gadget a link page opens alone by its url id, and only on a link page', () => {
+    const urlId = '0123456789abcdefABCDEF'
+    expect(gadgetLinkOfPath(`/gadget/${urlId}`)).toBe(urlId)
+    expect(gadgetLinkOfPath(`/gadget/${urlId}/`)).toBe(urlId)
+    // Anything else there is no url id, and is the old app's workspace.
+    for (const id of ['ws1', 'ws1-3', urlId.repeat(2), `${urlId.slice(1)}_`, `${urlId}0`, urlId.slice(1)]) {
+      expect(gadgetLinkOfPath(`/gadget/${id}`)).toBeUndefined()
+    }
+    expect(gadgetLinkOfPath(`/app/${urlId}`)).toBeUndefined()
+    expect(gadgetLinkOfPath(`/library/${urlId}`)).toBeUndefined()
+    expect(gadgetLinkOfPath(`/gadget/${urlId}/more`)).toBeUndefined()
+    expect(gadgetLinkOfPath('/gadget/%')).toBeUndefined()
+    // A url id is no item's: an item's page takes a gadget's number or a file, after its workspace.
+    expect(parseItemPageId(urlId)).toBeUndefined()
   })
 })
 

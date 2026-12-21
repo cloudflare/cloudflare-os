@@ -1,10 +1,11 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
-import type { WorkspaceMetadataWithTimestamps } from '@gadgets/workshop-shared/api'
+import type { WorkspaceLook, WorkspaceMetadataWithTimestamps } from '@gadgets/workshop-shared/api'
 import type { MuteDuration } from '@/blocks/muteDurations'
 import type { WorkspaceRemoval } from '@/blocks/WorkspaceMoreMenu'
 import { useApi } from '@/rpc/ApiContext'
 import { WorkspacesFeed } from './WorkspacesFeed'
 import { WorkspacesContext } from './WorkspacesContext'
+import { inTurn } from './inTurn'
 import { muteFor, nextMuteEnd } from './workspaceMute'
 import { removeWorkspace } from './workspaceRemoval'
 
@@ -52,15 +53,21 @@ export const WorkspacesProvider = ({ children }: { children: ReactNode }) => {
     }
   }
   const setPinned = (id: string, pinned: boolean) => optimistic(id, { pinned }, () => api.setWorkspacePinned(id, pinned))
-  const rename = (id: string, title: string) =>
-    optimistic(id, { title }, async () => {
-      const overseer = api.openWorkspace(id)
-      try {
-        await overseer.setTitle(title)
-      } finally {
-        overseer[Symbol.dispose]()
-      }
-    })
+  // In the workspace itself, opened for the one change.
+  const inWorkspace = async (id: string, change: (overseer: ReturnType<typeof api.openWorkspace>) => Promise<void>) => {
+    const overseer = api.openWorkspace(id)
+    try {
+      await change(overseer)
+    } finally {
+      overseer[Symbol.dispose]()
+    }
+  }
+  const rename = (id: string, title: string) => optimistic(id, { title }, () => inWorkspace(id, (overseer) => overseer.setTitle(title)))
+  // One at a time for each workspace: a shape and then a colour are chosen one after the other,
+  // each opens the workspace anew, and one slower to open must not land after the next.
+  const [lookSaves] = useState(() => new Map<string, Promise<unknown>>())
+  const setLook = (id: string, look: WorkspaceLook) =>
+    optimistic(id, { look }, () => inTurn(lookSaves, id, () => inWorkspace(id, (overseer) => overseer.setLook(look))))
   const setMuted = (id: string, duration: MuteDuration | false) => {
     // Counted from now, once: what is shown at once is what the server is given.
     const mute = duration === false ? undefined : muteFor(duration)
@@ -68,5 +75,5 @@ export const WorkspacesProvider = ({ children }: { children: ReactNode }) => {
   }
   const remove = (id: string, removal: WorkspaceRemoval) => removeWorkspace(api, id, removal)
 
-  return <WorkspacesContext value={{ state, setPinned, rename, setMuted, remove, update: list.live, clearLive: list.clearLive }}>{children}</WorkspacesContext>
+  return <WorkspacesContext value={{ state, setPinned, rename, setLook, setMuted, remove, update: list.live, clearLive: list.clearLive }}>{children}</WorkspacesContext>
 }

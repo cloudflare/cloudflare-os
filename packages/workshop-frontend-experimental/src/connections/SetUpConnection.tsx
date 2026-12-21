@@ -11,7 +11,7 @@ import { useDevMode } from '@/hooks/useDevMode'
 import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { accessNameProblem, agentAccessChoices, agentEnv, type ConnectionGadget } from './agentAccess'
-import { useWorkspaceConnectWarning } from './connectAccessWarning'
+import { useWorkspaceConnectWarning, type ConnectNotice } from './connectAccessWarning'
 import { openConnectWindow } from './connectHandoff'
 import { accountLabel, groupedKinds, isGranted, newAccountOf } from './connectionList'
 import { ResourceConfiguratorFrame } from './ResourceConfiguratorFrame'
@@ -281,7 +281,7 @@ export type ConnectResourceProps = Making & {
   /** Gadget being bound to, if any (also checks live gadget users for `ownerOnly` warnings). */
   gadgetId?: number
   /** Optional warning banner shown above the configurator (e.g. existing hooks that editing won't update). */
-  notice?: string | { title: string; description?: string }
+  notice?: string | ConnectNotice
   /** Restrict grouped configurators to this binding's exact resource type (e.g. when editing). */
   lockResourceType?: boolean
   /** Why the agent asked for it. */
@@ -309,14 +309,6 @@ export const ConnectResource = ({
   const vendor = listed?.[0]?.vendor
   const resources = listed?.[0]?.resources ?? []
   const kind = findResourceType(resources, resourceTypeId, pattern)
-  const ownerOnlyNotice = useWorkspaceConnectWarning({
-    workspaceId,
-    candidate: open && !create && !save && !lockResourceType && vendorId
-      ? { vendorId, resourceTypeId, urlPattern: pattern }
-      : undefined,
-    ownerOnly: kind?.ownerOnly === true,
-    gadgetId,
-  })
   const resolvedPattern = kind?.urlPattern ?? pattern
   // The kinds its form may choose: those shown with it, or just this type when creating, saving,
   // or editing an existing binding (so grouped pickers can't swap in an incompatible interface).
@@ -364,6 +356,30 @@ export const ConnectResource = ({
   const [frame, setFrame] = useState<{ accountId: number; frame: Frame } | { accountId: number; problem: string }>()
   const [collect, setCollect] = useState<{ collect: () => Promise<string> }>()
   const [ready, setReady] = useState(false)
+  const [readyTick, setReadyTick] = useState(0)
+  const [previewUrl, setPreviewUrl] = useState<string>()
+  useEffect(() => {
+    if (!open || create || save || lockResourceType || !ready || !collect) {
+      setPreviewUrl(undefined)
+      return
+    }
+    let current = true
+    collect.collect().then(
+      (url) => { if (current) setPreviewUrl(url) },
+      () => { if (current) setPreviewUrl(undefined) },
+    )
+    return () => { current = false }
+  }, [open, create, save, lockResourceType, ready, readyTick, collect])
+  const candidateUrl = previewUrl ?? resourceUrl
+  const ownerOnlyNotice = useWorkspaceConnectWarning({
+    workspaceId,
+    enabled: open && !create && !save && !lockResourceType && Boolean(vendorId),
+    ownerOnly: kind?.ownerOnly === true,
+    resource: usable && candidateUrl ? { accountId: usable.id, resourceUrl: candidateUrl } : undefined,
+    gadgetId,
+    serviceName: name,
+    resourceKind: resource ?? kind?.title,
+  })
   // A creation of a kind without a form needs nothing more than the account.
   const formless = create !== undefined && kind !== undefined && !kind.creationConfigurator
   // When editing a saved binding, the deployment admin may have disabled this resource type (or
@@ -459,7 +475,10 @@ export const ConnectResource = ({
             if (flow) openConnectWindow(flow)
             return true
           }}
-          onReady={setReady}
+          onReady={(next) => {
+            setReady(next)
+            if (next) setReadyTick((tick) => tick + 1)
+          }}
           onCollect={(next) => setCollect(next && { collect: next })}
         />
       )}

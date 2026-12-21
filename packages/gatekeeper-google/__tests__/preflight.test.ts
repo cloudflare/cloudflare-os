@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { describeDriveAccess } from "../src/preflight";
+import { describeDriveAccess, describeParsedResourceAccess } from "../src/preflight";
 import { UNCREATED_FILE_ID } from "../src/creation";
 
 const token = async () => "test";
@@ -90,4 +90,23 @@ it("bounds file fan-out, omits unprocessed IDs and keeps partial permission list
   expect(result.subresources).toHaveLength(20);
   expect(result.subresources?.[0]?.access).toMatchObject({ kind: "principals", incomplete: true });
   expect(fetch).toHaveBeenCalledTimes(20 * 5);
+});
+
+it("describeParsedResourceAccess skips Drive root and describes concrete Drive targets", async () => {
+  const fetch = vi.fn(async () => Response.json({
+    permissions: [{ id: "1", type: "user", role: "reader", emailAddress: "ada@example.com" }],
+  }));
+  vi.stubGlobal("fetch", fetch);
+
+  expect(await describeParsedResourceAccess(token, { kind: "driveFolder", folderId: "root" })).toBeUndefined();
+  expect(await describeParsedResourceAccess(token, { kind: "driveFile", fileId: "root" })).toBeUndefined();
+  expect(await describeParsedResourceAccess(token, { kind: "gmail" })).toBeUndefined();
+  expect(fetch).not.toHaveBeenCalled();
+
+  expect(await describeParsedResourceAccess(token, { kind: "sheets", spreadsheetId: "sheet1" })).toEqual({
+    bindingAccess: { kind: "principals", principals: [{ kind: "email", email: "ada@example.com" }] },
+    url: "https://docs.google.com/spreadsheets/d/sheet1/edit",
+    subresources: [],
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
 });

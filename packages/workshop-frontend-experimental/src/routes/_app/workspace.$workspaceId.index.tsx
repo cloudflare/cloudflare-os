@@ -61,7 +61,7 @@ function Workspace() {
       onOpenItem={(item) => aside.show(item.key, { workspaceId })}
       itemHref={(item) => router.buildLocation({ to: '/workspace/$workspaceId', params: { workspaceId }, search: { tab: 'library', open: item.key } }).href}
       outputHref={(output) => router.buildLocation(outputPage(output)).href}
-      onOpenSettings={(output) => navigate(outputSettings(output))}
+      onOpenSettings={(output, pickingIcon) => navigate(outputSettings(output, pickingIcon))}
       onOpenOutput={(output) => navigate(outputPage(output))}
       onOpenLibrary={() => navigate({ to: '/library' })}
       inviteRequested={invite === true}

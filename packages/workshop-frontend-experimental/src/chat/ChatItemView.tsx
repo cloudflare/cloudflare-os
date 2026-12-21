@@ -1,7 +1,6 @@
 import { memo } from 'react'
 import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import { ActionCard } from '@/blocks/ActionCard'
-import type { FormatIconName } from '@/components/FormatIcon'
 import type { PinSource } from '@/blocks/pinDrag'
 import { AssistantMessage, type MessageFiles } from '@/blocks/AssistantMessage'
 import { CompactionSummary } from '@/blocks/CompactionSummary'
@@ -13,14 +12,16 @@ import { HookCard } from '@/blocks/HookCard'
 import { messageInfo, thinkingOf } from '@/blocks/messageInfo'
 import { OutputCard } from '@/blocks/OutputCard'
 import { SystemRow, type SystemRowProps } from '@/blocks/SystemRow'
+import { hasStepDetail } from '@/blocks/ToolStep'
+import { traceSummary } from '@/blocks/traceSummary'
 import { UserMessage } from '@/blocks/UserMessage'
 import type { ActionResult } from '@/blocks/usePending'
 import { useDevMode } from '@/hooks/useDevMode'
 import { useThinkingDisplay } from '@/hooks/useThinkingDisplay'
+import type { GadgetLook } from '@/prefs/preferenceFields'
 import type { ActionItem, AssistantItem, ChatAttachment, ChatItem, ConnectionItem, ItemFocus, MessagePart, NoticeItem, OutputItem, UserItem } from './chatItems'
 import { actionRequestKey, cardShownKeys, isCardExpanded, toggleCardExpanded } from './cardShown'
 import { useOpenKeys, type DisclosureStore } from './DisclosureStore'
-import { isThinkingShown, thinkingKeys, toggleThinking } from './thinkingShown'
 
 /** What the rows of a chat can ask for. One object for the whole chat, so rows are not rendered again for it. */
 export type ChatItemHandlers = {
@@ -41,12 +42,14 @@ export type ChatItemHandlers = {
   onOpenOutput: (output: OutputItem) => void
   /** Shows what a message says its sender was looking at: the gadget, at the spot in it. Left out, its focus only says so. */
   onOpenFocus?: (focus: ItemFocus) => void
-  /** What the gadgets the messages' focuses name were made as, by gadget, for each to be drawn as the pane draws it (`focusIconsOf`). */
-  focusIcons?: Readonly<Record<number, FormatIconName>>
+  /** How the gadgets the messages' focuses name are drawn, by gadget, for each to be drawn as the pane draws it (`focusLooksOf`). */
+  focusLooks?: Readonly<Record<number, GadgetLook>>
   /** An output's own page, for its card to link to so that it can be opened in another tab. */
   outputHref?: (output: OutputItem) => string
   /** What dragging an output's card to the sidebar pins, for one that can be pinned (`appPinSource`). */
   outputPin?: (output: OutputItem) => Omit<PinSource, 'from'> | undefined
+  /** How an output's icon is drawn, where the user may have chosen: as the agent said (`OutputItem.look`), without it. */
+  outputLook?: (output: OutputItem) => GadgetLook | undefined
   /**
    * Shows what an action changes beside the chat, as its connection's own code draws it, where it
    * draws it (`hasGadgetUi`, or the item the action names); nothing where it does not.
@@ -110,9 +113,18 @@ export type ChatItemViewProps = {
   joinsBelow?: boolean
   /**
    * A reply that arrived while the steps behind it were showing: how it came about is open above it, as they
-   * were, until it is put away, and is there already as it arrives.
+   * were, until the Thinking setting changes, and is there already as it arrives.
    */
   tracedWhileShown?: boolean
+  /** The live steps were also expanded when this reply arrived: keep them expanded until the setting changes. */
+  expandedWhileShown?: boolean
+  /**
+   * A reply whose text was already streaming inline right before it committed: keep its text in
+   * place without re-animating.
+   */
+  streamedAlready?: boolean
+  /** Hide the footer actions until hovered or focused (for intermediate or earlier replies). */
+  quietActions?: boolean
 }
 
 const NOTICE_ICONS: Record<NoticeItem['notice'], SystemRowProps['icon']> = {
@@ -140,14 +152,14 @@ const sidebarSummaryHeadline = (description: string, fallbackTitle: string): str
  * while a reply streams in, so the conversation above it is not rendered again for every piece of
  * text that arrives.
  */
-export const ChatItemView = memo(function ChatItemView({ item, disclosure, handlers, restricted, suppressPreview, automatic, joinsAbove, joinsBelow, tracedWhileShown }: ChatItemViewProps) {
-  // A reply's row also remembers whether how it came about was shown or put away, and which steps behind it
-  // were opened or put away, for when its details are shown.
-  const thinking = thinkingKeys(item.key)
+export const ChatItemView = memo(function ChatItemView({ item, disclosure, handlers, restricted, suppressPreview, automatic, joinsAbove, joinsBelow, tracedWhileShown, expandedWhileShown, streamedAlready, quietActions }: ChatItemViewProps) {
+  // A reply's row remembers whether its trace is expanded (`${item.key}:thinking`) and which steps
+  // behind it were opened or put away while its trace is shown.
+  const thinkingKey = item.kind === 'assistant' ? `${item.key}:thinking` : undefined
   const actionRequest = item.kind === 'action' ? actionRequestKey(item.actionId) : undefined
   const actionCardKeys = item.kind === 'action' ? cardShownKeys(item.actionId) : undefined
   const watchedKeys = item.kind === 'assistant'
-    ? [item.key, thinking.shown, thinking.hidden, ...item.trace.map(({ key }) => key)]
+    ? [item.key, thinkingKey!, ...item.trace.map(({ key }) => key)]
     : actionRequest && actionCardKeys
       ? [actionRequest, actionCardKeys.shown, actionCardKeys.hidden]
       : [item.key]
@@ -156,13 +168,20 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
   const toggle = () => disclosure.toggle(actionRequest ?? item.key)
   const joins = { above: joinsAbove, below: joinsBelow }
   const devMode = useDevMode()
-  // How a reply came about is above it unless it was put away, or, where thinking is hidden, until
-  // it is opened by its brain button — except a reply that arrived while the live steps were open,
-  // which keeps the trace it was handed until put away. Its steps are each open where thinking is
-  // expanded, and otherwise one line each.
+  // Trace visibility and expansion follow the Thinking display setting:
+  // - `expanded`: trace and its steps start open above the reply, with a toggle to collapse them
+  // - `collapsed`: compact expand toggle (`3 steps ⌄`) above the reply; click to open trace below it
+  // - `hidden`: no trace header above the reply (still reachable on demand from the footer brain icon)
+  // Replies that arrived during this visit preserve whether the user had opened or closed their live trace.
   const [thinkingDisplay] = useThinkingDisplay()
-  const thinkingByDefault = thinkingDisplay !== 'hidden' || tracedWhileShown === true
-  const stepsOpen = thinkingDisplay === 'expanded'
+  const thinkingToggled = thinkingKey !== undefined && open.has(thinkingKey)
+  const defaultThinkingOpen = tracedWhileShown ?? (thinkingDisplay === 'expanded')
+  const thinkingOpen = thinkingToggled ? !defaultThinkingOpen : defaultThinkingOpen
+  const traceToggleVisible = thinkingDisplay !== 'hidden' || tracedWhileShown === true || thinkingOpen
+  const toggleThinking = () => {
+    if (thinkingKey !== undefined) disclosure.toggle(thinkingKey)
+  }
+  const stepsOpen = thinkingDisplay === 'expanded' || expandedWhileShown === true
   // In developer mode, what else a message's more menu copies.
   const developerCopies = devMode ? { id: String(item.id), json: () => handlers.rawMessage(item.id) } : undefined
 
@@ -174,7 +193,7 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
           parts={item.parts}
           describe={handlers.describeMention}
           attachments={item.attachments}
-          focus={focus && { ...focus, icon: handlers.focusIcons?.[focus.gadgetId] }}
+          focus={focus && { ...focus, look: handlers.focusLooks?.[focus.gadgetId] }}
           onOpenFocus={focus && handlers.onOpenFocus && (() => handlers.onOpenFocus?.(focus))}
           from={item.from}
           unread={item.unread}
@@ -211,27 +230,40 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
             }),
           }}
           thinking={item.trace.length > 0
-            ? {
-                open: isThinkingShown(open, thinking, thinkingByDefault),
-                onToggle: () => toggleThinking(disclosure, thinking, thinkingByDefault),
-                content: thinkingOf({ steps: item.trace, toggledSteps: open, onToggleStep: disclosure.toggle, startOpen: stepsOpen }),
-                shownAlready: tracedWhileShown,
-              }
+            ? (() => {
+                const disabled = item.trace.length === 1 && !hasStepDetail(item.trace[0]!)
+                return {
+                  open: !disabled && thinkingOpen,
+                  content: thinkingOf({ steps: item.trace, toggledSteps: open, onToggleStep: disclosure.toggle, startOpen: stepsOpen }),
+                  shownAlready: !disabled && tracedWhileShown === true,
+                  toggle: {
+                    label: traceSummary(item.trace),
+                    visible: traceToggleVisible,
+                    disabled,
+                    onToggle: toggleThinking,
+                  },
+                }
+              })()
             : undefined}
+          streamedAlready={streamedAlready}
+          quietActions={quietActions}
         />
       )
     case 'output':
       return (
-        <OutputCard
-          title={item.title}
-          kind={item.type}
-          draft={item.draft}
-          waits={!automatic}
-          format={item.format}
-          href={handlers.outputHref?.(item)}
-          onOpen={() => handlers.onOpenOutput(item)}
-          pin={handlers.outputPin?.(item)}
-        />
+        <div className="py-2">
+          <OutputCard
+            title={item.title}
+            kind={item.type}
+            draft={item.draft}
+            waits={!automatic}
+            format={item.format}
+            look={handlers.outputLook ? handlers.outputLook(item) : item.look}
+            href={handlers.outputHref?.(item)}
+            onOpen={() => handlers.onOpenOutput(item)}
+            pin={handlers.outputPin?.(item)}
+          />
+        </div>
       )
     case 'action': {
       // Its resource, or the item of it it changes, opens it beside the chat where that can be drawn.
@@ -344,9 +376,10 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
     case 'divider': {
       const { compactedTo } = item
       const readSummary = handlers.compactionSummary
-      if (compactedTo === undefined || !readSummary) return <FeedDivider>{item.label}</FeedDivider>
+      if (compactedTo === undefined || !readSummary) return <FeedDivider kind={item.marks}>{item.label}</FeedDivider>
       return (
         <FeedDivider
+          kind={item.marks}
           details={{
             open: isOpen,
             // Opened while the connection is down, it would only fail to read: it stays shut, and the app says why.

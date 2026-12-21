@@ -2,7 +2,7 @@ import { WorkerEntrypoint, DurableObject, RpcTarget, RpcStub } from "cloudflare:
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
 import { GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor as GatekeeperVendorIface, Gatekeeper, ResourceDescription, ApprovalQueue, ObservationDescription, VendorDescription, GatekeeperConnectCallback, GatekeeperConnectOptions, AccountDescription, SupportedResource, ResourceConfiguratorFrame, Cursor, ActionKind, GitCache, workerVersionTag, type ActionDescription, type ConnectHandoff, type AccessDescription, resourceTypeUrlPattern, requestedResourceUrlPatterns, getGrantedResourceTypeIds } from '@gadgets/workshop-shared/gatekeeper';
 import type { UiModule } from "@gadgets/workshop-shared/gadget-ui";
-import { describeDriveAccess } from "./preflight";
+import { describeDriveAccess, describeParsedResourceAccess } from "./preflight";
 import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
 import { ActionFileStore, type ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
 import { cardExcerpt, html, type SafeHtml } from "@gadgets/gatekeeper-kit/action-card";
@@ -1547,6 +1547,19 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
         return { class: this.ctx.exports.GoogleDriveGatekeeperImpl({ props }), resource };
       }
     }
+  }
+
+  async describeResourceAccess(url: string): Promise<AccessDescription | undefined> {
+    let target = parseResourceUrl(url);
+    let resource = RESOURCE_BY_KIND[target.kind];
+    if (resource.ownerOnly) return undefined;
+    let account = this.ctx.exports.UserAccount.get(
+      this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId),
+    );
+    let tokens = new AccessTokenCache(
+      async opts => (await account.getGrantedCredentialSnapshot([resource.urlPattern], opts)).token,
+    );
+    return await describeParsedResourceAccess(opts => tokens.get(opts), target);
   }
 
   /**
