@@ -451,10 +451,34 @@ describe("decision handoff using the existing execution row", () => {
     expect(requests()).toBe(1);
   });
 
+  // What a rollback restores holds the turns that were under way at the instant restored, and
+  // going on with one would do again what it did after that, at services no rollback reaches.
+  it.each<[string, number | undefined, number, string]>([
+    ["stops a turn whose chat has not been active since the workspace was rolled back",
+      Date.now() + 60_000, 0, "workspace_restored"],
+    ["resumes a turn whose chat has been active since", 1, 1, ""],
+    ["does not resume a turn while it cannot tell whether the workspace was rolled back",
+      undefined, 0, ""],
+  ])("%s", async (_name, rolledBackAt, inferences, code) => {
+    const s = await scenario(), requests = inference();
+    await s.visit(async impl => {
+      vi.spyOn(impl, "rolledBackAt").mockResolvedValue(rolledBackAt);
+      decide(impl, "connection"); impl.resumeAgentAfterDecision(CHAT);
+      await impl.waitForAllAgentsToComplete();
+      expect(impl.storage.activeAgents.get(CHAT)).toBeUndefined();
+      expect(impl.storage.chatMeta.get(CHAT)?.activeAgent).toBeUndefined();
+      const errors = [...impl.storage.chats.list()].filter(message => message.type === "error");
+      if (inferences) expect(errors).toEqual([]);
+      else if (code) expect(errors).toMatchObject([{code, message: expect.stringContaining("restored")}]);
+      else expect(errors).toMatchObject([{message: expect.stringContaining("cannot tell whether")}]);
+    });
+    expect(requests()).toBe(inferences);
+  });
+
   it("does not resume a collaborator whose original build authority was revoked", async () => {
     const s = await scenario(), requests = inference();
     await s.visit(async impl => {
-      impl.ownerId = "another-user";
+      impl.ownerId = env.TEST_USER.idFromName("another-user").toString();
       const authorize = vi.spyOn(impl, "authorizeCollaborator").mockResolvedValue(null);
       decide(impl, "connection"); impl.resumeAgentAfterDecision(CHAT);
       await impl.waitForAllAgentsToComplete();

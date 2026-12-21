@@ -364,10 +364,13 @@ export function makeUserStorage(storage: DurableObjectStorage) {
       // under a grant it holds, and none from before this time counts. `undo` is the bookmark
       // the platform gave for the state that rollback replaced, which restores it exactly (see
       // keepWorkspaceRollbackUndo()), and `generation` says which attempt recorded it, so that
-      // an earlier attempt's record, arriving late, does not replace it. Deleted with the
-      // workspace's listing.
+      // an earlier attempt's record, arriving late, does not replace it. A rollback is recorded
+      // as `pending` before its restore is asked for, and takes the last one's place only once
+      // the platform has taken the restore: one refused meanwhile is withdrawn, and the last
+      // one's record stands. Deleted with the workspace's listing.
       workspaceRollbacks: collection<{
-        workspaceId: string; at: Date; generation?: number; undo?: string;
+        workspaceId: string; at?: Date; generation?: number; undo?: string;
+        pending?: {at: Date; generation: number};
       }>()({
         primaryKey: "workspaceId",
       }),

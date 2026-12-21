@@ -695,6 +695,15 @@ export type BoundHookRecord = {
    * bound before hooks had one.
    */
   binding?: string;
+
+  /**
+   * When the hook was turned on and off, in milliseconds, oldest first: the last is when it took
+   * its present state (`enabled`), and each one before it the other state. A rollback reads from
+   * them whether the hook was on at the instant it restores, which the present state alone does
+   * not say. Kept for as long as the platform keeps what a rollback restores from. Absent on a
+   * hook not turned on or off since they were kept: its action says when it last changed.
+   */
+  toggledAt?: number[];
 };
 
 /** A user opt-in to auto-approve actions carrying a given `actionKind` on a given gatekeeper, in

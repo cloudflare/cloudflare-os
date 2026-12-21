@@ -3973,8 +3973,9 @@ export interface AdminApi {
    *     attachments, gadgets with their code and the data they keep, connections with their
    *     pending actions, hooks, auto-approval rules, collaborators and share links all go back
    *     together: what was deleted since returns, and what was made or changed since is lost. A
-   *     turn an agent was in the middle of at `to` resumes, as after any restart, under the
-   *     rules in force then.
+   *     turn an agent was in the middle of at `to` is stopped rather than resumed, since going
+   *     on would repeat what it did after `to`: its chat says so, and it runs again when a
+   *     member retries it.
    *
    *     It is the one write that can give its caller something, so only a super admin may make
    *     it (see approveContentAccess()), and never through the admin connection, where whoever
@@ -3987,9 +3988,9 @@ export interface AdminApi {
    *
    *     Nothing outside the workspace goes back with it. What an action already did at a service
    *     stays done, and one that was pending at `to` and applied since is pending again. A hook
-   *     turned on since `to` is turned off first, so that its service stops firing it. One that
-   *     was on at `to` and turned off since is on again in the workspace, though its service
-   *     no longer fires it until it is turned off and on. A blueprint published since
+   *     that is on and was not on at `to` is turned off first, so that its service stops firing
+   *     it. One that was on at `to` and turned off since is on again in the workspace, though
+   *     its service no longer fires it until it is turned off and on. A blueprint published since
    *     stays published. What its owner's account lists of the workspace (its title, outputs
    *     and hooks) keeps its newer value until that part next changes. The ids of chats,
    *     gadgets, connections, actions and hooks made since are given out again, so a record
@@ -4013,6 +4014,9 @@ export interface AdminApi {
    * or less than ten minutes after the workspace was made (`rollbackOutOfRange`), one to an
    * instant the platform cannot restore, one made while another is under way or while a
    * member's account cannot be reached, and an undo of a workspace with no rollback to undo.
+   * A rollback refused after it has begun turns the hooks it turned off on again, and leaves
+   * the workspace's grants and its last rollback as they were; a member's account that had
+   * already dropped what it held of the workspace's chats does not get it back.
    */
   writeWorkspace(workspaceId: string, action: AdminWriteAction, args: AdminWriteArgs,
                  reason: string): Promise<void>;
@@ -8457,7 +8461,9 @@ export type AiChatMessageBody = {
    * marks a run the user stopped, which is not a failure; "storage_full" marks a turn refused
    * because the workspace reached WORKSPACE_TURN_QUOTA_BYTES, which a retry can't fix).
    * "resume_exhausted" marks a turn that exhausted its resume attempts before saving a step;
-   * `retryAgent()` tells the agent so.
+   * `retryAgent()` tells the agent so. "workspace_restored" marks a turn that was under way at
+   * the time an admin put the workspace back to, which is stopped rather than resumed (see
+   * AdminApi.writeWorkspace()).
    */
   code?: string;
 } | {

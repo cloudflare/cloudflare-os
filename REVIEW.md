@@ -100,8 +100,12 @@ through logs and errors, then everything else.
   the account was asked and none while it cannot say;
   `UserDurableObject.workspaceRolledBackAt()` is reached only from `OverseerImpl.rolledBackAt()`,
   which that and `applyAdminWrite()` read. Before the critical
-  section it turns off every hook turned on since the instant, and records none as on from then
-  (`enableHookRecord()`), and it admits no second rollback meanwhile. Each account's reset
+  section it turns off every hook that is on and that its times (`BoundHookRecord.toggledAt`)
+  do not show to have been on at the instant, records none as on from then
+  (`enableHookRecord()`), and admits no second rollback meanwhile; refused, it turns those
+  hooks on again and withdraws its record from the owner's account, which holds it as pending
+  until the restore is taken. A turn is resumed only after `rolledBackAt()` has said that its
+  chat has been active since the last rollback. Each account's reset
   carries the time the rollback waits until, which the account checks, and every reset is
   waited for before a refusal; the record carries it too, with the attempt's generation, and
   the account refuses one that is late or superseded. The workspace stamps the chat state it
@@ -119,7 +123,7 @@ through logs and errors, then everything else.
   restore asked for before those steps or outside the critical section; a content path that
   takes a stored grant from `liveAdminGrants()`; an undo bookmark kept in the workspace, logged
   or returned to a caller; a new handoff of chat state to an account that carries no
-  generation; a new persistent handle that names its target by an id alone; a
+  generation; a path that resumes an agent's turn without that check; a new persistent handle that names its target by an id alone; a
   handle with no identity accepted for a target that has one; and a loader key a rollback can
   repeat.
 - `OverseerDurableObject.grantAdminContent()` stays reachable only over the Durable Object binding

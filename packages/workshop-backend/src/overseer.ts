@@ -939,6 +939,36 @@ function actionRecordToLog(record: ActionRecord): ActionLogEntry {
   }
 }
 
+// The times `record`'s hook was turned on and off, oldest first (see BoundHookRecord.toggledAt).
+// A hook from before they were kept has only when it last changed, which its action says.
+function hookToggles(storage: OverseerStorage, record: BoundHookRecord): number[] {
+  if (record.toggledAt) return record.toggledAt;
+  let action = storage.actions.get(record.actionId);
+  return action ? [(action.appliedAt ?? action.createdAt).getTime()] : [];
+}
+
+// hookToggles() with now, for a hook being turned on or off: the times older than the platform
+// keeps what a rollback restores from are dropped, but for the last of them, which says what
+// the hook was at the start of what it keeps.
+function hookToggledNow(storage: OverseerStorage, record: BoundHookRecord): number[] {
+  let now = Date.now();
+  let toggles = hookToggles(storage, record);
+  let oldest = toggles.findLastIndex(at => at <= now - ROLLBACK_RETENTION_MS);
+  return [...toggles.slice(Math.max(0, oldest)), now];
+}
+
+// Whether `record`'s hook was on from `from` through `until`, as far as hookToggles() says: the
+// last time is when it took its present state, and each one before it the other state. A
+// rollback leaves on a hook that was on throughout the stretch its instant may fall in (see
+// OverseerImpl.scheduleRollback()).
+function hookOnThrough(storage: OverseerStorage, record: BoundHookRecord, from: number,
+    until: number): boolean {
+  let toggles = hookToggles(storage, record);
+  let last = toggles.findLastIndex(at => at <= from);
+  return last >= 0 && ((toggles.length - 1 - last) % 2 === 0) === record.enabled &&
+      !(toggles[last + 1] <= until);
+}
+
 // Reflect a hook toggle (or deletion, which also severs the hookId reference) onto the hook's
 // bindHook action record, stamping the state-change time the byLastChanged index keys on.
 function stampBindHookAction(storage: OverseerStorage, actionId: number, enabled: boolean,
@@ -949,6 +979,39 @@ function stampBindHookAction(storage: OverseerStorage, actionId: number, enabled
   if (opts?.clearHookId) delete actionRecord.hookId;
   actionRecord.appliedAt = new Date();
   storage.actions.put(actionRecord);
+}
+
+// Enable a bound hook at its service and here (see OverseerImpl.enableHookRecord()): a member's
+// enableHook(), and a refused rollback putting back a hook it turned off (see
+// OverseerImpl.scheduleRollback()).
+async function enableBoundHook(
+    impl: Pick<OverseerImpl, "storage" | "ctx" | "enableHookRecord">, id: number): Promise<void> {
+  let record = impl.storage.boundHooks.get(id);
+  if (!record) throw new Error("Invalid hook ID.");
+
+  if (!record.enabled) {
+    let props: GatekeeperHookLoopbackProps = {
+      overseerId: impl.ctx.id.toString(),
+      hookId: id,
+      ...record.binding !== undefined && {binding: record.binding},
+    }
+
+    // TODO(hooks): enable()/disable() race. controller.enable() is awaited RPC to the gatekeeper;
+    // a concurrent disableHook() can finish its controller.disable() first, then this enable()
+    // still lands and recreates gatekeeper-side state (e.g. a scheduler driver row + alarm).
+    // Live firings stay safe because startHook() re-checks record.enabled, but the resurrected
+    // row can keep consuming quota/alarms until cleaned up.
+    await record.controller.enable(
+        impl.ctx.exports.GatekeeperHookLoopback({props}) as unknown as
+            Fetcher<HookInitiator<RpcTarget>>,
+        {
+          workspaceId: impl.ctx.id.toString(),
+          ...(record.gadgetId !== undefined ? {gadgetId: record.gadgetId} : {}),
+        });
+
+    // Flip the record and handle the "use"-scope widening an enabled hook can cause.
+    impl.enableHookRecord(record);
+  }
 }
 
 // Disable a bound hook at its service and here, updating its action-log record to match.
@@ -965,6 +1028,8 @@ async function disableBoundHook(
     // would resurrect it as a zombie -- deleting the record must stay the authoritative kill.
     let current = impl.storage.boundHooks.get(id);
     if (!current) return;
+    // Before the action is stamped below: a hook's first time is read from it.
+    current.toggledAt = hookToggledNow(impl.storage, current);
     current.enabled = false;
     impl.storage.boundHooks.put(current);
     impl.sessionWatchers.end(`hook:${id}`);
@@ -2799,12 +2864,25 @@ class OverseerImpl implements AgentHooks {
     this.storage.activeAgents.put(record);
     let aiModel: UserAiModelRecord | undefined;
     let failure: unknown;
+    let restored = false;
     let leaveSession = () => {};
     using _resumeSession = {[Symbol.dispose]: () => leaveSession()};
     try {
+      // A chat that has not been active since the workspace was last rolled back held this turn
+      // at the instant restored: it was in the middle of it then, and going on would do again
+      // what the turn did after that, at services a rollback does not reach, under the rules of
+      // that time. Nothing the workspace stores can say so (see rolledBackAt()), and a turn it
+      // cannot be said of is not resumed either. Asked beside the model lookup, not before it.
+      let lastActive = this.storage.chatMeta.get(record.chatId)!.lastActive.getTime();
+      let asked = this.rolledBackAt();
       let userMeta = await retryOnDoReset(() => this.users.get(
           this.users.idFromString(record.initiatorUserId)).getChatContext(record.modelId), this.logger);
       aiModel = userMeta.aiModel;
+      let rolledBackAt = await asked;
+      if (rolledBackAt === undefined) {
+        throw new Error("The workspace cannot tell whether it has been rolled back.");
+      }
+      restored = !(lastActive > rolledBackAt);
       if (this.ownerId && record.initiator.type === "user" && record.initiatorUserId !== this.ownerId) {
         let user = this.users.get(this.users.idFromString(record.initiatorUserId));
         if (!await this.authorizeCollaborator(record.initiator.id, user, {requireBuild: true})) {
@@ -2835,6 +2913,14 @@ class OverseerImpl implements AgentHooks {
       return;
     }
     this.#resumeErrors.delete(record.chatId);
+
+    if (restored) {
+      this.postAgentErrorMessage(record.chatId, this.storage.chatMeta.get(record.chatId)!.activeAgent!,
+          "The agent was stopped because this workspace was restored to an earlier time, at " +
+          "which it was still working. Send a message to have it go on.", "workspace_restored");
+      finish();
+      return;
+    }
 
     if (!aiModel) {
       // The model is no longer available; we can't resume. Post an error and clear state. Clear
@@ -3843,6 +3929,8 @@ class OverseerImpl implements AgentHooks {
     }
 
     let reachesBefore = this.#gadgetReaches();
+    // Before the action is stamped below: a hook's first time is read from it.
+    current.toggledAt = hookToggledNow(this.storage, current);
     current.enabled = true;
     this.storage.boundHooks.put(current);
     stampBindHookAction(this.storage, current.actionId, true);
@@ -10139,12 +10227,14 @@ class OverseerImpl implements AgentHooks {
   //   could not be kept leaves only that undo unavailable.
   // - It must leave no hook firing that it turns off. A hook turned on since `to` is off, or
   //   gone, in what is restored, while its service would go on firing it and counting it
-  //   against its quotas, with nothing left here to turn it off by. Each is turned off first,
-  //   as a member would turn it off.
+  //   against its quotas, with nothing left here to turn it off by. Each hook that is on and
+  //   was not on at the instant (see hookOnThrough()) is turned off first, as a member would
+  //   turn it off, and turned on again should the rollback then be refused.
   // - It must bring back no grant. One revoked since the instant restored comes back unrevoked,
   //   and nothing stored here can say so, after one rollback or several. So the owner's account
   //   records the rollback where none reaches, and no grant stored before it lets content be
-  //   read (see usableAdminGrants()).
+  //   read (see usableAdminGrants()). The record is withdrawn should the rollback then be
+  //   refused: nothing was restored.
   // - The account of everyone chat state reaches or still owes a change to (the owner's, each
   //   "build" collaborator's, and whoever a removal or a narrowing has yet to reach, whom what
   //   is restored may list again) follows the chats by ids and sequences that are about to go
@@ -10170,6 +10260,8 @@ class OverseerImpl implements AgentHooks {
     // From here no hook is recorded as on (see enableHookRecord()): one turned on while the
     // others are being turned off would be missed, and left on at its service alone.
     this.#rollingBack = true;
+    // The hooks it has turned off, to turn on again should it be refused.
+    let swept: number[] = [];
     try {
       let id = this.ctx.id.toString();
       let account = (userId: string) =>
@@ -10191,18 +10283,21 @@ class OverseerImpl implements AgentHooks {
         instant = last.at.getTime();
       }
       for (let hook of Array.from(this.storage.boundHooks.list())) {
-        let action = this.storage.actions.get(hook.actionId);
-        // On at the instant only if it was last turned on by then. A time that is not known
-        // counts as since (NaN compares false): a hook left on here alone fires nothing, where
-        // one left on at its service alone cannot be turned off.
-        let turnedOnAt = action ? (action.appliedAt ?? action.createdAt).getTime() : NaN;
-        if (hook.enabled && !(turnedOnAt <= instant - ROLLBACK_MARGIN_MS)) {
+        // Left on only when it was on at the instant, whatever was done to it since: what is
+        // restored then holds it on, as its service does. One whose times do not say so counts
+        // as off then: a hook left on here alone fires nothing, where one left on at its
+        // service alone cannot be turned off.
+        if (hook.enabled && !hookOnThrough(this.storage, hook,
+            instant - ROLLBACK_MARGIN_MS, instant + ROLLBACK_MARGIN_MS)) {
           await this.disableHook(hook.id);
+          swept.push(hook.id);
         }
       }
 
       let scheduled = Promise.withResolvers<void>();
       this.ctx.blockConcurrencyWhile(async () => {
+        // Set once the owner's account has been asked to record this attempt, by its generation.
+        let recording: number | undefined;
         try {
           // Again: deleted since, or the margin from now has gone by the other bound.
           let ownerId = this.#rollbackOwner(to);
@@ -10228,19 +10323,32 @@ class OverseerImpl implements AgentHooks {
           // is. Whether it was recorded is not known unless the account says so: until then no
           // stored grant counts, and once it has, the next content read asks the account again.
           // Its call is good only for as long as it is waited for, and only for this attempt:
-          // arriving after a later rollback's, it would replace that one's record and the
-          // bookmark that undoes it.
+          // arriving after a later rollback's, it would take that one's place. The record is
+          // pending until the platform has taken the restore, and withdrawn if it does not.
           this.#rolledBackAt = Promise.resolve(Infinity);
-          let recordedAt = await boundedUserUpdate(account(ownerId).recordWorkspaceRollback(
+          recording = generation;
+          await boundedUserUpdate(account(ownerId).recordWorkspaceRollback(
               id, Date.now() + USER_UPDATE_TIMEOUT_MS, generation));
           this.#rolledBackAt = undefined;
 
           let undo = await this.ctx.storage.onNextSessionRestoreBookmark(bookmark);
-          await boundedUserUpdate(account(ownerId).keepWorkspaceRollbackUndo(id, recordedAt, undo))
+          recording = undefined;
+          await boundedUserUpdate(account(ownerId).keepWorkspaceRollbackUndo(id, generation, undo))
               .catch(error => this.logger.warn("failed to keep the bookmark that undoes a rollback", {
                 event: "admin.rollback.undo.keep.failed", error,
               }));
         } catch (err) {
+          // Nothing was restored, so what the owner's account recorded of this attempt is
+          // withdrawn: the grants it would have set aside count as they did, and the last
+          // rollback can still be undone. A record that stays, because the account does not
+          // take this either, sets them aside: the next content read asks the account.
+          if (recording !== undefined && this.ownerId) {
+            await boundedUserUpdate(account(this.ownerId).withdrawWorkspaceRollback(id, recording))
+                .catch(error => this.logger.warn("failed to withdraw a refused rollback's record", {
+                  event: "admin.rollback.withdraw.failed", error,
+                }));
+          }
+          this.#rolledBackAt = undefined;
           scheduled.reject(err);
           return;
         }
@@ -10253,8 +10361,15 @@ class OverseerImpl implements AgentHooks {
       });
       await scheduled.promise;
     } catch (err) {
-      // No restore was asked for, and the workspace goes on.
+      // No restore was asked for, and the workspace goes on as it was: the hooks turned off for
+      // the rollback are turned on again, as a member would turn them on. One that cannot be
+      // stays off, as it shows.
       this.#rollingBack = false;
+      await Promise.all(swept.map(hookId => enableBoundHook(this, hookId).catch(error => {
+        this.logger.warn("failed to turn a hook back on after a refused rollback", {
+          event: "admin.rollback.hook.enable.failed", hookId, error,
+        });
+      })));
       throw err;
     }
   }
@@ -17492,32 +17607,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 
   async enableHook(id: number): Promise<void> {
-    let record = this.impl.storage.boundHooks.get(id);
-    if (!record) throw new Error("Invalid hook ID.");
-
-    if (!record.enabled) {
-      let props: GatekeeperHookLoopbackProps = {
-        overseerId: this.impl.ctx.id.toString(),
-        hookId: id,
-        ...record.binding !== undefined && {binding: record.binding},
-      }
-
-      // TODO(hooks): enable()/disable() race. controller.enable() is awaited RPC to the gatekeeper;
-      // a concurrent disableHook() can finish its controller.disable() first, then this enable()
-      // still lands and recreates gatekeeper-side state (e.g. a scheduler driver row + alarm).
-      // Live firings stay safe because startHook() re-checks record.enabled, but the resurrected
-      // row can keep consuming quota/alarms until cleaned up.
-      await record.controller.enable(
-          this.impl.ctx.exports.GatekeeperHookLoopback({props}) as unknown as
-              Fetcher<HookInitiator<RpcTarget>>,
-          {
-            workspaceId: this.impl.ctx.id.toString(),
-            ...(record.gadgetId !== undefined ? {gadgetId: record.gadgetId} : {}),
-          });
-
-      // Flip the record and handle the "use"-scope widening an enabled hook can cause.
-      this.impl.enableHookRecord(record);
-    }
+    return enableBoundHook(this.impl, id);
   }
 
   async disableHook(id: number): Promise<void> {

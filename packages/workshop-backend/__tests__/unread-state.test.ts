@@ -2202,13 +2202,13 @@ describe("source authorization and removal", () => {
     const before = Date.now();
 
     const soon = () => Date.now() + 2_000;
-    const at = await fixture.user.recordWorkspaceRollback(fixture.workspaceId, soon(), 8);
+    await fixture.user.recordWorkspaceRollback(fixture.workspaceId, soon(), 8);
 
-    expect(at.getTime()).toBeGreaterThanOrEqual(before);
-    expect(await fixture.user.workspaceRolledBackAt(fixture.workspaceId)).toStrictEqual(at);
-    // A call from an attempt since given up on must not replace a later one's record: one that
-    // arrives after its rollback stopped waiting, or stamped no later than the record it would
-    // replace, is refused. Called on the instance, as below.
+    const at = await fixture.user.workspaceRolledBackAt(fixture.workspaceId);
+    expect(at!.getTime()).toBeGreaterThanOrEqual(before);
+    // A call from an attempt since given up on must not take a later one's place: one that
+    // arrives after its rollback stopped waiting, or stamped no later than the record held, is
+    // refused. Called on the instance, as below.
     await runInDurableObject(fixture.user, async instance => {
       await expect(instance.recordWorkspaceRollback(fixture.workspaceId, Date.now() - 1, 9))
         .rejects.toThrow("no longer waiting");
@@ -2230,30 +2230,62 @@ describe("source authorization and removal", () => {
     expect(await fixture.user.workspaceRolledBackAt(fixture.workspaceId)).toBeNull();
   });
 
-  it("keeps the bookmark that undoes a rollback on that rollback's record alone", async () => {
+  it("holds a rollback's record as pending until its restore is taken, and drops it when the rollback is refused", async () => {
     const fixture = await setup(); const {user, workspaceId} = fixture;
-    expect(await user.workspaceRollbackUndo(workspaceId)).toBeNull();
-    const first = await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
-    // Recorded, but the platform has not taken its restore yet.
-    expect(await user.workspaceRollbackUndo(workspaceId)).toBeNull();
+    const soon = () => Date.now() + 2_000;
+    const rolledBackAt = () => user.workspaceRolledBackAt(workspaceId);
+    const undo = () => user.workspaceRollbackUndo(workspaceId);
+    expect(await undo()).toBeNull();
 
-    await user.keepWorkspaceRollbackUndo(workspaceId, first, "bookmark-first");
+    // Recorded, and counted from then on: the restore may follow at any moment. It is not
+    // one that can be undone until the platform has taken the restore.
+    await user.recordWorkspaceRollback(workspaceId, soon(), 8);
+    const first = await rolledBackAt();
+    expect(first).toBeInstanceOf(Date);
+    expect(await undo()).toBeNull();
+    // A bookmark for another attempt keeps nothing.
+    await user.keepWorkspaceRollbackUndo(workspaceId, 7, "bookmark-other");
+    expect(await undo()).toBeNull();
+    await user.keepWorkspaceRollbackUndo(workspaceId, 8, "bookmark-first");
+    expect(await undo()).toStrictEqual({at: first, bookmark: "bookmark-first"});
+    expect(await rolledBackAt()).toStrictEqual(first);
 
-    expect(await user.workspaceRollbackUndo(workspaceId)).toStrictEqual({at: first, bookmark: "bookmark-first"});
-    expect(await user.workspaceRolledBackAt(workspaceId)).toStrictEqual(first);
-    // The next rollback's record replaces it, and a bookmark that arrives late for the first is
-    // not kept as the second's.
-    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(first.getTime()));
-    const second = await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 9);
-    expect(second.getTime()).toBeGreaterThan(first.getTime());
-    expect(await user.workspaceRollbackUndo(workspaceId)).toBeNull();
-    await user.keepWorkspaceRollbackUndo(workspaceId, first, "bookmark-first");
-    expect(await user.workspaceRollbackUndo(workspaceId)).toBeNull();
-    await user.keepWorkspaceRollbackUndo(workspaceId, second, "bookmark-second");
-    expect(await user.workspaceRollbackUndo(workspaceId)).toStrictEqual({at: second, bookmark: "bookmark-second"});
+    // The next attempt's record counts while it is pending, and the last rollback is not
+    // offered to be undone: the next may have happened.
+    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(first!.getTime()));
+    await user.recordWorkspaceRollback(workspaceId, soon(), 9);
+    const second = await rolledBackAt();
+    expect(second!.getTime()).toBeGreaterThan(first!.getTime());
+    expect(await undo()).toBeNull();
+    // Refused: withdrawn, the last rollback's record stands as it did, with its bookmark.
+    await user.withdrawWorkspaceRollback(workspaceId, 8);
+    expect(await rolledBackAt()).toStrictEqual(second);
+    await user.withdrawWorkspaceRollback(workspaceId, 9);
+    expect(await rolledBackAt()).toStrictEqual(first);
+    expect(await undo()).toStrictEqual({at: first, bookmark: "bookmark-first"});
+    // Withdrawn twice, or after its restore was taken, it changes nothing.
+    await user.withdrawWorkspaceRollback(workspaceId, 9);
+    await user.withdrawWorkspaceRollback(workspaceId, 8);
+    expect(await undo()).toStrictEqual({at: first, bookmark: "bookmark-first"});
+
+    // One that runs takes the last one's place.
+    await user.recordWorkspaceRollback(workspaceId, soon(), 10);
+    const third = await rolledBackAt();
+    await user.keepWorkspaceRollbackUndo(workspaceId, 10, "bookmark-third");
+    expect(await undo()).toStrictEqual({at: third, bookmark: "bookmark-third"});
     // It goes with the workspace's listing.
     await user.workspaceRemoved(workspaceId);
-    expect(await user.workspaceRollbackUndo(workspaceId)).toBeNull();
+    expect([await undo(), await rolledBackAt()]).toStrictEqual([null, null]);
+  });
+
+  it("drops the record of a first rollback that is refused", async () => {
+    const fixture = await setup(); const {user, workspaceId} = fixture;
+    await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
+    await user.withdrawWorkspaceRollback(workspaceId, 8);
+    expect(await user.workspaceRolledBackAt(workspaceId)).toBeNull();
+    // The attempt after it is taken.
+    await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 9);
+    expect(await user.workspaceRolledBackAt(workspaceId)).toBeInstanceOf(Date);
   });
 
   it.each(["thread", "workspace", "all"] as const)("does not carry a %s read into a new workspace admission", async action => {

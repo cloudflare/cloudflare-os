@@ -945,9 +945,14 @@ restore:
 - **It leaves no hook firing that it turns off.** A hook turned on since `to` is off, or gone, in
   what is restored, while its service would go on firing it and counting it against its quotas
   (a recurring task keeps its schedule), with nothing left in the workspace to turn it off by.
-  Each hook that is on and was last turned on later than ten minutes before `to` is turned off
-  first, as a member would turn it off (`disableHook()`), and the rollback is refused while one
-  cannot be. From the moment it begins, no hook is recorded as on (`enableHookRecord()`, which
+  Whether a hook was on at `to` is not what it is now: one turned off and on again since was,
+  and is on in what is restored. So a hook keeps the times it was turned on and off
+  (`BoundHookRecord.toggledAt`, for the 30 days the platform keeps; one from before they were
+  kept has only when it last changed). Each hook that is on now, and that those times do not
+  show to have been on throughout the ten minutes either side of `to`, is turned off first, as
+  a member would turn it off (`disableHook()`), and the rollback is refused while one cannot
+  be. The others are left on: what is restored holds them on, as their services do. From the
+  moment it begins, no hook is recorded as on (`enableHookRecord()`, which
   turns it off again at its service): one turned on meanwhile would be missed. That lasts until
   the restart, or until the rollback is refused. One rollback runs at a time: a second, made
   while the first is under way, is refused once recorded, so that only the rollback that
@@ -968,9 +973,10 @@ restore:
   once it is, and it is refused while the owner's account does not record it. The record
   replaces the last rollback's, with the bookmark that undoes it, so its call carries the time
   the rollback waits until and the generation of the attempt: the account refuses one that
-  arrives later, or after a later attempt's record. Whether the
-  account kept a record it did not confirm is not known, so until the instance ends no stored
-  grant counts.
+  arrives later, or after a later attempt's record. The record is pending until the platform
+  has taken the restore: it counts from the moment it is made, since the restore may follow at
+  once, and takes the last rollback's place when the bookmark that undoes it is kept
+  (`keepWorkspaceRollbackUndo()`).
 - **Accounts drop what they hold of the workspace's chats**
   (`UserDurableObject.forgetWorkspaceUnread()`), for everyone chat state reaches or is still
   owed a change: the owner, every collaborator who can edit, and anyone a removal or a narrowing
@@ -1010,10 +1016,15 @@ everything else since `to`.
 
 - **What an action did at a service stays done**, and its record goes back: an action that was
   pending at `to` and applied since is pending again, and approving it again applies it again.
-- **A turn an agent was in the middle of at `to` resumes** as the restored workspace starts, as
-  after any restart, under the mode and the auto-approval rules in force then, and may repeat
-  what the turn did after `to`. Nothing tells the restored workspace to stop it, and a
-  `stopAgent` sent after the rollback arrives once it has resumed.
+- **A turn an agent was in the middle of at `to` is stopped, not resumed.** What is restored
+  holds it as under way, and a workspace resumes such a turn when it starts, as after any
+  restart. Going on would do again what the turn did after `to`, at services no rollback
+  reaches, under the mode and the auto-approval rules in force then. So before a turn is
+  resumed the workspace asks when it was last rolled back (`rolledBackAt()`, beside the model
+  lookup the resume makes anyway), and a turn whose chat has not been active since then is
+  ended instead, with an error its chat shows (code `workspace_restored`): a member's retry
+  runs it again. A turn that waited on a decision at `to` ends the same way when the decision
+  is made. While the owner's account cannot say, no turn is resumed.
 - **What the owner's account lists of the workspace** (its title, outputs, hooks, what needs
   attention, unpublished changes and last activity) keeps its newer value until that part next
   changes: the owner is sent the whole listing once, the first time they open the workspace, and
@@ -1080,18 +1091,37 @@ the bookmark's age first: one recorded within ten minutes of 30 days ago, or ear
 refused before anything is changed. A workspace whose
 owner's account holds no bookmark is refused the same way, once recorded: one never rolled back, one rolled
 back before bookmarks were kept, or one whose bookmark the account did not take. A rollback
-that began and was then refused after its record also leaves none, since its record replaced
-the last one's. What is left then is a rollback to a time before the one to undo, more than
-ten minutes before it, which restores what the workspace held about then.
+that began and was then refused leaves the last one's bookmark in place, once its own record
+is withdrawn. What is left without a bookmark is a rollback to a time before the one to undo,
+more than ten minutes before it, which restores what the workspace held about then.
+
+### When one is refused
+
+A rollback can be refused after it has begun: a hook that cannot be turned off, an account
+that does not answer in two seconds, the platform refusing the restore. Nothing was restored,
+so it puts back what it changed on the way, as far as that can be put back:
+
+- **The hooks it turned off are turned on again**, as a member would turn them on
+  (`enableBoundHook()`). One whose service does not take it stays off, as the workspace shows,
+  and is logged.
+- **The owner's account's record of it is withdrawn** (`withdrawWorkspaceRollback()`), so the
+  grants it would have set aside count as they did, and the last rollback can still be undone.
+  If the account does not take that either, the record stays pending: no grant from before it
+  counts, and no rollback is offered to be undone, until another rollback is recorded.
+- **What an account dropped of the workspace's chats stays dropped.** An account that took the
+  reset before another refused it has lost its read positions and mutes for the workspace:
+  what was unread reads as read, and each chat is tracked afresh from its next message.
 
 **Where it cannot run.** A local runtime (`pnpm dev-server`, the tests) keeps no history, so the
 platform call is refused there, once recorded, and nothing changes. A deleted workspace cannot be
 rolled back: no write reaches one (`workspaceNotFound`).
 
-The restored workspace cannot yet be told that it was restored. The runtime's
+Nothing in what is restored says that it was restored: the workspace learns it only by asking
+its owner's account, which it does where it must (before a stored grant lets content be read,
+before a queued write is made, before a turn is resumed) and not at every start. The runtime's
 `onNextSessionRestore()` takes key-value pairs to write after a restore, before the object
-starts, which would let the workspace stop the turns it finds, send each account the whole
-listing again and register its hooks again; it is experimental.
+starts, which would let the workspace send each account the whole listing again and register
+again the hooks it holds as on; it is experimental.
 
 ### Who sees a write in the workspace
 
@@ -1852,7 +1882,9 @@ Writes add these, in the same directory:
   account told to forget, the restore asked for, the bookmark that undoes it kept, the
   restart), its bounds with the ten minutes' margin, one rollback at a time, every account
   waited for before a refusal, the generation its reset and its record carry, an undo by the
-  kept bookmark and none by one the platform no longer keeps, a queued write refused when it
+  kept bookmark and none by one the platform no longer keeps, a hook left on when its times
+  show it on at the instant, the hooks turned back on and the record withdrawn when it is
+  refused, a queued write refused when it
   was asked for before the workspace was last restored, a super admin's alone and never the
   admin connection's, and a call sent mid-rollback that is delivered only after the restart,
   with the platform's calls replaced: a local runtime keeps no history, so no test restores a
@@ -1862,8 +1894,10 @@ Writes add these, in the same directory:
   that tracks a deleted chat afresh once it has forgotten the workspace's chats, forgets nothing
   past the rollback's deadline, commits nothing from a delivery in flight and takes no chat
   state sent before the reset, and one that records a rollback of a workspace it owns alone,
-  refuses a record that is late or of an earlier attempt, and keeps the bookmark that undoes
-  it on that record; `overseer-hooks.test.ts`, an initiator
+  refuses a record that is late or of an earlier attempt, holds the record as pending until
+  its restore is taken, and drops it when the rollback is refused;
+  `durable-decision-resume.test.ts`, a turn stopped rather than resumed when its chat has not
+  been active since the workspace was rolled back; `overseer-hooks.test.ts`, an initiator
   refused a hook that has taken its hook's id; `handle-identity.test.ts`, the identity an id is
   given, the handles to a gadget, a connection and an agent that are refused once the id is
   given out again, a handle with no identity that reaches only what has none, and a binding
