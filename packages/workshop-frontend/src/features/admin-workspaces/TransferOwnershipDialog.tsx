@@ -107,8 +107,8 @@ export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, inel
                 <span className="block font-mono text-xs text-kumo-subtle break-all">{workspace.id}</span>
                 {ineligible.has(workspace.id) && (
                   <span className="block text-sm text-kumo-danger break-words">
-                    A request is now waiting on this workspace, or it has changed hands, so it
-                    can&rsquo;t be transferred.
+                    A request is now waiting on this workspace, or it has changed hands or is no
+                    longer listed, so it can&rsquo;t be transferred.
                   </span>
                 )}
                 {heldFor[workspace.id] !== undefined && (

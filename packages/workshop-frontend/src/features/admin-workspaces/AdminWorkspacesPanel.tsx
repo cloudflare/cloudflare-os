@@ -793,10 +793,11 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
           }))}
           unconfirmed={!requestsReady || !listed}
           // One a request came to wait on, or that changed hands, here or as the directory now
-          // lists it, since the dialog opened.
+          // lists it, since the dialog opened: under another owner, or no longer at all, as one
+          // an owner filter leaves out once it is someone else's.
           ineligible={new Set(asking.filter((workspace) =>
             requestsOf(workspace, requests).waiting !== undefined || movedTo(workspace) !== undefined ||
-            shown.some((row) => row.id === workspace.id && row.owner.id !== workspace.owner.id))
+            (listed && !shown.some((row) => row.id === workspace.id && row.owner.id === workspace.owner.id)))
             .map((workspace) => workspace.id))}
           changed={changed}
           superAdmin={superAdmin}

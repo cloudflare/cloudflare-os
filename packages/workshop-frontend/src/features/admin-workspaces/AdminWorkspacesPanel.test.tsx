@@ -945,6 +945,23 @@ describe('AdminWorkspacesPanel', () => {
     expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
   })
 
+  it('asks for none of a batch once one of them is no longer among the workspaces listed', async () => {
+    const admin = fakeAdmin([LAUNCH, STANDUP])
+    await render(admin)
+    await click(checkbox('Select every workspace shown'))
+    await click(button('Transfer 2 selected'))
+    // Standup notes changed hands elsewhere, so the owner filter leaves it out of the next listing.
+    admin.listWorkspaces.mockResolvedValue({ workspaces: [LAUNCH] })
+    await click(button('Refresh'))
+
+    const dialog = document.body.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain('One of these workspaces can no longer be transferred')
+    await type(field('New owner'), 'bob@example.test')
+    await type(field<HTMLTextAreaElement>('Reason'), 'Its owner moved teams')
+    await act(async () => { dialog?.querySelector('form')?.requestSubmit() })
+    expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
+  })
+
   it('lets any admin deny a pending transfer', async () => {
     const admin = await render(
       fakeAdmin([LAUNCH], [transferRequest()]), { userId: 'dave@example.test', superAdmin: false })
