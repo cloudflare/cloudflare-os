@@ -6,7 +6,7 @@
 
 import { createTypedStorage, collection } from "@gadgets/typed-storage";
 import type {
-  AdminAccessGrant, AiChatAuthorInfo, AiModelConfig, BlueprintMetadata, BlueprintOutput, BlueprintUnpublishedChanges, BoundHookInfo,
+  AdminAccessGrant, AiChatAuthorInfo, AiModelConfig, BlueprintMetadata, BlueprintOutput, BlueprintUnpublishedChanges, BoundHookInfo, GadgetLook,
   WorkspaceMetadata, WorkpieceId, UserNotification, ChatTimelineHead, WorkspaceSummary, UserPreferences,
 } from "@gadgets/workshop-shared/api";
 import { chatKey } from "./overseer-storage.js";
@@ -237,11 +237,25 @@ export type WorkspaceOutputEntry = {
 
   /** The format the gadget was built as, if it was instantiated from a blueprint declaring one. */
   output?: BlueprintOutput;
+
+  /** How to draw the gadget's icon, if its creator guessed (GadgetSummary.look). */
+  look?: GadgetLook;
 };
 
 type OutputRecord = WorkspaceOutputEntry & {
   // The workspace containing this output (an Overseer DO id).
   workspaceId: string;
+};
+
+/**
+ * Exponentially decayed visit frequency for one workspace or library output, keyed by
+ * `visitTargetKey()` in `UserStorage.visitScores` (see `src/frecency.ts`).
+ */
+export type VisitScoreEntry = {
+  /** Decayed visit count as of `updatedAt`. */
+  score: number;
+  /** Epoch ms when `score` was last updated. */
+  updatedAt: number;
 };
 
 /**
@@ -374,6 +388,9 @@ export function makeUserStorage(storage: DurableObjectStorage) {
 
       // What the user last chose in the app (see AuthenticatedApi.subscribeToPreferences()).
       preferences: <UserPreferences>{},
+
+      // Exponentially decayed visit scores per workspace/output (see src/frecency.ts).
+      visitScores: <Record<string, VisitScoreEntry>>{},
 
       // Per-user free-tier daily LLM-call counter (only used when ENABLE_CLOUDFLARE_LIMITS is on).
       // Stores the current UTC day and the calls made that day; a stale `day` implicitly resets the

@@ -206,6 +206,16 @@ describe("extractThoughtSummary", () => {
     const emptyLabels = `${"[](".repeat(10_000)}end)`;
     expect(extractThoughtSummary(emptyLabels)).not.toBeNull();
   });
+
+  it("preserves literal underscores and tildes in code spans, identifiers, and paths", () => {
+    expect(extractThoughtSummary("**Check `get_user` in `~/src`**")).toBe("Check get_user in ~/src");
+    expect(extractThoughtSummary("Inspecting get_user_profile and ~/src/config.ts.")).toBe(
+      "Inspecting get_user_profile and ~/src/config.ts",
+    );
+    expect(extractThoughtSummary("Checking *italic* and _emphasized_ labels.")).toBe(
+      "Checking italic and emphasized labels",
+    );
+  });
 });
 
 describe("describeExecuteCodeClassic & describeObservationLabel", () => {
@@ -429,84 +439,6 @@ describe("buildChatDisplayEntries activity grouping & rollups", () => {
     });
   });
 
-  it("rolls up settled turns with 3+ work groups above the final response", () => {
-    const messages: AiChatMessage[] = [
-      msg(0, { author: USER, message: "Do a full refactor" }),
-      msg(1, { toolCalls: [readCall("c1", "src/a.ts")] }),
-      msg(2, { message: "Checked a.ts, moving to b.ts." }),
-      msg(3, { toolCalls: [editCall("c2", "src/b.ts")] }),
-      msg(4, { message: "Updated b.ts, now verifying." }),
-      msg(5, { toolCalls: [execCall("c3", "// Verify dashboard\nexport default async () => {}")] }),
-      msg(6, { message: "Refactor complete." }),
-    ];
-
-    const entries = buildChatDisplayEntries(messages, new Map());
-    expect(entries.map((e) => e.type)).toEqual(["message", "turnRollup", "message"]);
-    expect(entries[1]).toMatchObject({
-      type: "turnRollup",
-      firstSequence: 1,
-      lastMessageSequence: 5,
-      summary: {
-        workCount: 3,
-        title: "Updated b.ts, verify dashboard",
-      },
-    });
-  });
-
-  it("keeps the newest active work block outside the rollup while live (even when a singleton)", () => {
-    const messages: AiChatMessage[] = [
-      msg(0, { author: USER, message: "Long run" }),
-      msg(1, { toolCalls: [readCall("c1", "src/a.ts")] }),
-      msg(2, { message: "Step 1 done." }),
-      msg(3, { toolCalls: [readCall("c2", "src/b.ts")] }),
-      msg(4, { message: "Step 2 done." }),
-      msg(5, { toolCalls: [readCall("c3", "src/c.ts")] }),
-      msg(6, { message: "Step 3 done." }),
-      msg(7, { toolCalls: [editCall("c4", "src/d.ts")] }),
-    ];
-
-    const entries = buildChatDisplayEntries(messages, new Map(), [], undefined, {
-      isAgentActive: true,
-    });
-    expect(entries.map((e) => e.type)).toEqual(["message", "turnRollup", "workRun"]);
-    expect(entries[2]).toMatchObject({
-      type: "workRun",
-      workSummary: { title: "Edited src/d.ts" },
-    });
-  });
-
-  it("never rolls up messages containing valid standalone inline-html views", () => {
-    const messages: AiChatMessage[] = [
-      msg(0, { author: USER, message: "Build charts" }),
-      msg(1, { toolCalls: [readCall("c1", "src/a.ts")] }),
-      msg(2, {
-        message: "Here is the chart:\n\n<inline-html>\n<title>Spending</title>\n<div>ok</div>\n</inline-html>",
-      }),
-      msg(3, { toolCalls: [readCall("c2", "src/b.ts")] }),
-      msg(4, { message: "Adjusting data." }),
-      msg(5, { toolCalls: [editCall("c3", "src/b.ts")] }),
-      msg(6, { message: "Done." }),
-    ];
-
-    const entries = buildChatDisplayEntries(messages, new Map());
-    expect(entries.some((e) => e.type === "turnRollup")).toBe(false);
-  });
-
-  it("never rolls up steered user messages", () => {
-    const messages: AiChatMessage[] = [
-      msg(0, { author: USER, message: "Build charts" }),
-      msg(1, { toolCalls: [readCall("c1", "src/a.ts")] }),
-      msg(2, { author: USER, message: "Make it blue", steered: true }),
-      msg(3, { toolCalls: [readCall("c2", "src/b.ts")] }),
-      msg(4, { message: "Mid-turn update." }),
-      msg(5, { toolCalls: [editCall("c3", "src/b.ts")] }),
-      msg(6, { message: "Done." }),
-    ];
-
-    const entries = buildChatDisplayEntries(messages, new Map());
-    expect(entries.some((e) => e.type === "turnRollup")).toBe(false);
-  });
-
   it("stops work grouping at compaction boundaries and model changes", () => {
     const otherAgent: AiChatAuthorInfo = { type: "agent", id: "gpt-6", name: "GPT" };
     const messages: AiChatMessage[] = [
@@ -531,113 +463,6 @@ describe("buildChatDisplayEntries activity grouping & rollups", () => {
     ]);
   });
 
-  it("keeps final prose outside rollup even when that message also invokes a tool", () => {
-    const messages: AiChatMessage[] = [
-      msg(0, { author: USER, message: "Connect GitHub and update" }),
-      msg(1, { toolCalls: [readCall("c1", "src/a.ts")] }),
-      msg(2, { message: "Checked a.ts." }),
-      msg(3, { toolCalls: [readCall("c2", "src/b.ts")] }),
-      msg(4, { message: "Checked b.ts." }),
-      msg(5, { toolCalls: [editCall("c3", "src/b.ts")] }),
-      msg(6, {
-        message: "Please connect your GitHub account so I can finish.",
-        toolCalls: [{
-          toolCallId: "rc1",
-          toolName: "requestConnection",
-          input: { vendorId: "github", reason: "Read repository pull requests" },
-        }],
-      }),
-    ];
-
-    const entries = buildChatDisplayEntries(messages, new Map());
-    expect(entries.map((e) => e.type)).toEqual(["message", "turnRollup", "message"]);
-    expect(entries[2]).toMatchObject({
-      type: "message",
-      message: { message: "Please connect your GitHub account so I can finish." },
-    });
-  });
-
-  it("keeps an approval explanation outside the rollup when a separate tool-only step follows it", () => {
-    const messages: AiChatMessage[] = [
-      msg(0, { author: USER, message: "Update config and post comment" }),
-      msg(1, { toolCalls: [readCall("c1", "src/a.ts")] }),
-      msg(2, { message: "Part 1" }),
-      msg(3, { toolCalls: [editCall("c2", "src/a.ts")] }),
-      msg(4, { message: "Part 2" }),
-      msg(5, { toolCalls: [editCall("c3", "src/b.ts")] }),
-      msg(6, { message: "I am ready to post the review comment; please approve." }),
-      msg(7, { toolCalls: [execCall("c4", "// Post PR comment\nexport default async () => {}")] }),
-      approvalActionMsg(8, "Post PR comment"),
-    ];
-
-    const entries = buildChatDisplayEntries(messages, new Map());
-    expect(entries.map((e) => e.type)).toEqual([
-      "message",
-      "turnRollup",
-      "message",
-      "workRun",
-      "message",
-    ]);
-    expect(entries[2]).toMatchObject({
-      type: "message",
-      message: { sequence: 6, message: "I am ready to post the review comment; please approve." },
-    });
-  });
-
-  it("rolls up settled turns with 3+ work groups when no prose was emitted at all", () => {
-    const messages: AiChatMessage[] = [
-      msg(0, { author: USER, message: "Apply edits" }),
-      msg(1, { toolCalls: [readCall("c1", "src/a.ts")] }),
-      msg(2, { reasoning: "Step 1 done." }),
-      msg(3, { toolCalls: [editCall("c2", "src/a.ts")] }),
-      msg(4, { reasoning: "Step 2 done." }),
-      msg(5, { toolCalls: [editCall("c3", "src/b.ts")] }),
-    ];
-
-    const entries = buildChatDisplayEntries(messages, new Map());
-    expect(entries.map((e) => e.type)).toEqual(["message", "turnRollup"]);
-    expect(entries[1]).toMatchObject({
-      type: "turnRollup",
-      lastMessageSequence: 5,
-      summary: { title: "Updated a.ts and b.ts, read a.ts" },
-    });
-  });
-
-  it("keeps a 3rd trailing workRun outside rollup when live provisional calls extend it", () => {
-    const messages: AiChatMessage[] = [
-      msg(0, { author: USER, message: "Long run" }),
-      msg(1, { toolCalls: [readCall("c1", "src/a.ts")] }),
-      msg(2, { message: "Step 1 done." }),
-      msg(3, { toolCalls: [readCall("c2", "src/b.ts")] }),
-      msg(4, { message: "Step 2 done." }),
-      msg(5, { toolCalls: [readCall("c3", "src/c.ts")] }),
-    ];
-
-    const extending = buildChatDisplayEntries(messages, new Map(), [], undefined, {
-      isAgentActive: true,
-      hasLiveWorkAfter: true,
-    });
-    // Only 2 earlier work groups precede the 3rd trailing workRun, so nothing collapses/reopens.
-    expect(extending.map((e) => e.type)).toEqual([
-      "message",
-      "workRun",
-      "message",
-      "workRun",
-      "message",
-      "workRun",
-    ]);
-
-    // Once mid-turn prose separates the 3rd workRun from a new 4th live call, all 3 earlier groups roll up.
-    const startingFourth = buildChatDisplayEntries(
-      [...messages, msg(6, { message: "Step 3 done." })],
-      new Map(),
-      [],
-      undefined,
-      { isAgentActive: true, hasLiveWorkAfter: true },
-    );
-    expect(startingFourth.map((e) => e.type)).toEqual(["message", "turnRollup"]);
-  });
-
   it("keeps gadget-initiated observations outside agent work runs so they cannot swallow the final answer", () => {
     const messages: AiChatMessage[] = [
       msg(0, { author: USER, message: "Build a widget" }),
@@ -648,7 +473,6 @@ describe("buildChatDisplayEntries activity grouping & rollups", () => {
     ];
 
     const entries = buildChatDisplayEntries(messages, new Map());
-    expect(entries.some((e) => e.type === "turnRollup")).toBe(false);
     expect(entries.map((e) => e.type)).toEqual([
       "message",
       "message",
@@ -659,50 +483,6 @@ describe("buildChatDisplayEntries activity grouping & rollups", () => {
     expect(entries[3]).toMatchObject({
       type: "message",
       message: { sequence: 3, message: "Your widget is ready." },
-    });
-  });
-
-  it("keeps a 3rd trailing prose+tool message outside rollup when live provisional calls extend it", () => {
-    const messages: AiChatMessage[] = [
-      msg(0, { author: USER, message: "Long run" }),
-      msg(1, { message: "Step 1.", toolCalls: [readCall("c1", "src/a.ts")] }),
-      msg(2, { message: "Step 2.", toolCalls: [readCall("c2", "src/b.ts")] }),
-      msg(3, { message: "Step 3.", toolCalls: [readCall("c3", "src/c.ts")] }),
-    ];
-
-    const extending = buildChatDisplayEntries(messages, new Map(), [], undefined, {
-      isAgentActive: true,
-      hasLiveWorkAfter: true,
-    });
-    expect(extending.map((e) => e.type)).toEqual(["message", "message", "message", "message"]);
-  });
-
-  it("keeps the last visible reply outside a rollup even when followed by a reasoning-only record", () => {
-    const messages: AiChatMessage[] = [
-      msg(0, { author: USER, message: "Ship the dashboard" }),
-      msg(1, { message: "Reading config.", toolCalls: [readCall("c1", "src/a.ts")] }),
-      msg(2, { message: "Editing config.", toolCalls: [editCall("c2", "src/a.ts")] }),
-      msg(3, { message: "Editing layout.", toolCalls: [editCall("c3", "src/b.ts")] }),
-      msg(4, {
-        message: "Please connect GitHub to finish verification.",
-        toolCalls: [{
-          toolCallId: "rc1",
-          toolName: "requestConnection",
-          input: { vendorId: "github", reason: "Verify pull requests" },
-        }],
-      }),
-      msg(5, { reasoning: "Waiting on user connection." }),
-    ];
-
-    const entries = buildChatDisplayEntries(messages, new Map());
-    expect(entries.map((e) => e.type)).toEqual(["message", "turnRollup", "message", "message"]);
-    expect(entries[2]).toMatchObject({
-      type: "message",
-      message: { sequence: 4, message: "Please connect GitHub to finish verification." },
-    });
-    expect(entries[3]).toMatchObject({
-      type: "message",
-      message: { sequence: 5, reasoning: "Waiting on user connection." },
     });
   });
 

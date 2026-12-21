@@ -37,6 +37,16 @@
   --color-workspace-pink: oklch(60% 0.2 355);
   --color-workspace-ink: #fff;
 
+  /* The same colours as a line, which a gadget's glyph is drawn in (`GadgetIcon`). A line is thin,
+     so each is deeper than the solid on light and lighter on dark, to read on `kumo-base`. */
+  --color-gadget-red: light-dark(oklch(55% 0.2 25), oklch(72% 0.16 25));
+  --color-gadget-orange: light-dark(oklch(57% 0.16 48), oklch(75% 0.15 55));
+  --color-gadget-green: light-dark(oklch(52% 0.14 150), oklch(74% 0.15 150));
+  --color-gadget-teal: light-dark(oklch(52% 0.09 205), oklch(74% 0.1 205));
+  --color-gadget-blue: light-dark(oklch(54% 0.18 258), oklch(72% 0.14 258));
+  --color-gadget-purple: light-dark(oklch(53% 0.2 295), oklch(72% 0.15 295));
+  --color-gadget-pink: light-dark(oklch(56% 0.2 355), oklch(73% 0.16 355));
+
   /* Code, as the editor shows it (`codeEditorTheme`): mostly the text colour, so a file reads as
      writing, with a few quiet hues for what tells its shape apart. Keywords lean to the brand's
      orange; each hue is the same in both themes, darker on light and lighter on dark, at a
@@ -58,4 +68,19 @@
   --color-code-removed: light-dark(oklch(60% 0.2 25 / 0.08), oklch(66% 0.2 25 / 0.12));
   --color-code-removed-text: light-dark(oklch(60% 0.2 25 / 0.22), oklch(66% 0.2 25 / 0.28));
   --color-code-removed-mark: light-dark(oklch(60% 0.2 25), oklch(68% 0.19 25));
+
+  /* Prismatic glass refraction tokens (Library's Explore button): a clear specular glass body with
+     delicate chromatic light dispersion along its bevel and subtle caustics in both themes. */
+  --prism-glass-top: light-dark(rgb(255 255 255 / 0.94), rgb(255 255 255 / 0.11));
+  --prism-glass-mid: light-dark(rgb(249 250 253 / 0.78), rgb(22 24 30 / 0.72));
+  --prism-glass-bot: light-dark(rgb(255 255 255 / 0.88), rgb(255 255 255 / 0.07));
+  --prism-edge: light-dark(rgb(15 23 42 / 0.1), rgb(255 255 255 / 0.18));
+  --prism-specular: light-dark(rgb(255 255 255 / 0.95), rgb(255 255 255 / 0.42));
+  --prism-specular-soft: light-dark(rgb(255 255 255 / 0.55), rgb(255 255 255 / 0.12));
+  --prism-cyan: light-dark(oklch(74% 0.12 215), oklch(78% 0.12 210));
+  --prism-violet: light-dark(oklch(70% 0.13 285), oklch(75% 0.13 285));
+  --prism-magenta: light-dark(oklch(73% 0.13 340), oklch(77% 0.13 340));
+  --prism-amber: light-dark(oklch(82% 0.11 78), oklch(83% 0.11 78));
+  --prism-mint: light-dark(oklch(78% 0.1 168), oklch(80% 0.11 168));
+  --prism-shadow-ambient: light-dark(rgb(15 23 42 / 0.06), rgb(0 0 0 / 0.36));
 }

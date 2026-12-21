@@ -222,12 +222,12 @@ describe('toChatFeed', () => {
       const steps = [user('go'), agent({ toolCalls: [read('a.ts'), read('b.ts')] }), agent({ toolCalls: [run()] })]
       const working = feed(...steps)
       expect(kinds(working)).toEqual(['user'])
-      expect(working.work.map(({ label }) => label)).toEqual(['Read a.ts', 'Read b.ts', 'Ran code'])
+      expect(working.work.map((step) => (step.type === 'thinking' ? step.text : step.label))).toEqual(['Read a.ts', 'Read b.ts', 'Ran code'])
 
       // What it says next leaves those steps behind; what it does as it says it starts the next lot.
       const spoke = feed(...steps, agent({ text: 'Found it', toolCalls: [edit('a.ts')] }))
       expect(kinds(spoke)).toEqual(['user', 'assistant'])
-      expect(spoke.work.map(({ label }) => label)).toEqual(['Edited a.ts'])
+      expect(spoke.work.map((step) => (step.type === 'thinking' ? step.text : step.label))).toEqual(['Edited a.ts'])
       expect(feed(...steps, agent({ text: 'Done' })).work).toEqual([])
     })
 
@@ -257,13 +257,13 @@ describe('toChatFeed', () => {
     it('starts over with the next prompt, but not with a message that steers the turn', () => {
       const turn = [user('go'), agent({ toolCalls: [read('a.ts')] })]
       expect(feed(...turn, user('and now?')).work).toEqual([])
-      expect(feed(...turn, user('shorter', { steered: true })).work.map(({ label }) => label)).toEqual(['Read a.ts'])
+      expect(feed(...turn, user('shorter', { steered: true })).work.map((step) => (step.type === 'thinking' ? step.text : step.label))).toEqual(['Read a.ts'])
     })
 
     it('lists what the agent read through a tool as steps, between the calls that read it', () => {
       const result = feed(agent({ toolCalls: [run()] }), observation({ title: 'PLAT-1' }), observation({ title: 'PLAT-2' }), agent({ toolCalls: [run()] }))
       expect(kinds(result)).toEqual([])
-      expect(result.work.map(({ type, label }) => [type, label])).toEqual([
+      expect(result.work.map((step) => [step.type, step.type === 'thinking' ? step.text : step.label])).toEqual([
         ['call', 'Ran code'], ['observation', 'Read PLAT-1'], ['observation', 'Read PLAT-2'], ['call', 'Ran code'],
       ])
     })
@@ -314,6 +314,15 @@ describe('toChatFeed', () => {
       expect(kinds(result)).toEqual(['user', 'assistant', 'assistant', 'assistant', 'output', 'hook', 'user', 'assistant'])
     })
 
+    it('carries the icon the agent asked for with what it made, when it asked for one', () => {
+      const made = call('createGadget', { title: 'Budget', bindingName: 'BUDGET', icon: 'wallet' }, { output: { gadgetId: 2 } })
+      const result = feed(user('make them'), agent({ toolCalls: [made, createGadget(1)] }), agent({ text: 'Done' }), user('thanks'))
+      expect(result.items.filter(({ kind }) => kind === 'output')).toMatchObject([
+        { workpieceId: 2, look: { icon: 'wallet' } },
+        { workpieceId: 1, look: undefined },
+      ])
+    })
+
     it('keeps the open turn’s artefacts apart, to go under whatever is still streaming', () => {
       const result = feed(user('make a report'), agent({ text: 'Creating it', toolCalls: [createGadget(1)] }), agent({ toolCalls: [edit('report.md')] }))
       expect(result.items.map(({ kind }) => kind)).toEqual(['user', 'assistant'])
@@ -336,7 +345,13 @@ describe('toChatFeed', () => {
       const failed = call('createGadget', { title: 'Broken', bindingName: 'X' }, { error: 'Name taken' })
       const result = feed(agent({ toolCalls: [createGadget(1), failed] }))
       expect(result.pinned).toMatchObject([{ kind: 'output', workpieceId: 1 }])
-      expect(result.work.map(({ label }) => label)).toEqual(['Created gadget Broken'])
+      expect(result.work.map((step) => (step.type === 'thinking' ? step.text : step.label))).toEqual(['Created gadget Broken'])
+    })
+
+    it('keeps reasoning from a creation-only step so what was shown live stays in history', () => {
+      const result = feed(agent({ reasoning: 'Make a Q3 review doc.', toolCalls: [createGadget(1)] }), agent({ text: 'Created it.' }))
+      expect(result.pinned).toMatchObject([{ kind: 'output', workpieceId: 1 }])
+      expect(only(result, 'assistant')[0].trace).toMatchObject([{ type: 'thinking', text: 'Make a Q3 review doc.' }])
     })
 
     it('marks a created gadget as a draft until its changes are accepted', () => {
@@ -798,7 +813,7 @@ describe('toChatFeed', () => {
       expect(namedReplies[1]).toBe(replies[1])
     })
 
-    it('groups thought + single tool call into one collapsible phase and rolls up 3+ settled work phases into one TurnRollupItem', () => {
+    it('groups thought + single tool call into one collapsible phase while keeping all interim replies visible', () => {
       const messages = history([
         user('Update the dashboard'),
         agent({ toolCalls: [read('src/schema.ts')] }),
@@ -813,107 +828,22 @@ describe('toChatFeed', () => {
         agent({ text: 'All set and verified.' }),
       ])
 
-      // While active, the trailing turn stays unrolled so live handoff is unaffected.
-      const live = toChatFeed(messages, { ...viewer, agentActive: true })
-      expect(live.items.some((item) => item.kind === 'rollup')).toBe(false)
-      // Phase 1 (thought + single call) gets a traceSpan so it collapses to 1 row.
-      const firstLiveReply = live.items.find((item) => item.kind === 'assistant' && item.id === 2)
-      expect(firstLiveReply?.kind === 'assistant' && firstLiveReply.traceSpan).toEqual({
-        kind: 'phase',
-        firstSequence: 1,
-        lastSequence: 1,
-      })
-
-      // Once settled, all 3 work phases + intermediate updates fold into one TurnRollupItem above the final reply.
       const settled = toChatFeed(messages, {
         ...viewer,
         agentActive: false,
-        activityTitles: new Map([['r:1:5', 'Updated and verified dashboard']]),
+        activityTitles: new Map([
+          ['p:1:1', 'Checked database schema'],
+          ['p:3:3', 'Updated worker and chart'],
+        ]),
       })
-      expect(settled.items.map((item) => item.kind)).toEqual(['user', 'rollup', 'assistant'])
-      expect(settled.items[1]).toMatchObject({
-        kind: 'rollup',
-        rollupSpan: { kind: 'rollup', firstSequence: 1, lastSequence: 5 },
-        title: 'Updated and verified dashboard',
-        stepCount: 5,
-      })
-      const rollup = only(settled, 'rollup')[0]
-      expect(rollup.entries.map((entry) => entry.text)).toEqual(['Checked the schema.', 'Updated worker and chart.'])
-      expect(rollup.trailingTrace).toHaveLength(1)
-      expect(settled.items[2]).toMatchObject({
-        kind: 'assistant',
-        text: 'All set and verified.',
-        trace: [],
-      })
-
-      // Rebuilding with the same messages and context reuses the rollup, nested entries, and final row.
-      const rebuilt = toChatFeed(messages, {
-        ...viewer,
-        agentActive: false,
-        activityTitles: new Map([['r:1:5', 'Updated and verified dashboard']]),
-      }, settled)
-      expect(rebuilt.items).toBe(settled.items)
-
-      // A queued steer at the end of an active turn does not cause the active turn to roll up.
-      const activeWithSteer = toChatFeed(messages, {
-        ...viewer,
-        agentActive: true,
-        steers: [{ text: 'Also check mobile', unread: true }],
-      })
-      expect(activeWithSteer.items.some((item) => item.kind === 'rollup')).toBe(false)
-    })
-
-    it('keeps rollups inside a single closeTurn() boundary and never folds interactive view bubbles', () => {
-      const callbackBoundary = history([
-        user('Start the deploy'),
-        agent({ toolCalls: [read('src/worker.ts')] }),
-        agent({ text: 'First turn answer.' }),
-        {
-          type: 'agentCallback',
-          author: { type: 'agent', id: 'agent', name: 'Agent' },
-          methodName: 'onDeploy',
-          argsSummary: 'done',
-        },
-        agent({ toolCalls: [edit('src/worker.ts')] }),
-        agent({ text: 'Callback phase 1.' }),
-        agent({ toolCalls: [edit('src/chart.tsx')] }),
-        agent({ text: 'Callback phase 2.' }),
-      ])
-      const acrossCallback = toChatFeed(callbackBoundary, { ...viewer, agentActive: false })
-      expect(acrossCallback.items.some((item) => item.kind === 'rollup')).toBe(false)
-      expect(acrossCallback.items.filter((item) => item.kind === 'assistant').map((item) => item.text)).toEqual([
-        'First turn answer.',
-        'Callback phase 1.',
-        'Callback phase 2.',
-      ])
-
-      const withView = history([
-        user('Compare plans'),
-        agent({ toolCalls: [read('src/plans.ts')] }),
-        agent({ text: 'Pick a plan:\n\n<inline-html>\n<title>Plans</title>\n<div>Plan A</div>\n</inline-html>' }),
-        agent({ toolCalls: [edit('src/worker.ts')] }),
-        agent({ text: 'Updated worker.' }),
-        agent({ toolCalls: [edit('src/chart.tsx')] }),
-        agent({ text: 'All done.' }),
-      ])
-      const viewFeed = toChatFeed(withView, { ...viewer, agentActive: false })
-      expect(viewFeed.items.some((item) => item.kind === 'rollup')).toBe(false)
-      expect(viewFeed.items.some((item) => item.kind === 'assistant' && item.parts.some((p) => p.type === 'view'))).toBe(true)
-
-      // Active turn split by an inline view must NOT roll up the earlier replies before the turn ends.
-      const activeWithView = history([
-        user('Build dashboard'),
-        agent({ toolCalls: [read('src/a.ts')] }),
-        agent({ text: 'Phase 1.' }),
-        agent({ toolCalls: [edit('src/a.ts')] }),
-        agent({ text: 'Phase 2.' }),
-        agent({ toolCalls: [edit('src/b.ts')] }),
-        agent({ text: 'Preview:\n\n<inline-html>\n<title>Dash</title>\n<div>Hi</div>\n</inline-html>' }),
-        agent({ toolCalls: [edit('src/c.ts')] }),
-        agent({ text: 'Still tweaking.' }),
-      ])
-      const liveViewFeed = toChatFeed(activeWithView, { ...viewer, agentActive: true })
-      expect(liveViewFeed.items.some((item) => item.kind === 'rollup')).toBe(false)
+      expect(settled.items.map((item) => item.kind)).toEqual(['user', 'assistant', 'assistant', 'assistant'])
+      const replies = settled.items.filter((item) => item.kind === 'assistant')
+      expect(replies.map((r) => r.text)).toEqual(['Checked the schema.', 'Updated worker and chart.', 'All set and verified.'])
+      expect(replies[0].traceSpan).toEqual({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
+      expect(replies[0].traceTitle).toBe('Checked database schema')
+      expect(replies[1].traceSpan).toEqual({ kind: 'phase', firstSequence: 3, lastSequence: 3 })
+      expect(replies[1].traceTitle).toBe('Updated worker and chart')
+      expect(replies[2].traceSpan).toBeUndefined()
     })
   })
 

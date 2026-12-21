@@ -28,6 +28,7 @@ function GadgetSettings() {
   const { itemId } = Route.useParams()
   const { tab = DEFAULT_GADGET_SETTINGS_TAB } = Route.useSearch()
   const initialTitle = useLocation({ select: (location) => location.state.gadgetTitle })
+  const pickingIcon = useLocation({ select: (location) => location.state.pickingIcon })
   const navigate = useNavigate()
   const router = useRouter()
   const { workspaceId, ref } = parseItemPageId(itemId)!
@@ -46,6 +47,7 @@ function GadgetSettings() {
       workspaceId={workspaceId}
       workpieceId={workpieceId}
       initialTitle={initialTitle}
+      pickingIcon={pickingIcon}
       tab={tab}
       // In place, so that going back leaves the settings rather than going through their tabs.
       onTabChange={(next) => navigate({ to: '/app/$itemId/settings', params: { itemId }, search: { tab: next === DEFAULT_GADGET_SETTINGS_TAB ? undefined : next }, replace: true, state: true })}

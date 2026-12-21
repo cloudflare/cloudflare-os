@@ -12,7 +12,6 @@ import {
   type WorkActivityItem,
 } from "./activityModel";
 import { ThinkingDisclosure } from "./ThinkingDisclosure";
-import { TurnRollupRow } from "./TurnRollupRow";
 import { WorkPhaseRow } from "./WorkPhaseRow";
 import "../../../styles.css";
 
@@ -116,15 +115,6 @@ describe("WorkActivity browser layout and keyboard behavior", () => {
             renderObservationDetails={renderObservationDetails}
             renderMarkdown={renderMarkdown}
           />
-          <TurnRollupRow
-            title="Updated 5 files, fetched open pull requests"
-            totalWorkCount={9}
-            failedCount={0}
-            open={expanded.has("rollup-1")}
-            onToggle={() => toggle("rollup-1")}
-          >
-            <div>Earlier work steps</div>
-          </TurnRollupRow>
         </div>
       );
     }

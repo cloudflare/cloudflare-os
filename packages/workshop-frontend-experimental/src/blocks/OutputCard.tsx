@@ -2,7 +2,10 @@ import { Badge } from '@cloudflare/kumo'
 import { cn } from '@cloudflare/kumo/utils'
 import { ArrowUpRight01Icon, GitBranchIcon } from '@/components/icons'
 import { CARD } from '@/components/Card'
-import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
+import type { FormatIconName } from '@/components/FormatIcon'
+import { GadgetIcon } from '@/components/GadgetIcon'
+import { gadgetLookOf } from '@/components/gadgetLook'
+import type { GadgetLook } from '@/prefs/preferenceFields'
 import { LinkButton } from '@gadgets/ui'
 import { PinTrigger, type PinSource } from './pinDrag'
 
@@ -19,6 +22,8 @@ export type OutputCardProps = {
   href?: string
   /** Opens it in place, such as beside the chat. */
   onOpen: () => void
+  /** How a gadget's icon is drawn (`GadgetLook`): as its format, without it. */
+  look?: GadgetLook
   /** What dragging it to the sidebar pins (`appPinSource`): nothing, without it. */
   pin?: Omit<PinSource, 'from'>
 }
@@ -30,7 +35,7 @@ const caption = ({ kind, draft, format }: Pick<OutputCardProps, 'kind' | 'draft'
 }
 
 /** Something the agent made that can be opened: a document, an app, a checkout of code. */
-export const OutputCard = ({ title, kind, draft, waits = true, format, href, onOpen, pin }: OutputCardProps) => (
+export const OutputCard = ({ title, kind, draft, waits = true, format, look, href, onOpen, pin }: OutputCardProps) => (
   <PinTrigger source={pin}>
     <LinkButton
       href={href}
@@ -38,7 +43,7 @@ export const OutputCard = ({ title, kind, draft, waits = true, format, href, onO
       className={cn(CARD, 'group flex w-fit max-w-[min(100%,28rem)] min-w-[min(100%,20rem)] items-center gap-3 p-2 pe-4 text-left text-base/5 hover:bg-kumo-tint')}
     >
       <span data-pin-icon className="grid size-14 shrink-0 place-items-center rounded-[13px] bg-kumo-fill text-kumo-subtle">
-        {kind === 'worktree' ? <GitBranchIcon aria-hidden="true" className="size-6" /> : <FormatIcon name={format?.icon} className="size-6" />}
+        {kind === 'worktree' ? <GitBranchIcon aria-hidden="true" className="size-6" /> : <GadgetIcon {...gadgetLookOf(look, format?.icon)} className="size-6" />}
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-center gap-2">

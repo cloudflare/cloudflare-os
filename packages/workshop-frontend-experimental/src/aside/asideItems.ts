@@ -1,4 +1,4 @@
-import { MAX_FOCUS_ANCHOR_LENGTH, type OutputSummary } from '@gadgets/workshop-shared/api'
+import { isUrlId, MAX_FOCUS_ANCHOR_LENGTH, type GadgetLook, type OutputSummary } from '@gadgets/workshop-shared/api'
 import type { ChatOutline } from '@/chat/useChatSession'
 import type { ChatAttachment, OutputFormat } from '@/chat/chatItems'
 
@@ -8,8 +8,16 @@ export type AsideOutput = {
   workpieceId: number
   type: 'gadget' | 'worktree'
   format?: OutputFormat
+  /** How the agent that made it has its icon drawn, where the chat it was made in says (`OutputItem.look`). */
+  look?: GadgetLook
   /** The chat it is shown from: it is shown with the changes proposed there. */
   chatId?: number
+  /**
+   * Its url id (`GadgetSummary.urlId`), where it was come to by a link to it alone (see
+   * `gadgetLinkOfPath`): it is opened through that link (`openGadget`), and nothing of the rest
+   * of its workspace is opened, whatever else of it the viewer holds.
+   */
+  urlId?: string
 }
 
 /** Something that can be shown in the aside, or as a page of its own. */
@@ -141,6 +149,24 @@ export const parseItemPageId = (id: string): { workspaceId: string; ref: AsideRe
 }
 
 /**
+ * The gadget a link page (`/gadget/<urlId>`, the whole path) opens alone, as its link names it,
+ * at the same address in this app and the old one, which both hand it out: its url id
+ * (`GadgetSummary.urlId`, `isUrlId`), fixed for the gadget's life, which says nothing
+ * of its workspace. Nothing where the path is no link page, malformed escapes included. Only link
+ * pages take these: an item's page (`/app/`, `/library/`) takes an item's id instead.
+ */
+export const gadgetLinkOfPath = (pathname: string) => {
+  const page = /^\/gadget\/([^/]+)\/?$/.exec(pathname)
+  if (!page) return undefined
+  try {
+    const id = decodeURIComponent(page[1])
+    return isUrlId(id) ? id : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * Whether something made is an app, which has a page of its own apart from everything else
  * (`/app/`): a gadget that was not made as a document or another format.
  */
@@ -155,9 +181,12 @@ export const itemPage = (workspaceId: string, ref: AsideRef, app: boolean) =>
 /** Where an output the library lists is on its own: listed outputs are what was made, so one with no format is an app. */
 export const outputPage = ({ workspaceId, workpieceId, output }: OutputSummary) => itemPage(workspaceId, { kind: 'output', workpieceId }, !output)
 
-/** An output's settings, whose way back is to the output itself; its title is shown until its own arrives. */
-export const outputSettings = ({ workspaceId, workpieceId, title }: OutputSummary) =>
-  ({ to: '/app/$itemId/settings', params: { itemId: itemPageId(workspaceId, { kind: 'output', workpieceId }) }, search: {}, state: { gadgetTitle: title } }) as const
+/**
+ * An output's settings, whose way back is to the output itself; its title is shown until its own
+ * arrives. `pickingIcon` opens them on what its icon can be drawn as.
+ */
+export const outputSettings = ({ workspaceId, workpieceId, title }: OutputSummary, pickingIcon = false) =>
+  ({ to: '/app/$itemId/settings', params: { itemId: itemPageId(workspaceId, { kind: 'output', workpieceId }) }, search: {}, state: { gadgetTitle: title, pickingIcon: pickingIcon ? Date.now() : undefined } }) as const
 
 /** Where a shown item is on its own: nowhere for a connection, which is shown beside a chat alone. */
 export const pageOf = (workspaceId: string, item: AsideItem) =>
@@ -262,7 +291,7 @@ export const chatAsideItems = (
       title: row.title,
       at: times[index],
       kind: 'output',
-      output: { workspaceId, workpieceId: row.workpieceId, type: row.type, format: row.format, chatId },
+      output: { workspaceId, workpieceId: row.workpieceId, type: row.type, format: row.format, look: row.look, chatId },
     })
   }
   return [...found.values()]
@@ -354,7 +383,7 @@ export const workspaceAsideItems = (workspaceId: string, chatId: number | undefi
       title: summary.title || 'Untitled',
       at: worked && worked > summary.created ? worked : summary.created,
       kind: 'output',
-      output: { workspaceId, workpieceId: summary.workpieceId, type: 'gadget', format, chatId },
+      output: { workspaceId, workpieceId: summary.workpieceId, type: 'gadget', format, look: summary.look, chatId },
     })
   }
   return [...found.values()].toSorted((a, b) => (b.at?.getTime() ?? 0) - (a.at?.getTime() ?? 0))

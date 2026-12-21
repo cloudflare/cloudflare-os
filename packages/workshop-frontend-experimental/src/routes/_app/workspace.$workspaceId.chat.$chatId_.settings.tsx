@@ -17,12 +17,12 @@ const validateTab = (value: unknown): ChatSettingsTab | undefined =>
 export const Route = createFileRoute('/_app/workspace/$workspaceId/chat/$chatId_/settings')({
   validateSearch: (search: Record<string, unknown>): { tab?: ChatSettingsTab } => ({ tab: validateTab(search.tab) }),
   params: {
-    parse: ({ workspaceId, chatId }) => {
+    parse: ({ chatId }) => {
       const id = Number(chatId)
       if (!Number.isSafeInteger(id) || id < 0) throw notFound()
-      return { workspaceId, chatId: id }
+      return { chatId: id }
     },
-    stringify: ({ workspaceId, chatId }) => ({ workspaceId, chatId: String(chatId) }),
+    stringify: ({ chatId }) => ({ chatId: String(chatId) }),
   },
   component: ChatSettings,
 })

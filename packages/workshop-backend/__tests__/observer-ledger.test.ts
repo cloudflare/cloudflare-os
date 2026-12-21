@@ -88,6 +88,8 @@ type World = {
   clientUser(profileId: string): any;
   // Collaborators holding no live session (everyone else holds one).
   offline: Set<string>;
+  // What their sessions can open (see LiveSessionScope), where it is not "all".
+  holding: Map<string, number[]>;
 };
 
 // `answer` gives the denied IDs from `ids`.
@@ -153,6 +155,7 @@ async function inOverseer(name: string, fn: (world: World) => Promise<void>): Pr
       checks: [],
       restarts: [],
       offline: new Set(),
+      holding: new Map(),
       clientUser: (profileId: string) => ({
         getVerifier: async () => {
           let verifier = world.verifiers.get(profileId);
@@ -165,10 +168,11 @@ async function inOverseer(name: string, fn: (world: World) => Promise<void>): Pr
     };
     world.impl.scheduleAccessRestart = async (reason: string) => { world.restarts.push(reason); };
     // Every collaborator the test names, by role or observer record, is online unless marked not.
-    world.impl.liveCollaborators = () => [...new Set([
+    world.impl.liveCollaborators = () => new Map([...new Set([
       ...world.roles.keys(),
       ...Array.from(world.impl.storage.observers.list(), (record: { profileId: string }) => record.profileId),
-    ])].filter(profileId => !world.offline.has(profileId));
+    ])].filter(profileId => !world.offline.has(profileId))
+        .map(profileId => [profileId, world.holding.get(profileId) ?? "all"]));
     fakeFacets(world.impl);
     world.impl.getSharingManager = async () => ({
       getEffectiveAccess: (id: string) => {
@@ -1009,6 +1013,29 @@ describe("background reads", () => {
     expect(denied(world)).toBe(true);
     world.verifiers.delete("carol");
     expect(await background(world)).toBe(false);
+  }));
+
+  // An addObserver() throw counts as a refusal, since gatekeepers don't tell one from an outage,
+  // unless the runtime raised it for the call: that is no answer at all, retried or not.
+  const lost = () => Object.assign(new Error("This script has been upgraded."), { retryable: true });
+  const shed = () => Object.assign(new Error("Durable Object is overloaded."), { overloaded: true });
+  it.each([
+    { thrown: "a refusal", errors: [() => new Error("Not permitted.")], ends: true },
+    { thrown: "a lost connection, twice", errors: [lost, lost], ends: false },
+    { thrown: "a lost connection, then load shedding", errors: [lost, shed], ends: false },
+    { thrown: "load shedding", errors: [shed], ends: false },
+  ])("ends background reads over a reopen's registration refused by $thrown: $ends",
+      ({ errors, ends }) => withWorld(async world => {
+    let { impl } = world;
+    await admitOffline(world);
+    let attempts = 0;
+    fakeFacets(impl, { addObserver: () => { throw errors[Math.min(attempts++, errors.length - 1)](); } });
+
+    await expect(impl.ensureObserver("carol", world.clientUser("carol"), "workspace"))
+        .rejects.toThrow(/could not confirm/);
+    expect(attempts).toBe(errors.length);
+    expect(denied(world)).toBe(ends || undefined);
+    expect(await background(world)).toBe(!ends);
   }));
 
   it.each([false, true])(
@@ -2186,6 +2213,266 @@ describe("additive admission", () => {
         observation({ excludeObservers: [record.observerId] }), { from: "user" }))
         .rejects.toThrow(/not permitted to see/);
   }));
+
+  // A deploy that resets the User DO or the facet with a call in flight fails it with a retryable
+  // error ("This script has been upgraded."); both calls only read, so each is made once more.
+  // Carol has her account chosen already and no prompt to choose again, so only that retry can
+  // admit her.
+  const lostConnection = () =>
+      Object.assign(new Error("This script has been upgraded."), { retryable: true });
+  const chosen = { profileId: "carol", observerId: "obs-c", accountChoices: { [CONN]: { accountId: 20 } } };
+
+  it("asks a fresh User DO stub again for a verifier a lost connection cut off", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedConnection(impl);
+    let calls: FacetCall[] = [];
+    fakeFacets(impl, { calls });
+    world.roles.set("carol", "build");
+    impl.storage.observers.put(chosen);
+    // The first getVerifier() fails whichever stub makes it, and that stub is broken for good, as
+    // a reset leaves it; stubs minted after it work.
+    let mint = world.clientUser;
+    let broken: object | undefined;
+    let resolved: unknown[][] = [];
+    let user = () => {
+      let stub = {
+        ...mint("carol"), id: "carol",
+        getVerifier: async (...args: unknown[]) => {
+          broken ??= stub;
+          if (broken === stub) throw lostConnection();
+          resolved.push(args);
+          return await mint("carol").getVerifier(...args);
+        },
+      };
+      return stub;
+    };
+    world.clientUser = user;
+
+    await impl.ensureObserver("carol", user(), "workspace");
+
+    // A second stub resolved her chosen account, and she registered with its verifier.
+    expect(resolved).toEqual([[20, "vendor"]]);
+    expect(calls).toEqual([{ method: "addObserver", gatekeeperId: CONN, observerIds: ["obs-c"] }]);
+  }));
+
+  it("keeps the fresh User DO stub for the next pass, its retry unspent", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedConnection(impl);
+    fakeFacets(impl);
+    world.roles.set("carol", "build");
+    impl.storage.observers.put(chosen);
+    // A reset breaks the first stub to reach her User DO. A read recorded during the lookup that
+    // recovers makes the pass run again, and a second reset breaks the first live stub that pass
+    // reaches; a stub minted after both works.
+    let mint = world.clientUser;
+    let broken = new Set<object>();
+    let resetPending = true;
+    let resolved = 0;
+    let user = () => {
+      let stub = {
+        ...mint("carol"), id: "carol",
+        getVerifier: async (...args: unknown[]) => {
+          if (broken.has(stub)) throw lostConnection();
+          if (resetPending) {
+            resetPending = false;
+            broken.add(stub);
+            throw lostConnection();
+          }
+          if (++resolved === 1) {
+            addRows(impl, WORKSPACE, CONN, ["a"]);
+            resetPending = true;
+          }
+          return await mint("carol").getVerifier(...args);
+        },
+      };
+      return stub;
+    };
+    world.clientUser = user;
+
+    await impl.ensureObserver("carol", user(), "workspace");
+
+    expect(resolved).toBe(2);
+    expect(world.checks).toEqual([{ profileId: "carol", ids: ["a"] }]);
+  }));
+
+  it("asks a fresh facet again for an access check a lost connection cut off", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedConnection(impl);
+    addRows(impl, WORKSPACE, CONN, ["a"]);
+    let calls: FacetCall[] = [];
+    fakeFacets(impl, { calls });
+    // The first facet asked is broken for good, as a reset leaves it; facets minted after it work.
+    let mint = impl.getGatekeeperFacet;
+    let broken: object | undefined;
+    impl.getGatekeeperFacet = async (id: number) => {
+      let facet = await mint(id);
+      let stub = {
+        ...facet,
+        verifyObserverAccess: (...args: unknown[]) => {
+          broken ??= stub;
+          if (broken === stub) throw lostConnection();
+          return facet.verifyObserverAccess(...args);
+        },
+      };
+      return stub;
+    };
+    world.roles.set("carol", "build");
+    impl.storage.observers.put(chosen);
+
+    await impl.ensureObserver("carol", world.clientUser("carol"), "workspace");
+
+    expect(callsTo(calls, "verifyObserverAccess")).toEqual([CONN]);
+    expect(world.checks).toEqual([{ profileId: "carol", ids: ["a"] }]);
+  }));
+
+  it("replaces a User DO stub a reset broke once for every binding it failed", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedConnection(impl, CONN + 1);
+    seedConnection(impl);
+    fakeFacets(impl);
+    world.roles.set("carol", "build");
+    impl.storage.observers.put({ ...chosen,
+      accountChoices: { ...chosen.accountChoices, [CONN + 1]: { accountId: 30 } } });
+    // Both bindings' lookups go through the first stub, which is broken for good, as a reset leaves
+    // it; stubs minted after it work.
+    let mint = world.clientUser;
+    let broken: object | undefined;
+    let minted = 0;
+    let user = () => {
+      minted++;
+      let stub = {
+        ...mint("carol"), id: "carol",
+        getVerifier: async (...args: unknown[]) => {
+          broken ??= stub;
+          if (broken === stub) throw lostConnection();
+          return await mint("carol").getVerifier(...args);
+        },
+      };
+      return stub;
+    };
+    world.clientUser = user;
+
+    await impl.ensureObserver("carol", user(), "workspace");
+
+    // The stub passed in, and one replacement both bindings shared.
+    expect(minted).toBe(2);
+    expect(accountIds(impl.storage.observers.get("carol"))).toEqual({ [CONN]: 20, [CONN + 1]: 30 });
+  }));
+
+  it("replaces a stub a sibling binding's retry found broken rather than retry on it", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedConnection(impl, CONN + 1);
+    seedConnection(impl);
+    let calls: FacetCall[] = [];
+    fakeFacets(impl, { calls });
+    world.roles.set("carol", "build");
+    impl.storage.observers.put({ ...chosen,
+      accountChoices: { ...chosen.accountChoices, [CONN + 1]: { accountId: 30 } } });
+    // A reset breaks the first stub, failing both lookups, and a second reset breaks the stub the
+    // first retry is made on; both are broken for good, as a reset leaves them, and later stubs work.
+    let mint = world.clientUser;
+    let stubs: object[] = [];
+    let user = () => {
+      let stub = {
+        ...mint("carol"), id: "carol",
+        getVerifier: async (...args: unknown[]) => {
+          if (stubs.indexOf(stub) < 2) throw lostConnection();
+          return await mint("carol").getVerifier(...args);
+        },
+      };
+      stubs.push(stub);
+      return stub;
+    };
+    world.clientUser = user;
+    // The second retry waits until the first has failed.
+    let random = vi.spyOn(Math, "random").mockReturnValueOnce(0).mockReturnValueOnce(0.4);
+    try {
+      await expect(impl.ensureObserver("carol", user(), "workspace"))
+          .rejects.toThrow(/could not confirm/);
+    } finally {
+      random.mockRestore();
+    }
+
+    // The first retry spent, the second went through a third stub and registered her.
+    expect(stubs).toHaveLength(3);
+    expect(callsTo(calls, "addObserver")).toHaveLength(1);
+  }));
+
+  it("looks up ambient accounts through a fresh stub once a verifier lookup found it broken", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedConnection(impl);
+    let calls: FacetCall[] = [];
+    fakeFacets(impl, { calls });
+    world.roles.set("carol", "build");
+    impl.storage.observers.put(chosen);
+    const AMBIENT = CONN + 1;
+    // Resets break the first two stubs, failing the lookup and its retry, and every call through
+    // them after; later stubs work. The retry's failure lands with an ambient connection added, so
+    // the pass runs again, looking up her provided accounts.
+    let mint = world.clientUser;
+    let stubs: object[] = [];
+    let user = () => {
+      let stub = {
+        ...mint("carol"), id: "carol",
+        getVerifier: async (...args: unknown[]) => {
+          if (stubs.indexOf(stub) === 1 && !impl.storage.gatekeepers.get(AMBIENT)) {
+            impl.storage.gatekeepers.put({
+              id: AMBIENT, resourceTitle: "Library", class: fakeGatekeeperClass,
+              creationSpec: { type: "ambient", vendorId: "library", accountId: 7 },
+            });
+          }
+          if (stubs.indexOf(stub) < 2) throw lostConnection();
+          return await mint("carol").getVerifier(...args);
+        },
+        listProvidedAccounts: async () => {
+          if (stubs.indexOf(stub) < 2) throw lostConnection();
+          return [{ vendorId: "library", accountId: 7, description: { singleton: true } }];
+        },
+      };
+      stubs.push(stub);
+      return stub;
+    };
+    world.clientUser = user;
+
+    await impl.ensureObserver("carol", user(), "workspace");
+
+    expect(stubs).toHaveLength(3);
+    expect(accountIds(impl.storage.observers.get("carol"))).toEqual({ [CONN]: 20, [AMBIENT]: 7 });
+    expect(callsTo(calls, "addObserver").toSorted()).toEqual([CONN, AMBIENT]);
+  }));
+
+  it("asks a fresh User DO stub again for a verifier a live read's lost connection cut off", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    seedConnection(impl);
+    world.roles.set("carol", "build");
+    await impl.ensureObserver("carol", world.clientUser("carol"), "workspace", configureAll);
+    // Her first stub the read reaches is broken for good, as a reset leaves it; stubs minted after
+    // it work.
+    let mint = world.clientUser;
+    let broken: object | undefined;
+    world.clientUser = (profileId: string) => {
+      let stub = {
+        ...mint(profileId), id: profileId,
+        getVerifier: async (...args: unknown[]) => {
+          broken ??= stub;
+          if (broken === stub) throw lostConnection();
+          return await mint(profileId).getVerifier(...args);
+        },
+      };
+      return stub;
+    };
+
+    await impl.authorizeObservation(CONN, withSubresources(["x"]), { from: "user" });
+
+    expect(world.checks).toEqual([{ profileId: "carol", ids: ["x"] }]);
+  }));
 });
 
 describe("unconfirmed access", () => {
@@ -2583,7 +2870,8 @@ describe("direct context authorization", () => {
     // Frank holds a gadget whose agent spawner can drive A.
     world.roles.set("frank", { role: "use", gadgetIds: [GADGET + 2] });
     let everyone = ["bob", "carol", "dave", "erin", "frank"];
-    // Every one of them has chosen an account for the shared connection and holds a session.
+    // Every one of them has chosen an account for the shared connection and holds a session: for
+    // those who use, a workspace shell, which can get any gadget they hold, opened or not.
     for (let profileId of everyone) {
       impl.storage.observers.put(
           { profileId, observerId: `obs-${profileId}`, accountChoices: { [CONN]: { accountId: 20 } } });
@@ -2634,6 +2922,44 @@ describe("direct context authorization", () => {
     // A's reads still answer to her.
     await expect(impl.authorizeObservation(CONN, withSubresources(["a"]),
         { from: "gadget", gadgetId: GADGET })).rejects.toThrow(/could not be confirmed/);
+  }));
+
+  it.each<[string, Access]>([
+    ["build", "build"],
+    ["use", { role: "use", gadgetIds: [GADGET, GADGET + 1] }],
+  ])("checks a %s collaborator holding only gadget-link sessions as one who opens those gadgets",
+      (_, role) => withWorld(async world => {
+    let { impl } = world;
+    seedConnection(impl);
+    seedGadget(impl, GADGET, { C: CONN });
+    seedGadget(impl, GADGET + 1, { C: CONN });
+    // Bob holds A and B, and was verified once, so he has an account choice; that account now
+    // denies everything. He holds only what a link to A opened (openGadget()).
+    world.roles.set("bob", role);
+    impl.storage.observers.put(
+        { profileId: "bob", observerId: "obs-bob", accountChoices: { [CONN]: { accountId: 20 } } });
+    world.verifiers.set("bob", observerVerifier(() => world, "bob", ids => ids));
+    world.holding.set("bob", [GADGET]);
+
+    // What that session can't show doesn't answer to him: a chat's reads, and another gadget's.
+    impl.isLiveExecution = (chatId: number, id: string) => chatId === 1 && id === "e1";
+    await impl.authorizeObservation(CONN, withSubresources(["chat"]),
+        { from: "agent", chatId: 1 }, "e1");
+    await impl.authorizeObservation(CONN, withSubresources(["b"]),
+        { from: "gadget", gadgetId: GADGET + 1 });
+    expect(world.checks).toEqual([]);
+
+    // A's reads, and the workspace's, which A includes, do.
+    await expect(impl.authorizeObservation(CONN, withSubresources(["a"]),
+        { from: "gadget", gadgetId: GADGET })).rejects.toThrow(/could not be confirmed/);
+    await expect(impl.authorizeObservation(CONN, withSubresources(["w"]), { from: "user" }))
+        .rejects.toThrow(/could not be confirmed/);
+
+    // Holding only the link's shell, before he gets A, he sees no read at all.
+    world.holding.set("bob", []);
+    world.checks = [];
+    await impl.authorizeObservation(CONN, withSubresources(["w2"]), { from: "user" });
+    expect(world.checks).toEqual([]);
   }));
 
   it("never checks any read against someone who may only view every gadget they hold", () =>

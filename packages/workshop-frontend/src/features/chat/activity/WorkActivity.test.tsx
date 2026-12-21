@@ -11,7 +11,6 @@ import {
   type WorkActivityItem,
 } from "./activityModel";
 import { ThinkingDisclosure } from "./ThinkingDisclosure";
-import { TurnRollupRow } from "./TurnRollupRow";
 import { WorkPhaseRow } from "./WorkPhaseRow";
 import { useActivityTitles } from "./useActivityTitles";
 
@@ -191,36 +190,6 @@ describe("WorkPhaseRow", () => {
   });
 });
 
-describe("TurnRollupRow", () => {
-  it("renders summary + step count and unfolds children while keeping footer outside", () => {
-    function Harness() {
-      const [open, setOpen] = useState(false);
-      return (
-        <TurnRollupRow
-          title="Updated 3 files, verified open PRs"
-          totalWorkCount={6}
-          failedCount={0}
-          open={open}
-          onToggle={() => setOpen((v) => !v)}
-          footer={<button type="button">Undo turn</button>}
-        >
-          <div>Rolled-up inner content</div>
-        </TurnRollupRow>
-      );
-    }
-
-    const container = mount(<Harness />);
-    expect(findButtonByText(container, /^Undo turn$/)).not.toBeNull();
-    expect(container.textContent).not.toContain("Rolled-up inner content");
-
-    const trigger = findButtonByText(container, /Updated 3 files, verified open PRs/i);
-    expect(trigger).not.toBeNull();
-    act(() => {
-      trigger?.click();
-    });
-    expect(container.textContent).toContain("Rolled-up inner content");
-  });
-});
 
 function installIntersectingObserver() {
   const callbacks: Array<() => void> = [];
@@ -346,8 +315,8 @@ describe("lazy quick-model activity naming", () => {
     const nameChatActivity = vi.fn<(chatId: number, spans: ChatActivitySpan[]) => Promise<Record<string, string>>>(async (_chatId, spans) => {
       const out: Record<string, string> = {};
       for (const s of spans) {
-        out[`${s.kind === "rollup" ? "r" : "p"}:${s.firstSequence}:${s.lastSequence}`] =
-          s.kind === "rollup" ? "Fixed webhook retry bug" : "Checked webhook tests";
+        out[`p:${s.firstSequence}:${s.lastSequence}`] =
+          s.firstSequence === 4 ? "Fixed webhook retry bug" : "Checked webhook tests";
       }
       return out;
     });
@@ -395,7 +364,7 @@ describe("lazy quick-model activity naming", () => {
       // Growing live phase replaces superseded end sequence under the same anchor.
       markVisible?.({ kind: "phase", firstSequence: 1, lastSequence: 1 });
       markVisible?.({ kind: "phase", firstSequence: 1, lastSequence: 2 });
-      markVisible?.({ kind: "rollup", firstSequence: 1, lastSequence: 5 });
+      markVisible?.({ kind: "phase", firstSequence: 4, lastSequence: 5 });
       vi.advanceTimersByTime(100);
     });
     expect(nameChatActivity).not.toHaveBeenCalled();
@@ -416,11 +385,11 @@ describe("lazy quick-model activity naming", () => {
     expect(nameChatActivity).toHaveBeenCalledTimes(1);
     expect(nameChatActivity).toHaveBeenCalledWith(1, [
       { kind: "phase", firstSequence: 1, lastSequence: 2 },
-      { kind: "rollup", firstSequence: 1, lastSequence: 5 },
+      { kind: "phase", firstSequence: 4, lastSequence: 5 },
     ]);
     expect(onTitlesReceived).toHaveBeenCalledWith(1, {
       "p:1:2": "Checked webhook tests",
-      "r:1:5": "Fixed webhook retry bug",
+      "p:4:5": "Fixed webhook retry bug",
     });
 
     // Cached titles are not re-requested even after RPC replacement; missing ones are.
@@ -440,7 +409,7 @@ describe("lazy quick-model activity naming", () => {
     });
     expect(nameChatActivity).toHaveBeenCalledTimes(2);
     expect(nameChatActivity).toHaveBeenLastCalledWith(1, [
-      { kind: "rollup", firstSequence: 1, lastSequence: 5 },
+      { kind: "phase", firstSequence: 4, lastSequence: 5 },
     ]);
   });
 

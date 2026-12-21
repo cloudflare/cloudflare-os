@@ -210,6 +210,7 @@ const liveEntry = (call: LiveCall, reasoning: string | undefined): ToolEntry => 
   reasoning,
   sections: liveToolSections(call),
   running: !call.finished,
+  ...(call.toolName === 'createGadget' && { creation: true }),
 })
 
 const LOADING: ChatSnapshot = { status: 'loading' }
@@ -741,6 +742,7 @@ export class ChatSession {
   // so long silent builds (e.g. many writeFile/editFile steps) describe what is being built now.
   #syncLiveActivityTitle() {
     if (
+      this.#viewers === 0 ||
       !this.#agentActive ||
       !this.#loaded ||
       this.#deleted ||
@@ -775,7 +777,7 @@ export class ChatSession {
     const run = this.#run
     this.#liveTimer = setTimeout(() => {
       this.#liveTimer = undefined
-      if (run !== this.#run || this.#deleted || !this.#loaded || !this.#agentActive || this.#title === undefined) return
+      if (run !== this.#run || this.#deleted || !this.#loaded || !this.#agentActive || this.#title === undefined || this.#viewers === 0) return
       const currentOverseer = this.#overseer
       const liveSpan = this.#feed.liveWorkSpan
       const liveCount = this.#feed.work.length
@@ -785,7 +787,7 @@ export class ChatSession {
       const key = activityTitleKey(liveSpan)
       void Promise.resolve(currentOverseer.nameChatActivity(this.chatId, [liveSpan])).then(
         (titles) => {
-          if (run !== this.#run || this.#deleted || !this.#agentActive) return
+          if (run !== this.#run || this.#deleted || !this.#agentActive || this.#viewers === 0) return
           if (this.#feed.liveWorkSpan?.firstSequence !== liveSpan.firstSequence) return
           const title = titles[key]
           if (title && title !== this.#liveActivityTitle) {
@@ -1038,13 +1040,18 @@ export class ChatSession {
    * there, even what was marked unread meanwhile.
    */
   view = (): (() => void) => {
-    if (this.#viewers++ === 0) this.#markedRead = -1
+    const first = this.#viewers++ === 0
+    if (first) this.#markedRead = -1
     this.#holdView()
+    if (first) this.#syncLiveActivityTitle()
     let held = true
     return () => {
       if (!held) return
       held = false
-      if (--this.#viewers === 0) this.#releaseView()
+      if (--this.#viewers === 0) {
+        this.#releaseView()
+        this.#clearLiveActivity()
+      }
     }
   }
 
@@ -1291,6 +1298,11 @@ export class ChatSession {
     }
     this.#feed = toChatFeed(loaded, context, this.#feed)
     this.#work = undefined
+    // Clear stale live title before publishing when a reply commits or a new work stretch starts.
+    const liveSpan = this.#feed.liveWorkSpan
+    if (!liveSpan || (this.#liveNamed && this.#liveNamed.first !== liveSpan.firstSequence)) {
+      this.#clearLiveActivity()
+    }
     // In Auto the turn ends by applying what it queued, which can take the services a while,
     // after the reply is written: the agent has said its last (a reply that calls nothing, with
     // nothing sent since for it to read), and something waits that the chat applies by itself.
@@ -1320,14 +1332,17 @@ export class ChatSession {
     if (this.#work) return this.#work
     const { work } = this.#feed
     if (!this.#reasoning && !this.#streaming && this.#calls.length === 0) return (this.#work = work)
-    // Thinking that led straight to a call is kept with that call, as the committed step keeps it.
-    const withCall = this.#streaming === '' && this.#calls.length > 0
+    // Thinking that led straight to a non-creation call is kept with that call, as the committed
+    // step keeps it. A creation call becomes a card rather than a trace step, so thinking before it
+    // stays its own step.
+    const firstWorkCall = this.#calls.findIndex((call) => call.toolName !== 'createGadget')
+    const withCall = this.#streaming === '' && firstWorkCall !== -1
     const live: WorkEntry[] = []
-    // It is still thinking only until it starts to write.
+    // It is still thinking only until it starts to write or call a tool.
     if (this.#reasoning && !withCall) {
       // The same entry for as long as it says the same, so that what was thought is not drawn
       // again for every word written after it.
-      const running = this.#streaming === ''
+      const running = this.#streaming === '' && this.#calls.length === 0
       const was = this.#liveThinking
       if (was && was.text === this.#reasoning && was.running === running) {
         live.push(was)
@@ -1350,7 +1365,7 @@ export class ChatSession {
       const parts = answerParts(this.#streaming, { streaming: true })
       live.push({ type: 'writing', key: 'live:writing', text: this.#streaming, ...(parts.some(({ type }) => type === 'view') && { parts }) })
     }
-    this.#calls.forEach((call, index) => live.push(liveEntry(call, index === 0 && withCall ? this.#reasoning || undefined : undefined)))
+    this.#calls.forEach((call, index) => live.push(liveEntry(call, index === firstWorkCall && withCall ? this.#reasoning || undefined : undefined)))
     return (this.#work = [...work, ...live])
   }
 
@@ -1536,9 +1551,9 @@ export class ChatSession {
         if (earlier.length) {
           nextBeforeSequence = shownFrom
         }
-        // Preserve in-memory titles across reconnect refreshes (both retained earlier pages and
-        // viewer-only titles omitted from persisted history); server pageTitles overlay below.
-        retainedTitles = new Map(this.#activityTitles)
+        // Preserve in-memory titles for retained earlier history pages not re-fetched during
+        // reconnect; newly fetched server pageTitles overlay below.
+        retainedTitles = earlier.length > 0 ? new Map(this.#activityTitles) : undefined
         // What this run has received so far goes on top of the history.
         const early = this.#early
         const generation = this.#generation

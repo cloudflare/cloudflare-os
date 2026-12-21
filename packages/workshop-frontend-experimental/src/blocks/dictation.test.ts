@@ -53,7 +53,7 @@ class FakeRecognition extends EventTarget {
 }
 
 const dictating = (Recognition: RecognitionConstructor = FakeRecognition, languages = () => ['en-GB', 'en-US']) => {
-  const onFinish = vi.fn<(words: string) => void>()
+  const onFinish = vi.fn<(words: string, requested: boolean) => void>()
   const dictation = new Dictation(Recognition, onFinish, languages)
   return { dictation, onFinish, state: () => dictation.getSnapshot(), recognizer: () => FakeRecognition.made.at(-1)! }
 }
@@ -74,7 +74,7 @@ afterEach(() => {
 })
 
 describe('Dictation', () => {
-  it('shows what is said apart from the draft, and hands it over once the browser has finished', async () => {
+  it('shows what is heard as it is heard, and hands it over once the browser has finished', async () => {
     const { dictation, onFinish, state, recognizer } = dictating()
     await dictation.start()
     expect(state().status).toBe('starting')
@@ -92,7 +92,7 @@ describe('Dictation', () => {
     // What it heard last is settled as it finishes.
     recognizer().hears([{ text: 'Book a room', final: true }, { text: ' for Tuesday.', final: true }], 1)
     recognizer().ends()
-    expect(onFinish.mock.calls).toEqual([['Book a room for Tuesday.']])
+    expect(onFinish.mock.calls).toEqual([['Book a room for Tuesday.', true]])
     expect(state()).toEqual({ status: 'idle', final: '', interim: '', notice: undefined })
   })
 
@@ -136,36 +136,51 @@ describe('Dictation', () => {
     expect(onFinish).not.toHaveBeenCalled()
   })
 
-  it('keeps only the settled words when it stops by itself, and carries on after them', async () => {
+  it('hands over only the settled words when it stops by itself, and starts afresh after', async () => {
     const { dictation, onFinish, state, recognizer } = await listening()
     recognizer().hears([{ text: 'first thought', final: true }, { text: ' and half a' }])
     // Silence: nobody confirmed the guess.
     recognizer().ends()
-    expect(state()).toMatchObject({ status: 'idle', final: 'first thought', interim: '' })
-    expect(onFinish).not.toHaveBeenCalled()
+    expect(onFinish.mock.calls).toEqual([['first thought', false]])
+    expect(state()).toEqual({ status: 'idle', final: '', interim: '', notice: undefined })
     await dictation.start()
     recognizer().started()
-    recognizer().hears([{ text: 'second thought', final: true }])
-    expect(state()).toMatchObject({ status: 'listening', final: 'first thought second thought' })
+    recognizer().hears([{ text: 'second thought', final: true }, { text: ' and' }])
+    expect(state()).toMatchObject({ status: 'listening', final: 'second thought', interim: ' and' })
+    // The composer no longer taking words.
     dictation.pause()
-    expect(state()).toMatchObject({ status: 'idle', final: 'first thought second thought' })
-    dictation.discard()
-    expect(state()).toEqual({ status: 'idle', final: '', interim: '', notice: undefined })
+    expect(onFinish.mock.calls).toEqual([['first thought', false], ['second thought', false]])
+    expect(state()).toMatchObject({ status: 'idle', final: '', interim: '' })
   })
 
-  it('says why it stopped, keeping what was settled, and nothing for being stopped from here', async () => {
-    const { dictation, state, recognizer } = await listening()
+  it('hands over nothing where nothing was settled, or when it is let go of', async () => {
+    const { dictation, onFinish, recognizer } = await listening()
+    recognizer().hears([{ text: 'maybe' }])
+    recognizer().ends()
+    await dictation.start()
+    recognizer().started()
+    recognizer().hears([{ text: 'gone', final: true }])
+    dictation.discard()
+    expect(onFinish).not.toHaveBeenCalled()
+  })
+
+  it('says why it stopped, handing over what was settled, and nothing for being stopped from here', async () => {
+    const { dictation, onFinish, state, recognizer } = await listening()
     recognizer().hears([{ text: 'so far', final: true }])
     recognizer().fails('not-allowed')
-    expect(state()).toEqual({ status: 'idle', final: 'so far', interim: '', notice: { text: 'Voice typing was blocked. Check the microphone permission in your browser.', problem: true } })
+    expect(onFinish.mock.calls).toEqual([['so far', false]])
+    expect(state()).toEqual({ status: 'idle', final: '', interim: '', notice: { text: 'Voice typing was blocked. Check the microphone permission in your browser.', problem: true } })
     // Starting again puts that away.
     await dictation.start()
     expect(state().notice).toBeUndefined()
     recognizer().fails('aborted')
-    expect(state()).toMatchObject({ status: 'idle', final: 'so far', notice: undefined })
+    expect(state()).toMatchObject({ status: 'idle', notice: undefined })
     await dictation.start()
     recognizer().fails('no-speech')
     expect(state().notice).toEqual({ text: 'Nothing was heard. Try voice typing again.', problem: true })
+    // And so does writing in the draft.
+    dictation.clearNotice()
+    expect(state().notice).toBeUndefined()
   })
 
   it('aborts a recognizer that was let go of while the browser was still starting it', async () => {

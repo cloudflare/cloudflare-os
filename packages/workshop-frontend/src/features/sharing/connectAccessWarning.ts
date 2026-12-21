@@ -1,63 +1,71 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { RpcStub } from 'capnweb'
-import type { Overseer } from '@gadgets/workshop-shared/api'
+import type { Overseer, PreflightConnectOptions } from '@gadgets/workshop-shared/api'
 import {
   connectNotice,
-  preflightConnect,
   type ConnectNotice,
-  type PreflightConnectCandidate,
 } from '@gadgets/workshop-shared/connect-preflight'
 
 export type { ConnectNotice }
 
 /**
- * Checks whether connecting `candidate` to `overseer`'s workspace (or `gadgetId`) would lock out
- * any existing non-owner collaborators. Only queries the workspace when `candidate` is provided.
+ * Checks whether connecting a resource to `overseer`'s workspace (or `gadgetId`) would block
+ * existing collaborators via `Overseer.preflightConnect()`. Runs when `enabled` is true and
+ * either a concrete `resource` is selected or `ownerOnly` is statically true.
  */
-export const useOverseerConnectWarning = ({ overseer, viewerId, candidate, ownerOnly, gadgetId }: {
+export const useOverseerConnectWarning = ({ overseer, viewerId, enabled, ownerOnly, resource, gadgetId, serviceName, resourceKind }: {
   overseer?: RpcStub<Overseer>
   viewerId?: string
-  candidate?: PreflightConnectCandidate
+  enabled: boolean
   ownerOnly?: boolean
+  resource?: { accountId: number; resourceUrl: string }
   gadgetId?: number
+  serviceName?: string
+  resourceKind?: string
 }): ConnectNotice | undefined => {
   const [notice, setNotice] = useState<ConnectNotice>()
+  const [recheck, setRecheck] = useState(0)
+  const lastCandidateRef = useRef<string | undefined>(undefined)
 
-  const vendorId = candidate && 'vendorId' in candidate ? candidate.vendorId : undefined
-  const resourceTypeId = candidate && 'vendorId' in candidate ? candidate.resourceTypeId : undefined
-  const urlPattern = candidate && 'vendorId' in candidate ? candidate.urlPattern : undefined
-  const accountId = candidate && 'accountId' in candidate ? candidate.accountId : undefined
-  const resourceUrl = candidate && 'accountId' in candidate ? candidate.resourceUrl : undefined
+  const accountId = resource?.accountId
+  const resourceUrl = resource?.resourceUrl
+  const active = enabled && (Boolean(ownerOnly) || (accountId !== undefined && resourceUrl !== undefined))
+  const candidateKey = active ? `${accountId ?? ''}|${resourceUrl ?? ''}|${gadgetId ?? ''}|${Boolean(ownerOnly)}` : undefined
 
   useEffect(() => {
-    const resolved: PreflightConnectCandidate | undefined = accountId !== undefined && resourceUrl !== undefined
-      ? { accountId, resourceUrl }
-      : vendorId !== undefined
-        ? { vendorId, resourceTypeId, urlPattern }
-        : undefined
-    if (!resolved || !overseer || !viewerId) {
+    // Clear immediately when switching candidates or deactivating, but keep the current banner
+    // mounted during a same-candidate focus recheck so the UI doesn't flicker or drop focus.
+    if (lastCandidateRef.current !== candidateKey) {
+      lastCandidateRef.current = candidateKey
       setNotice(undefined)
-      return
     }
+    if (!active || !overseer || !viewerId) return
     let current = true
-    preflightConnect(
-      () => overseer,
-      resolved,
-      gadgetId !== undefined ? { gadgetId } : undefined,
-      { ownerOnly },
-    ).then(
+    const options: PreflightConnectOptions = accountId !== undefined && resourceUrl !== undefined
+      ? { ...(gadgetId !== undefined ? { gadgetId } : {}), resource: { accountId, resourceUrl } }
+      : { ...(gadgetId !== undefined ? { gadgetId } : {}), assumeOwnerOnly: true }
+    Promise.resolve(overseer.preflightConnect(options)).then(
       (result) => {
         if (!current) return
-        setNotice(connectNotice(result, viewerId, gadgetId !== undefined))
+        setNotice(connectNotice(result, viewerId, { gadget: gadgetId !== undefined, serviceName, resourceKind }))
       },
       () => { if (current) setNotice(undefined) },
     )
     return () => { current = false }
-  }, [overseer, viewerId, vendorId, resourceTypeId, urlPattern, accountId, resourceUrl, ownerOnly, gadgetId])
+  }, [overseer, viewerId, active, candidateKey, accountId, resourceUrl, gadgetId, serviceName, resourceKind, recheck])
 
-  const staticNotice = candidate && ownerOnly && viewerId
-    ? connectNotice({ ownerOnly: true, blocked: [], unknown: [] }, viewerId, gadgetId !== undefined)
+  // Re-check when returning to the tab while a shareable warning is shown (e.g. after sharing in Google).
+  const hasShareAction = Boolean(active && notice?.action)
+  useEffect(() => {
+    if (!hasShareAction) return
+    const onFocus = () => setRecheck((n) => n + 1)
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [hasShareAction])
+
+  const staticNotice = enabled && ownerOnly && viewerId
+    ? connectNotice({ ownerOnly: true, blocked: [], unknown: [] }, viewerId, { gadget: gadgetId !== undefined, serviceName, resourceKind })
     : undefined
 
-  return candidate ? (notice ?? staticNotice) : undefined
+  return active ? (notice ?? staticNotice) : undefined
 }

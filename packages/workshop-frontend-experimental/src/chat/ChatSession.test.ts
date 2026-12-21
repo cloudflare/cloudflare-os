@@ -2246,25 +2246,25 @@ describe('ChatSession', () => {
       expect(fake.nameChatActivity).not.toHaveBeenCalled()
     })
 
-    it('defers open rollups while active, batches once idle, and updates the reply', async () => {
+    it('defers open phases while active, batches once idle, and updates the reply', async () => {
       vi.useFakeTimers()
       const fake = fakeOverseer(
-        Promise.resolve([chat(0, 'Chat', 2, agentAuthor)]),
-        { 0: page(userMessage(0, 'Check'), workMessage(1), agentMessage(2, 'Done.')) },
+        Promise.resolve([chat(0, 'Chat', 1, agentAuthor)]),
+        { 0: page(userMessage(0, 'Check'), workMessage(1)) },
       )
-      fake.nameChatActivity.mockResolvedValue({ 'r:1:2': 'Checked webhook handlers' })
+      fake.nameChatActivity.mockResolvedValue({ 'p:1:1': 'Checked webhook handlers' })
       const session = await started(fake)
 
-      // An open rollup spanning up to the latest sequence waits until the turn goes idle.
-      session.markActivityVisible({ kind: 'rollup', firstSequence: 1, lastSequence: 2 })
+      // An open phase at the latest sequence waits until the turn goes idle.
+      session.markActivityVisible({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
       await vi.advanceTimersByTimeAsync(100)
       expect(fake.nameChatActivity).not.toHaveBeenCalled()
 
-      // Turn finishes -> idle metadata flushes the pending rollup span.
-      fake.server().metadata(chat(0, 'Chat', 2))
+      // Turn finishes -> idle metadata flushes the pending phase span.
+      fake.server().metadata(chat(0, 'Chat', 1))
       await vi.advanceTimersByTimeAsync(100)
       expect(fake.nameChatActivity).toHaveBeenCalledTimes(1)
-      expect(fake.nameChatActivity).toHaveBeenCalledWith(0, [{ kind: 'rollup', firstSequence: 1, lastSequence: 2 }])
+      expect(fake.nameChatActivity).toHaveBeenCalledWith(0, [{ kind: 'phase', firstSequence: 1, lastSequence: 1 }])
     })
 
     it('drains queued visible spans beyond the 16-span batch cap once idle', async () => {
@@ -2366,33 +2366,7 @@ describe('ChatSession', () => {
       expect(fake.nameChatActivity.mock.calls[1][1]).toHaveLength(2)
     })
 
-    it('keeps viewer-only titles on a single-page chat across reconnect without re-requesting', async () => {
-      vi.useFakeTimers()
-      const historyPage: AiChatHistoryPage = {
-        messages: [userMessage(0, 'Check build'), workMessage(1), agentMessage(2, 'Build is green.')],
-      }
-      const fake = fakeOverseer(Promise.resolve([chat(0, 'Chat', 1)]), { 0: historyPage })
-      fake.nameChatActivity.mockResolvedValue({ 'p:1:1': 'Viewer-only title' })
-      const session = await started(fake)
-      session.markActivityVisible({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
-      await vi.advanceTimersByTimeAsync(100)
-      expect(fake.nameChatActivity).toHaveBeenCalledTimes(1)
-
-      // Single-page reconnect returns the same messages without persisted activityTitles.
-      session.reconnect()
-      await vi.advanceTimersByTimeAsync(100)
-      const afterSnap = session.getSnapshot()
-      expect(afterSnap.status).toBe('ready')
-      if (afterSnap.status !== 'ready') return
-      const reply = afterSnap.items.find((item) => item.kind === 'assistant')
-      expect(reply?.traceTitle).toBe('Viewer-only title')
-      // Re-marking the already-titled span visible does not re-request naming.
-      session.markActivityVisible({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
-      await vi.advanceTimersByTimeAsync(100)
-      expect(fake.nameChatActivity).toHaveBeenCalledTimes(1)
-    })
-
-    it('names closed earlier phases and active live work mid-turn while agent is running', async () => {
+    it('names closed earlier phases and viewed active live work mid-turn, clearing stale live titles on reply commit', async () => {
       vi.useFakeTimers()
       const fake = fakeOverseer(Promise.resolve([chat(0, 'Building 2048', 3, agentAuthor)]), {
         0: page(userMessage(0, 'Build 2048'), workMessage(1), agentMessage(2, 'Scaffolded phase 1.'), workMessage(3)),
@@ -2406,7 +2380,12 @@ describe('ChatSession', () => {
         return out
       })
       const session = await started(fake)
-      // Mark already-closed phase 1 visible while turn is still active.
+      // Without an active viewer (e.g. ChatSettingsPane), live naming does not fire.
+      await vi.advanceTimersByTimeAsync(450)
+      expect(fake.nameChatActivity).not.toHaveBeenCalled()
+
+      // Once viewed, both the closed earlier phase and live active work are named mid-turn.
+      const leave = session.view()
       session.markActivityVisible({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
       await vi.advanceTimersByTimeAsync(450)
 
@@ -2416,13 +2395,21 @@ describe('ChatSession', () => {
       expect(snap.activity).toBe('Building 2048 tile logic')
       expect(snap.items.find((item) => item.kind === 'assistant')?.traceTitle).toBe('Scaffolded 2048 board')
 
-      // When the turn settles, the ephemeral live title clears cleanly.
-      fake.server().metadata(chat(0, 'Building 2048', 3))
+      // Committing the reply clears the previous phase's live title immediately on publish.
+      fake.server().message(agentMessage(4, 'Finished tile logic.'))
+      const afterReply = session.getSnapshot()
+      expect(afterReply.status).toBe('ready')
+      if (afterReply.status !== 'ready') return
+      expect(afterReply.activity).not.toBe('Building 2048 tile logic')
+
+      // When the turn settles, live activity clears cleanly.
+      fake.server().metadata(chat(0, 'Building 2048', 4))
       await vi.advanceTimersByTimeAsync(100)
       const idleSnap = session.getSnapshot()
       expect(idleSnap.status).toBe('ready')
       if (idleSnap.status !== 'ready') return
       expect(idleSnap.activity).toBeUndefined()
+      leave()
     })
   })
 

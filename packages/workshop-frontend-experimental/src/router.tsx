@@ -29,6 +29,12 @@ declare module '@tanstack/react-router' {
      * from it on a narrow screen goes there rather than to the item's workspace.
      */
     fromLibrary?: boolean
+    /** Which Library tab opened this item, so narrow-screen Back returns to that tab. */
+    fromLibraryTab?: string
+    /** The Library search query active when opening this item, restored on narrow-screen Back. */
+    fromLibraryQuery?: string
+    /** Set by explicit navigation commands (such as ⌘K) so Library clears local search even on the same URL. */
+    resetLibrarySearch?: number
     /**
      * This step opened the settings, from the user's own menu in the sidebar, so the settings'
      * way out leaves them by going back.
@@ -50,6 +56,12 @@ declare module '@tanstack/react-router' {
     reportOpenedHere?: boolean
     /** This gadget's settings were opened from the gadget, so the way back to it goes back. */
     fromItem?: boolean
+    /**
+     * This gadget's settings were opened to change its icon, so what it can be drawn as starts
+     * open: when it was asked, which tells one time from the last, so that asking again where the
+     * settings are already shown opens it again.
+     */
+    pickingIcon?: number
     /**
      * The title of the gadget whose settings are being opened, when the page that opened them knew
      * it, or of the gadget a new chat is started beside, which greets the user by it.

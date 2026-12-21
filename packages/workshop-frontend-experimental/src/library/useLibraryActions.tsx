@@ -15,8 +15,8 @@ export type LibraryActionsOptions = {
   read: readonly OutputSummary[]
   /** An output's own page, which sharing it lets people in to. Without it, nothing is shared. */
   outputHref?: (output: OutputSummary) => string
-  /** Goes to an output's settings. */
-  onOpenSettings?: (output: OutputSummary) => void
+  /** Goes to an output's settings, with what its icon can be drawn as open where it is to be changed. */
+  onOpenSettings?: (output: OutputSummary, pickingIcon?: boolean) => void
   /** An output was deleted, for whatever else is kept of it to go with it, as its star. */
   onDeleted?: (output: OutputSummary) => void
 }
@@ -78,6 +78,7 @@ export const useLibraryActions = ({ read, outputHref, onOpenSettings, onDeleted 
       onRename: (title: string) => rename(output, title),
       // Shared from its own page, which is what its link lets anyone in to.
       onInvite: outputHref && (() => setSharing({ output, open: true })),
+      onChangeIcon: onOpenSettings && (() => onOpenSettings(output, true)),
       onOpenSettings: onOpenSettings && (() => onOpenSettings(output)),
       onCreateTemplate: () => setCreating({ output, open: true }),
       onDelete: () => setDeleting({ output, open: true }),

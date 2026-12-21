@@ -1,6 +1,6 @@
 import type { ChatMode } from '@gadgets/workshop-shared/api'
 import { DropdownMenu, OptionPicker } from '@gadgets/ui'
-import { PreferenceHorizontalIcon } from '@/components/icons'
+import { FilterHorizontalIcon } from '@/components/icons'
 import { useDevMode } from '@/hooks/useDevMode'
 import { useThinkingDisplay } from '@/hooks/useThinkingDisplay'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
@@ -70,7 +70,7 @@ export const ComposerMenu = ({ mode, modelId, onProblem }: ComposerMenuProps) =>
 
   return (
     <DropdownMenu
-      icon={PreferenceHorizontalIcon}
+      icon={FilterHorizontalIcon}
       label={shown}
       aria-label={`Chat settings: ${current.label}, ${modelName}`}
       triggerVariant="ghost"

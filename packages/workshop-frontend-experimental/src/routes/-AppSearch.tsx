@@ -13,6 +13,7 @@ import { connectionEntries } from '@/connections/connectionEntries'
 import type { Connection } from '@/connections/connectionList'
 import { useGatekeeperApps } from '@/gatekeeperApps/GatekeeperAppsContext'
 import { libraryEntries } from '@/library/libraryEntries'
+import { useGadgetLooks } from '@/library/useGadgetLooks'
 import { useLibrary } from '@/library/OutputsFeedContext'
 import { formatEntries, templateEntries } from '@/library/templateSearchEntries'
 import { useOutputFormats } from '@/library/useOutputFormats'
@@ -79,7 +80,8 @@ export const AppSearch = ({ open, onOpenChange, connections, context }: {
   const settings = useSettingsSearchEntries(open, openSection)
   // Everything the user has made, found by typing, from the library the app keeps live.
   const library = useLibrary()
-  const made = libraryEntries(library.status === 'ready' ? library.outputs : [], (output) => void navigate(outputPage(output)))
+  const gadgetLook = useGadgetLooks()
+  const made = libraryEntries(library.status === 'ready' ? library.outputs : [], (output) => void navigate(outputPage(output)), gadgetLook)
   // Something new as one of the deployment's formats, and the templates by name, both found by
   // typing, and read while search is open. A format is asked for by the first message of a new
   // chat, as the library's New menu starts one: where one is being started already, in place, so
@@ -110,8 +112,7 @@ export const AppSearch = ({ open, onOpenChange, connections, context }: {
   // Those gone to most, which are offered before anything is typed.
   const mainPages: SearchEntry[] = [
     { key: 'workspaces', group: 'Go to', title: 'Workspaces', icon: <Folder02Icon />, onSelect: () => void navigate({ to: '/workspaces' }) },
-    { key: 'library', group: 'Go to', title: 'Library', keywords: ['apps', 'gadgets', 'files'], icon: <LibrariesIcon />, onSelect: () => void navigate({ to: '/library' }) },
-    { key: 'automations', group: 'Go to', title: 'Automations', keywords: ['scheduled tasks', 'schedules', 'triggers', 'hooks'], icon: <FlashIcon />, onSelect: () => void navigate({ to: '/automations' }) },
+    { key: 'library', group: 'Go to', title: 'Library', keywords: ['apps', 'gadgets', 'files', 'automations'], icon: <LibrariesIcon />, onSelect: () => void navigate({ to: '/library', state: { resetLibrarySearch: Date.now() } }) },
   ]
   // The first of what is offered before anything is typed, where there is nothing nearer to start one in.
   const newChatPage: SearchEntry = { key: 'new-chat', group: 'Go to', title: 'New chat', keywords: ['home', 'start'], icon: <PencilEdit02Icon />, onSelect: () => void navigate({ to: '/' }) }
@@ -119,6 +120,7 @@ export const AppSearch = ({ open, onOpenChange, connections, context }: {
   const settingsPage: SearchEntry = { key: 'settings', group: 'Go to', title: 'Settings', keywords: ['profile', 'models', 'preferences'], icon: <Settings01Icon />, onSelect: openSettings }
   // Found by typing.
   const morePages: SearchEntry[] = [
+    { key: 'automations', group: 'Go to', title: 'Automations', detail: 'Library', keywords: ['scheduled tasks', 'schedules', 'triggers', 'hooks'], icon: <FlashIcon />, onSelect: () => void navigate({ to: '/library', search: { tab: 'automations' }, state: { resetLibrarySearch: Date.now() } }) },
     { key: 'templates', group: 'Go to', title: 'Blueprints', keywords: ['store', 'discover', 'templates'], icon: <Store02Icon />, onSelect: () => void navigate({ to: '/library/templates' }) },
     { key: 'connections', group: 'Go to', title: 'Connections', keywords: ['accounts', 'services'], icon: <PuzzleIcon />, onSelect: () => void navigate({ to: '/connections' }) },
     // In the settings, as they list them.

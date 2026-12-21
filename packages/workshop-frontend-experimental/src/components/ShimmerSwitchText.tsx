@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useReducedMotion } from '@gadgets/ui'
 import { ShimmerText } from './ShimmerText'
 import './ShimmerSwitchText.css'
@@ -15,6 +15,13 @@ export type ShimmerSwitchTextProps = {
   className?: string
   /** Cut what does not fit with an ellipsis, as `truncate` does, rather than let it run on. */
   truncate?: boolean
+  /**
+   * Optional inline trailing element(s) (such as a disclosure caret) that cross-fade together with
+   * the words so they never snap ahead of outgoing text when the label width changes.
+   */
+  trailing?: ReactNode
+  /** Trailing element(s) shown beside the outgoing text if different from `trailing`. Defaults to `trailing`. */
+  leavingTrailing?: ReactNode
 }
 
 // How long the old words are kept while they go, with room to spare over how long they take.
@@ -25,13 +32,30 @@ const LEAVING_FOR = 400
  * and the new fade in, so that words that change are not a flicker. Quiet, with nothing moving and no
  * blur. Nothing plays as the first words are drawn, and with motion off the new words are simply there.
  */
-export const ShimmerSwitchText = ({ children, active = true, className, truncate }: ShimmerSwitchTextProps) => {
+export const ShimmerSwitchText = ({ children, active = true, className, truncate, trailing, leavingTrailing }: ShimmerSwitchTextProps) => {
   const root = useRef<HTMLSpanElement>(null)
   const reduced = useReducedMotion()
+  const hasTrailing = Boolean(trailing)
   // The words before these, kept for a moment while they go. Held with the words they were replaced
   // by, as that is when they are known: while it is rendered.
-  const [shown, setShown] = useState({ text: children, leaving: undefined as string | undefined, round: 0 })
-  if (children !== shown.text) setShown({ text: children, leaving: shown.text, round: shown.round + 1 })
+  const [shown, setShown] = useState<{
+    text: string
+    active: boolean
+    hasTrailing: boolean
+    leaving?: { text: string; active: boolean; hasTrailing: boolean }
+    round: number
+  }>({ text: children, active, hasTrailing, round: 0 })
+  if (children !== shown.text) {
+    setShown({
+      text: children,
+      active,
+      hasTrailing,
+      leaving: { text: shown.text, active: shown.active, hasTrailing: shown.hasTrailing },
+      round: shown.round + 1,
+    })
+  } else if (active !== shown.active || hasTrailing !== shown.hasTrailing) {
+    setShown({ ...shown, active, hasTrailing })
+  }
 
   useEffect(() => {
     if (shown.leaving === undefined) return
@@ -52,11 +76,17 @@ export const ShimmerSwitchText = ({ children, active = true, className, truncate
     <span ref={root} data-first={shown.round === 0 || undefined} data-truncate={truncate || undefined} className="shimmer-switch">
       {/* Remade for each set of words, so that they come in again. */}
       <span key={shown.round} className="shimmer-switch-live">
-        <ShimmerText active={active} className={className}>{shown.text}</ShimmerText>
+        <span className="shimmer-switch-text">
+          <ShimmerText active={active} className={className}>{shown.text}</ShimmerText>
+        </span>
+        {trailing}
       </span>
       {shown.leaving !== undefined && !reduced && (
         <span key={`gone:${shown.round}`} aria-hidden="true" className="shimmer-switch-leaving">
-          <ShimmerText active={active} className={className}>{shown.leaving}</ShimmerText>
+          <span className="shimmer-switch-text">
+            <ShimmerText active={shown.leaving.active} className={className}>{shown.leaving.text}</ShimmerText>
+          </span>
+          {shown.leaving.hasTrailing && (leavingTrailing ?? trailing)}
         </span>
       )}
     </span>

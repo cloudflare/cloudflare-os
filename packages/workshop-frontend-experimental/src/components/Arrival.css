@@ -7,13 +7,13 @@
    which opens the row on the same clock so that what is below moves down with it; keep the two in
    step). A row that is only being shown again, such as history scrolled back to, is not marked
    and does not animate. */
-:where(.arrives, .message-details, [data-traced-already]) {
+:where(.arrives, .arrives-inline, .arrives-actions, .message-details) {
   --arrival-duration: 420ms;
   --arrival-easing: linear(0, 0.18 8%, 0.53 18%, 0.79 30%, 0.94 43%, 1.018 60%, 1.012 74%, 1);
 }
 
-/* Calmer, it arrives and stops, without the overshoot. Keep in step with `ARRIVAL` in MessageList. */
-:root[data-motion='calm'] :where(.arrives, .message-details, [data-traced-already]) {
+/* Calmer, it arrives and stops, without the overshoot. Keep in step with `arrival` in blocks/arrival.ts. */
+:root[data-motion='calm'] :where(.arrives, .arrives-inline, .arrives-actions, .message-details) {
   --arrival-easing: linear(0, 0.18 8%, 0.53 18%, 0.79 30%, 0.94 43%, 0.99 60%, 1);
 }
 
@@ -25,8 +25,24 @@
     var(--arrives-with, none);
 }
 
+/* Inline assistant replies and their trace toggles arrive crisply without scaling or blur. */
+[data-arriving] .arrives-inline {
+  animation:
+    arrives-inline-rise var(--arrival-duration) var(--arrival-easing) backwards,
+    arrives-fade 240ms ease-out backwards;
+}
+
+/* Footer actions under a reply that already streamed inline simply fade in once it finishes. */
+[data-arriving] .arrives-actions {
+  animation: arrives-fade 220ms ease-out backwards;
+}
+
 @keyframes arrives-grow {
   from { scale: 0.5; }
+}
+
+@keyframes arrives-inline-rise {
+  from { translate: 0 6px; }
 }
 
 @keyframes arrives-clear {
@@ -36,6 +52,10 @@
   }
 }
 
-:root[data-motion='off'] [data-arriving] .arrives {
+@keyframes arrives-fade {
+  from { opacity: 0; }
+}
+
+:root[data-motion='off'] [data-arriving] :where(.arrives, .arrives-inline, .arrives-actions) {
   animation: none;
 }

@@ -1417,6 +1417,22 @@ describe("staging while a \"use\" collaborator uses the gadget", () => {
     });
   });
 
+  it("applies at once what the gadget does while a collaborator is only being admitted to it",
+      async () => {
+    const gatekeeper = legacyGatekeeper();
+    const {visit} = await workspace(gatekeeper.facet);
+    await visit(async impl => {
+      // As authorizeGadget() holds it while it asks the collaborator for an account.
+      const leave = impl.joinSession({kind: "use", profileId: "bob"}, 9, true);
+      await impl.submitAction(GK, 1, description(), GADGET);
+      // Cancelled: the collaborator was given nothing, so nothing waits out the minute after.
+      leave();
+      await impl.submitAction(GK, 2, description(), GADGET);
+      await impl.drainAutoApprovals(GK);
+      expect(gatekeeper.applied).toEqual([1, 2]);
+    });
+  });
+
   it("applies at once what another gadget, a chat's gadget or a \"build\" collaborator's does",
       async () => {
     const gatekeeper = legacyGatekeeper();

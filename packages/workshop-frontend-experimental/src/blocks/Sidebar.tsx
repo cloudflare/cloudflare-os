@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import {
-  ArrowLeftRightIcon, Bug01Icon, LibrariesIcon, FlashIcon, Folder02Icon, Logout05Icon, PuzzleIcon,
+  ArrowLeftRightIcon, Bug01Icon, LibrariesIcon, Folder02Icon, Logout05Icon, PuzzleIcon,
   Search01Icon, Settings01Icon,
 } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
@@ -9,6 +9,7 @@ import { ConnectButton, expiredConnectionsSummary } from '@/components/ConnectBu
 import { LogoIcon } from '@/components/LogoIcon'
 import { ServiceLogo } from '@/components/ServiceLogo'
 import { FOCUS_RING } from '@/components/focusRing'
+import { usePinHover } from './pinDrag'
 import { useWorkspaceUnderlay } from './useWorkspaceUnderlay'
 import type { SidebarChat } from './SidebarChatItem'
 import type { SidebarActions } from './SidebarMenus'
@@ -64,8 +65,6 @@ export type SidebarProps = {
   library?: { current: boolean; onOpen: () => void; waiting?: number }
   /** The page listing every workspace, and whether it is the one showing. */
   workspacesPage?: { current: boolean; onOpen: () => void }
-  /** The page listing everything that runs by itself, across workspaces, and whether it is the one showing. */
-  automationsPage?: { current: boolean; onOpen: () => void }
   /** The page listing what is connected and what could be, and whether it is the one showing. */
   connectionsPage?: { current: boolean; onOpen: () => void; expired?: string[] }
   /**
@@ -194,7 +193,6 @@ export const Sidebar = ({
   connections,
   library,
   workspacesPage,
-  automationsPage,
   connectionsPage,
   settingsPage,
   feedbackPage,
@@ -206,13 +204,17 @@ export const Sidebar = ({
 }: SidebarProps) => {
   const narrow = useNarrowScreen()
   const rows = layout === 'rows'
+  // Hovering a dragged workspace or gadget over the Home button navigates home so it can be dropped into StartShortcuts.
+  const homeHover = usePinHover(onGoHome)
   const home = (
-    <Button
-      icon={logoUrl ? <img src={logoUrl} alt="" className="size-[1.5em] object-contain" /> : <LogoIcon />}
-      aria-label="Home"
-      onClick={onGoHome}
-      className="[&>svg]:size-[1.5em]"
-    />
+    <span ref={homeHover.ref} className="inline-flex">
+      <Button
+        icon={logoUrl ? <img src={logoUrl} alt="" className="size-[1.5em] object-contain" /> : <LogoIcon />}
+        aria-label="Home"
+        onClick={onGoHome}
+        className={cn('[&>svg]:size-[1.5em]', homeHover.hovering && 'bg-kumo-tint ring-2 ring-kumo-brand/50')}
+      />
+    </span>
   )
   // In from the edge as a workspace's title is, and quiet, as it is said to everyone all along.
   const said = announcement && (
@@ -241,15 +243,6 @@ export const Sidebar = ({
       />
       {waiting > 0 && <WaitingCount count={waiting} className="pointer-events-none absolute -top-1 -right-1 ring-2 ring-kumo-canvas" />}
     </span>
-  )
-  const automationsButton = (
-    <Button
-      icon={FlashIcon}
-      aria-label="Automations"
-      aria-current={automationsPage?.current ? 'page' : undefined}
-      onClick={automationsPage?.onOpen}
-      className="aria-[current=page]:bg-kumo-tint"
-    />
   )
   const search = <Button icon={Search01Icon} aria-label="Search" onClick={onSearch} />
   const unseen = feedbackPage?.unseen ?? 0
@@ -326,7 +319,6 @@ export const Sidebar = ({
         <footer className="mt-5 flex flex-col items-center gap-1.5">
           {workspacesButton}
           {libraryButton}
-          {automationsButton}
           <span className="relative flex">
             <Tooltip
               content={expiredConnections.length > 0 ? expiredConnectionsSummary(expiredConnections) : 'Connections'}
@@ -378,7 +370,6 @@ export const Sidebar = ({
               onClick={library?.onOpen}
               waiting={waiting}
             />
-            <NavRow icon={<FlashIcon />} label="Automations" current={automationsPage?.current} onClick={automationsPage?.onOpen} />
           </NavRows>
           {/* The account is in from the edge as a row's circle is (`p-2`), so that it lines up with them; the connect button ends where the search button does, over it. */}
           <div className="flex items-center justify-between pt-2 pl-2">
@@ -400,7 +391,6 @@ export const Sidebar = ({
           <div className="flex flex-col gap-1.5">
             {search}
             {libraryButton}
-            {automationsButton}
             {workspacesButton}
           </div>
           <RailDivider />
@@ -424,7 +414,6 @@ export const Sidebar = ({
         <div className="mr-auto flex">{home}</div>
         {workspacesButton}
         {libraryButton}
-        {automationsButton}
         {search}
       </header>
       {said}

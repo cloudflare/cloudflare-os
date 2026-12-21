@@ -7,7 +7,7 @@ import {
 import { WorkshopButton } from './WorkshopControls'
 
 export type WorkspaceOpenFailureKind =
-  'access-denied' | 'not-found' | 'share-links-disabled' | 'unexpected'
+  'access-denied' | 'not-found' | 'link-not-found' | 'share-links-disabled' | 'unexpected'
 
 const CONTENT = {
   'access-denied': {
@@ -21,6 +21,14 @@ const CONTENT = {
     message: 'The link may be incorrect, or the workspace may have been deleted.',
     Icon: MagnifyingGlass,
     retryable: false,
+  },
+  // An address that names its workspace or gadget by a url id the server finds nothing for. One
+  // made moments ago can be among them (see AuthenticatedApi.openGadget()), so this one retries.
+  'link-not-found': {
+    title: 'Nothing found at this link',
+    message: 'It may be incorrect, or what it led to may have been deleted. A link made moments ago can take a little while to work: try again shortly.',
+    Icon: MagnifyingGlass,
+    retryable: true,
   },
   'share-links-disabled': {
     title: 'Share links are turned off for this workspace',

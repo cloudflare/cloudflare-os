@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { RpcPromise, type RpcStub } from 'capnweb'
 import type {
   AiChatAuthorInfo,
+  AiChatMetadata,
   AuthenticatedApi,
   CollaboratorAccess,
   CollaboratorGrant,
@@ -25,6 +26,7 @@ import { ServerConfigContext } from './ServerConfigContext'
 import { NO_AGENT_OPTION_VALUE } from './modelSelection'
 
 const toastAdd = vi.hoisted(() => vi.fn<(toast: unknown) => void>())
+const navigate = vi.hoisted(() => vi.fn<(options: unknown) => void>())
 
 const testGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 const previousActEnvironment = testGlobal.IS_REACT_ACT_ENVIRONMENT
@@ -123,7 +125,8 @@ vi.mock('./components/PersonAvatar', () => ({
 const copyToClipboard = vi.fn<(text: string) => Promise<boolean>>(async () => true)
 vi.mock('./clipboard', () => ({ copyToClipboard: (text: string) => copyToClipboard(text) }))
 
-vi.mock('@tanstack/react-router', () => ({ useNavigate: () => vi.fn<() => void>() }))
+vi.mock('@tanstack/react-router', () => ({ useNavigate: () => navigate }))
+beforeEach(() => navigate.mockClear())
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -139,9 +142,11 @@ import ShareModal, { type ShareTarget } from './ShareModal'
 
 const METADATA = { id: 'trip-planner', title: 'Trip planner' } as WorkspaceMetadata
 const WORKSPACE_URL = `${window.location.origin}/workspace/trip-planner`
-// Gadget id 0 catches code that tests the id for truthiness instead of presence.
-const GADGET_TARGET: ShareTarget = { kind: 'gadget', gadgetId: 0, title: 'Itinerary' }
-const GADGET_URL = `${WORKSPACE_URL}?w=0`
+// Gadget id 0 catches code that tests the id for truthiness instead of presence. Links name the
+// gadget by its url id alone, never its WorkpieceId or its workspace.
+const GADGET_URL_ID = '5f0c2a9eQ3xT7kLm9pRw2Z'
+const GADGET_TARGET: ShareTarget = { kind: 'gadget', gadgetId: 0, urlId: GADGET_URL_ID, title: 'Itinerary' }
+const GADGET_URL = `${window.location.origin}/gadget/${GADGET_URL_ID}`
 
 const CURRENT_USER: AiChatAuthorInfo = { type: 'user', id: 'dan@cloudflare.com', name: 'Dan' }
 
@@ -215,17 +220,14 @@ function fakeOverseer(overrides: OverseerOverrides = {}): RpcStub<Overseer> {
   } as unknown as RpcStub<Overseer>
 }
 
-// Pipelined gatekeeper stubs, recording each removal and the chats deleted for it.
-function connections(removeFailure?: Error, lookupFailure?: Error) {
+// Pipelined gatekeeper stubs, recording each removal and any chat deleted, which none should be.
+function connections(removeFailure?: Error, chatsUsing: Pick<AiChatMetadata, 'id' | 'title'>[] = []) {
   const removed: number[] = []
   const deletedChats: number[] = []
   // The fake stands in for the RpcPromise of a GatekeeperClient, of which it has what is called.
   const getGatekeeperById = ((id: number) => ({
-    getId: async () => {
-      if (lookupFailure) throw lookupFailure
-      return id
-    },
-    listChatsUsing: async () => [{ id: 1, title: 'Quarterly review' }],
+    getId: async () => id,
+    listChatsUsing: async () => chatsUsing,
     remove: async () => {
       if (removeFailure) throw removeFailure
       removed.push(id)
@@ -1355,8 +1357,9 @@ describe('ShareModal', () => {
     const WORKSPACE_TARGET: ShareTarget = { kind: 'workspace' }
 
     async function openResources(target: ShareTarget,
-      requirements = [DOC_REQUIREMENT, CRM_REQUIREMENT], removeFailure?: Error, lookupFailure?: Error) {
-      const server = connections(removeFailure, lookupFailure)
+      requirements = [DOC_REQUIREMENT, CRM_REQUIREMENT], removeFailure?: Error,
+      chatsUsing?: Pick<AiChatMetadata, 'id' | 'title'>[]) {
+      const server = connections(removeFailure, chatsUsing)
       const rendered = await render(fakeOverseer({
         // A fresh array each call, as from the real RPC, so a refresh changes `requirements`.
         listObserverRequirements: async () => [...requirements],
@@ -1367,14 +1370,31 @@ describe('ShareModal', () => {
       return { rendered, removed: server.removed, deletedChats: server.deletedChats }
     }
 
-    it('deletes a connection, and the chats that read through it, only once confirmed', async () => {
-      const { rendered, removed, deletedChats } = await openResources(WORKSPACE_TARGET)
+    it('deletes a connection no chat read through only once confirmed', async () => {
+      const { rendered, removed } = await openResources(WORKSPACE_TARGET)
 
       await click(button(rendered, 'Delete Q3 planning from workspace'))
-      expect([deletedChats, removed]).toEqual([[], []])
+      expect(removed).toEqual([])
       await click(button(rendered, 'Delete'))
 
-      expect([deletedChats, removed]).toEqual([[1], [7]])
+      expect(removed).toEqual([7])
+    })
+
+    it('lists the chats that read through a connection to be deleted first, deleting nothing', async () => {
+      const { rendered, removed, deletedChats } = await openResources(
+        WORKSPACE_TARGET, undefined, undefined, [{ id: 1, title: 'Quarterly review' }])
+
+      await click(button(rendered, 'Delete Q3 planning from workspace'))
+
+      expect(rendered.textContent).toContain('Can’t delete Q3 planning yet')
+      expect(rendered.textContent).toContain('This chat contains data from it. Delete it first, then delete the connection.')
+      expect(button(rendered, 'Delete Quarterly review')).toBeTruthy()
+      expect([...rendered.querySelectorAll('button')].some(b => b.textContent === 'Delete')).toBe(false)
+      await click(button(rendered, 'Cancel'))
+
+      expect([deletedChats, removed]).toEqual([[], []])
+      expect(navigate).not.toHaveBeenCalled()
+      expect(button(rendered, 'Delete Q3 planning from workspace').getAttribute('aria-expanded')).toBe('false')
     })
 
     it('keeps a connection when the confirmation is cancelled', async () => {
@@ -1399,19 +1419,6 @@ describe('ShareModal', () => {
       expect(toastAdd).toHaveBeenCalledWith({ title: 'Connection is busy.', variant: 'error' })
       expect(button(rendered, 'Delete').disabled).toBe(false)
       expect(button(rendered, 'Delete Pipeline dashboard from workspace').disabled).toBe(false)
-    })
-
-    it('deletes no chat when the connection cannot be reached', async () => {
-      toastAdd.mockClear()
-      vi.spyOn(console, 'error').mockImplementation(() => {})
-      const { rendered, removed, deletedChats } = await openResources(
-        WORKSPACE_TARGET, undefined, undefined, new Error('Connection is busy.'))
-
-      await click(button(rendered, 'Delete Q3 planning from workspace'))
-      await click(button(rendered, 'Delete'))
-
-      expect([deletedChats, removed]).toEqual([[], []])
-      expect(toastAdd).toHaveBeenCalledWith({ title: 'Connection is busy.', variant: 'error' })
     })
 
     it('offers no deletion for an ambient connection', async () => {
@@ -2154,7 +2161,6 @@ describe('ShareModal', () => {
             const gk = server.getGatekeeperById(id) as unknown as { remove: () => Promise<void> }
             return { ...gk, remove: async () => { reqs = []; await gk.remove() } }
           }) as unknown as Overseer['getGatekeeperById'],
-          deleteChat: server.deleteChat,
         }),
         fakeAuthenticatedApi({ listGatekeeperVendors: async () => [google] }),
       )
@@ -2195,7 +2201,6 @@ describe('ShareModal', () => {
             const gk = server.getGatekeeperById(id) as unknown as { remove: () => Promise<void> }
             return { ...gk, remove: async () => { reqs = reqs.filter(r => r.gatekeeperId !== id); await gk.remove() } }
           }) as unknown as Overseer['getGatekeeperById'],
-          deleteChat: server.deleteChat,
         }),
         fakeAuthenticatedApi({ listGatekeeperVendors: async () => [google] }),
       )

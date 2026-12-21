@@ -1556,15 +1556,6 @@ function removeUnavailableGatekeeperAssignments(
   return next
 }
 
-function formatSuggestedResource(resourceUrl: string): string {
-  try {
-    const path = new URL(resourceUrl).pathname.replace(/^\/+|\/+$/g, '')
-    return path || resourceUrl
-  } catch {
-    return resourceUrl
-  }
-}
-
 // A started configurator frame and the account it was started on.
 type FrameState = { key: number, frame: ResourceConfiguratorFrame, accountId: number }
 
@@ -1804,7 +1795,7 @@ function BlueprintGatekeeperBindingField({
         <div className="space-y-2.5">
           {binding.resourceUrl && (
             <p className="m-0 pl-[2px] text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
-              Blueprint recommends: <span className="break-all text-kumo-default">{formatSuggestedResource(binding.resourceUrl)}</span>
+              Blueprint recommends: <span className="break-all text-kumo-default">{binding.resourceUrl}</span>
             </p>
           )}
 

@@ -4,7 +4,8 @@
 // current value; an absent part leaves the recipient's copy as it is.
 
 import type {
-  BlueprintUnpublishedChanges, BoundHookInfo, ChatAccessRequirement, WorkpieceId, WorkspaceSummary,
+  BlueprintUnpublishedChanges, BoundHookInfo, ChatAccessRequirement, WorkpieceId, WorkspaceLook,
+  WorkspaceSummary,
 } from "@gadgets/workshop-shared/api";
 import type { WorkspaceOutputEntry } from "./storage-schema/user-storage.js";
 
@@ -31,6 +32,8 @@ export type WorkspaceListing = {
   blueprintChanges?: ListedBlueprintChanges[];
   /** The title: for the owner, and for each collaborator's shared listing. */
   title?: string;
+  /** How to draw the icon, once guessed (WorkspaceMetadata.look): for whoever is sent the title. */
+  look?: WorkspaceLook;
   /** When the workspace was last active and what it has cost: for the owner. */
   activity?: {lastActive: Date; totalCost: number};
   /**
@@ -59,4 +62,4 @@ export type ListingPart = Exclude<keyof WorkspaceListing, "listingRev" | "hooks"
 
 /** Every part of the listing. */
 export const LISTING_PARTS: readonly ListingPart[] =
-    ["outputs", "attention", "blueprintChanges", "title", "activity", "chatAccess"];
+    ["outputs", "attention", "blueprintChanges", "title", "look", "activity", "chatAccess"];

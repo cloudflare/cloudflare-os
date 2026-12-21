@@ -45,8 +45,6 @@ export type WorkActivitySummary = {
   isSingle: boolean;
 };
 
-export const ROLLUP_MIN_WORK_GROUPS = 3;
-
 /** User-facing one-line label for an `executeCode` call (uses its leading `//` comment or plain fallback). */
 export function describeExecuteCodeClassic(
   code: unknown,

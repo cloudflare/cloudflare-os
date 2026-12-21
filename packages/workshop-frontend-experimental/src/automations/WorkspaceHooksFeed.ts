@@ -1,15 +1,23 @@
 import { RpcTarget, type RpcStub } from 'capnweb'
 import type { AuthenticatedApi, BoundHookInfo, WorkspaceHooks, WorkspaceHooksSubscriber } from '@gadgets/workshop-shared/api'
 
+export type HooksFeedFailure = {
+  message: string
+  retry: () => void
+}
+
 /**
  * The hooks bound in each workspace the user builds in, as the account has them
  * (`WorkspaceHooks`). `known` is false until the account has said. A workspace that is not listed
- * has none bound, as far as the account knows.
+ * has none bound, as far as the account knows. Until anything is known, a subscription failure is
+ * held in `failure`.
  */
 export type HooksSnapshot = {
   known: boolean
   /** By workspace id. A hook is the same object until the account says it changed. */
   workspaces: ReadonlyMap<string, readonly BoundHookInfo[]>
+  /** Set when subscribing failed before any snapshot arrived. */
+  failure?: HooksFeedFailure
 }
 
 /**
@@ -73,6 +81,8 @@ export class WorkspaceHooksFeed {
   #retryDelay = 0
   // Bumped by every subscription and stop(), so a call from an earlier one can tell it is stale.
   #run = 0
+  // Bumped only by start() and stop(), so a failure's retry stays callable across backoff retries.
+  #session = 0
 
   subscribe = (listener: () => void) => {
     this.#listeners.add(listener)
@@ -84,11 +94,14 @@ export class WorkspaceHooksFeed {
   getSnapshot = () => this.#snapshot
 
   start(backend: HooksBackend) {
+    this.#session++
     this.#retryDelay = 0
+    if (this.#snapshot.failure) this.#publish({ ...this.#snapshot, failure: undefined })
     this.#subscribe(backend)
   }
 
   stop() {
+    this.#session++
     this.#run++
     clearTimeout(this.#retry)
     this.#releaseLease()
@@ -96,6 +109,7 @@ export class WorkspaceHooksFeed {
 
   #subscribe(backend: HooksBackend) {
     const run = ++this.#run
+    const session = this.#session
     clearTimeout(this.#retry)
     this.#releaseLease()
     let live = false
@@ -138,9 +152,19 @@ export class WorkspaceHooksFeed {
         live = true
         if (released) this.#subscribe(backend)
       },
-      () => {
+      (error: unknown) => {
         if (run !== this.#run) return
-        // What was known stays shown meanwhile.
+        // What was known stays shown meanwhile; with nothing known, the failure is.
+        if (!this.#snapshot.known) {
+          const message = error instanceof Error ? error.message : String(error)
+          const retry = () => {
+            if (session !== this.#session) return
+            this.#retryDelay = 0
+            this.#subscribe(backend)
+          }
+          this.#publish({ ...this.#snapshot, failure: { message, retry } })
+          if (run !== this.#run) return
+        }
         const delay = this.#retryDelay || RETRY_DELAY.first
         this.#retryDelay = Math.min(delay * 2, RETRY_DELAY.most)
         this.#retry = setTimeout(() => {

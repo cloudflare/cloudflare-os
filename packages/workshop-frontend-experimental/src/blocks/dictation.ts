@@ -70,9 +70,9 @@ export const withDictated = (text: string, dictated: string) => text + (dictated
 export type DictationStatus = 'idle' | 'starting' | 'downloading' | 'listening' | 'finishing'
 
 /**
- * Dictation as it is shown: how far it has got, the words that wait to be added (those the
- * browser has settled on, then its latest guess at what it is hearing), and what it has to say
- * for itself, which is a `problem` where it is why it stopped or could not start.
+ * Dictation as it is shown: how far it has got, the words heard so far (those the browser has
+ * settled on, then its latest guess at what it is hearing), and what it has to say for itself,
+ * which is a `problem` where it is why it stopped or could not start.
  */
 export type DictationState = {
   status: DictationStatus
@@ -81,15 +81,13 @@ export type DictationState = {
   notice?: { text: string; problem: boolean }
 }
 
-/** The words that wait, as they would be added. */
+/** The words heard so far, as they are written. */
 export const dictatedWords = ({ final, interim }: Pick<DictationState, 'final' | 'interim'>) => (final + interim).trim()
 
 type Session = {
   recognition: Recognition
   listeners: AbortController
   started: boolean
-  // Settled words from an earlier session, still waiting.
-  earlier: string
   transcript: string
   interim: string
   // Stop was asked for, so the words go to the draft once the browser has finished.
@@ -98,19 +96,22 @@ type Session = {
 
 const IDLE: DictationState = { status: 'idle', final: '', interim: '' }
 
-const shown = ({ earlier, transcript, interim }: Session): Pick<DictationState, 'final' | 'interim'> => {
+const shown = ({ transcript, interim }: Session): Pick<DictationState, 'final' | 'interim'> => {
   // Trimmed only at the start: a settled piece can end in the space before the guess.
-  const final = withDictated(earlier, transcript.trimStart())
+  const final = transcript.trimStart()
   return { final, interim: !final || /\s$/.test(final) ? interim.trimStart() : interim }
 }
 
+// The words the browser has settled on, without its latest guess, which nobody confirmed.
+const settledWords = (session: Session) => shown(session).final.trim()
+
 /**
- * Dictation that leaves the draft alone: what is said waits here until it is added or put away,
- * so that the draft, its cursor and what can be undone in it stay the writer's. Stopping lets the
- * browser finish what it heard, then hands the words to `onFinish`; taking them sooner (`take`)
- * hands over what is shown. Recognition that stops for any other reason (silence, an error, the
- * composer no longer taking words) keeps only the settled words, as nobody confirmed the latest
- * guess. Observable through `subscribe`/`getSnapshot` (for `useSyncExternalStore`).
+ * Dictation, as what is heard so far (`getSnapshot`, for whoever writes it where it goes as it is
+ * heard), and the words to keep once it stops, which it hands to `onFinish`: stopped from here,
+ * once the browser has finished what it heard, all of them; stopped any other way (silence, an
+ * error, the composer no longer taking words), only the settled ones, as nobody confirmed the
+ * latest guess. Taking them sooner (`take`) hands back what is shown instead. Observable through
+ * `subscribe`/`getSnapshot` (for `useSyncExternalStore`).
  */
 export class Dictation {
   #state = IDLE
@@ -119,7 +120,7 @@ export class Dictation {
 
   constructor(
     private readonly Recognition: RecognitionConstructor,
-    private readonly onFinish: (words: string) => void,
+    private readonly onFinish: (words: string, requested: boolean) => void,
     private readonly languages: () => string[] = browserLanguages,
   ) {}
 
@@ -130,7 +131,7 @@ export class Dictation {
 
   getSnapshot = () => this.#state
 
-  /** Starts listening, with the words that wait kept ahead of what is heard next. Nothing while it already is. */
+  /** Starts listening, afresh. Nothing while it already is. */
   start = async () => {
     if (this.#active) return
     let recognition: Recognition
@@ -144,7 +145,7 @@ export class Dictation {
     }
     const listeners = new AbortController()
     const { signal } = listeners
-    const session: Session = { recognition, listeners, started: false, earlier: this.#state.final, transcript: '', interim: '', finishing: false }
+    const session: Session = { recognition, listeners, started: false, transcript: '', interim: '', finishing: false }
     this.#active = session
     recognition.continuous = true
     recognition.interimResults = true
@@ -173,18 +174,14 @@ export class Dictation {
       this.#set(shown(session))
     }, { signal })
     recognition.addEventListener('end', () => {
-      if (!session.finishing) return this.pause()
-      const words = dictatedWords(shown(session))
-      this.discard()
-      this.onFinish(words)
+      this.#hand(session.finishing ? dictatedWords(shown(session)) : settledWords(session), undefined, session.finishing)
     }, { signal })
     recognition.addEventListener('error', (event) => {
       const problem = recognitionProblem((event as Event & { error: string }).error)
-      this.pause()
-      if (problem) this.#set({ notice: { text: problem, problem: true } })
+      this.#hand(settledWords(session), problem ? { text: problem, problem: true } : undefined, false)
     }, { signal })
 
-    this.#set({ status: 'starting', notice: undefined })
+    this.#set({ status: 'starting', final: '', interim: '', notice: undefined })
     const languages = this.languages()
     recognition.lang = languages[0]!
     if (this.Recognition.available) {
@@ -219,7 +216,7 @@ export class Dictation {
     }
   }
 
-  /** Asks the browser to finish what it heard: the words wait, shown, until it has, and are then handed over. */
+  /** Asks the browser to finish what it heard: the words are shown until it has, and are then handed over. */
   finish = () => {
     const session = this.#active
     if (!session || this.#state.status !== 'listening') return
@@ -228,17 +225,31 @@ export class Dictation {
     session.recognition.stop()
   }
 
-  /** Stops listening, keeping the settled words. */
-  pause = () => this.#stop({ interim: '' })
+  /** Stops listening, handing over the settled words. */
+  pause = () => {
+    const session = this.#active
+    if (session) this.#hand(settledWords(session), undefined, false)
+  }
 
-  /** Stops listening and lets go of the words, and of what it had to say. */
+  /** Stops listening and lets go of the words, and of what it had to say, handing nothing over. */
   discard = () => this.#stop({ final: '', interim: '', notice: undefined })
 
-  /** Stops listening and hands over the words that are shown. */
+  /** Stops listening and gives back the words that are shown, rather than handing them over. */
   take = () => {
     const words = dictatedWords(this.#state)
     this.discard()
     return words
+  }
+
+  /** Puts away what it had to say, as once the draft is written in. */
+  clearNotice = () => {
+    if (this.#state.notice) this.#set({ notice: undefined })
+  }
+
+  // Stops listening, saying `notice` where there is one, and hands over `words` where there are any.
+  #hand(words: string, notice?: DictationState['notice'], requested = false) {
+    this.#stop({ final: '', interim: '', ...(notice && { notice }) })
+    if (words) this.onFinish(words, requested)
   }
 
   // Lets go of the recognizer, whose listeners are then gone, so that what it says late does

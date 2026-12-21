@@ -1,17 +1,26 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { AlertCircleIcon, SecurityCheckIcon, Unlink04Icon } from '@/components/icons'
-import { getAccessConfirmationErrorCode, getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES } from '@gadgets/workshop-shared/api'
+import { getAccessConfirmationErrorCode, getOpenWorkspaceErrorCode, isUrlId, OPEN_WORKSPACE_ERROR_CODES } from '@gadgets/workshop-shared/api'
 import { PaneNotice } from '@/blocks/PaneNotice'
 import { useAskAccessAgain } from '@/connections/ObserverAccessProvider'
 import { useApi } from '@/rpc/ApiContext'
-import { shareKeyOf, workspaceOfPath } from './sharingRules'
+import { openedByPath, shareKeyOf } from './sharingRules'
+import { rememberWorkspaceUrlId } from './workspaceUrlIds'
+
+// What the page the link is to opens: one gadget alone, by its url id, or a workspace, by what
+// the address names it by, its id or its url id.
+type SharedLink = { key: string } & ({ gadget: string } | { workspace: string })
+
+const TOO_NEW = 'The link may be too new to work yet, or what it shares was deleted. If it was only just sent to you, try again in a moment.'
 
 type Opening =
   | { status: 'opening' }
   // The link lets no one in: turned off, unknown, or refused by the workspace (`because`).
   | { status: 'dead'; because?: string }
   | { status: 'unconfirmed' }
-  | { status: 'failed'; message: string }
+  // The server could not be asked, or found nothing at the address (`unfound`), which one only
+  // just made may for a moment: the key is kept, to try again.
+  | { status: 'failed'; message: string; unfound?: true }
   | { status: 'done' }
 
 const DEAD_LINK = 'It may have been turned off. Ask whoever sent it to share it with you instead.'
@@ -29,31 +38,37 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  * the page asks for what it gives: until the server has taken the key, nothing beneath is shown,
  * so nothing is refused for want of it. Opened without a key, it is not there at all.
  *
- * The key goes with the one call that opens the workspace (`openWorkspace`), which takes it before
- * anything else, and is forgotten once the server has said what it did. A link that lets no one in
- * says so: the workspace refuses links (`shareLinksDisabled`, with why), or the viewer is refused
- * the workspace even with the key, which an unknown or turned-off one comes to. A confirmation
- * declined (`ACCESS_CONFIRMATION_ERROR_CODES`) is asked only of someone the key has let in, so it
- * is said as that, with the access kept and asked for again as the page opens. Any other failure
- * keeps the key, to try again.
+ * The key goes with the one call that opens the workspace (`openWorkspace`, by its id or its url
+ * id, whichever the address names it by: which workspace a url id is of is remembered from what
+ * that says, `rememberWorkspaceUrlId`, so that the page does not open it again to ask), or, on a
+ * link page, the gadget it links to alone (`openGadget`, which opens nothing else of the
+ * workspace), which takes it before anything else, and is forgotten once the server has said what
+ * it did. A link that lets no one in says so: the workspace refuses links (`shareLinksDisabled`,
+ * with why), or the viewer is refused the workspace even with the key, which an unknown or
+ * turned-off one comes to. A confirmation declined (`ACCESS_CONFIRMATION_ERROR_CODES`) is asked
+ * only of someone the key has let in, so it is said as that, with the access kept and asked for
+ * again as the page opens. Any other failure keeps the key, to try again: an address that finds
+ * nothing (`workspaceNotFound`) too, as one only just made does for a moment.
  */
 export const ShareLinkGate = ({ children }: { children: ReactNode }) => {
   const { api, reconnecting } = useApi()
   const askAgain = useAskAccessAgain()
   // Read once, as the page opened.
-  const [link] = useState(() => {
+  const [link] = useState((): SharedLink | undefined => {
     const key = shareKeyOf(window.location.hash)
-    const workspaceId = key === undefined ? undefined : workspaceOfPath(window.location.pathname)
-    return key !== undefined && workspaceId !== undefined ? { key, workspaceId } : undefined
+    if (key === undefined) return undefined
+    const opened = openedByPath(window.location.pathname)
+    return opened && { key, ...opened }
   })
   const [state, setState] = useState<Opening>(link ? { status: 'opening' } : { status: 'done' })
 
   useEffect(() => {
     if (!link || reconnecting || state.status !== 'opening') return
     let cancelled = false
-    const workspace = api.openWorkspace(link.workspaceId, link.key)
+    const workspace = 'gadget' in link ? api.openGadget(link.gadget, link.key) : api.openWorkspace(link.workspace, link.key)
     workspace.getMetadata().then(
-      () => {
+      ({ id }) => {
+        if ('workspace' in link && isUrlId(link.workspace)) rememberWorkspaceUrlId(id, link.workspace)
         if (cancelled) return
         forgetKey()
         setState({ status: 'done' })
@@ -64,6 +79,9 @@ export const ShareLinkGate = ({ children }: { children: ReactNode }) => {
         if (getAccessConfirmationErrorCode(error)) {
           forgetKey()
           setState({ status: 'unconfirmed' })
+        } else if (refused === OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound && ('gadget' in link || isUrlId(link.workspace))) {
+          // What a url id names is looked up, which may yet find one just made: not said to be dead.
+          setState({ status: 'failed', message: TOO_NEW, unfound: true })
         } else if (refused) {
           // Trying the key again would be refused again.
           forgetKey()
@@ -92,7 +110,17 @@ export const ShareLinkGate = ({ children }: { children: ReactNode }) => {
           setState({ status: 'done' })
         } },
       }
-    : { icon: AlertCircleIcon, title: 'Couldn’t open the shared link', description: state.message, action: { label: 'Try again', onClick: () => setState({ status: 'opening' }) } }
+    : {
+        icon: AlertCircleIcon,
+        title: 'Couldn’t open the shared link',
+        description: state.message,
+        action: { label: 'Try again', onClick: () => setState({ status: 'opening' }) },
+        // Where there may be nothing to find, the page says so itself, without the key.
+        otherAction: state.unfound ? { label: 'Continue without it', onClick: () => {
+          forgetKey()
+          setState({ status: 'done' })
+        } } : undefined,
+      }
   return <div className="flex h-dvh"><PaneNotice {...notice} /></div>
 }
 

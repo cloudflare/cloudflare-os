@@ -37,8 +37,9 @@ const RETRY_DELAY = { first: 1000, most: 30_000 }
 /**
  * What one workspace says of itself, live (`subscribeToMetadata`), for as long as it is open, so
  * that what its data allows, what it has cost and how full it is show as they change: each time it changes,
- * `onChange` is told. A workspace that restarts, or could not be reached, is connected to again
- * with growing waits.
+ * `onChange` is told. `onUrlId` is told what its address names it by (`WorkspaceMetadata.urlId`),
+ * whenever it says, which is only to whoever builds in it. A workspace that restarts, or could
+ * not be reached, is connected to again with growing waits.
  */
 export class LiveWorkspace {
   #overseer: MetadataOverseer | undefined
@@ -51,6 +52,7 @@ export class LiveWorkspace {
   constructor(
     private readonly open: () => MetadataOverseer,
     private readonly onChange: (fields: LiveWorkspaceFields) => void,
+    private readonly onUrlId?: (urlId: string) => void,
     private readonly onDisconnect?: () => void,
   ) {}
 
@@ -85,6 +87,7 @@ export class LiveWorkspace {
     this.#lease = overseer.subscribeToMetadata((metadata) => {
       if (run !== this.#run) return
       this.#retryDelay = 0
+      if (metadata.urlId !== undefined) this.onUrlId?.(metadata.urlId)
       this.onChange(liveFieldsOf(metadata))
     })
     this.#lease.catch(lost)

@@ -34,12 +34,11 @@ export function containsCredentialPattern(text: string): boolean {
 }
 
 /**
- * Canonical wire key identifying one work phase, multi-phase turn rollup, or live work stretch by
- * its inclusive message sequence span.
+ * Canonical wire key identifying one work phase or live work stretch by its inclusive message
+ * sequence span.
  */
 export function activityTitleKey(span: ChatActivitySpan): string {
-  const prefix = span.kind === "rollup" ? "r" : span.kind === "live" ? "l" : "p";
-  return `${prefix}:${span.firstSequence}:${span.lastSequence}`;
+  return `${span.kind === "live" ? "l" : "p"}:${span.firstSequence}:${span.lastSequence}`;
 }
 
 function trimTrailingChars(text: string, chars: string): string {
@@ -170,12 +169,40 @@ const BOLD_HEADING_RE = /^\*\*([^\n*]{2,80})\*\*[:.]?$/;
 const ATX_HEADING_RE = /^#{1,6}\s+([^\n]{2,80})$/;
 const GENERIC_THOUGHT_HEADING_RE = /^(?:thinking|thought|reasoning|plan|notes?)$/i;
 
+function stripMarkdownFormatting(text: string): string {
+  // Preserve text inside inline code spans verbatim (e.g. `get_user`, `~/src`), stripping only
+  // the backticks, and strip only paired markdown emphasis/strikethrough delimiters outside code.
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === "`") {
+      const close = text.indexOf("`", i + 1);
+      if (close !== -1) {
+        out += text.slice(i + 1, close);
+        i = close + 1;
+        continue;
+      }
+    }
+    const nextTick = text.indexOf("`", i);
+    const segment = nextTick === -1 ? text.slice(i) : text.slice(i, nextTick);
+    out += segment
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/__([^_]+)__/g, "$1")
+      .replace(/~~([^~]+)~~/g, "$1")
+      .replace(/\*([^*\s][^*]*?)\*/g, "$1")
+      .replace(/(^|[\s(])_([^_\s][^_]*?)_(?=$|[\s).,!?:;])/g, "$1$2");
+    if (nextTick === -1) break;
+    i = nextTick;
+  }
+  return out;
+}
+
 function cleanHeading(raw: string): { text: string | null; blocked: boolean } {
   // Check both before and after Markdown cleanup so underscore tokens (`ghp_...`), quoted JSON
   // assignments (`"apiKey": "..."`), and formatted keys (`**password**: ...`) all fall back safely.
   if (containsCredentialPattern(raw)) return { text: null, blocked: true };
   const cleaned = trimTrailingChars(
-    stripMarkdownLinks(raw).replace(/[`*_~]/g, "").replace(/\s+/g, " ").trim(),
+    stripMarkdownFormatting(stripMarkdownLinks(raw)).replace(/\s+/g, " ").trim(),
     ".:",
   ).trim();
   if (containsCredentialPattern(cleaned)) return { text: null, blocked: true };
@@ -231,10 +258,9 @@ export function extractThoughtSummary(reasoning: unknown): string | null {
   if (!firstProseLine) return null;
   if (containsCredentialPattern(firstProseLine)) return null;
 
-  const stripped = stripMarkdownLinks(
-    firstProseLine.replace(/^(?:>+\s*|[-*+]\s+|\d+\.\s+)/, ""),
+  const stripped = stripMarkdownFormatting(
+    stripMarkdownLinks(firstProseLine.replace(/^(?:>+\s*|[-*+]\s+|\d+\.\s+)/, "")),
   )
-    .replace(/[`*_~]/g, "")
     .replace(/\s+/g, " ")
     .trim();
   if (stripped.length < 2 || containsCredentialPattern(stripped)) return null;

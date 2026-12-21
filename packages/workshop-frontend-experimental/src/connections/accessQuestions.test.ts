@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { askable, holderOf, PAGE, placeOf } from './accessQuestions'
+import { askable, gadgetPlace, holderOf, PAGE, placeOf } from './accessQuestions'
 
 const gadget = { workspaceId: 'w', gadgetId: 3 }
 const workspace = { workspaceId: 'w' }
@@ -14,6 +14,13 @@ describe('holderOf', () => {
     expect(holderOf(workspace, [PAGE, placeOf('w', 4)])).toBe('w/4')
     expect(holderOf(workspace, [placeOf('other', 1), PAGE])).toBe(PAGE)
     expect(holderOf(workspace, [placeOf('other', 1)])).toBeUndefined()
+  })
+
+  it('asks of a gadget opened by its link alone in its pane, known by the link as its open is, not by its workspace', () => {
+    const linked = { workspaceId: 'w', workpieceId: 3, urlId: 'u' }
+    expect(holderOf({ workspaceId: 'u', gadgetId: 3 }, [gadgetPlace(linked)])).toBe('u/3')
+    expect(holderOf(gadget, [gadgetPlace(linked)])).toBeUndefined()
+    expect(gadgetPlace({ workspaceId: 'w', workpieceId: 3 })).toBe('w/3')
   })
 })
 

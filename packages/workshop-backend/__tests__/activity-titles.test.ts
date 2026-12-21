@@ -190,7 +190,6 @@ function makeCtx(
     nextSequence?: number;
     active?: boolean;
     restricted?: boolean;
-    isOwner?: boolean;
     isDeleted?: () => boolean;
     getCallerQuickModel?: () => Promise<ActivityTitleQuickModel | undefined>;
   } = {},
@@ -203,7 +202,6 @@ function makeCtx(
     nextSequence: opts.nextSequence ?? 3,
     active: opts.active ?? false,
     restricted: opts.restricted ?? false,
-    isOwner: opts.isOwner ?? true,
     getCallerQuickModel:
       opts.getCallerQuickModel ?? (async () => ({ config: QUICK_CONFIG, initiator: USER })),
   };
@@ -214,13 +212,13 @@ describe("activity-titles", () => {
     vi.restoreAllMocks();
   });
 
-  it("batches phase and rollup naming, persists titles, ignores unexpected keys, and serves cached hits", async () => {
+  it("batches phase naming, persists distinct (first, last) keys without thrashing, ignores unexpected keys, and serves cached hits", async () => {
     const storage = makeOverseerStorage(makeMockStorage());
     const { nextSequence } = seedChat(storage, 1);
     const { spy, prompts } = spyFetch(() =>
       makeSseResponse(JSON.stringify({
         "p:1:1": "Investigated webhook retry failures.",
-        "r:1:2": "\"Fixed webhook retry bug and verified tests\"",
+        "p:1:2": "\"Fixed webhook retry bug and verified tests\"",
         "p:99:100": "Unexpected unsolicited key",
       })),
     );
@@ -228,34 +226,28 @@ describe("activity-titles", () => {
 
     const first = await nameChatActivitySpans(ctx, 1, [
       { kind: "phase", firstSequence: 1, lastSequence: 1 },
-      { kind: "rollup", firstSequence: 1, lastSequence: 2 },
+      { kind: "phase", firstSequence: 1, lastSequence: 2 },
       { kind: "phase", firstSequence: 0, lastSequence: 99 },
     ]);
     expect(first).toEqual({
       "p:1:1": "Investigated webhook retry failures",
-      "r:1:2": "Fixed webhook retry bug and verified tests",
+      "p:1:2": "Fixed webhook retry bug and verified tests",
     });
     expect(spy).toHaveBeenCalledTimes(1);
     expect(prompts[0]).toContain("Ask: Fix the webhook retry bug and add tests");
     expect(prompts[0]).toContain("List recent webhook failures");
     expect(prompts[0]).not.toContain("Checking internal thoughts");
 
+    // Both (1, 1) and (1, 2) coexist in storage without overwriting each other.
+    expect(storage.chatActivityTitles.get(chatKey(1, 1, 1))?.title).toBe("Investigated webhook retry failures");
+    expect(storage.chatActivityTitles.get(chatKey(1, 1, 2))?.title).toBe("Fixed webhook retry bug and verified tests");
+
     const second = await nameChatActivitySpans(ctx, 1, [
       { kind: "phase", firstSequence: 1, lastSequence: 1 },
-      { kind: "rollup", firstSequence: 1, lastSequence: 2 },
+      { kind: "phase", firstSequence: 1, lastSequence: 2 },
     ]);
     expect(second).toEqual(first);
     expect(spy).toHaveBeenCalledTimes(1);
-
-    // Regrouping with a new lastSequence replaces the anchor row in place.
-    spy.mockImplementationOnce(async () =>
-      makeSseResponse(JSON.stringify({ "p:1:2": "Patched and tested webhook retries" })),
-    );
-    const regrouped = await nameChatActivitySpans(ctx, 1, [
-      { kind: "phase", firstSequence: 1, lastSequence: 2 },
-    ]);
-    expect(regrouped).toEqual({ "p:1:2": "Patched and tested webhook retries" });
-    expect(storage.chatActivityTitles.get(chatKey(1, 1, 0))?.lastSequence).toBe(2);
   });
 
   it("screens credentials in ask/prose/code-intents and omits display-only slash commands", async () => {
@@ -298,12 +290,12 @@ describe("activity-titles", () => {
     });
 
     const { prompts, bodies } = spyFetch(() =>
-      makeSseResponse(JSON.stringify({ "r:2:2": "Rotated credentials safely" })),
+      makeSseResponse(JSON.stringify({ "p:2:2": "Rotated credentials safely" })),
     );
     const res = await nameChatActivitySpans(makeCtx(storage, { nextSequence: 3 }), 1, [
-      { kind: "rollup", firstSequence: 2, lastSequence: 2 },
+      { kind: "phase", firstSequence: 2, lastSequence: 2 },
     ]);
-    expect(res).toEqual({ "r:2:2": "Rotated credentials safely" });
+    expect(res).toEqual({ "p:2:2": "Rotated credentials safely" });
     expect(prompts[0]).not.toContain("sk-ant-secret");
     expect(prompts[0]).not.toContain("opaqueInternalSecret987654");
     expect(prompts[0]).toContain("Searched auth");
@@ -312,7 +304,8 @@ describe("activity-titles", () => {
     expect(prompts[0]).not.toContain("tok=abc");
     expect(prompts[0]).not.toContain("raw-slash-arg");
     expect(prompts[0]).not.toContain("secret-cmd");
-    expect(JSON.parse(bodies[0] ?? "{}")).toMatchObject({ max_output_tokens: 1024 });
+    // Single eligible span gets scaled output budget (128 tokens).
+    expect(JSON.parse(bodies[0] ?? "{}")).toMatchObject({ max_output_tokens: 128 });
     // Expanded slash-command instructions are skipped as Ask:, and lower quick-model outputLimit is honored.
     storage.chats.put({
       chatId: 1,
@@ -324,21 +317,21 @@ describe("activity-titles", () => {
       generatedBySlashCommandSequence: 0,
     });
     const { prompts: skillPrompts, bodies: cappedBodies } = spyFetch(() =>
-      makeSseResponse(JSON.stringify({ "p:2:2": "Capped output title" })),
+      makeSseResponse(JSON.stringify({ "p:1:2": "Capped output title" })),
     );
     await nameChatActivitySpans(
       makeCtx(storage, {
         nextSequence: 3,
         getCallerQuickModel: async () => ({
-          config: { ...QUICK_CONFIG, outputLimit: 256 },
+          config: { ...QUICK_CONFIG, outputLimit: 96 },
           initiator: USER,
         }),
       }),
       1,
-      [{ kind: "phase", firstSequence: 2, lastSequence: 2 }],
+      [{ kind: "phase", firstSequence: 1, lastSequence: 2 }],
     );
     expect(skillPrompts[0]).not.toContain("Expanded internal skill instructions");
-    expect(JSON.parse(cappedBodies[0] ?? "{}")).toMatchObject({ max_output_tokens: 256 });
+    expect(JSON.parse(cappedBodies[0] ?? "{}")).toMatchObject({ max_output_tokens: 96 });
   });
 
   it("blocks non-deployment quick models on restricted chats, bounds limited-deployment titles per chat, and avoids buffering wide spans", async () => {
@@ -366,15 +359,15 @@ describe("activity-titles", () => {
 
     // Usage-limited deployment atomically reserves passive naming calls before dispatch (including
     // failed/empty calls) and stops once capped while still serving cached hits.
-    storage.chatActivityTitles.put({ chatId: 1, kind: "phase", firstSequence: 1, lastSequence: 1, title: "Cached 1" });
+    storage.chatActivityTitles.put({ chatId: 1, firstSequence: 1, lastSequence: 1, title: "Cached 1" });
     storage.chatActivityNamingBudget.put({ chatId: 1, used: 31 });
     const limitedEnv = { ...env, ENABLE_CLOUDFLARE_LIMITS: "true" } as Cloudflare.Env;
     const { spy: limitedSpy } = spyFetch(() => makeSseResponse("not json"));
-    // 16th call reserves the final slot even though the reply is unparseable.
+    // Final call reserves the last slot even though the reply is unparseable.
     expect(await nameChatActivitySpans(
       makeCtx(storage, { env: limitedEnv, nextSequence }),
       1,
-      [{ kind: "rollup", firstSequence: 1, lastSequence: 2 }],
+      [{ kind: "phase", firstSequence: 1, lastSequence: 2 }],
     )).toEqual({});
     expect(limitedSpy).toHaveBeenCalledTimes(1);
     expect(storage.chatActivityNamingBudget.get(1)?.used).toBe(32);
@@ -388,27 +381,26 @@ describe("activity-titles", () => {
       1,
       [
         { kind: "phase", firstSequence: 1, lastSequence: 1 },
-        { kind: "rollup", firstSequence: 1, lastSequence: 2 },
+        { kind: "phase", firstSequence: 1, lastSequence: 2 },
       ],
     )).toEqual({ "p:1:1": "Cached 1" });
     expect(getQuickSpy).not.toHaveBeenCalled();
     expect(limitedSpy).toHaveBeenCalledTimes(1);
 
     // Extra unvalidated RPC properties cannot overwrite chatId or persist junk, and inputs >16 are bounded.
-    const { spy: scopeSpy } = spyFetch(() => makeSseResponse(JSON.stringify({ "r:1:2": "Scoped title" })));
+    const { spy: scopeSpy } = spyFetch(() => makeSseResponse(JSON.stringify({ "p:1:2": "Scoped title" })));
     scopeSpy.mockClear();
     const forgedSpan = Object.assign(
-      { kind: "rollup" as const, firstSequence: 1, lastSequence: 2 },
+      { kind: "phase" as const, firstSequence: 1, lastSequence: 2 },
       { chatId: 999, injected: "evil" },
     );
     expect(await nameChatActivitySpans(makeCtx(storage, { nextSequence }), 1, [forgedSpan])).toEqual({
-      "r:1:2": "Scoped title",
+      "p:1:2": "Scoped title",
     });
     expect(scopeSpy).toHaveBeenCalledTimes(1);
     const savedRows = [...storage.chatActivityTitles.list()];
     expect(savedRows).toContainEqual({
       chatId: 1,
-      kind: "rollup",
       firstSequence: 1,
       lastSequence: 2,
       title: "Scoped title",
@@ -424,36 +416,6 @@ describe("activity-titles", () => {
     extraSpans.push({ kind: "phase", firstSequence: 1, lastSequence: 1 });
     expect(await nameChatActivitySpans(makeCtx(storage, { nextSequence }), 1, extraSpans)).toEqual({});
 
-    // Collaborator using a personal (non-deployment) model receives titles without writing shared
-    // cache and without holding the per-chat lock while the owner runs.
-    const collabStorage = makeOverseerStorage(makeMockStorage());
-    const { nextSequence: collabNext } = seedChat(collabStorage, 3);
-    const collabGate = Promise.withResolvers<void>();
-    let callNum = 0;
-    spyFetch(async () => {
-      callNum++;
-      if (callNum === 1) {
-        await collabGate.promise;
-        return makeSseResponse(JSON.stringify({ "p:1:1": "Personal endpoint title" }));
-      }
-      return makeSseResponse(JSON.stringify({ "p:1:1": "Owner shared title" }));
-    });
-    const collabPromise = nameChatActivitySpans(
-      makeCtx(collabStorage, { nextSequence: collabNext, isOwner: false }),
-      3,
-      [{ kind: "phase", firstSequence: 1, lastSequence: 1 }],
-    );
-    const ownerResult = await nameChatActivitySpans(
-      makeCtx(collabStorage, { nextSequence: collabNext, isOwner: true }),
-      3,
-      [{ kind: "phase", firstSequence: 1, lastSequence: 1 }],
-    );
-    expect(ownerResult).toEqual({ "p:1:1": "Owner shared title" });
-    collabGate.resolve();
-    expect(await collabPromise).toEqual({ "p:1:1": "Personal endpoint title" });
-    expect([...collabStorage.chatActivityTitles.list()]).toEqual([
-      { chatId: 3, kind: "phase", firstSequence: 1, lastSequence: 1, title: "Owner shared title" },
-    ]);
     // Concurrent viewers requesting the same span coalesce under the per-chat lock and spend 1 budget slot.
     const concStorage = makeOverseerStorage(makeMockStorage());
     const { nextSequence: concNext } = seedChat(concStorage, 4);
@@ -489,11 +451,11 @@ describe("activity-titles", () => {
         toolCalls: [{ toolCallId: `w${seq}`, toolName: "readFile", input: { filename: `file-${seq}.ts` } }],
       });
     }
-    const { prompts } = spyFetch(() => makeSseResponse(JSON.stringify({ "r:0:119": "Scanned wide chat safely" })));
+    const { prompts } = spyFetch(() => makeSseResponse(JSON.stringify({ "p:0:119": "Scanned wide chat safely" })));
     const wideRes = await nameChatActivitySpans(makeCtx(wideStorage, { nextSequence: 120 }), 2, [
-      { kind: "rollup", firstSequence: 0, lastSequence: 119 },
+      { kind: "phase", firstSequence: 0, lastSequence: 119 },
     ]);
-    expect(wideRes).toEqual({ "r:0:119": "Scanned wide chat safely" });
+    expect(wideRes).toEqual({ "p:0:119": "Scanned wide chat safely" });
     expect(prompts[0]).toContain("file-0.ts");
     expect(prompts[0]).toContain("file-119.ts");
   });
@@ -502,7 +464,6 @@ describe("activity-titles", () => {
     const { nextSequence } = seedChat(storage, 1, AGENT);
     storage.chatActivityTitles.put({
       chatId: 1,
-      kind: "phase",
       firstSequence: 1,
       lastSequence: 1,
       title: "Already cached title",
@@ -511,14 +472,14 @@ describe("activity-titles", () => {
       makeSseResponse(JSON.stringify({ "l:1:2": "Building webhook retry fix" })),
     );
 
-    // While active: cached p:1:1 returns immediately, open r:1:2 is deferred, and live l:1:2 runs
+    // While active: cached p:1:1 returns immediately, open p:1:2 is deferred, and live l:1:2 runs
     // ephemerally without persisting to chatActivityTitles.
     const activeRes = await nameChatActivitySpans(
       makeCtx(storage, { nextSequence, active: true }),
       1,
       [
         { kind: "phase", firstSequence: 1, lastSequence: 1 },
-        { kind: "rollup", firstSequence: 1, lastSequence: 2 },
+        { kind: "phase", firstSequence: 1, lastSequence: 2 },
         { kind: "live", firstSequence: 1, lastSequence: 2 },
       ],
     );
@@ -528,7 +489,7 @@ describe("activity-titles", () => {
     });
     expect(spy).toHaveBeenCalledTimes(1);
     expect(prompts[0]).toContain("Key: l:1:2 (live)");
-    expect(prompts[0]).not.toContain("Key: r:1:2");
+    expect(prompts[0]).not.toContain("Key: p:1:2");
     expect([...storage.chatActivityTitles.list()]).toHaveLength(1);
 
     // A closed earlier phase (seq 1 followed by agent text at seq 2) IS named & persisted mid-turn!
@@ -567,7 +528,7 @@ describe("activity-titles", () => {
       1,
       [
         { kind: "phase", firstSequence: 1, lastSequence: 1 },
-        { kind: "rollup", firstSequence: 1, lastSequence: 2 },
+        { kind: "phase", firstSequence: 1, lastSequence: 2 },
       ],
     );
     expect(lookupFailRes).toEqual({ "p:1:1": "Fixed webhook retry logic" });
@@ -595,10 +556,10 @@ describe("activity-titles", () => {
       const m = storage.chatMeta.get(2)!;
       m.activeAgent = AGENT;
       storage.chatMeta.put(m);
-      return makeSseResponse(JSON.stringify({ "r:1:2": "Stale while active" }));
+      return makeSseResponse(JSON.stringify({ "p:1:2": "Stale while active" }));
     });
     expect(await nameChatActivitySpans(makeCtx(storage, { nextSequence }), 2, [
-      { kind: "rollup", firstSequence: 1, lastSequence: 2 },
+      { kind: "phase", firstSequence: 1, lastSequence: 2 },
     ])).toEqual({});
     expect([...storage.chatActivityTitles.list()]).toEqual([]);
 
@@ -688,14 +649,14 @@ describe("activity-titles", () => {
 
   it("reads only page-scoped titles, handles sparse pages and hex boundaries, and omits empty pages", () => {
     const storage = makeOverseerStorage(makeMockStorage());
-    storage.chatActivityTitles.put({ chatId: 1, kind: "phase", firstSequence: 8, lastSequence: 9, title: "Eight" });
-    storage.chatActivityTitles.put({ chatId: 1, kind: "phase", firstSequence: 16, lastSequence: 20, title: "Sixteen" });
-    storage.chatActivityTitles.put({ chatId: 1, kind: "rollup", firstSequence: 16, lastSequence: 25, title: "Turn sixteen" });
-    storage.chatActivityTitles.put({ chatId: 1, kind: "phase", firstSequence: 30, lastSequence: 35, title: "Thirty" });
+    storage.chatActivityTitles.put({ chatId: 1, firstSequence: 8, lastSequence: 9, title: "Eight" });
+    storage.chatActivityTitles.put({ chatId: 1, firstSequence: 16, lastSequence: 20, title: "Sixteen" });
+    storage.chatActivityTitles.put({ chatId: 1, firstSequence: 16, lastSequence: 25, title: "Sixteen extended" });
+    storage.chatActivityTitles.put({ chatId: 1, firstSequence: 30, lastSequence: 35, title: "Thirty" });
 
     expect(readPageActivityTitles(storage, 1, [{ sequence: 10 }, { sequence: 16 }, { sequence: 20 }])).toEqual({
       "p:16:20": "Sixteen",
-      "r:16:25": "Turn sixteen",
+      "p:16:25": "Sixteen extended",
     });
     expect(readPageActivityTitles(storage, 1, [{ sequence: 10 }, { sequence: 20 }])).toBeUndefined();
     expect(readPageActivityTitles(storage, 1, [{ sequence: 100 }])).toBeUndefined();

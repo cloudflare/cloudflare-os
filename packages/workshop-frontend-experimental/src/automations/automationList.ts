@@ -5,7 +5,7 @@ import type { WorkspaceLooksById } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import type { Automation } from './automations'
 
-/** An automation as the Automations page lists it, with the names of where it is and what it runs. */
+/** An automation as the Automations tab lists it, with the names of where it is and what it runs. */
 export type ListedAutomation = Automation & {
   workspaceTitle: string
   /** The gadget it runs, by its title, where the library has it. */

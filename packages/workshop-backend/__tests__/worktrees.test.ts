@@ -1253,7 +1253,7 @@ describe("worktrees in the workpiece subscription", () => {
     addChat(impl, 1);
     let c1 = await commitFiles(impl, { "a.txt": "one\n" });
     let { id } = await createThroughBarrier(impl, 1, c1);
-    let permanent = impl.createGadget("Gadget", "GADGET_X", undefined, undefined, c1);
+    let permanent = impl.createGadget("Gadget", "GADGET_X", undefined, undefined, undefined, c1);
     let sub = workpiecesSubscriber();
     impl.subscribeToWorkpieces(sub.stub, false);
     expect(sub.entries.map(e => e.id)).toEqual([permanent.id]);
@@ -1669,7 +1669,7 @@ describe("a spawned agent's chat", () => {
     addSpawnedChat(impl, 1);
     let c1 = await commitFiles(impl, { "a.txt": "one\n" });
     let { id, baseCommit } = await createThroughBarrier(impl, 1, c1);
-    let gadget = impl.createGadget("Gadget", "GADGET_X", undefined, undefined, c1);
+    let gadget = impl.createGadget("Gadget", "GADGET_X", undefined, undefined, undefined, c1);
 
     expect(await submit(impl, 1, "cli-worktree", { [id]: [["notes.txt", { set: "live\n" }]] },
                         [{ gadgetId: id, baseCommit }]))
@@ -1687,7 +1687,7 @@ describe("a spawned agent's chat", () => {
       () => withClient(async (impl, client) => {
     addSpawnedChat(impl, 1);
     let c1 = await commitFiles(impl, { "a.txt": "one\n" });
-    let gadget = impl.createGadget("Gadget", "GADGET_X", undefined, undefined, c1);
+    let gadget = impl.createGadget("Gadget", "GADGET_X", undefined, undefined, undefined, c1);
 
     await expect(client.createGadget("Draft", 1, "DRAFT"))
         .rejects.toThrow(/spawned agent's chat can't hold changes to a gadget/);

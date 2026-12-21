@@ -168,14 +168,25 @@ export function useActivityTitles({
   }, [chatId, isAgentActive, hasAuthoritativeMeta, historyLoaded, latestCommittedSequence, scheduleFlush]);
 
   // Request ephemeral live titles as committed tool calls accumulate during an active turn.
-  useEffect(() => {
+  // Extracted into a callback so finishing an earlier chat's in-flight RPC immediately schedules
+  // live naming for the newly selected active chat.
+  const scheduleLiveNaming = useCallback(() => {
+    const {
+      chatId: activeChatId,
+      isAgentActive: active,
+      hasAuthoritativeMeta: metaReady,
+      historyLoaded: loaded,
+      liveWorkSpan: currentSpan,
+      liveWorkCount: currentCount,
+      overseer: rpc,
+    } = stateRef.current;
     if (
-      chatId === null ||
-      !isAgentActive ||
-      !hasAuthoritativeMeta ||
-      !historyLoaded ||
-      !liveWorkSpan ||
-      liveWorkCount <= 0
+      activeChatId === null ||
+      !active ||
+      !metaReady ||
+      !loaded ||
+      !currentSpan ||
+      currentCount <= 0
     ) {
       if (liveTimerRef.current !== null) {
         clearTimeout(liveTimerRef.current);
@@ -185,22 +196,22 @@ export function useActivityTitles({
       return;
     }
     if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-    if (typeof overseer.nameChatActivity !== "function") return;
+    if (typeof rpc.nameChatActivity !== "function") return;
 
     const prev = liveNamedRef.current;
-    if (prev && (prev.chatId !== chatId || prev.first !== liveWorkSpan.firstSequence)) {
+    if (prev && (prev.chatId !== activeChatId || prev.first !== currentSpan.firstSequence)) {
       liveNamedRef.current = null;
     }
     const cur = liveNamedRef.current;
     const now = Date.now();
     const shouldAsk =
       !cur ||
-      (liveWorkCount - cur.count >= 2 && now - cur.at >= LIVE_REFRESH_MIN_MS) ||
-      liveWorkCount - cur.count >= 4;
+      (currentCount - cur.count >= 2 && now - cur.at >= LIVE_REFRESH_MIN_MS) ||
+      currentCount - cur.count >= 4;
     if (!shouldAsk || liveInFlightRef.current || liveTimerRef.current !== null) return;
 
-    const targetChatId = chatId;
-    const targetFirst = liveWorkSpan.firstSequence;
+    const targetChatId = activeChatId;
+    const targetFirst = currentSpan.firstSequence;
     liveTimerRef.current = setTimeout(() => {
       liveTimerRef.current = null;
       const latest = stateRef.current;
@@ -242,15 +253,23 @@ export function useActivityTitles({
         () => {},
       ).finally(() => {
         liveInFlightRef.current = false;
+        scheduleLiveNaming();
       });
     }, LIVE_DEBOUNCE_MS);
-  }, [chatId, isAgentActive, hasAuthoritativeMeta, historyLoaded, liveWorkSpan, liveWorkCount, overseer]);
+  }, []);
+
+  useEffect(() => {
+    scheduleLiveNaming();
+  }, [chatId, isAgentActive, hasAuthoritativeMeta, historyLoaded, liveWorkSpan, liveWorkCount, overseer, scheduleLiveNaming]);
 
   // Re-evaluate when a background tab returns to the foreground.
   useEffect(() => {
     if (typeof document === "undefined") return;
     const onVisible = () => {
-      if (document.visibilityState !== "hidden") scheduleFlush();
+      if (document.visibilityState !== "hidden") {
+        scheduleFlush();
+        scheduleLiveNaming();
+      }
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
@@ -264,7 +283,7 @@ export function useActivityTitles({
         liveTimerRef.current = null;
       }
     };
-  }, [scheduleFlush]);
+  }, [scheduleFlush, scheduleLiveNaming]);
 
   const markSpanVisible = useCallback(
     (span: ChatActivitySpan) => {

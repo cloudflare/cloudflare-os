@@ -4,7 +4,10 @@ import { UNCREATED_FILE_ID } from "./creation";
 import { DriveApi } from "./drive-api";
 import { parseFileSubresource, type FileSubresource } from "./file-subresources";
 import { DEFAULT_CONCURRENCY, mapWithConcurrency } from "./observers";
-import { driveResourceUrl, nativeFileUrl } from "./resources";
+import { obsContext } from "./observability";
+import { driveResourceUrl, nativeFileUrl, type parseResourceUrl } from "./resources";
+
+const logger = obsContext.createLogger({ component: "gatekeeper.google.preflight", vendorId: "google" });
 
 const MAX_FILES = 20;
 const MAX_PAGES = 5;
@@ -19,7 +22,21 @@ async function readAudience(drive: DriveApi, fileId: string)
   let pageToken: string | undefined;
   for (let page = 0; page < MAX_PAGES; page++) {
     // A failed continuation leaves pageToken set: keep earlier grants as an incomplete list.
-    let result = await drive.listPermissions(fileId, { pageToken }).catch(() => undefined);
+    let result = await drive.listPermissions(fileId, { pageToken }).catch((error: unknown) => {
+      // Read as unknown, which warns of nothing: logged so that a check that never ran can be seen.
+      // Debug, as an account that may not read a file's sharing is ordinary. Log bounded metadata
+      // only — token refresh errors can carry OAuth response text in error.message.
+      let httpStatus = typeof (error as { status?: unknown })?.status === "number"
+        ? (error as { status: number }).status
+        : undefined;
+      logger.debug("could not read Drive permissions for an access check", {
+        event: "preflight.permissions.failed",
+        page,
+        failure: error instanceof Error ? error.name : typeof error,
+        ...(httpStatus !== undefined ? { httpStatus } : {}),
+      });
+      return undefined;
+    });
     if (!result) break;
     if (result.hasMetadataView) hasMetadataView = true;
     for (let grant of result.permissions) {
@@ -95,4 +112,28 @@ export async function describeDriveAccess(
     ...(binding && { bindingAccess: binding.access, url: binding.url }),
     subresources: Array.from(requested, ([subresourceId, file]) => ({ subresourceId, ...describe(file) })),
   };
+}
+
+/** Pre-connect audience for a parsed Google resource URL before a gatekeeper facet exists. */
+export async function describeParsedResourceAccess(
+  getToken: AccessTokenProvider,
+  target: ReturnType<typeof parseResourceUrl>,
+): Promise<AccessDescription | undefined> {
+  let bound: FileSubresource | undefined;
+  switch (target.kind) {
+    case "doc": bound = { kind: "document", fileId: target.documentId }; break;
+    case "sheets": bound = { kind: "spreadsheet", fileId: target.spreadsheetId }; break;
+    case "slides": bound = { kind: "presentation", fileId: target.presentationId }; break;
+    case "driveFile":
+      if (target.fileId === "root") return undefined;
+      bound = { kind: "file", fileId: target.fileId };
+      break;
+    case "driveFolder":
+      // Match readFolderRoot(): never probe the account-relative Drive root alias.
+      if (target.folderId === "root") return undefined;
+      bound = { kind: "folder", fileId: target.folderId };
+      break;
+    default: return undefined;
+  }
+  return describeDriveAccess(getToken, bound, []);
 }

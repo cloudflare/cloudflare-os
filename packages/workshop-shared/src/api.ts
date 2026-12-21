@@ -536,6 +536,28 @@ export interface UserPreferencesSubscriber extends RpcTarget {
   updated(preferences: UserPreferences): Promise<void>;
 }
 
+/** The most targets a user's account tracks visit frecency for (see `AuthenticatedApi.listFrequentVisits()`). */
+export const MAX_FREQUENT_VISITS = 64;
+
+/**
+ * A workspace or library output whose visits the user's account tracks for frecency ranking
+ * (see `AuthenticatedApi.recordVisit()` and `AuthenticatedApi.listFrequentVisits()`).
+ */
+export type VisitTarget =
+  | { kind: "workspace"; workspaceId: string }
+  | { kind: "output"; workspaceId: string; workpieceId: WorkpieceId };
+
+/**
+ * One entry returned by `AuthenticatedApi.listFrequentVisits()`: the visited target along with its
+ * exponentially decayed visit score as of the read and the last time the user visited it.
+ */
+export type FrequentVisit = VisitTarget & {
+  /** Exponentially decayed visit score (higher means visited more frequently and/or recently). */
+  score: number;
+  /** When the user last visited this target. */
+  lastVisited: Date;
+};
+
 /**
  * When listing gatekeeper vendors or connected accounts, you can filter to only vendors/accounts
  * that support certain features. This type specifies the filter.
@@ -763,6 +785,16 @@ function codedErrorFamily<Code extends string>(messages: Record<Code, string>) {
       return codes.has(candidate) ? candidate as Code : undefined;
     },
   };
+}
+
+/**
+ * Whether `id` is a url id: what an address names a workspace (WorkspaceMetadata.urlId) or a
+ * gadget (GadgetSummary.urlId) by, 22 base62 characters (letters of either case and digits). A
+ * workspace's own id is 64 hex digits, so either can be told from the other where both are taken
+ * (see AuthenticatedApi.openWorkspace()).
+ */
+export function isUrlId(id: string): boolean {
+  return /^[0-9A-Za-z]{22}$/.test(id);
 }
 
 /** Stable error codes attached to expected failures from `AuthenticatedApi.openWorkspace()`. */
@@ -1291,6 +1323,7 @@ export interface AuthenticatedApi extends RpcTarget {
    * allows share-key redemption and workspace opening in a single round trip, and further calls
    * can be pipelined on the returned Overseer.
    *
+   * `id` is the workspace's id, or its url id (WorkspaceMetadata.urlId), as its address has it.
    * To allow for pipelining, this throws an exception if the workspace doesn't exist. Expected
    * missing and authorization failures carry a code from `OPEN_WORKSPACE_ERROR_CODES`.
    *
@@ -1303,6 +1336,29 @@ export interface AuthenticatedApi extends RpcTarget {
    */
   openWorkspace(id: string, shareKey?: string,
       configureObservers?: RpcStub<ObserverConfigCallback>): Promise<RpcStub<Overseer>>;
+
+  /**
+   * Open one gadget by itself, as a link to it does. `gadgetUrlId` names the gadget as links do
+   * (GadgetSummary.urlId), with nothing of its workspace: the session's WorkspaceMetadata.id
+   * says which that is.
+   *
+   * For everyone, "build" collaborators and the owner included, this is a "use" session (see
+   * WorkspaceMetadata.role) whose Overseer lists and opens only that gadget, and only if their
+   * access includes it: live through Overseer.getGadget(), which verifies a collaborator as an
+   * observer of what it reaches, or, for one who may only view it, as its snapshot (see
+   * Overseer.getGadgetSnapshot()). Opening verifies nothing, so connections only the rest of the
+   * workspace reaches never keep a collaborator who was also given the workspace out of a gadget
+   * shared with them. The owner, whom nothing verifies, opens the gadget live, so they see it as
+   * whoever they share it with does.
+   *
+   * A `gadgetUrlId` no gadget was given fails as a workspace that doesn't exist does, which one
+   * just made can for a moment too. One whose gadget was since deleted may instead open a
+   * session listing and opening nothing, exactly as for a gadget the caller's access doesn't
+   * include.
+   *
+   * `shareKey`, pipelining and failures are as for openWorkspace().
+   */
+  openGadget(gadgetUrlId: string, shareKey?: string): Promise<RpcStub<Overseer>>;
 
   /**
    * Create a new workspace. It will start out titled "Untitled Workspace".
@@ -1419,6 +1475,21 @@ export interface AuthenticatedApi extends RpcTarget {
    * Dispose of the returned stub to unsubscribe. If the connection drops, subscribe again.
    */
   subscribeToPreferences(subscriber: RpcStub<UserPreferencesSubscriber>): Promise<RpcStub<{}>>;
+
+  /**
+   * Record that the user visited `target` (a workspace or one of its library outputs), folding it
+   * into the target's exponentially decayed visit score in the user's account. Targets not listed
+   * in the account (or workspaces the user can only use an app of) are ignored, and repeated visits
+   * to the same target within a short cooldown are coalesced so reloads do not inflate its rank.
+   */
+  recordVisit(target: VisitTarget): Promise<void>;
+
+  /**
+   * The workspaces and library outputs the user visits most frequently, ranked highest decayed
+   * score first. Targets no longer listed in the account are omitted. `limit` is clamped to
+   * `[0, MAX_FREQUENT_VISITS]` and defaults to 20.
+   */
+  listFrequentVisits(limit?: number): Promise<FrequentVisit[]>;
 
   /**
    * The deployment's standard output formats, the built-in blueprints this instance ships with and
@@ -2301,7 +2372,7 @@ export type AdminUserPage = {
 
 /** One workspace of this deployment, as AdminApi.listWorkspaces() lists it. */
 export type AdminWorkspaceRecord = {
-  /** The workspace id, as AdminApi.inspectWorkspace() and AuthenticatedApi.openGadget() take it. */
+  /** The workspace id, as AdminApi.inspectWorkspace() and AuthenticatedApi.openWorkspace() take it. */
   id: string;
   /** The workspace title, as the workspace last reported it: its first MAX_DIRECTORY_TEXT_LENGTH
    * characters when longer. */
@@ -5549,6 +5620,16 @@ export type WorkspaceMetadata = {
   id: string;
 
   /**
+   * The workspace's id in its address (`/workspace/<urlId>`), which
+   * AuthenticatedApi.openWorkspace() takes in place of `id`: 22 random base62 characters (see
+   * isUrlId()), fixed for its life. Told only to a "build" session, and only once the address
+   * can find the workspace by it, which for a moment, or after a failure, it may not yet (a
+   * session open by then is told through Overseer.subscribeToMetadata()): one that only uses
+   * the workspace's gadgets never learns it, nor do the user's listings.
+   */
+  urlId?: string;
+
+  /**
    * Human-readable workspace title. Can be modified. (Per-gadget titles live on the gadget
    * workpieces themselves; see WorkpieceSummary.)
    */
@@ -5556,6 +5637,14 @@ export type WorkspaceMetadata = {
 
   /** Total cost of AI inference in dollars, if known. */
   totalCost?: number;
+
+  /**
+   * How to draw the workspace's icon (see `WorkspaceLook`), the same for everyone who sees it.
+   * Anyone who may rename the workspace may change it (`Overseer.setLook()`). Absent until someone
+   * gives it one, drawn until then as the first shape in the first colour. Carried by the user's
+   * list of workspaces, as `pinned` is, and not by what an open workspace says of itself.
+   */
+  look?: WorkspaceLook;
 
   /** Whether the user has pinned this workspace to the top of their list. */
   pinned?: boolean;
@@ -5570,9 +5659,10 @@ export type WorkspaceMetadata = {
   owner?: AiChatAuthorInfo;
 
   /**
-   * The viewing user's effective role for this workspace. The owner is always "build". Used by the
-   * frontend to decide whether to render the full editor ("build") or the UI-only shell ("use").
-   * Absent implies "build" for backwards compatibility.
+   * The role of this session: the viewing user's effective role for this workspace, except that a
+   * session from AuthenticatedApi.openGadget() is "use", the owner's included. Otherwise the
+   * owner is "build". Used by the frontend to decide whether to render the full editor ("build")
+   * or the UI-only shell ("use"). Absent implies "build" for backwards compatibility.
    */
   role?: CollaboratorRole;
 
@@ -5629,7 +5719,7 @@ export type WorkspaceMetadata = {
 
   // TODO:
   // - created / modified / activity times
-  // - icon? thumbnail?
+  // - thumbnail?
 }
 
 /**
@@ -5715,6 +5805,24 @@ export function isOutputIcon(value: unknown): value is OutputIcon {
   return typeof value === "string" && (OUTPUT_ICONS as readonly string[]).includes(value);
 }
 
+/** The longest name a look may give a picture or a colour (`WorkspaceLook`, `GadgetLook`). */
+export const MAX_LOOK_NAME_LENGTH = 64;
+
+/**
+ * How a workspace's icon is drawn: the name of a shape and of a colour, which the client draws
+ * (the Workshop's are listed in `@gadgets/workshop-shared/icons`). One left out, or one the client
+ * does not have, is drawn as its first. Each is at most `MAX_LOOK_NAME_LENGTH` long.
+ */
+export type WorkspaceLook = {shape?: string; color?: string};
+
+/**
+ * How a gadget's icon is drawn: the name of a picture and of a colour, which the client draws (the
+ * Workshop's are listed in `@gadgets/workshop-shared/icons`). A picture left out, or one the client
+ * does not have, is the gadget's format's own, or else the first; a colour, the first. Each is at
+ * most `MAX_LOOK_NAME_LENGTH` long.
+ */
+export type GadgetLook = {icon?: string; color?: string};
+
 /**
  * What instantiating a blueprint produces: a Document, a Spreadsheet, a Workflow, etc. Declared
  * by the blueprint's author (see `BlueprintMetadata.output`), inherited by every gadget instantiated
@@ -5795,6 +5903,9 @@ export type OutputSummary = {
    * gadget built from scratch, which displays as a generic app.
    */
   output?: BlueprintOutput;
+
+  /** How to draw its icon, if it has been said (see `GadgetSummary.look`). */
+  look?: GadgetLook;
 
   title: string;
   workspaceTitle: string;
@@ -6310,6 +6421,12 @@ export interface Overseer extends RpcTarget {
   setTitle(title: string): Promise<void>;
 
   /**
+   * Change how the workspace's icon is drawn, for everyone who sees it (see
+   * `WorkspaceMetadata.look`). `look` replaces the one it has, whole.
+   */
+  setLook(look: WorkspaceLook): Promise<void>;
+
+  /**
    * Instruct the workspace to delete itself, removing it from the User's workspace list and
    * deleting all data. Further method calls will fail.
    *
@@ -6396,11 +6513,12 @@ export interface Overseer extends RpcTarget {
    * Get the gadget with the given workpiece ID. To allow for pipelining, this throws an
    * exception if there is no such gadget.
    *
-   * A collaborator without "build" access is verified as an observer of this one gadget here,
-   * rather than when opening the workspace, so `configureObservers` is invoked as described for
-   * AuthenticatedApi.openWorkspace(). Failing to verify for one gadget leaves the others that
-   * collaborator holds untouched. Ignored for everyone else, whom opening the workspace verified.
-   * Throws, revealing nothing more, for a gadget the caller may only view (see isViewOnly()).
+   * In a "use" session (see WorkspaceMetadata.role), the collaborator is verified as an observer
+   * of this one gadget here, rather than when opening the workspace, so `configureObservers` is
+   * invoked as described for AuthenticatedApi.openWorkspace(). Failing to verify for one gadget
+   * leaves the others that collaborator holds untouched. Ignored in a "build" session, which
+   * opening the workspace verified, and in the owner's, whom nothing verifies. Throws, revealing
+   * nothing more, for a gadget the caller may only view (see isViewOnly()).
    */
   getGadget(id: WorkpieceId, configureObservers?: RpcStub<ObserverConfigCallback>)
       : Promise<RpcStub<GadgetClient>>;
@@ -6895,11 +7013,11 @@ export interface Overseer extends RpcTarget {
 
   /**
    * Return short human-readable titles for the requested work spans in `chatId`, keyed by
-   * `activityTitleKey()`. Already-persisted `"phase"` and `"rollup"` spans are served from storage
-   * without a model call; missing closed spans are named in one batched request on the caller's
-   * quick model (or the deployment's quick model in AI Gateway mode) and persisted. `"live"` spans
-   * are named ephemerally in present participle while the chat is active without persisting. Spans
-   * that cannot be named are omitted from the result.
+   * `activityTitleKey()`. Already-persisted `"phase"` spans are served from storage without a
+   * model call; missing closed spans are named in one batched request on the caller's quick model
+   * (or the deployment's quick model in AI Gateway mode) and persisted. `"live"` spans are named
+   * ephemerally in present participle while the chat is active without persisting. Spans that
+   * cannot be named are omitted from the result.
    */
   nameChatActivity(chatId: number, spans: ChatActivitySpan[]): Promise<Record<string, string>>;
 
@@ -7256,6 +7374,15 @@ export interface Overseer extends RpcTarget {
    * authoritative.
    */
   preflightShare(recipientEmails: string[], grant: CollaboratorGrant): Promise<PreflightShareResult>;
+
+  /**
+   * Which existing collaborators would be blocked if a connection were added to this workspace
+   * (or to one target workpiece and any that transitively reach it)? Pass `resource` to check a
+   * concrete URL through the user's account, or `assumeOwnerOnly: true` when the caller has
+   * already verified in the vendor catalog that the type is `ownerOnly` and has no URL yet.
+   * Advisory only: observer verification remains authoritative.
+   */
+  preflightConnect(opts: PreflightConnectOptions): Promise<PreflightConnectResult>;
 
   /**
    * Share this workspace, or one of its gadgets (see CollaboratorGrant), with another user: invite
@@ -7857,22 +7984,22 @@ export type AiChatHistoryPage = {
   };
 
   /**
-   * Persisted quick-model titles for settled work phases and turn rollups whose first message
-   * falls in this page, keyed by `activityTitleKey()`. Absent when none have been generated.
+   * Persisted quick-model titles for settled work phases whose first message falls in this page,
+   * keyed by `activityTitleKey()`. Absent when none have been generated.
    */
   activityTitles?: Record<string, string>;
 };
 
 /**
- * Identifies one collapsed work phase, multi-phase turn rollup, or active live work stretch in a
- * chat by its inclusive message sequence span.
+ * Identifies one collapsed work phase or active live work stretch in a chat by its inclusive
+ * message sequence span.
  */
 export type ChatActivitySpan = {
   /**
-   * `"phase"` for one settled collapsed work phase, `"rollup"` for a settled multi-phase turn
-   * rollup, or `"live"` for an in-progress work stretch during an active turn (never persisted).
+   * `"phase"` for one settled collapsed work phase, or `"live"` for an in-progress work stretch
+   * during an active turn (never persisted).
    */
-  kind: "phase" | "rollup" | "live";
+  kind: "phase" | "live";
 
   /** First message sequence (inclusive) contained in the span. */
   firstSequence: number;
@@ -8691,6 +8818,9 @@ export type AiToolCall = {
      * proposed changes) instead of empty.
      */
     blueprintId?: string;
+
+    /** What the agent has the gadget's icon drawn as, if it says (see `GadgetSummary.look`). */
+    icon?: string;
   };
 
   /**
@@ -9270,6 +9400,13 @@ export type WorkpieceSummary = GadgetSummary | WorktreeSummary;
 /** The WorkpieceSummary of a gadget: an app built from code, with a committed mainline head. */
 export type GadgetSummary = {
   id: WorkpieceId;
+  /**
+   * The gadget's id in links to it (see AuthenticatedApi.openGadget()): 22 random base62
+   * characters (see isUrlId()), fixed for its life, which name it by themselves, so a link
+   * reveals nothing of its workspace or of how many gadgets that holds. Not a credential: whoever
+   * opens a link still needs a grant of the gadget.
+   */
+  urlId: string;
   type: "gadget";
 
   /** Display title: the gadget's user-renamable title. */
@@ -9280,6 +9417,14 @@ export type GadgetSummary = {
    * from. Absent means a generic app. The UI names and draws the workpiece from this.
    */
   output?: BlueprintOutput;
+
+  /**
+   * How to draw the gadget's icon (see `GadgetLook`), the same for everyone who sees it. The
+   * agent that creates the gadget guesses its picture from what it is, leaving the colour as it
+   * starts, and anyone who may rename the gadget may change either (`GadgetClient.setLook()`).
+   * Absent for a gadget created without one and not given one since.
+   */
+  look?: GadgetLook;
 
   /**
    * The gadget's head commit (40-hex hash) in the workspace's git object store -- i.e. its
@@ -10038,6 +10183,12 @@ export type GadgetExportFormat = {
  */
 export interface GadgetClient extends WorkpieceClient {
   /**
+   * Change how the gadget's icon is drawn, for everyone who sees it (see `GadgetSummary.look`).
+   * `look` replaces the one it has, whole.
+   */
+  setLook(look: GadgetLook): Promise<void>;
+
+  /**
    * Lists the Gadget's supported file export formats. If `chatId` is specified,
    * the formats are read from the code currently proposed in that chat.
    */
@@ -10341,6 +10492,39 @@ export type PreflightConnectionReport = {
 /** The advisory results of Overseer.preflightShare(). */
 export type PreflightShareResult = {
   connections: PreflightConnectionReport[];
+};
+
+/** Options for Overseer.preflightConnect(). */
+export type PreflightConnectOptions = {
+  /** Gadget being bound; omitted when connecting to the workspace / chat. */
+  gadgetId?: WorkpieceId;
+  /** Concrete candidate resource for a live ACL check (or `ownerOnly` resolution from the URL). */
+  resource?: { accountId: number; resourceUrl: string };
+  /**
+   * Caller already verified in the vendor catalog that the resource type is `ownerOnly` and
+   * has no `accountId`/`resourceUrl` yet (e.g. a pending connection request card). Returns all
+   * in-scope collaborators as `blocked` with no provider RPCs.
+   */
+  assumeOwnerOnly?: boolean;
+};
+
+/** The advisory results of Overseer.preflightConnect(). */
+export type PreflightConnectResult = {
+  /**
+   * True when the candidate resource type is statically `ownerOnly` (cannot be shared), even
+   * when no collaborators are currently in scope so the UI can warn upfront in solo workspaces.
+   */
+  ownerOnly: boolean;
+  /**
+   * Existing collaborators who would be locked out if this resource is connected.
+   * For live checks, matches each collaborator's Workshop email against provider grants (same
+   * advisory approximation as `preflightShare()`; observer verification remains authoritative).
+   */
+  blocked: AiChatAuthorInfo[];
+  /** Existing collaborators in scope whose access could not be determined. */
+  unknown: AiChatAuthorInfo[];
+  /** Best-effort HTTPS link to review/share access at the provider when `!ownerOnly`. */
+  shareUrl?: string;
 };
 
 /** Information about a single collaborator, returned by list/add operations. */

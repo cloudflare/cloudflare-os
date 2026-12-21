@@ -55,7 +55,6 @@ const PROMPT_PREAMBLE = [
   "Return ONLY a JSON object mapping each exact key string to a title.",
   "Rules:",
   "- Phase keys (p:...): 2 to 6 words, past tense, naming what was accomplished or found, never tool names or file counts.",
-  "- Rollup keys (r:...): 3 to 7 words, past tense, summarizing the whole turn.",
   "- Live keys (l:...): 2 to 6 words, present participle (-ing), naming what the agent is currently building or checking right now (e.g. \"Building 2048 game grid\"), never tool names or file counts.",
   "- Plain text only, no quotes, no \"Phase:\" prefix, no trailing period. Never include secrets or credentials.",
 ].join("\n");
@@ -73,12 +72,17 @@ export type ActivityTitleContext = {
   nextSequence: number;
   active: boolean;
   restricted: boolean;
-  isOwner: boolean;
   getCallerQuickModel: () => Promise<ActivityTitleQuickModel | undefined>;
 };
 // Per-(storage, chatId) serialization queue so concurrent viewers requesting the same uncached
 // spans wait on the first call, hit the populated cache, and never multiply budget spend.
 const chatNamingQueues = new WeakMap<OverseerStorage, Map<number, Promise<void>>>();
+// Per-(storage, chatId:key) in-flight coalescing for identical deployment-gateway live requests
+// so concurrent viewers of the same active chat share one quick-model call and one budget slot.
+const liveNamingInFlight = new WeakMap<
+  OverseerStorage,
+  Map<string, Promise<Record<string, string>>>
+>();
 
 async function withChatNamingLock<T>(
   storage: OverseerStorage,
@@ -126,7 +130,7 @@ export function readPageActivityTitles(
     end: chatKey(chatId, maxSeq + 1, 0),
   })) {
     if (present && !present.has(row.firstSequence)) continue;
-    out[activityTitleKey(row)] = row.title;
+    out[activityTitleKey({ kind: "phase", firstSequence: row.firstSequence, lastSequence: row.lastSequence })] = row.title;
     count++;
   }
   return count > 0 ? out : undefined;
@@ -199,17 +203,13 @@ function findPrecedingAsk(storage: OverseerStorage, chatId: number, beforeSeq: n
   return undefined;
 }
 
-function extractMsgEntries(storage: OverseerStorage, msg: StoredChatMessage, kind: ChatActivitySpan["kind"]): {
+function extractMsgEntries(storage: OverseerStorage, msg: StoredChatMessage): {
   entries: string[];
   hasWork: boolean;
 } {
   const entries: string[] = [];
   let hasWork = false;
   if (msg.type === "message" && msg.author.type === "agent") {
-    if (kind === "rollup" && msg.message.trim().length > 0) {
-      const note = clipClean(msg.message, 120);
-      if (note) entries.push(`Note: ${note}`);
-    }
     for (const tc of msg.toolCalls ?? []) {
       hasWork = true;
       entries.push(clipClean(describeToolCall(tc), 100) ?? "tool call");
@@ -253,7 +253,7 @@ function buildSpanDigest(storage: OverseerStorage, chatId: number, span: ChatAct
   if (width <= MAX_SCAN_WINDOW_ROWS * 2) {
     for (const msg of storage.chats.list({ prefix, start, end, limit: MAX_SCAN_WINDOW_ROWS * 2 })) {
       if (msg.type === "changes") continue;
-      const extracted = extractMsgEntries(storage, msg, span.kind);
+      const extracted = extractMsgEntries(storage, msg);
       if (extracted.hasWork) hasWork = true;
       for (const entry of extracted.entries) record(entry);
     }
@@ -262,7 +262,7 @@ function buildSpanDigest(storage: OverseerStorage, chatId: number, span: ChatAct
     for (const msg of storage.chats.list({ prefix, start, end, limit: MAX_SCAN_WINDOW_ROWS })) {
       lastHeadSeq = msg.sequence;
       if (msg.type === "changes") continue;
-      const extracted = extractMsgEntries(storage, msg, span.kind);
+      const extracted = extractMsgEntries(storage, msg);
       if (extracted.hasWork) hasWork = true;
       for (const entry of extracted.entries) record(entry);
       if (head.length >= 4 && hasWork) break;
@@ -272,7 +272,7 @@ function buildSpanDigest(storage: OverseerStorage, chatId: number, span: ChatAct
     for (const msg of storage.chats.list({ prefix, start, end, reverse: true, limit: MAX_SCAN_WINDOW_ROWS })) {
       if (msg.sequence <= lastHeadSeq) break;
       if (msg.type === "changes") continue;
-      const extracted = extractMsgEntries(storage, msg, span.kind);
+      const extracted = extractMsgEntries(storage, msg);
       if (extracted.hasWork) hasWork = true;
       for (let i = extracted.entries.length - 1; i >= 0; i--) {
         tailRev.push(extracted.entries[i]);
@@ -380,9 +380,9 @@ function isSpanClosed(
 }
 
 /**
- * Resolves quick-model titles for `rawSpans` in `chatId`. Persisted `"phase"` and `"rollup"` spans
- * are served from storage or generated once closed (even mid-turn when followed by a closing
- * message); `"live"` spans are generated ephemerally while the chat is active without persisting.
+ * Resolves quick-model titles for `rawSpans` in `chatId`. Persisted `"phase"` spans are served
+ * from storage or generated once closed (even mid-turn when followed by a closing message);
+ * `"live"` spans are generated ephemerally while the chat is active without persisting.
  */
 export async function nameChatActivitySpans(
   ctx: ActivityTitleContext,
@@ -422,9 +422,9 @@ export async function nameChatActivitySpans(
     }
 
     const existing = ctx.storage.chatActivityTitles.get(
-      chatKey(chatId, span.firstSequence, span.kind === "rollup" ? 1 : 0),
+      chatKey(chatId, span.firstSequence, span.lastSequence),
     );
-    if (existing && existing.lastSequence === span.lastSequence) {
+    if (existing) {
       resolved[key] = existing.title;
     } else if (!ctx.active || isSpanClosed(ctx.storage, chatId, span.lastSequence, ctx.nextSequence)) {
       missing.push({ key, span });
@@ -462,28 +462,28 @@ export async function nameChatActivitySpans(
     !quick.config.apiUrl;
   if (ctx.restricted && !isDeploymentGateway) return resolved;
 
-  // Only titles generated by the deployment gateway or the workspace owner persist to the shared
-  // cache; a collaborator's personal model runs outside the shared per-chat lock and returns
-  // titles to that viewer only.
-  const canPersistShared = isDeploymentGateway || ctx.isOwner;
   const resolvedQuick = quick;
 
   const runNaming = async (): Promise<Record<string, string>> => {
     if (ctx.isDeleted()) return resolved;
-    // Re-check storage after acquiring the lock (or after awaiting quick-model resolution) so
-    // concurrent viewers coalesce onto titles just written by an earlier request.
+    const preMeta = ctx.storage.chatMeta.get(chatId);
+    if (!preMeta) return resolved;
+    const activeNow = preMeta.activeAgent !== undefined;
+
+    // Re-check storage and span eligibility BEFORE building prompt sections so concurrent viewers
+    // coalesce onto newly cached titles and ineligible spans never enter the prompt.
     const stillMissing: { key: string; span: ChatActivitySpan }[] = [];
     for (const item of missing) {
       if (item.span.kind === "live") {
-        stillMissing.push(item);
+        if (activeNow) stillMissing.push(item);
         continue;
       }
       const existing = ctx.storage.chatActivityTitles.get(
-        chatKey(chatId, item.span.firstSequence, item.span.kind === "rollup" ? 1 : 0),
+        chatKey(chatId, item.span.firstSequence, item.span.lastSequence),
       );
-      if (existing && existing.lastSequence === item.span.lastSequence) {
+      if (existing) {
         resolved[item.key] = existing.title;
-      } else {
+      } else if (!activeNow || isSpanClosed(ctx.storage, chatId, item.span.lastSequence, ctx.nextSequence)) {
         stillMissing.push(item);
       }
     }
@@ -503,22 +503,6 @@ export async function nameChatActivitySpans(
     }
     if (eligible.size === 0) return resolved;
 
-    const preMeta = ctx.storage.chatMeta.get(chatId);
-    if (!preMeta) return resolved;
-    const activeNow = preMeta.activeAgent !== undefined;
-    for (const [key, span] of eligible) {
-      if (span.kind === "live" && !activeNow) {
-        eligible.delete(key);
-      } else if (
-        span.kind !== "live" &&
-        activeNow &&
-        !isSpanClosed(ctx.storage, chatId, span.lastSequence, ctx.nextSequence)
-      ) {
-        eligible.delete(key);
-      }
-    }
-    if (eligible.size === 0) return resolved;
-
     // Reserve one call atomically before inference on usage-limited deployments so failed/empty
     // replies still count toward the chat's passive naming allowance.
     if (isCloudflareLimitsEnabled(ctx.env)) {
@@ -532,9 +516,14 @@ export async function nameChatActivitySpans(
       const handle = getModel(ctx.env, resolvedQuick.config, resolvedQuick.initiator, {
         metadata: { source: "activity-titles", gadgetId: ctx.gadgetId, chatId },
       });
+      const tokenBudget = Math.min(
+        MAX_OUTPUT_TOKENS,
+        handle.model.maxTokens,
+        Math.max(128, eligible.size * 64),
+      );
       text = await completeText(handle, {
         signal: AbortSignal.timeout(QUICK_MODEL_TIMEOUT_MS),
-        maxTokens: Math.min(MAX_OUTPUT_TOKENS, handle.model.maxTokens),
+        maxTokens: tokenBudget,
         prompt: `${PROMPT_PREAMBLE}\n\n${sections.join("\n\n")}`,
       });
     } catch (err) {
@@ -572,15 +561,37 @@ export async function nameChatActivitySpans(
       if (activeAfter && !isSpanClosed(ctx.storage, chatId, span.lastSequence, ctx.nextSequence)) {
         continue;
       }
-      if (canPersistShared) {
-        const { kind, firstSequence, lastSequence } = span;
-        ctx.storage.chatActivityTitles.put({ chatId, kind, firstSequence, lastSequence, title });
-      }
+      const { firstSequence, lastSequence } = span;
+      ctx.storage.chatActivityTitles.put({ chatId, firstSequence, lastSequence, title });
       resolved[key] = title;
     }
     return resolved;
   };
 
-  const needsSharedLock = canPersistShared && missing.some((item) => item.span.kind !== "live");
-  return needsSharedLock ? withChatNamingLock(ctx.storage, chatId, runNaming) : runNaming();
+  const hasPhaseWork = missing.some((item) => item.span.kind === "phase");
+  if (hasPhaseWork) {
+    return withChatNamingLock(ctx.storage, chatId, runNaming);
+  }
+  // Pure live request on deployment gateway: coalesce identical concurrent viewers on one call.
+  if (isDeploymentGateway && missing.length === 1) {
+    const liveKey = `${chatId}:${missing[0].key}`;
+    let byKey = liveNamingInFlight.get(ctx.storage);
+    if (!byKey) {
+      byKey = new Map();
+      liveNamingInFlight.set(ctx.storage, byKey);
+    }
+    const existingFlight = byKey.get(liveKey);
+    if (existingFlight) {
+      const shared = await existingFlight;
+      return { ...resolved, ...shared };
+    }
+    const flight = runNaming();
+    byKey.set(liveKey, flight);
+    try {
+      return await flight;
+    } finally {
+      if (byKey.get(liveKey) === flight) byKey.delete(liveKey);
+    }
+  }
+  return runNaming();
 }

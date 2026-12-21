@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
+import { failedPreflightReport, summarizeSharePreflight } from '@gadgets/workshop-shared/share-preflight-ui'
 import type {
   AffectedCollaborator,
   AiChatAuthorInfo,
@@ -37,6 +38,7 @@ const BUILD: CollaboratorAccess = { role: 'build' }
 const uses = (...gadgetIds: number[]): CollaboratorAccess => ({ role: 'use', gadgetIds })
 const collaborator = (id: string, access: CollaboratorAccess = BUILD, addedBy: PermissionEdge[] = [by('ada')]): CollaboratorInfo => ({ profile: person(id), addedBy, access })
 const WHOLE: ShareTarget = { kind: 'workspace' }
+const URL_ID = '0123456789abcdefABCDEF'
 const gadget = (gadgetId: number, title = 'Budget'): ShareTarget => ({ kind: 'gadget', gadgetId, title })
 const metadata = (change: Partial<WorkspaceMetadata> = {}): WorkspaceMetadata => ({ id: 'ws', title: 'Engineering', ...change })
 const ada = person('ada', 'Ada Lovelace')
@@ -127,22 +129,35 @@ describe('links', () => {
     expect(shareKeyOf('#other')).toBeUndefined()
   })
 
-  it('links to a gadget as the old Workshop names it, and to a workspace from where it is shared', () => {
+  it('links to a gadget alone at its page in both apps once its url id is known, with nothing of its workspace', () => {
     const gadget: ShareTarget = { kind: 'gadget', gadgetId: 3, title: 'Budget' }
-    const page = sharedPage('https://os.example/app/ws1-3?chat=2', 'ws1', gadget)
-    expect(page).toBe('https://os.example/workspace/ws1?w=3')
-    expect(withShareKey(page, 'k3y')).toBe('https://os.example/workspace/ws1?w=3#share=k3y')
-    expect(sharedPage('https://os.example/library/ws1-3', 'ws1', gadget)).toBe('https://os.example/workspace/ws1?w=3')
-    expect(sharedPage('https://os.example/workspace/ws1', 'ws1', { kind: 'workspace' })).toBe('https://os.example/workspace/ws1')
+    const page = sharedPage('https://os.example/app/ws1-3?chat=2', gadget, URL_ID)
+    expect(page).toBe(`https://os.example/gadget/${URL_ID}`)
+    expect(withShareKey(page!, 'k3y')).toBe(`https://os.example/gadget/${URL_ID}#share=k3y`)
+    expect(sharedPage('https://os.example/library/ws1-3', gadget, URL_ID)).toBe(`https://os.example/gadget/${URL_ID}`)
+    expect(sharedPage('https://os.example/app/ws1-3', gadget, undefined)).toBeUndefined()
   })
 
-  it('finds the workspace a shared page is in', () => {
+  it('links to a workspace by its url id once it has said it, and from where it is shared until then', () => {
+    expect(sharedPage('https://os.example/workspace/ws1', WHOLE, undefined)).toBe('https://os.example/workspace/ws1')
+    expect(sharedPage('https://os.example/workspace/ws1', WHOLE, URL_ID)).toBe(`https://os.example/workspace/${URL_ID}`)
+  })
+
+  it('finds the workspace a page is in, as its path names it', () => {
     expect(workspaceOfPath('/workspace/ws1')).toBe('ws1')
     expect(workspaceOfPath('/workspace/ws1/chat/2')).toBe('ws1')
+    expect(workspaceOfPath(`/workspace/${URL_ID}/chat/2`)).toBe(URL_ID)
     expect(workspaceOfPath('/app/ws1-3')).toBe('ws1')
+    expect(workspaceOfPath('/app/ws1-3/settings')).toBe('ws1')
     expect(workspaceOfPath('/library/ws1-file-abc')).toBe('ws1')
+    expect(workspaceOfPath('/library/templates/t1')).toBeUndefined()
     expect(workspaceOfPath('/library')).toBeUndefined()
+    expect(workspaceOfPath('/settings')).toBeUndefined()
     expect(workspaceOfPath('/')).toBeUndefined()
+    // A link page says nothing of its gadget's workspace; malformed escapes name none.
+    expect(workspaceOfPath(`/gadget/${URL_ID}`)).toBeUndefined()
+    expect(workspaceOfPath('/gadget/ws1')).toBeUndefined()
+    expect(workspaceOfPath('/workspace/%')).toBeUndefined()
   })
 })
 
@@ -280,5 +295,103 @@ describe('resourceTree', () => {
       ['agentSpawner:20', 'Agent that Launch checklist can start'],
       ['agentSpawner:22', 'Agent that Launch checklist can start'],
     ])
+  })
+})
+
+describe('summarizeSharePreflight', () => {
+  const entries = [
+    { item: { key: '1', title: 'Q4 Forecast' }, isPrivate: false, gatekeeperIds: [1] },
+    { item: { key: '2', title: 'Gmail' }, isPrivate: true, gatekeeperIds: [2] },
+    { item: { key: '3', title: '#eng' }, isPrivate: false, gatekeeperIds: [3] },
+  ]
+
+  it('orders private, then denied (with shareUrl), then unknown, and sets canRecheck', () => {
+    const summary = summarizeSharePreflight(entries, {
+      connections: [
+        { gatekeeperId: 1, recipients: [{ recipient: 'bob@example.com', result: { status: 'denied', resources: [{ url: 'https://docs.google.com/spreadsheets/d/1' }] } }] },
+        { gatekeeperId: 2, recipients: [{ recipient: 'bob@example.com', result: { status: 'denied' } }] },
+        { gatekeeperId: 3, recipients: [{ recipient: 'bob@example.com', result: { status: 'unknown' } }] },
+      ],
+    })
+
+    expect(summary.warnings).toEqual([
+      { key: '2', title: 'Gmail', status: 'private' },
+      {
+        key: '1', title: 'Q4 Forecast', status: 'denied', shareUrl: 'https://docs.google.com/spreadsheets/d/1',
+        recipients: { denied: ['bob@example.com'], unknown: [] },
+      },
+      { key: '3', title: '#eng', status: 'unknown', recipients: { denied: [], unknown: ['bob@example.com'] } },
+    ])
+    expect(summary.allAllowed).toBe(false)
+    expect(summary.canRecheck).toBe(true)
+    expect(summary.checkedCount).toBe(3)
+    // Private and denied stop a share; unknown only adds a note.
+    expect(summary.blockingCount).toBe(2)
+  })
+
+  it('names who each resource locks out and who it could not verify, a denial outranking an unknown', () => {
+    const summary = summarizeSharePreflight([entries[0]!], {
+      connections: [{
+        gatekeeperId: 1,
+        recipients: [
+          { recipient: 'bob@example.com', result: { status: 'denied' } },
+          { recipient: 'carol@example.com', result: { status: 'unknown' } },
+          { recipient: 'dan@example.com', result: { status: 'allowed' } },
+        ],
+      }],
+    })
+
+    expect(summary.warnings).toEqual([{
+      key: '1', title: 'Q4 Forecast', status: 'denied',
+      recipients: { denied: ['bob@example.com'], unknown: ['carol@example.com'] },
+    }])
+    expect(summary.blockingCount).toBe(1)
+  })
+
+  it('counts nothing as blocking when every warning is only unverified', () => {
+    const summary = summarizeSharePreflight([entries[2]!], {
+      connections: [{ gatekeeperId: 3, recipients: [{ recipient: 'bob@example.com', result: { status: 'unknown' } }] }],
+    })
+
+    expect(summary.warnings.map(({ status }) => status)).toEqual(['unknown'])
+    expect(summary.blockingCount).toBe(0)
+  })
+
+  it('marks allAllowed when every non-ambient connection returns allowed, ignoring ambient unknown', () => {
+    const shareable = [
+      ...entries.filter((e) => !e.isPrivate),
+      { item: { key: '4', title: 'Scheduled Tasks' }, isPrivate: false, ambient: true, gatekeeperIds: [4] },
+    ]
+    const summary = summarizeSharePreflight(shareable, {
+      connections: [
+        { gatekeeperId: 1, recipients: [{ recipient: 'bob@example.com', result: { status: 'allowed' } }] },
+        { gatekeeperId: 3, recipients: [{ recipient: 'bob@example.com', result: { status: 'allowed' } }] },
+        { gatekeeperId: 4, recipients: [{ recipient: 'bob@example.com', result: { status: 'unknown' } }] },
+      ],
+    })
+
+    expect(summary.warnings).toEqual([])
+    expect(summary.allAllowed).toBe(true)
+    expect(summary.canRecheck).toBe(false)
+    expect(summary.checkedCount).toBe(2)
+  })
+
+  it('drops non-http(s) shareUrl values and turns failedPreflightReport into unknown warnings', () => {
+    const unsafe = summarizeSharePreflight([entries[0]!], {
+      connections: [{
+        gatekeeperId: 1,
+        recipients: [{ recipient: 'bob@example.com', result: { status: 'denied', resources: [{ url: 'javascript:alert(1)' }] } }],
+      }],
+    })
+    expect(unsafe.warnings[0]?.shareUrl).toBeUndefined()
+
+    const failed = summarizeSharePreflight(entries, failedPreflightReport(entries, ['Bob@Example.com']))
+    expect(failed.warnings.map(({ key, status }) => [key, status])).toEqual([
+      ['2', 'private'],
+      ['1', 'unknown'],
+      ['3', 'unknown'],
+    ])
+    expect(failed.warnings[1]?.recipients).toEqual({ denied: [], unknown: ['bob@example.com'] })
+    expect(failed.blockingCount).toBe(1)
   })
 })

@@ -43,7 +43,7 @@ export const usePreferenceSettings = () => {
     kind: 'choice',
     section: 'preferences',
     title: 'Animations',
-    description: 'Follows your system unless you choose. Saved in this browser.',
+    description: 'Follows your system unless you choose, and starts calmer on a touch device. Saved in this browser.',
     keywords: ['motion', 'reduce', 'reduced', 'transitions'],
     icon: AiMagicIcon,
     value: motion,

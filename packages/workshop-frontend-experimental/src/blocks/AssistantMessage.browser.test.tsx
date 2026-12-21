@@ -4,7 +4,7 @@
 
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { AssistantMessage, type MessageFiles } from './AssistantMessage'
+import { AssistantDraft, AssistantMessage, type MessageFiles } from './AssistantMessage'
 import '@/styles.css'
 
 let container: HTMLDivElement
@@ -49,4 +49,22 @@ it('only names the files of a reply that pinned none', async () => {
   await vi.waitUntil(() => container.textContent?.includes('report'))
   expect(container.querySelector('a, img')).toBeNull()
   expect(container.innerHTML).not.toContain('worktree:')
+})
+
+it('fades in only newly streamed words without re-animating words already shown', async () => {
+  const animate = vi.spyOn(Element.prototype, 'animate')
+  try {
+    root.render(<AssistantDraft text="Hello **world" />)
+    await vi.waitUntil(() => container.querySelectorAll('[data-w]').length === 2)
+    expect(animate).toHaveBeenCalledTimes(2)
+
+    // Closing `**bold**` remounts `world` inside `<strong>`, which must not flash back to opacity 0.
+    animate.mockClear()
+    root.render(<AssistantDraft text="Hello **world** today" />)
+    await vi.waitUntil(() => container.querySelectorAll('[data-w]').length === 3)
+    expect(animate).toHaveBeenCalledTimes(1)
+    expect((animate.mock.instances[0] as HTMLElement).textContent).toBe('today')
+  } finally {
+    animate.mockRestore()
+  }
 })
