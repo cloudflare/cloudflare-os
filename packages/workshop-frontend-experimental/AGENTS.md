@@ -2423,7 +2423,8 @@ pane's header while the pane is open, beside a chat as much as anywhere, and at 
 (`ChatLayout`'s `headerEnd`) while it is not, as the sign that the library is there: a new chat's in a
 workspace too (`ChatLibraryPicker`, `StartLayout`'s `headerEnd`), before its first message, so what the
 chat will have to hand is seen before it starts; one opened from it while that message is sent is
-what the chat opens with beside it (`NewChatPane` calls the `onStarted` it was last given). It slides from the one to
+what the chat opens with beside it (`NewChatPane` calls the `onStarted` it was last given), where the
+page is still that chat's workspace's. It slides from the one to
 the other as the pane opens and is put away (`LIBRARY_PICKER`, a `HeaderBubble` name, which carries on from
 one still on its way out with its pane too). With nothing in the library, once it is read, the button is drawn disabled
 but stays focusable, and pointing at it, focusing it or clicking it says so in a tooltip, opening no menu. The way to its code is always in more ("Show the code", or "Show the gadget" back), never in the

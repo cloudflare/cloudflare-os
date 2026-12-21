@@ -322,8 +322,11 @@ function Home() {
       // From a workspace, in its place, so that going back goes to where it was started from
       // rather than to an empty chat.
       onStarted={({ workspaceId, chatId }) => {
-        if (open) rememberShown(preferences, workspaceId, chatId, open)
-        return navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId, chatId }, search: { open }, state: { chatTitle: NEW_CHAT_TITLE }, replace: startsIn !== undefined })
+        // What is beside the page is its workspace's: a chat made in another, as one whose message
+        // was still going when the page was turned to this workspace, opens without it.
+        const beside = workspaceId === startsIn ? open : undefined
+        if (beside) rememberShown(preferences, workspaceId, chatId, beside)
+        return navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId, chatId }, search: { open: beside }, state: { chatTitle: NEW_CHAT_TITLE }, replace: startsIn !== undefined })
       }}
     />
   )
