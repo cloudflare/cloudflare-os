@@ -28,6 +28,7 @@ import {
   type BlueprintOutput, type ChatGadgetPinRecord, type ChatTimelineHead, type CollaboratorRole, type GadgetLook,
   type GadgetUpstream, type GatekeeperCreationSpec, type PermissionEdge, type WorkpieceId, type WorkspaceLook,
 } from "@gadgets/workshop-shared/api";
+import type { SharingCause } from "@gadgets/observability/metrics";
 import type { CodeChange } from "@gadgets/workshop-shared/code-change";
 import type {
   ActionDescription, ActionKind, BranchId, Gatekeeper, GitObjectType, GitOid, HookController,
@@ -1309,6 +1310,26 @@ export type ObserverRecord = {
    * which every open re-checks. Stored as a bare account id before version 8.
    */
   accountChoices: { [gatekeeperId: number]: ObserverAccountChoice };
+
+  /**
+   * The connections that refused the collaborator's latest open, when that open ended refused
+   * over them, so that an admin looking into the workspace can tell why someone it is shared with
+   * cannot get in (AdminObserver.lastRefusal). The next open of the same thing (the workspace,
+   * or that gadget) that is admitted clears it, one with nothing left to verify included: an
+   * open of another gadget they hold does not, as each is verified apart. It says what that open
+   * found, not what the next will.
+   */
+  lastRefusal?: ObserverRefusal;
+};
+
+/** What refused an open (see ObserverRecord.lastRefusal). */
+export type ObserverRefusal = {
+  /** When the open was refused. */
+  at: Date;
+  /** The gadget the open was of (a gadget grant's); absent for an open of the workspace. */
+  gadgetId?: number;
+  /** Each connection that failed the open's last verification pass, and the step it failed at. */
+  connections: { gatekeeperId: number; cause: SharingCause }[];
 };
 
 /** One gatekeeper's entry in ObserverRecord.accountChoices. */

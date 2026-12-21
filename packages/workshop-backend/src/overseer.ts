@@ -1136,6 +1136,18 @@ function lookName(name: string | undefined): string | undefined {
   return name;
 }
 
+// `record` without what refused an earlier open of `grant` (see ObserverRecord.lastRefusal), which
+// no longer stands once an open of it is admitted. A refusal of another grant's open is kept, and
+// so is the record itself where it holds none to drop.
+function withoutRefusalOf(record: ObserverRecord, grant: CollaboratorGrant): ObserverRecord {
+  let refused = record.lastRefusal;
+  if (!refused || refused.gadgetId !== (grant === "workspace" ? undefined : grant.gadgetId)) {
+    return record;
+  }
+  let {lastRefusal: _, ...admitted} = record;
+  return admitted;
+}
+
 class OverseerImpl implements AgentHooks {
   public storage: OverseerStorage;
   readonly logger: ReturnType<typeof createWorkshopLogger>;
@@ -14210,7 +14222,13 @@ class OverseerImpl implements AgentHooks {
     //    record is needed (built-in gatekeepers never name observers in excludeObservers).
     let scope = this.#observerScope(grant);
     open?.scoped(scope);
-    if (scope.gatekeepers.length === 0) return;
+    if (scope.gatekeepers.length === 0) {
+      // Nothing refuses this open, so what refused an earlier one of it no longer stands.
+      let kept = this.storage.observers.get(profileId);
+      let admitted = kept && withoutRefusalOf(kept, grant);
+      if (admitted && admitted !== kept) this.storage.observers.put(admitted);
+      return;
+    }
 
     // 2. Load the observer record, reserving it on a first admission (nothing awaits between the
     //    read and the write), and build a working copy of its account choices. A reserved record
@@ -14497,6 +14515,8 @@ class OverseerImpl implements AgentHooks {
           if (failures.size > 0) {
             lines.push(await this.#describeObserverFailures(liveUser(), inScope, failures));
           }
+          this.#recordObserverRefusal(
+              profileId, observerId, grant, new Map([...failures, ...refused]));
           open?.refuse("verify_failed");
           throw new Error(
               "This workspace could not confirm that you are permitted to observe all of the data it " +
@@ -14527,6 +14547,7 @@ class OverseerImpl implements AgentHooks {
 
           // Terminal. Name each failed connection and account so the user knows what to fix, rather
           // than reporting an anonymous refusal.
+          this.#recordObserverRefusal(profileId, observerId, grant, failures);
           open?.refuse("verify_failed");
           throw new Error(
               "This workspace could not confirm that you are permitted to observe all of the data it " +
@@ -14563,7 +14584,7 @@ class OverseerImpl implements AgentHooks {
             ? {accountId, verifiedThroughActionId: latestAction, admissionId}
             : previous?.accountId === accountId ? previous : {accountId};
       }
-      this.storage.observers.put({...latest, accountChoices: published});
+      this.storage.observers.put({...withoutRefusalOf(latest, grant), accountChoices: published});
     } catch (err) {
       // An admission whose record was deleted or replaced while it awaited, whether refused in
       // step 7 or failed before it, de-registers its id as tearDownLostObservers does:
@@ -14577,6 +14598,20 @@ class OverseerImpl implements AgentHooks {
       }
       throw err;
     }
+  }
+
+  // Keeps which connections refused `profileId`'s open of `grant`, and at which step, on their
+  // record (see ObserverRecord.lastRefusal), unless the record was deleted or replaced while the
+  // open awaited: the profile lost access then, and the record that stands is another admission's.
+  #recordObserverRefusal(profileId: string, observerId: string, grant: CollaboratorGrant,
+      failed: Map<number, {cause: VerificationFailureCause}>): void {
+    let current = this.storage.observers.get(profileId);
+    if (current?.observerId !== observerId) return;
+    this.storage.observers.put({...current, lastRefusal: {
+      at: new Date(),
+      ...(grant !== "workspace" && {gadgetId: grant.gadgetId}),
+      connections: [...failed].map(([gatekeeperId, {cause}]) => ({gatekeeperId, cause})),
+    }});
   }
 
   // Everything a collaborator holding `grant` is verified against (see
@@ -18996,8 +19031,9 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
   // id, the handle connections know the collaborator by. A profile the collaborator table lacks
   // is made of the id alone, as a share link's creator's is. Choices come in connection id
   // order, as an object lists integer keys, and one outlives its connection, which then gives it
-  // no vendor. A connection whose verifier the Workshop mints has no account chosen, so its null
-  // entry is left out. The listing is read to its end before the connections are read.
+  // no vendor, as does a refusal's connection. A connection whose verifier the Workshop mints has
+  // no account chosen, so its null entry is left out. The listing is read to its end before the
+  // connections are read.
   async listObservers(): Promise<AdminObserver[]> {
     return this.#call("listObservers", {}, async () => {
       let storage = this.#impl.storage;
@@ -19011,6 +19047,14 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
             accountId,
             vendorId: gatekeeperVendorId(storage.gatekeepers.get(Number(id))),
           }]),
+        ...(record.lastRefusal && {lastRefusal: {
+          at: record.lastRefusal.at,
+          ...(record.lastRefusal.gadgetId !== undefined && {gadgetId: record.lastRefusal.gadgetId}),
+          connections: record.lastRefusal.connections.map(({gatekeeperId, cause}) => ({
+            gatekeeperId, cause,
+            vendorId: gatekeeperVendorId(storage.gatekeepers.get(gatekeeperId)),
+          })),
+        }}),
       }));
     });
   }

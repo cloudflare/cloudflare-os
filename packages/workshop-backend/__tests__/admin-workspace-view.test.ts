@@ -1921,8 +1921,15 @@ describe("sharing reads", () => {
         addedBy: [{ type: "user", sharer: OWNER.id, created: new Date(0), role: "build" }],
       });
     }
-    storage.observers.put(
-        { profileId: carol.id, observerId: "observer-carol", accountChoices: {} });
+    // Carol's latest open was refused over two connections, one of them since removed.
+    let refusedAt = new Date(1_000);
+    storage.observers.put({
+      profileId: carol.id, observerId: "observer-carol", accountChoices: {},
+      lastRefusal: { at: refusedAt, connections: [
+        { gatekeeperId: GATEKEEPER_ID, cause: "requirements_denied" },
+        { gatekeeperId: 99, cause: "account_gone" },
+      ] },
+    });
     storage.observers.put({
       profileId: dave.id, observerId: "observer-dave",
       accountChoices: { 98: { accountId: null }, 99: { accountId: 9 }, [GATEKEEPER_ID]: { accountId: 8 } },
@@ -1933,9 +1940,17 @@ describe("sharing reads", () => {
     });
     // By profile id, each choice by connection id. An entry has its two fields and a choice its
     // three: never the record's observer id, and a removed connection's choice has no vendor.
+    // What refused a latest open is there only for whoever was refused, each connection with the
+    // step it failed at and its vendor, as a choice has it.
     let observers = [
       ...seededObservers(),
-      { profile: carol, accountChoices: [] },
+      {
+        profile: carol, accountChoices: [],
+        lastRefusal: { at: refusedAt, connections: [
+          { gatekeeperId: GATEKEEPER_ID, cause: "requirements_denied", vendorId: "testvendor" },
+          { gatekeeperId: 99, cause: "account_gone", vendorId: undefined },
+        ] },
+      },
       {
         profile: dave,
         accountChoices: [

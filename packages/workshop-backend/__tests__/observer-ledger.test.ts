@@ -1525,11 +1525,17 @@ describe("admission against recorded requirements", () => {
     expect(callsTo(calls, "addObserver")).toContain(CONN);
     expect(calls.every(call => call.gatekeeperId === CONN)).toBe(true);
 
-    // ...without touching what admitted A: her record and registrations stand, and A opens again.
-    expect(impl.storage.observers.get("carol")).toEqual(admitted);
+    // ...without touching what admitted A: her choices and registrations stand, with what
+    // refused B noted beside them, and A opens again, which leaves B's refusal standing.
+    let refusal = {
+      at: expect.any(Date), gadgetId: GADGET + 1,
+      connections: [{ gatekeeperId: CONN, cause: "requirements_denied" }],
+    };
+    expect(impl.storage.observers.get("carol")).toEqual({ ...admitted, lastRefusal: refusal });
     expect(callsTo(calls, "removeObserver")).toEqual([]);
     await impl.ensureObserver("carol", world.clientUser("carol"), { gadgetId: GADGET }, configureAll);
     expect(world.checks.at(-1)).toEqual({ profileId: "carol", ids: ["a"] });
+    expect(impl.storage.observers.get("carol")?.lastRefusal).toEqual(refusal);
   }));
 
   it("keeps the choices a concurrent admission to another gadget published", () =>
@@ -2178,10 +2184,14 @@ describe("additive admission", () => {
     await expect(admission).rejects.toThrow(/can't access some of the data/);
     expect(callsTo(calls, "addObserver")).toEqual([CONN]);
     expect(world.checks).toEqual([{ profileId: "carol", ids: ["a"] }]);
-    // A returning observer keeps her registrations and her record.
+    // A returning observer keeps her registrations and her choices, with what refused her noted.
     expect(callsTo(calls, "removeObserver")).toEqual([]);
-    expect(impl.storage.observers.get("carol"))
-        .toEqual({ profileId: "carol", observerId: "obs-c", accountChoices: { [CONN]: { accountId: 20 } } });
+    expect(impl.storage.observers.get("carol")).toEqual({
+      profileId: "carol", observerId: "obs-c", accountChoices: { [CONN]: { accountId: 20 } },
+      lastRefusal: {
+        at: expect.any(Date), connections: [{ gatekeeperId: CONN, cause: "requirements_denied" }],
+      },
+    });
   }));
 
   it("asks verifyObserverAccess only of connections with recorded requirements", () =>
