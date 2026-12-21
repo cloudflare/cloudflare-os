@@ -10776,625 +10776,625 @@ class OverseerImpl implements AgentHooks {
     }
     try {
       this.ctx.storage.transactionSync(() => {
-          this.storage.chatMeta.put(meta);
-          this.#commitPreparedChatMessage(
-              chatId, meta.lastActive, userMeta.profile, prepared, capsules, canonicalAttachments,
-              formats, focus, preparedScratchWorktree, attachmentSourceCommit);
-          if (scratchWorktree && attachmentFiles.size) {
-            this.#appendWorkspaceAttachments(chatId, scratchWorktree, attachmentChanges, userMeta.profile);
-          }
-        });
-      } catch (error) {
-        // The row appender updates disposable caches too; discard them after storage rollback.
-        this.invalidateChatContent(chatId);
-        this.#liveWindowCache.delete(chatId);
-        throw error;
-      }
-
-      if (runsAgentTurn && userMeta.aiModel) {
-        this.startAgent(chatId, userMeta.aiModel, userMeta.profile, clientUser.id.toString());
-      }
-      this.recordGadgetAnalytics({
-        event_name: "gadget_interaction",
-        user_id: clientUser.id.toString(),
-        chat_id: chatId,
-        interaction_type: "chat_message_sent",
+        this.storage.chatMeta.put(meta);
+        this.#commitPreparedChatMessage(
+            chatId, meta.lastActive, userMeta.profile, prepared, capsules, canonicalAttachments,
+            formats, focus, preparedScratchWorktree, attachmentSourceCommit);
+        if (scratchWorktree && attachmentFiles.size) {
+          this.#appendWorkspaceAttachments(chatId, scratchWorktree, attachmentChanges, userMeta.profile);
+        }
       });
+    } catch (error) {
+      // The row appender updates disposable caches too; discard them after storage rollback.
+      this.invalidateChatContent(chatId);
+      this.#liveWindowCache.delete(chatId);
+      throw error;
     }
 
-    // Stops the chat's running agent. Its queued steers are dropped: the client that stops puts them
-    // in its draft (see Overseer.stopAgent).
-    cancelAgent(chatId: number) {
+    if (runsAgentTurn && userMeta.aiModel) {
+      this.startAgent(chatId, userMeta.aiModel, userMeta.profile, clientUser.id.toString());
+    }
+    this.recordGadgetAnalytics({
+      event_name: "gadget_interaction",
+      user_id: clientUser.id.toString(),
+      chat_id: chatId,
+      interaction_type: "chat_message_sent",
+    });
+  }
+
+  // Stops the chat's running agent. Its queued steers are dropped: the client that stops puts them
+  // in its draft (see Overseer.stopAgent).
+  cancelAgent(chatId: number) {
+    let meta = this.storage.chatMeta.get(chatId);
+    if (meta?.queuedSteers) {
+      delete meta.queuedSteers;
+      meta.lastActive = this.getChatTimestamp();
+      this.storage.chatMeta.put(meta);
+    }
+    // Stop prevents resumption even if the DO disappears before the aborted task's finally runs;
+    // restart recovery clears any busy marker left without an execution row.
+    this.storage.activeAgents.delete(chatId);
+    this.#resumeErrors.delete(chatId);
+    // End the turn's decision segment, so approving one of its cards later doesn't resume it. The
+    // boundary tells the model nothing: Continue reruns the turn on the same history, and a new
+    // request arrives as its own prompt.
+    let author = this.storage.chatMeta.get(chatId)?.activeAgent ?? this.#decisionWait(chatId)?.agent;
+    if (author) this.addChatMessages(chatId, author, [{type: "agentNudge"}]);
+    let ctx = this.#liveChats.get(chatId);
+    if (ctx) {
+      ctx.cancelController.abort(new Error("User requested to stop agent."));
+    }
+    // A retryable lookup has already released its task to the alarm, so no finally is left to
+    // clear the busy marker. Stop must finish that handoff synchronously too.
+    if (!this.#runningAgents.has(chatId)) {
       let meta = this.storage.chatMeta.get(chatId);
-      if (meta?.queuedSteers) {
-        delete meta.queuedSteers;
+      if (meta?.activeAgent) {
+        delete meta.activeAgent;
         meta.lastActive = this.getChatTimestamp();
         this.storage.chatMeta.put(meta);
       }
-      // Stop prevents resumption even if the DO disappears before the aborted task's finally runs;
-      // restart recovery clears any busy marker left without an execution row.
-      this.storage.activeAgents.delete(chatId);
-      this.#resumeErrors.delete(chatId);
-      // End the turn's decision segment, so approving one of its cards later doesn't resume it. The
-      // boundary tells the model nothing: Continue reruns the turn on the same history, and a new
-      // request arrives as its own prompt.
-      let author = this.storage.chatMeta.get(chatId)?.activeAgent ?? this.#decisionWait(chatId)?.agent;
-      if (author) this.addChatMessages(chatId, author, [{type: "agentNudge"}]);
-      let ctx = this.#liveChats.get(chatId);
-      if (ctx) {
-        ctx.cancelController.abort(new Error("User requested to stop agent."));
-      }
-      // A retryable lookup has already released its task to the alarm, so no finally is left to
-      // clear the busy marker. Stop must finish that handoff synchronously too.
-      if (!this.#runningAgents.has(chatId)) {
-        let meta = this.storage.chatMeta.get(chatId);
-        if (meta?.activeAgent) {
-          delete meta.activeAgent;
-          meta.lastActive = this.getChatTimestamp();
-          this.storage.chatMeta.put(meta);
-        }
-        this.#updateAlarm();
-        this.#finishAgentTurn(chatId);
-      }
+      this.#updateAlarm();
+      this.#finishAgentTurn(chatId);
     }
+  }
 
-    // AgentHooks.takeSteers: logs each queued steer at the step boundary where the agent reads it,
-    // so the log keeps the order the model saw. A steer focused on what the running turn holds no
-    // binding for (`holds`) is not read by it, nor is any after it: bindings are named as a turn
-    // starts (see prepareChatBindings), so they wait for this one to end, as steers it never read
-    // (see #finishAgentTurn).
-    takeSteers(chatId: number, holds: (id: WorkpieceId) => boolean): Steer[] {
-      let meta = this.storage.chatMeta.get(chatId);
-      if (!meta?.queuedSteers) return [];
-      let waiting = meta.queuedSteers.findIndex(({focus}) => focus && !holds(focus.gadgetId));
-      return waiting === 0 ? [] : this.#logQueuedSteers(meta, true, waiting < 0 ? undefined : waiting);
-    }
+  // AgentHooks.takeSteers: logs each queued steer at the step boundary where the agent reads it,
+  // so the log keeps the order the model saw. A steer focused on what the running turn holds no
+  // binding for (`holds`) is not read by it, nor is any after it: bindings are named as a turn
+  // starts (see prepareChatBindings), so they wait for this one to end, as steers it never read
+  // (see #finishAgentTurn).
+  takeSteers(chatId: number, holds: (id: WorkpieceId) => boolean): Steer[] {
+    let meta = this.storage.chatMeta.get(chatId);
+    if (!meta?.queuedSteers) return [];
+    let waiting = meta.queuedSteers.findIndex(({focus}) => focus && !holds(focus.gadgetId));
+    return waiting === 0 ? [] : this.#logQueuedSteers(meta, true, waiting < 0 ? undefined : waiting);
+  }
 
-    // Moves the chat's queued steers, or the first `count` of them, into its log as user messages,
-    // `steered` unless they prompt a turn, then writes `meta` without them. Subscribers thus get
-    // the messages before the metadata, as subscribeToChat's catch-up delivers them.
-    #logQueuedSteers(meta: StoredChatMetadata, steered: boolean, count?: number): Steer[] {
-      let queued = meta.queuedSteers ?? [];
-      let steers = queued.slice(0, count).map(({text, author, focus}) => {
-        this.storage.chats.put({
-          chatId: meta.id,
-          sequence: this.nextChatSequence(meta.id),
-          timestamp: this.getChatTimestamp(),
-          author,
-          type: "message",
-          message: text,
-          focus,
-          ...(steered ? {steered: true} : {}),
-        });
-        return {text, focus};
+  // Moves the chat's queued steers, or the first `count` of them, into its log as user messages,
+  // `steered` unless they prompt a turn, then writes `meta` without them. Subscribers thus get
+  // the messages before the metadata, as subscribeToChat's catch-up delivers them.
+  #logQueuedSteers(meta: StoredChatMetadata, steered: boolean, count?: number): Steer[] {
+    let queued = meta.queuedSteers ?? [];
+    let steers = queued.slice(0, count).map(({text, author, focus}) => {
+      this.storage.chats.put({
+        chatId: meta.id,
+        sequence: this.nextChatSequence(meta.id),
+        timestamp: this.getChatTimestamp(),
+        author,
+        type: "message",
+        message: text,
+        focus,
+        ...(steered ? {steered: true} : {}),
       });
-      if (steers.length < queued.length) meta.queuedSteers = queued.slice(steers.length);
-      else delete meta.queuedSteers;
-      meta.lastActive = this.getChatTimestamp();
-      this.storage.chatMeta.put(meta);
-      return steers;
-    }
+      return {text, focus};
+    });
+    if (steers.length < queued.length) meta.queuedSteers = queued.slice(steers.length);
+    else delete meta.queuedSteers;
+    meta.lastActive = this.getChatTimestamp();
+    this.storage.chatMeta.put(meta);
+    return steers;
+  }
 
-    // Describe a workpiece -- a gadget or a gatekeeper -- reachable as `envName` in chat `chatId`'s
-    // env, for the agent's describeBinding tool.
-    async describeBinding(envName: string, id: WorkpieceId, chatId: number): Promise<string> {
-      let gadget = this.storage.gadgets.get(id);
-      if (gadget?.type === "worktree") {
-        return `Binding: ${envName}\n` +
-            `\n` +
-            `This binding is a worktree titled ${JSON.stringify(gadget.title)}: a file tree ` +
-            `rooted at git commit ${gadget.baseCommit}, private to this chat. Read and edit its ` +
-            `files with the regular file tools (readFile, writeFile, editFile), passing ` +
-            `${JSON.stringify(envName)} as the \`workpiece\` parameter. In executeCode, ` +
-            `env.${envName} implements the \`Worktree\` interface as defined below:\n` +
-            `\n` +
-            `\`\`\`\n` +
-            `${agentApiText(WORKTREE_BINDING_TYPES)}` +
-            `\`\`\`\n`;
-      }
-      if (gadget) {
-        return `Binding: ${envName}\n` +
-            `\n` +
-            `This binding gives access to the Gadget ${JSON.stringify(gadget.title)}. It has two ` +
-            `properties:\n` +
-            `\n` +
-            `* \`${envName}.rpc\` is an RPC stub that points at the main Durable Object instance ` +
-            `of the Gadget. Calling a method on the stub invokes the same-named method on the ` +
-            `class exported by the Gadget's server.js (read that file to learn the API it offers).\n` +
-            `* \`${envName}.exports\` exports the Gadget as a file. It implements the ` +
-            `\`GadgetExports\` interface as defined below:\n` +
-            `\n` +
-            `\`\`\`\n` +
-            `${agentApiText(EXPORTS_BINDING_TYPES)}` +
-            `\`\`\`\n`;
-      }
-      let gatekeeper = this.storage.gatekeepers.get(id);
-      if (!gatekeeper) {
-        throw new Error(`The resource behind ${envName} no longer exists.`);
-      }
-      return this.describeGatekeeper(envName, gatekeeper, chatId);
-    }
-
-    // Describe the env.GIT binding, for the agent's describeBinding tool.
-    describeGitBinding(envName: string): string {
+  // Describe a workpiece -- a gadget or a gatekeeper -- reachable as `envName` in chat `chatId`'s
+  // env, for the agent's describeBinding tool.
+  async describeBinding(envName: string, id: WorkpieceId, chatId: number): Promise<string> {
+    let gadget = this.storage.gadgets.get(id);
+    if (gadget?.type === "worktree") {
       return `Binding: ${envName}\n` +
           `\n` +
-          `This binding provides access to the workspace's git objects. It is present in your ` +
-          `executeCode env and in every Gadget's env, so Gadget code can use it without adding a ` +
-          `binding. It implements the \`Git\` interface as defined below:\n` +
+          `This binding is a worktree titled ${JSON.stringify(gadget.title)}: a file tree ` +
+          `rooted at git commit ${gadget.baseCommit}, private to this chat. Read and edit its ` +
+          `files with the regular file tools (readFile, writeFile, editFile), passing ` +
+          `${JSON.stringify(envName)} as the \`workpiece\` parameter. In executeCode, ` +
+          `env.${envName} implements the \`Worktree\` interface as defined below:\n` +
           `\n` +
           `\`\`\`\n` +
           `${agentApiText(WORKTREE_BINDING_TYPES)}` +
           `\`\`\`\n`;
     }
-
-    async describeGatekeeper(name: string, gatekeeper: GatekeeperRecord, chatId: number)
-        : Promise<string> {
-      let facet = await this.getGatekeeperFacet(gatekeeper.id);
-
-      let desc = await facet.describe();
-      let types = await facet.getTypeScriptTypes();
-      let title = gatekeeper.creationSpec?.type === "agentSpawner" && gatekeeper.resourceTitle
-          ? gatekeeper.resourceTitle
-          : desc.title;
-
-      return `Binding: ${name}\n` +
-          `Title: ${title}\n` +
-          `TypeScript type: ${desc.tsType}\n` +
-          (desc.hookTsType
-              ? `Hook TypeScript type: ${desc.hookTsType}\n` +
-                `Hook entrypoint: ${gatekeeper.hook || "(not connected)"}\n`
-              : "") +
+    if (gadget) {
+      return `Binding: ${envName}\n` +
           `\n` +
-          `The binding comes with the following bundle of TypeScript type definitions:\n` +
+          `This binding gives access to the Gadget ${JSON.stringify(gadget.title)}. It has two ` +
+          `properties:\n` +
+          `\n` +
+          `* \`${envName}.rpc\` is an RPC stub that points at the main Durable Object instance ` +
+          `of the Gadget. Calling a method on the stub invokes the same-named method on the ` +
+          `class exported by the Gadget's server.js (read that file to learn the API it offers).\n` +
+          `* \`${envName}.exports\` exports the Gadget as a file. It implements the ` +
+          `\`GadgetExports\` interface as defined below:\n` +
           `\n` +
           `\`\`\`\n` +
-          `${types}\n` +
-          `\`\`\`\n` +
-          this.#describeSpawnerBindings(gatekeeper, chatId);
+          `${agentApiText(EXPORTS_BINDING_TYPES)}` +
+          `\`\`\`\n`;
     }
-
-    // An agent spawner's bindings visible to the chat, for describeGatekeeper(); "" for any other
-    // gatekeeper.
-    #describeSpawnerBindings(gatekeeper: GatekeeperRecord, chatId: number): string {
-      let {bindings} = gatekeeper;
-      if (!bindings) return "";
-      let lines = this.visibleBindings({bindings}, chatId).map(([name, edge]) => {
-        let title = this.storage.gadgets.get(edge.target)?.title ??
-            this.storage.gatekeepers.get(edge.target)?.resourceTitle;
-        return `* ${name}: ${title === undefined ? "(title unavailable)" : JSON.stringify(title)}` +
-            (edge.pending ? " (proposed in this chat: spawned agents get it once the user " +
-                            "accepts this chat's changes)" : "");
-      });
-      return `\n` +
-          `Each agent this spawner starts gets the following bindings in its env.\n` +
-          `\n` +
-          `${lines.join("\n") || "(none)"}\n`;
+    let gatekeeper = this.storage.gatekeepers.get(id);
+    if (!gatekeeper) {
+      throw new Error(`The resource behind ${envName} no longer exists.`);
     }
+    return this.describeGatekeeper(envName, gatekeeper, chatId);
+  }
 
-    // Add a binding edge to a gadget, or to an agent spawner (see GatekeeperRecord.bindings), on
-    // behalf of the agent's setGadgetBinding tool. The edge is provisional to the chat (see
-    // BindingRecord.pending); the agent loop records the addition in the chat log via
-    // `addedBindings`, which sequence-stamps it (see addChatMessages()).
-    addGadgetBinding(gadgetId: WorkpieceId, name: string, target: WorkpieceId,
-                     chatId: number): void {
-      let spawner = this.storage.gatekeepers.get(gadgetId);
-      if (spawner?.bindings) {
-        this.validateSpawnerBinding(name, target, chatId);
-        assertBindingNameFree(spawner.bindings, name, chatId);
-        // Pending, so it widens no one's verification scope until mergeChanges promotes it.
-        spawner.bindings[name] = {target, pending: {chatId}};
-        this.storage.gatekeepers.put(spawner);
-        return;
-      }
-      if (!this.storage.gatekeepers.get(target)) {
-        throw new Error("This resource is no longer available.");
-      }
-      // Validate the gadget exists and is visible to this chat.
-      let gadget = this.getGadgetRecord(
-          this.resolveWorkpieceRoot(gadgetId, true, chatId).workpieceId);
-      this.bindWorkpiece(gadget.id, name, target, chatId);
+  // Describe the env.GIT binding, for the agent's describeBinding tool.
+  describeGitBinding(envName: string): string {
+    return `Binding: ${envName}\n` +
+        `\n` +
+        `This binding provides access to the workspace's git objects. It is present in your ` +
+        `executeCode env and in every Gadget's env, so Gadget code can use it without adding a ` +
+        `binding. It implements the \`Git\` interface as defined below:\n` +
+        `\n` +
+        `\`\`\`\n` +
+        `${agentApiText(WORKTREE_BINDING_TYPES)}` +
+        `\`\`\`\n`;
+  }
+
+  async describeGatekeeper(name: string, gatekeeper: GatekeeperRecord, chatId: number)
+      : Promise<string> {
+    let facet = await this.getGatekeeperFacet(gatekeeper.id);
+
+    let desc = await facet.describe();
+    let types = await facet.getTypeScriptTypes();
+    let title = gatekeeper.creationSpec?.type === "agentSpawner" && gatekeeper.resourceTitle
+        ? gatekeeper.resourceTitle
+        : desc.title;
+
+    return `Binding: ${name}\n` +
+        `Title: ${title}\n` +
+        `TypeScript type: ${desc.tsType}\n` +
+        (desc.hookTsType
+            ? `Hook TypeScript type: ${desc.hookTsType}\n` +
+              `Hook entrypoint: ${gatekeeper.hook || "(not connected)"}\n`
+            : "") +
+        `\n` +
+        `The binding comes with the following bundle of TypeScript type definitions:\n` +
+        `\n` +
+        `\`\`\`\n` +
+        `${types}\n` +
+        `\`\`\`\n` +
+        this.#describeSpawnerBindings(gatekeeper, chatId);
+  }
+
+  // An agent spawner's bindings visible to the chat, for describeGatekeeper(); "" for any other
+  // gatekeeper.
+  #describeSpawnerBindings(gatekeeper: GatekeeperRecord, chatId: number): string {
+    let {bindings} = gatekeeper;
+    if (!bindings) return "";
+    let lines = this.visibleBindings({bindings}, chatId).map(([name, edge]) => {
+      let title = this.storage.gadgets.get(edge.target)?.title ??
+          this.storage.gatekeepers.get(edge.target)?.resourceTitle;
+      return `* ${name}: ${title === undefined ? "(title unavailable)" : JSON.stringify(title)}` +
+          (edge.pending ? " (proposed in this chat: spawned agents get it once the user " +
+                          "accepts this chat's changes)" : "");
+    });
+    return `\n` +
+        `Each agent this spawner starts gets the following bindings in its env.\n` +
+        `\n` +
+        `${lines.join("\n") || "(none)"}\n`;
+  }
+
+  // Add a binding edge to a gadget, or to an agent spawner (see GatekeeperRecord.bindings), on
+  // behalf of the agent's setGadgetBinding tool. The edge is provisional to the chat (see
+  // BindingRecord.pending); the agent loop records the addition in the chat log via
+  // `addedBindings`, which sequence-stamps it (see addChatMessages()).
+  addGadgetBinding(gadgetId: WorkpieceId, name: string, target: WorkpieceId,
+                   chatId: number): void {
+    let spawner = this.storage.gatekeepers.get(gadgetId);
+    if (spawner?.bindings) {
+      this.validateSpawnerBinding(name, target, chatId);
+      assertBindingNameFree(spawner.bindings, name, chatId);
+      // Pending, so it widens no one's verification scope until mergeChanges promotes it.
+      spawner.bindings[name] = {target, pending: {chatId}};
+      this.storage.gatekeepers.put(spawner);
+      return;
     }
-
-    // Throws unless `target` may be bound into an agent spawner as `name`, by chat `chatId` if
-    // given: each agent the spawner starts gets it as `env.<name>` (see GatekeeperRecord.bindings).
-    validateSpawnerBinding(name: string, target: WorkpieceId, chatId?: number): void {
-      validateBindingName(name);
-      if (name === GIT_BINDING_NAME) {
-        // The spawned chat's env already has the automatic env.GIT, which this would shadow.
-        throw new Error(`The binding name \`${name}\` is reserved.`);
-      }
-      let gadget = this.storage.gadgets.get(target);
-      if (gadget?.type === "worktree") {
-        throw new Error(`Binding "${name}" references workpiece ${target}, which is a worktree; ` +
-            `worktrees are chat-private and cannot be given to an agent spawner.`);
-      }
-      // A gadget provisional to another chat belongs to that chat's unaccepted proposal, not (yet)
-      // to the workspace. The chat's own is accepted along with the binding.
-      if (gadget?.pending && gadget.pending.chatId !== chatId) {
-        throw new Error(`Binding "${name}" references gadget ${target}, which is still pending ` +
-            `in a chat.`);
-      }
-      if (!gadget && !this.storage.gatekeepers.get(target)) {
-        throw new Error(`Binding "${name}" references workpiece ${target}, which does not exist.`);
-      }
+    if (!this.storage.gatekeepers.get(target)) {
+      throw new Error("This resource is no longer available.");
     }
+    // Validate the gadget exists and is visible to this chat.
+    let gadget = this.getGadgetRecord(
+        this.resolveWorkpieceRoot(gadgetId, true, chatId).workpieceId);
+    this.bindWorkpiece(gadget.id, name, target, chatId);
+  }
 
-    // Returns the checkpoint named by `chatMeta.compactedTo`.
-    getActiveChatCompaction(chatId: number): CompactionCheckpoint | undefined {
-      let compactedTo = this.storage.chatMeta.get(chatId)?.compactedTo;
-      return compactedTo === undefined
-          ? undefined : this.storage.chatCompactions.get(chatKey(chatId, compactedTo));
+  // Throws unless `target` may be bound into an agent spawner as `name`, by chat `chatId` if
+  // given: each agent the spawner starts gets it as `env.<name>` (see GatekeeperRecord.bindings).
+  validateSpawnerBinding(name: string, target: WorkpieceId, chatId?: number): void {
+    validateBindingName(name);
+    if (name === GIT_BINDING_NAME) {
+      // The spawned chat's env already has the automatic env.GIT, which this would shadow.
+      throw new Error(`The binding name \`${name}\` is reserved.`);
     }
+    let gadget = this.storage.gadgets.get(target);
+    if (gadget?.type === "worktree") {
+      throw new Error(`Binding "${name}" references workpiece ${target}, which is a worktree; ` +
+          `worktrees are chat-private and cannot be given to an agent spawner.`);
+    }
+    // A gadget provisional to another chat belongs to that chat's unaccepted proposal, not (yet)
+    // to the workspace. The chat's own is accepted along with the binding.
+    if (gadget?.pending && gadget.pending.chatId !== chatId) {
+      throw new Error(`Binding "${name}" references gadget ${target}, which is still pending ` +
+          `in a chat.`);
+    }
+    if (!gadget && !this.storage.gatekeepers.get(target)) {
+      throw new Error(`Binding "${name}" references workpiece ${target}, which does not exist.`);
+    }
+  }
 
-    // Returns the newest checkpoint whose boundary is strictly below `sequence`, for paging history
-    // backwards without selecting the checkpoint that bounds the current page.
-    getChatCompactionBelow(chatId: number, sequence: number): CompactionCheckpoint | undefined {
-      // Boundaries are never negative, and keyString doesn't order negative numbers, so a negative
-      // bound would select records instead of none.
-      if (sequence <= 0) return undefined;
-      for (let checkpoint of this.storage.chatCompactions.list({
+  // Returns the checkpoint named by `chatMeta.compactedTo`.
+  getActiveChatCompaction(chatId: number): CompactionCheckpoint | undefined {
+    let compactedTo = this.storage.chatMeta.get(chatId)?.compactedTo;
+    return compactedTo === undefined
+        ? undefined : this.storage.chatCompactions.get(chatKey(chatId, compactedTo));
+  }
+
+  // Returns the newest checkpoint whose boundary is strictly below `sequence`, for paging history
+  // backwards without selecting the checkpoint that bounds the current page.
+  getChatCompactionBelow(chatId: number, sequence: number): CompactionCheckpoint | undefined {
+    // Boundaries are never negative, and keyString doesn't order negative numbers, so a negative
+    // bound would select records instead of none.
+    if (sequence <= 0) return undefined;
+    for (let checkpoint of this.storage.chatCompactions.list({
+      prefix: chatKeyPrefix(chatId),
+      end: chatKey(chatId, sequence),
+      reverse: true,
+      limit: 1,
+    })) {
+      return checkpoint;
+    }
+    return undefined;
+  }
+
+  // Returns the newest checkpoint whose boundary is at or before `sequence`. A revert's refold uses
+  // the inclusive bound because a checkpoint at `revertFrom` covers only unaffected earlier messages.
+  #getChatCompactionAtOrBefore(
+      chatId: number, sequence: number): CompactionCheckpoint | undefined {
+    return this.getChatCompactionBelow(chatId, sequence + 1);
+  }
+
+  // AgentHooks implementation: the history a pass replays. Messages before the checkpoint boundary
+  // stay in storage for history paging.
+  loadChatHistory(chatId: number): ChatHistory {
+    let checkpoint = this.getActiveChatCompaction(chatId);
+    return {
+      checkpoint,
+      chatMessages: [...this.storage.chats.list({
         prefix: chatKeyPrefix(chatId),
-        end: chatKey(chatId, sequence),
-        reverse: true,
-        limit: 1,
-      })) {
-        return checkpoint;
-      }
-      return undefined;
-    }
+        start: checkpoint && chatKey(chatId, checkpoint.compactedTo),
+      })],
+      measuredTokens: this.getChatMetaOrThrow(chatId).totalTokens ?? 0,
+    };
+  }
 
-    // Returns the newest checkpoint whose boundary is at or before `sequence`. A revert's refold uses
-    // the inclusive bound because a checkpoint at `revertFrom` covers only unaffected earlier messages.
-    #getChatCompactionAtOrBefore(
-        chatId: number, sequence: number): CompactionCheckpoint | undefined {
-      return this.getChatCompactionBelow(chatId, sequence + 1);
-    }
-
-    // AgentHooks implementation: the history a pass replays. Messages before the checkpoint boundary
-    // stay in storage for history paging.
-    loadChatHistory(chatId: number): ChatHistory {
-      let checkpoint = this.getActiveChatCompaction(chatId);
-      return {
-        checkpoint,
-        chatMessages: [...this.storage.chats.list({
-          prefix: chatKeyPrefix(chatId),
-          start: checkpoint && chatKey(chatId, checkpoint.compactedTo),
-        })],
-        measuredTokens: this.getChatMetaOrThrow(chatId).totalTokens ?? 0,
-      };
-    }
-
-    // Publishes a checkpoint: stores it and points the chat at it. `runAgent` produces the checkpoint,
-    // for both automatic compaction and `/compact`, so there is one path here rather than two.
-    //
-    // Safe to call after the summary's model I/O even though that releases the input gate: the turn
-    // that produced this checkpoint is still the chat's active agent, and every operation that could
-    // invalidate it -- merge and revert -- refuses while a turn is active. So the checkpoint cannot
-    // be stale by the time it lands.
-    commitChatCompaction(chatId: number, checkpoint: CompactionCheckpoint): void {
-      this.ctx.storage.transactionSync(() => {
-        let meta = this.storage.chatMeta.get(chatId);
-        if (!meta) return;  // Chat deleted while the summary was being written.
-        this.storage.chatCompactions.put(checkpoint);
-        meta.compactedTo = checkpoint.compactedTo;
-        // The prompt is about to shrink, so the recorded total no longer describes it. Without this
-        // the next turn would weigh a short prompt's usage against a long one and never re-trigger.
-        delete meta.totalTokens;
-        delete meta.contextBudget;
-        this.storage.chatMeta.put(meta);
-      });
-    }
-
-    // Refolds each checkpoint a revert reaches into, oldest first, from the one before it. A revert
-    // changes what the chat proposes, not what was said, so a checkpoint keeps its boundary and
-    // summary and only the code state foldCompactedCode derives from the log changes. `messages` is
-    // the chat's whole log, the revert included.
-    refoldChatCompactions(chatId: number, revertFrom: number, messages: AiChatMessage[]): void {
-      let previous = this.#getChatCompactionAtOrBefore(chatId, revertFrom);
-      // Buffer the checkpoints first: rewriting them while listing would disturb the cursor.
-      let affected = Array.from(this.storage.chatCompactions.list({
-        prefix: chatKeyPrefix(chatId),
-        start: chatKey(chatId, revertFrom + 1),
-      }));
-      for (let checkpoint of affected) {
-        let spanStart = previous?.compactedTo ?? 0;
-        previous = {
-          ...checkpoint,
-          ...foldCompactedCode(messages.filter(message => message.sequence >= spanStart),
-                               checkpoint.compactedTo, previous),
-        };
-        this.storage.chatCompactions.put(previous);
-      }
-    }
-
-    // Start an agent turn for the given chat (fire-and-forget). Persists an `ActiveAgentRecord` so
-    // the turn can be resumed after a server restart, and tracks the turn so the keep-alive alarm is
-    // held while it runs. `initiatorUserId` is the hex DO ID of the user whose model/account is used,
-    // needed to re-resolve the model config on resume.
-    startAgent(chatId: number, aiModel: UserAiModelRecord,
-               initiator: AiChatAuthorInfo, initiatorUserId: string,
-               callbackInitiated: boolean = false): void {
-      // Register before starting the turn so registration always precedes the turn's teardown
-      // (`#unregisterRunningAgent`, in `#runAgentTurn`'s finally).
-      this.#registerRunningAgent(chatId);
-      this.#resumeErrors.delete(chatId);
-      // A new turn, which the last one's failure no longer describes.
+  // Publishes a checkpoint: stores it and points the chat at it. `runAgent` produces the checkpoint,
+  // for both automatic compaction and `/compact`, so there is one path here rather than two.
+  //
+  // Safe to call after the summary's model I/O even though that releases the input gate: the turn
+  // that produced this checkpoint is still the chat's active agent, and every operation that could
+  // invalidate it -- merge and revert -- refuses while a turn is active. So the checkpoint cannot
+  // be stale by the time it lands.
+  commitChatCompaction(chatId: number, checkpoint: CompactionCheckpoint): void {
+    this.ctx.storage.transactionSync(() => {
       let meta = this.storage.chatMeta.get(chatId);
-      if (meta?.lastTurnFailed) {
-        delete meta.lastTurnFailed;
-        this.storage.chatMeta.put(meta);
-      }
-      this.storage.activeAgents.put({
-        chatId,
-        initiatorUserId,
-        modelId: aiModel.profile.id,
-        initiator,
-        callbackInitiated,
-      });
+      if (!meta) return;  // Chat deleted while the summary was being written.
+      this.storage.chatCompactions.put(checkpoint);
+      meta.compactedTo = checkpoint.compactedTo;
+      // The prompt is about to shrink, so the recorded total no longer describes it. Without this
+      // the next turn would weigh a short prompt's usage against a long one and never re-trigger.
+      delete meta.totalTokens;
+      delete meta.contextBudget;
+      this.storage.chatMeta.put(meta);
+    });
+  }
 
-      let liveChat = this.#getLiveChat(chatId);
-      this.#runAgentTurn(chatId, aiModel, initiator, initiatorUserId, callbackInitiated, liveChat);
+  // Refolds each checkpoint a revert reaches into, oldest first, from the one before it. A revert
+  // changes what the chat proposes, not what was said, so a checkpoint keeps its boundary and
+  // summary and only the code state foldCompactedCode derives from the log changes. `messages` is
+  // the chat's whole log, the revert included.
+  refoldChatCompactions(chatId: number, revertFrom: number, messages: AiChatMessage[]): void {
+    let previous = this.#getChatCompactionAtOrBefore(chatId, revertFrom);
+    // Buffer the checkpoints first: rewriting them while listing would disturb the cursor.
+    let affected = Array.from(this.storage.chatCompactions.list({
+      prefix: chatKeyPrefix(chatId),
+      start: chatKey(chatId, revertFrom + 1),
+    }));
+    for (let checkpoint of affected) {
+      let spanStart = previous?.compactedTo ?? 0;
+      previous = {
+        ...checkpoint,
+        ...foldCompactedCode(messages.filter(message => message.sequence >= spanStart),
+                             checkpoint.compactedTo, previous),
+      };
+      this.storage.chatCompactions.put(previous);
     }
+  }
 
-    #runAgentTurn(chatId: number, aiModel: UserAiModelRecord,
-                  initiator: AiChatAuthorInfo,
-                  initiatorUserId: string,
-                  callbackInitiated: boolean,
-                  liveChat: LiveChatContext): Promise<void> {
-      return obsContext.with({
-        operation: "agent.run",
-        gadgetId: this.ctx.id.toString(),
-        chatId,
-        modelId: aiModel.profile.id,
-      }, () => this.#runAgentTurnWithContext(
-          chatId, aiModel, initiator, initiatorUserId, callbackInitiated, liveChat));
+  // Start an agent turn for the given chat (fire-and-forget). Persists an `ActiveAgentRecord` so
+  // the turn can be resumed after a server restart, and tracks the turn so the keep-alive alarm is
+  // held while it runs. `initiatorUserId` is the hex DO ID of the user whose model/account is used,
+  // needed to re-resolve the model config on resume.
+  startAgent(chatId: number, aiModel: UserAiModelRecord,
+             initiator: AiChatAuthorInfo, initiatorUserId: string,
+             callbackInitiated: boolean = false): void {
+    // Register before starting the turn so registration always precedes the turn's teardown
+    // (`#unregisterRunningAgent`, in `#runAgentTurn`'s finally).
+    this.#registerRunningAgent(chatId);
+    this.#resumeErrors.delete(chatId);
+    // A new turn, which the last one's failure no longer describes.
+    let meta = this.storage.chatMeta.get(chatId);
+    if (meta?.lastTurnFailed) {
+      delete meta.lastTurnFailed;
+      this.storage.chatMeta.put(meta);
     }
+    this.storage.activeAgents.put({
+      chatId,
+      initiatorUserId,
+      modelId: aiModel.profile.id,
+      initiator,
+      callbackInitiated,
+    });
 
-    async #runAgentTurnWithContext(chatId: number, aiModel: UserAiModelRecord,
-                                   initiator: AiChatAuthorInfo,
-                                   initiatorUserId: string,
-                                   callbackInitiated: boolean,
-                                   liveChat: LiveChatContext): Promise<void> {
-      let owns = () => this.#liveChats.get(chatId) === liveChat;
-      // When this turn is billed to the user's own Cloudflare account, we refresh their cached credit
-      // balance once the turn completes (see the `finally` below) so the next billing decision
-      // reflects the spend this turn just incurred, rather than waiting for the cache TTL to lapse.
-      let byokOwnerStub: DurableObjectStub<UserDurableObject> | undefined;
-      let finished = false;
-      // Why the turn ended early, posted in the `finally`.
-      let failure: {message: string, code?: string} | undefined;
-      // The turn's last model request, kept warm while the chat is viewed (see ChatCacheWarmer).
-      let lastRequest: CachedRequest | undefined;
-      let startedAt = Date.now();
-      const turnLogger = this.logger.with({
-        operation: "agent.run",
-        chatId,
-        modelId: aiModel.profile.id,
-      });
-      turnLogger.debug("agent run started", {
-        event: "agent.run.started", callbackInitiated,
-      });
+    let liveChat = this.#getLiveChat(chatId);
+    this.#runAgentTurn(chatId, aiModel, initiator, initiatorUserId, callbackInitiated, liveChat);
+  }
 
-      try {
-        // The trace span covers the turn's setup and run, not the teardown below, which can start the
-        // chat's next turn.
-        await traceAgentTurn(this.getChatAgentContext(chatId), liveChat.cancelController.signal,
-            async turn => {
-          // Reap any provisional gadgets orphaned by a crashed prior turn before snapshotting
-          // history: replay must not see registry records the chat log doesn't back (an unstamped
-          // record's creating step never reached its barrier, so the log holds no trace of it; see
-          // reconcilePendingGadgets). The model then simply re-creates a reaped gadget if it still
-          // wants it.
-          await this.reconcilePendingGadgets(chatId);
-          if (!owns()) return;
-          liveChat.cancelController.signal.throwIfAborted();
+  #runAgentTurn(chatId: number, aiModel: UserAiModelRecord,
+                initiator: AiChatAuthorInfo,
+                initiatorUserId: string,
+                callbackInitiated: boolean,
+                liveChat: LiveChatContext): Promise<void> {
+    return obsContext.with({
+      operation: "agent.run",
+      gadgetId: this.ctx.id.toString(),
+      chatId,
+      modelId: aiModel.profile.id,
+    }, () => this.#runAgentTurnWithContext(
+        chatId, aiModel, initiator, initiatorUserId, callbackInitiated, liveChat));
+  }
 
-          // Turn-start materialization: live rows recorded before this turn (user edits, for turns
-          // not started via sendChatMessage -- callbacks, resumes) become a durable "changes"
-          // message attributed to their own authors, so the turn's appends never share a batch with
-          // them. (`allowDuringTurn` because the callers set activeAgent before starting us.)
-          this.materializeChatChanges(chatId, undefined, {allowDuringTurn: true});
+  async #runAgentTurnWithContext(chatId: number, aiModel: UserAiModelRecord,
+                                 initiator: AiChatAuthorInfo,
+                                 initiatorUserId: string,
+                                 callbackInitiated: boolean,
+                                 liveChat: LiveChatContext): Promise<void> {
+    let owns = () => this.#liveChats.get(chatId) === liveChat;
+    // When this turn is billed to the user's own Cloudflare account, we refresh their cached credit
+    // balance once the turn completes (see the `finally` below) so the next billing decision
+    // reflects the spend this turn just incurred, rather than waiting for the cache TTL to lapse.
+    let byokOwnerStub: DurableObjectStub<UserDurableObject> | undefined;
+    let finished = false;
+    // Why the turn ended early, posted in the `finally`.
+    let failure: {message: string, code?: string} | undefined;
+    // The turn's last model request, kept warm while the chat is viewed (see ChatCacheWarmer).
+    let lastRequest: CachedRequest | undefined;
+    let startedAt = Date.now();
+    const turnLogger = this.logger.with({
+      operation: "agent.run",
+      chatId,
+      modelId: aiModel.profile.id,
+    });
+    turnLogger.debug("agent run started", {
+      event: "agent.run.started", callbackInitiated,
+    });
 
-          // Refused while there is still room to record why: a turn writes as it runs, and ending
-          // one with an error writes too (see #reportedStorageBytes).
-          let storageBytes = this.sampleStorageBytes();
-          if (storageBytes >= WORKSPACE_TURN_QUOTA_BYTES) {
-            turn.setErrorType("storage_full");
-            failure = {code: "storage_full", message:
-                `This workspace's storage is full (${storageUsage(storageBytes)}), so the agent can't run.`};
-            turnLogger.warn("agent turn refused: workspace storage is full", {
-              event: "agent.run.finished", outcome: "storage_full", storageBytes,
+    try {
+      // The trace span covers the turn's setup and run, not the teardown below, which can start the
+      // chat's next turn.
+      await traceAgentTurn(this.getChatAgentContext(chatId), liveChat.cancelController.signal,
+          async turn => {
+        // Reap any provisional gadgets orphaned by a crashed prior turn before snapshotting
+        // history: replay must not see registry records the chat log doesn't back (an unstamped
+        // record's creating step never reached its barrier, so the log holds no trace of it; see
+        // reconcilePendingGadgets). The model then simply re-creates a reaped gadget if it still
+        // wants it.
+        await this.reconcilePendingGadgets(chatId);
+        if (!owns()) return;
+        liveChat.cancelController.signal.throwIfAborted();
+
+        // Turn-start materialization: live rows recorded before this turn (user edits, for turns
+        // not started via sendChatMessage -- callbacks, resumes) become a durable "changes"
+        // message attributed to their own authors, so the turn's appends never share a batch with
+        // them. (`allowDuringTurn` because the callers set activeAgent before starting us.)
+        this.materializeChatChanges(chatId, undefined, {allowDuringTurn: true});
+
+        // Refused while there is still room to record why: a turn writes as it runs, and ending
+        // one with an error writes too (see #reportedStorageBytes).
+        let storageBytes = this.sampleStorageBytes();
+        if (storageBytes >= WORKSPACE_TURN_QUOTA_BYTES) {
+          turn.setErrorType("storage_full");
+          failure = {code: "storage_full", message:
+              `This workspace's storage is full (${storageUsage(storageBytes)}), so the agent can't run.`};
+          turnLogger.warn("agent turn refused: workspace storage is full", {
+            event: "agent.run.finished", outcome: "storage_full", storageBytes,
+          });
+          return;
+        }
+
+        // Enforce the optional free-tier usage limit before starting the turn, and resolve whether
+        // it bills the owner's own gateway.
+        // When the Cloudflare limits flow is disabled, checkUsageAndBalance() always allows.
+        // (This runs inside the try so the `finally` below still clears the active-agent state and
+        // emits a stream "clear" — otherwise the UI would spin forever on a block.)
+        let byokRouting: UserGatewayRouting | undefined;
+        if (this.ownerId) {
+          let ownerStub = this.users.get(this.users.idFromString(this.ownerId));
+          let usage = await checkUsageAndBalance(this.env, ownerStub);
+          if (!usage.allowed) {
+            turn.setErrorType("usage_limit");
+            failure = {message: usage.reason ?? "Usage limit reached.", code: "usage_limit"};
+            turnLogger.debug("agent run finished", {
+              event: "agent.run.finished", outcome: "usage_limit",
+              durationMs: Date.now() - startedAt,
             });
             return;
           }
-
-          // Enforce the optional free-tier usage limit before starting the turn, and resolve whether
-          // it bills the owner's own gateway.
-          // When the Cloudflare limits flow is disabled, checkUsageAndBalance() always allows.
-          // (This runs inside the try so the `finally` below still clears the active-agent state and
-          // emits a stream "clear" — otherwise the UI would spin forever on a block.)
-          let byokRouting: UserGatewayRouting | undefined;
-          if (this.ownerId) {
-            let ownerStub = this.users.get(this.users.idFromString(this.ownerId));
-            let usage = await checkUsageAndBalance(this.env, ownerStub);
-            if (!usage.allowed) {
-              turn.setErrorType("usage_limit");
-              failure = {message: usage.reason ?? "Usage limit reached.", code: "usage_limit"};
-              turnLogger.debug("agent run finished", {
-                event: "agent.run.finished", outcome: "usage_limit",
-                durationMs: Date.now() - startedAt,
-              });
-              return;
-            }
-            // Free tier exhausted but the user can continue via their own Cloudflare gateway: route
-            // inference through it so the usage bills their account. checkUsageAndBalance already
-            // resolved the routing (reusing its connection lookup), so we don't decrypt the token
-            // again.
-            if (usage.shouldUseByok) {
-              byokRouting = usage.byokRouting;
-              if (byokRouting) byokOwnerStub = ownerStub;
-            }
+          // Free tier exhausted but the user can continue via their own Cloudflare gateway: route
+          // inference through it so the usage bills their account. checkUsageAndBalance already
+          // resolved the routing (reusing its connection lookup), so we don't decrypt the token
+          // again.
+          if (usage.shouldUseByok) {
+            byokRouting = usage.byokRouting;
+            if (byokRouting) byokOwnerStub = ownerStub;
           }
-
-          let sessionAffinity = await computeSessionAffinity(this.ctx.id.toString(), chatId);
-          let chosenModel = getModel(
-              this.env, aiModel.config, initiator, {
-                sessionAffinity,
-                userGateway: byokRouting,
-                metadata: { source: "chat", gadgetId: this.ctx.id.toString(), chatId },
-              });
-          turn.setModel(chosenModel.model);
-
-          let controller = liveChat.cancelController;
-          controller.signal.throwIfAborted();
-
-          await this.#migrateChatAttachments(chatId);
-          lastRequest = await runAgent(
-              this, chosenModel, chatId, aiModel.profile, controller.signal, initiator, aiModel.config);
-          finished = true;
-          turnLogger.debug("agent run finished", {
-            event: "agent.run.finished", outcome: "ok",
-            durationMs: Date.now() - startedAt,
-          });
-        });
-      } catch (err: unknown) {
-        if (!owns()) return;
-        // The turn threw the user's stop (see cancelAgent): it ended as asked, so it is not reported
-        // or logged as a failure, and the chat marks it as stopped. Any other error after Stop is a
-        // real failure and is reported as one.
-        if (err === liveChat.cancelController.signal.reason) {
-          turnLogger.debug("agent run finished", {
-            event: "agent.run.finished", outcome: "stopped",
-            durationMs: Date.now() - startedAt,
-          });
-          failure = {message: "The user stopped the agent.", code: "stopped"};
-          return;
-        }
-        // A failed model request surfaces as AgentTurnError (pi reports provider failures as data;
-        // runAgent converts them back to a throw), carrying the failing request's HTTP status when
-        // one was observed.
-        let apiError = err instanceof AgentTurnError ? err : null;
-
-        // Report unexpected failures for triage. Skip expected provider 4xx (auth,
-        // rate limit, quota/billing), which are ordinary control flow, not incidents.
-        const apiStatus = apiError?.statusCode;
-        if (apiStatus === undefined || apiStatus >= 500) {
-          reportIssue("overseer.run-agent", err, {
-            attributes: obsContext.get(),
-            http: apiStatus === undefined
-              ? undefined
-              : { kind: "client", responseStatusCode: apiStatus },
-          });
         }
 
-        let errorMessage = stringifyError(err);
-        if (apiError) {
-          turnLogger.error("runAgent failed", {
-            event: "agent.run.failed", statusCode: apiError.statusCode, error: err,
-          });
-        } else {
-          turnLogger.error("runAgent failed", {
-            event: "agent.run.failed", error: err,
-          });
-        }
+        let sessionAffinity = await computeSessionAffinity(this.ctx.id.toString(), chatId);
+        let chosenModel = getModel(
+            this.env, aiModel.config, initiator, {
+              sessionAffinity,
+              userGateway: byokRouting,
+              metadata: { source: "chat", gadgetId: this.ctx.id.toString(), chatId },
+            });
+        turn.setModel(chosenModel.model);
+
+        let controller = liveChat.cancelController;
+        controller.signal.throwIfAborted();
+
+        await this.#migrateChatAttachments(chatId);
+        lastRequest = await runAgent(
+            this, chosenModel, chatId, aiModel.profile, controller.signal, initiator, aiModel.config);
+        finished = true;
         turnLogger.debug("agent run finished", {
-          event: "agent.run.finished", outcome: "error",
+          event: "agent.run.finished", outcome: "ok",
           durationMs: Date.now() - startedAt,
         });
+      });
+    } catch (err: unknown) {
+      if (!owns()) return;
+      // The turn threw the user's stop (see cancelAgent): it ended as asked, so it is not reported
+      // or logged as a failure, and the chat marks it as stopped. Any other error after Stop is a
+      // real failure and is reported as one.
+      if (err === liveChat.cancelController.signal.reason) {
+        turnLogger.debug("agent run finished", {
+          event: "agent.run.finished", outcome: "stopped",
+          durationMs: Date.now() - startedAt,
+        });
+        failure = {message: "The user stopped the agent.", code: "stopped"};
+        return;
+      }
+      // A failed model request surfaces as AgentTurnError (pi reports provider failures as data;
+      // runAgent converts them back to a throw), carrying the failing request's HTTP status when
+      // one was observed.
+      let apiError = err instanceof AgentTurnError ? err : null;
 
-        failure = {message: errorMessage};
-      } finally {
+      // Report unexpected failures for triage. Skip expected provider 4xx (auth,
+      // rate limit, quota/billing), which are ordinary control flow, not incidents.
+      const apiStatus = apiError?.statusCode;
+      if (apiStatus === undefined || apiStatus >= 500) {
+        reportIssue("overseer.run-agent", err, {
+          attributes: obsContext.get(),
+          http: apiStatus === undefined
+            ? undefined
+            : { kind: "client", responseStatusCode: apiStatus },
+        });
+      }
+
+      let errorMessage = stringifyError(err);
+      if (apiError) {
+        turnLogger.error("runAgent failed", {
+          event: "agent.run.failed", statusCode: apiError.statusCode, error: err,
+        });
+      } else {
+        turnLogger.error("runAgent failed", {
+          event: "agent.run.failed", error: err,
+        });
+      }
+      turnLogger.debug("agent run finished", {
+        event: "agent.run.finished", outcome: "error",
+        durationMs: Date.now() - startedAt,
+      });
+
+      failure = {message: errorMessage};
+    } finally {
+      if (owns()) {
+        // If this turn billed the user's own Cloudflare account, refresh their cached balance now (in
+        // the background) so the next turn's billing decision reflects the spend just incurred. Runs
+        // on both the success and error paths — an "insufficient funds" failure is exactly when an
+        // up-to-date balance matters most.
+        if (byokOwnerStub) {
+          this.ctx.waitUntil(refreshCachedBalance(this.env, byokOwnerStub));
+        }
+
+        // Reap any provisional gadget this turn created whose creating step never reached its
+        // barrier (the turn erred or was aborted mid-step): the record is unstamped and the
+        // step's message is by construction lost, so nothing in the log backs it. Never throws,
+        // so it can't mask an error propagating out of the turn.
+        await this.reconcilePendingGadgets(chatId);
+        // A turn that finished normally ends by accepting its chat's branch when the chat is in
+        // Auto and all of it may be, before the chat goes idle, so that no turn or message can
+        // start meanwhile and waitForAgent() returns only once it is done.
+        if (owns() && finished && !failure && !liveChat.cancelController.signal.aborted) {
+          await this.autoAcceptBranch(chatId, initiatorUserId);
+        }
         if (owns()) {
-          // If this turn billed the user's own Cloudflare account, refresh their cached balance now (in
-          // the background) so the next turn's billing decision reflects the spend just incurred. Runs
-          // on both the success and error paths — an "insufficient funds" failure is exactly when an
-          // up-to-date balance matters most.
-          if (byokOwnerStub) {
-            this.ctx.waitUntil(refreshCachedBalance(this.env, byokOwnerStub));
+          // Posted past the turn's last await, so a steer sent as the turn winds down still lands
+          // before the error, which must stay last for Retry to show.
+          if (failure) {
+            this.postAgentErrorMessage(chatId, aiModel.profile, failure.message, failure.code);
           }
 
-          // Reap any provisional gadget this turn created whose creating step never reached its
-          // barrier (the turn erred or was aborted mid-step): the record is unstamped and the
-          // step's message is by construction lost, so nothing in the log backs it. Never throws,
-          // so it can't mask an error propagating out of the turn.
-          await this.reconcilePendingGadgets(chatId);
-          // A turn that finished normally ends by accepting its chat's branch when the chat is in
-          // Auto and all of it may be, before the chat goes idle, so that no turn or message can
-          // start meanwhile and waitForAgent() returns only once it is done.
-          if (owns() && finished && !failure && !liveChat.cancelController.signal.aborted) {
-            await this.autoAcceptBranch(chatId, initiatorUserId);
+          // Note: We no longer emit a stream "clear" event here. The client performs a full clear of
+          // provisional streaming state when it observes that the agent is no longer running (i.e. when
+          // chat metadata's activeAgent becomes unset, which happens just below).
+
+          // The gadgets the turn invoked leave the chat's branch, unless something else keeps them
+          // there (see branchGadgetIds); the metadata put below says so.
+          this.#invokedGadgets.delete(chatId);
+          let meta = this.storage.chatMeta.get(chatId);
+          if (meta) {
+            delete meta.activeAgent;
+            meta.lastActive = this.getChatTimestamp();
+            this.storage.chatMeta.put(meta);
           }
-          if (owns()) {
-            // Posted past the turn's last await, so a steer sent as the turn winds down still lands
-            // before the error, which must stay last for Retry to show.
-            if (failure) {
-              this.postAgentErrorMessage(chatId, aiModel.profile, failure.message, failure.code);
-            }
 
-            // Note: We no longer emit a stream "clear" event here. The client performs a full clear of
-            // provisional streaming state when it observes that the agent is no longer running (i.e. when
-            // chat metadata's activeAgent becomes unset, which happens just below).
-
-            // The gadgets the turn invoked leave the chat's branch, unless something else keeps them
-            // there (see branchGadgetIds); the metadata put below says so.
-            this.#invokedGadgets.delete(chatId);
-            let meta = this.storage.chatMeta.get(chatId);
-            if (meta) {
-              delete meta.activeAgent;
-              meta.lastActive = this.getChatTimestamp();
-              this.storage.chatMeta.put(meta);
-            }
-
-            // Keep only an unfinished decision's original caller/model. An approval during teardown
-            // may already be ready; #finishAgentTurn claims it in this same synchronous span.
-            if (meta && liveChat.cancelController.signal.aborted && this.#decisionWait(chatId)) {
-              // A tool that was already in flight may have committed its card after Stop's boundary.
-              this.addChatMessages(chatId, initiator, [{type: "agentNudge"}]);
-            }
-            let wait = this.#decisionWait(chatId);
-            this.#unregisterRunningAgent(chatId,
-                finished && !liveChat.cancelController.signal.aborted && !!meta && !!wait && !wait.denied);
-
-            // Without `meta`, the chat was deleted while the turn was ending.
-            if (lastRequest && meta) this.cacheWarmer.start(chatId, lastRequest, aiModel.profile.id);
-
-            if (finished && meta) {
-              // Classified here, past the turn's last await, so a decision made as it ended counts.
-              this.#publishAgentTurnNotification(chatId, initiator, initiatorUserId);
-            }
-
-            // A failed turn logged its unread steers before its error (see postAgentErrorMessage),
-            // so it starts no follow-up, which would likely fail the same way.
-            this.#finishAgentTurn(chatId, {aiModel, initiator, initiatorUserId});
+          // Keep only an unfinished decision's original caller/model. An approval during teardown
+          // may already be ready; #finishAgentTurn claims it in this same synchronous span.
+          if (meta && liveChat.cancelController.signal.aborted && this.#decisionWait(chatId)) {
+            // A tool that was already in flight may have committed its card after Stop's boundary.
+            this.addChatMessages(chatId, initiator, [{type: "agentNudge"}]);
           }
+          let wait = this.#decisionWait(chatId);
+          this.#unregisterRunningAgent(chatId,
+              finished && !liveChat.cancelController.signal.aborted && !!meta && !!wait && !wait.denied);
+
+          // Without `meta`, the chat was deleted while the turn was ending.
+          if (lastRequest && meta) this.cacheWarmer.start(chatId, lastRequest, aiModel.profile.id);
+
+          if (finished && meta) {
+            // Classified here, past the turn's last await, so a decision made as it ended counts.
+            this.#publishAgentTurnNotification(chatId, initiator, initiatorUserId);
+          }
+
+          // A failed turn logged its unread steers before its error (see postAgentErrorMessage),
+          // so it starts no follow-up, which would likely fail the same way.
+          this.#finishAgentTurn(chatId, {aiModel, initiator, initiatorUserId});
         }
       }
     }
+  }
 
-    // Called by AgentSelfLoopback when any method is called on the `self` object or on a
-    // spawnCallable() stub. Resolves once the call is durably recorded; the agent handles it
-    // asynchronously and nothing is returned to the caller.
-    async deliverAgentCallback(
-        chatId: number, methodName: string, args: unknown[],
-        initiatorUserId: string, initiatorModelId: string | null): Promise<void> {
-      if (!this.ownerId) throw new Error("Workspace has been deleted.");
+  // Called by AgentSelfLoopback when any method is called on the `self` object or on a
+  // spawnCallable() stub. Resolves once the call is durably recorded; the agent handles it
+  // asynchronously and nothing is returned to the caller.
+  async deliverAgentCallback(
+      chatId: number, methodName: string, args: unknown[],
+      initiatorUserId: string, initiatorModelId: string | null): Promise<void> {
+    if (!this.ownerId) throw new Error("Workspace has been deleted.");
 
-      let meta = this.storage.chatMeta.get(chatId);
-      if (!meta) throw new Error("No such chatId: " + chatId);
+    let meta = this.storage.chatMeta.get(chatId);
+    if (!meta) throw new Error("No such chatId: " + chatId);
 
-      let callId = this.storage.nextAgentCallId.get();
-      try {
-        // The put serializes synchronously, so this is also where unstorable arguments are
-        // rejected -- in particular an RPC stub that isn't a persistent stub.
-        this.storage.pendingAgentCalls.put({
-          chatId,
-          callId,
-          methodName,
-          args,
-          argsSummary: summarizeArgs(args),
-          initiatorUserId,
-          initiatorModelId,
+    let callId = this.storage.nextAgentCallId.get();
+    try {
+      // The put serializes synchronously, so this is also where unstorable arguments are
+      // rejected -- in particular an RPC stub that isn't a persistent stub.
+      this.storage.pendingAgentCalls.put({
+        chatId,
+        callId,
+        methodName,
+        args,
+        argsSummary: summarizeArgs(args),
+        initiatorUserId,
+        initiatorModelId,
       });
     } catch (err) {
       if ((err as {name?: unknown} | null)?.name === "DataCloneError") {
