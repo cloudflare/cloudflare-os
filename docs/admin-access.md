@@ -820,10 +820,10 @@ any grant is an access record that names it.
 
 ## Writes
 
-An admin can also change a workspace, in three ways: stop an agent, restart the workspace, or
-roll it back to an earlier time. A stop and a restart give the admin access to nothing in the
-workspace. A rollback can, so only a super admin may make one (see
-[Rolling back](#rolling-back)). Writes are off unless the
+An admin can also change a workspace, in four ways: stop an agent, restart the workspace, roll
+it back to an earlier time, or undo its last rollback. A stop and a restart give the admin
+access to nothing in the workspace. A rollback can, and so can undoing one, so only a super
+admin may make either (see [Rolling back](#rolling-back)). Writes are off unless the
 deployment's `ADMIN_WORKSPACE_WRITES` is `on` (see
 [The environment's bounds](#the-environments-bounds)). A write runs when an admin calls for it, with
 no second admin and no second factor. What bounds it is the switch and the record the workspace
@@ -881,6 +881,7 @@ member's session runs for it, or close to it; a rollback runs one no member can:
 | `stopAgent` | `chatId` | `takeSteers(chatId)`, then `cancelAgent(chatId)`: a member's stop, keeping the chat's queued messages |
 | `restartWorkspace` | none | Ends every session on the workspace, as a revoked collaborator does |
 | `rollbackWorkspace` | `to` | `scheduleRollback(to)`: puts back everything the workspace stored at that instant, then restarts it (see [Rolling back](#rolling-back)) |
+| `undoRollback` | none | `scheduleRollback()`: puts back exactly what the workspace's last rollback replaced, then restarts it (see [Undoing one](#undoing-one)) |
 
 **`stopAgent` keeps the messages queued for the turn.** A member's stop drops the messages sent
 while the agent worked that it had not read yet, and the client that stops puts them back in its
@@ -921,23 +922,30 @@ gadgets with their code and the data they keep, connections with their pending a
 and auto-approval rules, collaborators, share links and observer records all return to that
 instant together, and agree with one another as they did then. What was deleted since returns,
 what was made or changed since is lost, and a hook or a rule that was turned off since is on
-again. The instant is the platform's: it restores "approximately" the time it is given, so each
-check below allows a minute either side of `to` (`ROLLBACK_MARGIN_MS`).
+again. The instant is the platform's. It finds the state to restore for a time from the times
+of the batches its log was written in, which is a guess, good to minutes rather than seconds:
+what comes back may be from several minutes either side of `to`, so each check below allows ten
+minutes either side of it (`ROLLBACK_MARGIN_MS`). Only a bookmark names a state exactly, which
+is what [undoing a rollback](#undoing-one) restores by.
 
 **What it settles first.** Nothing in the restored storage can say that it was restored, so
 `scheduleRollback()` does what a rollback owes anyone outside the workspace before it asks for the
 restore:
 
-- **It stays able to be undone.** An instant less than a minute after the workspace was made
+- **It stays able to be undone.** An instant less than ten minutes after the workspace was made
   (`createdAt`), an earlier life of its id included, is refused `rollbackOutOfRange`: the
   restored workspace would be one `applyAdminWrite()` no longer finds, and no write could bring
-  it back. So is an instant less than a minute old, at which there is nothing to restore. A
+  it back. So is an instant less than ten minutes old, at which there is nothing to restore. A
   workspace that does not record when it was made is refused until it does: the directory feed
-  records it when the workspace is next opened or used (see [Feeds](#feeds)).
+  records it when the workspace is next opened or used (see [Feeds](#feeds)). When the platform
+  takes the restore it returns a bookmark of the state the restore replaces, which the owner's
+  account keeps on its record of the rollback
+  (`UserDurableObject.keepWorkspaceRollbackUndo()`). By then the restore cannot be called off,
+  so a bookmark the account does not take is logged and leaves only that undo unavailable.
 - **It leaves no hook firing that it turns off.** A hook turned on since `to` is off, or gone, in
   what is restored, while its service would go on firing it and counting it against its quotas
   (a recurring task keeps its schedule), with nothing left in the workspace to turn it off by.
-  Each hook that is on and was last turned on later than a minute before `to` is turned off
+  Each hook that is on and was last turned on later than ten minutes before `to` is turned off
   first, as a member would turn it off (`disableHook()`), and the rollback is refused while one
   cannot be. From the moment it begins, no hook is recorded as on (`enableHookRecord()`, which
   turns it off again at its service): one turned on meanwhile would be missed. That lasts until
@@ -973,7 +981,10 @@ restore:
   message about to be discarded, so the account also ends what it began under the listing, as
   it does when a listing is removed: a delivery that returns later checks nothing into a chat
   tracked afresh. Each call is bounded as fan-out's are, and the rollback is refused while an
-  account does not take it.
+  account does not take it. A call it stops waiting for is still on its way, and would drop
+  what its account holds of a workspace that went on: so each carries the time the rollback
+  waits until, which the account checks before it drops anything, and the rollback waits for
+  every account before it is refused.
 
 The platform resolves the instant before anything is changed, so that one it cannot restore
 changes nothing, and the restore is asked for last. From the accounts through the restart it is
@@ -999,8 +1010,10 @@ everything else since `to`.
   (`resyncListingTo()`). The deployment directory's title catches up at the next rename.
 - **Ids are given out again.** The ids of chats, gadgets, connections, actions and hooks made
   since `to` are the next ones the restored workspace assigns. A record kept elsewhere that
-  names one (a feedback report's context, an earlier audit record's `chatId`, a `stopAgent`
-  waiting for approval in an admin's own workspace) may come to name another. A handle that
+  names one (a feedback report's context, an earlier audit record's `chatId`) may come to name
+  another. A `stopAgent` waiting for approval in an admin's own workspace is one that would
+  act on it, so it says when it was asked for (`AdminWriteCall.askedAt`), and the workspace
+  refuses to stop a chat started after that, as it refuses a chat that does not exist. A handle that
   reaches into the workspace is another matter: it is kept outside, by a service or by another
   object, and outlives whatever the workspace stores. So every workpiece and chat is given a
   random identity with its id (`identityOf()`), every persistent handle carries its target's (a
@@ -1009,7 +1022,10 @@ everything else since `to`.
   (`madeFor()`). A hook has one of its own (`BoundHookRecord.binding`), which the initiator its
   service fires it through carries and `startHook()` checks. A gadget's stub minted on a chat's
   branch carries that chat's identity too, and runs main once the id is another chat's, as it
-  does once the chat is deleted. A handle that carries no identity was made before handles
+  does once the chat is deleted. A gadget's bindings are handles as well: its worker holds
+  them, and its code can hand one on or store it. Each carries the identity of its target and
+  of its caller's chat and gadget (`bindingIdentities()`), checked each time it opens a session
+  (`startGatekeeperSession()`). A handle that carries no identity was made before handles
   carried one, for a target that has none, and reaches only such a target: what was allocated
   before ids had an identity, and nothing allocated since. So a rollback to an instant before
   this was released discards what was made since without leaving its handles anything to
@@ -1028,9 +1044,27 @@ everything else since `to`.
 - **Records of a grant given since.** The request a super admin approved and the feedback report
   a grant came with still name a grant the workspace no longer holds.
 
-**Following one with another.** A second rollback, to an instant just before the first one's
-record (`at`), brings back what the workspace held then. It is a rollback like any other: it
-gives members' accounts nothing back, and no grant it restores counts.
+### Undoing one
+
+`undoRollback` puts back what the workspace's last rollback replaced. A rollback to a time
+cannot do that: the platform would have to guess, from within minutes of the moment of the
+rollback, which side of it to restore. So an undo restores by the bookmark the platform returned
+for that rollback, which names the state exactly and which the owner's account kept
+(`UserDurableObject.workspaceRollbackUndo()`). It takes no argument, and no instant is held
+against when the workspace was made or against now, so a rollback can be undone at once.
+
+It is a rollback in every other way, to the instant the last one was recorded at. Only a super
+admin may make it, and never through the admin connection. Whatever was made since the
+rollback is lost. The hooks turned on since are turned off first, members' accounts drop what
+they hold of its chats, and no grant it restores counts. It leaves a bookmark of its own, so
+undoing it brings the rolled-back workspace back.
+
+Only the last rollback can be undone, for the 30 days the platform keeps. A workspace whose
+owner's account holds no bookmark is refused, once recorded: one never rolled back, one rolled
+back before bookmarks were kept, or one whose bookmark the account did not take. A rollback
+that began and was then refused after its record also leaves none, since its record replaced
+the last one's. What is left then is a rollback to a time before the one to undo, more than
+ten minutes before it, which restores what the workspace held about then.
 
 **Where it cannot run.** A local runtime (`pnpm dev-server`, the tests) keeps no history, so the
 platform call is refused there, once recorded, and nothing changes. A deleted workspace cannot be
@@ -1791,24 +1825,30 @@ Writes add these, in the same directory:
 - `admin-access.test.ts` also covers the writes switch: off while unset, blank or `off`, on for
   `on` alone, and off for anything else, reported once and never with the value.
 - `admin-writes.test.ts`: the arguments each action takes and refuses, the instant a rollback
-  keeps, and that a rollback alone needs a super admin.
+  keeps, and that a rollback and the undoing of one alone need a super admin.
 - `admin-write-apply.test.ts`: `applyAdminWrite()` on a real workspace. The refusals that write
   nothing, each action running its one operation, a stop that keeps the queued messages and reads
   as any stop, the record before the effect, a workspace deleted while its write runs, and an
   action log that gains no entry and tells its sessions of none. A rollback's order (the instant
   resolved, the hooks turned on since turned off, the owner's account recording it and each
-  account told to forget, the restore asked for, the restart), its bounds with the minute's
-  margin, a super admin's alone and never the
+  account told to forget, the restore asked for, the bookmark that undoes it kept, the
+  restart), its bounds with the ten minutes' margin, one rollback at a time, every account
+  waited for before a refusal, an undo by the kept bookmark, a queued stop refused for a chat
+  started after it was asked for, a super admin's alone and never the
   admin connection's, and a call sent mid-rollback that is delivered only after the restart,
   with the platform's calls replaced: a local runtime keeps no history, so no test restores a
   workspace. The grants a content read may run under: none from before the last rollback, one
   renewed since, none ended while the owner's account was asked, and none while it cannot say.
 - `admin-grants.test.ts` also covers `adminGrantRenewedAt()`; `unread-state.test.ts`, an account
-  that tracks a deleted chat afresh once it has forgotten the workspace's chats, and one that
-  records a rollback of a workspace it owns alone; `overseer-hooks.test.ts`, an initiator
+  that tracks a deleted chat afresh once it has forgotten the workspace's chats, forgets nothing
+  past the rollback's deadline and commits nothing from a delivery in flight, and one that
+  records a rollback of a workspace it owns alone and keeps the bookmark that undoes it on that
+  record; `overseer-hooks.test.ts`, an initiator
   refused a hook that has taken its hook's id; `handle-identity.test.ts`, the identity an id is
-  given and the handles to a gadget, a connection and an agent that are refused once the id is
-  given out again, and `worktree-replica.test.ts` the same of a replica handle.
+  given, the handles to a gadget, a connection and an agent that are refused once the id is
+  given out again, a handle with no identity that reaches only what has none, and a binding
+  that opens only on what it was made for; and `worktree-replica.test.ts` the same of a replica
+  handle.
 - `admin-api-impl.test.ts` also covers `AdminApiImpl.writeWorkspace()`: the checks before anything
   is touched, what the workspace is handed, and a missing workspace dropped from the directory.
 - `admin-audit.test.ts` also covers write records in the log's listing, filters and statistics,

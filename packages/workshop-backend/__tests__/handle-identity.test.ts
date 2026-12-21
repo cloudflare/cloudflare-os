@@ -15,9 +15,9 @@ declare module "cloudflare:workers" {
   }
 }
 
-const within = (test: (impl: any) => Promise<void> | void) =>
+const within = (test: (impl: any, instance: any) => Promise<void> | void) =>
   runInDurableObject(env.TEST_OVERSEER.getByName(`handle-identity-${crypto.randomUUID()}`),
-      async (instance: OverseerDurableObject) => { await test((instance as any).impl); });
+      async (instance: OverseerDurableObject) => { await test((instance as any).impl, instance); });
 
 // Puts the workpiece counter back to `id` and allocates it again, as the first allocation after
 // a rollback that discarded what had `id` does.
@@ -163,5 +163,62 @@ describe("a persistent handle whose target's id was given out again", () => {
         .toThrow("This agent's chat has been deleted.");
     await expect(impl.deliverAgentCallback(chatId, "notify", [], "user", null, agent.identity))
         .rejects.toThrow(`No such chatId: ${chatId}`);
+  }));
+});
+
+// A gadget's bindings are loopbacks its worker holds, which its code can hand on or store.
+describe("a binding", () => {
+  const GONE = "What this binding was made for is no longer in the workspace.";
+
+  it("carries the identities of its target and of its caller's chat and gadget, and opens " +
+      "only on what it was made for", () => within(async (impl, instance) => {
+    let open = vi.spyOn(impl, "startGatekeeperSession").mockResolvedValue("session");
+    let minted = vi.spyOn(impl.ctx.exports, "GatekeeperLoopback").mockReturnValue("loopback");
+    let gadgetId = impl.allocateWorkpieceId(), connectionId = impl.allocateWorkpieceId();
+    let chatId = impl.nextChatId();
+    let target = { type: "gatekeeper", id: connectionId };
+    let caller = { from: "gadget", chatId, gadgetId };
+
+    expect(impl.makeBindingLoopback(target, caller)).toBe("loopback");
+    let [[{ props }]] = minted.mock.calls as any;
+    expect(props.identities).toStrictEqual({
+      target: impl.identityOf("workpiece", connectionId), chat: impl.identityOf("chat", chatId),
+      gadget: impl.identityOf("workpiece", gadgetId),
+    });
+    expect(Object.values(props.identities)).toStrictEqual(
+        [expect.any(String), expect.any(String), expect.any(String)]);
+    let session = (made?: unknown) => instance.startGatekeeperSession(target, caller, made);
+    await expect(session(props.identities)).resolves.toBe("session");
+
+    // Another identity for any of the three, or none, as on a binding from before they carried
+    // one: what it names by id is not what it was made for.
+    for (let name of ["target", "chat", "gadget"]) {
+      await expect(session({ ...props.identities, [name]: crypto.randomUUID() }))
+          .rejects.toThrow(GONE);
+      await expect(session({ ...props.identities, [name]: undefined })).rejects.toThrow(GONE);
+    }
+    await expect(session()).rejects.toThrow(GONE);
+    // A rollback discarded the connection, and another has been given its id.
+    reallocate(impl, connectionId);
+    await expect(session(props.identities)).rejects.toThrow(GONE);
+    expect(open).toHaveBeenCalledTimes(1);
+  }));
+
+  it("from before they carried identities opens on what has none", () =>
+      within(async (impl, instance) => {
+    vi.spyOn(impl, "startGatekeeperSession").mockResolvedValue("session");
+    let id = impl.storage.nextGatekeeperId.get();
+    impl.storage.nextGatekeeperId.put(id + 1);
+    let target = { type: "gatekeeper", id }, caller = { from: "gadget", gadgetId: id };
+    expect(impl.bindingIdentities(target, caller)).toStrictEqual(
+        { target: undefined, chat: undefined, gadget: undefined });
+
+    await expect(instance.startGatekeeperSession(target, caller)).resolves.toBe("session");
+    // What a binding names nothing by is held against nothing.
+    await expect(instance.startGatekeeperSession({ type: "git" }, { from: "user" }))
+        .resolves.toBe("session");
+
+    reallocate(impl, id);
+    await expect(instance.startGatekeeperSession(target, caller)).rejects.toThrow(GONE);
   }));
 });

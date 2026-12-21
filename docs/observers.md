@@ -192,7 +192,8 @@ An admin write (`AdminApi.writeWorkspace()`, run by
 `OverseerDurableObject.applyAdminWrite()`) also runs without the admin being verified as an
 observer or registered with the workspace's gatekeepers. A stop and a restart each do what their
 operation does for a member, and give the admin access to nothing in the workspace. A rollback,
-which only a super admin may make, puts the workspace back as it was at an earlier time, its
+or the undoing of one, which only a super admin may make, puts the workspace back as it was at
+another time, its
 collaborators and observer records with it: every session ends, and is admitted again against the
 restored records, so whoever had access then has it again. The workspace's members see only that
 effect, with nothing naming an admin. Their compensating controls are their own:

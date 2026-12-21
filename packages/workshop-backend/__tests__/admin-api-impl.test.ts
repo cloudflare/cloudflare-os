@@ -82,9 +82,9 @@ function deployment(options: {
   const deploymentEnv = {
     ADMINS: [ADMIN], SUPER_ADMINS: [ADMIN], FEEDBACK_REPORTS: "on", ...options.vars,
   } as unknown as Cloudflare.Env;
-  const mint = (adminUserId = ADMIN, via: AdminVia = "cli") => {
+  const mint = (adminUserId = ADMIN, via: AdminVia = "cli", askedAt?: number) => {
     const api = new AdminApiImpl(ctx, deploymentEnv, adminUserId,
-        via === "gatekeeper" ? { via, workspaceId: AGENT_WORKSPACE } : { via });
+        via === "gatekeeper" ? { via, workspaceId: AGENT_WORKSPACE, askedAt } : { via });
     calls.length = 0;
     return api;
   };
@@ -803,6 +803,17 @@ describe("AdminApiImpl.writeWorkspace", () => {
     expect(callsTo("overseer", "applyAdminWrite")[0].args).toStrictEqual([{
       action: "restartWorkspace", args: {}, reason: REASON, admin: ADMIN,
       sessionId: expect.any(String), via: "gatekeeper", agent: { workspaceId: AGENT_WORKSPACE },
+    }]);
+  });
+
+  it("says when a write that waited in the admin connection was asked for", async () => {
+    const { mint, callsTo } = deployment({ vars: ON });
+    await mint(ADMIN, "gatekeeper", 1_800_000_000_000)
+        .writeWorkspace(workspaceId(), "stopAgent", { chatId: 3 }, REASON);
+    expect(callsTo("overseer", "applyAdminWrite")[0].args).toStrictEqual([{
+      action: "stopAgent", args: { chatId: 3 }, reason: REASON, admin: ADMIN,
+      sessionId: expect.any(String), via: "gatekeeper", agent: { workspaceId: AGENT_WORKSPACE },
+      askedAt: 1_800_000_000_000,
     }]);
   });
 

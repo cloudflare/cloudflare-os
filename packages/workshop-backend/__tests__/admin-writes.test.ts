@@ -15,6 +15,7 @@ const TAKES: Record<AdminWriteAction,
   stopAgent: { required: ["chatId"], optional: [] },
   restartWorkspace: { required: [], optional: [] },
   rollbackWorkspace: { required: ["to"], optional: [] },
+  undoRollback: { required: [], optional: [] },
 };
 
 function pick(names: (keyof AdminWriteArgs)[]): AdminWriteArgs {
@@ -126,8 +127,9 @@ describe("adminWriteArgs", () => {
     }
   });
 
-  it("needs a super admin for a rollback alone", () => {
-    expect(ADMIN_WRITE_ACTIONS.filter(adminWriteNeedsSuperAdmin)).toEqual(["rollbackWorkspace"]);
+  it("needs a super admin for a rollback and for the undoing of one, and for nothing else", () => {
+    expect(ADMIN_WRITE_ACTIONS.filter(adminWriteNeedsSuperAdmin))
+        .toEqual(["rollbackWorkspace", "undoRollback"]);
   });
 
   it("refuses an argument it does not take when its value is 0", () => {

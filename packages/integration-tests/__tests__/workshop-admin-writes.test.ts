@@ -313,6 +313,15 @@ it("lets only a super admin roll a workspace back, and records a rollback it the
     { method: "rollbackWorkspace", args: { to: to.toISOString() }, reason: REASON },
   ]);
 
+  // Undoing one is a super admin's too, and is recorded and then refused: the workspace has
+  // never been rolled back.
+  expect(await codeOf(second.writeWorkspace(id, "undoRollback", {}, REASON)))
+      .toBe(superAdminRequired);
+  await expect(admin.writeWorkspace(id, "undoRollback", {}, REASON))
+      .rejects.toThrow(/no rollback that can be undone/);
+  expect((await writeRecords(id)).map(record => record.method))
+      .toEqual(["rollbackWorkspace", "undoRollback"]);
+
   // No restore was asked for, so nothing restarted: the owner's session is as it was.
   await settle();
   expect(broken).toBe(false);

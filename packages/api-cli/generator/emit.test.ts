@@ -171,7 +171,7 @@ test("write-workspace's own help says what each action does, and what refuses th
   // Only what a method's doc says reaches its command's help: a constant's doc is not in the schema.
   const { doc, args } = real.nodes.AdminApi!.commands["write-workspace"]!;
   const actions = args.find((arg) => arg.name === "action")?.choices ?? [];
-  assert.equal(actions.length, 3);
+  assert.equal(actions.length, 4);
   for (const action of actions) assert.ok(doc.includes(`- "${action}": `), action);
   for (const refusal of ["notAdmin", "writesOff"]) assert.ok(doc.includes(`\`${refusal}\``), refusal);
 });

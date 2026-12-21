@@ -5,11 +5,14 @@ import type { AdminWriteAction, AdminWriteArgs, AdminWriteRecord } from "@gadget
 
 /** What OverseerDurableObject.applyAdminWrite() is given: the write, and the admin who makes it,
  * through which session and, through the admin connection, for which agent, for the
- * AdminWriteRecord the workspace appends. */
+ * AdminWriteRecord the workspace appends. `askedAt` is when a write made through the admin
+ * connection was asked for, in milliseconds (see AdminCaller): absent for one asked for before
+ * writes carried it, which counts as asked for before anything the workspace holds. */
 export type AdminWriteCall =
     Pick<AdminWriteRecord, "admin" | "sessionId" | "via" | "agent" | "reason"> & {
   action: AdminWriteAction;
   args: AdminWriteArgs;
+  askedAt?: number;
 };
 
 // The arguments each action takes: exactly the list in AdminWriteArgs' doc.
@@ -18,6 +21,7 @@ const WRITE_ARGS: Record<AdminWriteAction,
   stopAgent: { required: ["chatId"] },
   restartWorkspace: { required: [] },
   rollbackWorkspace: { required: ["to"] },
+  undoRollback: { required: [] },
 };
 
 // What an argument's value must be beyond its type, which the RPC validator has checked: `keep`
@@ -67,16 +71,17 @@ function keepWriteArg<Name extends keyof WriteArgValues>(
 }
 
 /** Whether only a super admin may make `action`, themselves and never through the admin
- * connection: a rollback, the one write that can give its caller something (see
- * AdminApi.writeWorkspace()). */
+ * connection: a rollback and the undoing of one, the writes that can give their caller
+ * something (see AdminApi.writeWorkspace()). */
 export function adminWriteNeedsSuperAdmin(action: AdminWriteAction): boolean {
-  return action === "rollbackWorkspace";
+  return action === "rollbackWorkspace" || action === "undoRollback";
 }
 
 /** How far from the instant a rollback names what is restored may be, in milliseconds, as its
- * checks allow for: the platform restores "approximately" that instant, and a time a record
- * carries is read from the clock before the write that stores it commits. */
-export const ROLLBACK_MARGIN_MS = 60_000;
+ * checks allow for. The platform finds the state to restore for a time from the times of the
+ * batches its log was written in, which is a guess, good to minutes rather than seconds. Only a
+ * bookmark names a state exactly, which is what undoing a rollback restores by. */
+export const ROLLBACK_MARGIN_MS = 10 * 60_000;
 
 /** The arguments `action` takes, each validated and nothing else kept: throws TypeError for a
  * missing required one, one the action does not take, a chat id that is not a non-negative safe

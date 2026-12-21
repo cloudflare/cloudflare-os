@@ -98,17 +98,18 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
     implements Gatekeeper<AdminBinding> {
   readonly #journal = new ActionJournal<TaggedAction<AdminActions>>(
       this.ctx.storage.kv, {namespace: "admin"});
-  readonly #actions = ADMIN_ACTIONS.bind(this.#journal, {openAdminApi: () => this.#openAdminApi()});
+  readonly #actions = ADMIN_ACTIONS.bind(this.#journal,
+      {openAdminApi: askedAt => this.#openAdminApi(askedAt)});
 
   // The Admin API an approved action is made on: as the owner, through this connection, while
   // the owner is a deployment admin and the deployment has the connection on.
-  async #openAdminApi(): Promise<ActionAdminApi> {
+  async #openAdminApi(askedAt?: number): Promise<ActionAdminApi> {
     let {userId, workspaceId} = this.ctx.props;
     if (!isDeploymentAdmin(this.env, userId)) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin);
     }
     await requireConnectionOn(this.env);
-    return new AdminApiImpl(this.ctx, this.env, userId, {via: "gatekeeper", workspaceId});
+    return new AdminApiImpl(this.ctx, this.env, userId, {via: "gatekeeper", workspaceId, askedAt});
   }
 
   async describe(): Promise<ResourceDescription> {
@@ -500,7 +501,8 @@ class AdminReads extends RpcTarget implements AdminBinding {
     args = adminWriteArgs(action, args);
     // Whoever approves the action applies it as the owner, and need not be a super admin.
     if (adminWriteNeedsSuperAdmin(action)) {
-      throw new TypeError("A rollback cannot be asked for through the admin connection.");
+      throw new TypeError(
+          "A rollback cannot be asked for, or undone, through the admin connection.");
     }
     if (workspaceId.toLowerCase() === this.#workspaceId.toLowerCase()) {
       throw new TypeError("The admin connection cannot write to the workspace that holds it.");
@@ -511,7 +513,7 @@ class AdminReads extends RpcTarget implements AdminBinding {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.writesOff);
     }
     await this.#reads.submit(this.#actions, "workspaceWriteRequest",
-        {workspaceId, action, args, reason});
+        {workspaceId, action, args, reason, askedAt: Date.now()});
   }
 
   whoami(): Promise<NamedUser> {

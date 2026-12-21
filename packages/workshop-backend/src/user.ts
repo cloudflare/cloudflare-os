@@ -1302,9 +1302,12 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * is kept, and each chat is tracked afresh from what the workspace next sends of it. A delivery
    * in flight is of a message about to be discarded, so the listing's lifetime ends here as it
    * does when the listing is removed: what was begun under it commits nothing to a chat tracked
-   * afresh (see #processChat()).
+   * afresh (see #processChat()). The rollback gives each account until `deadline`, in
+   * milliseconds, and may be refused once one has not answered by then, after which its workspace
+   * goes on: a call that arrives later is refused here, dropping nothing.
    */
-  async forgetWorkspaceUnread(workspaceId: string): Promise<void> {
+  async forgetWorkspaceUnread(workspaceId: string, deadline: number): Promise<void> {
+    if (!(Date.now() <= deadline)) throw new Error("This rollback is no longer waiting.");
     let admission = this.#unreadWorkspaces.get(workspaceId);
     if (admission) {
       admission.abort();
@@ -1316,14 +1319,42 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   /**
    * Called by a workspace this user owns as it is about to be rolled back
-   * (OverseerImpl.scheduleRollback()): records when, for workspaceRolledBackAt(). Throws for a
-   * workspace this account does not list as its own, so that no rollback goes unrecorded.
+   * (OverseerImpl.scheduleRollback()): records when, for workspaceRolledBackAt(), and returns
+   * it. Throws for a workspace this account does not list as its own, so that no rollback goes
+   * unrecorded. The record replaces the last rollback's, with the bookmark that undid it.
    * Reachable only over the Workshop's Durable Object binding.
    */
-  async recordWorkspaceRollback(workspaceId: string): Promise<void> {
+  async recordWorkspaceRollback(workspaceId: string): Promise<Date> {
     let listing = this.storage.gadgets.get(workspaceId);
     if (!listing || listing.owner) throw new Error("This account does not own that workspace.");
-    this.storage.workspaceRollbacks.put({workspaceId, at: new Date()});
+    let at = new Date();
+    this.storage.workspaceRollbacks.put({workspaceId, at});
+    return at;
+  }
+
+  /**
+   * Called by the workspace once the platform has taken the restore of the rollback recorded at
+   * `at`: keeps `bookmark`, which the platform gave for the state that restore replaces, so
+   * that the rollback can be undone exactly (workspaceRollbackUndo()). Kept only on that
+   * rollback's own record: a call that arrives after a later rollback was recorded keeps
+   * nothing. Reachable only over the Workshop's Durable Object binding.
+   */
+  async keepWorkspaceRollbackUndo(workspaceId: string, at: Date, bookmark: string): Promise<void> {
+    let record = this.storage.workspaceRollbacks.get(workspaceId);
+    if (record?.at.getTime() === at.getTime()) {
+      this.storage.workspaceRollbacks.put({...record, undo: bookmark});
+    }
+  }
+
+  /**
+   * What undoes the workspace's last rollback: when it was recorded, and the bookmark of the
+   * state it replaced. Null when it was never rolled back, or no bookmark was kept for the last
+   * time. Asked only by OverseerImpl.scheduleRollback(), over the Workshop's Durable Object
+   * binding; it writes nothing.
+   */
+  async workspaceRollbackUndo(workspaceId: string): Promise<{at: Date; bookmark: string} | null> {
+    let record = this.storage.workspaceRollbacks.get(workspaceId);
+    return record?.undo === undefined ? null : {at: record.at, bookmark: record.undo};
   }
 
   /**

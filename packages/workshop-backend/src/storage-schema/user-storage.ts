@@ -350,9 +350,10 @@ export function makeUserStorage(storage: DurableObjectStorage) {
       // When each workspace this user owns was last rolled back (see
       // UserDurableObject.recordWorkspaceRollback()). Kept here because a rollback rewinds
       // everything its workspace stores: the workspace asks before it lets admins read content
-      // under a grant it holds, and none from before this time counts. Deleted with the
-      // workspace's listing.
-      workspaceRollbacks: collection<{workspaceId: string; at: Date}>()({
+      // under a grant it holds, and none from before this time counts. `undo` is the bookmark
+      // the platform gave for the state that rollback replaced, which restores it exactly (see
+      // keepWorkspaceRollbackUndo()). Deleted with the workspace's listing.
+      workspaceRollbacks: collection<{workspaceId: string; at: Date; undo?: string}>()({
         primaryKey: "workspaceId",
       }),
     },

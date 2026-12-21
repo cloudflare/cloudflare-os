@@ -14,9 +14,13 @@ import {
   getFeedbackReportErrorCode,
 } from "@gadgets/workshop-shared/api";
 
-/** A write to make, as AdminBinding.writeWorkspace() takes it once its arguments are checked. */
+/** A write to make, as AdminBinding.writeWorkspace() takes it once its arguments are checked, and
+ * when it was asked for, in milliseconds: it names what it acts on by an id (a chat's), which a
+ * rollback of its workspace may give to something else while it waits for its approval. Absent
+ * on a write queued before they carried it. */
 export type WritePayload = {
   workspaceId: string; action: AdminWriteAction; args: AdminWriteArgs; reason: string;
+  askedAt?: number;
 };
 
 /** An entry to write in a feedback report's thread, its text checked. */
@@ -44,11 +48,11 @@ export type ActionAdminApi = Pick<AdminApi, "writeWorkspace" | "addFeedbackRepor
 /** What the actions need of the facet they are bound to. */
 export interface AdminActionHost {
   /**
-   * The Admin API, acting as the workspace's owner through the admin connection. Refused, with
-   * nothing called, while the owner is no deployment admin (`notAdmin`) or the deployment has the
-   * connection turned off.
+   * The Admin API, acting as the workspace's owner through the admin connection, to apply an
+   * action asked for at `askedAt` (see WritePayload). Refused, with nothing called, while the
+   * owner is no deployment admin (`notAdmin`) or the deployment has the connection turned off.
    */
-  openAdminApi(): Promise<ActionAdminApi>;
+  openAdminApi(askedAt?: number): Promise<ActionAdminApi>;
 }
 
 /** One session's use of the actions bound to a facet's journal, under the session's branch. */
@@ -110,8 +114,8 @@ export function classifyApplyFailure(error: unknown, unknown = OUTCOME_UNKNOWN):
 // was demoted, the connection turned off) refuses before any call, so the action stays pending.
 async function callAdminApi(host: AdminActionHost,
                             call: (admin: ActionAdminApi) => Promise<unknown>,
-                            unknown = OUTCOME_UNKNOWN): Promise<void> {
-  let admin = await host.openAdminApi();
+                            unknown = OUTCOME_UNKNOWN, askedAt?: number): Promise<void> {
+  let admin = await host.openAdminApi(askedAt);
   try {
     await call(admin);
   } catch (error) {
@@ -130,6 +134,7 @@ const WRITE_TITLES: Record<AdminWriteAction, (workspaceId: string) => string> = 
   restartWorkspace: workspaceId => `Restart workspace ${workspaceId}`,
   // Never queued: the connection takes no rollback (see AdminBinding.writeWorkspace()).
   rollbackWorkspace: workspaceId => `Roll back workspace ${workspaceId}`,
+  undoRollback: workspaceId => `Undo the last rollback of workspace ${workspaceId}`,
 };
 
 // A write to a feedback report's thread: the report it is made on and what it says, both shown.
@@ -165,8 +170,9 @@ export const ADMIN_ACTIONS = defineActions<AdminActionHost, AdminActions>({
             .inline("Action", action)
             .json("Arguments", args)
             .verbatim("Reason", reason)),
-    apply: ({ workspaceId, action, args, reason }, host) =>
-      callAdminApi(host, admin => admin.writeWorkspace(workspaceId, action, args, reason)),
+    apply: ({ workspaceId, action, args, reason, askedAt }, host) =>
+      callAdminApi(host, admin => admin.writeWorkspace(workspaceId, action, args, reason),
+          OUTCOME_UNKNOWN, askedAt),
   },
 
   feedbackReportReply: {

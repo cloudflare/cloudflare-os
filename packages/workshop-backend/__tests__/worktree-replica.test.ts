@@ -355,8 +355,11 @@ function runCode(impl: Impl, id: number, code: Record<string, Code>) {
       try {
         // Over RPC, as the loopback resolves it, so what the binding hands out crosses an RPC
         // boundary as it would on its way to a gatekeeper.
-        const overseer = testEnv.TEST_OVERSEER.get(impl.ctx.id) as unknown as {startGatekeeperSession: Impl["startGatekeeperSession"]};
-        const repo = await overseer.startGatekeeperSession({type: "worktree", id, executionId: execution}, {from: "agent", chatId: 1});
+        // With the identities the loopback's props carry of what it names by id.
+        const overseer = testEnv.TEST_OVERSEER.get(impl.ctx.id) as unknown as
+            {startGatekeeperSession(...args: [...Parameters<Impl["startGatekeeperSession"]>, unknown]): ReturnType<Impl["startGatekeeperSession"]>};
+        const target = {type: "worktree" as const, id, executionId: execution}, caller = {from: "agent" as const, chatId: 1};
+        const repo = await overseer.startGatekeeperSession(target, caller, impl.bindingIdentities(target, caller));
         output = await code[worker.modules["agent.js"]](repo, await repo.getReplicator(), await queueFor(impl, execution), execution);
       } finally {
         await impl.deliverCodeModeTrace(execution, {logs: output ? [{message: [output]}] : []} as never);

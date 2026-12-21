@@ -1585,6 +1585,8 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
   private feedbackReports: DurableObjectNamespace<FeedbackReportsDurableObject>;
   private via: AdminVia;
   #agent: { agent?: AdminAgentOrigin };
+  // When the action this capability applies was asked for (see AdminCaller).
+  private askedAt?: number;
   #sessionId = crypto.randomUUID();
 
   /**
@@ -1603,6 +1605,7 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     super();
     this.via = caller.via;
     this.#agent = adminAgentOf(caller);
+    if (caller.via === "gatekeeper") this.askedAt = caller.askedAt;
     this.admin = ctx.exports.AdminSettings.getByName("");
     this.directories = ctx.exports.UserDirectoryDurableObject;
     this.audits = ctx.exports.AdminAuditDurableObject;
@@ -2037,7 +2040,7 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     try {
       await this.overseers.get(id).applyAdminWrite({
         action, args, reason, admin: this.adminUserId, sessionId: this.#sessionId, via: this.via,
-        ...this.#agent,
+        ...this.#agent, ...this.askedAt !== undefined && { askedAt: this.askedAt },
       });
     } catch (error) {
       await this.#dropIfMissing(id, error);
