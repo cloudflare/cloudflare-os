@@ -59,6 +59,7 @@ function seedChat(impl: any): void {
 function fakeUsers(impl: any): void {
   impl.users = {
     idFromString: (id: string) => id,
+    idFromName: (id: string) => id,
     get: () => ({
       messageArrived: async () => {}, whoami: async () => OWNER, syncWorkspaceListing: async () => {},
       getChatContext: async (modelId: string | null) => ({
@@ -715,6 +716,96 @@ describe("durable agent calls", () => {
     impl.storage.chatMeta.delete(meta.id);
     impl.storage.chatContext.delete(meta.id);
     expect(() => impl.restore(params)).toThrow(/chat has been deleted/);
+  }));
+
+  it("stop() drops queued calls even mid-drain so the agent does not start, keeping the chat",
+      () => freshImpl(async impl => {
+    impl.ownerId = OWNER_USER_ID;
+    fakeUsers(impl);
+    let started = false;
+    impl.startAgent = () => { started = true; };
+    let binding = await spawnerBinding(impl);
+
+    using spawned = await binding.spawnAgent("Review", SPAWNER_TYPES);
+    let [meta] = [...impl.storage.chatMeta.list()];
+
+    // Gate getChatContext after spawnAgent so drainPendingAgentCalls pauses mid-drain.
+    let release = gatedFakeUsers(impl);
+    await impl.deliverAgentCallback(meta.id, "review", [1], OWNER_USER_ID, "m");
+    expect([...impl.storage.pendingAgentCalls.list()]).toHaveLength(1);
+
+    // stop() returns without waiting for the in-flight drain and clears pending calls synchronously.
+    await spawned.stop();
+    expect([...impl.storage.pendingAgentCalls.list()]).toEqual([]);
+
+    // Releasing the in-flight drain sees no pending calls left and does not start the agent.
+    release();
+    await impl.drainPendingAgentCalls(meta.id);
+    expect(started).toBe(false);
+    expect(messages(impl)).toEqual([]);
+    expect(await spawned.getChatToken()).toBe(meta.chatToken);
+  }));
+
+  it("stop() ends a running turn as stopped, keeps its steers in the log, and drops queued calls",
+      () => freshImpl(async impl => {
+    impl.ownerId = OWNER_USER_ID;
+    fakeUsers(impl);
+    let binding = await spawnerBinding(impl);
+    using spawned = await binding.spawnAgent("Review", SPAWNER_TYPES);
+    let [{id: chatId}] = [...impl.storage.chatMeta.list()];
+
+    // Safe when idle: nothing is logged.
+    await spawned.stop();
+    expect(messages(impl)).toEqual([]);
+
+    // Hold the (real) turn open at its first await, then steer it and queue a second call.
+    let release!: () => void;
+    let held: Promise<void> | undefined = new Promise<void>(resolve => { release = resolve; });
+    impl.reconcilePendingGadgets = async () => { await held; };
+    await impl.deliverAgentCallback(chatId, "first", [], OWNER_USER_ID, "m");
+    await waitFor(() => impl.storage.chatMeta.get(chatId).activeAgent !== undefined);
+    let meta = impl.storage.chatMeta.get(chatId);
+    meta.queuedSteers = [{ text: "Focus on auth", author: OWNER }];
+    impl.storage.chatMeta.put(meta);
+    await impl.deliverAgentCallback(chatId, "second", [], OWNER_USER_ID, "m");
+
+    await spawned.stop();
+    held = undefined;
+    release();
+    await waitFor(() => impl.storage.chatMeta.get(chatId).activeAgent === undefined &&
+        messages(impl).some(msg => msg.type === "error"));
+    await impl.waitForAgentIdle(chatId);
+
+    // The steer stays in the chat as its sender's message; the second call never starts a turn.
+    expect(messages(impl).map(msg => msg.type === "agentCallback" ? msg.methodName : msg.type))
+        .toEqual(["first", "message", "agentNudge", "error"]);
+    expect(messages(impl)[1]).toMatchObject({ message: "Focus on auth", steered: true });
+    expect(messages(impl).at(-1)).toMatchObject({ code: "stopped", message: "Stopped by gadget." });
+    expect(impl.storage.chatMeta.get(chatId).queuedSteers).toBeUndefined();
+    expect(pendingCalls(impl)).toEqual([]);
+    expect([...impl.storage.activeAgents.list()]).toEqual([]);
+
+    // The chat stays, and a later call starts a fresh turn (which fails on the broken model).
+    expect(await spawned.getChatToken()).toBe(meta.chatToken);
+    await impl.deliverAgentCallback(chatId, "third", [], OWNER_USER_ID, "m");
+    await waitFor(() => messages(impl).filter(msg => msg.type === "error").length === 2);
+    expect(callbackNames(impl).map(([name]) => name)).toEqual(["first", "third"]);
+  }));
+
+  // Called directly on a restored SpawnedAgentImpl: vitest-pool-workers reports RPC-stub
+  // rejections as unhandled.
+  it("stop() throws once the chat is deleted, like getChatToken()", () => freshImpl(async impl => {
+    impl.ownerId = OWNER_USER_ID;
+    fakeUsers(impl);
+    let binding = await spawnerBinding(impl);
+    using _spawned = await binding.spawnAgent("Review", SPAWNER_TYPES);
+    let [meta] = [...impl.storage.chatMeta.list()];
+    let handle = impl.restore({
+      type: "spawnedAgent", chatId: meta.id, initiatorUserId: OWNER_USER_ID, initiatorModelId: "m",
+    });
+    impl.storage.chatMeta.delete(meta.id);
+    impl.storage.chatContext.delete(meta.id);
+    expect(() => handle.stop()).toThrow(/No such chatId/);
   }));
 
   it("calls recorded before a restart are delivered when the DO is next constructed", async () => {

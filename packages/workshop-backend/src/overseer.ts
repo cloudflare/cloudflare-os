@@ -82,7 +82,7 @@ import {
   getGatewayModels,
   type AiGatewayLogRoute,
 } from "./ai-gateway";
-import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME } from "./agent";
+import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, substituteCapsules, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME } from "./agent";
 import { WorktreeSessionImpl } from "./worktree-session";
 import { GitImpl } from "./git-binding";
 import type { WorktreeGitPullHints, WorktreeReplicator } from "@gadgets/workshop-shared/worktree-replica";
@@ -500,6 +500,8 @@ class RestoreForgerImpl extends NativeRpcTarget {
 type LiveChatContext = {
   // Abort controller for the running agent.
   cancelController: AbortController;
+  // Message posted in the chat log when the turn ends from cancelAgent(); defaults to a user stop.
+  stopMessage?: string;
 };
 
 type PreparedChatMessage = {
@@ -10681,8 +10683,9 @@ class OverseerImpl implements AgentHooks {
     }
 
     if (userMeta.quickModel) {
-      let titleMessage = prepared.message?.trim() || prepared.slashCommand?.args.trim() ||
-        prepared.skillName || (prepared.slashCommand ? "Slash command" : "") ||
+      let titleMessage = substituteCapsules(prepared.message ?? "", capsules).trim() ||
+        prepared.slashCommand?.args.trim() || prepared.skillName ||
+        (prepared.slashCommand ? "Slash command" : "") ||
         `[user attached ${canonicalAttachments?.length ?? 0} attachment(s)]`;
       this.generateThreadTitle(chatId, titleMessage, userMeta.quickModel, userMeta.profile);
     }
@@ -10804,7 +10807,7 @@ class OverseerImpl implements AgentHooks {
 
   // Stops the chat's running agent. Its queued steers are dropped: the client that stops puts them
   // in its draft (see Overseer.stopAgent).
-  cancelAgent(chatId: number) {
+  cancelAgent(chatId: number, options?: { reason?: string }) {
     let meta = this.storage.chatMeta.get(chatId);
     if (meta?.queuedSteers) {
       delete meta.queuedSteers;
@@ -10821,8 +10824,9 @@ class OverseerImpl implements AgentHooks {
     let author = this.storage.chatMeta.get(chatId)?.activeAgent ?? this.#decisionWait(chatId)?.agent;
     if (author) this.addChatMessages(chatId, author, [{type: "agentNudge"}]);
     let ctx = this.#liveChats.get(chatId);
-    if (ctx) {
-      ctx.cancelController.abort(new Error("User requested to stop agent."));
+    if (ctx && !ctx.cancelController.signal.aborted) {
+      ctx.stopMessage = options?.reason;
+      ctx.cancelController.abort(new Error(options?.reason ?? "User requested to stop agent."));
     }
     // A retryable lookup has already released its task to the alarm, so no finally is left to
     // clear the busy marker. Stop must finish that handoff synchronously too.
@@ -10836,6 +10840,22 @@ class OverseerImpl implements AgentHooks {
       this.#updateAlarm();
       this.#finishAgentTurn(chatId);
     }
+  }
+
+  // Stops a gadget-spawned agent: drops undrained callable invocations so #finishAgentTurn and the
+  // keep-alive alarm do not immediately restart it, preserves any user steers queued mid-turn in
+  // the chat log (no UI client initiated this stop to move them back into a draft), and cancels
+  // any running turn. Leaves agentCallbackArgs alone: those back already-delivered chat messages.
+  stopSpawnedAgent(chatId: number): void {
+    for (let call of Array.from(this.storage.pendingAgentCalls.list(
+        {prefix: chatKeyPrefix(chatId)}))) {
+      this.storage.pendingAgentCalls.deleteRecord(call);
+    }
+    let meta = this.storage.chatMeta.get(chatId);
+    if (meta?.queuedSteers) {
+      this.#logQueuedSteers(meta, true);
+    }
+    this.cancelAgent(chatId, { reason: "Stopped by gadget." });
   }
 
   // AgentHooks.takeSteers: logs each queued steer at the step boundary where the agent reads it,
@@ -11268,7 +11288,7 @@ class OverseerImpl implements AgentHooks {
           event: "agent.run.finished", outcome: "stopped",
           durationMs: Date.now() - startedAt,
         });
-        failure = {message: "The user stopped the agent.", code: "stopped"};
+        failure = {message: liveChat.stopMessage ?? "The user stopped the agent.", code: "stopped"};
         return;
       }
       // A failed model request surfaces as AgentTurnError (pi reports provider failures as data;
@@ -11499,14 +11519,19 @@ class OverseerImpl implements AgentHooks {
       if (!meta) return;  // deleted meanwhile; deleteChat removed the calls too
       if (meta.activeAgent) return;
 
+      let pending = Array.from(this.storage.pendingAgentCalls.list(
+          {prefix: chatKeyPrefix(chatId)}));
+      if (pending.length === 0) return;  // cleared while awaiting getChatContext (e.g. stop())
+      // If stop() dropped `first` meanwhile and another call arrived, the batch is still charged
+      // to `first`'s initiator. Accepted: attribution is already per batch, not per call.
+
       // Move every recorded call into the chat log. No awaits from here to the turn start, so a
       // crash cannot leave a call half-delivered, and a call recorded after this point waits for
       // the turn to end. Each call's arguments get an env name, unique in the chat's scope as of
       // this point in the log, stamped on the message like capsule binding names are.
       let initiatorUserId = first.initiatorUserId;
       let taken = this.chatScopeNames(chatId);
-      for (let call of Array.from(this.storage.pendingAgentCalls.list(
-          {prefix: chatKeyPrefix(chatId)}))) {
+      for (let call of pending) {
         let sequence = this.nextChatSequence(chatId);
         let bindingName = callArgsBindingName(call.methodName, name => taken.has(name));
         taken.add(bindingName);
@@ -12830,7 +12855,7 @@ class OverseerImpl implements AgentHooks {
 
       for (let msg of this.storage.chats.list({prefix: chatKeyPrefix(chatId)})) {
         if (msg.type === "message") {
-          parts.push(`[${msg.author.type}]: ${msg.message}`);
+          parts.push(`[${msg.author.type}]: ${substituteCapsules(msg.message, msg.capsules)}`);
         }
       }
 
@@ -20511,6 +20536,12 @@ class SpawnedAgentImpl extends NativeRpcTarget implements SpawnedAgent {
   getChatToken(): string {
     // Every chat spawnAgent() creates has one.
     return this.impl.getChatMetaOrThrow(this.agent.chatId).chatToken!;
+  }
+
+  stop(): void {
+    // Throws if the chat was already deleted, matching getChatToken() and restore().
+    this.impl.getChatMetaOrThrow(this.agent.chatId);
+    this.impl.stopSpawnedAgent(this.agent.chatId);
   }
 }
 
