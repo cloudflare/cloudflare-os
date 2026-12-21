@@ -105,6 +105,8 @@ it('approves a waiting transfer after asking, and holds the workspace out of ano
   expect(page.getByRole('checkbox', { name: 'Select Launch tracker' }).element()).toHaveAttribute('aria-disabled', 'true')
 
   await userEvent.click(page.getByRole('button', { name: 'Approve…' }))
+  // The question names the workspace by its id, which two of one title would share nothing else to tell apart.
+  await expect.poll(() => document.querySelector('[role="menu"]')?.textContent).toContain('Workspace ws-launch.')
   await userEvent.click(page.getByRole('menuitem', { name: 'Approve' }))
   await expect.element(page.getByText('Transferred to alice@example.test')).toBeVisible()
   expect(admin.approveOwnershipTransfer).toHaveBeenCalledExactlyOnceWith('request-1')

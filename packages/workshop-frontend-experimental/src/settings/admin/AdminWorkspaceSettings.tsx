@@ -112,6 +112,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin }: WorkspacePartsProps) =
     // is the cursor, which pages that listing: no more is offered until this one's first page.
     setLoadingMore(false)
     setNextCursor(undefined)
+    setMoreProblem(undefined)
     admin.listWorkspaces(workspaceQuery(filter)).then(
       (page) => {
         if (stale) return
