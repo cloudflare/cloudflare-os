@@ -820,6 +820,35 @@ describe("a workspace that is deleted", () => {
     expect(ws.impl.deletionsInProgress).toBe(0);
   }));
 
+  it("tells a feedback report the end it is owed before the record of it goes", () => withWorkspace(async ws => {
+    let store = reportStore(ws);
+    let reportId = await store.file();
+    let grant = await asOwner(ws, client => client.grantAdminAccess({ reportId }));
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    ws.impl.storage.pendingTransfer.put({
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: true,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    // The store cannot be reached as the workspace changes hands, nor as its new owner deletes it.
+    store.fail.noteGrant = 2;
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
+    await vi.waitFor(() => expect(store.calls.filter(call => call === "noteGrant")).toHaveLength(2));
+    {
+      using notifyClosed = new NativeRpcStub<() => void>(() => {});
+      using client = await ws.instance.open(userIdOf(BOB.id), BOB.id, notifyClosed);
+      await client.deleteSelf();
+    }
+    // The workspace is gone to everyone, and what the report is owed is kept.
+    expect(ws.impl.storage.owedGrantEnds.get(grant.id)).toMatchObject({ owner: OWNER.id });
+
+    // The next pass reaches the store, and the storage goes.
+    await ws.impl.deliverUserUpdates();
+    expect(await store.shown(reportId)).toStrictEqual({
+      id: grant.id, scope: "workspace", expiresAt: grant.expiresAt, endedAt: expect.any(Date),
+    });
+    expect([...ws.state.storage.kv.list()]).toStrictEqual([]);
+  }));
+
   it("takes its grants with it", () => withWorkspace(async ws => {
     putApproval(ws, approvalGrantOf());
     await asOwner(ws, async client => {

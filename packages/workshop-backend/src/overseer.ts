@@ -1574,8 +1574,10 @@ class OverseerImpl implements AgentHooks {
     if (this.#inAlarmHandler) return;
 
     if (this.storage.deleting.get()) {
-      // Even an empty removal queue must wake to finish an interrupted physical deletion.
-      this.#setAlarm(Math.max(notBefore, this.#userUpdatesRetryAt || Date.now() + 1_000));
+      // Even an empty removal queue must wake to finish an interrupted physical deletion: in a
+      // minute, where it waits only on a feedback report that could not be told (#grantEndRetryAt).
+      this.#setAlarm(Math.max(notBefore,
+          this.#userUpdatesRetryAt || this.#grantEndRetryAt || Date.now() + 1_000));
       return;
     }
 
@@ -1690,6 +1692,8 @@ class OverseerImpl implements AgentHooks {
   }
 
   #unreadRetryAt = 0;
+  // When a deleted workspace's wipe, held for a feedback report owed a grant's end, is due again.
+  #grantEndRetryAt = 0;
   #dirtyChatTokens = new Map<number, ChatFanoutStart>();
   #chatDeliveries = new Map<number, Promise<void>>();
   #chatDeliveryScheduled = false;
@@ -2019,6 +2023,18 @@ class OverseerImpl implements AgentHooks {
       await Promise.allSettled(awaited);
       if (this.storage.deleting.get() && !this.#userSends.size &&
           ![...this.storage.pendingUserUpdates.list({limit: 1})].length) {
+        // A feedback report still owed the end a transfer gave the workspace's grant is told
+        // before the record of what it is owed goes. Where it cannot be told, the wipe waits for
+        // a later pass: until it can, or the grant has run out (see deliverGrantEnd()).
+        await withTimeout(this.deliverGrantEnd(), 2_000, "Feedback report update timed out.")
+            .catch((error: unknown) => this.logger.warn(
+                "failed to update a feedback report's copy of its grant",
+                {event: "feedback.report.grant.sync.failed", error}));
+        if ([...this.storage.owedGrantEnds.list({limit: 1})].length) {
+          this.#grantEndRetryAt = Date.now() + 60_000;
+          return;
+        }
+        this.#grantEndRetryAt = 0;
         // Bounded, so that a write of url ids still under way can't hold the deletion up: an
         // entry the cleanup leaves behind opens nothing.
         await withTimeout(this.#unpublishUrlIds([this.storage.urlId.get(), ...this.#gadgetUrlIds()]),
