@@ -936,7 +936,9 @@ never finds one among the content requests and approves it as one. What differs:
   name the accounts, their sessions, the new owner and the reason. Unlike a content grant, the
   workspace's members also see who its new owner is.
 
-**In the Workshop.** The admin page's Workspaces tab lists the deployment's workspaces
+**In the Workshop.** Both Workshop UIs have it: the classic admin page's Workspaces tab, and the
+reworked app's Workspaces part of the settings (`/settings?section=admin-workspaces`), which do
+the same. The Workspaces tab lists the deployment's workspaces
 (`listWorkspaces()`), by owner or by id and title, and transfers those selected, or one from its
 row, each by its own request, which names the owner the row showed (`expectedOwner`). Its dialog
 asks for the new owner, what becomes of the previous one

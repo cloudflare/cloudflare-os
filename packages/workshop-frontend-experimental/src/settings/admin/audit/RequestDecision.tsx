@@ -28,8 +28,8 @@ export const transferConsequences = (transfer: NonNullable<AdminContentRequest['
     ? 'The previous owner stays as a collaborator who can edit, and may have to confirm their accounts when they next open it.'
     : 'The previous owner loses access, and the share links they made and every copy of anyone’s link stop working.')
 
-/** What came of a decision, as the log says it once the decision has settled. */
-export type DecisionOutcome = { text: string; failed: boolean }
+/** What came of a decision, as the log says it once the decision has settled, with the request as an approval the server answered left it. */
+export type DecisionOutcome = { text: string; failed: boolean; approved?: AdminContentRequest }
 
 export type RequestDecisionProps = {
   admin: AdminCapability
@@ -41,6 +41,8 @@ export type RequestDecisionProps = {
   /** Whether the signed-in admin is a super admin, the only kind the server lets approve;
    * undefined from a backend older than super admins. */
   superAdmin: boolean | undefined
+  /** Who an approved transfer of the workspace already waits for, where the caller knows: said with what approving does, as it replaces it. */
+  replaces?: string
   /** Called once a decision settles, whatever came of it, so that the log loads again. */
   onDecided: (outcome: DecisionOutcome) => void
 }
@@ -59,7 +61,7 @@ export type RequestDecisionProps = {
  * A request to transfer the workspace (`request.transfer`) is decided here too, by its own
  * methods: a super admin approves it, at any level.
  */
-export const RequestDecision = ({ admin, request, userId, approvable, superAdmin, onDecided }: RequestDecisionProps) => {
+export const RequestDecision = ({ admin, request, userId, approvable, superAdmin, replaces, onDecided }: RequestDecisionProps) => {
   const notice = useConnectionNotice()
   const [deciding, setDeciding] = useState<Decision>()
   // Set once a decision went through: its buttons stay disabled until the reload takes them away.
@@ -90,8 +92,8 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
         // "failed" also covers a reply lost after the workspace may have given the grant, so this
         // rules nothing out, and the server's error says which it was.
         outcome = approved.state === 'failed'
-          ? { text: `Approval of ${title} not confirmed: ${approved.error ?? (transfer ? 'the workspace was not transferred.' : 'the workspace gave no grant.')}`, failed: true }
-          : { text: `Approved ${title}: ${given}`, failed: false }
+          ? { text: `Approval of ${title} not confirmed: ${approved.error ?? (transfer ? 'the workspace was not transferred.' : 'the workspace gave no grant.')}`, failed: true, approved }
+          : { text: `Approved ${title}: ${given}`, failed: false, approved }
       } else {
         await (transfer ? admin.denyOwnershipTransfer(request.id) : admin.denyContentAccess(request.id))
         outcome = { text: `${own ? 'Withdrew' : 'Denied'} the request for ${title}.`, failed: false }
@@ -127,7 +129,7 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
           <ConfirmMenu
             label={deciding === 'approve' ? 'Approving…' : 'Approve…'}
             title={`Give ${title} to ${transfer.newOwner}?`}
-            description={transferConsequences(transfer)}
+            description={`${transferConsequences(transfer)}${replaces === undefined ? '' : ` It replaces the transfer waiting for ${replaces} to open it.`}`}
             confirmLabel="Approve"
             triggerVariant="primary"
             side="bottom"

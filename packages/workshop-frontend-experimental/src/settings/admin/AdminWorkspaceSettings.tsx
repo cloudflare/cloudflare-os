@@ -1,0 +1,560 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Checkbox } from '@cloudflare/kumo'
+import { RefreshCwIcon } from '@/components/icons'
+import {
+  ADMIN_ACCESS_ERROR_CODES,
+  ADMIN_GRANT_ERROR_CODES,
+  getAdminAccessErrorCode,
+  getAdminGrantErrorCode,
+  type AdminContentRequest,
+  type AdminWorkspaceRecord,
+} from '@gadgets/workshop-shared/api'
+import { CopyValueButton } from '@/blocks/CopyValueButton'
+import { Button, ListGroup, SettingsGroup, Tag, TextField } from '@gadgets/ui'
+import { useLoadMoreFocus } from '@/hooks/useLoadMoreFocus'
+import { useApi } from '@/rpc/ApiContext'
+import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
+import { messageOf } from '../useAttempt'
+import type { AdminCapability } from './AdminContext'
+import { AdminSettingsStatus } from './AdminSettingsStatus'
+import { RequestDecision, type DecisionOutcome } from './audit/RequestDecision'
+import { useAdminSettings } from './useAdminSettings'
+import { TransferDialog, type TransferAsked } from './workspaces/TransferDialog'
+import { useTransferOutcomes } from './workspaces/TransferOutcomesContext'
+import {
+  findWorkspace, handoffLink, ineligibleOf, movedTo, requestsOf, resultOf, retireMoved, sameOwner, transferDecided, workspaceQuery,
+  type TransferResult, type WorkspaceFilter,
+} from './workspaces/transferRequests'
+
+const TIME = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' })
+
+const LOST_REPLY = 'Not confirmed: the reply never came, so it may have gone through. Check this workspace here or in the Audit part before trying again.'
+
+// What is said above the list of the last thing done, as there are no toasts.
+type Said = { text: string; failed: boolean }
+
+// What a batch of results comes to, in a line.
+const sayResults = (results: TransferResult[], owned: boolean): Said => {
+  const failed = results.filter((result) => result.failed).length
+  if (results.length === 1) {
+    const [{ workspace, text }] = results as [TransferResult]
+    const title = workspace.title || 'Untitled'
+    return { text: `${failed ? `Transfer of ${title} needs attention` : owned ? `Transferred ${title}` : `Asked to transfer ${title}`}: ${text}`, failed: failed > 0 }
+  }
+  return {
+    text: failed
+      ? `${failed} of ${results.length} transfers need attention. Each workspace’s result is listed below.`
+      : `${owned ? 'Transferred' : 'Asked to transfer'} ${results.length} workspaces. Each workspace’s result is listed below.`,
+    failed: failed > 0,
+  }
+}
+
+type WorkspacePartsProps = {
+  admin: AdminCapability
+  /** Whether the signed-in admin is a super admin; undefined from a backend that does not say. */
+  superAdmin: boolean | undefined
+}
+
+const WorkspaceParts = ({ admin, superAdmin }: WorkspacePartsProps) => {
+  const { user } = useApi()
+  const notice = useConnectionNotice()
+  const [outcomes, setOutcomes] = useTransferOutcomes()
+  const { results, moved, inFlight, settled } = outcomes
+  const [draft, setDraft] = useState<WorkspaceFilter>({ owner: '', query: '' })
+  const [filter, setFilter] = useState<WorkspaceFilter>(draft)
+  // Bumped to list again, from the first page (Refresh, and after a transfer or a decision).
+  const [loads, setLoads] = useState(0)
+  const [workspaces, setWorkspaces] = useState<AdminWorkspaceRecord[]>()
+  const [nextCursor, setNextCursor] = useState<string>()
+  const [failed, setFailed] = useState<string>()
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [moreProblem, setMoreProblem] = useState<string>()
+  // Every request the deployment still keeps, pending or resolved within the last day: those to
+  // transfer a workspace and those to read one's content, since either holds up another.
+  const [requests, setRequests] = useState<AdminContentRequest[]>([])
+  // The requests could not be listed, so none waiting is shown and no row says one waits.
+  const [requestsFailed, setRequestsFailed] = useState<string>()
+  // Whether the requests, and the directory, have answered for the listing in force: until both
+  // have, no row is known to be free to transfer, and the rows a reload keeps are the last one's.
+  const [requestsReady, setRequestsReady] = useState(false)
+  const [listed, setListed] = useState(false)
+  // The workspaces the open dialog asks about that the listing in force leaves out, as a reload
+  // to its first page does one from a later page, each as the directory has it by id: null where
+  // it has none, and absent until it has answered.
+  const [lookedUp, setLookedUp] = useState<Record<string, AdminWorkspaceRecord | null>>({})
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set())
+  // The workspaces the open dialog asks about: those selected, or the one whose row asked.
+  const [asking, setAsking] = useState<AdminWorkspaceRecord[]>()
+  const [hint, setHint] = useState(false)
+  // What waits on the workspaces the open dialog asks about changed as it was submitted.
+  const [changed, setChanged] = useState(false)
+  const [said, setSaid] = useState<Said>()
+  const list = useRef<HTMLDivElement>(null)
+  // The listing in force, which a page asked for under an earlier one must not be added to.
+  const listing = useRef(0)
+  // Set as something whose card held the focus goes: the list takes it.
+  const refocus = useRef(false)
+  const pressedLoadMore = useLoadMoreFocus(list, '[data-workspace-id]', loadingMore)
+
+  useEffect(() => {
+    let stale = false
+    const current = ++listing.current
+    setFailed(undefined)
+    setRequestsReady(false)
+    setListed(false)
+    setLookedUp({})
+    // A page still on its way belongs to the listing this one replaces, and is dropped, and so
+    // is the cursor, which pages that listing: no more is offered until this one's first page.
+    setLoadingMore(false)
+    setNextCursor(undefined)
+    admin.listWorkspaces(workspaceQuery(filter)).then(
+      (page) => {
+        if (stale) return
+        setWorkspaces(page.workspaces)
+        setNextCursor(page.nextCursor)
+        setListed(true)
+        setOutcomes((held) => retireMoved(held, page.workspaces))
+        const lookUp = (id: string) => findWorkspace((query) => admin.listWorkspaces(query), id)
+        // A workspace the open dialog asks about that this page leaves out is asked for by id:
+        // it may only be on a later page, as it was.
+        for (const { id } of asking ?? []) {
+          if (page.workspaces.some((workspace) => workspace.id === id)) continue
+          lookUp(id).then(
+            (found) => {
+              if (!stale) setLookedUp((held) => ({ ...held, [id]: found ?? null }))
+            },
+            () => {
+              if (!stale) setLookedUp((held) => ({ ...held, [id]: null }))
+            },
+          )
+        }
+        // One the filter leaves out is asked for by id too: under its new owner it may never be
+        // listed here, and would keep its guard for a later transfer back to find.
+        for (const id of Object.keys(moved)) {
+          if (page.workspaces.some((workspace) => workspace.id === id)) continue
+          lookUp(id).then(
+            (found) => {
+              if (!stale && found) setOutcomes((held) => retireMoved(held, [found]))
+            },
+            () => {},
+          )
+        }
+      },
+      (error) => {
+        if (!stale) setFailed(messageOf(error))
+      },
+    )
+    // The workspaces show without the requests: a failure to list those is said above them.
+    admin.listContentAccessRequests().then(
+      (answered) => {
+        if (stale) return
+        setRequests(answered)
+        setRequestsFailed(undefined)
+        setRequestsReady(true)
+      },
+      (error) => {
+        if (stale) return
+        // Nothing can be transferred until it succeeds: a workspace held for someone would
+        // otherwise be given to another unseen.
+        setRequests([])
+        setRequestsFailed(messageOf(error))
+      },
+    )
+    return () => {
+      stale = true
+      // Unless a newer listing began meanwhile, none is in force until the next begins.
+      if (listing.current === current) listing.current++
+    }
+    // What the dialog asks about and what is guarded are read as they are when a listing begins.
+  }, [admin, filter, loads, settled])
+
+  // A card that held the focus has gone: the list takes it, rather than the page.
+  useEffect(() => {
+    if (!refocus.current) return
+    refocus.current = false
+    if (document.activeElement === null || document.activeElement === document.body) list.current?.focus()
+  })
+
+  // Lists again from the first page. The rows stay while it loads.
+  const reload = () => {
+    setSelectedIds(new Set())
+    setLoads((count) => count + 1)
+  }
+
+  const loadMore = async () => {
+    if (nextCursor === undefined || notice?.blocked()) return
+    const current = listing.current
+    setLoadingMore(true)
+    setMoreProblem(undefined)
+    try {
+      const page = await admin.listWorkspaces(workspaceQuery(filter, nextCursor))
+      // A search or a reload began meanwhile: this page belongs to the listing it replaced.
+      if (listing.current !== current) return
+      setWorkspaces((held) => [...held ?? [], ...page.workspaces])
+      setOutcomes((held) => retireMoved(held, page.workspaces))
+      setNextCursor(page.nextCursor)
+    } catch (error) {
+      if (listing.current === current) setMoreProblem(`Couldn’t load more workspaces: ${messageOf(error)}`)
+    } finally {
+      // Unless a newer listing began, whose own paging this would cut short.
+      if (listing.current === current) setLoadingMore(false)
+    }
+  }
+
+  const shown = workspaces ?? []
+  const ready = requestsReady && listed && inFlight === 0
+  // A workspace with a request waiting can't be put in a transfer; one held for a new owner can.
+  const blocked = (workspace: AdminWorkspaceRecord) => !ready ||
+    requestsOf(workspace, requests).waiting !== undefined || movedTo(moved, workspace) !== undefined
+  const selectable = shown.filter((workspace) => !blocked(workspace))
+  const selected = selectable.filter((workspace) => selectedIds.has(workspace.id))
+  const pending = requests.filter((request) => request.transfer !== undefined && request.state === 'pending')
+  // `workspace` as the directory has it now: its row in the listing, or what asking for it by
+  // id found where the listing leaves it out; null where it has none, undefined until it answers.
+  const rowOf = ({ id }: AdminWorkspaceRecord) => shown.find((row) => row.id === id) ?? lookedUp[id]
+
+  const toggle = (id: string, checked: boolean) => {
+    setHint(false)
+    setSelectedIds((ids) => {
+      const next = new Set(ids)
+      if (checked) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
+
+  const search = (event: FormEvent) => {
+    event.preventDefault()
+    if (notice?.blocked()) return
+    // The rows shown answer the filter being replaced, so nothing can be selected, transferred
+    // or paged from them while the new one's first page is on its way.
+    setSelectedIds(new Set())
+    setWorkspaces(undefined)
+    setFilter({ owner: draft.owner.trim(), query: draft.query.trim() })
+  }
+
+  // Asks for each workspace's transfer, one request apiece, and keeps what came of each. Resolves
+  // with what is wrong with the new owner when that stopped the first, and so every one of them.
+  const requestTransfers = async (chosen: AdminWorkspaceRecord[], { newOwner, keepPreviousOwner, reason }: TransferAsked): Promise<string | undefined> => {
+    if (notice?.blocked()) return undefined
+    // What waits on the chosen workspaces is read again first: an approval made elsewhere since
+    // the list loaded may hold one for someone this would replace, unseen. Where it differs from
+    // what the dialog showed, the dialog shows it as it is now, to be asked for again.
+    const waits = (from: AdminContentRequest[]) => JSON.stringify(chosen.map((workspace) => {
+      const { waiting, held, unconfirmed } = requestsOf(workspace, from)
+      return [waiting?.id, held?.id, unconfirmed?.id]
+    }))
+    const current = listing.current
+    let latest: AdminContentRequest[]
+    try {
+      latest = await admin.listContentAccessRequests()
+    } catch (error) {
+      if (listing.current !== current) return undefined
+      setRequests([])
+      setRequestsFailed(messageOf(error))
+      setRequestsReady(false)
+      return undefined
+    }
+    // The part listed again while this was read, or was left: what the dialog shows now is newer
+    // than what this compared, so nothing is sent, and the dialog is the admin's to read again.
+    if (listing.current !== current || waits(latest) !== waits(requests)) {
+      if (listing.current === current) setRequests(latest)
+      setChanged(true)
+      return undefined
+    }
+    setChanged(false)
+    const came: (TransferResult & { owned: boolean })[] = []
+    setOutcomes((held) => ({ ...held, inFlight: chosen.length }))
+    for (const workspace of chosen) {
+      try {
+        // Naming the owner the dialog showed: one that changed hands meanwhile is refused.
+        const request = await admin.requestOwnershipTransfer(workspace.id, newOwner, keepPreviousOwner, reason, workspace.owner.id)
+        came.push(resultOf(workspace, request, window.location.origin))
+      } catch (error) {
+        const code = getAdminGrantErrorCode(error) ?? getAdminAccessErrorCode(error)
+        if (code === ADMIN_GRANT_ERROR_CODES.newOwnerNotFound && came.length === 0) {
+          // Nothing was asked for, so nothing is under way: the dialog stays, to name another.
+          setOutcomes((held) => ({ ...held, inFlight: 0 }))
+          return messageOf(error)
+        }
+        // A refusal the server names changed nothing. Anything else is a reply that never came:
+        // the server goes on with a request it took, so the transfer may have gone through.
+        came.push({ workspace, failed: true, owned: false, text: code === undefined ? LOST_REPLY : `Not transferred: ${messageOf(error)}` })
+        // Only a refusal that is about this workspace leaves the rest worth asking for.
+        if (code !== ADMIN_GRANT_ERROR_CODES.requestPending && code !== ADMIN_GRANT_ERROR_CODES.alreadyOwner &&
+            code !== ADMIN_GRANT_ERROR_CODES.workspaceChanged && code !== ADMIN_GRANT_ERROR_CODES.workspaceUnlisted &&
+            code !== ADMIN_ACCESS_ERROR_CODES.workspaceNotFound) {
+          break
+        }
+      }
+    }
+    for (const workspace of chosen.slice(came.length)) came.push({ workspace, failed: true, owned: false, text: 'Not attempted.' })
+    setAsking(undefined)
+    setSelectedIds(new Set())
+    refocus.current = true
+    setSaid(sayResults(came, came.every((result) => result.owned)))
+    // Its settling is what lists the workspaces again, here or in whichever part shows by then.
+    setOutcomes((held) => ({
+      results: came.map(({ workspace, text, failed: needsAttention }) => ({ workspace, text, failed: needsAttention })),
+      inFlight: 0,
+      settled: held.settled + 1,
+      moved: {
+        ...held.moved,
+        ...Object.fromEntries(came.filter((result) => result.owned).map(({ workspace }) => [workspace.id, { from: workspace.owner.id, to: newOwner }])),
+      },
+    }))
+    return undefined
+  }
+
+  const decided = (request: AdminContentRequest, { text, failed: notDone, approved }: DecisionOutcome) => {
+    refocus.current = true
+    setSaid({ text, failed: notDone })
+    setSelectedIds(new Set())
+    // The owner it left is the request's: the directory's row may be older or newer than the
+    // queue, and gives that owner's whole id only where it is theirs.
+    const listedOwner = shown.find((workspace) => workspace.id === request.workspaceId)?.owner.id
+    const from = listedOwner !== undefined && sameOwner(request.workspaceOwner, listedOwner) ? listedOwner : undefined
+    setOutcomes((held) => transferDecided(held, approved, from))
+  }
+
+  const heldFor = (workspaceId: string) => {
+    const workspace = shown.find(({ id }) => id === workspaceId)
+    return workspace && requestsOf(workspace, requests).held?.transfer?.newOwner
+  }
+
+  return (
+    <>
+      {/* Mounted before anything is done, so the first outcome is announced as it lands. */}
+      <p role="status" className={said && !said.failed ? 'px-5 text-base text-kumo-subtle wrap-anywhere' : 'sr-only'}>{said && !said.failed ? said.text : ''}</p>
+      {said?.failed && <p role="alert" className="px-5 text-base text-kumo-danger wrap-anywhere">{said.text}</p>}
+
+      {results !== null && (
+        <SettingsGroup
+          title="Last transfer"
+          action={(
+            <Button
+              onClick={() => {
+                refocus.current = true
+                setOutcomes((held) => ({ ...held, results: null }))
+              }}
+            >
+              Dismiss
+            </Button>
+          )}
+          plain
+        >
+          <ul className="flex flex-col gap-3 px-5">
+            {results.map(({ workspace, text, failed: needsAttention }) => (
+              <li key={workspace.id} className="flex flex-col">
+                <span className="text-base text-kumo-default wrap-anywhere">{workspace.title || 'Untitled'}</span>
+                <span className="font-mono text-xs text-kumo-subtle wrap-anywhere">{workspace.id}</span>
+                <span className={`text-sm wrap-anywhere ${needsAttention ? 'text-kumo-danger' : 'text-kumo-subtle'}`}>{text}</span>
+              </li>
+            ))}
+          </ul>
+        </SettingsGroup>
+      )}
+
+      {inFlight > 0 && asking === undefined && (
+        <p role="status" className="px-5 text-base text-kumo-subtle">
+          Asking to transfer {inFlight} {inFlight === 1 ? 'workspace' : 'workspaces'}. No other can be asked for until each has answered; what came of them
+          shows here then.
+        </p>
+      )}
+
+      {requestsFailed !== undefined && (
+        <p role="alert" className="flex flex-wrap items-center gap-3 px-5 text-base text-kumo-danger">
+          Couldn’t load which transfers are waiting, so none can be approved, denied or asked for here until it loads: {requestsFailed}
+          <Button
+            variant="ghost"
+            onClick={() => {
+              refocus.current = true
+              reload()
+            }}
+          >
+            Try again
+          </Button>
+        </p>
+      )}
+
+      {pending.length > 0 && (
+        <SettingsGroup title="Transfers waiting for approval" plain>
+          <ul className="flex flex-col gap-3 px-5">
+            {pending.map((request) => (
+              <li key={request.id} className="flex flex-col gap-2 rounded-(--surface-radius) bg-kumo-tint p-4">
+                <p className="text-base font-medium text-kumo-default wrap-anywhere">
+                  {request.workspaceTitle || 'Untitled'}: {request.workspaceOwner} to {request.transfer?.newOwner}
+                </p>
+                <p className="font-mono text-xs text-kumo-subtle wrap-anywhere">{request.workspaceId}</p>
+                <p className="text-sm text-kumo-subtle wrap-anywhere">
+                  {request.transfer?.keepPreviousOwner ? 'The previous owner is to stay as a collaborator who can edit.' : 'The previous owner is to lose access.'}{' '}
+                  Requested by {request.requestedBy}: {request.reason}
+                </p>
+                <RequestDecision
+                  admin={admin}
+                  request={request}
+                  userId={user.id}
+                  // A transfer is bounded by the write switch, not the level.
+                  approvable
+                  superAdmin={superAdmin}
+                  replaces={heldFor(request.workspaceId)}
+                  onDecided={(outcome) => decided(request, outcome)}
+                />
+              </li>
+            ))}
+          </ul>
+        </SettingsGroup>
+      )}
+
+      <SettingsGroup
+        title="Workspaces"
+        description="The workspaces the deployment’s directory lists, by owner: their titles and owners, never their content. An older workspace is listed once someone has opened it again, so a search that finds none does not show an owner has none. Transferring one gives it a new owner, once a super admin asks for it or approves it."
+        action={<Button icon={RefreshCwIcon} disabled={!listed && failed === undefined} onClick={() => { if (!notice?.blocked()) reload() }}>Refresh</Button>}
+        plain
+      >
+        <form role="search" aria-label="Filter workspaces" onSubmit={search} className="grid grid-cols-1 items-end gap-2 px-5 sm:grid-cols-[1fr_1fr_auto]">
+          <TextField label="Owner" placeholder="name@company.com" autoComplete="off" spellCheck={false} value={draft.owner} onValueChange={(owner) => setDraft({ ...draft, owner })} />
+          <TextField label="Search" placeholder="Launch tracker" value={draft.query} onValueChange={(query) => setDraft({ ...draft, query })} />
+          <Button type="submit">Search</Button>
+        </form>
+        <div className="flex min-h-9 flex-wrap items-center justify-between gap-3 px-5">
+          <p aria-live="polite" className="text-sm text-kumo-subtle">
+            {workspaces === undefined
+              ? failed === undefined ? 'Loading…' : ''
+              : selected.length === 0
+                ? `${shown.length}${nextCursor === undefined ? '' : '+'} ${shown.length === 1 ? 'workspace' : 'workspaces'}`
+                : `${selected.length} of ${shown.length} selected`}
+          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            {hint && <p role="alert" className="text-sm text-kumo-danger">Select the workspaces to transfer first.</p>}
+            {selectable.length > 0 && (
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setHint(false)
+                  setSelectedIds(selected.length === selectable.length ? new Set() : new Set(selectable.map(({ id }) => id)))
+                }}
+              >
+                {selected.length === selectable.length ? 'Select none' : 'Select all'}
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              disabled={!ready || failed !== undefined}
+              onClick={() => {
+                if (notice?.blocked()) return
+                if (selected.length === 0) setHint(true)
+                else setAsking(selected)
+              }}
+            >
+              {selected.length === 0 ? 'Transfer ownership' : `Transfer ${selected.length} selected`}
+            </Button>
+          </div>
+        </div>
+        <div ref={list} tabIndex={-1} aria-label="Workspaces" aria-busy={!listed && failed === undefined} className="flex flex-col gap-3 outline-none">
+          {workspaces === undefined && failed === undefined && <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading the workspaces…</p>}
+          {failed !== undefined && (
+            <p role="alert" className="flex flex-wrap items-center gap-3 px-5 text-base text-kumo-danger">
+              Couldn’t load the workspaces: {failed}
+              <Button variant="ghost" onClick={reload}>Try again</Button>
+            </p>
+          )}
+          {workspaces !== undefined && failed === undefined && shown.length === 0 && (
+            <p className="px-5 text-base text-kumo-subtle">
+              {filter.owner || filter.query ? 'The directory lists no workspace that matches. One not opened in a long time may be missing.' : 'The directory lists no workspaces yet.'}
+            </p>
+          )}
+          {workspaces !== undefined && failed === undefined && shown.length > 0 && (
+            <div className={listed ? undefined : 'opacity-60'}>
+              <ListGroup label="Workspaces">
+                {shown.map((workspace) => {
+                  const { waiting, held, unconfirmed } = requestsOf(workspace, requests)
+                  const gone = movedTo(moved, workspace)
+                  const unavailable = blocked(workspace)
+                  const title = workspace.title || 'Untitled'
+                  return (
+                    <div key={workspace.id} data-workspace-id={workspace.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5">
+                      <Checkbox
+                        aria-label={`Select ${title}`}
+                        checked={selectedIds.has(workspace.id) && !unavailable}
+                        disabled={unavailable}
+                        onCheckedChange={(checked) => toggle(workspace.id, checked === true)}
+                      />
+                      <div className="flex min-w-0 flex-1 basis-64 flex-col">
+                        <span className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-base text-kumo-default wrap-anywhere">{title}</span>
+                          {waiting && <Tag>{waiting.transfer ? 'Transfer pending' : 'Content request pending'}</Tag>}
+                          {held && <Tag>Waiting for {held.transfer?.newOwner} to open it</Tag>}
+                          {unconfirmed && <Tag>Last transfer not confirmed</Tag>}
+                          {gone !== undefined && <Tag>Transferred to {gone}</Tag>}
+                        </span>
+                        <span className="font-mono text-xs text-kumo-subtle wrap-anywhere">{workspace.id}</span>
+                        <span className="text-sm text-kumo-subtle wrap-anywhere">
+                          {workspace.owner.name}{workspace.owner.name !== workspace.owner.id && ` (${workspace.owner.id})`}
+                          {' · '}
+                          {workspace.lastActive ? <>Last active <time dateTime={workspace.lastActive.toISOString()}>{TIME.format(workspace.lastActive)}</time></> : 'Not active yet'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {/* Its new owner does not list it until it is theirs, and the admin may not
+                            either: its address, with no share key, is the way to it. Offered too
+                            where the last approval is not confirmed: a transfer may be held all the
+                            same, and the address is the same whoever it is held for. */}
+                        {(held ?? unconfirmed) && <CopyValueButton value={handoffLink(workspace.id, window.location.origin)} name={`Copy the handoff link for ${title}`} />}
+                        {!unavailable && <Button aria-label={`Transfer ${title}`} onClick={() => { if (!notice?.blocked()) setAsking([workspace]) }}>Transfer</Button>}
+                      </div>
+                    </div>
+                  )
+                })}
+              </ListGroup>
+            </div>
+          )}
+          {moreProblem && <p role="alert" className="px-5 text-sm text-kumo-danger">{moreProblem}</p>}
+          {workspaces !== undefined && nextCursor !== undefined && failed === undefined && (
+            <div className="px-5"><Button disabled={loadingMore || !listed} onClick={() => { pressedLoadMore(); void loadMore() }}>{loadingMore ? 'Loading…' : 'Load more'}</Button></div>
+          )}
+        </div>
+      </SettingsGroup>
+
+      {asking !== undefined && (
+        <TransferDialog
+          workspaces={asking}
+          heldFor={Object.fromEntries(asking.flatMap((workspace): [string, string | null][] => {
+            const { held, unconfirmed } = requestsOf(workspace, requests)
+            const recipient = held?.transfer?.newOwner
+            return recipient !== undefined ? [[workspace.id, recipient]] : unconfirmed ? [[workspace.id, null]] : []
+          }))}
+          ineligible={listed ? ineligibleOf(asking, requests, moved, rowOf) : ineligibleOf(asking, requests, moved, () => undefined)}
+          // Not known either while one the listing leaves out is being asked for by id.
+          hold={!requestsReady || !listed || asking.some((workspace) => rowOf(workspace) === undefined) ? 'unknown' : changed ? 'changed' : undefined}
+          superAdmin={superAdmin}
+          onCancel={() => {
+            setAsking(undefined)
+            setChanged(false)
+          }}
+          onRequest={(asked) => requestTransfers(asking, asked)}
+        />
+      )}
+    </>
+  )
+}
+
+/**
+ * The deployment's workspaces, found by owner or by id and title, the way to give some of them a
+ * new owner, and the transfers that wait for a super admin. Main's Workspaces tab. Listing
+ * workspaces shows their titles and owners, as the deployment's directory holds them, and nothing
+ * of their content. What it remembers of the transfers asked for is the settings page's for the
+ * visit (`useTransferOutcomes`), so a transfer goes on, and is shown going on, across the parts.
+ */
+export const AdminWorkspaceSettings = () => {
+  const { admin, state } = useAdminSettings()
+  return (
+    <AdminSettingsStatus state={state}>
+      {(view) => {
+        // Between connections, until the new one's capability is there.
+        if (!admin) return <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading…</p>
+        return <WorkspaceParts admin={admin} superAdmin={view.superAdmin} />
+      }}
+    </AdminSettingsStatus>
+  )
+}

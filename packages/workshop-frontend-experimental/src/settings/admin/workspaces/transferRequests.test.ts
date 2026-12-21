@@ -1,0 +1,170 @@
+import { describe, expect, it } from 'vitest'
+import type { AdminContentRequest, AdminWorkspaceQuery, AdminWorkspaceRecord } from '@gadgets/workshop-shared/api'
+import {
+  findWorkspace, handoffLink, ineligibleOf, movedTo, NO_TRANSFER_OUTCOMES, requestsOf, resultOf, retireMoved, sameOwner, transferDecided,
+  transferOutcomeText, workspaceQuery,
+} from './transferRequests'
+
+const ORIGIN = 'https://os.example.test'
+const OWNER = { id: 'owner@example.test', name: 'Owen' }
+
+const workspace = (id: string, patch: Partial<AdminWorkspaceRecord> = {}): AdminWorkspaceRecord => ({ id, title: `Workspace ${id}`, owner: OWNER, ...patch })
+const LAUNCH = workspace('ws-launch')
+
+const request = (patch: Partial<AdminContentRequest> = {}): AdminContentRequest => ({
+  id: 'request-1',
+  workspaceId: LAUNCH.id,
+  workspaceTitle: LAUNCH.title,
+  workspaceOwner: OWNER.id,
+  transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true },
+  reason: 'Its owner moved teams',
+  requestedBy: 'carol@example.test',
+  via: 'api',
+  requestedAt: new Date('2026-10-21T11:45:00Z'),
+  expiresAt: new Date('2026-10-22T11:45:00Z'),
+  state: 'pending',
+  ...patch,
+})
+const held = (newOwner: string, patch: Partial<AdminContentRequest> = {}) =>
+  request({ id: `held-${newOwner}`, state: 'approved', transfer: { newOwner, keepPreviousOwner: true, completed: false }, ...patch })
+
+describe('workspaceQuery', () => {
+  it('names only what the filter narrows by', () => {
+    expect(workspaceQuery({ owner: '', query: '' })).toEqual({ limit: 50 })
+    expect(workspaceQuery({ owner: 'a@example.test', query: 'plan' }, 'next')).toEqual({ owner: 'a@example.test', query: 'plan', cursor: 'next', limit: 50 })
+  })
+})
+
+describe('sameOwner', () => {
+  it('matches an id a request kept only in part with the directory’s whole one', () => {
+    const long = `${'o'.repeat(300)}@example.test`
+    expect(sameOwner(`${long.slice(0, 234)}…#0123456789abcdef0123`, long)).toBe(true)
+    expect(sameOwner(`${'x'.repeat(234)}…#0123456789abcdef0123`, long)).toBe(false)
+    expect(sameOwner(OWNER.id, OWNER.id)).toBe(true)
+    expect(sameOwner('other@example.test', OWNER.id)).toBe(false)
+  })
+})
+
+describe('requestsOf', () => {
+  it('says a pending request, of either kind, waits on the workspace', () => {
+    expect(requestsOf(LAUNCH, [request()]).waiting?.id).toBe('request-1')
+    expect(requestsOf(LAUNCH, [request({ transfer: undefined })]).waiting?.id).toBe('request-1')
+    expect(requestsOf(workspace('ws-other'), [request()])).toEqual({})
+  })
+
+  it('says an approval the workspace has not answered still waits', () => {
+    expect(requestsOf(LAUNCH, [request({ state: 'approved' })]).waiting?.id).toBe('request-1')
+  })
+
+  it('names who the workspace is held for by the approval made last, not the request', () => {
+    const under = requestsOf(LAUNCH, [
+      held('bob@example.test', { requestedAt: new Date('2026-10-21T10:00:00Z'), resolvedAt: new Date('2026-10-21T10:05:00Z') }),
+      held('alice@example.test', { requestedAt: new Date('2026-10-21T10:01:00Z'), resolvedAt: new Date('2026-10-21T10:02:00Z') }),
+    ])
+    expect(under.held?.transfer?.newOwner).toBe('bob@example.test')
+  })
+
+  it('still shows a transfer as held after a later request was denied', () => {
+    const under = requestsOf(LAUNCH, [held('alice@example.test'), request({ id: 'later', state: 'denied', requestedAt: new Date('2026-10-21T12:00:00Z') })])
+    expect(under.held?.transfer?.newOwner).toBe('alice@example.test')
+  })
+
+  it('names no recipient once a later approval failed, which may have replaced it', () => {
+    const under = requestsOf(LAUNCH, [
+      held('alice@example.test', { resolvedAt: new Date('2026-10-21T09:00:00Z') }),
+      request({ id: 'later', state: 'failed', resolvedAt: new Date('2026-10-21T10:00:00Z'), transfer: { newOwner: 'bob@example.test', keepPreviousOwner: true } }),
+    ])
+    expect(under.held).toBeUndefined()
+    expect(under.unconfirmed?.id).toBe('later')
+  })
+
+  it('shows nothing held once the workspace has left the owner it was held for, or changed hands', () => {
+    expect(requestsOf(workspace(LAUNCH.id, { owner: { id: 'erin@example.test', name: 'Erin' } }), [held('alice@example.test')])).toEqual({})
+    expect(requestsOf(LAUNCH, [request({ state: 'approved', transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true, completed: true } })])).toEqual({})
+  })
+})
+
+describe('the guard on a workspace that changed hands', () => {
+  const approved = request({ state: 'approved', transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true, completed: true } })
+
+  it('is set by an approval that completed, and counts every decision as settled', () => {
+    const after = transferDecided(NO_TRANSFER_OUTCOMES, approved)
+    expect(after).toMatchObject({ settled: 1, moved: { [LAUNCH.id]: { from: OWNER.id, to: 'alice@example.test' } } })
+    expect(movedTo(after.moved, LAUNCH)).toBe('alice@example.test')
+    expect(transferDecided(NO_TRANSFER_OUTCOMES)).toMatchObject({ settled: 1, moved: {} })
+    expect(transferDecided(NO_TRANSFER_OUTCOMES, held('alice@example.test'))).toMatchObject({ settled: 1, moved: {} })
+  })
+
+  it('takes the owner it left from the caller where the directory has their whole id', () => {
+    expect(transferDecided(NO_TRANSFER_OUTCOMES, approved, 'whole-id').moved[LAUNCH.id]).toEqual({ from: 'whole-id', to: 'alice@example.test' })
+  })
+
+  it('goes once the directory lists the workspace under another owner, and stays while it does not', () => {
+    const guarded = transferDecided(NO_TRANSFER_OUTCOMES, approved)
+    expect(retireMoved(guarded, [LAUNCH])).toBe(guarded)
+    const caughtUp = retireMoved(guarded, [workspace(LAUNCH.id, { owner: { id: 'alice@example.test', name: 'Alice' } })])
+    expect(caughtUp.moved).toEqual({})
+    // Given back to its first owner later, it is not held as if the directory lagged.
+    expect(movedTo(caughtUp.moved, LAUNCH)).toBeUndefined()
+  })
+})
+
+describe('what came of a transfer', () => {
+  it('gives the workspace’s address with a transfer held for its new owner', () => {
+    expect(handoffLink('ws-launch', ORIGIN)).toBe('https://os.example.test/workspace/ws-launch')
+    expect(transferOutcomeText(held('alice@example.test'), ORIGIN)).toContain('send them its link: https://os.example.test/workspace/ws-launch')
+    expect(transferOutcomeText(request(), ORIGIN)).toBeUndefined()
+  })
+
+  it('says each state a request came back in', () => {
+    const text = (patch: Partial<AdminContentRequest>) => resultOf(LAUNCH, request(patch), ORIGIN)
+    expect(text({})).toMatchObject({ text: 'Submitted for a super admin to approve.', failed: false, owned: false })
+    expect(text({ state: 'denied' })).toMatchObject({ failed: true })
+    expect(text({ state: 'expired', error: 'Its requester is no longer a deployment admin.' }).text).toContain('no longer a deployment admin')
+    expect(text({ state: 'failed', error: 'The workspace refused it.' })).toMatchObject({ text: 'Not confirmed: The workspace refused it.', failed: true })
+    expect(text({ state: 'approved', transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true, completed: true } }))
+      .toMatchObject({ text: 'alice@example.test now owns it.', failed: false, owned: true })
+    expect(text({ state: 'approved' })).toMatchObject({ text: 'Approved. The workspace has not answered yet.', owned: false })
+  })
+})
+
+describe('findWorkspace', () => {
+  it('follows the pages to the exact id, past others the search matches first', async () => {
+    const asked: AdminWorkspaceQuery[] = []
+    const found = await findWorkspace(async (query) => {
+      asked.push(query)
+      return query.cursor === undefined ? { workspaces: [workspace('ws-a', { title: 'Copy of ws-launch' })], nextCursor: 'next' } : { workspaces: [LAUNCH] }
+    }, LAUNCH.id)
+    expect(found).toBe(LAUNCH)
+    expect(asked).toEqual([{ query: LAUNCH.id, limit: 50 }, { query: LAUNCH.id, cursor: 'next', limit: 50 }])
+  })
+
+  it('stops once the id is passed, or the pages end', async () => {
+    expect(await findWorkspace(async () => ({ workspaces: [workspace('ws-z')], nextCursor: 'next' }), LAUNCH.id)).toBeUndefined()
+    expect(await findWorkspace(async () => ({ workspaces: [] }), LAUNCH.id)).toBeUndefined()
+  })
+})
+
+describe('ineligibleOf', () => {
+  const STANDUP = workspace('ws-standup')
+  const asking = [LAUNCH, STANDUP]
+  const listedAsIs = (asked: AdminWorkspaceRecord) => asked
+
+  it('finds none while nothing waits and the directory lists each as it was', () => {
+    expect(ineligibleOf(asking, [], {}, listedAsIs).size).toBe(0)
+    // One held for a new owner can be transferred: the new transfer replaces it.
+    expect(ineligibleOf(asking, [held('alice@example.test')], {}, listedAsIs).size).toBe(0)
+  })
+
+  it('finds one a request came to wait on, or that changed hands here', () => {
+    expect([...ineligibleOf(asking, [request()], {}, listedAsIs)]).toEqual([LAUNCH.id])
+    expect([...ineligibleOf(asking, [], { [STANDUP.id]: { from: OWNER.id, to: 'alice@example.test' } }, listedAsIs)]).toEqual([STANDUP.id])
+  })
+
+  it('finds one the directory now has under another owner, or not at all, and none it has not answered for', () => {
+    const elsewhere = workspace(STANDUP.id, { owner: { id: 'erin@example.test', name: 'Erin' } })
+    expect([...ineligibleOf(asking, [], {}, (asked) => (asked.id === STANDUP.id ? elsewhere : asked))]).toEqual([STANDUP.id])
+    expect([...ineligibleOf(asking, [], {}, (asked) => (asked.id === STANDUP.id ? null : asked))]).toEqual([STANDUP.id])
+    expect(ineligibleOf(asking, [], {}, (asked) => (asked.id === STANDUP.id ? undefined : asked)).size).toBe(0)
+  })
+})

@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { useApi, type ApiSession } from '@/rpc/ApiContext'
+import { TransferOutcomesProvider } from './workspaces/TransferOutcomesContext'
 
 /**
  * The deployment's admin capability: the promise of `getAdminApi()`, not what that resolves to,
@@ -34,13 +35,14 @@ export const AdminProvider = ({ enabled, children }: { enabled: boolean; childre
   }, [api, reconnecting, enabled])
 
   // One asked for over the lost connection is not offered once the new one is up.
-  return <AdminContext value={enabled && held?.api === api ? held : null}>{children}</AdminContext>
+  // What is remembered of the transfers asked for lasts the visit, across connections too.
+  return <AdminContext value={enabled && held?.api === api ? held : null}><TransferOutcomesProvider>{children}</TransferOutcomesProvider></AdminContext>
 }
 
 /** A capability of its own for what is beneath, such as the gallery's, in place of the server's. */
 export const AdminCapabilityProvider = ({ admin, children }: { admin: AdminCapability; children: ReactNode }) => {
   const [held] = useState<Held>(() => ({ admin }))
-  return <AdminContext value={held}>{children}</AdminContext>
+  return <AdminContext value={held}><TransferOutcomesProvider>{children}</TransferOutcomesProvider></AdminContext>
 }
 
 /** The deployment's admin capability, or null while it is asked for. Only beneath an `AdminProvider`. */

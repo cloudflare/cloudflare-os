@@ -137,8 +137,8 @@ export type AuditLogProps = {
   /** Whether the signed-in admin is a super admin, who alone is offered Approve; undefined from a
    * backend older than super admins (see RequestDecision). */
   superAdmin: boolean | undefined
-  /** Called once a decision on a request has settled, to load what it changed again. */
-  onDecided: () => void
+  /** Called once a decision on a request has settled, with what came of it, to load what it changed again. */
+  onDecided: (outcome: DecisionOutcome) => void
   filter: AuditFilter
   onFilterChange: (filter: AuditFilter) => void
   /** Admins to offer to narrow the log to. */
@@ -231,7 +231,7 @@ export const AuditLog = ({ admin, userId, contentLevel, superAdmin, onDecided, f
   const decide = (said: DecisionOutcome) => {
     decided.current = true
     setOutcome(said)
-    onDecided()
+    onDecided(said)
   }
   useEffect(() => {
     if (!decided.current || busy || (listing && failed === undefined)) return
