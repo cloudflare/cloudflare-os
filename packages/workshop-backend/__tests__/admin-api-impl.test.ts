@@ -1102,7 +1102,7 @@ describe("AdminApiImpl content access requests", () => {
       "overseer.grantAdminContent", "admins.getByName", "admin.settleContentAccess",
     ]);
     const actor = { admin: ADMIN, sessionId: expect.any(String), via: "cli" };
-    expect(callsTo("admin", "claimContentAccess")[0].args).toStrictEqual([REQUEST_ID, actor, false]);
+    expect(callsTo("admin", "claimContentAccess")[0].args).toStrictEqual([REQUEST_ID, actor]);
     expect(callsTo("overseers", "get")[0].args).toEqual([request.workspaceId]);
     expect(callsTo("overseer", "grantAdminContent")[0].args).toStrictEqual([{
       requestId: REQUEST_ID, requestedBy: "other-admin@example.test", reason: REASON,

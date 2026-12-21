@@ -859,9 +859,21 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
    * any request, their own included. Not recorded: the workspace
    * records the approval before it stores the grant. Returns the request.
    *
-   * A transfer is bounded by ADMIN_WORKSPACE_WRITES in place of the level (`writesOff`).
+   * A transfer is bounded by ADMIN_WORKSPACE_WRITES in place of the level (`writesOff`), and is
+   * claimed through claimTransfer().
    */
-  claimContentAccess(id: string, actor: AdminGrantActor, transfer = false)
+  claimContentAccess(id: string, actor: AdminGrantActor): Promise<AdminContentRequest> {
+    return this.#claimRequest(id, actor, false);
+  }
+
+  /** As claimContentAccess(), for a transfer. A method of its own, as requestTransfer() is and
+   * for its reason: an object from before transfers would take a kind passed as an argument for
+   * nothing, and approve the content request `id` named. */
+  claimTransfer(id: string, actor: AdminGrantActor): Promise<AdminContentRequest> {
+    return this.#claimRequest(id, actor, true);
+  }
+
+  #claimRequest(id: string, actor: AdminGrantActor, transfer: boolean)
       : Promise<AdminContentRequest> {
     return this.#serializeContentRequests(async () => {
       requireAdmin(this.env, actor.admin);
@@ -925,7 +937,16 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
 
   /** Records that `actor` denied the pending request `id`, then stores it as denied. Refused
    * `requestNotPending` for a request that has left "pending", an overdue one included. */
-  denyContentAccess(id: string, actor: AdminGrantActor, transfer = false): Promise<void> {
+  denyContentAccess(id: string, actor: AdminGrantActor): Promise<void> {
+    return this.#denyRequest(id, actor, false);
+  }
+
+  /** As denyContentAccess(), for a transfer: a method of its own, as claimTransfer() is. */
+  denyTransfer(id: string, actor: AdminGrantActor): Promise<void> {
+    return this.#denyRequest(id, actor, true);
+  }
+
+  #denyRequest(id: string, actor: AdminGrantActor, transfer: boolean): Promise<void> {
     return this.#serializeContentRequests(async () => {
       requireAdmin(this.env, actor.admin);
       this.#sweepContentRequests();
@@ -2213,8 +2234,10 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     // A claim spends the request, so the claim and the grant it asks for both go on even if this
     // client hangs up: the session's Worker is otherwise free to drop work nobody is waiting for.
     // The caller hears of a refused claim, so waitUntil() is not also handed the rejection.
-    let settled = this.admin.claimContentAccess(requestId, this.#grantActor(), transfer)
-        .then(claimed => this.#grantContent(claimed));
+    let claim = transfer
+        ? this.admin.claimTransfer(requestId, this.#grantActor())
+        : this.admin.claimContentAccess(requestId, this.#grantActor());
+    let settled = claim.then(claimed => this.#grantContent(claimed));
     this.ctx.waitUntil(settled.catch(() => {}));
     return await settled;
   }
@@ -2312,7 +2335,7 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
 
   async denyOwnershipTransfer(requestId: string): Promise<void> {
     this.#requireAdmin();
-    await this.admin.denyContentAccess(requestId, this.#grantActor(), true);
+    await this.admin.denyTransfer(requestId, this.#grantActor());
   }
 
   /** Asks only for an admin, whatever the access level: ending a grant only takes access away.
