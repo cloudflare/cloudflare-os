@@ -467,10 +467,12 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
     // shows, which the directory may not list yet: none of the batch is sent, and the dialog
     // says which can no longer be transferred.
     const left = chosen.flatMap((workspace) => {
+      // The latest transfer the workspace answered is what counts: one held since may have
+      // brought it back to the owner shown, so an older completed one is then no reason.
       const last = latest
-        .filter((made) => made.workspaceId === workspace.id && made.state === 'approved' && made.transfer?.completed === true)
+        .filter((made) => made.workspaceId === workspace.id && made.state === 'approved' && made.transfer?.completed !== undefined)
         .toSorted((a, b) => (b.resolvedAt ?? b.requestedAt).getTime() - (a.resolvedAt ?? a.requestedAt).getTime())[0]
-      return last?.transfer && sameOwner(last.workspaceOwner, workspace.owner.id)
+      return last?.transfer?.completed && sameOwner(last.workspaceOwner, workspace.owner.id)
         ? [[workspace.id, { from: workspace.owner.id, to: last.transfer.newOwner }] as const] : []
     })
     if (left.length > 0) {

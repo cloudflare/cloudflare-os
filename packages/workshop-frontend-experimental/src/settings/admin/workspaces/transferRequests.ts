@@ -93,10 +93,12 @@ export type TransferOutcomes = {
   inFlight: number
   /** How many transfers and decisions have settled, for the parts that list them to load again. */
   settled: number
+  /** What came of the last transfer or decision, in a line, as there are no toasts: said above the list, on coming back to the part too. */
+  said: { text: string; failed: boolean } | null
 }
 
 /** Before any transfer has been asked for. */
-export const NO_TRANSFER_OUTCOMES: TransferOutcomes = { results: null, moved: {}, inFlight: 0, settled: 0 }
+export const NO_TRANSFER_OUTCOMES: TransferOutcomes = { results: null, moved: {}, inFlight: 0, settled: 0, said: null }
 
 /**
  * What is remembered once a decision on a request has settled, wherever it was made: the lists
@@ -173,15 +175,17 @@ export const findWorkspace = async (list: (query: AdminWorkspaceQuery) => Promis
 /**
  * The guards for those of `chosen` that a transfer the server has carried out, as `latest` says,
  * took from the owner the dialog shows, which the directory may not list yet: by id, as
- * `TransferOutcomes.moved` keeps them. The latest completed transfer of each is what counts.
+ * `TransferOutcomes.moved` keeps them. The latest transfer the workspace answered is what counts:
+ * one held since, which says nothing of whether it has been opened, may have brought the
+ * workspace back to the owner shown, so an older completed one is then no reason to guard it.
  */
 export const completedElsewhere = (chosen: readonly AdminWorkspaceRecord[], latest: readonly AdminContentRequest[]): TransferOutcomes['moved'] =>
   Object.fromEntries(chosen.flatMap((workspace) => {
     const at = (request: AdminContentRequest) => (request.resolvedAt ?? request.requestedAt).getTime()
     const last = latest
-      .filter((request) => request.workspaceId === workspace.id && request.state === 'approved' && request.transfer?.completed === true)
+      .filter((request) => request.workspaceId === workspace.id && request.state === 'approved' && request.transfer?.completed !== undefined)
       .toSorted((a, b) => at(b) - at(a))[0]
-    return last?.transfer && sameOwner(last.workspaceOwner, workspace.owner.id) ? [[workspace.id, { from: workspace.owner.id, to: last.transfer.newOwner }]] : []
+    return last?.transfer?.completed && sameOwner(last.workspaceOwner, workspace.owner.id) ? [[workspace.id, { from: workspace.owner.id, to: last.transfer.newOwner }]] : []
   }))
 
 /**

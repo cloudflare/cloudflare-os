@@ -154,6 +154,15 @@ describe('completedElsewhere', () => {
     expect(completedElsewhere([LAUNCH], [held('erin@example.test'), request()])).toEqual({})
   })
 
+  it('does not guard one a later held transfer may have brought back to the owner shown', () => {
+    // Away at approval, then held for the first owner, who has since opened it: the held request
+    // never says so, and the directory lists them again.
+    expect(completedElsewhere([LAUNCH], [
+      done('erin@example.test', { resolvedAt: new Date('2026-10-21T09:00:00Z') }),
+      held(OWNER.id, { workspaceOwner: 'erin@example.test', resolvedAt: new Date('2026-10-21T10:00:00Z') }),
+    ])).toEqual({})
+  })
+
   it('goes by the latest completed transfer, so one given back to the owner shown is not guarded', () => {
     expect(completedElsewhere([LAUNCH], [
       done('erin@example.test', { resolvedAt: new Date('2026-10-21T09:00:00Z') }),

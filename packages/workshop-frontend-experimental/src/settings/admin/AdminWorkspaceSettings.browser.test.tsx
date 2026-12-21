@@ -11,7 +11,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import type { AdminApi, AdminContentRequest, AdminSettingsView, AdminWorkspaceRecord } from '@gadgets/workshop-shared/api'
 import { ApiContext, type ApiSession } from '@/rpc/ApiContext'
-import { AdminCapabilityProvider, type AdminCapability } from './AdminContext'
+import { AdminCapabilityProvider, AdminProvider, type AdminCapability } from './AdminContext'
 import { AdminWorkspaceSettings } from './AdminWorkspaceSettings'
 import '@/styles.css'
 
@@ -125,4 +125,56 @@ it('asks for nothing once a transfer came to be held for the workspace since the
   // Asked again, with the replacement in view, it goes through.
   await userEvent.click(page.getByRole('button', { name: 'Transfer', exact: true }))
   await expect.poll(() => admin.requestOwnershipTransfer.mock.calls.length).toBe(1)
+})
+
+it('keeps what is written in the transfer dialog while the connection is made again', async () => {
+  const admin = fakeAdmin()
+  // A connection, whose `api` gives the admin capability, and the one made after it is lost.
+  const session = (reconnecting: boolean): ApiSession =>
+    ({ ...SESSION, reconnecting, api: { getAdminApi: () => admin } as unknown as ApiSession['api'] })
+  const draw = (shown: ApiSession) => act(async () => root.render(
+    <ApiContext value={shown}>
+      <AdminProvider enabled><AdminWorkspaceSettings /></AdminProvider>
+    </ApiContext>,
+  ))
+  const first = session(false)
+  await draw(first)
+  await userEvent.click(page.getByRole('button', { name: 'Transfer Standup notes' }))
+  await userEvent.fill(page.getByLabelText('New owner'), 'alice@example.test')
+  await userEvent.fill(page.getByLabelText('Reason'), 'Its owner moved teams')
+
+  // Lost: nothing can be asked for, and the dialog stays as it was.
+  await draw({ ...first, reconnecting: true })
+  expect(page.getByLabelText('New owner').element()).toHaveValue('alice@example.test')
+  expect(page.getByRole('button', { name: 'Transfer', exact: true }).element()).toBeDisabled()
+
+  // Made again: the lists are read over it, and the same draft can be sent.
+  await draw(session(false))
+  await expect.poll(() => (page.getByRole('button', { name: 'Transfer', exact: true }).element() as HTMLButtonElement).disabled).toBe(false)
+  expect(document.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')?.value).toBe('Its owner moved teams')
+  expect(document.querySelector<HTMLInputElement>('[role="dialog"] input')?.value).toBe('alice@example.test')
+})
+
+it('says what came of a decision on coming back to the part it was made in', async () => {
+  const admin = fakeAdmin()
+  admin.listContentAccessRequests.mockResolvedValue([request()])
+  let refuse!: (error: Error) => void
+  admin.approveOwnershipTransfer.mockReturnValue(new Promise((_, reject) => { refuse = reject }))
+  const draw = (shown: boolean) => act(async () => root.render(
+    <ApiContext value={SESSION}>
+      <AdminCapabilityProvider admin={admin as unknown as AdminCapability}>
+        {shown && <AdminWorkspaceSettings />}
+      </AdminCapabilityProvider>
+    </ApiContext>,
+  ))
+  await draw(true)
+  await userEvent.click(page.getByRole('button', { name: 'Approve…' }))
+  await userEvent.click(page.getByRole('menuitem', { name: 'Approve' }))
+  // Another part shows while the approval is on its way, which the server then refuses.
+  await draw(false)
+  await act(async () => refuse(new Error('Admin writes are off.')))
+  await draw(true)
+
+  // A failure the server does not name is a reply that never came.
+  await expect.poll(() => container.textContent).toContain('Approval of Launch tracker not confirmed')
 })

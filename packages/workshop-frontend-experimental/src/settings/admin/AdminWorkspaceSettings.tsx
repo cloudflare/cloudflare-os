@@ -23,7 +23,7 @@ import { TransferDialog, type TransferAsked } from './workspaces/TransferDialog'
 import { useTransferOutcomes } from './workspaces/TransferOutcomesContext'
 import {
   completedElsewhere, findWorkspace, handoffLink, ineligibleOf, movedTo, requestsOf, resultOf, retireMoved, sameOwner, transferDecided, workspaceQuery,
-  type TransferResult, type WorkspaceFilter,
+  type TransferOutcomes, type TransferResult, type WorkspaceFilter,
 } from './workspaces/transferRequests'
 
 const TIME = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' })
@@ -31,7 +31,7 @@ const TIME = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'sh
 const LOST_REPLY = 'Not confirmed: the reply never came, so it may have gone through. Check this workspace here or in the Audit part before trying again.'
 
 // What is said above the list of the last thing done, as there are no toasts.
-type Said = { text: string; failed: boolean }
+type Said = NonNullable<TransferOutcomes['said']>
 
 // What a batch of results comes to, in a line.
 const sayResults = (results: TransferResult[], owned: boolean): Said => {
@@ -51,15 +51,17 @@ const sayResults = (results: TransferResult[], owned: boolean): Said => {
 
 type WorkspacePartsProps = {
   admin: AdminCapability
+  /** Whether `admin` is the connection's own: between connections it is the last one's, kept so that what is drafted here stays, and nothing can be asked of it. */
+  connected: boolean
   /** Whether the signed-in admin is a super admin; undefined from a backend that does not say. */
   superAdmin: boolean | undefined
 }
 
-const WorkspaceParts = ({ admin, superAdmin }: WorkspacePartsProps) => {
+const WorkspaceParts = ({ admin, connected, superAdmin }: WorkspacePartsProps) => {
   const { user } = useApi()
   const notice = useConnectionNotice()
   const [outcomes, setOutcomes] = useTransferOutcomes()
-  const { results, moved, inFlight, settled } = outcomes
+  const { results, moved, inFlight, settled, said } = outcomes
   const [draft, setDraft] = useState<WorkspaceFilter>({ owner: '', query: '' })
   const [filter, setFilter] = useState<WorkspaceFilter>(draft)
   // Bumped to list again, from the first page (Refresh, and after a transfer or a decision).
@@ -90,12 +92,12 @@ const WorkspaceParts = ({ admin, superAdmin }: WorkspacePartsProps) => {
   const [hint, setHint] = useState(false)
   // What waits on the workspaces the open dialog asks about changed as it was submitted.
   const [changed, setChanged] = useState(false)
-  const [said, setSaid] = useState<Said>()
   const list = useRef<HTMLDivElement>(null)
   // The listing in force, which a page asked for under an earlier one must not be added to.
   const listing = useRef(0)
-  // Set as something whose card held the focus goes: the list takes it.
-  const refocus = useRef(false)
+  // Set to the listing in force as something is done that takes a card away once the lists are
+  // read again: the list takes the focus that card held, once a later listing has answered.
+  const refocus = useRef<number>(undefined)
   const pressedLoadMore = useLoadMoreFocus(list, '[data-workspace-id]', loadingMore)
 
   useEffect(() => {
@@ -174,8 +176,10 @@ const WorkspaceParts = ({ admin, superAdmin }: WorkspacePartsProps) => {
 
   // A card that held the focus has gone: the list takes it, rather than the page.
   useEffect(() => {
-    if (!refocus.current) return
-    refocus.current = false
+    if (refocus.current === undefined || listing.current === refocus.current) return
+    // The card goes with the answer, or stays where the lists could not be read.
+    if (!(requestsReady && listed) && failed === undefined && requestsFailed === undefined) return
+    refocus.current = undefined
     if (document.activeElement === null || document.activeElement === document.body) list.current?.focus()
   })
 
@@ -206,7 +210,7 @@ const WorkspaceParts = ({ admin, superAdmin }: WorkspacePartsProps) => {
   }
 
   const shown = workspaces ?? []
-  const ready = requestsReady && listed && inFlight === 0
+  const ready = connected && requestsReady && listed && inFlight === 0
   // A workspace with a request waiting can't be put in a transfer; one held for a new owner can.
   const blocked = (workspace: AdminWorkspaceRecord) => !ready ||
     requestsOf(workspace, requests).waiting !== undefined || movedTo(moved, workspace) !== undefined
@@ -304,10 +308,11 @@ const WorkspaceParts = ({ admin, superAdmin }: WorkspacePartsProps) => {
     for (const workspace of chosen.slice(came.length)) came.push({ workspace, failed: true, owned: false, text: 'Not attempted.' })
     setAsking(undefined)
     setSelectedIds(new Set())
-    refocus.current = true
-    setSaid(sayResults(came, came.every((result) => result.owned)))
-    // Its settling is what lists the workspaces again, here or in whichever part shows by then.
+    refocus.current = listing.current
+    // Its settling is what lists the workspaces again, here or in whichever part shows by then,
+    // where what came of it is said too.
     setOutcomes((held) => ({
+      said: sayResults(came, came.every((result) => result.owned)),
       results: came.map(({ workspace, text, failed: needsAttention }) => ({ workspace, text, failed: needsAttention })),
       inFlight: 0,
       settled: held.settled + 1,
@@ -320,14 +325,14 @@ const WorkspaceParts = ({ admin, superAdmin }: WorkspacePartsProps) => {
   }
 
   const decided = (request: AdminContentRequest, { text, failed: notDone, approved }: DecisionOutcome) => {
-    refocus.current = true
-    setSaid({ text, failed: notDone })
+    refocus.current = listing.current
     setSelectedIds(new Set())
     // The owner it left is the request's: the directory's row may be older or newer than the
     // queue, and gives that owner's whole id only where it is theirs.
     const listedOwner = shown.find((workspace) => workspace.id === request.workspaceId)?.owner.id
     const from = listedOwner !== undefined && sameOwner(request.workspaceOwner, listedOwner) ? listedOwner : undefined
-    setOutcomes((held) => transferDecided(held, approved, from))
+    // Kept for the visit, as the part may have been left while the decision was on its way.
+    setOutcomes((held) => ({ ...transferDecided(held, approved, from), said: { text, failed: notDone } }))
   }
 
   const heldFor = (workspaceId: string) => {
@@ -347,7 +352,8 @@ const WorkspaceParts = ({ admin, superAdmin }: WorkspacePartsProps) => {
           action={(
             <Button
               onClick={() => {
-                refocus.current = true
+                // The card goes, and the focus its button held with it.
+                list.current?.focus()
                 setOutcomes((held) => ({ ...held, results: null }))
               }}
             >
@@ -381,7 +387,7 @@ const WorkspaceParts = ({ admin, superAdmin }: WorkspacePartsProps) => {
           <Button
             variant="ghost"
             onClick={() => {
-              refocus.current = true
+              refocus.current = listing.current
               reload()
             }}
           >
@@ -545,9 +551,9 @@ const WorkspaceParts = ({ admin, superAdmin }: WorkspacePartsProps) => {
           }))}
           ineligible={listed ? ineligibleOf(asking, requests, moved, rowOf) : ineligibleOf(asking, requests, moved, () => undefined)}
           // Not known either while one the listing leaves out is being asked for by id.
-          hold={!requestsReady || !listed || asking.some((workspace) => rowOf(workspace) === undefined) ? 'unknown' : changed ? 'changed' : undefined}
+          hold={!connected || !requestsReady || !listed || asking.some((workspace) => rowOf(workspace) === undefined) ? 'unknown' : changed ? 'changed' : undefined}
           // Offered once a read has failed, not while one is on its way.
-          onRetry={requestsFailed !== undefined || failed !== undefined || lookupFailed ? () => { if (!notice?.blocked()) setLoads((count) => count + 1) } : undefined}
+          onRetry={connected && (requestsFailed !== undefined || failed !== undefined || lookupFailed) ? () => { if (!notice?.blocked()) setLoads((count) => count + 1) } : undefined}
           superAdmin={superAdmin}
           onCancel={() => {
             setAsking(undefined)
@@ -569,12 +575,20 @@ const WorkspaceParts = ({ admin, superAdmin }: WorkspacePartsProps) => {
  */
 export const AdminWorkspaceSettings = () => {
   const { admin, state } = useAdminSettings()
+  const { reconnecting } = useApi()
+  // The last connection's capability, kept while the next is asked for, so that the part stays
+  // as it is over a lost connection, a transfer being written included. Wrapped, as a stub looks
+  // callable to whatever might call a function it is given.
+  const [kept, setKept] = useState<{ admin: AdminCapability }>()
+  if (admin && kept?.admin !== admin) setKept({ admin })
+  const shown = admin ?? kept?.admin
   return (
     <AdminSettingsStatus state={state}>
       {(view) => {
-        // Between connections, until the new one's capability is there.
-        if (!admin) return <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading…</p>
-        return <WorkspaceParts admin={admin} superAdmin={view.superAdmin} />
+        // Until the first connection's capability is there.
+        if (!shown) return <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading…</p>
+        // A lost connection's capability is still offered until the next connection is up.
+        return <WorkspaceParts admin={shown} connected={admin !== null && !reconnecting} superAdmin={view.superAdmin} />
       }}
     </AdminSettingsStatus>
   )
