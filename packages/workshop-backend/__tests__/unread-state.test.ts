@@ -2097,10 +2097,10 @@ describe("source authorization and removal", () => {
     // is dropped. Called on the instance: a refusal thrown across the stub is also reported as
     // uncaught.
     await runInDurableObject(fixture.user, instance =>
-      expect(instance.forgetWorkspaceUnread(fixture.workspaceId, Date.now() - 1)).rejects.toThrow("no longer waiting"));
+      expect(instance.forgetWorkspaceUnread(fixture.workspaceId, Date.now() - 1, 8)).rejects.toThrow("no longer waiting"));
     expect(await cursor(fixture)).toMatchObject({deleted: true});
 
-    await fixture.user.forgetWorkspaceUnread(fixture.workspaceId, Date.now() + 2_000);
+    await fixture.user.forgetWorkspaceUnread(fixture.workspaceId, Date.now() + 2_000, 8);
 
     expect(await cursor(fixture)).toBeUndefined();
     // The listing stays: only what was read of the workspace's chats is forgotten.
@@ -2118,7 +2118,7 @@ describe("source authorization and removal", () => {
     // chat back as it was earlier, tracked afresh before that delivery returns.
     using publish = vi.spyOn(UserDurableObject.prototype, "publishNotification").mockResolvedValue(undefined)
       .mockImplementationOnce(async function (this: UserDurableObject) {
-        await this.forgetWorkspaceUnread(workspaceId, Date.now() + 2_000);
+        await this.forgetWorkspaceUnread(workspaceId, Date.now() + 2_000, 8);
         await this.messageArrived(workspaceId, 1, progress(4));
       });
     await fixture.user.messageArrived(workspaceId, 1, {...progress(9), notifications: [event(9)]});
@@ -2135,21 +2135,95 @@ describe("source authorization and removal", () => {
     expect(publish.mock.calls.at(-1)![0]).toMatchObject({id: next.id});
   });
 
+  it("takes no chat state a workspace sent before it had its unread state forgotten", async () => {
+    const fixture = await setup(); const {user, workspaceId} = fixture;
+    // The workspace stamps what it sends with a generation, and moves one on for a rollback.
+    await user.messageArrived(workspaceId, 1, progress(9), 7);
+    await user.forgetWorkspaceUnread(workspaceId, Date.now() + 2_000, 8);
+
+    // Sent before the reset and arriving after it: a deletion, which would fence the chat the
+    // rollback brings back for good, and a message of the timeline it discards. Each is taken
+    // as delivered, and changes nothing.
+    await user.messageArrived(workspaceId, 1, null, 7);
+    await user.messageArrived(workspaceId, 1, progress(120), 7);
+    expect(await cursor(fixture)).toBeUndefined();
+    expect(await user.applyReadHorizon(workspaceId, 1, {
+      readThroughSequence: 9, readThroughVisibleSequence: 9, latestVisibleSequence: 9,
+      head: progress(9).head, headUpdatedAt: new Date(0), hasParticipated: true, notificationBaseline: 9,
+    }, false, 7)).toBe(false);
+    expect(await cursor(fixture)).toBeUndefined();
+
+    // What it sends from then on is taken: after a rollback that was refused, by the same
+    // instance, and after one that ran, by the instance that follows it, which started later.
+    await user.messageArrived(workspaceId, 1, progress(4), 8);
+    expect(await cursor(fixture)).toMatchObject({latestVisibleSequence: 4});
+    await user.messageArrived(workspaceId, 1, progress(5), 1_800_000_000_000);
+    expect(await cursor(fixture)).toMatchObject({latestVisibleSequence: 5});
+    // A later reset never lowers what it takes, and chat state with no stamp, from a workspace
+    // built before it carried one, is taken.
+    await user.forgetWorkspaceUnread(workspaceId, Date.now() + 2_000, 6);
+    await user.messageArrived(workspaceId, 1, progress(6), 7);
+    expect(await cursor(fixture)).toBeUndefined();
+    await user.messageArrived(workspaceId, 1, progress(6));
+    expect(await cursor(fixture)).toMatchObject({latestVisibleSequence: 6});
+
+    // A collaborator's first open seeds where their chats start: starting points read before
+    // the reset seed nothing, and the seed stays pending for the next open.
+    await append(fixture, 0);
+    const {reader, owner} = await addReader(fixture, true, true);
+    const seeded = () => runInDurableObject(reader, (_instance, ctx) =>
+      makeUserStorage(ctx.storage).chatReadCursors.get(`${workspaceId}:1`));
+    const baselines = await notificationBaselines(fixture, reader);
+    await reader.forgetWorkspaceUnread(workspaceId, Date.now() + 2_000, 8);
+    await reader.recordSharedWorkspaceOpen(workspaceId, "Workspace", owner, "build", baselines, undefined, 7);
+    expect(await seeded()).toBeUndefined();
+    await reader.recordSharedWorkspaceOpen(workspaceId, "Workspace", owner, "build", baselines, undefined, 8);
+    expect(await seeded()).toMatchObject({unreadCount: 0});
+  });
+
+  it("is sent each chat's state and each read position stamped with the workspace's generation", async () => {
+    const fixture = await setup(); const {user, workspaceId} = fixture;
+    // A floor no instance has reached yet: what the workspace sends now is from before it.
+    const later = 1_900_000_000_000;
+    await user.forgetWorkspaceUnread(workspaceId, Date.now() + 2_000, later);
+    await append(fixture, 0);
+    expect(await cursor(fixture)).toBeUndefined();
+    expect(await setRead(fixture, 0)).toBe(false);
+
+    await withImpl(fixture.workspace, async impl => { impl.chatGeneration = later; });
+    await append(fixture, 1);
+    expect(await cursor(fixture)).toBeDefined();
+    expect(await setRead(fixture, 1)).toBe(true);
+  });
+
   it("records a rollback of a workspace the user owns, and of no other", async () => {
     const fixture = await setup(); const {reader} = await addReader(fixture);
     expect(await fixture.user.workspaceRolledBackAt(fixture.workspaceId)).toBeNull();
     const before = Date.now();
 
-    const at = await fixture.user.recordWorkspaceRollback(fixture.workspaceId);
+    const soon = () => Date.now() + 2_000;
+    const at = await fixture.user.recordWorkspaceRollback(fixture.workspaceId, soon(), 8);
 
     expect(at.getTime()).toBeGreaterThanOrEqual(before);
+    expect(await fixture.user.workspaceRolledBackAt(fixture.workspaceId)).toStrictEqual(at);
+    // A call from an attempt since given up on must not replace a later one's record: one that
+    // arrives after its rollback stopped waiting, or stamped no later than the record it would
+    // replace, is refused. Called on the instance, as below.
+    await runInDurableObject(fixture.user, async instance => {
+      await expect(instance.recordWorkspaceRollback(fixture.workspaceId, Date.now() - 1, 9))
+        .rejects.toThrow("no longer waiting");
+      for (let generation of [7, 8]) {
+        await expect(instance.recordWorkspaceRollback(fixture.workspaceId, soon(), generation))
+          .rejects.toThrow("A later rollback of this workspace has been recorded.");
+      }
+    });
     expect(await fixture.user.workspaceRolledBackAt(fixture.workspaceId)).toStrictEqual(at);
     // A collaborator's account records none, nor one that does not list the workspace. Called
     // on the instance: a refusal thrown across the stub is also reported as uncaught.
     await runInDurableObject(reader, instance =>
-      expect(instance.recordWorkspaceRollback(fixture.workspaceId)).rejects.toThrow("does not own that workspace"));
+      expect(instance.recordWorkspaceRollback(fixture.workspaceId, soon(), 9)).rejects.toThrow("does not own that workspace"));
     await runInDurableObject(fixture.user, instance =>
-      expect(instance.recordWorkspaceRollback("elsewhere")).rejects.toThrow("does not own that workspace"));
+      expect(instance.recordWorkspaceRollback("elsewhere", soon(), 9)).rejects.toThrow("does not own that workspace"));
     expect(await reader.workspaceRolledBackAt(fixture.workspaceId)).toBeNull();
     // It goes with the workspace's listing.
     await fixture.user.workspaceRemoved(fixture.workspaceId);
@@ -2159,7 +2233,7 @@ describe("source authorization and removal", () => {
   it("keeps the bookmark that undoes a rollback on that rollback's record alone", async () => {
     const fixture = await setup(); const {user, workspaceId} = fixture;
     expect(await user.workspaceRollbackUndo(workspaceId)).toBeNull();
-    const first = await user.recordWorkspaceRollback(workspaceId);
+    const first = await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
     // Recorded, but the platform has not taken its restore yet.
     expect(await user.workspaceRollbackUndo(workspaceId)).toBeNull();
 
@@ -2170,7 +2244,7 @@ describe("source authorization and removal", () => {
     // The next rollback's record replaces it, and a bookmark that arrives late for the first is
     // not kept as the second's.
     await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(first.getTime()));
-    const second = await user.recordWorkspaceRollback(workspaceId);
+    const second = await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 9);
     expect(second.getTime()).toBeGreaterThan(first.getTime());
     expect(await user.workspaceRollbackUndo(workspaceId)).toBeNull();
     await user.keepWorkspaceRollbackUndo(workspaceId, first, "bookmark-first");

@@ -114,7 +114,8 @@ import {
   newestAdminGrantFirst,
 } from "./admin-grants";
 import {
-  adminWriteArgs, adminWriteNeedsSuperAdmin, ROLLBACK_MARGIN_MS, type AdminWriteCall,
+  adminWriteArgs, adminWriteNeedsSuperAdmin, ROLLBACK_MARGIN_MS, ROLLBACK_RETENTION_MS,
+  type AdminWriteCall,
 } from "./admin-writes";
 import { isDeploymentAdmin, isSuperAdmin } from "./auth/config";
 import { DIRECTORY_ACTIVITY_INTERVAL_MS, type UserDirectoryDurableObject } from "./user-directory";
@@ -232,6 +233,11 @@ async function withTimeout<T>(request: Promise<T>, timeoutMs: number, message: s
 
 // How long boundedUserUpdate() waits for an account.
 const USER_UPDATE_TIMEOUT_MS = 2_000;
+
+// How long after a rollback is recorded in its owner's account its restore may take to begin:
+// the one call it then makes on that account, and the restart. Until then the workspace still
+// holds what the rollback discards.
+const ROLLBACK_SETTLE_MS = 2 * USER_UPDATE_TIMEOUT_MS;
 
 // `request`, rejected with `message` if it has not settled within USER_UPDATE_TIMEOUT_MS.
 function boundedUserUpdate<T>(request: Promise<T>,
@@ -1157,6 +1163,14 @@ class OverseerImpl implements AgentHooks {
   // restart (see AiChatSubscriber.streamGeneration). A timestamp suffices since a DO won't
   // restart and begin serving requests twice within the same millisecond.
   readonly streamGeneration = Date.now();
+
+  // What this instance stamps the chat state it hands to accounts with (messageArrived(),
+  // applyReadHorizon(), recordSharedWorkspaceOpen()) and each rollback it attempts: when it
+  // started, and one more for every rollback it has begun (see scheduleRollback()). A rollback
+  // has accounts drop what they hold of its chats and take nothing stamped earlier, since what
+  // was sent before it may arrive after. The instance that follows a restore starts later than
+  // this one did, so what it sends is taken.
+  chatGeneration = this.streamGeneration;
 
   // If not set, this gadget doesn't exist yet.
   ownerId?: string;
@@ -2143,7 +2157,8 @@ class OverseerImpl implements AgentHooks {
               notifications: notifications.filter(event => event.userId === userId &&
                 start.firstMessageSequence !== undefined && event.sequence >= start.firstMessageSequence &&
                 event.sequence > (start.notificationBaseline ?? -1))
-                .map(({id, kind, sequence}) => ({id, kind, sequence, chatTitle: meta.title}))} : null));
+                .map(({id, kind, sequence}) => ({id, kind, sequence, chatTitle: meta.title}))} : null,
+            this.chatGeneration));
         }));
         // Workspace deletion cancels the durable intent, including outstanding failed handoffs.
         if (this.storage.deleting.get() || !this.storage.dirtyChats.get(chatId)) return;
@@ -2342,7 +2357,7 @@ class OverseerImpl implements AgentHooks {
         head: this.chatHead(chatId)!, headUpdatedAt: this.chatHeadUpdatedAt(meta, counter),
         hasParticipated: this.chatParticipationDefault(chatId),
         notificationBaseline: counter?.trackingStartSequence === undefined ? tail : counter.trackingStartSequence - 1,
-      }, rewind);
+      }, rewind, this.chatGeneration);
   }
 
   async setChatNotificationsEnabled(userId: string, chatId: number, enabled: boolean, profileId: string): Promise<void> {
@@ -9182,9 +9197,40 @@ class OverseerImpl implements AgentHooks {
         .filter(grant => isAdminGrantLive(grant, now)).toSorted(newestAdminGrantFirst);
   }
 
-  // When this workspace was last rolled back, as its owner's account says (0 for never): asked
-  // once per instance, since a rollback starts a new one. In memory only.
+  // What rolledBackAt() was answered, or is waiting to be. In memory only.
   #rolledBackAt?: Promise<number>;
+
+  /**
+   * When this workspace was last rolled back, as its owner's account says (0 for never), which
+   * nothing it stores can say: a rollback puts all of that back. Undefined while it cannot be
+   * told: the workspace is deleted, the account could not be asked, or the owner changed or a
+   * rollback was recorded while it was. Asked once per instance, since a rollback starts a new
+   * one, and again after a failure. The callers are usableAdminGrants() and applyAdminWrite():
+   * no member-facing path reaches it. It writes nothing.
+   */
+  async rolledBackAt(): Promise<number | undefined> {
+    let ownerId = this.ownerId;
+    if (!ownerId) return undefined;
+    let id = this.ctx.id.toString();
+    // A raw stub rather than ownerUserDo(), since an admin's call must never restart the
+    // workspace.
+    let asked = this.#rolledBackAt ??= retryOnDoReset(
+        () => this.users.get(this.users.idFromString(ownerId)).workspaceRolledBackAt(id),
+        this.logger).then(at => at?.getTime() ?? 0);
+    try {
+      let at = await asked;
+      // An answer about another owner's workspace, or from before a rollback was recorded, is
+      // none: the next call asks again.
+      return this.ownerId === ownerId && this.#rolledBackAt === asked ? at : undefined;
+    } catch (err) {
+      // Asked again by the next call.
+      if (this.#rolledBackAt === asked) this.#rolledBackAt = undefined;
+      this.logger.warn("failed to ask the owner's account when the workspace was rolled back", {
+        event: "admin.grant.rollback.failed", error: err,
+      });
+      return undefined;
+    }
+  }
 
   /**
    * The stored grants a content call may run under, newest first: liveAdminGrants(ownerOnly) but
@@ -9193,35 +9239,17 @@ class OverseerImpl implements AgentHooks {
    * since, it comes back unrevoked, and nothing this workspace stores can say so. Its owner's
    * account records each rollback where none reaches (UserDurableObject.recordWorkspaceRollback()),
    * so no grant from before one lets content be read: that takes one given or renewed after it.
-   * It fails closed: while the account cannot be asked, no stored grant counts. The callers are
-   * contentGrant() and an admin view's describe(): no member-facing path reaches it. It writes
-   * nothing.
+   * It fails closed: while rolledBackAt() cannot say, no stored grant counts. The account is
+   * asked only while a stored grant is live. The callers are contentGrant() and an admin view's
+   * describe(): no member-facing path reaches it. It writes nothing.
    */
   async usableAdminGrants(ownerOnly = false): Promise<AdminAccessGrant[]> {
-    let ownerId = this.ownerId;
-    if (this.liveAdminGrants(ownerOnly).length === 0 || !ownerId) return [];
-    let id = this.ctx.id.toString();
-    // A raw stub rather than ownerUserDo(), since an admin's read must never restart the
-    // workspace.
-    let asked = this.#rolledBackAt ??= retryOnDoReset(
-        () => this.users.get(this.users.idFromString(ownerId)).workspaceRolledBackAt(id),
-        this.logger).then(at => at?.getTime() ?? 0);
-    try {
-      let rolledBackAt = await asked;
-      // An answer about another owner's workspace, or from before a rollback was recorded, is
-      // none: the next call asks again.
-      if (this.ownerId !== ownerId || this.#rolledBackAt !== asked) return [];
-      // Read now rather than before the question: a grant ended while it was asked is not live.
-      return this.liveAdminGrants(ownerOnly)
-          .filter(grant => adminGrantRenewedAt(grant) > rolledBackAt);
-    } catch (err) {
-      // Asked again by the next call.
-      if (this.#rolledBackAt === asked) this.#rolledBackAt = undefined;
-      this.logger.warn("failed to ask the owner's account when the workspace was rolled back", {
-        event: "admin.grant.rollback.failed", error: err,
-      });
-      return [];
-    }
+    if (this.liveAdminGrants(ownerOnly).length === 0) return [];
+    let rolledBackAt = await this.rolledBackAt();
+    if (rolledBackAt === undefined) return [];
+    // Read now rather than before the question: a grant ended while it was asked is not live.
+    return this.liveAdminGrants(ownerOnly)
+        .filter(grant => adminGrantRenewedAt(grant) > rolledBackAt);
   }
 
   // The owner's account-wide grant as their account last gave it, with when the question was
@@ -9995,7 +10023,12 @@ class OverseerImpl implements AgentHooks {
         instant = to.getTime();
       } else {
         let last = await boundedUserUpdate(account(owner).workspaceRollbackUndo(id));
-        if (!last) throw new Error("This workspace has no rollback that can be undone.");
+        // The platform keeps a bookmark only so long, and is not asked about this one until
+        // the hooks are off and the accounts have dropped what they hold: one it no longer
+        // keeps is refused here, before anything is changed.
+        if (!last || !(Date.now() - last.at.getTime() <= ROLLBACK_RETENTION_MS - ROLLBACK_MARGIN_MS)) {
+          throw new Error("This workspace has no rollback that can be undone.");
+        }
         ({bookmark} = last);
         instant = last.at.getTime();
       }
@@ -10025,16 +10058,23 @@ class OverseerImpl implements AgentHooks {
           // on its way, though, and would drop what its account holds of a workspace that went
           // on: each is good only until `deadline`, which its account checks before it drops
           // anything, and all are waited for, so that none is still good once this is refused.
+          // Chat state sent before this is still on its way too: from here this instance stamps
+          // what it sends one generation on, and each account takes nothing stamped earlier.
+          let generation = ++this.chatGeneration;
           let deadline = Date.now() + USER_UPDATE_TIMEOUT_MS;
           let dropped = await Promise.allSettled(Array.from(accounts, userId =>
-              boundedUserUpdate(account(userId).forgetWorkspaceUnread(id, deadline))));
+              boundedUserUpdate(account(userId).forgetWorkspaceUnread(id, deadline, generation))));
           let refused = dropped.find(result => result.status === "rejected");
           if (refused) throw (refused as PromiseRejectedResult).reason;
           // Recorded last of what the accounts are asked, so that nothing else can fail once it
           // is. Whether it was recorded is not known unless the account says so: until then no
           // stored grant counts, and once it has, the next content read asks the account again.
+          // Its call is good only for as long as it is waited for, and only for this attempt:
+          // arriving after a later rollback's, it would replace that one's record and the
+          // bookmark that undoes it.
           this.#rolledBackAt = Promise.resolve(Infinity);
-          let recordedAt = await boundedUserUpdate(account(ownerId).recordWorkspaceRollback(id));
+          let recordedAt = await boundedUserUpdate(account(ownerId).recordWorkspaceRollback(
+              id, Date.now() + USER_UPDATE_TIMEOUT_MS, generation));
           this.#rolledBackAt = undefined;
 
           let undo = await this.ctx.storage.onNextSessionRestoreBookmark(bookmark);
@@ -15268,7 +15308,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
                 notificationBaselines?.filter(({chatId}) => this.impl.storage.chatMeta.get(chatId)) ?? null;
             let recorded = current.role;
             await clientUser.recordSharedWorkspaceOpen(gadgetId, this.impl.storage.title.get(), ownerProfile,
-                recorded, seed, this.impl.storage.listingRev.get());
+                recorded, seed, this.impl.storage.listingRev.get(), this.impl.chatGeneration);
             seeded = seed !== null;
             // A role change or removal landing during the record was queued before the listing
             // existed, and their User DO ignored it; queue it again now that the listing does.
@@ -15387,7 +15427,10 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    *     arguments that are not the action's;
    *   - an admin who is no longer a deployment admin (`notAdmin`), writes turned off
    *     (`writesOff`), and a rollback by an admin who is no super admin or through the admin
-   *     connection (`superAdminRequired`), all read from this workspace's own environment.
+   *     connection (`superAdminRequired`), all read from this workspace's own environment;
+   *   - a write that waited in the admin connection since before this workspace was last
+   *     restored, by a rollback or by the undoing of one, or whose owner's account cannot say
+   *     when that was (`rolledBackSince`, see rolledBackAt()).
    *
    * Then, in this order:
    *   1. The AdminWriteRecord is appended to the deployment-wide log. A write whose record cannot
@@ -15429,6 +15472,20 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.superAdminRequired);
     }
 
+    // A write made through the admin connection waited there for its approval, naming what it
+    // acts on by an id (a chat's). A rollback gives ids out again, and undoing one brings back
+    // what had an id before, so a write asked for before this workspace was last restored may
+    // name something else now: it is refused, and so is one whose workspace cannot say when
+    // that was. One that carries no time was queued before writes carried one.
+    if (call.via === "gatekeeper") {
+      let rolledBackAt = await impl.rolledBackAt();
+      let restoredBy = rolledBackAt === undefined ? Infinity
+          : rolledBackAt && rolledBackAt + ROLLBACK_SETTLE_MS;
+      if (!((call.askedAt ?? 0) >= restoredBy)) {
+        throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.rolledBackSince);
+      }
+    }
+
     // Resolved before the record, so that nothing but its append is awaited between the record
     // and the effect.
     let ownerId = await impl.getOwnerProfileId();
@@ -15466,10 +15523,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
     }
 
-    // Through the admin connection the write waited for its approval: one that says no time
-    // was asked for before anything here.
-    await runAdminWrite(impl, call.action, args,
-        call.via === "gatekeeper" ? call.askedAt ?? 0 : undefined);
+    await runAdminWrite(impl, call.action, args);
     // Never the reason or the arguments.
     impl.logger.info("admin write applied", {
       event: "admin.write.applied", operation: call.action,
@@ -19042,29 +19096,21 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
 // Runs the operation of an admin write (see OverseerDurableObject.applyAdminWrite()): for a stop
 // and a restart, the one a member's session runs for it, but for a stop that keeps the chat's
 // queued messages; for a rollback, one no member can run (see AdminApi.writeWorkspace()). `args`
-// are as adminWriteArgs() kept them, and `askedAt` is when a write that waited for its approval
-// in the admin connection was asked for (see AdminWriteCall).
-async function runAdminWrite(impl: OverseerImpl, action: AdminWriteAction, args: AdminWriteArgs,
-    askedAt?: number): Promise<void> {
+// are as adminWriteArgs() kept them.
+async function runAdminWrite(impl: OverseerImpl, action: AdminWriteAction, args: AdminWriteArgs)
+    : Promise<void> {
   // adminWriteArgs() checked that every argument the action needs was given.
   let {chatId, to} = args as Required<AdminWriteArgs>;
 
   switch (action) {
-    case "stopAgent": {
-      let chat = impl.getChatMetaOrThrow(chatId);
-      // A stop that waited for its approval (`askedAt`) names its chat by an id a rollback may
-      // since have given to another. A chat started after the stop was asked for is not the one
-      // its approver read of, so it is refused as a chat that does not exist is.
-      if (askedAt !== undefined && !(chat.started.getTime() <= askedAt)) {
-        throw new Error("No such chatId: " + chatId);
-      }
+    case "stopAgent":
+      impl.getChatMetaOrThrow(chatId);
       // A stop drops the chat's queued steers, which the client that stops puts in its draft. No
       // client stops this turn, so they are logged first, as when a turn fails: they stay in the
       // chat as their senders' messages, and the agent reads them when it next runs.
       impl.takeSteers(chatId, () => true);
       impl.cancelAgent(chatId);
       return;
-    }
 
     case "restartWorkspace":
       // Not awaited: the restart ends every call on the workspace, and this one is answered

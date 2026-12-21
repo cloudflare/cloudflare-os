@@ -273,7 +273,7 @@ describe("the action set", () => {
   it("counts as final the refusals the Admin API makes before it writes anything", () => {
     expect([...TERMINAL_REFUSALS].toSorted()).toEqual([
       ADMIN_ACCESS_ERROR_CODES.writesOff, ADMIN_ACCESS_ERROR_CODES.workspaceNotFound,
-      ADMIN_ACCESS_ERROR_CODES.superAdminRequired,
+      ADMIN_ACCESS_ERROR_CODES.superAdminRequired, ADMIN_ACCESS_ERROR_CODES.rolledBackSince,
       FEEDBACK_REPORT_ERROR_CODES.off, FEEDBACK_REPORT_ERROR_CODES.notFound,
       FEEDBACK_REPORT_ERROR_CODES.threadFull, FEEDBACK_REPORT_ERROR_CODES.assigned,
     ].toSorted());

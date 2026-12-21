@@ -16,8 +16,8 @@ import {
 
 /** A write to make, as AdminBinding.writeWorkspace() takes it once its arguments are checked, and
  * when it was asked for, in milliseconds: it names what it acts on by an id (a chat's), which a
- * rollback of its workspace may give to something else while it waits for its approval. Absent
- * on a write queued before they carried it. */
+ * rollback of its workspace, or the undoing of one, may give to something else while it waits
+ * for its approval. Absent on a write queued before they carried it. */
 export type WritePayload = {
   workspaceId: string; action: AdminWriteAction; args: AdminWriteArgs; reason: string;
   askedAt?: number;
@@ -61,8 +61,9 @@ export type AdminActionSession = ActionSession<AdminActions>;
 /**
  * The coded refusals after which an action can never apply: the Admin API makes each before it
  * writes anything, and the action is not run again, even once what refused it has passed. For a
- * write, writes are off, the id names no workspace, or it is a rollback, which the Admin API
- * makes for no one through the connection; for a write to a feedback report, the
+ * write, writes are off, the id names no workspace, it is a rollback, which the Admin API
+ * makes for no one through the connection, or its workspace was rolled back while it waited;
+ * for a write to a feedback report, the
  * deployment takes no feedback reports (an action queued before that changed), there is no such
  * report, its thread is full of the connection's entries, or another admin holds it.
  */
@@ -70,6 +71,7 @@ export const TERMINAL_REFUSALS: ReadonlySet<string> = new Set([
   ADMIN_ACCESS_ERROR_CODES.writesOff,
   ADMIN_ACCESS_ERROR_CODES.workspaceNotFound,
   ADMIN_ACCESS_ERROR_CODES.superAdminRequired,
+  ADMIN_ACCESS_ERROR_CODES.rolledBackSince,
   FEEDBACK_REPORT_ERROR_CODES.off,
   FEEDBACK_REPORT_ERROR_CODES.notFound,
   FEEDBACK_REPORT_ERROR_CODES.threadFull,

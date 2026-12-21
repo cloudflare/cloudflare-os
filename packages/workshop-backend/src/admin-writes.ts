@@ -6,8 +6,9 @@ import type { AdminWriteAction, AdminWriteArgs, AdminWriteRecord } from "@gadget
 /** What OverseerDurableObject.applyAdminWrite() is given: the write, and the admin who makes it,
  * through which session and, through the admin connection, for which agent, for the
  * AdminWriteRecord the workspace appends. `askedAt` is when a write made through the admin
- * connection was asked for, in milliseconds (see AdminCaller): absent for one asked for before
- * writes carried it, which counts as asked for before anything the workspace holds. */
+ * connection was asked for, in milliseconds (see AdminCaller): the workspace refuses one asked
+ * for before it was last rolled back. Absent for one asked for before writes carried it, which
+ * counts as asked for before any rollback. */
 export type AdminWriteCall =
     Pick<AdminWriteRecord, "admin" | "sessionId" | "via" | "agent" | "reason"> & {
   action: AdminWriteAction;
@@ -82,6 +83,12 @@ export function adminWriteNeedsSuperAdmin(action: AdminWriteAction): boolean {
  * batches its log was written in, which is a guess, good to minutes rather than seconds. Only a
  * bookmark names a state exactly, which is what undoing a rollback restores by. */
 export const ROLLBACK_MARGIN_MS = 10 * 60_000;
+
+/** How long the platform keeps what a rollback restores from, in milliseconds: 30 days. A time
+ * older than that it refuses when asked for the time's bookmark, before a rollback changes
+ * anything. A bookmark kept to undo a rollback is not looked at until the restore is asked
+ * for, so its age is checked against this first. */
+export const ROLLBACK_RETENTION_MS = 30 * 24 * 60 * 60_000;
 
 /** The arguments `action` takes, each validated and nothing else kept: throws TypeError for a
  * missing required one, one the action does not take, a chat id that is not a non-negative safe

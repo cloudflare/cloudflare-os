@@ -86,6 +86,10 @@ type Workspace = {
   // keep, each with the record it is for.
   deadlines: number[];
   kept: unknown[][];
+  // The generation each account was told to take nothing from before, and the attempt the
+  // owner's was told to record, with until when.
+  floors: number[];
+  attempts: number[][];
   // What the owner's account says undoes the last rollback.
   undo?: { at: Date; bookmark: string };
   // When the owner's account says the workspace was last rolled back, or a refusal to say.
@@ -111,15 +115,17 @@ function fakeUsers(ws: Workspace) {
       recordSharedWorkspaceOpen: async () => {},
       workspaceRemoved: async () => {},
       messageArrived: async () => {},
-      forgetWorkspaceUnread: async (workspaceId: string, deadline: number) => {
+      forgetWorkspaceUnread: async (workspaceId: string, deadline: number, generation: number) => {
         expect(workspaceId).toBe(ws.id);
         ws.forgot.push(id);
         ws.deadlines.push(deadline);
+        ws.floors.push(generation);
         ws.told.push(`forgot ${id}`);
       },
-      recordWorkspaceRollback: async (workspaceId: string) => {
+      recordWorkspaceRollback: async (workspaceId: string, deadline: number, generation: number) => {
         expect(workspaceId).toBe(ws.id);
         ws.recorded.push(id);
+        ws.attempts.push([deadline, generation]);
         ws.told.push(`recorded ${id}`);
         return RECORDED_AT;
       },
@@ -174,7 +180,8 @@ async function withWorkspace(fn: (ws: Workspace) => Promise<void>,
     let ws: Workspace = {
       impl, instance, state, id: state.id.toString(),
       accounts: new Map([[OWNER.id, OWNER], [ADMIN, ADMIN_PROFILE], [BOB.id, BOB]]),
-      forgot: [], recorded: [], told: [], deadlines: [], kept: [], asked: 0,
+      forgot: [], recorded: [], told: [], deadlines: [], kept: [], floors: [], attempts: [],
+      asked: 0,
     };
     setEnv(ws);
     if (opts.seed ?? true) seed(ws);
@@ -353,30 +360,65 @@ describe("each action runs its one operation", () => {
         .toStrictEqual(["stopAgent"]);
   }));
 
-  // It names its chat by an id, which a rollback gives out again while it waits for approval.
-  it("stops, for a stop that waited in the admin connection, only a chat started before it " +
-      "was asked for", () => withWorkspace(async ws => {
-    let spies = spyOnOperations(ws);
-    let askedAt = Date.now() - 60_000;
-    let stop = (overrides: Partial<AdminWriteCall> = {}) => ws.instance.applyAdminWrite(callOf(
-        "stopAgent", { chatId: CHAT_ID },
-        { via: "gatekeeper", agent: { workspaceId: "agent-workspace" }, ...overrides }));
-    // The chat it named is gone, and another, started since, has its id.
-    ws.impl.storage.chatMeta.put(
-        { ...ws.impl.storage.chatMeta.get(CHAT_ID), started: new Date(askedAt + 1) });
+  // It names its chat by an id, which a rollback gives out again while it waits for approval,
+  // and which the undoing of one gives back to what had it before.
+  describe("a write that waited in the admin connection", () => {
+    const { rolledBackSince } = ADMIN_ACCESS_ERROR_CODES;
+    let through = (overrides: Partial<AdminWriteCall> = {}) =>
+        ({ via: "gatekeeper" as const, agent: { workspaceId: "agent-workspace" }, ...overrides });
+    let stop = (ws: Workspace, overrides?: Partial<AdminWriteCall>) => ws.instance.applyAdminWrite(
+        callOf("stopAgent", { chatId: CHAT_ID }, through(overrides)));
+    let methods = async (ws: Workspace) => (await deploymentRecords(ws)).map(record => record.method);
 
-    await expect(stop({ askedAt })).rejects.toThrow(`No such chatId: ${CHAT_ID}`);
-    // One queued before stops said when they were asked for: before any chat here.
-    await expect(stop()).rejects.toThrow(`No such chatId: ${CHAT_ID}`);
-    expect(spies.cancelAgent.mock.calls).toStrictEqual([]);
+    it("is made in a workspace never rolled back, one queued before writes said when included",
+        () => withWorkspace(async ws => {
+      let spies = spyOnOperations(ws);
 
-    // The chat it was asked for.
-    await stop({ askedAt: askedAt + 1 });
-    expect(spies.cancelAgent.mock.calls).toStrictEqual([[CHAT_ID]]);
-    // A stop made at once names the chat as it is now.
-    await ws.instance.applyAdminWrite(callOf("stopAgent", { chatId: CHAT_ID }));
-    expect(spies.cancelAgent.mock.calls).toHaveLength(2);
-  }));
+      await stop(ws, { askedAt: Date.now() - 60_000 });
+      await stop(ws);
+
+      expect(spies.cancelAgent.mock.calls).toStrictEqual([[CHAT_ID], [CHAT_ID]]);
+    }));
+
+    it("is refused, recording nothing, when it was asked for before the workspace was last " +
+        "restored", () => withWorkspace(async ws => {
+      let spies = spyOnOperations(ws);
+      // Rolled back a minute ago, or a rollback undone then.
+      let restored = Date.now() - 60_000;
+      ws.rolledBackAt = new Date(restored);
+
+      expect(await codeOf(stop(ws, { askedAt: restored - 1 }))).toBe(rolledBackSince);
+      // Asked for while that rollback was under way, before its restore.
+      expect(await codeOf(stop(ws, { askedAt: restored + 3_999 }))).toBe(rolledBackSince);
+      expect(await codeOf(stop(ws))).toBe(rolledBackSince);
+      expect(await codeOf(ws.instance.applyAdminWrite(callOf(
+          "restartWorkspace", {}, through({ askedAt: restored - 1 }))))).toBe(rolledBackSince);
+      expect(await methods(ws)).toStrictEqual([]);
+      for (let spy of Object.values(spies)) expect(spy.mock.calls).toStrictEqual([]);
+
+      // Asked for since.
+      await stop(ws, { askedAt: restored + 4_000 });
+      // A write made at once names things as they are now.
+      await ws.instance.applyAdminWrite(callOf("stopAgent", { chatId: CHAT_ID }));
+      expect(spies.cancelAgent.mock.calls).toStrictEqual([[CHAT_ID], [CHAT_ID]]);
+      // The owner's account was asked once, and not for the write made at once.
+      expect(ws.asked).toBe(1);
+    }));
+
+    it("is refused while the owner's account cannot say when the workspace was rolled back",
+        () => withWorkspace(async ws => {
+      let spies = spyOnOperations(ws);
+      ws.rolledBackAt = new Error("The account is down");
+
+      expect(await codeOf(stop(ws, { askedAt: Date.now() }))).toBe(rolledBackSince);
+
+      expect(spies.cancelAgent.mock.calls).toStrictEqual([]);
+      // Asked again the next time, and then it is made.
+      ws.rolledBackAt = undefined;
+      await stop(ws, { askedAt: Date.now() });
+      expect(spies.cancelAgent.mock.calls).toStrictEqual([[CHAT_ID]]);
+    }));
+  });
 });
 
 // The chat's messages, oldest first.
@@ -647,6 +689,12 @@ describe("a rollback", () => {
     expect(new Set(ws.deadlines).size).toBe(1);
     expect(ws.deadlines[0] - Date.now()).toBeLessThanOrEqual(2_000);
     expect(ws.deadlines[0] - Date.now()).toBeGreaterThan(1_000);
+    // The instance stamps what it sends one generation on, each account is told to take no
+    // chat state from before it, and the record is stamped with it and given two seconds too.
+    expect(ws.impl.chatGeneration).toBe(ws.impl.streamGeneration + 1);
+    expect(ws.floors).toStrictEqual(Array.from(ws.forgot, () => ws.impl.chatGeneration));
+    expect(ws.attempts).toStrictEqual([[expect.any(Number), ws.impl.chatGeneration]]);
+    expect(ws.attempts[0][0] - Date.now()).toBeLessThanOrEqual(2_000);
     expect(await methods(ws)).toStrictEqual(["rollbackWorkspace"]);
   }));
 
@@ -918,6 +966,27 @@ describe("a rollback", () => {
       // Refused, so the workspace goes on and takes another.
       ws.undo = { at: minutesAgo(5), bookmark: "bookmark-before" };
       await undo(ws);
+    }));
+
+    it("is refused before anything is changed once the platform no longer keeps the bookmark",
+        () => withWorkspace(async ws => {
+      // Recorded within the margin of the 30 days the platform keeps.
+      ws.undo = { at: minutesAgo(30 * 24 * 60 - 9.5), bookmark: "bookmark-before" };
+      putHook(ws, 1, true, 3);
+      let events = recordRollback(ws);
+      let off = vi.spyOn(ws.impl, "disableHook").mockImplementation(async () => {});
+
+      await expect(undo(ws)).rejects.toThrow("This workspace has no rollback that can be undone.");
+
+      expect(events).toStrictEqual([]);
+      expect(off).not.toHaveBeenCalled();
+      expect([ws.forgot, ws.recorded]).toStrictEqual([[], []]);
+      // Recorded all the same, as any undo that was tried is.
+      expect(await methods(ws)).toStrictEqual(["undoRollback"]);
+      // One recorded a little later still runs.
+      ws.undo = { at: minutesAgo(30 * 24 * 60 - 10.5), bookmark: "bookmark-before" };
+      await undo(ws);
+      expect(events.at(-2)).toStrictEqual(["restore", "bookmark-before"]);
     }));
 
     it.each<[string, Partial<AdminWriteCall>]>([

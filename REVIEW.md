@@ -98,22 +98,28 @@ through logs and errors, then everything else.
   alone). A content call runs under a stored grant only through `usableAdminGrants()`, which
   counts none given or last renewed before the workspace was last rolled back, none ended while
   the account was asked and none while it cannot say;
-  `UserDurableObject.workspaceRolledBackAt()` is reached only from there. Before the critical
+  `UserDurableObject.workspaceRolledBackAt()` is reached only from `OverseerImpl.rolledBackAt()`,
+  which that and `applyAdminWrite()` read. Before the critical
   section it turns off every hook turned on since the instant, and records none as on from then
   (`enableHookRecord()`), and it admits no second rollback meanwhile. Each account's reset
   carries the time the rollback waits until, which the account checks, and every reset is
-  waited for before a refusal. Every persistent handle carries the identity its target's id was
+  waited for before a refusal; the record carries it too, with the attempt's generation, and
+  the account refuses one that is late or superseded. The workspace stamps the chat state it
+  hands an account with its generation (`chatGeneration`), and an account takes none from
+  before the one a reset names. An undo is refused before anything changes when its bookmark
+  is older than the platform keeps. Every persistent handle carries the identity its target's id was
   allocated with (`identityOf()`), a gadget's stub minted on a chat's branch that chat's too, a
   hook's initiator the one its hook was bound with, and a binding loopback its target's and its
   caller's chat's and gadget's; `restore()`, `deliverAgentCallback()`, `startHook()` and
   `startGatekeeperSession()` refuse one whose target's id has been given out again
   (`madeFor()`), a handle that carries no identity reaches only a target that has none, and a
   gadget's worker is loaded under a key that names the instance. A write that waited for its
-  approval in the admin connection says when it was asked for, and a stop is refused a chat
-  started since. Flag a second caller; a rollback any admin or the admin connection can make; a
+  approval in the admin connection says when it was asked for, and is refused, before the
+  record, when that was before the workspace was last restored. Flag a second caller; a rollback any admin or the admin connection can make; a
   restore asked for before those steps or outside the critical section; a content path that
   takes a stored grant from `liveAdminGrants()`; an undo bookmark kept in the workspace, logged
-  or returned to a caller; a new persistent handle that names its target by an id alone; a
+  or returned to a caller; a new handoff of chat state to an account that carries no
+  generation; a new persistent handle that names its target by an id alone; a
   handle with no identity accepted for a target that has one; and a loader key a rollback can
   repeat.
 - `OverseerDurableObject.grantAdminContent()` stays reachable only over the Durable Object binding

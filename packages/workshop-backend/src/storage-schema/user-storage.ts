@@ -347,13 +347,25 @@ export function makeUserStorage(storage: DurableObjectStorage) {
         primaryKey: "workspaceId",
       }),
 
+      // The generation chat state from each listed workspace must carry to be taken (see
+      // UserDurableObject.forgetWorkspaceUnread()): set when the workspace has this account drop
+      // what it holds of its chats for a rollback, so that chat state sent before that, of what
+      // the rollback discarded, is not taken when it arrives after. Dropped with the listing.
+      chatFloors: collection<{workspaceId: string; generation: number}>()({
+        primaryKey: "workspaceId",
+      }),
+
       // When each workspace this user owns was last rolled back (see
       // UserDurableObject.recordWorkspaceRollback()). Kept here because a rollback rewinds
       // everything its workspace stores: the workspace asks before it lets admins read content
       // under a grant it holds, and none from before this time counts. `undo` is the bookmark
       // the platform gave for the state that rollback replaced, which restores it exactly (see
-      // keepWorkspaceRollbackUndo()). Deleted with the workspace's listing.
-      workspaceRollbacks: collection<{workspaceId: string; at: Date; undo?: string}>()({
+      // keepWorkspaceRollbackUndo()), and `generation` says which attempt recorded it, so that
+      // an earlier attempt's record, arriving late, does not replace it. Deleted with the
+      // workspace's listing.
+      workspaceRollbacks: collection<{
+        workspaceId: string; at: Date; generation?: number; undo?: string;
+      }>()({
         primaryKey: "workspaceId",
       }),
     },

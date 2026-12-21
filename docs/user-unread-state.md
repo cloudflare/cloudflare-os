@@ -283,6 +283,8 @@ cannot recreate work. The one exception is an admin's rollback of the workspace,
 ids of the threads it discards out again: each account first drops the workspace's cursors and
 queued alerts, markers included, and ends the listing's lifetime so that a delivery in flight
 commits nothing (`forgetWorkspaceUnread()`, see [admin access](admin-access.md#rolling-back)).
+A packet the workspace sent before that can still arrive after it, so each carries the
+workspace's generation, and the account takes none from before the one the reset names.
 Workspace deletion immediately marks the source inaccessible, journals all
 removal callbacks and sends them in parallel. Failed recipients remain on that same retry list;
 storage is retained until every callback ACKs, then physically wiped. A reset after the last ACK
