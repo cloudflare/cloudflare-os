@@ -106,12 +106,13 @@ export function isDecisionBoundary(msg: AiChatMessage): boolean {
 /**
  * A message that begins an agent turn: the user or a gadget prompted, a callback or a nudge with
  * text arrived, or an accepted connection or approved web fetch resumed the agent. Each produces a
- * `user` model message, so cutting here keeps the retained messages from opening mid-turn.
+ * `user` model message, so cutting here keeps the retained messages from opening mid-turn. A
+ * callback held since a rollback begins none and produces none (see agent.ts).
  */
 export function startsAgentTurn(message: AiChatMessage): boolean {
   switch (message.type) {
     case "message": return isTurnPrompt(message);
-    case "agentCallback": return true;
+    case "agentCallback": return !message.held;
     case "agentNudge": return message.text !== undefined;
     case "connectionRequest": return message.state === "accepted";
     case "webFetchRequest": return message.state === "approved";
@@ -409,8 +410,8 @@ export function buildCompactionState(
       }
     } else if (message.type === "agentCallback") {
       // The name was stamped when the call was appended; a message without one predates durable
-      // calls and binds nothing (its arguments are gone).
-      if (message.bindingName !== undefined) {
+      // calls and binds nothing (its arguments are gone). Nor does a held one, as in agent.ts.
+      if (message.bindingName !== undefined && !message.held) {
         chatBindings.set(message.bindingName, {type: "value", messageSequence: message.sequence});
       }
     } else if (message.type === "connectionRequest" && message.state === "accepted" &&

@@ -7332,7 +7332,8 @@ export interface Overseer extends RpcTarget {
 
   /**
    * Retry the agent on the given chat. This starts the agent without adding a new user message.
-   * The agent will re-process the existing chat history using the specified model.
+   * The agent will re-process the existing chat history using the specified model. Calls to the
+   * agent held at the end of that history (an "agentCallback" message's `held`) are handed to it.
    *
    * Throws if an agent is already running on the chat.
    */
@@ -8463,8 +8464,9 @@ export type AiChatMessageBody = {
    * because the workspace reached WORKSPACE_TURN_QUOTA_BYTES, which a retry can't fix).
    * "resume_exhausted" marks a turn that exhausted its resume attempts before saving a step;
    * `retryAgent()` tells the agent so. "workspace_restored" marks a turn that was under way at
-   * the time an admin put the workspace back to, which is stopped rather than resumed (see
-   * AdminApi.writeWorkspace()).
+   * the time an admin put the workspace back to, which is stopped rather than resumed, and the
+   * calls to the agent that were waiting then, which are held (see AdminApi.writeWorkspace() and
+   * the "agentCallback" message's `held`).
    */
   code?: string;
 } | {
@@ -8487,6 +8489,16 @@ export type AiChatMessageBody = {
    * callable agents became durable, whose arguments are no longer available.
    */
   bindingName?: string;
+
+  /**
+   * Set on a call made before an admin put the workspace back to an earlier time (see
+   * AdminApi.writeWorkspace()), which came back with what was restored though the agent may have
+   * handled it since. It is shown in the chat and kept from the agent, which is given neither the
+   * call nor its arguments, and it activates no agent. The "workspace_restored" error that
+   * follows it offers a Retry: `retryAgent()` then hands the agent the held calls that end the
+   * log, and clears this. A turn started any other way leaves them held.
+   */
+  held?: true;
 } | {
   /**
    * A control record for an approved-decision handoff, explicit Retry, or Stop. It ends the

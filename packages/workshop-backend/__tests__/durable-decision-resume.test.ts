@@ -163,6 +163,7 @@ function decisionClient(impl: Impl, profile = USER, overrides: object = {}) {
     resumeAgentAfterDecision: impl.resumeAgentAfterDecision.bind(impl),
     getChatTimestamp: impl.getChatTimestamp.bind(impl),
     assertChatNotActive: impl.assertChatNotActive.bind(impl),
+    releaseHeldAgentCalls: impl.releaseHeldAgentCalls.bind(impl),
     materializeChatChanges: impl.materializeChatChanges.bind(impl),
     addChatMessages: impl.addChatMessages.bind(impl),
     startAgent: impl.startAgent.bind(impl),
@@ -876,6 +877,50 @@ describe("decision handoff using the existing execution row", () => {
       const messages: {role: string}[] = JSON.parse(bodies[0]).messages;
       expect(messages.map(m => m.role)).toEqual(["user"]);
       expect(JSON.stringify(messages)).toContain("Do the work");
+    });
+  });
+
+  // A call that came back with a rollback is held (see #drainPendingAgentCalls in overseer.ts):
+  // its chat shows it, and the agent is given neither it nor its arguments until a member
+  // retries under it.
+  it("a Retry hands the agent the held calls that end the log, and no turn is given one " +
+      "before that", async () => {
+    const s = await scenario(null);
+    await s.visit(async impl => {
+      const callback = (methodName: string, held?: true) => {
+        const sequence = impl.nextChatSequence(CHAT);
+        impl.storage.agentCallbackArgs.put({chatId: CHAT, sequence, args: [methodName]});
+        impl.storage.chats.put({chatId: CHAT, sequence, timestamp: impl.getChatTimestamp(),
+          author: USER, type: "agentCallback", methodName, argsSummary: `[0]: "${methodName}"`,
+          bindingName: `${methodName}_ARGS`, ...held && {held}});
+      };
+      const sent = async () => {
+        inference();
+        const bodies = modelRequestBodies();
+        using client = await decisionClient(impl);
+        await client.retryAgent(CHAT, MODEL.profile.id);
+        await impl.waitForAllAgentsToComplete();
+        expect(bodies).toHaveLength(1);
+        return bodies[0];
+      };
+      // The agent went on from a call made since without the one held before it: a Retry there
+      // is of that turn.
+      callback("sendInvoice", true);
+      callback("refresh");
+      impl.postAgentErrorMessage(CHAT, MODEL.profile, "The model request failed.");
+      let body = await sent();
+      expect(body).toContain("refresh");
+      expect(body).not.toContain("sendInvoice");
+
+      // One that ends the log, under the error that offers the Retry, is handed over by it.
+      callback("sendReminder", true);
+      impl.postAgentErrorMessage(CHAT, MODEL.profile, "Held.", "workspace_restored");
+      body = await sent();
+      expect(body).toContain("sendReminder_ARGS");
+      expect(body).not.toContain("sendInvoice");
+      const held = [...impl.storage.chats.list()]
+          .flatMap(m => m.type === "agentCallback" && m.held ? [m.methodName] : []);
+      expect(held).toEqual(["sendInvoice"]);
     });
   });
 

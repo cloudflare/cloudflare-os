@@ -397,26 +397,55 @@ describe("each action runs its one operation", () => {
     it("is refused, recording nothing, when it was asked for before the workspace was last " +
         "restored", () => withWorkspace(async ws => {
       let spies = spyOnOperations(ws);
-      // Rolled back a minute ago, or a rollback undone then.
-      let restored = Date.now() - 60_000;
-      ws.rolledBackAt = new Date(restored);
+      // Rolled back a minute ago, or a rollback undone then. That is when it was recorded: its
+      // restore came after, and this is the first instance to learn of it.
+      let recorded = Date.now() - 60_000;
+      let restored = ws.impl.streamGeneration;
+      ws.rolledBackAt = new Date(recorded);
 
+      expect(await codeOf(stop(ws, { askedAt: recorded - 1 }))).toBe(rolledBackSince);
+      // Asked for while that rollback was under way, however long its restore took.
+      expect(await codeOf(stop(ws, { askedAt: recorded + 30_000 }))).toBe(rolledBackSince);
       expect(await codeOf(stop(ws, { askedAt: restored - 1 }))).toBe(rolledBackSince);
-      // Asked for while that rollback was under way, before its restore.
-      expect(await codeOf(stop(ws, { askedAt: restored + 3_999 }))).toBe(rolledBackSince);
       expect(await codeOf(stop(ws))).toBe(rolledBackSince);
       expect(await codeOf(ws.instance.applyAdminWrite(callOf(
-          "restartWorkspace", {}, through({ askedAt: restored - 1 }))))).toBe(rolledBackSince);
+          "restartWorkspace", {}, through({ askedAt: recorded - 1 }))))).toBe(rolledBackSince);
       expect(await methods(ws)).toStrictEqual([]);
       for (let spy of Object.values(spies)) expect(spy.mock.calls).toStrictEqual([]);
 
       // Asked for since.
-      await stop(ws, { askedAt: restored + 4_000 });
+      await stop(ws, { askedAt: restored });
       // A write made at once names things as they are now.
       await ws.instance.applyAdminWrite(callOf("stopAgent", { chatId: CHAT_ID }));
       expect(spies.cancelAgent.mock.calls).toStrictEqual([[CHAT_ID], [CHAT_ID]]);
       // The owner's account was asked once, and not for the write made at once.
       expect(ws.asked).toBe(1);
+    }));
+
+    // Nothing but an instance started after a restore knows it is over, and a restore puts the
+    // workspace's storage back: the first to learn of the rollback keeps when it started.
+    it("is held to when the first instance after the restore started, which later ones keep",
+        () => withWorkspace(async ws => {
+      let spies = spyOnOperations(ws);
+      let recorded = Date.now() - 60 * 60_000;
+      ws.rolledBackAt = new Date(recorded);
+      // Kept by an instance that started twenty seconds after the rollback was recorded.
+      ws.impl.storage.restoredSince.put({ rolledBackAt: recorded, since: recorded + 20_000 });
+
+      expect(await codeOf(stop(ws, { askedAt: recorded + 19_999 }))).toBe(rolledBackSince);
+      await stop(ws, { askedAt: recorded + 20_000 });
+      expect(spies.cancelAgent.mock.calls).toStrictEqual([[CHAT_ID]]);
+
+      // What a later rollback restored holds that one's, or none: this instance keeps its own.
+      for (let before of [{ rolledBackAt: recorded - 1, since: recorded }, null]) {
+        ws.impl.storage.restoredSince.put(before);
+        expect(await codeOf(stop(ws, { askedAt: ws.impl.streamGeneration - 1 })))
+            .toBe(rolledBackSince);
+        expect(ws.impl.storage.restoredSince.get())
+            .toStrictEqual({ rolledBackAt: recorded, since: ws.impl.streamGeneration });
+      }
+      await stop(ws, { askedAt: ws.impl.streamGeneration });
+      expect(spies.cancelAgent.mock.calls).toStrictEqual([[CHAT_ID], [CHAT_ID]]);
     }));
 
     it("is refused while the owner's account cannot say when the workspace was rolled back",

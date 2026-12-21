@@ -75,6 +75,34 @@ describe("a fetcher minted before the workspace was rolled back", () => {
     });
   });
 
+  // As the code that kept it uses it. A gatekeeper's fetcher sends a request to a trusted host
+  // without asking the workspace (see trustedHostAuthorizer()): the admin's list allows it, and
+  // not the workspace's fetch policy, which is what a rollback puts back.
+  it("is refused through fetch() wherever the workspace is asked, which it is not about a " +
+      "trusted host", async () => {
+    await withFetchers(-30_000, async (_instance, impl, at) => {
+      using sent = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("ok"));
+      let asked = vi.spyOn(impl, "authorizeFetch");
+      let fetcher = impl.ctx.exports.FetchLoopback({ props: {
+        overseerId: impl.ctx.id.toString(), caller: GADGET, agentDriven: false,
+        trustedHosts: ["docs.example.com"], mintedAt: at(-60_000),
+      } });
+
+      let response = await fetcher.fetch("https://other.example/");
+      expect(response.status).toBe(403);
+      expect(response.headers.get("cloudflare-os-fetch-refused")).toBe("denied");
+      expect(await response.text()).toMatch(/restored to an earlier time/);
+      // Refused for its age, before the policy was read.
+      expect(asked).not.toHaveBeenCalled();
+      expect(sent).not.toHaveBeenCalled();
+
+      response = await fetcher.fetch("https://docs.example.com/page");
+      expect(await response.text()).toBe("ok");
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect(asked).not.toHaveBeenCalled();
+    });
+  });
+
   it("says when it was minted, and a deleted workspace's is refused as deleted", async () => {
     await withFetchers(-30_000, async (instance, impl, at) => {
       using minted = vi.spyOn(impl.ctx.exports, "FetchLoopback").mockReturnValue("fetcher");

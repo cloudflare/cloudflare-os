@@ -218,6 +218,10 @@ describe("compaction trigger", () => {
     expect(startsAgentTurn(record(0, agent, {
       type: "agentCallback", methodName: "run", argsSummary: "", initiatorModelId: "m",
     }))).toBe(true);
+    // One held since a rollback is not given to the agent, so it produces none.
+    expect(startsAgentTurn(record(0, agent, {
+      type: "agentCallback", methodName: "run", argsSummary: "", held: true,
+    }))).toBe(false);
     expect(startsAgentTurn(record(0, agent, {type: "agentNudge", text: "continue"}))).toBe(true);
     // A textless nudge (Stop, or a plain Retry) produces no model message, so the turn starts earlier.
     expect(startsAgentTurn(record(0, user, {type: "agentNudge"}))).toBe(false);
@@ -505,15 +509,20 @@ describe("compaction checkpoint state", () => {
   });
 
   // A delivered call's arguments stay reachable under the name stamped on its message; a message
-  // from before calls were durable carries no name, and its arguments are gone.
-  it("binds a delivered call's arguments by the name stamped on it, and a legacy call not at all",
-      () => {
+  // from before calls were durable carries no name, and its arguments are gone. One held since
+  // a rollback is not the agent's to read.
+  it("binds a delivered call's arguments by the name stamped on it, and a legacy or a held " +
+      "call not at all", () => {
     let state = buildState([
       record(0, agent, {
         type: "agentCallback", methodName: "run", argsSummary: "[0]: 1", bindingName: "run_ARGS",
       }),
       record(1, agent, {type: "agentCallback", methodName: "run", argsSummary: "[0]: 2"}),
-    ], 2);
+      record(2, agent, {
+        type: "agentCallback", methodName: "run", argsSummary: "[0]: 3", bindingName: "run_ARGS_2",
+        held: true,
+      }),
+    ], 3);
 
     expect(state.chatBindings).toEqual([
       ["APP", {type: "workpiece", id: 1}],

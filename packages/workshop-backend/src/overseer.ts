@@ -240,11 +240,6 @@ async function withTimeout<T>(request: Promise<T>, timeoutMs: number, message: s
 // How long boundedUserUpdate() waits for an account.
 const USER_UPDATE_TIMEOUT_MS = 2_000;
 
-// How long after a rollback is recorded in its owner's account its restore may take to begin:
-// the one call it then makes on that account, and the restart. Until then the workspace still
-// holds what the rollback discards.
-const ROLLBACK_SETTLE_MS = 2 * USER_UPDATE_TIMEOUT_MS;
-
 // `request`, rejected with `message` if it has not settled within USER_UPDATE_TIMEOUT_MS.
 function boundedUserUpdate<T>(request: Promise<T>,
                               message = "User DO handoff timed out."): Promise<T> {
@@ -9438,8 +9433,7 @@ class OverseerImpl implements AgentHooks {
    * nothing it stores can say: a rollback puts all of that back. Undefined while it cannot be
    * told: the workspace is deleted, the account could not be asked, or the owner changed or a
    * rollback was recorded while it was. Asked once per instance, since a rollback starts a new
-   * one, and again after a failure. The callers are usableAdminGrants() and applyAdminWrite():
-   * no member-facing path reaches it. It writes nothing.
+   * one, and again after a failure. It writes nothing.
    */
   async rolledBackAt(): Promise<number | undefined> {
     let ownerId = this.ownerId;
@@ -9477,6 +9471,26 @@ class OverseerImpl implements AgentHooks {
   async restoredUpTo(recordedAt: number | undefined): Promise<number | undefined> {
     if (recordedAt !== undefined && recordedAt >= this.streamGeneration) return 0;
     return this.rolledBackAt();
+  }
+
+  /**
+   * The time from which what is asked of this workspace by its id, from outside it, was asked
+   * of the workspace as its last rollback left it: 0 if it was never rolled back, and Infinity
+   * while that cannot be told (see rolledBackAt()). The rollback is recorded before its restore,
+   * which takes the platform as long as it takes, and what was asked in between was asked of
+   * what the restore then discarded. Only an instance started after the restore knows it is
+   * over, so this is when the first such instance to ask started, kept in storage: a restore
+   * puts back an older record or none, by which the next instance knows to write its own.
+   */
+  async restoredSince(): Promise<number> {
+    let rolledBackAt = await this.rolledBackAt() ?? Infinity;
+    if (rolledBackAt === 0 || rolledBackAt === Infinity) return rolledBackAt;
+    let seen = this.storage.restoredSince.get();
+    if (seen?.rolledBackAt !== rolledBackAt) {
+      seen = {rolledBackAt, since: this.streamGeneration};
+      this.storage.restoredSince.put(seen);
+    }
+    return seen.since;
   }
 
   /**
@@ -11861,6 +11875,23 @@ class OverseerImpl implements AgentHooks {
         {prefix: chatKeyPrefix(chatId), limit: 1})).length > 0;
   }
 
+  // Hand the chat's agent the calls held for it since a rollback (see #drainPendingAgentCalls()):
+  // those that end its log, under the error records that follow them. Called for a member's
+  // Retry there, which is their word to have the agent handle them. Held calls that anything
+  // else has followed stay held: the agent has gone on without them.
+  releaseHeldAgentCalls(chatId: number): void {
+    let released: StoredChatMessage[] = [];
+    for (let msg of this.storage.chats.list({prefix: chatKeyPrefix(chatId), reverse: true})) {
+      if (msg.type === "agentCallback" && msg.held) {
+        let {held: _, ...call} = msg;
+        released.push(call);
+      } else if (msg.type !== "error") {
+        break;
+      }
+    }
+    for (let call of released) this.storage.chats.put(call);
+  }
+
   // Drain every chat that has pending calls and no running turn (a running turn drains its own
   // at its end). Called from the constructor (fire-and-forget, for wakes of any kind) and from the
   // alarm handler (awaited, so the alarm's retry covers a failure).
@@ -11902,9 +11933,23 @@ class OverseerImpl implements AgentHooks {
   async #drainPendingAgentCalls(chatId: number): Promise<void> {
     let author: AiChatAuthorInfo | undefined;
     try {
-      let [first] = Array.from(this.storage.pendingAgentCalls.list(
-          {prefix: chatKeyPrefix(chatId), limit: 1}));
-      if (!first) return;
+      let prefix = chatKeyPrefix(chatId);
+      let [oldest] = Array.from(this.storage.pendingAgentCalls.list({prefix, limit: 1}));
+      if (!oldest) return;
+
+      // A call made before the workspace was last rolled back came back with what was restored,
+      // though it may have been handled since: handed to the agent, it would have it do that
+      // again. So it is held: appended for its chat to show, but kept from the agent (the
+      // message's `held`) until a member's Retry hands it over (see releaseHeldAgentCalls()).
+      // The calls made since are delivered first and by themselves, and those that came back
+      // by a drain that finds no others, so that they end the log, under the error that offers
+      // the Retry. Asked of the oldest, before anything else (see restoredUpTo()): while it
+      // cannot be told, the calls stay recorded, as when the user DO is the problem.
+      let restoredUpTo = await this.restoredUpTo(oldest.at);
+      if (restoredUpTo === undefined) {
+        throw new Error("The workspace cannot tell whether it has been rolled back.");
+      }
+      let madeSince = (call: {at?: number}) => !cameBack(call.at, restoredUpTo);
 
       // Resolve the model and profile from the initiator of the first call, so if several calls
       // are delivered in one turn it is charged to that one. A model that can't be resolved
@@ -11912,15 +11957,8 @@ class OverseerImpl implements AgentHooks {
       // so a human sees them and the alarm isn't retrying forever. For that we need the profile
       // alone; if even that fails, the user DO itself is the problem, which is transient -- the
       // calls stay recorded and the alarm retries.
-      //
-      // A call made before the workspace was last rolled back came back with what was restored,
-      // though it was handled since: it is still appended, for its chat to show, but starts no
-      // turn by itself (see restoredUpTo()). Asked of the oldest, before anything else: while
-      // it cannot be told, the calls stay recorded, as when the user DO is the problem.
-      let restoredUpTo = await this.restoredUpTo(first.at);
-      if (restoredUpTo === undefined) {
-        throw new Error("The workspace cannot tell whether it has been rolled back.");
-      }
+      let first =
+          Array.from(this.storage.pendingAgentCalls.list({prefix})).find(madeSince) ?? oldest;
       let user = this.wrapUserDo(this.users.get(this.users.idFromString(first.initiatorUserId)));
       let userMeta: UserChatContext;
       let modelError: unknown;
@@ -11945,8 +11983,10 @@ class OverseerImpl implements AgentHooks {
       if (!meta) return;  // deleted meanwhile; deleteChat removed the calls too
       if (meta.activeAgent) return;
 
-      let pending = Array.from(this.storage.pendingAgentCalls.list(
-          {prefix: chatKeyPrefix(chatId)}));
+      let pending = Array.from(this.storage.pendingAgentCalls.list({prefix}));
+      // Those made since the workspace was last rolled back; with none, those that came back.
+      let held = !pending.some(madeSince);
+      if (!held) pending = pending.filter(madeSince);
       if (pending.length === 0) return;  // cleared while awaiting getChatContext (e.g. stop())
       // If stop() dropped `first` meanwhile and another call arrived, the batch is still charged
       // to `first`'s initiator. Accepted: attribution is already per batch, not per call.
@@ -11957,9 +11997,7 @@ class OverseerImpl implements AgentHooks {
       // this point in the log, stamped on the message like capsule binding names are.
       let initiatorUserId = first.initiatorUserId;
       let taken = this.chatScopeNames(chatId);
-      let restored = true;
       for (let call of pending) {
-        restored &&= cameBack(call.at, restoredUpTo);
         let sequence = this.nextChatSequence(chatId);
         let bindingName = callArgsBindingName(call.methodName, name => taken.has(name));
         taken.add(bindingName);
@@ -11976,6 +12014,7 @@ class OverseerImpl implements AgentHooks {
           methodName: call.methodName,
           argsSummary: call.argsSummary,
           bindingName,
+          ...held && {held},
         });
         this.storage.pendingAgentCalls.deleteRecord(call);
       }
@@ -11992,8 +12031,8 @@ class OverseerImpl implements AgentHooks {
         // The spawner has no model: the calls sit in the chat for a human to pick up.
         return;
       }
-      if (restored) {
-        // Every one of them came back with a rollback: a member has the agent handle them.
+      if (held) {
+        // A member has the agent handle them.
         this.postAgentErrorMessage(chatId, author,
             "The agent was not started for its call(s): they were made before this workspace " +
             "was restored to an earlier time. Retry to have it handle them.", "workspace_restored");
@@ -15912,7 +15951,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    *     connection (`superAdminRequired`), all read from this workspace's own environment;
    *   - a write that waited in the admin connection since before this workspace was last
    *     restored, by a rollback or by the undoing of one, or whose owner's account cannot say
-   *     when that was (`rolledBackSince`, see rolledBackAt()).
+   *     when that was (`rolledBackSince`, see restoredSince()).
    *
    * Then, in this order:
    *   1. The AdminWriteRecord is appended to the deployment-wide log. A write whose record cannot
@@ -15958,14 +15997,10 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     // acts on by an id (a chat's). A rollback gives ids out again, and undoing one brings back
     // what had an id before, so a write asked for before this workspace was last restored may
     // name something else now: it is refused, and so is one whose workspace cannot say when
-    // that was. One that carries no time was queued before writes carried one.
-    if (call.via === "gatekeeper") {
-      let rolledBackAt = await impl.rolledBackAt();
-      let restoredBy = rolledBackAt === undefined ? Infinity
-          : rolledBackAt && rolledBackAt + ROLLBACK_SETTLE_MS;
-      if (!((call.askedAt ?? 0) >= restoredBy)) {
-        throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.rolledBackSince);
-      }
+    // that was. The restore, and not its record, is what it must have been asked after (see
+    // restoredSince()). One that carries no time was queued before writes carried one.
+    if (call.via === "gatekeeper" && !((call.askedAt ?? 0) >= await impl.restoredSince())) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.rolledBackSince);
     }
 
     // Resolved before the record, so that nothing but its append is awaited between the record
@@ -16443,6 +16478,8 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    * longer knows that it did, while the code holding a fetcher from before may still hold that
    * data. So a fetcher minted before the workspace was last rolled back is refused, and so is
    * one it cannot tell of (see OverseerImpl.restoredUpTo()): a new one is minted for the asking.
+   * A gatekeeper's request that its trusted hosts allow never comes here (see
+   * trustedHostAuthorizer()): that policy is not what allows it.
    */
   async authorizeFetch(caller: GatekeeperCaller, executionId: string | undefined, method: string,
                        url: string, mintedAt?: number): Promise<FetchAuthorization> {
@@ -18431,6 +18468,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
           "work in small incremental pieces."
         : undefined;
 
+    this.impl.releaseHeldAgentCalls(chatId);
     let result = this.impl.materializeChatChanges(chatId, meta);
     if (result) meta = result.meta;
 

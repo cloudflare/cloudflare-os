@@ -36,8 +36,11 @@ export type FetchLoopbackProps = {
 
   /**
    * When the fetcher was minted, in milliseconds. A fetcher can be kept, and outlives what its
-   * workspace stores: one minted before the workspace was last rolled back is refused (see
-   * OverseerDurableObject.authorizeFetch()). Absent on one minted before fetchers said when.
+   * workspace stores: the workspace refuses each request it is asked about from one minted
+   * before it was last rolled back (see OverseerDurableObject.authorizeFetch()). A request to
+   * one of `trustedHosts` is not asked about, so it is sent all the same: a rollback puts back
+   * the workspace's fetch policy, which never governed those hosts. Absent on a fetcher minted
+   * before fetchers said when.
    */
   mintedAt?: number;
 };
@@ -119,8 +122,9 @@ export function fetchPolicyRefusal(policy: FetchPolicy, href: string): string | 
  * Allows a request to one of `trustedHosts` with no round trip to the workspace, and asks the
  * workspace about any other through `ask`. Everyone who sees a trusted host's requests is cleared
  * for the workspace's data, restricted or not, so such a request keeps the caller's headers and
- * needs no record. A URL that breaks a rule a restricted workspace sets for trusted hosts, such as
- * one with a query string, goes to the workspace.
+ * needs no record. Nothing the workspace stores decides it, so a rollback of the workspace
+ * changes nothing for it (see FetchLoopbackProps.mintedAt). A URL that breaks a rule a restricted
+ * workspace sets for trusted hosts, such as one with a query string, goes to the workspace.
  */
 export function trustedHostAuthorizer(
     trustedHosts: string[], ask: (href: string) => Promise<FetchAuthorization>)

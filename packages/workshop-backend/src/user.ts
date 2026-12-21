@@ -446,7 +446,12 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         this.#unreadWorkspaces.delete(listing.id);
         this.#dropWorkspaceSummary(listing.id);
         this.storage.listingRevs.delete(listing.id);
-        this.storage.chatFloors.delete(listing.id);
+        // A rollback's floor outlives the listing for a time, as one set for a workspace not
+        // listed does (see forgetWorkspaceUnread()): an open sent before the rollback may
+        // still be on its way, and would list the workspace again.
+        this.#dropLapsedChatFloors();
+        let floor = this.storage.chatFloors.get(listing.id);
+        if (floor) this.storage.chatFloors.put({...floor, until: Date.now() + UNLISTED_FLOOR_MS});
         this.#workspaceOutputsChanged(listing.id);
       },
     });
@@ -878,10 +883,18 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   // Whether a floor still holds: for as long as its workspace is listed, and for a workspace
-  // not listed (a first open may be on its way) until the time it was given.
+  // not listed (an open may be on its way) until the time it was given.
   #floorHolds(floor: {workspaceId: string; until?: number}): boolean {
     return floor.until === undefined || Date.now() <= floor.until ||
         this.storage.gadgets.get(floor.workspaceId) !== undefined;
+  }
+
+  // Drops the floors that no longer hold, so that an account keeps none for good of a workspace
+  // it does not list. Called whenever one is given a time to hold until.
+  #dropLapsedChatFloors(): void {
+    for (let floor of Array.from(this.storage.chatFloors.list())) {
+      if (!this.#floorHolds(floor)) this.storage.chatFloors.deleteRecord(floor);
+    }
   }
 
   #wasNotified(cursor: ChatReadCursor, event: {sequence: number; id: string}): boolean {
@@ -1348,11 +1361,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     if (!(Date.now() <= deadline)) throw new Error("This rollback is no longer waiting.");
     // Kept for a workspace not listed too: a collaborator's first open, sent before this, may
     // arrive after it, and would list a workspace the rollback may no longer share with them.
-    // For a time only, and with those that time has run out for dropped here, so that an
-    // account keeps none for good of workspaces it never opened.
-    for (let floor of Array.from(this.storage.chatFloors.list())) {
-      if (!this.#floorHolds(floor)) this.storage.chatFloors.deleteRecord(floor);
-    }
+    // For a time only, and with those that time has run out for dropped here.
+    this.#dropLapsedChatFloors();
     let floor = this.storage.chatFloors.get(workspaceId)?.generation ?? generation;
     this.storage.chatFloors.put({workspaceId, generation: Math.max(floor, generation),
       ...!this.storage.gadgets.get(workspaceId) && {until: Date.now() + UNLISTED_FLOOR_MS}});

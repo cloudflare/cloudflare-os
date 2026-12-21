@@ -275,9 +275,10 @@ describe("durable agent calls", () => {
   }));
 
   // What a rollback restores holds the calls that were waiting at the instant restored, though
-  // they were handled since: handling them again by itself would repeat what that did.
-  it("a call made before the workspace was rolled back is appended for its chat to show, and " +
-      "starts no agent by itself", () => freshImpl(async impl => {
+  // they were handled since: handling them again by itself would repeat what that did. So each
+  // is held: its chat shows it, and no turn but one a member retries for is given it.
+  it("a call made before the workspace was rolled back is held: appended for its chat to " +
+      "show, and no agent is started for it", () => freshImpl(async impl => {
     seedChat(impl);
     fakeUsers(impl);
     let started: unknown[][] = [];
@@ -294,30 +295,36 @@ describe("durable agent calls", () => {
     await impl.drainPendingAgentCalls(CHAT_ID);
 
     expect(pendingCalls(impl)).toEqual([]);
-    expect(callbackNames(impl).map(([name]) => name)).toEqual(["composeEmail"]);
-    expect(messages(impl).at(-1)).toMatchObject({ type: "error", code: "workspace_restored" });
+    expect(messages(impl)).toMatchObject([
+      { type: "agentCallback", methodName: "composeEmail", held: true },
+      { type: "error", code: "workspace_restored" },
+    ]);
     expect(started).toEqual([]);
 
-    // One made since starts the agent, which reads them all, and is not asked about: nothing
-    // made since this instance started came back with a rollback.
+    // One made since starts the agent, for itself alone: the other stays held. It is not asked
+    // about, since nothing made since this instance started came back with a rollback.
     asked.mockClear();
-    await deliver(impl, "composeEmail", []);
+    await deliver(impl, "refresh", []);
     await waitFor(() => started.length > 0);
     expect(asked).not.toHaveBeenCalled();
     expect(started).toHaveLength(1);
+    let [held, since] = messages(impl).filter(msg => msg.type === "agentCallback");
+    expect(held).toMatchObject({ methodName: "composeEmail", held: true });
+    expect(since).toMatchObject({ methodName: "refresh" });
+    expect(since).not.toHaveProperty("held");
   }));
 
-  it("a call made before a rollback, with one made since, starts the agent for both",
-      () => freshImpl(async impl => {
+  it("a call made before a rollback waits for the turn the calls made since start, and is " +
+      "held once it ends", () => freshImpl(async impl => {
     seedChat(impl);
     fakeUsers(impl);
     let started: unknown[][] = [];
     impl.startAgent = (...args: unknown[]) => { started.push(args); };
     let made = impl.streamGeneration - 60_000;
     vi.spyOn(impl, "rolledBackAt").mockResolvedValue(made + 30_000);
-    for (let [callId, at] of [[0, made], [1, Date.now()]]) {
+    for (let [callId, methodName, at] of [[0, "composeEmail", made], [1, "refresh", Date.now()]]) {
       impl.storage.pendingAgentCalls.put({
-        chatId: CHAT_ID, callId, methodName: "composeEmail", args: [], argsSummary: "",
+        chatId: CHAT_ID, callId, methodName, args: [], argsSummary: "",
         initiatorUserId: OWNER_USER_ID, initiatorModelId: "m", at,
       });
     }
@@ -325,8 +332,51 @@ describe("durable agent calls", () => {
 
     await impl.drainPendingAgentCalls(CHAT_ID);
 
-    expect(callbackNames(impl)).toHaveLength(2);
+    // Only the one made since is handed to the agent: the other is not in the log it reads.
+    expect(messages(impl)).toMatchObject([{ type: "agentCallback", methodName: "refresh" }]);
+    expect(messages(impl)[0]).not.toHaveProperty("held");
+    expect(pendingCalls(impl).map(call => call.methodName)).toEqual(["composeEmail"]);
     expect(started).toHaveLength(1);
+
+    // The turn's end drains again, with none left but the one that came back.
+    let { activeAgent: _, ...idle } = impl.storage.chatMeta.get(CHAT_ID);
+    impl.storage.chatMeta.put(idle);
+    await impl.drainPendingAgentCalls(CHAT_ID);
+
+    expect(pendingCalls(impl)).toEqual([]);
+    expect(messages(impl).slice(1)).toMatchObject([
+      { type: "agentCallback", methodName: "composeEmail", held: true },
+      { type: "error", code: "workspace_restored" },
+    ]);
+    expect(started).toHaveLength(1);
+  }));
+
+  // A member's Retry hands over the held calls that end the log, under the error that offers it.
+  it("held calls are released while they end the log, and stay held once anything follows",
+      () => freshImpl(async impl => {
+    seedChat(impl);
+    let callback = (methodName: string, held?: true) => impl.storage.chats.put({
+      chatId: CHAT_ID, sequence: impl.nextChatSequence(CHAT_ID),
+      timestamp: impl.getChatTimestamp(), author: OWNER, type: "agentCallback", methodName,
+      argsSummary: "", bindingName: `${methodName}_ARGS`, ...held && { held },
+    });
+    let heldCalls = () => messages(impl)
+        .flatMap(msg => msg.type === "agentCallback" && msg.held ? [msg.methodName] : []);
+    callback("first", true);
+    callback("second", true);
+    impl.postAgentErrorMessage(CHAT_ID, OWNER, "Held.", "workspace_restored");
+    callback("since");
+    callback("third", true);
+    impl.postAgentErrorMessage(CHAT_ID, OWNER, "Held.", "workspace_restored");
+
+    impl.releaseHeldAgentCalls(CHAT_ID);
+
+    // The agent went on from "since" without the two before it.
+    expect(heldCalls()).toEqual(["first", "second"]);
+    expect(messages(impl).find(msg => msg.type === "agentCallback" && msg.methodName === "third"))
+        .not.toHaveProperty("held");
+    impl.releaseHeldAgentCalls(CHAT_ID);
+    expect(heldCalls()).toEqual(["first", "second"]);
   }));
 
   it("a call it cannot tell the age of stays recorded while the owner's account cannot say " +

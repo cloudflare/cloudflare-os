@@ -2220,6 +2220,40 @@ describe("source authorization and removal", () => {
     expect(await reader.getWorkspace(workspaceId)).toMatchObject({title: "Workspace", role: "build"});
   });
 
+  // A collaborator the restored workspace no longer has is refused when they open it, which
+  // drops their listing (server.ts). An open they sent before the rollback may arrive after that.
+  it("keeps the floor of a listing that is dropped, for a time, so that an open sent before the " +
+      "reset does not list the workspace again", async () => {
+    const fixture = await setup(); const {workspaceId} = fixture;
+    const owner = await fixture.user.whoami();
+    const id = `reader-${crypto.randomUUID()}`;
+    const reader = env.TEST_USER.getByName(id);
+    await runInDurableObject(reader, (_instance, ctx) =>
+      makeUserStorage(ctx.storage).profile.put({type: "user", id, name: "Reader"}));
+    let now = Date.now();
+    using _clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const open = (generation: number) =>
+      reader.recordSharedWorkspaceOpen(workspaceId, "Workspace", owner, "build", null, undefined, generation);
+    const floors = () => runInDurableObject(reader, (_instance, ctx) =>
+      [...makeUserStorage(ctx.storage).chatFloors.list()]);
+
+    await open(7);
+    await reader.forgetWorkspaceUnread(workspaceId, now + 2_000, 8);
+    // Listed, so the floor holds for as long as the listing does.
+    expect(await floors()).toEqual([{workspaceId, generation: 8}]);
+
+    await reader.forgetSharedWorkspace(workspaceId);
+    expect(await floors()).toEqual([{workspaceId, generation: 8, until: now + 10 * 60_000}]);
+    await open(7);
+    expect(await reader.getWorkspace(workspaceId)).toBeNull();
+
+    // For a time only: the next listing dropped takes the lapsed floor with it.
+    await reader.recordSharedWorkspaceOpen("another", "Another", owner, "build", null);
+    now += 11 * 60_000;
+    await reader.forgetSharedWorkspace("another");
+    expect(await floors()).toEqual([]);
+  });
+
   it("takes no change of role, and no removal, sent before the reset", async () => {
     const fixture = await setup(); const {workspaceId} = fixture;
     await append(fixture, 0);
