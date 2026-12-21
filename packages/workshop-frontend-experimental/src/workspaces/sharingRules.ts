@@ -292,10 +292,10 @@ export type ResourceTreeEntry =
 
 type PathStep = ObserverBindingPathStep
 
-// Gadgets and agents before automations, and what was only read in the past last.
-const STEP_RANK: Record<PathStep['type'], number> = { gadget: 0, agentSpawner: 0, hook: 1, historicalRequirement: 2 }
+// Gadgets and agents before automations.
+const STEP_RANK: Record<PathStep['type'], number> = { gadget: 0, agentSpawner: 0, hook: 1 }
 
-const stepKey = (step: PathStep) => (step.type === 'historicalRequirement' ? step.type : `${step.type}:${step.id}`)
+const stepKey = (step: PathStep) => `${step.type}:${step.id}`
 
 // What is in scope at one place on the way: the resources reached there, and the steps on from it.
 type Branch = { resources: Map<string, ProtectedResource>; steps: Map<string, { step: PathStep; under: Branch }> }
@@ -310,16 +310,14 @@ const stepWords = (step: PathStep, owner: string) => {
       return { title: step.title, detail: `Agent that ${owner} can start` }
     case 'hook':
       return { title: step.title, detail: `Automation that runs ${owner}` }
-    case 'historicalRequirement':
-      return { title: 'Read in the past', detail: `What ${owner} read from these may still be stored in it` }
   }
 }
 
 /**
  * Why each of `resources` is asked of whoever a gadget is shared with, as a tree: what the gadget
  * reads itself first, then, under each gadget, agent and automation on the way to others
- * (`ObserverBindingNeed.paths`), what that puts in scope, and last what was only read in the past.
- * One reached more than one way is under each, and still one resource. The server's routes are
+ * (`ObserverBindingNeed.paths`), what that puts in scope. One reached more than one way is under
+ * each, and still one resource. The server's routes are
  * representative, not every one there is. Without routes, as a workspace's have none, it is the
  * resources as they were listed. `shared` names the gadget in a sentence.
  */
