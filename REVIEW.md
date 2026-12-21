@@ -85,47 +85,46 @@ through logs and errors, then everything else.
   a workspace for an admin without these, and any code that reads `ADMIN_WORKSPACE_WRITES` other
   than through `adminWorkspaceWritesEnabled()`.
 - A rollback, or the undoing of one (`OverseerImpl.scheduleRollback()`), is reached only through
-  that write, only for a super admin and never through the admin connection, where whoever
-  approves an action applies it as the owner: `adminWriteNeedsSuperAdmin()`, `isSuperAdmin()` and
-  the call's `via` are checked by `AdminApiImpl.writeWorkspace()` and again by
-  `applyAdminWrite()`, before the record, and `AdminReads.writeWorkspace()` queues none. It asks
-  the platform for the restore last, inside the one critical section that runs through the
-  restart, after refusing an instant within `ROLLBACK_MARGIN_MS` of the workspace's creation or
-  of now, and after the owner's account has recorded it
-  (`UserDurableObject.recordWorkspaceRollback()`). An undo restores by the bookmark the platform
-  returned for the last rollback, which only the owner's account keeps
+  that write, only for a super admin and never through the admin connection, where whoever approves
+  an action applies it as the owner: `adminWriteNeedsSuperAdmin()`, `isSuperAdmin()` and the call's
+  `via` are checked by `AdminApiImpl.writeWorkspace()` and again by `applyAdminWrite()`, before the
+  record, and `AdminReads.writeWorkspace()` queues none. It asks the platform for the restore last,
+  inside the one critical section that runs through the restart, after refusing an instant within
+  `ROLLBACK_MARGIN_MS` of the workspace's creation or of now, and after the owner's account has
+  recorded it (`UserDurableObject.recordWorkspaceRollback()`). An undo restores by the bookmark the
+  platform returned for the last rollback, which only the owner's account keeps
   (`keepWorkspaceRollbackUndo()`, read by `workspaceRollbackUndo()` from `scheduleRollback()`
-  alone). A content call runs under a stored grant only through `usableAdminGrants()`, which
-  counts none given or last renewed before the workspace was last rolled back, none ended while
-  the account was asked and none while it cannot say;
-  `UserDurableObject.workspaceRolledBackAt()` is reached only from `OverseerImpl.rolledBackAt()`,
-  which that and `applyAdminWrite()` read. Before the critical
-  section it turns off every hook that is on and that its times (`BoundHookRecord.toggledAt`)
-  do not show to have been on at the instant, records none as on from then
-  (`enableHookRecord()`), and admits no second rollback meanwhile; refused, it turns those
-  hooks on again and withdraws its record from the owner's account, which holds it as pending
-  until the restore is taken. A turn is resumed only after `rolledBackAt()` has said that its
-  chat has been active since the last rollback. Each account's reset
-  carries the time the rollback waits until, which the account checks, and every reset is
-  waited for before a refusal; the record carries it too, with the attempt's generation, and
-  the account refuses one that is late or superseded. The workspace stamps the chat state it
-  hands an account with its generation (`chatGeneration`), and an account takes none from
-  before the one a reset names. An undo is refused before anything changes when its bookmark
-  is older than the platform keeps. Every persistent handle carries the identity its target's id was
+  alone). A content call runs under a stored grant only through `usableAdminGrants()`, which counts
+  none given or last renewed before the workspace was last rolled back, none ended while the account
+  was asked and none while it cannot say; `UserDurableObject.workspaceRolledBackAt()` is reached
+  only from `OverseerImpl.rolledBackAt()`, which that and `applyAdminWrite()` read. Before the
+  critical section it turns off every hook that is on and that its times
+  (`BoundHookRecord.toggledAt`) do not show to have been on at the instant, records none as on from
+  then (`enableHookRecord()`), and admits no second rollback meanwhile; refused, it turns those
+  hooks on again and withdraws its record from the owner's account, which holds it as pending until
+  the restore is taken. A turn is resumed only after `rolledBackAt()` has said that its chat has
+  been active since the last rollback. Each account's reset carries the time the rollback waits
+  until, which the account checks, and every reset is waited for before a refusal; the record
+  carries it too, with the attempt's generation, and the account refuses one that is late or
+  superseded. The workspace stamps the chat state it hands an account with its generation
+  (`chatGeneration`), and an account takes none from before the one a reset names. An undo is
+  refused before anything changes when its bookmark is older than the platform keeps. A rollback
+  writes again the `URL_IDS` entries of gadgets deleted since the instant (`retiredUrlIds`) before
+  it changes anything else. Every persistent handle carries the identity its target's id was
   allocated with (`identityOf()`), a gadget's stub minted on a chat's branch that chat's too, a
   hook's initiator the one its hook was bound with, and a binding loopback its target's and its
   caller's chat's and gadget's; `restore()`, `deliverAgentCallback()`, `startHook()` and
-  `startGatekeeperSession()` refuse one whose target's id has been given out again
-  (`madeFor()`), a handle that carries no identity reaches only a target that has none, and a
-  gadget's worker is loaded under a key that names the instance. A write that waited for its
-  approval in the admin connection says when it was asked for, and is refused, before the
-  record, when that was before the workspace was last restored. Flag a second caller; a rollback any admin or the admin connection can make; a
-  restore asked for before those steps or outside the critical section; a content path that
-  takes a stored grant from `liveAdminGrants()`; an undo bookmark kept in the workspace, logged
-  or returned to a caller; a new handoff of chat state to an account that carries no
-  generation; a path that resumes an agent's turn without that check; a new persistent handle that names its target by an id alone; a
-  handle with no identity accepted for a target that has one; and a loader key a rollback can
-  repeat.
+  `startGatekeeperSession()` refuse one whose target's id has been given out again (`madeFor()`), a
+  handle that carries no identity reaches only a target that has none, and a gadget's worker is
+  loaded under a key that names the instance. A write that waited for its approval in the admin
+  connection says when it was asked for, and is refused, before the record, when that was before the
+  workspace was last restored. Flag a second caller; a rollback any admin or the admin connection
+  can make; a restore asked for before those steps or outside the critical section; a content path
+  that takes a stored grant from `liveAdminGrants()`; an undo bookmark kept in the workspace, logged
+  or returned to a caller; a new handoff of chat state to an account that carries no generation; a
+  path that resumes an agent's turn without that check; a new persistent handle that names its
+  target by an id alone; a handle with no identity accepted for a target that has one; and a loader
+  key a rollback can repeat.
 - `OverseerDurableObject.grantAdminContent()` stays reachable only over the Durable Object binding
   and is called only by `AdminApiImpl.approveContentAccess()`, after `AdminSettings` has claimed a
   pending content access request for a super admin (`isSuperAdmin()`). It checks again, in its own

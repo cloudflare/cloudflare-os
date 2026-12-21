@@ -2151,6 +2151,8 @@ describe("source authorization and removal", () => {
       readThroughSequence: 9, readThroughVisibleSequence: 9, latestVisibleSequence: 9,
       head: progress(9).head, headUpdatedAt: new Date(0), hasParticipated: true, notificationBaseline: 9,
     }, false, 7)).toBe(false);
+    await user.setChatNotificationsEnabled(workspaceId, 1, false,
+      {hasParticipated: true, notifiedThroughSequence: 120}, 7);
     expect(await cursor(fixture)).toBeUndefined();
 
     // What it sends from then on is taken: after a rollback that was refused, by the same
@@ -2186,14 +2188,20 @@ describe("source authorization and removal", () => {
     // A floor no instance has reached yet: what the workspace sends now is from before it.
     const later = 1_900_000_000_000;
     await user.forgetWorkspaceUnread(workspaceId, Date.now() + 2_000, later);
+    const mute = () => withImpl(fixture.workspace, impl =>
+      impl.setChatNotificationsEnabled(fixture.user.id.toString(), 1, false, fixture.profile.id));
     await append(fixture, 0);
     expect(await cursor(fixture)).toBeUndefined();
     expect(await setRead(fixture, 0)).toBe(false);
+    await mute();
+    expect(await cursor(fixture)).toBeUndefined();
 
     await withImpl(fixture.workspace, async impl => { impl.chatGeneration = later; });
     await append(fixture, 1);
     expect(await cursor(fixture)).toBeDefined();
     expect(await setRead(fixture, 1)).toBe(true);
+    await mute();
+    expect(await cursor(fixture)).toMatchObject({notificationsEnabled: false});
   });
 
   it("records a rollback of a workspace the user owns, and of no other", async () => {

@@ -942,6 +942,14 @@ restore:
   account keeps on its record of the rollback
   (`UserDurableObject.keepWorkspaceRollbackUndo()`). By then the restore cannot be called off,
   so a bookmark the account does not take is logged and leaves only that undo unavailable.
+- **It brings back a gadget's address with the gadget.** Deleting a gadget takes its url id's
+  entry out of `URL_IDS`, by which an address finds the workspace, and what is restored holds
+  the gadget again without listing its url id as one to write: its link would open nothing,
+  and nothing would write the entry again. So the workspace remembers the url ids deletions
+  took out (`retiredUrlIds`, for the 30 days the platform keeps), and a rollback writes again,
+  first of all, each one taken out later than ten minutes before `to`. It is refused, with
+  nothing else changed, while one cannot be written. An entry written for a gadget that does
+  not come back opens nothing, as any entry left behind does.
 - **It leaves no hook firing that it turns off.** A hook turned on since `to` is off, or gone, in
   what is restored, while its service would go on firing it and counting it against its quotas
   (a recurring task keeps its schedule), with nothing left in the workspace to turn it off by.
@@ -999,8 +1007,8 @@ restore:
   stamps the chat state it hands an account with a generation (`chatGeneration`: when it
   started, and one more for each rollback it begins), the reset tells the account the
   generation it has moved to, and the account takes nothing stamped earlier
-  (`UserDurableObject.messageArrived()`, `applyReadHorizon()` and the starting points of
-  `recordSharedWorkspaceOpen()`). The instance that follows a restore started later, so what
+  (`UserDurableObject.messageArrived()`, `applyReadHorizon()`, `setChatNotificationsEnabled()`
+  and the starting points of `recordSharedWorkspaceOpen()`). The instance that follows a restore started later, so what
   it sends is taken.
 
 The platform resolves the instant before anything is changed, so that one it cannot restore
@@ -1059,6 +1067,10 @@ everything else since `to`.
   gadget's worker is loaded under a key that names the workspace's instance, which a rollback
   replaces, so no worker loaded for a revision that is gone answers for one that takes its
   number.
+- **An address given since.** The entry of a gadget made since `to` stays in `URL_IDS` and
+  opens nothing, as one left behind does; undoing the rollback brings its gadget back to it.
+  A workspace restored to before it and its gadgets were given url ids is given new ones when
+  it starts, as it was the first time, and the addresses it went by since open nothing.
 - **A hook's registration at its service.** Turning a hook off or removing it tells its service,
   which no rollback reaches. A hook that was on at `to` and turned off since is on again in the
   workspace's records while its service no longer fires it, and turning it on is a no-op for a
@@ -1101,6 +1113,7 @@ A rollback can be refused after it has begun: a hook that cannot be turned off, 
 that does not answer in two seconds, the platform refusing the restore. Nothing was restored,
 so it puts back what it changed on the way, as far as that can be put back:
 
+- **The addresses it wrote again are taken out again**, as when their gadgets were deleted.
 - **The hooks it turned off are turned on again**, as a member would turn them on
   (`enableBoundHook()`). One whose service does not take it stays off, as the workspace shows,
   and is logged.
@@ -1882,7 +1895,8 @@ Writes add these, in the same directory:
   account told to forget, the restore asked for, the bookmark that undoes it kept, the
   restart), its bounds with the ten minutes' margin, one rollback at a time, every account
   waited for before a refusal, the generation its reset and its record carry, an undo by the
-  kept bookmark and none by one the platform no longer keeps, a hook left on when its times
+  kept bookmark and none by one the platform no longer keeps, the addresses of gadgets
+  deleted since the instant written again, a hook left on when its times
   show it on at the instant, the hooks turned back on and the record withdrawn when it is
   refused, a queued write refused when it
   was asked for before the workspace was last restored, a super admin's alone and never the

@@ -1599,6 +1599,12 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // OverseerImpl.publishUrlIds()), so that none is lost to a restart in between.
       unpublishedUrlIds: [] as string[],
 
+      // The url ids of gadgets deleted, each with when, in milliseconds: its URL_IDS entry is
+      // taken out then, and a rollback to before it brings the gadget back, so the rollback
+      // writes the entry again (see OverseerImpl.scheduleRollback()). Kept for as long as the
+      // platform keeps what a rollback restores from.
+      retiredUrlIds: [] as {urlId: string; at: number}[],
+
       // If present, this gadget was migrated from version zero, when a workspace had only one
       // gadget. Many stored records that normally contain a `gadgetId` might be missing it; they
       // should be treated as referring to this gadget ID.

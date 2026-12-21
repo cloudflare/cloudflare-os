@@ -959,10 +959,16 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       notifiedThroughSequence: Math.max(cursor.notifiedThroughSequence, through), notifiedEventIds: undefined};
   }
 
-  /** Store this user's per-chat override using an authorized workspace snapshot, without a callback. */
+  /**
+   * Store this user's per-chat override using an authorized workspace snapshot, without a
+   * callback. `generation` is the workspace's stamp on what it sends: a write from before a
+   * rollback this account dropped the workspace's chats for changes nothing (see #discarded()).
+   */
   async setChatNotificationsEnabled(workspaceId: string, chatId: number, enabled: boolean,
-      baseline: Pick<ChatAdmissionBaseline, "hasParticipated" | "notifiedThroughSequence">): Promise<void> {
+      baseline: Pick<ChatAdmissionBaseline, "hasParticipated" | "notifiedThroughSequence">,
+      generation?: number): Promise<void> {
     if (!this.#hasWorkspace(workspaceId)) throw new Error("Workspace is not available.");
+    if (this.#discarded(workspaceId, generation)) return;
     let current = this.#cursor(workspaceId, chatId);
     if (current.deleted) throw new Error("Chat has been deleted.");
     if (current.notificationsEnabled === enabled) return;

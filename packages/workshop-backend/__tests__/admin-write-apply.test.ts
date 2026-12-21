@@ -817,6 +817,82 @@ describe("a rollback", () => {
     expect(events.flatMap(([step, id]) => step === "hook off" ? [id] : [])).toStrictEqual([2, 3, 4, 5]);
   }));
 
+  // Deleting a gadget takes its address out of URL_IDS, and what is restored holds the gadget
+  // again without listing its address as one to write.
+  describe("the addresses of gadgets deleted since the instant", () => {
+    let retire = (ws: Workspace, minutes: number) => {
+      let urlId = crypto.randomUUID();
+      ws.impl.storage.retiredUrlIds.put(
+          [...ws.impl.storage.retiredUrlIds.get(), { urlId, at: minutesAgo(minutes).getTime() }]);
+      return urlId;
+    };
+    let entries = (urlIds: string[]) => Promise.all(urlIds.map(urlId => env.URL_IDS.get(urlId)));
+
+    it("are written again before the restore, and no other", () => withWorkspace(async ws => {
+      madeHoursAgo(ws, 48);
+      // Deleted before the instant, within its margin, and since: gone then too, perhaps, back.
+      let urlIds = [retire(ws, 90), retire(ws, 65), retire(ws, 30)];
+      recordRollback(ws);
+
+      await rollback(ws);
+
+      expect(await entries(urlIds)).toStrictEqual([null, ws.id, ws.id]);
+    }));
+
+    it("are taken out again when the rollback is refused", () => withWorkspace(async ws => {
+      madeHoursAgo(ws, 48);
+      let urlIds = [retire(ws, 30)];
+      let written: (string | null)[][] = [];
+      let events = recordRollback(ws, "restore");
+      vi.mocked(ws.impl.ctx.storage.onNextSessionRestoreBookmark).mockImplementationOnce(async () => {
+        written.push(await entries(urlIds));
+        throw new Error("The platform refused the restore.");
+      });
+
+      await expect(rollback(ws)).rejects.toThrow("The platform refused the restore.");
+
+      expect(written).toStrictEqual([[ws.id]]);
+      await vi.waitFor(async () => expect(await entries(urlIds)).toStrictEqual([null]));
+      expect(events).toStrictEqual([["bookmark", new Date(ROLLBACK_TO)]]);
+    }));
+
+    it("refuse the rollback before a hook is turned off when one cannot be written",
+        () => withWorkspace(async ws => {
+      madeHoursAgo(ws, 48);
+      retire(ws, 30);
+      putHook(ws, 1, true, 30);
+      let off = vi.spyOn(ws.impl, "disableHook").mockImplementation(async () => {});
+      ws.impl.env = { ...ws.impl.env, URL_IDS: {
+        put: async () => { throw new Error("The address store is down"); },
+        delete: async () => {},
+      } };
+      let events = recordRollback(ws);
+
+      await expect(rollback(ws)).rejects.toThrow("The address store is down");
+
+      expect(off).not.toHaveBeenCalled();
+      expect(events).toStrictEqual([["bookmark", new Date(ROLLBACK_TO)]]);
+    }));
+
+    it("are remembered when a gadget is deleted, for as long as the platform keeps what a " +
+        "rollback restores from", () => withWorkspace(async ws => {
+      let days = (ago: number) => Date.now() - ago * 24 * 60 * 60 * 1000;
+      let old = { urlId: crypto.randomUUID(), at: days(31) };
+      let recent = { urlId: crypto.randomUUID(), at: days(2) };
+      ws.impl.storage.retiredUrlIds.put([old, recent]);
+      let urlId = crypto.randomUUID();
+      ws.impl.storage.gadgets.put({
+        type: "gadget", id: 20, title: "Notes", created: new Date(0), bindingName: "NOTES",
+        bindings: {}, urlId,
+      });
+
+      ws.impl.storage.gadgets.delete(20);
+
+      expect(ws.impl.storage.retiredUrlIds.get())
+          .toStrictEqual([recent, { urlId, at: expect.any(Number) }]);
+    }));
+  });
+
   // Gives each stored hook a service that answers: a record holds a stub to it, which storage
   // here cannot keep.
   function hookServices(ws: Workspace, controllerOf: (id: number) => object): void {

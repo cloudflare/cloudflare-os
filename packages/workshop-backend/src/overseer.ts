@@ -1243,7 +1243,8 @@ class OverseerImpl implements AgentHooks {
   readonly streamGeneration = Date.now();
 
   // What this instance stamps the chat state it hands to accounts with (messageArrived(),
-  // applyReadHorizon(), recordSharedWorkspaceOpen()) and each rollback it attempts: when it
+  // applyReadHorizon(), setChatNotificationsEnabled(), recordSharedWorkspaceOpen()) and each
+  // rollback it attempts: when it
   // started, and one more for every rollback it has begun (see scheduleRollback()). A rollback
   // has accounts drop what they hold of its chats and take nothing stamped earlier, since what
   // was sent before it may arrive after. The instance that follows a restore starts later than
@@ -2567,7 +2568,7 @@ class OverseerImpl implements AgentHooks {
       this.ctx.id.toString(), chatId, enabled, {
         hasParticipated: this.chatParticipationDefault(chatId),
         notifiedThroughSequence: tail,
-      });
+      }, this.chatGeneration);
   }
 
   // Whether chat state (heads, with what they wait on, previews, notification baselines,
@@ -3025,6 +3026,12 @@ class OverseerImpl implements AgentHooks {
         if (unpublished.includes(record.urlId)) {
           this.storage.unpublishedUrlIds.put(unpublished.filter(urlId => urlId !== record.urlId));
         }
+        // Remembered for as long as a rollback can bring the gadget back (see
+        // scheduleRollback()).
+        let now = Date.now();
+        this.storage.retiredUrlIds.put([
+          ...this.storage.retiredUrlIds.get().filter(({at}) => at > now - ROLLBACK_RETENTION_MS),
+          {urlId: record.urlId, at: now}]);
         this.ctx.waitUntil(this.#unpublishUrlIds([record.urlId]));
       },
     });
@@ -10260,8 +10267,10 @@ class OverseerImpl implements AgentHooks {
     // From here no hook is recorded as on (see enableHookRecord()): one turned on while the
     // others are being turned off would be missed, and left on at its service alone.
     this.#rollingBack = true;
-    // The hooks it has turned off, to turn on again should it be refused.
+    // The hooks it has turned off, to turn on again should it be refused, and the url ids it
+    // has written entries for again, to take out.
     let swept: number[] = [];
+    let readdressed: string[] = [];
     try {
       let id = this.ctx.id.toString();
       let account = (userId: string) =>
@@ -10282,6 +10291,14 @@ class OverseerImpl implements AgentHooks {
         ({bookmark} = last);
         instant = last.at.getTime();
       }
+      // A gadget deleted since the instant had its URL_IDS entry taken out, and what is restored
+      // holds the gadget without listing its url id as one to write (see publishUrlIds()): its
+      // address would open nothing, and nothing would write it again. So each is written again
+      // first, and the rollback is refused while one cannot be. An entry for a gadget that does
+      // not come back opens nothing.
+      readdressed = this.storage.retiredUrlIds.get()
+          .filter(({at}) => at > instant - ROLLBACK_MARGIN_MS).map(({urlId}) => urlId);
+      await Promise.all(readdressed.map(urlId => this.env.URL_IDS.put(urlId, id)));
       for (let hook of Array.from(this.storage.boundHooks.list())) {
         // Left on only when it was on at the instant, whatever was done to it since: what is
         // restored then holds it on, as its service does. One whose times do not say so counts
@@ -10361,10 +10378,11 @@ class OverseerImpl implements AgentHooks {
       });
       await scheduled.promise;
     } catch (err) {
-      // No restore was asked for, and the workspace goes on as it was: the hooks turned off for
-      // the rollback are turned on again, as a member would turn them on. One that cannot be
-      // stays off, as it shows.
+      // No restore was asked for, and the workspace goes on as it was: the addresses written
+      // again for it are taken out, and the hooks turned off for it are turned on again, as a
+      // member would turn them on. One that cannot be stays off, as it shows.
       this.#rollingBack = false;
+      if (readdressed.length > 0) this.ctx.waitUntil(this.#unpublishUrlIds(readdressed));
       await Promise.all(swept.map(hookId => enableBoundHook(this, hookId).catch(error => {
         this.logger.warn("failed to turn a hook back on after a refused rollback", {
           event: "admin.rollback.hook.enable.failed", hookId, error,
