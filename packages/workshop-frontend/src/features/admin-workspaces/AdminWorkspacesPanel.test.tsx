@@ -985,6 +985,25 @@ describe('AdminWorkspacesPanel', () => {
     expect(dialog).not.toContain('waiting for alice@example.test')
   })
 
+  it('still transfers a workspace from a later page after the list went back to its first', async () => {
+    const admin = fakeAdmin()
+    // Standup notes is on the second page, and is found again by its id.
+    admin.listWorkspaces.mockImplementation(async (query) =>
+      query?.query === STANDUP.id || query?.cursor === 'next'
+        ? { workspaces: [STANDUP] }
+        : { workspaces: [LAUNCH], nextCursor: 'next' })
+    await render(admin)
+    await click(button('Load more'))
+    await click(button('Transfer Standup notes'))
+    await click(button('Refresh'))
+
+    expect(container.textContent).not.toContain('Standup notes9003')
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).not.toContain('can no longer be transferred')
+    await ask('bob@example.test')
+    expect(admin.requestOwnershipTransfer).toHaveBeenCalledWith(
+      STANDUP.id, 'bob@example.test', true, 'Its owner moved teams', OWNER.id)
+  })
+
   it('lets any admin deny a pending transfer', async () => {
     const admin = await render(
       fakeAdmin([LAUNCH], [transferRequest()]), { userId: 'dave@example.test', superAdmin: false })

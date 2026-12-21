@@ -227,6 +227,10 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
   const [hint, setHint] = useState(false)
   // What waits on the workspaces the open dialog asks about changed as it was submitted.
   const [changed, setChanged] = useState(false)
+  // The workspaces the open dialog asks about that the listing in force leaves out, as a reload
+  // to its first page does one from a later page, each as the directory has it by id: null where
+  // it has none, and absent until it has answered.
+  const [lookedUp, setLookedUp] = useState<Record<string, AdminWorkspaceRecord | null>>({})
   const pendingHeadingId = useId()
   const resultsHeadingId = useId()
   const heading = useRef<HTMLHeadingElement>(null)
@@ -256,6 +260,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
     setFailed(false)
     setRequestsReady(false)
     setListed(false)
+    setLookedUp({})
     // A page still on its way belongs to the listing this one replaces, and is dropped, and so
     // is the cursor, which pages that listing: no more is offered until this one's first page.
     setLoadingMore(false)
@@ -267,6 +272,19 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
         setNextCursor(page.nextCursor)
         setListed(true)
         retireMoved(page.workspaces)
+        // A workspace the open dialog asks about that this page leaves out is asked for by id:
+        // it may only be on a later page, as it was.
+        for (const { id } of asking ?? []) {
+          if (page.workspaces.some((workspace) => workspace.id === id)) continue
+          findWorkspace(admin, id).then(
+            (found) => { if (!stale) setLookedUp((held) => ({ ...held, [id]: found ?? null })) },
+            (err: unknown) => {
+              if (stale) return
+              logRpcFailure('Failed to look up a workspace being transferred:', err)
+              setLookedUp((held) => ({ ...held, [id]: null }))
+            },
+          )
+        }
         // One the filter leaves out is asked for by id: under its new owner it may never be
         // listed here, and would keep its guard for a later transfer back to find.
         for (const id of Object.keys(moved)) {
@@ -367,6 +385,10 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
   const selectable = shown.filter((workspace) => !blocked(workspace))
   const selected = selectable.filter((workspace) => selectedIds.has(workspace.id))
   const pending = requests.filter((request) => request.transfer !== undefined && request.state === 'pending')
+  // `workspace` as the directory has it now: its row in the listing, or what asking for it by
+  // id found where the listing leaves it out; null where it has none, undefined until it answers.
+  const rowOf = ({ id }: AdminWorkspaceRecord) => shown.find((row) => row.id === id) ?? lookedUp[id]
+
   // Who the workspace a pending request is for is already held for, as its row says.
   const heldFor = ({ workspaceId }: AdminContentRequest) => {
     const workspace = shown.find(({ id }) => id === workspaceId)
@@ -794,13 +816,13 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
             const recipient = held?.transfer?.newOwner
             return recipient !== undefined ? [[workspace.id, recipient]] : unconfirmed ? [[workspace.id, null]] : []
           }))}
-          unconfirmed={!requestsReady || !listed}
+          // Not known either while one the listing leaves out is being asked for by id.
+          unconfirmed={!requestsReady || !listed || asking.some((workspace) => rowOf(workspace) === undefined)}
           // One a request came to wait on, or that changed hands, here or as the directory now
-          // lists it, since the dialog opened: under another owner, or no longer at all, as one
-          // an owner filter leaves out once it is someone else's.
+          // has it, since the dialog opened: under another owner, or not at all.
           ineligible={new Set(asking.filter((workspace) =>
             requestsOf(workspace, requests).waiting !== undefined || movedTo(workspace) !== undefined ||
-            (listed && !shown.some((row) => row.id === workspace.id && row.owner.id === workspace.owner.id)))
+            (listed && rowOf(workspace) !== undefined && rowOf(workspace)?.owner.id !== workspace.owner.id))
             .map((workspace) => workspace.id))}
           changed={changed}
           superAdmin={superAdmin}
