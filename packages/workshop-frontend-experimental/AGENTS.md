@@ -1679,7 +1679,8 @@ marked at the corner with what waits, failed or is unread, or with hopping dots 
 Under the title, its latest message after who said it: the agent a run is of ("Inbox helper:
 …"), or a person, but not a chat's own assistant (`speakerOf`), its Markdown as plain words
 (`plainLine`), read as its bubble draws it (`latestOf`, from `messageParts` and `linkedParts`), so
-that a connection is its name and not the placeholder it was sent as (`[0]`). While it waits, what it last asked, where nothing was said after it
+that a connection is its name and not the placeholder it was sent as (`[0]`): the name as it is,
+on one line, put in once the Markdown around it is read. While it waits, what it last asked, where nothing was said after it
 (`WorkspaceActivity`'s `asks`), without saying again that it asks, which the pill does: "Connect
 Jira · To read the sprint's tickets", "Share “Q3 plan” with finance", as the text it asked after
 may be a person's. Or

@@ -109,15 +109,25 @@ export const askOf = (message: AiChatMessage): LatestMessage | undefined => {
   return undefined
 }
 
+// Where a connection's name goes in a message's words, until their Markdown has been read.
+const NAMED = /\uE000(\d+)\uE001/g
+
 /**
  * What a message says, as a list's line has it: its first line with words in it, if it has any,
  * read as its bubble draws it, so that a connection is its name and not the placeholder it was
- * sent as.
+ * sent as. The name is put in once the words' Markdown is read (`plainLine`), which would take
+ * its punctuation for marks, and is one line whatever it is called, as its pill is.
  */
 export const latestOf = (message: AiChatMessage): LatestMessage | undefined => {
   if (message.type !== 'message') return undefined
-  const words = linkedParts(messageParts(message)).map(writtenPart).join('')
-  const line = words.split('\n').map((each) => plainLine(each.trim())).find(Boolean)
+  const names: string[] = []
+  const words = linkedParts(messageParts(message))
+    .map((part) => (part.type === 'capsule' ? `\uE000${names.push(part.title.replace(/\s+/g, ' ').trim()) - 1}\uE001` : writtenPart(part)))
+    .join('')
+  const line = words
+    .split('\n')
+    .map((each) => plainLine(each.trim()).replace(NAMED, (_, at: string) => names[Number(at)] ?? '').trim())
+    .find(Boolean)
   return line ? { text: line.slice(0, PREVIEW), author: message.author, at: message.timestamp } : undefined
 }
 

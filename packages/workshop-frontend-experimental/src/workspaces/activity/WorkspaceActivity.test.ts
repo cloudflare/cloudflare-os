@@ -135,8 +135,9 @@ describe('WorkspaceActivity', () => {
 })
 
 describe('latestOf', () => {
+  const budget = 'https://docs.example.com/d/budget'
+
   it('reads a message as its bubble draws it: a connection by its name, not the placeholder it was sent as', () => {
-    const budget = 'https://docs.example.com/d/budget'
     // As the old app sends one, among the words, and as this one does, after them.
     expect(latestOf(message(1, ada, { message: 'Compare [0] with last quarter', capsules: [connection(8, 'Q3 Budget', budget)] }))?.text)
       .toBe('Compare Q3 Budget with last quarter')
@@ -145,6 +146,15 @@ describe('latestOf', () => {
     // A link made a connection is sent as both, and is the one name where the link was written.
     expect(latestOf(message(1, ada, { message: `Summarize ${budget} today [0]`, capsules: [connection(50, 'Q3 Budget', budget)] }))?.text)
       .toBe('Summarize Q3 Budget today')
+  })
+
+  it('keeps the name of a connection as it is, on one line, whatever it is called', () => {
+    expect(latestOf(message(1, ada, { message: '[0] needs a **quick** review', capsules: [connection(0, '1. Q3 __Budget__', budget)] }))?.text)
+      .toBe('1. Q3 __Budget__ needs a quick review')
+    expect(latestOf(message(1, ada, { message: 'Compare [0] with last quarter', capsules: [connection(8, 'Q3\nBudget', budget)] }))?.text)
+      .toBe('Compare Q3 Budget with last quarter')
+    // One with no name leaves a line that says nothing else to the next.
+    expect(latestOf(message(1, ada, { message: '[0]\nSee this', capsules: [connection(0, ' ', budget)] }))?.text).toBe('See this')
   })
 
   it('leaves what mentions nothing as it was written', () => {
