@@ -1041,6 +1041,25 @@ export function sanitizeCommandPosition(request: SlashCommandRequest): number | 
 }
 
 /**
+ * Refuses a message whose capsules overlap or lie outside its text. A capsule stands in place of
+ * the text it covers, in the chat and in what a model reads (see substituteCapsules), so such
+ * spans would let the two differ. Unlike a format ref it is a resource the sender handed over,
+ * so a bad one refuses the message rather than being dropped. Called as a message arrives,
+ * before anything is written: a refusal inside the commit's transaction would roll back its rows
+ * but not what their writes had already told subscribers (see commitAgentStep).
+ */
+function assertCapsuleSpans(message: string, capsules: CapsuleSpecifier[] | undefined): void {
+  let end = 0;
+  for (let {position, length} of capsules?.toSorted((a, b) => a.position - b.position) ?? []) {
+    if (!Number.isInteger(position) || !Number.isInteger(length) || position < end ||
+        length < 0 || position + length > message.length) {
+      throw new Error("Chat message's resources overlap or lie outside its text.");
+    }
+    end = position + length;
+  }
+}
+
+/**
  * Drops format refs the message text doesn't back up. They're display-only and come from the
  * browser, so a bad one costs a chip, not the message. But a chip *replaces* the text it covers,
  * so a ref must cover exactly the noun it names -- or it could hide what the user really wrote.
@@ -10463,19 +10482,9 @@ class OverseerImpl implements AgentHooks {
   // that chat's unaccepted proposal, not (yet) to the workspace). Enforcing this at the single
   // commit chokepoint means everything downstream of the chat log (binding-name stamping, env
   // build, describeBinding) can trust persisted capsule targets, though targets may of course be
-  // deleted later. Each must also cover text of `message` that no other covers: a capsule stands
-  // in place of the text it covers, in the chat and in what a model reads (see
-  // substituteCapsules), and spans that overlap or run past the text would let the two differ.
-  #validateCapsules(
-      chatId: number, message: string, capsules: CapsuleSpecifier[] | undefined): void {
-    let end = 0;
-    for (let {position, length} of capsules?.toSorted((a, b) => a.position - b.position) ?? []) {
-      if (!Number.isInteger(position) || !Number.isInteger(length) || position < end ||
-          length < 0 || position + length > message.length) {
-        throw new Error("Chat message's resources overlap or lie outside its text.");
-      }
-      end = position + length;
-    }
+  // deleted later. (Where they stand in the text is checked as the message arrives, see
+  // assertCapsuleSpans.)
+  #validateCapsules(chatId: number, capsules: CapsuleSpecifier[] | undefined): void {
     for (let capsule of capsules ?? []) {
       let gadget = this.storage.gadgets.get(capsule.gatekeeperId);
       if (gadget) {
@@ -10534,7 +10543,7 @@ class OverseerImpl implements AgentHooks {
       focus: MessageFocus | undefined,
       scratchWorktree?: PreparedScratchWorktree,
       attachmentSourceCommit?: string): void {
-    this.#validateCapsules(chatId, prepared.message ?? "", capsules);
+    this.#validateCapsules(chatId, capsules);
     let stampedFocus = this.#stampFocus(chatId, focus);
     // Format references describe the text the user wrote, which for a slash command is its
     // arguments, what the transcript shows, not the message the provider expanded them into.
@@ -10604,6 +10613,7 @@ class OverseerImpl implements AgentHooks {
     if (typeof initialMessage !== "string" && (capsules?.length || attachments?.length || focus)) {
       throw new Error("Slash commands cannot include resources, attachments or a focus.");
     }
+    if (typeof initialMessage === "string") assertCapsuleSpans(initialMessage, capsules);
     this.assertChatModePermitted(mode);
     let canonicalAttachments = this.canonicalizeChatAttachmentRefs(attachments);
     let prepared = await this.#prepareChatMessage(
@@ -10695,6 +10705,7 @@ class OverseerImpl implements AgentHooks {
     if (typeof message !== "string" && (capsules?.length || attachments?.length || focus)) {
       throw new Error("Slash commands cannot include resources, attachments or a focus.");
     }
+    if (typeof message === "string") assertCapsuleSpans(message, capsules);
     let canonicalAttachments = this.canonicalizeChatAttachmentRefs(attachments);
     this.assertChatNotActive(chatId);
     using _chatMessageReservation = this.reserveChatMessagePreparation(chatId);

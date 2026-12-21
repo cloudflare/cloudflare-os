@@ -226,6 +226,13 @@ it.concurrent("a message whose pasted links overlap or lie outside its text is r
     })).rejects.toThrow("overlap or lie outside");
   }
   expect(await ws.listChats()).toEqual([]);
+
+  // A follow-up is held to the same, and leaves its chat as it was.
+  const chatId = await ws.newChat("Hello.", null, "review");
+  await expect(ws.sendChatMessage(chatId, message, null, {
+    capsules: [{ position: 5, length: 3, ...link }, { position: 6, length: 1, ...link }],
+  })).rejects.toThrow("overlap or lie outside");
+  expect((await history(ws, chatId)).map(entry => entry.type)).toEqual(["message"]);
 });
 
 const MODEL_REQUEST = z.object({

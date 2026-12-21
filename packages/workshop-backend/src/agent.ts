@@ -2572,8 +2572,9 @@ async function runAgentPass(
       case "message": {
         // Each pasted resource is bound under the name stamped onto the message at the turn-start
         // naming chokepoint (see prepareChatBindings). If the same workpiece already had a name
-        // in scope, the stamp reused it, so the map entry is a no-op.
-        for (let capsule of msg.capsules ?? []) {
+        // in scope, the stamp reused it, so the map entry is a no-op. They are taken in the
+        // order they stand in the text, so that of two that carry one name the first still wins.
+        for (let capsule of msg.capsules?.toSorted((a, b) => a.position - b.position) ?? []) {
           if (capsule.bindingName !== undefined && !chatBindings.has(capsule.bindingName)) {
             chatBindings.set(capsule.bindingName, {type: "workpiece", id: capsule.gatekeeperId});
           }
@@ -5095,7 +5096,7 @@ export function capsuleLabel(capsule: CapsuleSpecifier): string {
  * Replace each capsule's placeholder text in `message` with `render(capsule)`, in position order.
  * Capsules are located by their position and length alone, never by the placeholder's content
  * (see CapsuleSpecifier). One that starts before the one before it ends is left out, as the chat
- * leaves it out: a message stored before spans were checked (see #validateCapsules) must not give
+ * leaves it out: a message stored before spans were checked (see assertCapsuleSpans) must not give
  * a model text the chat hides. `render` defaults to the capsule's label in square brackets, which
  * is what a model that has no bindings (such as the title generator) should see.
  */
