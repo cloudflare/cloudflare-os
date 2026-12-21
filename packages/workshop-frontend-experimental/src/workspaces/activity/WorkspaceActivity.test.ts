@@ -153,6 +153,10 @@ describe('latestOf', () => {
       .toBe('1. Q3 __Budget__ needs a quick review')
     expect(latestOf(message(1, ada, { message: 'Compare [0] with last quarter', capsules: [connection(8, 'Q3\nBudget', budget)] }))?.text)
       .toBe('Compare Q3 Budget with last quarter')
+    // Its place is never mistaken for what was written, whatever was.
+    const odd = 'Odd \uE0000\uE000 text [0]'
+    expect(latestOf(message(1, ada, { message: odd, capsules: [connection(odd.indexOf('[0]'), 'Q3 Budget', budget)] }))?.text)
+      .toBe('Odd \uE0000\uE000 text Q3 Budget')
     // One with no name leaves a line that says nothing else to the next.
     expect(latestOf(message(1, ada, { message: '[0]\nSee this', capsules: [connection(0, ' ', budget)] }))?.text).toBe('See this')
   })

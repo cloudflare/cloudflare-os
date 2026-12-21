@@ -109,24 +109,28 @@ export const askOf = (message: AiChatMessage): LatestMessage | undefined => {
   return undefined
 }
 
-// Where a connection's name goes in a message's words, until their Markdown has been read.
-const NAMED = /\uE000(\d+)\uE001/g
-
 /**
  * What a message says, as a list's line has it: its first line with words in it, if it has any,
  * read as its bubble draws it, so that a connection is its name and not the placeholder it was
  * sent as. The name is put in once the words' Markdown is read (`plainLine`), which would take
- * its punctuation for marks, and is one line whatever it is called, as its pill is.
+ * its punctuation for marks, and is one line whatever it is called, as its pill is. Until then
+ * its place is held by its number between two of a character the words do not have.
  */
 export const latestOf = (message: AiChatMessage): LatestMessage | undefined => {
   if (message.type !== 'message') return undefined
+  const parts = linkedParts(messageParts(message))
+  const written = parts.map((part) => (part.type === 'capsule' ? '' : writtenPart(part))).join('')
+  let code = 0xe000
+  while (written.includes(String.fromCharCode(code))) code++
+  const mark = String.fromCharCode(code)
   const names: string[] = []
-  const words = linkedParts(messageParts(message))
-    .map((part) => (part.type === 'capsule' ? `\uE000${names.push(part.title.replace(/\s+/g, ' ').trim()) - 1}\uE001` : writtenPart(part)))
+  const words = parts
+    .map((part) => (part.type === 'capsule' ? `${mark}${names.push(part.title.replace(/\s+/g, ' ').trim()) - 1}${mark}` : writtenPart(part)))
     .join('')
+  const named = (line: string) => line.split(mark).map((piece, at) => (at % 2 ? names[Number(piece)] ?? '' : piece)).join('')
   const line = words
     .split('\n')
-    .map((each) => plainLine(each.trim()).replace(NAMED, (_, at: string) => names[Number(at)] ?? '').trim())
+    .map((each) => named(plainLine(each.trim())).trim())
     .find(Boolean)
   return line ? { text: line.slice(0, PREVIEW), author: message.author, at: message.timestamp } : undefined
 }
