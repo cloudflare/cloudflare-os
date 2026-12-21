@@ -1,0 +1,80 @@
+// @vitest-environment jsdom
+/* eslint-disable react/react-in-jsx-scope */
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { AdminFeedbackReport, AdminFeedbackReportQuery, AdminSettingsView } from '@gadgets/workshop-shared/api'
+import { AdminCapabilityProvider, type AdminCapability } from './AdminContext'
+import { AdminSummaryProvider, useAdminSummary } from './AdminSummary'
+import { useAdminSettings } from './useAdminSettings'
+
+vi.mock('@/feedbackReports/FeedbackReportsContext', () => ({ useFeedbackReportsShown: () => true }))
+vi.mock('./updates/probeRouterTag', () => ({ probeRouterTag: async () => {} }))
+
+const testGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+testGlobal.IS_REACT_ACT_ENVIRONMENT = true
+
+let root: Root | undefined
+afterEach(async () => {
+  await act(async () => root?.unmount())
+  root = undefined
+})
+
+const report = (id: string, status: AdminFeedbackReport['status'], daysAgo: number): AdminFeedbackReport => ({
+  id, status, text: 'The chart is blank', filedAt: new Date(Date.UTC(2026, 11, 21 - daysAgo)), updatedAt: new Date(Date.UTC(2026, 11, 21 - daysAgo)),
+  reporter: { id: 'rita', name: 'Rita' }, context: {}, images: [], links: [],
+})
+
+// A deployment whose unassigned reports are `reports`, listed a page at a time as the server lists them.
+const fakeAdmin = (reports: AdminFeedbackReport[], settings: Partial<AdminSettingsView> = {}) => {
+  let stored = settings as AdminSettingsView
+  const listFeedbackReports = vi.fn<(query: AdminFeedbackReportQuery) => Promise<{ reports: AdminFeedbackReport[]; nextCursor?: string }>>(async ({ status, limit = 50 }) => {
+    const matching = reports.filter((listed) => status === undefined || listed.status === status)
+    return { reports: matching.slice(0, limit), ...(matching.length > limit && { nextCursor: 'more' }) }
+  })
+  const admin = {
+    getSettings: async () => stored,
+    getUpdateStatus: async () => null,
+    listContentAccessRequests: async () => [],
+    listFeedbackReports,
+    setSiteName: async (siteName: string) => { stored = { ...stored, siteName } },
+  } as unknown as AdminCapability
+  return { admin, listFeedbackReports }
+}
+
+const render = async (admin: AdminCapability) => {
+  const seen: { summary: ReturnType<typeof useAdminSummary>['summary']; settings: ReturnType<typeof useAdminSettings> }[] = []
+  const Probe = () => {
+    seen.push({ summary: useAdminSummary().summary, settings: useAdminSettings() })
+    return null
+  }
+  root = createRoot(document.createElement('div'))
+  await act(async () => root!.render(<AdminCapabilityProvider admin={admin}><AdminSummaryProvider><Probe /></AdminSummaryProvider></AdminCapabilityProvider>))
+  return seen
+}
+
+it('counts an open report nobody holds that a page of closed ones would hide', async () => {
+  // Sixty closed since, each newer than the one still open.
+  const closed = Array.from({ length: 60 }, (_, index) => report(`closed-${index}`, 'closed', index))
+  const { admin, listFeedbackReports } = fakeAdmin([...closed, report('open-1', 'new', 90)])
+  const seen = await render(admin)
+  expect(seen.at(-1)!.summary.unassigned).toEqual({ count: 1, more: false, oldest: report('open-1', 'new', 90).filedAt, status: 'new' })
+  // Asked status by status, and never for the closed.
+  for (const [query] of listFeedbackReports.mock.calls) expect(query).toMatchObject({ unassigned: true })
+  expect(listFeedbackReports.mock.calls.map(([query]) => query.status)).not.toContain('closed')
+  expect(listFeedbackReports.mock.calls.map(([query]) => query.status)).not.toContain(undefined)
+})
+
+it('says there are more where a status holds more than a page, and names no status where they differ', async () => {
+  const many = Array.from({ length: 51 }, (_, index) => report(`new-${index}`, 'new', index))
+  const seen = await render(fakeAdmin([...many, report('waiting', 'waitingOnReporter', 3)]).admin)
+  expect(seen.at(-1)!.summary.unassigned).toMatchObject({ count: 51, more: true })
+  expect(seen.at(-1)!.summary.unassigned?.status).toBeUndefined()
+})
+
+it('is told the settings a part shows after a change, so that the rest of the admin area goes by them', async () => {
+  const seen = await render(fakeAdmin([], { siteName: 'Workshop' }).admin)
+  expect(seen.at(-1)!.summary.settings?.siteName).toBe('Workshop')
+  await act(async () => seen.at(-1)!.settings.change((shown) => ({ ...shown, siteName: 'Studio' }), (admin) => admin.setSiteName('Studio')))
+  expect(seen.at(-1)!.summary.settings?.siteName).toBe('Studio')
+})

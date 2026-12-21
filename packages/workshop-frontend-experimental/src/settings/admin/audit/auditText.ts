@@ -187,10 +187,12 @@ const SETTING_CHANGES: Record<AdminSettingMethod, SettingSaid> = {
   setFeedbackReportRetentionDays: 'changed how long feedback reports are kept',
 }
 
-// A write to a workspace, which the workspace's name follows.
+// A write to a workspace, which the workspace's name follows. Its record is made before anything
+// is changed and kept where the write then fails, as a stop of a chat that is not there does, so
+// it is said as what was asked for, not as done.
 const WRITES: Record<AdminWriteAction, string> = {
-  stopAgent: 'stopped a chat’s agent in',
-  restartWorkspace: 'restarted',
+  stopAgent: 'asked a chat’s agent to stop in',
+  restartWorkspace: 'asked for a restart of',
 }
 
 // A step of a request to read a workspace's content, which the workspace's name follows. A

@@ -1,7 +1,6 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { ArrowLeft01Icon, SecurityCheckIcon } from '@/components/icons'
 import type { AdminFeedbackReport } from '@gadgets/workshop-shared/api'
-import { firstLine } from '@/blocks/FeedbackReportRow'
 import { SettingsMenu } from '@/blocks/SettingsMenu'
 import { Button, HeaderBubble, PageLayout, useNarrowScreen } from '@gadgets/ui'
 import { useFeedbackReportsShown } from '@/feedbackReports/FeedbackReportsContext'
@@ -20,6 +19,7 @@ import { AdminSignUpSettings } from './AdminSignUpSettings'
 import { adminNavState, useAdminSummary } from './AdminSummary'
 import { AdminUpdateSettings } from './AdminUpdateSettings'
 import { targetKey, type InspectTarget } from './directory/inspectTarget'
+import { createReportDrafts } from './reports/reportDrafts'
 import { useIsAdmin } from './useIsAdmin'
 
 export type AdminPaneProps = {
@@ -74,6 +74,10 @@ export const AdminPane = ({
   const [reasons, setReasons] = useState<ReadonlyMap<string, string>>(new Map())
   // The reports the Reports part starts on, when it is come to for those nobody holds.
   const [reportsStart, setReportsStart] = useState<'unassigned'>()
+  // What is written and not sent in each report's thread, kept here as the Reports part is left
+  // by a report's ways to an account, a workspace and the Audit log, and let go of with the page.
+  const [reportDrafts] = useState(createReportDrafts)
+  useEffect(() => reportDrafts.clear, [reportDrafts])
   // The report an account or a workspace was last opened from, for its reason to start from.
   const [inspectedFrom, setInspectedFrom] = useState<{ key: string; report: AdminFeedbackReport }>()
 
@@ -101,7 +105,8 @@ export const AdminPane = ({
         reportId={report}
         onOpenReport={onOpenReport}
         reportHref={reportHref}
-        initialFilter={reportsStart === 'unassigned' ? { unassigned: true } : undefined}
+        // Narrowed to the status they share where they share one, as the list holds closed reports too.
+        initialFilter={reportsStart === 'unassigned' ? { unassigned: true, ...(summary.unassigned?.status && { status: summary.unassigned.status }) } : undefined}
         onShowWorkspaceAudit={onShowWorkspaceAudit}
         workspaceAuditHref={workspaceAuditHref}
         onInspect={(target, from) => {
@@ -109,6 +114,7 @@ export const AdminPane = ({
           onInspect(target)
         }}
         inspectHref={inspectHref}
+        drafts={reportDrafts}
       />
     ),
     directory: () => (
@@ -120,7 +126,9 @@ export const AdminPane = ({
         targetHref={inspectHref}
         reasons={reasons}
         onReason={(target, reason) => setReasons((given) => new Map(given).set(targetKey(target), reason))}
-        suggestedReason={(target) => inspectedFrom?.key === targetKey(target) ? `Feedback report: ${firstLine(inspectedFrom.report.text)}` : undefined}
+        // By the report's id, and not its reporter's words: a reason is kept in the audit log
+        // with every record made under it, for as long as the log keeps them.
+        suggestedReason={(target) => inspectedFrom?.key === targetKey(target) ? `Feedback report ${inspectedFrom.report.id}` : undefined}
         onShowWorkspaceAudit={onShowWorkspaceAudit}
         workspaceAuditHref={workspaceAuditHref}
       />

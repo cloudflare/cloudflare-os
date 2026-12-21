@@ -20,6 +20,7 @@ import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { messageOf } from '../../useAttempt'
 import type { AdminCapability } from '../AdminContext'
 import type { InspectTarget } from '../directory/inspectTarget'
+import type { ReportDrafts } from './reportDrafts'
 import { GRANT_SCOPE_NAMES, grantStanding } from './reportGrant'
 
 type Opened = AdminFeedbackReport & { entries: FeedbackReportEntry[] }
@@ -41,7 +42,7 @@ const Mono = ({ children }: { children: ReactNode }) => <span className="font-mo
  * Audit log (`onShowWorkspaceAudit`). It is read again after each change, so what is shown is what
  * the server holds, and `onRead` is told each time. Whoever renders it keys it by the report.
  */
-export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit, workspaceAuditHref, onInspect, inspectHref }: {
+export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit, workspaceAuditHref, onInspect, inspectHref, drafts }: {
   admin: AdminCapability
   reportId: string
   /** The admin reading it, once known. */
@@ -54,6 +55,11 @@ export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit
   onInspect?: (target: InspectTarget, report: AdminFeedbackReport) => void
   /** Where that is, so that it opens in another tab and a draft here stays. */
   inspectHref?: (target: InspectTarget) => string
+  /**
+   * Where what is written in the thread and not sent is kept, so that it is still there after
+   * one of the ways out of the report is taken in place, which leaves the part.
+   */
+  drafts?: ReportDrafts
 }) => {
   const connection = useConnectionNotice()
   const [open, setOpen] = useState<{ report: Opened } | { problem: string }>()
@@ -222,7 +228,11 @@ export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit
       {settingProblem && <p role="alert" className="-mt-8 px-5 text-sm text-kumo-danger">{settingProblem}</p>}
       <SettingsGroup title="Thread" plain>
         <FeedbackThread forAdmins report={report} entries={report.entries} readImage={(imageId) => admin.readFeedbackReportImage(report.id, imageId)}>
-          <ReportComposer entries={report.entries} onAdd={(text, visibility) => written(() => admin.addFeedbackReportEntry(report.id, text, visibility))()} />
+          <ReportComposer
+            entries={report.entries}
+            onAdd={(text, visibility) => written(() => admin.addFeedbackReportEntry(report.id, text, visibility))()}
+            draft={drafts && { initial: drafts.of(report.id), onChange: (draft) => drafts.keep(report.id, draft) }}
+          />
         </FeedbackThread>
       </SettingsGroup>
       <SettingsGroup title="Access given with this report">

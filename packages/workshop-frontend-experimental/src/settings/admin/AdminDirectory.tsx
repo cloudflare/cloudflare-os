@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { AdminUserRecord, AdminWorkspaceRecord } from '@gadgets/workshop-shared/api'
 import { ArrowLeft01Icon } from '@/components/icons'
 import { Button, SettingsCard } from '@gadgets/ui'
-import { useAdmin, type AdminCapability } from './AdminContext'
+import { useHeldAdmin, type AdminCapability } from './AdminContext'
 import { useAdminSummary } from './AdminSummary'
 import { DirectoryListing, type DirectoryList } from './directory/DirectoryListing'
 import { targetLabel } from './directory/directoryText'
@@ -44,8 +44,8 @@ const readWorkspaces: ReadDirectoryPage<AdminWorkspaceRecord> = (admin, options)
   admin.listWorkspaces(options).then(({ workspaces, nextCursor }) => ({ rows: workspaces, nextCursor }))
 
 const DirectoryParts = ({
-  admin, list, onListChange, target, onOpen, targetHref, reasons, onReason, suggestedReason, onShowWorkspaceAudit, workspaceAuditHref,
-}: AdminDirectoryProps & { admin: AdminCapability }) => {
+  admin, paused, list, onListChange, target, onOpen, targetHref, reasons, onReason, suggestedReason, onShowWorkspaceAudit, workspaceAuditHref,
+}: AdminDirectoryProps & { admin: AdminCapability; paused: boolean }) => {
   const { settings } = useAdminSummary().summary
   const [search, setSearch] = useState('')
   // What the listings are narrowed to: what is typed, once it has stood for a moment.
@@ -58,8 +58,9 @@ const DirectoryParts = ({
   // Read here rather than by what draws them, so that a listing is as it was left on the way
   // back from an account or a workspace.
   const listed = target === undefined
-  const people = useDirectoryPages(admin, readPeople, query, listed && list === 'people')
-  const workspaces = useDirectoryPages(admin, readWorkspaces, query, listed && list === 'workspaces')
+  // Nothing is searched for between connections: the next one's capability reads what shows again.
+  const people = useDirectoryPages(admin, readPeople, query, listed && list === 'people' && !paused)
+  const workspaces = useDirectoryPages(admin, readWorkspaces, query, listed && list === 'workspaces' && !paused)
 
   // What each account and workspace opened from here was called where it was opened, by
   // `targetKey()`: what its reason is asked by, and what heads it until it says its own name.
@@ -148,7 +149,7 @@ const DirectoryParts = ({
       )}
       {/* Keyed by what is open, so that nothing read of one is ever shown of another. */}
       {reason !== undefined && 'user' in target && (
-        <UserInspection key={key} admin={admin} userId={target.user} reason={reason} knownName={name} settings={settings} onOpen={open} targetHref={targetHref} />
+        <UserInspection key={key} admin={admin} userId={target.user} reason={reason} knownName={name} settings={settings} paused={paused} onOpen={open} targetHref={targetHref} />
       )}
       {reason !== undefined && 'workspace' in target && (
         <WorkspaceInspection
@@ -158,6 +159,7 @@ const DirectoryParts = ({
           reason={reason}
           knownTitle={name}
           settings={settings}
+          paused={paused}
           onOpen={open}
           targetHref={targetHref}
           onShowWorkspaceAudit={onShowWorkspaceAudit}
@@ -178,8 +180,9 @@ const DirectoryParts = ({
  * other: a workspace to its owner, an account to its workspaces.
  */
 export const AdminDirectory = (props: AdminDirectoryProps) => {
-  const admin = useAdmin()
-  // Between connections, until the new one's capability is there.
-  if (!admin) return <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading…</p>
-  return <DirectoryParts admin={admin} {...props} />
+  // The last capability stays in hand between connections, so that what was searched for, what
+  // was found and what is open stay as they were, to be read again over the next.
+  const held = useHeldAdmin()
+  if (!held) return <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading…</p>
+  return <DirectoryParts admin={held.admin} paused={!held.live} {...props} />
 }

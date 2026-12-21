@@ -4,6 +4,7 @@ import { cn } from '@cloudflare/kumo/utils'
 import { LinkButton, ListGroup, MemberListItem, SettingRow, SettingsCard, Tabs, Tag, formatActivity, type TabsTab } from '@gadgets/ui'
 import { useNow } from '@/hooks/useNow'
 import type { AdminCapability } from '../AdminContext'
+import { auditSettingsOf } from '../audit/auditSettings'
 import { ContentAccess } from './ContentAccess'
 import { accessName, chatMarks, connectionFacts, connectionTitle, grantGiver, liveGrant, workspaceFigures, CHAT_MARK_NAMES, type ChatMark } from './directoryText'
 import { Facts } from './Facts'
@@ -73,6 +74,8 @@ export type WorkspaceInspectionProps = {
   knownTitle?: string
   /** The deployment's settings, once read: how its services are named, and the level in force. */
   settings: AdminSettingsView | undefined
+  /** Between connections: nothing is opened or asked until the next is up, and what was read stays shown. */
+  paused?: boolean
   /** Opens an account, by the name it is known by here. */
   onOpen: (target: InspectTarget, name?: string) => void
   targetHref?: (target: InspectTarget) => string
@@ -88,9 +91,9 @@ export type WorkspaceInspectionProps = {
  * read as the view opens. A view that ended says why in the tabs' place, with the way to open
  * another. Whoever renders this keys it by the workspace.
  */
-export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, settings, onOpen, targetHref, onShowWorkspaceAudit, workspaceAuditHref }: WorkspaceInspectionProps) => {
+export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, settings, paused, onOpen, targetHref, onShowWorkspaceAudit, workspaceAuditHref }: WorkspaceInspectionProps) => {
   const now = useNow()
-  const { view, ended, shown, reopen } = useInspection(admin, openWorkspace, workspaceId, reason)
+  const { view, ended, shown, reopen } = useInspection(admin, openWorkspace, workspaceId, reason, paused)
   const [tab, setTab] = useState<Tab>('summary')
   // What came of asking to read its content, which outlasts the tab that asks.
   const [asked, setAsked] = useState<string>()
@@ -103,6 +106,9 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
   const title = description.answer?.title ?? knownTitle
   const vendors = settings?.resourceVendors
   const grantOf = (workspace: AdminWorkspaceDescription) => liveGrant(workspace.grants, now)
+  // Whether the deployment lets admins read content at all, below which a grant on record lets
+  // nobody. Undefined until the settings are read, and not so on a backend that says nothing of it.
+  const contentLevel = settings && auditSettingsOf(settings)?.adminWorkspaceAccess.effective === 'content'
 
   return (
     <div ref={shown} className="contents">
@@ -123,8 +129,16 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                             {workspace.owner.name || workspace.owner.id}
                           </LinkButton>
                         </SettingRow>
-                        <SettingRow title="What admins can see" description={grant ? `${grantGiver(grant)}. This page shows how it is set up either way.` : 'How it is set up, and none of what is in it.'}>
-                          <Tag>{grant ? `Content until ${TIME.format(grant.expiresAt)}` : 'Metadata'}</Tag>
+                        <SettingRow
+                          title="What admins can see"
+                          description={!grant
+                            ? 'How it is set up, and none of what is in it.'
+                            : contentLevel === true
+                              ? `${grantGiver(grant)}. This page shows how it is set up either way.`
+                              // A grant the workspace still lists lets nobody read while the level is lower.
+                              : `${grantGiver(grant)}, until ${TIME.format(grant.expiresAt)}${contentLevel === false ? ', but reading a workspace’s content is turned off on this deployment' : ''}.`}
+                        >
+                          <Tag>{grant && contentLevel === true ? `Content until ${TIME.format(grant.expiresAt)}` : 'Metadata'}</Tag>
                         </SettingRow>
                         <SettingRow title="Restricted data" description={workspace.containsRestrictedData ? 'So every action in it waits for a person’s approval.' : undefined}>
                           <span className="text-kumo-default">{workspace.containsRestrictedData ? 'Has read some' : 'None read'}</span>
@@ -158,7 +172,7 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                     title={description.answer.title}
                     reason={reason}
                     grant={grantOf(description.answer)}
-                    contentLevel={settings && settings.adminWorkspaceAccess.effective === 'content'}
+                    contentLevel={contentLevel}
                     asked={asked}
                     onAsked={setAsked}
                   />

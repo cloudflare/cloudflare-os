@@ -1519,10 +1519,14 @@ area is left or the connection is made again. `AdminSummaryProvider` reads over 
 knows before any part is opened (`useAdminSummary`: the settings, the update status, the open
 reports nobody holds, the pending content requests), each in a call of its own so that one the
 deployment refuses leaves the rest, and again on `refresh()`, which a part calls after a change
-that what waits depends on (a report taken, a request decided). A part reads the settings as it
-opens (`useAdminSettings`, `AdminSettingsStatus` for while they load or could not be read): a
-change is shown at once and made (`change`), and on a refusal they are read again, why being said
-over the part (`useAttempt`). What is written at length is saved or discarded by hand
+that what waits depends on (a report taken, a request decided). The reports nobody holds are
+counted a status at a time, each open status asked for apart, as the listing narrows to one
+status and a page of closed reports would otherwise hide an open one. A part reads the settings
+as it opens (`useAdminSettings`, `AdminSettingsStatus` for while they load or could not be read):
+a change is shown at once and made (`change`), and on a refusal they are read again, why being
+said over the part (`useAttempt`). What a part reads or changes of the settings, and what the
+Updates part reads of the update status, it tells the summary (`note`), which the Overview, the
+sidebar and a workspace opened next go by: the summary's is a copy, not the part's own. What is written at length is saved or discarded by hand
 (`SettingText`), as Enter is a new line there. A change that breaks what is in use is asked
 first (`ConfirmChangeDialog`): a model disabled or removed, view-only sharing turned off.
 
@@ -1532,8 +1536,10 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
 - Overview (`AdminOverview`): what waits for an admin, each a line that goes to where it is dealt
   with (`overviewText.ts`' `attentionOf`, plain and tested: a deployment changed outside the
   deploy flow, content requests, reports nobody holds, a newer release); what admins did in the
-  last week; and how the deployment is set up where its settings cannot change it (the release,
-  how people sign in, the most admins may see, where models come from).
+  last week (the admins active are at least as many as the audit log ranks, which is ten); and
+  how the deployment is set up where its settings cannot change it (the release, how people
+  sign in, the most admins may see, where models come from). A backend older than the audit log
+  says nothing of how far admins may look (`auditSettingsOf`), and that line is left out.
 - Reports: the feedback reports users filed (`AdminReportSettings`), narrowed by status, priority
   and who holds them, or from a row by its reporter, workspace or holder, a page at a time; the
   filters last for the visit (it opens on the reports nobody holds when come to from the
@@ -1545,16 +1551,24 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   is one again after each entry (`ReportComposer`), the grant given with it, where its reporter was,
   with the ways to their account and to the workspace among the people and workspaces (Open
   account, Inspect workspace) and to the Audit log narrowed to the workspace (`?workspace=`), and
-  its links. A read that moves the open report across the filters loads the list again. A backend
+  its links. Those ways leave the part, which takes the composer with it, so what is written and
+  not sent is kept by the page for each report (`reports/reportDrafts.ts`, plain and tested, held
+  as unsent work) and is there on the way back. A read that moves the open report across the filters loads the list again. A backend
   without the feedback report store says so (`reportRetentionOf`).
 - People and workspaces (`AdminDirectory`): the deployment's accounts and workspaces, found by
   typing (`listUsers`, `listWorkspaces`, a page at a time, which are not audited), and the one
   open, `?user=` or `?workspace=`, looked into (`directory/`: `inspectUser`, `inspectWorkspace`).
   Opening one asks why first, once a visit for each (the page keeps the reasons, and starts one
-  from the report it was opened from), as the reason is recorded with every call made on the
-  view. Each call on a view is a record in the audit log, so a tab reads only what it shows, as it
-  is shown. A workspace is opened for its metadata alone; where the deployment allows content, an
-  admin asks for it from the workspace's chats (`requestContentAccess`).
+  from the id of the report it was opened from, never the reporter's words, as a reason is kept
+  in the audit log for as long as its records are), as the reason is recorded with every call
+  made on the view. Each call on a view is a record in the audit log, so a tab reads only what it
+  shows, as it is shown. A workspace is opened for its metadata alone; where the deployment
+  allows content, an admin asks for it from the workspace's chats (`requestContentAccess`). A
+  grant the workspace lists is said to let admins read only while the level in force is Content:
+  below it a grant on record lets nobody. Across a reconnect the part keeps what was searched
+  for, what was found and the tab that is open (`useHeldAdmin`: the last capability stays in
+  hand, and nothing is asked of it until the next connection's takes its place), and reads what
+  shows again over the new connection.
 - Branding and notices: the site name, the logo (`SiteLogoPicker`, made a PNG by `siteLogo.ts`,
   ported and tested), the accent (`AccentColorMenu`; it is not applied to this app yet, which has
   its own theme), the banner and its colour, and the top-bar notice. This app shows none of the
@@ -1575,7 +1589,9 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   Settings…, moving it, Remove…) is in its more menu, so a row stays one line on a phone.
 - Audit log: what admins did this week, and the log a page at a time under a filter menu
   (`ListToolbar`'s kind). A record says what happened in words (`audit/auditText.ts`, plain and
-  tested), with the API method among its details. What the log is narrowed to is in the address
+  tested), with the API method among its details. A record is made before its change, and kept
+  where the change then fails, so a write to a workspace is said as what was asked for, and
+  the log's heading says that a change that failed is listed too. What the log is narrowed to is in the address
   beside the part, under main's names (`?section=audit&kind=grant&pending=true`, read by
   `auditFilterOf`, plain and tested), so a narrowed log can be linked and lasts a reload; a
   filter replaces the address, as choosing a part does, and no other part's address keeps one.

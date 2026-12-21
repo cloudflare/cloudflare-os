@@ -19,9 +19,9 @@ export type ContentAccessProps = {
   title: string
   /** Why the workspace was opened, which the reason for asking starts from. */
   reason: string
-  /** The grant that lets admins read its content now, where the workspace listed one. */
+  /** The live grant the workspace lists, which lets admins read its content while the level in force is Content. */
   grant: AdminAccessGrant | undefined
-  /** Whether the level in force is Content, below which nothing can be asked for. Undefined until the settings are read. */
+  /** Whether the level in force is Content, below which nothing can be asked for and no grant lets anyone read. Undefined until the settings are read. */
   contentLevel: boolean | undefined
   /** What came of asking in this visit, which whoever holds the view keeps. */
   asked: string | undefined
@@ -75,8 +75,12 @@ export const ContentAccess = ({ admin, workspaceId, title, reason, grant, conten
   }
 
   const offered = grant === undefined && asked === undefined && contentLevel === true
+  // A grant on record lets nobody read while the deployment's level is below Content.
+  const off = contentLevel === false
   const standing = grant
-    ? `A grant lets admins read them until ${TIME.format(grant.expiresAt)}. ${grantGiver(grant)}.`
+    ? off
+      ? `${grantGiver(grant)}, until ${TIME.format(grant.expiresAt)}, but reading a workspace’s content is turned off on this deployment.`
+      : `A grant lets admins read them until ${TIME.format(grant.expiresAt)}. ${grantGiver(grant)}.`
     : asked ?? (contentLevel === true
       ? `A super admin can let admins read them for ${GRANT_HOURS} hours.`
       : contentLevel === false ? 'Reading a workspace’s content is turned off on this deployment.' : '')
@@ -85,7 +89,7 @@ export const ContentAccess = ({ admin, workspaceId, title, reason, grant, conten
     <SettingsCard>
       <div ref={outcome} tabIndex={-1} className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 py-4 outline-none">
         <div className="flex min-w-[min(100%,14rem)] flex-1 flex-col gap-1 leading-snug">
-          <p className="font-medium text-kumo-default">{grant ? 'Messages, files and attachments are not shown here.' : 'Messages, files and attachments are withheld.'}</p>
+          <p className="font-medium text-kumo-default">{grant && !off ? 'Messages, files and attachments are not shown here.' : 'Messages, files and attachments are withheld.'}</p>
           {/* Mounted before anything is asked, so that what came of asking is announced as it lands. */}
           <p role="status" className="text-sm wrap-anywhere text-kumo-subtle">{standing}</p>
         </div>

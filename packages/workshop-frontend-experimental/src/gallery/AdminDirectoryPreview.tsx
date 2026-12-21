@@ -337,7 +337,7 @@ export const AdminDirectoryPreview = () => {
                 onOpen={setTarget}
                 reasons={reasons}
                 onReason={(opened, reason) => setReasons((given) => new Map(given).set(targetKey(opened), reason))}
-                suggestedReason={(opened) => ('workspace' in opened && opened.workspace === RESTRICTED.id ? 'Feedback report: the interview notes are missing' : undefined)}
+                suggestedReason={(opened) => ('workspace' in opened && opened.workspace === RESTRICTED.id ? 'Feedback report r-notes' : undefined)}
                 onShowWorkspaceAudit={() => {}}
               />
             </AdminCapabilityProvider>

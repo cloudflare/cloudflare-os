@@ -7,6 +7,7 @@ import { useServerConfig } from '@/rpc/serverConfig'
 import { useAdmin } from './AdminContext'
 import { adminSectionInfo, type AdminSection } from './adminSections'
 import { useAdminSummary, type AdminSummary } from './AdminSummary'
+import { auditSettingsOf } from './audit/auditSettings'
 import { ACCESS_LEVEL_NAMES } from './audit/auditText'
 import { attentionOf, type Attention } from './overviewText'
 
@@ -14,6 +15,10 @@ import { attentionOf, type Attention } from './overviewText'
 const STATS_DAYS = 7
 
 const NUMBER = new Intl.NumberFormat('en')
+
+// As many admins as the audit log ranks (`AdminAuditStats.topAdmins`): a ranking that long may
+// leave others out, so it counts the admins who were active only while it is shorter.
+const ADMINS_RANKED = 10
 
 // How people sign in, as the deployment's own configuration has it.
 const signIn = ({ authMode, authVendors, passwordAuthEnabled }: ServerConfig) => {
@@ -45,10 +50,10 @@ const AttentionRow = ({ item, icon: Glyph, href, onOpen }: { item: Attention; ic
   </LinkButton>
 )
 
-/** A figure of the last days, with what it counts under it, which goes to where it is listed. */
-const Figure = ({ count, of, href, onOpen }: { count: number | undefined; of: string; href?: string; onOpen: () => void }) => (
+/** A figure of the last days, with what it counts under it, which goes to where it is listed. `orMore` where the count is only the least it can be. */
+const Figure = ({ count, orMore = false, of, href, onOpen }: { count: number | undefined; orMore?: boolean; of: string; href?: string; onOpen: () => void }) => (
   <LinkButton href={href} onClick={onOpen} className="flex cursor-pointer flex-col rounded-3xl bg-kumo-tint px-5 py-4 text-left hover:bg-kumo-contrast/5">
-    <span className="text-2xl font-medium text-kumo-default tabular-nums">{count === undefined ? '–' : NUMBER.format(count)}</span>
+    <span className="text-2xl font-medium text-kumo-default tabular-nums">{count === undefined ? '–' : `${NUMBER.format(count)}${orMore ? '+' : ''}`}</span>
     <span className="text-sm text-kumo-subtle">{of}</span>
   </LinkButton>
 )
@@ -85,6 +90,8 @@ export const AdminOverview = ({ onOpen, sectionHref }: AdminOverviewProps) => {
 
   const waiting = attentionOf(summary, summary.settings?.superAdmin)
   const { settings, update } = summary
+  // A backend older than the audit log says nothing of how far admins may look.
+  const access = settings && auditSettingsOf(settings)?.adminWorkspaceAccess
   return (
     <>
       <SettingsGroup title="Needs attention">
@@ -99,7 +106,7 @@ export const AdminOverview = ({ onOpen, sectionHref }: AdminOverviewProps) => {
         <div className="grid gap-3 @md:grid-cols-3">
           <Figure count={stats?.totalEvents} of={stats?.totalEvents === 1 ? 'admin action' : 'admin actions'} href={sectionHref?.('audit')} onOpen={() => onOpen('audit')} />
           <Figure count={stats?.contentReads} of={stats?.contentReads === 1 ? 'read of a workspace’s content' : 'reads of a workspace’s content'} href={sectionHref?.('audit')} onOpen={() => onOpen('audit')} />
-          <Figure count={stats?.topAdmins.length} of={stats?.topAdmins.length === 1 ? 'admin active' : 'admins active'} href={sectionHref?.('audit')} onOpen={() => onOpen('audit')} />
+          <Figure count={stats?.topAdmins.length} orMore={stats !== undefined && stats.topAdmins.length >= ADMINS_RANKED} of={stats?.topAdmins.length === 1 ? 'admin active' : 'admins active'} href={sectionHref?.('audit')} onOpen={() => onOpen('audit')} />
         </div>
         </div>
       </SettingsGroup>
@@ -120,9 +127,11 @@ export const AdminOverview = ({ onOpen, sectionHref }: AdminOverviewProps) => {
               <SettingRow title="You" description={settings.superAdmin ? 'A super admin approves requests to read a workspace’s content.' : 'A super admin approves requests to read a workspace’s content. You can ask, and deny.'}>
                 <span className="text-kumo-default">{settings.superAdmin ? 'Super admin' : 'Admin'}</span>
               </SettingRow>
-              <SettingRow title="The most admins may see" description="Of other people’s workspaces and accounts. The level in force is set under Admin access.">
-                <span className="text-kumo-default">{ACCESS_LEVEL_NAMES[settings.adminWorkspaceAccess.max]}</span>
-              </SettingRow>
+              {access && (
+                <SettingRow title="The most admins may see" description="Of other people’s workspaces and accounts. The level in force is set under Admin access.">
+                  <span className="text-kumo-default">{ACCESS_LEVEL_NAMES[access.max]}</span>
+                </SettingRow>
+              )}
               <SettingRow title="Models">
                 <span className="text-kumo-default">{settings.gatewayModels ? 'Through AI Gateway' : 'Each person adds their own'}</span>
               </SettingRow>
