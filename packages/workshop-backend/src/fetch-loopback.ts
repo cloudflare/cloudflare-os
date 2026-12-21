@@ -33,6 +33,13 @@ export type FetchLoopbackProps = {
    * is sent without asking the workspace, and is not recorded. Absent: ask about every request.
    */
   trustedHosts?: string[];
+
+  /**
+   * When the fetcher was minted, in milliseconds. A fetcher can be kept, and outlives what its
+   * workspace stores: one minted before the workspace was last rolled back is refused (see
+   * OverseerDurableObject.authorizeFetch()). Absent on one minted before fetchers said when.
+   */
+  mintedAt?: number;
 };
 
 /** The fetch policy a workspace applies to its untrusted callers' requests. */
@@ -80,10 +87,10 @@ const RESERVED_HEADER_PREFIX = "cloudflare-os-fetch-";
  */
 export class FetchLoopback extends WorkerEntrypoint<Cloudflare.Env, FetchLoopbackProps> {
   fetch(request: Request): Promise<Response> {
-    let { overseerId, caller, executionId, agentDriven, trustedHosts } = this.ctx.props;
+    let { overseerId, caller, executionId, agentDriven, trustedHosts, mintedAt } = this.ctx.props;
     let ns = this.ctx.exports.OverseerDurableObject;
     let ask = (href: string) => ns.get(ns.idFromString(overseerId))
-        .authorizeFetch(caller, executionId, request.method, href);
+        .authorizeFetch(caller, executionId, request.method, href, mintedAt);
     return sendFetch(request, trustedHosts ? trustedHostAuthorizer(trustedHosts, ask) : ask,
                      { agentDriven });
   }

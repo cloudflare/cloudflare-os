@@ -1686,11 +1686,14 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   /**
    * Updates the presentation-only role cached for a shared workspace listing. Authorization still
    * comes from the Overseer's live sharing graph; this only keeps the listing's available actions
-   * accurate after a collaborator is downgraded.
+   * accurate after a collaborator is downgraded. `generation` is the workspace's stamp on what
+   * it sends: a change from before a rollback this account dropped the workspace's chats for
+   * changes nothing (see #discarded()).
    */
-  async updateSharedWorkspaceRole(workspaceId: string, role: CollaboratorRole): Promise<void> {
+  async updateSharedWorkspaceRole(workspaceId: string, role: CollaboratorRole,
+      generation?: number): Promise<void> {
     let record = this.storage.gadgets.get(workspaceId);
-    if (!record?.owner) return;
+    if (!record?.owner || this.#discarded(workspaceId, generation)) return;
     record.role = role;
     // Only "build" listings are paused for chat access (see syncWorkspaceListing()).
     if (role === "use") delete record.chatAccessRequired;
@@ -1701,11 +1704,13 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   /**
    * Forgets a workspace shared with this user: drops it from their workspace listing and its outputs
    * from their Outputs index. Called both when the user dismisses it and when their access is
-   * revoked (Overseer.refreshAffectedCollaboratorListings()); it grants and revokes nothing.
+   * revoked (Overseer.refreshAffectedCollaboratorListings()); it grants and revokes nothing. A
+   * revocation carries the workspace's `generation`, and one from before a rollback this account
+   * dropped the workspace's chats for forgets nothing (see #discarded()).
    */
-  async forgetSharedWorkspace(workspaceId: string): Promise<void> {
+  async forgetSharedWorkspace(workspaceId: string, generation?: number): Promise<void> {
     let record = this.storage.gadgets.get(workspaceId);
-    if (record && record.owner) {
+    if (record && record.owner && !this.#discarded(workspaceId, generation)) {
       this.storage.gadgets.delete(workspaceId);
       this.storage.outputs.byWorkspace.delete(workspaceId);
       this.#forgetUnreadWorkspace(workspaceId);

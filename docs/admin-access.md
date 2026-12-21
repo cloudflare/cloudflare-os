@@ -956,8 +956,9 @@ restore:
   (a recurring task keeps its schedule), with nothing left in the workspace to turn it off by.
   Whether a hook was on at `to` is not what it is now: one turned off and on again since was,
   and is on in what is restored. So a hook keeps the times it was turned on and off
-  (`BoundHookRecord.toggledAt`, for the 30 days the platform keeps; one from before they were
-  kept has only when it last changed). Each hook that is on now, and that those times do not
+  (`BoundHookRecord.toggledAt`, for the 30 days the platform keeps, a time only when what the
+  hook is changes; one from before they were kept has only when it last changed). Each hook
+  that is on now, and that those times do not
   show to have been on throughout the ten minutes either side of `to`, is turned off first, as
   a member would turn it off (`disableHook()`), and the rollback is refused while one cannot
   be. The others are left on: what is restored holds them on, as their services do. Those
@@ -1015,7 +1016,10 @@ restore:
   generation it has moved to, and the account takes nothing stamped earlier
   (`UserDurableObject.messageArrived()`, `applyReadHorizon()`, `setChatNotificationsEnabled()`,
   and a collaborator's open, `recordSharedWorkspaceOpen()`, whole: neither its role nor its
-  starting points). An account keeps the generation for a workspace it does not list yet too,
+  starting points). A change of a collaborator's role and a removal carry it as well
+  (`updateSharedWorkspaceRole()`, `forgetSharedWorkspace()`): one from what the rollback
+  discarded would narrow or drop a listing the restored workspace shares again. An account
+  keeps the generation for a workspace it does not list yet too,
   for ten minutes: a collaborator's first open may be what is on its way, and would list a
   workspace the rollback may no longer share with them. The instance that follows a restore started later, so what
   it sends is taken.
@@ -1085,6 +1089,15 @@ everything else since `to`.
   gadget's worker is loaded under a key that names the workspace's instance, which a rollback
   replaces, so no worker loaded for a revision that is gone answers for one that takes its
   number.
+- **A fetcher made before it is refused.** A gatekeeper may keep the fetcher it is given for
+  its requests (`ApprovalQueue.getFetcher()`), and the workspace decides each request by its
+  fetch policy as it stands. A rollback puts that back too: a workspace restored to before it
+  observed restricted data no longer knows that it did, while whatever holds a fetcher from
+  before may still hold that data, and would be let reach any public host. So a fetcher says
+  when it was minted (`FetchLoopbackProps.mintedAt`), and one minted before the workspace was
+  last rolled back is refused, as is one the workspace cannot tell of
+  (`OverseerDurableObject.authorizeFetch()`): its holder asks for a new one. One minted since
+  the instance started is not asked about.
 - **An address given since.** The entry of a gadget made since `to` stays in `URL_IDS` and
   opens nothing, as one left behind does; undoing the rollback brings its gadget back to it.
   A workspace restored to before it and its gadgets were given url ids is given new ones when
@@ -1940,8 +1953,9 @@ Writes add these, in the same directory:
   its restore is taken, and drops it when the rollback is refused;
   `durable-decision-resume.test.ts`, a turn stopped rather than resumed when it began before
   the workspace was rolled back, whenever its decision is made; `agent-calls.test.ts`, a call
-  to an agent made before a rollback that is shown and starts no turn; `overseer-hooks.test.ts`,
-  an initiator
+  to an agent made before a rollback that is shown and starts no turn;
+  `fetch-authorization.test.ts`, a fetcher minted before a rollback that is refused;
+  `overseer-hooks.test.ts`, an initiator
   refused a hook that has taken its hook's id; `handle-identity.test.ts`, the identity an id is
   given, the handles to a gadget, a connection and an agent that are refused once the id is
   given out again, a handle with no identity that reaches only what has none, and a binding

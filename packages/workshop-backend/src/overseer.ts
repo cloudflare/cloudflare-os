@@ -1004,8 +1004,9 @@ async function disableBoundHook(
     // would resurrect it as a zombie -- deleting the record must stay the authoritative kill.
     let current = impl.storage.boundHooks.get(id);
     if (!current) return;
-    // Before the action is stamped below: a hook's first time is read from it.
-    current.toggledAt = hookToggledNow(impl.storage, current);
+    // Before the action is stamped below: a hook's first time is read from it. Only when this
+    // changes what it is: a second disable that overlapped the first found it off already.
+    if (current.enabled) current.toggledAt = hookToggledNow(impl.storage, current);
     current.enabled = false;
     impl.storage.boundHooks.put(current);
     impl.sessionWatchers.end(`hook:${id}`);
@@ -1218,8 +1219,9 @@ class OverseerImpl implements AgentHooks {
   // restart and begin serving requests twice within the same millisecond.
   readonly streamGeneration = Date.now();
 
-  // What this instance stamps the chat state it hands to accounts with (messageArrived(),
-  // applyReadHorizon(), setChatNotificationsEnabled(), recordSharedWorkspaceOpen()) and each
+  // What this instance stamps what it hands to accounts of its chats and of who shares it with
+  // (messageArrived(), applyReadHorizon(), setChatNotificationsEnabled(),
+  // recordSharedWorkspaceOpen(), updateSharedWorkspaceRole(), forgetSharedWorkspace()) and each
   // rollback it attempts: when it
   // started, and one more for every rollback it has begun (see scheduleRollback()). A rollback
   // has accounts drop what they hold of its chats and take nothing stamped earlier, since what
@@ -2120,8 +2122,12 @@ class OverseerImpl implements AgentHooks {
     try {
       let user = this.users.get(this.users.idFromString(userId));
       if (deleting) await boundedUserUpdate(user.workspaceRemoved(workspaceId));
-      else if (role === null) await boundedUserUpdate(user.forgetSharedWorkspace(workspaceId));
-      else if (role) await boundedUserUpdate(user.updateSharedWorkspaceRole(workspaceId, role));
+      else if (role === null) {
+        await boundedUserUpdate(user.forgetSharedWorkspace(workspaceId, this.chatGeneration));
+      } else if (role) {
+        await boundedUserUpdate(
+            user.updateSharedWorkspaceRole(workspaceId, role, this.chatGeneration));
+      }
       event = "workspace.listing.push.failed";
       // Hook titles and descriptions are free text an agent may have written from a protected
       // read, so a collaborator is sent them only as chat state is (see mayReadChatState()), with
@@ -3911,8 +3917,9 @@ class OverseerImpl implements AgentHooks {
     }
 
     let reachesBefore = this.#gadgetReaches();
-    // Before the action is stamped below: a hook's first time is read from it.
-    current.toggledAt = hookToggledNow(this.storage, current);
+    // Before the action is stamped below: a hook's first time is read from it. Only when this
+    // changes what it is: a second enable that overlapped the first found it on already.
+    if (!current.enabled) current.toggledAt = hookToggledNow(this.storage, current);
     current.enabled = true;
     this.storage.boundHooks.put(current);
     stampBindHookAction(this.storage, current.actionId, true);
@@ -4851,7 +4858,8 @@ class OverseerImpl implements AgentHooks {
   // with.
   makeFetchLoopback(caller: GatekeeperCaller,
                     options: {executionId?: string, agentDriven: boolean, trustedHosts?: string[]}) {
-    let props: FetchLoopbackProps = {overseerId: this.ctx.id.toString(), caller, ...options};
+    let props: FetchLoopbackProps =
+        {overseerId: this.ctx.id.toString(), caller, ...options, mintedAt: Date.now()};
     return this.ctx.exports.FetchLoopback({props});
   }
 
@@ -16427,9 +16435,25 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
         chatId, methodName, args, initiatorUserId, initiatorModelId, identity);
   }
 
-  /** Called by FetchLoopback for each request it is asked to send. */
-  authorizeFetch(caller: GatekeeperCaller, executionId: string | undefined, method: string,
-                 url: string): Promise<FetchAuthorization> {
+  /**
+   * Called by FetchLoopback for each request it is asked to send. `mintedAt` is when its fetcher
+   * was minted (FetchLoopbackProps). A fetcher is held outside this object, by whatever code it
+   * was handed to, and outlives what this object stores. A rollback puts back the fetch policy
+   * with everything else, so a workspace restored to before it observed restricted data no
+   * longer knows that it did, while the code holding a fetcher from before may still hold that
+   * data. So a fetcher minted before the workspace was last rolled back is refused, and so is
+   * one it cannot tell of (see OverseerImpl.restoredUpTo()): a new one is minted for the asking.
+   */
+  async authorizeFetch(caller: GatekeeperCaller, executionId: string | undefined, method: string,
+                       url: string, mintedAt?: number): Promise<FetchAuthorization> {
+    // A deleted workspace is the impl's to refuse.
+    if (this.impl.ownerId) {
+      let restoredUpTo = await this.impl.restoredUpTo(mintedAt);
+      if (restoredUpTo === undefined || cameBack(mintedAt, restoredUpTo)) {
+        return {allowed: false, message: "This workspace has been restored to an earlier time " +
+            "since this fetcher was made, so it can no longer be used."};
+      }
+    }
     return this.impl.authorizeFetch(caller, executionId, method, url);
   }
 

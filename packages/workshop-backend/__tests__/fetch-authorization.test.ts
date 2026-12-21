@@ -22,6 +22,75 @@ async function inOverseer(
 
 const AGENT = { from: "agent", chatId: 1 } as const;
 
+// A fetcher is kept by whatever code it was handed to, and a rollback puts the fetch policy back
+// with everything else: a workspace restored to before it observed restricted data no longer
+// knows that it did, while the code holding the fetcher may still hold that data.
+describe("a fetcher minted before the workspace was rolled back", () => {
+  const GADGET = { from: "gadget", gadgetId: 2 } as const;
+  const URL = "https://example.com/";
+  const REFUSED = { allowed: false, message: expect.stringContaining("restored to an earlier time") };
+  const ALLOWED = { allowed: true, restricted: false, approved: false };
+
+  // Runs `fn` on the workspace's object, whose owner's account says it was last rolled back at
+  // `rolledBack` (a time relative to when this instance started), never, or cannot say.
+  async function withFetchers(rolledBack: number | undefined,
+      fn: (instance: any, impl: any, at: (since: number) => number) => Promise<void>) {
+    let stub = env.TEST_OVERSEER.getByName(`fetch-authorization-${++doCounter}`);
+    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+      let impl = instance["impl"] as any;
+      impl.ownerId = "owner";
+      impl.env = { ...impl.env, BLUEPRINTS: { get: async () => "{}" } };
+      let at = (since: number) => impl.streamGeneration + since;
+      vi.spyOn(impl, "rolledBackAt")
+          .mockResolvedValue(rolledBack === undefined || rolledBack === 0 ? rolledBack : at(rolledBack));
+      await fn(instance, impl, at);
+    });
+  }
+
+  it("is refused, and one minted since is not", async () => {
+    await withFetchers(-30_000, async (instance, impl, at) => {
+      expect(await instance.authorizeFetch(GADGET, undefined, "GET", URL, at(-60_000)))
+          .toEqual(REFUSED);
+      // From before fetchers said when they were minted.
+      expect(await instance.authorizeFetch(GADGET, undefined, "GET", URL)).toEqual(REFUSED);
+      expect(await instance.authorizeFetch(GADGET, undefined, "GET", URL, at(-10_000)))
+          .toEqual(ALLOWED);
+      // One this instance minted came back with no rollback, and its owner's account is not
+      // asked about it.
+      impl.rolledBackAt.mockClear();
+      expect(await instance.authorizeFetch(GADGET, undefined, "GET", URL, at(0))).toEqual(ALLOWED);
+      expect(impl.rolledBackAt).not.toHaveBeenCalled();
+    });
+  });
+
+  it("is allowed in a workspace never rolled back, and refused while it cannot tell", async () => {
+    await withFetchers(0, async (instance, _impl, at) => {
+      expect(await instance.authorizeFetch(GADGET, undefined, "GET", URL, at(-60_000)))
+          .toEqual(ALLOWED);
+      expect(await instance.authorizeFetch(GADGET, undefined, "GET", URL)).toEqual(ALLOWED);
+    });
+    await withFetchers(undefined, async (instance, _impl, at) => {
+      expect(await instance.authorizeFetch(GADGET, undefined, "GET", URL, at(-60_000)))
+          .toEqual(REFUSED);
+    });
+  });
+
+  it("says when it was minted, and a deleted workspace's is refused as deleted", async () => {
+    await withFetchers(-30_000, async (instance, impl, at) => {
+      using minted = vi.spyOn(impl.ctx.exports, "FetchLoopback").mockReturnValue("fetcher");
+      let before = Date.now();
+      expect(impl.makeFetchLoopback(GADGET, { agentDriven: false })).toBe("fetcher");
+      let [[{ props }]] = minted.mock.calls as any;
+      expect(props).toMatchObject({ caller: GADGET, agentDriven: false });
+      expect(props.mintedAt).toBeGreaterThanOrEqual(before);
+
+      impl.ownerId = undefined;
+      expect(await instance.authorizeFetch(GADGET, undefined, "GET", URL, at(-60_000)))
+          .toEqual({ allowed: false, message: "Workspace has been deleted." });
+    });
+  });
+});
+
 describe("OverseerImpl.authorizeFetch", () => {
   it("allows any public host in an unrestricted workspace, and records the request", async () => {
     await inOverseer({}, false, async impl => {

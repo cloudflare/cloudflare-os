@@ -2220,6 +2220,32 @@ describe("source authorization and removal", () => {
     expect(await reader.getWorkspace(workspaceId)).toMatchObject({title: "Workspace", role: "build"});
   });
 
+  it("takes no change of role, and no removal, sent before the reset", async () => {
+    const fixture = await setup(); const {workspaceId} = fixture;
+    await append(fixture, 0);
+    const {reader} = await addReader(fixture);
+    const tracked = () => runInDurableObject(reader, (_instance, ctx) =>
+      makeUserStorage(ctx.storage).chatReadCursors.get(`${workspaceId}:1`));
+    await reader.forgetWorkspaceUnread(workspaceId, Date.now() + 2_000, 8);
+    // What the restored workspace holds of them: they can edit, and a chat is tracked again.
+    await reader.messageArrived(workspaceId, 1, progress(4), 8);
+    expect(await tracked()).toMatchObject({latestVisibleSequence: 4});
+
+    // A narrowing and a removal from what the rollback discarded, arriving after it.
+    await reader.updateSharedWorkspaceRole(workspaceId, "use", 7);
+    await reader.forgetSharedWorkspace(workspaceId, 7);
+    expect(await reader.getWorkspace(workspaceId)).toMatchObject({role: "build"});
+    expect(await tracked()).toMatchObject({latestVisibleSequence: 4});
+
+    // One the restored workspace makes is taken, and so is the user's own dismissal, which
+    // carries no stamp.
+    await reader.updateSharedWorkspaceRole(workspaceId, "use", 8);
+    expect(await reader.getWorkspace(workspaceId)).toMatchObject({role: "use"});
+    expect(await tracked()).toBeUndefined();
+    await reader.forgetSharedWorkspace(workspaceId);
+    expect(await reader.getWorkspace(workspaceId)).toBeNull();
+  });
+
   it("is sent each chat's state and each read position stamped with the workspace's generation", async () => {
     const fixture = await setup(); const {user, workspaceId} = fixture;
     // A floor no instance has reached yet: what the workspace sends now is from before it.

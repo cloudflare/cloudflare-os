@@ -998,6 +998,29 @@ describe("a rollback", () => {
     expect(ws.withdrew).toStrictEqual([]);
   }));
 
+  // The times are read by counting back from the last, so one too many reads on as off.
+  it("records a hook's turning on or off once, however many calls that overlapped made it",
+      () => withWorkspace(async ws => {
+    ws.impl.storage.gatekeepers.put(
+        { id: 1, creationSpec: { type: "ambient", vendorId: "library", accountId: 3 } });
+    vi.spyOn(ws.impl, "scheduleAccessRestart").mockImplementation(async () => {});
+    putHook(ws, 1, false, 30);
+    hookServices(ws, () => ({ enable: async () => {}, disable: async () => {} }));
+    let times = () => ws.impl.storage.boundHooks.get(1).toggledAt;
+
+    // Two enables that both found it off before its service answered.
+    let found = ws.impl.storage.boundHooks.get(1);
+    ws.impl.enableHookRecord(found);
+    ws.impl.enableHookRecord(found);
+    // When it was turned off, as its action said, and on.
+    expect(times()).toHaveLength(2);
+
+    // Two disables likewise.
+    await Promise.all([ws.impl.disableHook(1), ws.impl.disableHook(1)]);
+    expect(times()).toHaveLength(3);
+    expect(ws.impl.storage.boundHooks.get(1).enabled).toBe(false);
+  }));
+
   it("keeps the times a hook was turned on and off for as long as the platform keeps what a " +
       "rollback restores from", () => withWorkspace(async ws => {
     let days = (ago: number) => Date.now() - ago * 24 * 60 * 60 * 1000;
