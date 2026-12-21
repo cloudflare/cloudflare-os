@@ -3,12 +3,14 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import type { AccessDescription, Gatekeeper, ResourceAccess, SupportedResource } from "@gadgets/workshop-shared/gatekeeper";
 import type { OverseerDurableObject } from "../src/overseer.js";
+import type { UserDurableObject } from "../src/user.js";
 import type { GatekeeperRecord } from "../src/storage-schema/overseer-storage.js";
 import { preflightMatcher } from "../src/share-preflight.js";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
     TEST_OVERSEER: DurableObjectNamespace<OverseerDurableObject>;
+    TEST_USER: DurableObjectNamespace<UserDurableObject>;
   }
 }
 
@@ -161,5 +163,127 @@ it("checks each supported connection once for its creator, including a legacy bi
       { recipient: alice, result: { status: "unknown" } },
     ]);
     expect(describeAccess).not.toHaveBeenCalled();
+  });
+});
+
+it("preflightConnect scopes collaborators (including transitive gadgets) and evaluates static + live access", async () => {
+  await runInDurableObject(env.TEST_OVERSEER.getByName("preflight-connect"), async (instance: OverseerDurableObject) => {
+    const impl = instance.impl;
+    impl.ownerId = "owner";
+    impl.ownerProfileId = "owner";
+
+    const mailResource: SupportedResource = {
+      id: "mail", urlPattern: "https://mail.example/*", title: "Mail", description: "", ownerOnly: true,
+    };
+    const docResource: SupportedResource = {
+      id: "doc", urlPattern: "https://docs.example/*", title: "Doc", description: "", hasAccessDescription: true,
+    };
+
+    const aliceProfile = { id: alice, name: "Alice" };
+    const bobProfile = { id: bob, name: "Bob" };
+    const carolProfile = { id: "carol@example.org", name: "Carol" };
+    const localProfile = { id: "localuser", name: "Local" };
+
+    let collaborators = [
+      { profile: bobProfile, access: { role: "use" as const, gadgetIds: [7] } },
+      { profile: carolProfile, access: { role: "use" as const, gadgetIds: [7], viewOnly: [7] } },
+    ];
+    impl.getSharingManager = (async () => ({
+      listCollaborators: () => collaborators,
+    })) as unknown as typeof impl.getSharingManager;
+    // Gadget 7 is reached by gadget 7 itself and by parent gadget 12.
+    impl.gadgetsReaching = ((id: number) => (id === 7 ? [7, 12] : [id])) as typeof impl.gadgetsReaching;
+
+    const describeResourceAccessFor = vi.fn(async (_accountId: number, url: string) =>
+      url.startsWith("https://mail.example/")
+        ? { resource: mailResource }
+        : { resource: docResource, access: doc },
+    );
+    const clientUser = { describeResourceAccessFor } as unknown as Parameters<typeof impl.preflightConnect>[1];
+
+    // Private workspace with only a shared gadget: static ownerOnly scoping is a pure local read
+    // (no provider calls), and concrete URLs skip live ACL calls when no collaborators are in scope.
+    expect(await impl.preflightConnect({ assumeOwnerOnly: true }, clientUser))
+      .toEqual({ ownerOnly: true, blocked: [], unknown: [] });
+    expect(describeResourceAccessFor).not.toHaveBeenCalled();
+    expect(await impl.preflightConnect({ resource: { accountId: 1, resourceUrl: file } }, clientUser))
+      .toEqual({ ownerOnly: false, blocked: [], unknown: [] });
+    expect(describeResourceAccessFor).toHaveBeenCalledWith(1, file, { skipLiveAccess: true });
+
+    // Connecting an ownerOnly resource to gadget 7 warns Bob (live use), not Carol (viewOnly).
+    expect(await impl.preflightConnect({ gadgetId: 7, assumeOwnerOnly: true }, clientUser))
+      .toEqual({ ownerOnly: true, blocked: [bobProfile], unknown: [] });
+
+    // Transitive reach: parent gadget 12 user is also in scope when connecting to gadget 7.
+    collaborators = [
+      { profile: aliceProfile, access: { role: "build" as const } },
+      { profile: bobProfile, access: { role: "use" as const, gadgetIds: [12] } },
+      { profile: localProfile, access: { role: "build" as const } },
+    ];
+    expect(await impl.preflightConnect({ gadgetId: 7, resource: { accountId: 1, resourceUrl: file } }, clientUser))
+      .toEqual({ ownerOnly: false, blocked: [bobProfile], unknown: [localProfile], shareUrl: file });
+
+    // Concrete ownerOnly URL returns ownerOnly: true even when passed as a resource candidate.
+    expect(await impl.preflightConnect({ gadgetId: 7, resource: { accountId: 1, resourceUrl: "https://mail.example/inbox" } }, clientUser))
+      .toEqual({ ownerOnly: true, blocked: [aliceProfile, bobProfile, localProfile], unknown: [] });
+
+    // Provider failure fails open as unknown rather than blocking.
+    describeResourceAccessFor.mockRejectedValueOnce(new Error("provider down"));
+    expect(await impl.preflightConnect({ resource: { accountId: 1, resourceUrl: file } }, clientUser))
+      .toEqual({ ownerOnly: false, blocked: [], unknown: [aliceProfile, localProfile] });
+  });
+});
+
+it("UserDurableObject.describeResourceAccessFor resolves concrete URLs, checks admin policy, and handles missing methods", async () => {
+  await runInDurableObject(env.TEST_USER.getByName("preflight-user"), async (user: UserDurableObject) => {
+    const catchAll: SupportedResource = {
+      id: "any", urlPattern: "https://*", title: "Any", description: "",
+    };
+    const docResource: SupportedResource = {
+      id: "doc", urlPattern: "https://docs.example/d/*", title: "Doc", description: "", hasAccessDescription: true,
+    };
+    const mailResource: SupportedResource = {
+      id: "mail", urlPattern: "https://mail.example/*", title: "Mail", description: "", ownerOnly: true,
+    };
+    const describeResourceAccess = vi.fn(async () => doc);
+    const accountStub = {
+      getSupportedResources: async () => [catchAll, docResource, mailResource],
+      describeResourceAccess,
+    };
+    let adminConfigRaw: string | null = null;
+    (user as unknown as { env: { BLUEPRINTS: { get: () => Promise<string | null> } } }).env = {
+      ...(user as unknown as { env: Record<string, unknown> }).env,
+      BLUEPRINTS: { get: async () => adminConfigRaw },
+    };
+    const storage = (user as unknown as {
+      storage: { connectedAccounts: { get: (id: number) => unknown } };
+    }).storage;
+    storage.connectedAccounts.get = (id: number) => (id === 1 ? { id: 1, vendorId: "test", account: accountStub } : undefined);
+
+    // Concrete URL matches specific resource over catch-all and invokes describeResourceAccess().
+    expect(await user.describeResourceAccessFor(1, file)).toEqual({ resource: docResource, access: doc });
+    expect(describeResourceAccess).toHaveBeenCalledExactlyOnceWith(file);
+
+    // skipLiveAccess returns static metadata without calling describeResourceAccess().
+    describeResourceAccess.mockClear();
+    expect(await user.describeResourceAccessFor(1, file, { skipLiveAccess: true })).toEqual({ resource: docResource });
+    expect(describeResourceAccess).not.toHaveBeenCalled();
+
+    // ownerOnly resource returns static metadata without calling describeResourceAccess().
+    describeResourceAccess.mockClear();
+    expect(await user.describeResourceAccessFor(1, "https://mail.example/inbox")).toEqual({ resource: mailResource });
+    expect(describeResourceAccess).not.toHaveBeenCalled();
+
+    // Missing remote method falls back cleanly to static metadata instead of throwing.
+    describeResourceAccess.mockRejectedValueOnce(
+      new TypeError('The RPC receiver does not implement the method "describeResourceAccess".'),
+    );
+    expect(await user.describeResourceAccessFor(1, file)).toEqual({ resource: docResource });
+
+    // Admin-disabled gatekeeper is refused before calling describeResourceAccess().
+    describeResourceAccess.mockClear();
+    adminConfigRaw = JSON.stringify({ disabledGatekeepers: ["test"] });
+    await expect(user.describeResourceAccessFor(1, file)).rejects.toThrow(/disabled/i);
+    expect(describeResourceAccess).not.toHaveBeenCalled();
   });
 });

@@ -47,6 +47,7 @@ export const useFlight = (stage: RefObject<HTMLElement | null>, flier: RefObject
   const apart = useRef<Point>({ x: 0, y: 0 })
   const speed = useRef<Point>({ x: 0, y: 0 })
   const pulled = useRef<Point>({ x: 0, y: 0 })
+  const sync = useRef<(() => void) | undefined>(undefined)
 
   useLayoutEffect(() => {
     const parent = stage.current
@@ -144,6 +145,7 @@ export const useFlight = (stage: RefObject<HTMLElement | null>, flier: RefObject
     }
 
     draw(first)
+    sync.current = () => draw(aim())
     if (Math.hypot(apart.current.x, apart.current.y) > 0.2) wake()
     else mark(true)
     // The stage changing size, as what it holds opens, closes or comes in, moves the target: it goes with it
@@ -152,8 +154,15 @@ export const useFlight = (stage: RefObject<HTMLElement | null>, flier: RefObject
     watch.observe(parent)
     return () => {
       gone = true
+      sync.current = undefined
       cancelAnimationFrame(frame)
       watch.disconnect()
     }
   }, [stage, flier, target, animate, onArrive, brisk])
+
+  // Re-sync `flier` before paint whenever the host re-renders and sibling content inside `stage`
+  // changes height (for example a live draft committing into history), without waiting on ResizeObserver.
+  useLayoutEffect(() => {
+    sync.current?.()
+  })
 }

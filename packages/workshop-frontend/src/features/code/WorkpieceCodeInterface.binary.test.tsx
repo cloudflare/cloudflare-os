@@ -99,7 +99,7 @@ const browserProps = (): BrowserProps => {
 }
 
 const render = async (props: Partial<ComponentProps<typeof WorkpieceCodeInterface>> = {}) => {
-  const summary: GadgetSummary = { id: 4, type: 'gadget', title: 'Files', commitId: head }
+  const summary: GadgetSummary = { id: 4, urlId: 'url-4', type: 'gadget', title: 'Files', commitId: head }
   await act(async () => { root.render(<WorkpieceCodeInterface overseer={overseer}
     summary={summary} isAgentActive={false} {...props} />) })
   await vi.waitFor(() => { expect(browserProps().tree.leaves.has('logo.PNG')).toBe(true) })

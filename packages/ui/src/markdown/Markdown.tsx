@@ -1,13 +1,14 @@
-import { createContext, useContext, type ReactElement, type ReactNode } from 'react'
+import { cloneElement, createContext, Fragment, isValidElement, useContext, useLayoutEffect, useMemo, useRef, type ReactElement, type ReactNode } from 'react'
 import renderMarkdown, { type Components, type Options, type UrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { isMotionOff } from '../motion/motion'
 import { isShownImage, markdownUrl } from './webUrl'
 
 // All typography lives in this one string, so restyling rendered text is a single edit.
 const PROSE = [
-  '[&>*+*]:mt-3',
+  '[&>*+*]:mt-4',
   '[&_h1]:text-lg [&_h1]:font-semibold [&_h2]:font-semibold [&_h3]:font-semibold',
-  '[&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-5 [&_ol]:pl-5 [&_li>ul]:mt-1 [&_li>ol]:mt-1',
+  '[&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-5 [&_ol]:pl-5 [&_li+li]:mt-1.5 [&_li>ul]:mt-1.5 [&_li>ol]:mt-1.5',
   '[&_a]:underline [&_a]:underline-offset-2',
   '[&_blockquote]:border-l-2 [&_blockquote]:border-kumo-line [&_blockquote]:pl-3 [&_blockquote]:text-kumo-subtle',
   '[&_code]:rounded [&_code]:px-1 [&_code]:font-mono [&_code]:text-[0.9em]',
@@ -90,14 +91,91 @@ const drawnOf = (text: string) => {
   return element
 }
 
+// Splits text into words (preserving trailing whitespace on each word, and treating individual
+// CJK characters as fade units) while keeping pure-whitespace runs untouched so structural
+// whitespace inside `<table>`/`<ul>`/`<ol>` is never wrapped in a `<span>`.
+const WORD_TOKEN = /(?:[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[^\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+)\s*|\s+/gu
+const NON_WHITESPACE = /\S/
+
+const WORD_FADE_MS = 200
+const WORD_STAGGER_MS = 12
+const WORD_MAX_STAGGER_MS = 60
+const WORD_EASING = 'cubic-bezier(0.4, 0, 0.2, 1)'
+
+const wrapWords = (node: ReactNode, counter: { count: number }): ReactNode => {
+  if (typeof node === 'string') {
+    const tokens = node.match(WORD_TOKEN)
+    if (!tokens) return node
+    return tokens.map((token, index) =>
+      NON_WHITESPACE.test(token)
+        ? <span key={index} data-w={counter.count++}>{token}</span>
+        : token,
+    )
+  }
+  if (Array.isArray(node)) {
+    return node.map((child, index) => {
+      const wrapped = wrapWords(child, counter)
+      return wrapped === child ? child : Array.isArray(wrapped) ? <Fragment key={index}>{wrapped}</Fragment> : wrapped
+    })
+  }
+  if (isValidElement<{ children?: ReactNode }>(node) && node.props.children !== undefined) {
+    const wrapped = wrapWords(node.props.children, counter)
+    return wrapped === node.props.children ? node : cloneElement(node, undefined, wrapped)
+  }
+  return node
+}
+
+/**
+ * Streaming Markdown: skips the static LRU cache and softly fades in each newly arrived word on
+ * commit. Words already seen stay at full opacity even if inline syntax (such as `**bold**` or a
+ * link) closes around them and remounts their parent element.
+ */
+const StreamingMarkdown = ({ children, className, files }: { children: string; className: string; files?: MarkdownFiles }) => {
+  const root = useRef<HTMLDivElement>(null)
+  const seenCount = useRef(0)
+
+  const content = useMemo(
+    () => wrapWords(renderMarkdown({ ...OPTIONS, children }), { count: 0 }),
+    [children],
+  )
+
+  useLayoutEffect(() => {
+    const container = root.current
+    if (!container) return
+    const spans = container.querySelectorAll<HTMLSpanElement>('[data-w]')
+    const prev = seenCount.current
+    if (!isMotionOff() && spans.length > prev) {
+      for (let i = prev; i < spans.length; i++) {
+        const delay = Math.min((i - prev) * WORD_STAGGER_MS, WORD_MAX_STAGGER_MS)
+        spans[i].animate?.(
+          [{ opacity: 0 }, { opacity: 1 }],
+          { duration: WORD_FADE_MS, delay, easing: WORD_EASING, fill: 'backwards' },
+        )
+      }
+    }
+    seenCount.current = spans.length
+  }, [children])
+
+  return (
+    <div ref={root} className={className}>
+      <FilesContext value={files}>{content}</FilesContext>
+    </div>
+  )
+}
+
 /**
  * Renders Markdown (GitHub flavour), e.g. an assistant's reply, which may say anything: raw HTML is
  * not rendered, links only go to web and mail addresses, and images from elsewhere are links.
  * `onTint`, it is on a surface of the colour code is otherwise set off by (`bg-kumo-tint`). A file
  * it refers to by `worktree://` is drawn by `files`, and without them is only its text.
+ * `streaming`, each newly arriving word fades in softly without re-animating words already shown.
  */
-export const Markdown = ({ children, onTint = false, files }: { children: string; onTint?: boolean; files?: MarkdownFiles }) => (
-  <div className={`${PROSE} ${onTint ? CODE_ON_TINT : CODE}`}>
-    <FilesContext value={files}>{drawnOf(children)}</FilesContext>
-  </div>
-)
+export const Markdown = ({ children, onTint = false, files, streaming = false }: { children: string; onTint?: boolean; files?: MarkdownFiles; streaming?: boolean }) => {
+  const className = `${PROSE} ${onTint ? CODE_ON_TINT : CODE}`
+  if (streaming) return <StreamingMarkdown className={className} files={files}>{children}</StreamingMarkdown>
+  return (
+    <div className={className}>
+      <FilesContext value={files}>{drawnOf(children)}</FilesContext>
+    </div>
+  )
+}

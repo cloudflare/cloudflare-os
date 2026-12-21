@@ -39,6 +39,19 @@ describe('classicRoute', () => {
     expect(classicRoute('/library/ws1-file-abc', '?chat=4')).toBe('/workspace/ws1?chat=4')
   })
 
+  it('keeps a link page, the same page there, at the spot the user is at in it', () => {
+    const page = '/gadget/0123456789abcdefABCDEF'
+    expect(classicRoute(page, '')).toBe(page)
+    expect(classicRoute(page, '?at=slide-3')).toBe(`${page}?at=slide-3`)
+    expect(classicRoute(page, '?at=sheet%2Fq3%2Fcell%2FB7')).toBe(`${page}?at=sheet%2Fq3%2Fcell%2FB7`)
+    // A spot that is all digits is written so that it is read back as the words it is.
+    expect(classicRoute(page, '?at=%2242%22')).toBe(`${page}?at=%2242%22`)
+    // A url id names no gadget on an app's page here.
+    expect(classicRoute('/app/0123456789abcdefABCDEF', '')).toBe('/')
+    expect(classicRoute(`${page}/more`, '')).toBe('/')
+    expect(classicRoute('/gadget/%', '')).toBe('/')
+  })
+
   it('goes to the old UI’s page of the same name', () => {
     expect(classicRoute('/library', '?tab=starred')).toBe('/outputs')
     expect(classicRoute('/library/templates', '')).toBe('/blueprints')

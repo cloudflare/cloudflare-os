@@ -58,7 +58,7 @@ describe('WorkspaceAgents', () => {
   it('reads the latest runs alone, and an agent for each spawner, with every gadget bound to it', async () => {
     const { overseer, listChats } = fake({
       runs: [chat(1, 5, { spawnerId: 40, spawnerName: 'Old name' })],
-      gadgets: [{ id: 7, type: 'gadget', title: 'Inbox', commitId: 'c' }, { id: 8, type: 'gadget', title: 'Triage', commitId: 'c' }],
+      gadgets: [{ id: 7, urlId: 'url-7', type: 'gadget', title: 'Inbox', commitId: 'c' }, { id: 8, urlId: 'url-8', type: 'gadget', title: 'Triage', commitId: 'c' }],
       spawners: [
         spawner(40, 'Inbox helper', [{ gadgetId: 7, name: 'HELPER' }, { gadgetId: 8, name: 'HELPER' }], { modelName: 'Sonnet' }),
         spawner(41, 'Idle', [{ gadgetId: 7, name: 'IDLE' }]),
@@ -91,15 +91,15 @@ describe('WorkspaceAgents', () => {
   })
 
   it('reads the spawners again as the workpieces change, one read at a time', async () => {
-    const { overseer, events, listAgentSpawners } = fake({ runs: [], gadgets: [{ id: 7, type: 'gadget', title: 'Inbox', commitId: 'c' }], spawners: [spawner(40, 'Helper', [{ gadgetId: 7, name: 'HELPER' }])] })
+    const { overseer, events, listAgentSpawners } = fake({ runs: [], gadgets: [{ id: 7, urlId: 'url-7', type: 'gadget', title: 'Inbox', commitId: 'c' }], spawners: [spawner(40, 'Helper', [{ gadgetId: 7, name: 'HELPER' }])] })
     const agents = new WorkspaceAgents(() => overseer)
     agents.start()
     await vi.waitFor(() => expect(ready(agents).setUpRead).toBe(true))
     expect(listAgentSpawners).toHaveBeenCalledTimes(1)
-    events.workpieces!.entry({ id: 7, type: 'gadget', title: 'Mail', commitId: 'd' })
+    events.workpieces!.entry({ id: 7, urlId: 'url-7', type: 'gadget', title: 'Mail', commitId: 'd' })
     // The new title shows at once.
     expect(ready(agents).agents[0].gadgets[0].title).toBe('Mail')
-    events.workpieces!.entry({ id: 7, type: 'gadget', title: 'Mail', commitId: 'e' })
+    events.workpieces!.entry({ id: 7, urlId: 'url-7', type: 'gadget', title: 'Mail', commitId: 'e' })
     await vi.waitFor(() => expect(listAgentSpawners).toHaveBeenCalledTimes(3))
     events.workpieces!.removed(7)
     expect(ready(agents).agents[0].gadgets).toEqual([])

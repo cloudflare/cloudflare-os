@@ -295,13 +295,15 @@ type DropdownMenuSwatchGroupProps<Value extends string> = {
   onValueChange: (value: Value) => void
   /** What its swatches are a choice of: "Color". */
   'aria-label': string
+  /** Ten to a line where there is room, and fewer on a narrow screen, each a little smaller, for a choice among many. */
+  wide?: boolean
   /** The choices (`DropdownMenu.Swatch`). */
   children: ReactNode
 }
 
 /** Choices that are drawn rather than named, such as icons or colours, four to a line, of which one is chosen. */
-const DropdownMenuSwatchGroup = <Value extends string>({ value, onValueChange, 'aria-label': label, children }: DropdownMenuSwatchGroupProps<Value>) => (
-  <Menu.RadioGroup value={value} onValueChange={(next: Value) => onValueChange(next)} aria-label={label} className="grid grid-cols-4">{children}</Menu.RadioGroup>
+const DropdownMenuSwatchGroup = <Value extends string>({ value, onValueChange, 'aria-label': label, wide, children }: DropdownMenuSwatchGroupProps<Value>) => (
+  <Menu.RadioGroup value={value} onValueChange={(next: Value) => onValueChange(next)} aria-label={label} className={cn('grid', wide ? 'grid-cols-6 *:size-11 min-[25rem]:grid-cols-8 sm:grid-cols-10' : 'grid-cols-4')}>{children}</Menu.RadioGroup>
 )
 
 type DropdownMenuSwatchProps = {

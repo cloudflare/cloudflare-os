@@ -115,7 +115,7 @@ export const ChatSettingsPane = ({ workspaceId, chatId, initialTitle, tab, onTab
           </Tabs.Panel>
           {builds && (
             <Tabs.Panel value="settings" className="flex flex-col gap-8">
-              {chat.status === 'ready' && <ChatOptionsTab workspaceId={workspaceId} chatId={chatId} title={title ?? ''} onDeleted={onDeleted} />}
+              {chat.status === 'ready' && <ChatOptionsTab workspaceId={workspaceId} chatId={chatId} title={title ?? ''} onDeleted={onDeleted} onOpenChat={onBack} />}
             </Tabs.Panel>
           )}
         </Tabs>

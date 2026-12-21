@@ -10,6 +10,7 @@ import { withEdits } from '@/library/libraryEdits'
 import { useLibrary } from '@/library/OutputsFeedContext'
 import { NewOutputItems, NewOutputMenu } from '@/library/NewOutputMenu'
 import { useSidebarPinning } from '@/library/pinnedApps'
+import { useGadgetLooks } from '@/library/useGadgetLooks'
 import { useLibraryActions } from '@/library/useLibraryActions'
 import { startableFormats, useOutputFormats } from '@/library/useOutputFormats'
 import { gadgetAsks } from './WorkspaceSummaries'
@@ -24,7 +25,7 @@ export type WorkspaceLibraryListProps = {
   /** An output's own page, which its row links to so that it opens on its own in another tab, and which sharing it from its more menu lets people in to. */
   outputHref?: (output: OutputSummary) => string
   /** Goes to an output's settings, from its more menu. */
-  onOpenSettings?: (output: OutputSummary) => void
+  onOpenSettings?: (output: OutputSummary, pickingIcon?: boolean) => void
   /**
    * Starts a chat in the workspace to make something: as `format`, or as whatever is asked for. Its
    * New, at the end of the list's controls, is a menu of the formats, as the Library page's is.
@@ -40,6 +41,7 @@ export type WorkspaceLibraryListProps = {
  */
 export const WorkspaceLibraryList = ({ workspaceId, onOpenItem, itemHref, outputHref, onOpenSettings, onMake }: WorkspaceLibraryListProps) => {
   const library = useLibrary()
+  const gadgetLook = useGadgetLooks()
   const read = library.status === 'ready' ? library.outputs : []
   const { edits, actionsOf, problem, dialogs } = useLibraryActions({ read, outputHref, onOpenSettings })
   const outputs = withEdits(read, edits)
@@ -58,7 +60,7 @@ export const WorkspaceLibraryList = ({ workspaceId, onOpenItem, itemHref, output
   // An output, which is dragged to the sidebar to be pinned there.
   const pinOf = (item: AsideItem) => {
     const output = outputOf(item)
-    return output && appPinSource({ workspaceId, workpieceId: output.workpieceId, title: outputTitle(output), icon: output.output?.icon })
+    return output && appPinSource({ workspaceId, workpieceId: output.workpieceId, title: outputTitle(output), icon: output.output?.icon, look: gadgetLook(output) })
   }
   const sidebarOf = useSidebarPinning()
   const sidebarOfItem = (item: AsideItem) => {
@@ -116,7 +118,7 @@ export const WorkspaceLibraryList = ({ workspaceId, onOpenItem, itemHref, output
               <FileListItem
                 key={item.key}
                 title={item.title}
-                icon={asideItemIcon(item)}
+                icon={asideItemIcon(item, gadgetLook)}
                 time={time}
                 href={hrefOf(item)}
                 onSelect={() => onOpenItem(item)}

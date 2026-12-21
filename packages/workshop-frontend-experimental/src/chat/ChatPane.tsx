@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { actedThrough } from '@/aside/asideItems'
 import { useSharedChatLibrary } from '@/aside/ChatLibraryContext'
 import { usePendingConnectWarnings } from '@/connections/connectAccessWarning'
@@ -8,7 +8,9 @@ import {
   AI_MODEL_CONNECTION_ID,
   type ChatMode,
 } from '@gadgets/workshop-shared/api'
-import { AssistantPresence } from '@/blocks/AssistantPresence'
+import { useReducedMotion } from '@gadgets/ui'
+import { AssistantDraft } from '@/blocks/AssistantMessage'
+import { AssistantPresence, MASCOT_LEAVE_MS } from '@/blocks/AssistantPresence'
 import { appPinSource } from '@/blocks/pinDrag'
 import { ChatHeader } from '@/blocks/ChatHeader'
 import { Composer, type ComposerHandle } from '@/blocks/Composer'
@@ -23,10 +25,10 @@ import type { AddableService } from '@/connections/connectionChoices'
 import type { CreationAction } from '@/connections/ApproveCreation'
 import { KeepChangesCard } from '@/blocks/KeepChangesCard'
 import { LiveRows } from '@/blocks/LiveRows'
+import { LiveTurn } from '@/blocks/LiveTurn'
 import { MessageBubble } from '@/blocks/MessageBubble'
 import { MessageList, type MessageListHandle } from '@/blocks/MessageList'
 import { UserMessage } from '@/blocks/UserMessage'
-import { WorkLog } from '@/blocks/WorkLog'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useHandler } from '@/hooks/useHandler'
 import { useThinkingDisplay } from '@/hooks/useThinkingDisplay'
@@ -42,7 +44,7 @@ import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
 import { ChatItemView, type ChatItemHandlers } from './ChatItemView'
-import { continuesRun, EMPTY_FEED, outOfCreditsAt, type ActionItem, type ChatItem, type ItemFocus, type MessagePart, type OutputItem } from './chatItems'
+import { continuesRun, EMPTY_FEED, outOfCreditsAt, type ActionItem, type AssistantItem, type ChatItem, type ItemFocus, type MessagePart, type OutputItem, type TraceEntry, type WorkEntry } from './chatItems'
 import { cardShownKeys, isCardExpanded } from './cardShown'
 import { DisclosureStore, useOpenKeys } from './DisclosureStore'
 import { askedActions, keepChangeLines, keepReason, keptActions } from './keepChanges'
@@ -62,8 +64,9 @@ import { startWithFormat, type StartFormat } from './startWithFormat'
 import { useComposerOffers } from './useComposerOffers'
 import { useDraftUploads } from './useDraftUploads'
 import { useViewing } from './useViewing'
-import { canShowFocus, focusIconsOf, messageFocusOf, offersUpToNow } from './viewing'
+import { canShowFocus, focusLooksOf, messageFocusOf, offersUpToNow } from './viewing'
 import { useLibrary } from '@/library/OutputsFeedContext'
+import { useGadgetLooks } from '@/library/useGadgetLooks'
 import { ConnectResource } from '@/connections/SetUpConnection'
 import { useChatSession } from './useChatSession'
 import { useOpenNewOutputs } from './useOpenNewOutputs'
@@ -123,6 +126,9 @@ const NO_IDS: number[] = []
 // What is asked about is opened to as a row is, kept as the conversation's own rows are: each
 // ask afresh, folded, once the changes asked about before are kept.
 const keepKey = ({ epoch }: KeepAsk) => `keep:${epoch ?? ''}`
+
+// How long the agent may go on thinking after a reply before the mascot shows again under it.
+const REAPPEAR_MS = 900
 
 // Every gadget a chat's waiting changes are about, and what they reach.
 const keptGadgetIds = ({ created, edited, bindings, updates }: ProposedChanges) => [
@@ -184,7 +190,7 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
             && item.state === 'pending'
             && item.vendorId !== AI_MODEL_CONNECTION_ID
             && item.vendorId !== AGENT_SPAWNER_CONNECTION_ID
-            ? [{ id: item.id, candidate: { vendorId: item.vendorId, urlPattern: item.resourceUrlPattern } }]
+            ? [{ id: item.id, vendorId: item.vendorId, urlPattern: item.resourceUrlPattern }]
             : [])
       : [],
     [chat],
@@ -246,51 +252,229 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   const list = useRef<MessageListHandle>(null)
   const [sentFirst] = useState(() => firstMessageOf(workspaceId, chatId))
   const work = chat.status === 'ready' ? chat.work : EMPTY_FEED.work
-  // Shown to start with, unless thinking is hidden (`prefs/thinkingDisplay`), when there is only the
-  // status until it is clicked; put away or opened by hand for this chat alone, which the setting
-  // changed since then undoes.
+  // Split `work` strictly in chronological order around the live streaming reply (`writing`):
+  // - `stepsBeforeDraft`: trace steps that came before the reply (or all trace steps while not writing)
+  // - `writingEntry`: the live inline reply itself
+  // - `stepsAfterDraft`: tool calls started after the reply's text in the same step
+  // Live `createGadget` calls are excluded from `WorkLog` because they show on the mascot
+  // ("Creating your document") and commit as `OutputCard`s rather than trace steps.
+  const writingIndex = work.findIndex((step) => step.type === 'writing' && step.text.trim() !== '')
+  const writingEntry = writingIndex === -1 ? undefined : (work[writingIndex] as Extract<WorkEntry, { type: 'writing' }>)
+  const stepsBeforeDraft = useMemo(
+    () => (writingIndex === -1 ? work : work.slice(0, writingIndex)).filter(
+      (step): step is TraceEntry => step.type !== 'writing' && !(step.type === 'call' && step.creation),
+    ),
+    [work, writingIndex],
+  )
+  const stepsAfterDraft = useMemo(
+    () => (writingIndex === -1 ? [] : work.slice(writingIndex + 1)).filter(
+      (step): step is TraceEntry => step.type !== 'writing' && !(step.type === 'call' && step.creation),
+    ),
+    [work, writingIndex],
+  )
   const [thinkingDisplay] = useThinkingDisplay()
-  const [liveWorkToggled, setLiveWorkToggled] = useState<{ open: boolean; setting: ThinkingDisplay }>()
-  const liveWorkOpen = liveWorkToggled?.setting === thinkingDisplay ? liveWorkToggled.open : thinkingDisplay !== 'hidden'
-  // Each step starts open where thinking is expanded, and as one line where it is collapsed, and a step's
-  // key is toggled to have it the other way (`WorkLog`'s `startOpen`), which the reply they go to keeps
-  // where it arrives into them.
+  const [liveThinking, setLiveThinking] = useState<{ open: boolean; setting: ThinkingDisplay }>()
+  // `expanded` starts open while working; `collapsed` and `hidden` start with only the stationary
+  // 32px mascot + status up top (clicking the mascot/status opens the trace right beneath it).
+  const liveWorkOpen = liveThinking?.setting === thinkingDisplay ? liveThinking.open : thinkingDisplay === 'expanded'
   const stepsOpen = thinkingDisplay === 'expanded'
-  const toggledWork = useOpenKeys(disclosure, work.map(({ key }) => key))
-  // The work handed over to a reply as it arrives (`work` is empty again): what showed it folds at
-  // once (see `closingWork`), until there are steps again.
-  const lastWork = useRef(work)
-  if (work.length > 0) lastWork.current = work
-  const [handedOver, setHandedOver] = useState({ over: false, length: work.length })
-  const working = chat.status === 'ready' && chat.activity !== undefined
-  if (work.length !== handedOver.length || (!working && handedOver.over)) {
-    setHandedOver({ over: working && work.length === 0 && handedOver.length > 0, length: work.length })
+  const liveStepKeys = useMemo(() => [...stepsBeforeDraft, ...stepsAfterDraft].map(({ key }) => key), [stepsBeforeDraft, stepsAfterDraft])
+  const toggledWork = useOpenKeys(disclosure, liveStepKeys)
+  // Switching the Thinking display setting applies uniformly across every reply and step in this
+  // chat: clear per-reply trace toggles and per-step overrides so a previously expanded trace is
+  // not inverted shut when switching from Collapsed to Expanded (or vice versa).
+  const prevThinkingDisplay = useRef(thinkingDisplay)
+  const traceKeysRef = useRef<() => string[]>(() => [])
+  traceKeysRef.current = () => {
+    const keys = [...liveStepKeys]
+    for (const item of items ?? []) {
+      if (item.kind !== 'assistant') continue
+      keys.push(`${item.key}:thinking`)
+      for (const step of item.trace) keys.push(step.key)
+    }
+    return keys
   }
+  useLayoutEffect(() => {
+    if (prevThinkingDisplay.current === thinkingDisplay) return
+    prevThinkingDisplay.current = thinkingDisplay
+    disclosure.clear(traceKeysRef.current())
+    setLiveThinking(undefined)
+  }, [thinkingDisplay, disclosure])
+  const working = chat.status === 'ready' && chat.activity !== undefined
+  const livePanelId = useId()
+  // Clicking the mascot, status text, or trace toggle opens or closes the trace steps directly
+  // beneath the header for this chat until the Thinking setting changes.
+  const toggleLiveThinking = useHandler(() => {
+    setLiveThinking({ open: !liveWorkOpen, setting: thinkingDisplay })
+  })
   const keepKeys = useMemo(() => (chat.status === 'ready' && chat.keep ? [keepKey(chat.keep)] : []), [chat])
   const keepOpen = useOpenKeys(disclosure, keepKeys)
   const title = (chat.status === 'ready' ? chat.title : undefined) ?? initialTitle
   const cardEpoch = chat.status === 'ready' ? chat.actionCardEpoch : undefined
-  // The replies that arrived while the steps behind them were showing: each comes with how it came about open
-  // above it, where the steps were, so that it arrives into them as a message does into the conversation.
-  // Only those: the next reply is as the setting has it.
-  const showingWork = working && liveWorkOpen && !handedOver.over
-  const [handedTraces, setHandedTraces] = useState<{ items: ChatItem[] | undefined; showing: boolean; keys: ReadonlySet<string> }>({ items, showing: showingWork, keys: new Set() })
-  if (handedTraces.items !== items || handedTraces.showing !== showingWork) {
-    const after = handedTraces.items?.at(-1)?.id ?? Infinity
-    const arrived = handedTraces.showing
-      ? (items ?? []).filter((item) => item.kind === 'assistant' && item.trace.length > 0 && item.id > after).map(({ key }) => key)
-      : []
-    setHandedTraces({ items, showing: showingWork, keys: arrived.length > 0 ? new Set([...handedTraces.keys, ...arrived]) : handedTraces.keys })
+  const reducedMotion = useReducedMotion()
+  const hasDraft = working && writingEntry !== undefined
+  const writingReply = hasDraft && chat.activity === WRITING
+  // Once a reply has landed, the agent is usually only ending its turn. The mascot comes back under
+  // the reply only when that lasts or work starts, so it does not flash where the reply just took over.
+  const lastItem = items?.at(-1)
+  const lastReplyId = lastItem?.kind === 'assistant' ? lastItem.id : undefined
+  const loaded = items !== undefined
+  const [afterReply, setAfterReply] = useState({ id: lastReplyId, loaded, quiet: false })
+  // Decided in the render the reply arrives in, not the one after: the mascot's exit below holds back
+  // what arrived since it last looked, and a render late it would count the reply as already there.
+  // Only a reply that arrives while the chat is open: one found as it loads has not just landed.
+  const replyLanded = afterReply.id !== lastReplyId && afterReply.loaded
+  if (afterReply.id !== lastReplyId || afterReply.loaded !== loaded) {
+    setAfterReply({ id: lastReplyId, loaded, quiet: replyLanded && working && lastReplyId !== undefined })
   }
-  const latest = items?.at(-1)
-  // The reply the steps went into is the last thing said, and nothing has been done since.
-  const handingOver = !!latest && handedTraces.keys.has(latest.key) && work.length === 0
-  // What the steps show as they close, once the work is handed over to a reply (`work` is empty again): the
-  // steps as they were, rather than for a moment saying there is nothing to show, but for those now above
-  // the reply, which are there already. A new turn's are its own, from nothing.
-  const closingWork = work.length === 0 && (handedOver.over || !working)
-    ? handingOver ? lastWork.current.filter(({ type }) => type === 'writing') : lastWork.current
-    : work
+  useEffect(() => {
+    if (!afterReply.quiet) return
+    const timer = setTimeout(() => setAfterReply((now) => (now.id === afterReply.id ? { ...now, quiet: false } : now)), REAPPEAR_MS)
+    return () => clearTimeout(timer)
+  }, [afterReply.id, afterReply.quiet])
+  const quiet = replyLanded ? lastReplyId !== undefined : afterReply.quiet
+  const endingTurn = quiet && working && chat.activity === THINKING && work.length === 0
+  const presenceWorking = working && !writingReply && !endingTurn
+  const beforeWorking = presenceWorking && !hasDraft
+  const afterWorking = presenceWorking && hasDraft
+  // Always let the mascot finish animating out BEFORE rendering the assistant's message (either
+  // the streaming draft or a fast-committing final reply) or switching to the trace toggle.
+  const [mascotExit, setMascotExit] = useState<{
+    wasVisible: boolean
+    wasSlot: 'before' | 'after' | undefined
+    hiding: boolean
+    slot: 'before' | 'after' | undefined
+    holdAfterId: number
+    lastItems: ChatItem[] | undefined
+    round: number
+  }>({
+    wasVisible: presenceWorking,
+    wasSlot: beforeWorking ? 'before' : afterWorking ? 'after' : undefined,
+    hiding: false,
+    slot: undefined,
+    holdAfterId: Infinity,
+    lastItems: items,
+    round: 0,
+  })
+  const activeMascotSlot: 'before' | 'after' | undefined = beforeWorking ? 'before' : afterWorking ? 'after' : undefined
+  if (presenceWorking !== mascotExit.wasVisible || activeMascotSlot !== mascotExit.wasSlot) {
+    const startHiding = mascotExit.wasVisible && !presenceWorking && !reducedMotion
+    setMascotExit({
+      wasVisible: presenceWorking,
+      wasSlot: activeMascotSlot,
+      hiding: startHiding,
+      slot: startHiding ? mascotExit.wasSlot : undefined,
+      holdAfterId: startHiding ? (mascotExit.lastItems?.at(-1)?.id ?? -1) : Infinity,
+      lastItems: items,
+      round: mascotExit.round + 1,
+    })
+  } else if (mascotExit.lastItems !== items) {
+    setMascotExit((now) => (now.lastItems === items ? now : { ...now, lastItems: items }))
+  }
+  useEffect(() => {
+    if (!mascotExit.hiding) return
+    const timer = setTimeout(
+      () => setMascotExit((now) => (now.round === mascotExit.round ? { ...now, hiding: false, slot: undefined, holdAfterId: Infinity } : now)),
+      MASCOT_LEAVE_MS,
+    )
+    return () => clearTimeout(timer)
+  }, [mascotExit.hiding, mascotExit.round])
+  const visibleItems = useMemo(() => {
+    if (!items || !mascotExit.hiding) return items
+    const held = items.some((item) => item.kind === 'assistant' && item.id > mascotExit.holdAfterId)
+    return held ? items.filter((item) => item.kind !== 'assistant' || item.id <= mascotExit.holdAfterId) : items
+  }, [items, mascotExit.hiding, mascotExit.holdAfterId])
+  const holdingCommitted = mascotExit.hiding && visibleItems !== items
+  // Track handover from `LiveTurn` into committed `messages` (and promotion of steps from
+  // `stepsAfterDraft` into `stepsBeforeDraft` when a text+toolCall step commits) so nothing jumps
+  // or flickers across commits.
+  const showingDraft = hasDraft && !mascotExit.hiding
+  const showingAfter = working && liveWorkOpen && stepsAfterDraft.length > 0
+  const [handover, setHandover] = useState<{
+    items: ChatItem[] | undefined
+    working: boolean
+    liveWorkOpen: boolean
+    showingBefore: boolean
+    stepsOpen: boolean
+    showingDraft: boolean
+    afterKeys: readonly string[]
+    lastBefore: TraceEntry[]
+    setting: ThinkingDisplay
+    traced: ReadonlyMap<string, boolean>
+    expanded: ReadonlySet<string>
+    streamed: ReadonlySet<string>
+    promoted: boolean
+  }>({
+    items: visibleItems,
+    working,
+    liveWorkOpen,
+    showingBefore: working && liveWorkOpen && stepsBeforeDraft.length > 0,
+    stepsOpen,
+    showingDraft,
+    afterKeys: [],
+    lastBefore: [],
+    setting: thinkingDisplay,
+    traced: new Map(),
+    expanded: new Set(),
+    streamed: new Set(),
+    promoted: false,
+  })
+  const showingBefore =
+    (working && liveWorkOpen && stepsBeforeDraft.length > 0) ||
+    (holdingCommitted && liveWorkOpen && handover.lastBefore.length > 0)
+  const afterKeySig = stepsAfterDraft.map(({ key }) => key).join('\0')
+  const prevAfterKeySig = handover.afterKeys.join('\0')
+  if (
+    handover.items !== visibleItems ||
+    handover.working !== working ||
+    handover.liveWorkOpen !== liveWorkOpen ||
+    handover.showingBefore !== showingBefore ||
+    handover.stepsOpen !== stepsOpen ||
+    handover.showingDraft !== showingDraft ||
+    prevAfterKeySig !== afterKeySig ||
+    handover.setting !== thinkingDisplay ||
+    (stepsBeforeDraft.length > 0 && handover.lastBefore !== stepsBeforeDraft)
+  ) {
+    const baseTraced = handover.setting !== thinkingDisplay ? new Map<string, boolean>() : handover.traced
+    const baseExpanded = handover.setting !== thinkingDisplay ? new Set<string>() : handover.expanded
+    const after = handover.items?.at(-1)?.id ?? Infinity
+    const arrived = (visibleItems ?? []).filter((item): item is AssistantItem => item.kind === 'assistant' && item.id > after)
+    const arrivedWithTrace = arrived.filter((item) => item.trace.length > 0)
+    const nextTraced = arrivedWithTrace.length > 0 && (handover.showingBefore || handover.liveWorkOpen !== (thinkingDisplay === 'expanded'))
+      ? new Map([...baseTraced, ...arrivedWithTrace.map(({ key }) => [key, handover.showingBefore] as const)])
+      : baseTraced
+    const expandedArrived = handover.showingBefore && handover.stepsOpen ? arrivedWithTrace.map(({ key }) => key) : []
+    const streamedArrived = handover.showingDraft ? arrived.map(({ key }) => key) : []
+    const promoted = handover.afterKeys.length > 0 && stepsAfterDraft.length === 0 &&
+      stepsBeforeDraft.length > 0 && handover.afterKeys.includes(stepsBeforeDraft[0]!.key)
+    const startedNewTurn = !handover.working && working && stepsBeforeDraft.length === 0
+    const nextLastBefore = stepsBeforeDraft.length > 0
+      ? stepsBeforeDraft
+      : startedNewTurn || arrivedWithTrace.length > 0
+        ? []
+        : handover.lastBefore
+    setHandover({
+      items: visibleItems,
+      working,
+      liveWorkOpen,
+      showingBefore,
+      stepsOpen,
+      showingDraft,
+      afterKeys: stepsAfterDraft.map(({ key }) => key),
+      lastBefore: nextLastBefore,
+      setting: thinkingDisplay,
+      traced: nextTraced,
+      expanded: expandedArrived.length > 0 ? new Set([...baseExpanded, ...expandedArrived]) : baseExpanded,
+      streamed: streamedArrived.length > 0 ? new Set([...handover.streamed, ...streamedArrived]) : handover.streamed,
+      promoted,
+    })
+  }
+  const latest = visibleItems?.at(-1)
+  const handingOver = !!latest && handover.traced.get(latest.key) === true && stepsBeforeDraft.length === 0
+  const closingBefore = stepsBeforeDraft.length > 0 ? stepsBeforeDraft : handingOver ? [] : handover.lastBefore
+  // Show the trace expand/collapse toggle in place of the mascot header once the mascot has
+  // finished animating out, unless thinking is completely hidden and the user did not open it.
+  const beforeTraceToggle = showingDraft && !mascotExit.hiding && closingBefore.length > 0 && (thinkingDisplay !== 'hidden' || liveWorkOpen)
   const workspace = workspaces.status === 'ready' ? workspaces.workspaces.find(({ id }) => id === workspaceId) : undefined
   // Its files go up as they are added, unless the workspace has no room for one, and the message
   // then carries them as they are there.
@@ -502,14 +686,16 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   // What a view in an answer suggested, once the viewer clicked Send under it: a message of their
   // own, as from the composer, leaving the draft as it is.
   const sendSuggestion = useHandler(async (message: string) => {
-    list.current?.scrollToLatest()
     if (chat.status !== 'ready') return false
     if (model.status !== 'ready') {
       setProblem(describeModelProblem(model))
       return false
     }
     setProblem(undefined)
-    return actions.send(message, model.id)
+    list.current?.scrollToLatest()
+    const sent = await actions.send(message, model.id)
+    if (!sent) list.current?.forgetLatest()
+    return sent
   })
 
   // What the workspace says of a skill or command a message was sent with, while it still offers
@@ -523,20 +709,22 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   // What a sent message says its sender was looking at is shown where it still can be; what
   // cannot, such as a connection, which only the old app shows, or a gadget since deleted, says so.
   const library = useLibrary()
+  const gadgetLook = useGadgetLooks()
+  const outputLook = useCallback((output: OutputItem) => gadgetLook({ workspaceId, workpieceId: output.workpieceId }) ?? output.look, [gadgetLook, workspaceId])
   const openFocus = useHandler((focus: ItemFocus) => {
     const rows = chat.status === 'ready' ? [...chat.items, ...chat.pinned] : []
     if (canShowFocus(focus, workspaceId, library.status === 'ready' ? library.outputs : undefined, rows)) return onOpenFocus?.(focus)
     setNotice(`${focus.title} can’t be shown here.`)
   })
-  // What each was made as, to draw it with: read only as the rows or the library change, not as
+  // How each is drawn: read only as the rows or the library change, not as
   // a reply streams in, and the same object for as long as it says the same, so that the rows are
   // drawn again only as one becomes known, as when the library is read.
   const focusRows = chat.status === 'ready' ? chat.items : undefined
   const focusPinned = chat.status === 'ready' ? chat.pinned : undefined
   const focusOutputs = library.status === 'ready' ? library.outputs : undefined
-  const iconsNow = useMemo(() => focusIconsOf([...(focusRows ?? []), ...(focusPinned ?? [])], workspaceId, focusOutputs), [focusRows, focusPinned, workspaceId, focusOutputs])
-  const [focusIcons, setFocusIcons] = useState(iconsNow)
-  if (JSON.stringify(focusIcons) !== JSON.stringify(iconsNow)) setFocusIcons(iconsNow)
+  const looksNow = useMemo(() => focusLooksOf([...(focusRows ?? []), ...(focusPinned ?? [])], workspaceId, focusOutputs), [focusRows, focusPinned, workspaceId, focusOutputs])
+  const [focusLooks, setFocusLooks] = useState(looksNow)
+  if (JSON.stringify(focusLooks) !== JSON.stringify(looksNow)) setFocusLooks(looksNow)
 
   // Whoever answers a question goes on in the draft: what they answered with goes away, and the
   // focus would go with it. Not on a touch screen, where a cursor there brings up the keyboard.
@@ -566,10 +754,12 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       actionServices,
       actionCardOf,
       onOpenFocus: onOpenFocus && openFocus,
-      focusIcons,
+      focusLooks,
       outputHref,
+      // As the gadget has it now, or else as the agent that made it said.
+      outputLook,
       // What is in the library, which a draft or a worktree is not.
-      outputPin: (output) => (output.draft || output.type !== 'gadget' ? undefined : appPinSource({ workspaceId, workpieceId: output.workpieceId, title: output.title, icon: output.format?.icon })),
+      outputPin: (output) => (output.draft || output.type !== 'gadget' ? undefined : appPinSource({ workspaceId, workpieceId: output.workpieceId, title: output.title, icon: output.format?.icon, look: outputLook(output) })),
       onApprove: answering((action) => {
         const { creation } = action
         if (!creation || !onApproveCreation) return actions.approveAction(action.actionId)
@@ -590,13 +780,14 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
       onRetry: () => (model.status === 'ready' ? actions.retry(model.id) : setProblem(describeModelProblem(model))),
       onContinue: () => setCreditsShown((shown) => ({ ...shown, open: true })),
     }
-  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, actionServices, actionCardOf, onOpenFocus, openFocus, focusIcons, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering, connectionWarningFor])
+  }, [actions, describeMention, builds, connection, model, onOpenAttachment, onOpenOutput, previewOf, actionServices, actionCardOf, onOpenFocus, openFocus, focusLooks, outputHref, workspaceId, onSetUpConnection, onAlwaysApprove, inReview, onApproveCreation, sendSuggestion, answering, outputLook, connectionWarningFor])
 
   const messages = useMemo(() => {
     // An artefact is shown at the end of its turn, after rows from later messages, so a row's
     // place in the conversation is the furthest sequence reached so far.
     let sequence = 0
-    return items?.map((item, index) => {
+    const lastAssistant = working ? undefined : visibleItems?.findLast((item) => item.kind === 'assistant')?.key
+    return visibleItems?.map((item, index) => {
       sequence = Math.max(sequence, item.id)
       return {
         id: item.key,
@@ -610,14 +801,17 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
               suppressPreview={suppressPreview}
               automatic={automatic}
               // The list wraps every row, so messages in a run are told about each other.
-              joinsAbove={continuesRun(items[index - 1], item)}
-              joinsBelow={index + 1 < items.length && continuesRun(item, items[index + 1])}
-              tracedWhileShown={handedTraces.keys.has(item.key)}
+              joinsAbove={continuesRun(visibleItems[index - 1], item)}
+              joinsBelow={index + 1 < visibleItems.length && continuesRun(item, visibleItems[index + 1])}
+              tracedWhileShown={handover.traced.get(item.key)}
+              expandedWhileShown={handover.expanded.has(item.key)}
+              streamedAlready={handover.streamed.has(item.key)}
+              quietActions={item.kind === 'assistant' && item.key !== lastAssistant}
             />
           ),
         }
       }) ?? []
-    }, [items, disclosure, handlers, restricted, suppressPreview, automatic, handedTraces.keys])
+    }, [visibleItems, working, disclosure, handlers, restricted, suppressPreview, automatic, handover.traced, handover.expanded, handover.streamed])
 
   // Resolves to whether the message went; until it has, the draft stays.
   const sendMessage = useHandler(async (text: string, files: File[], command?: ComposerCommand, connections?: ComposerConnection[], focus?: DraftFocus) => {
@@ -652,7 +846,9 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
     const { text: written, capsules } = withCapsules(words, given)
     // What the viewer was looking at goes with the words, where its pill was left on; a skill goes without.
     const spendOffers = offersUpToNow()
+    list.current?.scrollToLatest()
     const sent = await actions.send(request ?? written, model.id, uploads?.attachable(files) ?? files, capsules.length ? capsules : undefined, formats, focus && !request ? messageFocusOf(focus) : undefined)
+    if (!sent) list.current?.forgetLatest()
     if (sent && !request) spendOffers()
     // Unless another format has been chosen to start with meanwhile.
     if (sent) setStartsWith((current) => (current === asked ? undefined : current))
@@ -746,7 +942,11 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
   )
 
   return (
-    <ChatLayout header={header} headerEnd={headerEnd} composer={<><WorkspaceStorageNotice storageBytes={workspace?.storageBytes} className="mb-2" />{composerElement}</>}>
+    <ChatLayout
+      header={header}
+      headerEnd={headerEnd}
+      composer={<><WorkspaceStorageNotice storageBytes={workspace?.storageBytes} className="mb-2" />{composerElement}</>}
+    >
       {chat.status === 'ready' && (
         <MessageList
           ref={list}
@@ -754,6 +954,30 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
           streaming={chat.activity !== undefined}
           history={history}
         >
+          {/* Stationary `32px` mascot + status header up top with expandable trace directly beneath
+              it; mascot animates out first before switching to the trace toggle and starting the
+              streaming reply on a new line. */}
+          <LiveTurn
+            beforeWorking={beforeWorking}
+            beforeExiting={mascotExit.hiding && mascotExit.slot === 'before'}
+            afterWorking={afterWorking}
+            afterExiting={mascotExit.hiding && mascotExit.slot === 'after'}
+            status={chat.activity}
+            beforeSteps={closingBefore}
+            beforeOpen={showingBefore}
+            beforeInstant={handingOver || handover.promoted}
+            beforeTraceToggle={beforeTraceToggle}
+            onToggleTrace={toggleLiveThinking}
+            draft={showingDraft ? <AssistantDraft text={writingEntry.text} parts={writingEntry.parts} /> : undefined}
+            afterSteps={stepsAfterDraft}
+            afterOpen={showingAfter}
+            afterInstant={handover.promoted}
+            toggledSteps={toggledWork}
+            onToggleStep={disclosure.toggle}
+            startOpen={stepsOpen}
+            collapseWhenIdle={writingReply || chat.pinned.length > 0 || Boolean(chat.keep) || Boolean(chat.actionError) || Boolean(notice)}
+            panelId={livePanelId}
+          />
           {/* Under the conversation, so what an answer produced is never left behind by what is said
               after it. These come and go, each in a row that opens and closes around it. */}
           <LiveRows>
@@ -790,21 +1014,6 @@ export const ChatPane = ({ workspaceId, chatId, initialTitle, onOpenWorkspace, o
             {chat.actionError && <LiveRows.Row key="action-error"><MessageBubble role="error">{chat.actionError}</MessageBubble></LiveRows.Row>}
             {notice && <LiveRows.Row key="notice"><p role="status" className="px-2 text-sm text-kumo-subtle">{notice}</p></LiveRows.Row>}
           </LiveRows>
-          {/* Last, in room that is always kept for it. A reply joins the conversation once it is
-              written; until then it, and how it is coming about, can be looked into here. */}
-          <AssistantPresence
-            working={chat.activity !== undefined}
-            status={chat.activity}
-            writing={chat.activity === WRITING}
-            details={{
-              open: liveWorkOpen && !handedOver.over,
-              onToggle: () => setLiveWorkToggled({ open: !liveWorkOpen, setting: thinkingDisplay }),
-              handedOver: handingOver,
-              content: (
-                <WorkLog steps={closingWork} toggledSteps={toggledWork} onToggleStep={disclosure.toggle} startOpen={stepsOpen} />
-              ),
-            }}
-          />
         </MessageList>
       )}
       {chat.status !== 'ready' && (

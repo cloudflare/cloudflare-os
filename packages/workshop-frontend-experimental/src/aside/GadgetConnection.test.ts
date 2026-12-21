@@ -733,5 +733,16 @@ describe('GadgetConnection', () => {
       expect(connection.getSnapshot().pendingChatId).toBeUndefined()
       connection.stop()
     })
+
+    it('says how the gadget’s icon is drawn, as the workspace says it, one still to be kept included', async () => {
+      const { connection, workpieces } = setUp()
+      connection.start()
+      await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+      workpieces().entry({ ...head('a'), chatId: 3, look: { icon: 'wallet' } } as WorkpieceSummary)
+      expect(connection.getSnapshot().look).toEqual({ icon: 'wallet' })
+      workpieces().entry({ ...head('a'), chatId: 3, look: { icon: 'wallet', color: 'teal' } } as WorkpieceSummary)
+      expect(connection.getSnapshot().look).toEqual({ icon: 'wallet', color: 'teal' })
+      connection.stop()
+    })
   })
 })

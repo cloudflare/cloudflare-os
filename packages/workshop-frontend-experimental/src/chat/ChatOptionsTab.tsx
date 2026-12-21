@@ -1,9 +1,11 @@
 import { useState } from 'react'
+import { DeleteChatDialog } from '@/blocks/DeleteChatDialog'
 import { DeveloperIds } from '@/blocks/DeveloperIds'
-import { Button, ConfirmMenu, SettingRow, SettingsCard, Switch } from '@gadgets/ui'
+import { Button, SettingRow, SettingsCard, Switch } from '@gadgets/ui'
 import { useDevMode } from '@/hooks/useDevMode'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { messageOf } from '@/settings/useAttempt'
+import { useChatDeletionLosses } from './chatDeletion'
 import { notificationsOf } from './ChatNotifications'
 import { useChatNotifications } from './useChatNotifications'
 import { useChatSession } from './useChatSession'
@@ -16,16 +18,20 @@ export type ChatOptionsTabProps = {
   title: string
   /** The chat was deleted from here: go somewhere else. */
   onDeleted: () => void
+  /** Goes to the conversation, where its changes can be kept before it is deleted. */
+  onOpenChat: () => void
 }
 
 /**
  * What the viewer can do about a chat, as a tab of its settings, for whoever builds in its
  * workspace: whether it notifies them, marking it read or unread, and deleting it, which asks first.
  */
-export const ChatOptionsTab = ({ workspaceId, chatId, title, onDeleted }: ChatOptionsTabProps) => {
+export const ChatOptionsTab = ({ workspaceId, chatId, title, onDeleted, onOpenChat }: ChatOptionsTabProps) => {
   const { chat } = useChatSession(workspaceId, chatId)
   const notifications = useChatNotifications(workspaceId, true)
   const deleteChat = useDeleteChat(workspaceId)
+  const loadLosses = useChatDeletionLosses(workspaceId, chatId)
+  const [deleting, setDeleting] = useState(false)
   const connection = useConnectionNotice()
   const devMode = useDevMode()
   // Why the last change was not made.
@@ -46,10 +52,12 @@ export const ChatOptionsTab = ({ workspaceId, chatId, title, onDeleted }: ChatOp
     if (connection?.blocked()) return
     notifications.setRead(chatId, read).catch((error: unknown) => setProblem(`Couldn’t mark the chat ${read ? 'read' : 'unread'}: ${messageOf(error)}`))
   }
-  const confirmDelete = () => {
-    setProblem(undefined)
+  const confirmDelete = async () => {
+    // The connection notice says why; the dialog stays as it was, to try again.
     if (connection?.blocked()) return
-    deleteChat(chatId).then(onDeleted, (error: unknown) => setProblem(`Couldn’t delete the chat: ${messageOf(error)}`))
+    await deleteChat(chatId)
+    setDeleting(false)
+    onDeleted()
   }
 
   return (
@@ -76,16 +84,21 @@ export const ChatOptionsTab = ({ workspaceId, chatId, title, onDeleted }: ChatOp
         </SettingRow>
       </SettingsCard>
       <SettingsCard>
-        <SettingRow title="Delete chat" description="What was said in it goes for everyone in the workspace. What it made stays in the library. This can’t be undone.">
-          <ConfirmMenu
-            label="Delete chat"
-            title={`Delete “${title || 'Untitled chat'}”?`}
-            description="What was said in it goes for everyone in the workspace, with any changes it hasn’t kept. What it made stays in the library. This can’t be undone."
-            confirmLabel="Delete"
-            onConfirm={confirmDelete}
-          />
+        <SettingRow title="Delete chat" description="Deletes the conversation for everyone in the workspace, with any changes it hasn’t kept. Gadgets you’ve kept stay.">
+          <Button variant="danger" onClick={() => setDeleting(true)}>Delete chat</Button>
         </SettingRow>
       </SettingsCard>
+      <DeleteChatDialog
+        open={deleting}
+        onOpenChange={setDeleting}
+        title={title}
+        loadLosses={loadLosses}
+        onConfirm={confirmDelete}
+        onOpenChat={() => {
+          setDeleting(false)
+          onOpenChat()
+        }}
+      />
       {devMode && <DeveloperIds ids={[{ title: 'Chat ID', value: String(chatId) }, { title: 'Workspace ID', value: workspaceId }]} />}
     </>
   )

@@ -34,7 +34,7 @@ vi.mock('./FileBrowser', async (importOriginal) => ({
 import WorkpieceCodeInterface from './WorkpieceCodeInterface'
 
 const CHAT_ID = 1
-const GADGET: GadgetSummary = { id: 4, type: 'gadget', title: 'Planner', commitId: 'head' }
+const GADGET: GadgetSummary = { id: 4, urlId: 'url-4', type: 'gadget', title: 'Planner', commitId: 'head' }
 
 const overseer = {
   listTree: async () => [],

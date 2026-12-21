@@ -246,7 +246,7 @@ export const AddConnectionPreview = () => {
             return true
           }}
           addActions={addActions}
-          links={{ lines, onFound: found, onRemove: (key) => setLinks((current) => current.filter((link) => `link:${link.url}` !== key)), onSent: () => setLinks([]) }}
+          links={{ lines, onFound: found, onRemove: (key) => setLinks((current) => current.filter((link) => `link:${link.url}` !== key)), onPresent: () => {}, onSent: () => setLinks([]) }}
           commands={[{ key: 'brief', name: 'meeting-brief', title: 'Meeting Brief', description: 'Before a meeting, gather who is coming.', kind: 'skill' }]}
         />
       </div>

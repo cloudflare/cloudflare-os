@@ -393,6 +393,8 @@ test("help and listings show where a value's capabilities lead, and how to go on
   // Search prints whole lines through a property, preferring a command's own result where both reach a node.
   assert.deepEqual(nodePrefixes(realTable).get("LoginAttempt"), ["public", "start-gatekeeper-login", "<vendorId>", "attempt"]);
   assert.deepEqual(nodePrefixes(table).get("Notebook"), ["open-notebook", "<id>"]);
+  // Of hops equally ranked, the shorter line is shown: a workspace by its id, not by a gadget's link.
+  assert.deepEqual(nodePrefixes(realTable).get("Overseer"), ["open-workspace", "<id>"]);
   assert.equal(searchCommands(realTable, "receive the sign-in token of a login attempt")[0].command,
     "cf-os api public start-gatekeeper-login <vendorId> attempt receive");
 });

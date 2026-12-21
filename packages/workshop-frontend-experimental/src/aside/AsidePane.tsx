@@ -23,14 +23,16 @@ import { GadgetSettingsPane } from '@/gadgets/GadgetSettingsPane'
 import { useGadgetExports } from '@/gadgets/useGadgetExports'
 import { DEFAULT_GADGET_SETTINGS_TAB, type GadgetSettingsTab } from '@/gadgets/GadgetSettingsView'
 import { CreateTemplate } from '@/library/CreateTemplate'
+import { useGadgetLooks } from '@/library/useGadgetLooks'
 import { useMadeTemplates } from '@/library/useMadeTemplates'
+import type { GadgetLook, OutputRef } from '@/prefs/preferenceFields'
 import { ShareWorkspaceDialog } from '@/workspaces/ShareWorkspaceDialog'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { WorkspaceStorageNotice } from '@/workspaces/WorkspaceStorageNotice'
 import { formatActivity, webUrl } from '@gadgets/ui'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { useWorkspaceChats } from '@/workspaces/useWorkspaceChats'
-import { asideItemIcon } from './asideItemIcon'
+import { asideGadgetLook, asideItemIcon } from './asideItemIcon'
 import { formatAsideRef, isApp, type AsideFile, type AsideItem, type AsideOutput } from './asideItems'
 import type { GadgetUi } from './GadgetConnection'
 import { GadgetAskDock } from './GadgetAskDock'
@@ -106,13 +108,14 @@ export type AsidePaneProps = {
     }
 )
 
-const paneItem = (item: AsideItem, title = item.title): SidePaneItem => ({
+const paneItem = (item: AsideItem, lookOf: (gadget: OutputRef) => GadgetLook | undefined, title = item.title): SidePaneItem => ({
   key: item.key,
   title,
-  icon: asideItemIcon(item),
-  // A gadget, which the library has, is pinned to the sidebar by its title; a worktree is not.
-  pin: item.kind === 'output' && item.output.type === 'gadget'
-    ? appPinSource({ workspaceId: item.output.workspaceId, workpieceId: item.output.workpieceId, title, icon: item.output.format?.icon })
+  icon: asideItemIcon(item, lookOf),
+  // A gadget, which the library has, is pinned to the sidebar by its title; a worktree is not, nor
+  // one come to by its link alone, whose pin would open it in its workspace.
+  pin: item.kind === 'output' && item.output.type === 'gadget' && item.output.urlId === undefined
+    ? appPinSource({ workspaceId: item.output.workspaceId, workpieceId: item.output.workpieceId, title, icon: item.output.format?.icon, look: lookOf(item.output) })
     : undefined,
 })
 
@@ -158,19 +161,27 @@ export const AsidePane = (props: AsidePaneProps) => {
   const fileState = useFilePreview(item.kind === 'file' ? item.file : undefined)
   // A gadget's, which a worktree, with no settings of its own, is not.
   const gadget = item.kind === 'output' && item.output.type === 'gadget' ? item.output : undefined
+  const listedLook = useGadgetLooks()
+  // The gadget shown says its own look, which the library does not have of one still to be kept.
+  const shownLook = snapshot.look
+  const gadgetLook = (ref: OutputRef) =>
+    (shownLook && gadget && ref.workspaceId === gadget.workspaceId && ref.workpieceId === gadget.workpieceId ? shownLook : listedLook(ref))
   // Where the user is in it, for the address and for the composer to offer a message. Titled only
   // once its workspace has said it is one of its gadgets, which is when a message can name it.
   useGadgetFocus({
     connection,
-    gadget: gadget && { workspaceId: gadget.workspaceId, gadgetId: gadget.workpieceId, title: snapshot.title, pendingChatId: snapshot.pendingChatId, icon: gadget.format?.icon },
+    gadget: gadget && { workspaceId: gadget.workspaceId, gadgetId: gadget.workpieceId, title: snapshot.title, pendingChatId: snapshot.pendingChatId, look: asideGadgetLook(gadget, gadgetLook) },
     spot: props.spot,
     frame,
     narrow: narrow === true,
   })
   // A gadget's settings, connections and code are its workspace's, which whoever it was shared
-  // with to use does not build in, rename or delete there.
+  // with to use does not build in, rename or delete there. Come to by its link alone, it is used
+  // as an app that is all of its workspace the page opens, whatever else the viewer holds of it:
+  // nothing that would open the rest (its settings, code, asks, chats, sharing, templates) is here.
   const workspaces = useWorkspaces()
-  const listed = item.kind === 'output' && workspaces.status === 'ready'
+  const linked = item.kind === 'output' && item.output.urlId !== undefined
+  const listed = item.kind === 'output' && !linked && workspaces.status === 'ready'
     ? workspaces.workspaces.find(({ id }) => id === item.output.workspaceId)
     : undefined
   const readsCode = gadget !== undefined && listed !== undefined && listed.role !== 'use'
@@ -200,8 +211,8 @@ export const AsidePane = (props: AsidePaneProps) => {
   useDocumentTitle(props.placement === 'page' ? (viewingCode ? `Code · ${title}` : title) : undefined)
 
   // Whoever builds in its workspace can invite people to a gadget, or make a template from it.
-  // Its link is to its own page, without the chat it was shown from, whose changes are not for
-  // whoever it lets in.
+  // Its link is to the gadget alone (`sharedPage`), which the address it is given here only
+  // says where to find.
   const [inviting, setInviting] = useState(false)
   const [creating, setCreating] = useState<boolean>()
   // How copying the template's link last went, for a moment: the Share button says so.
@@ -213,8 +224,6 @@ export const AsidePane = (props: AsidePaneProps) => {
   }, [copy])
   // Refused without permission, and missing on a page not served securely.
   const copyLink = (href: string) => navigator.clipboard.writeText(new URL(href, window.location.href).href).then(() => setCopy('copied'), () => setCopy('failed'))
-  const page = link && new URL(link)
-  if (page) page.search = ''
   const builds = item.kind === 'output' && item.output.type !== 'worktree' && listed !== undefined && listed.role !== 'use' ? { output: item.output, workspace: listed } : undefined
   // Opening it asks the user to confirm their access, which is asked here, as the pane.
   const question = useAccessQuestion(gadget, title, snapshot.ui.status === 'loading')
@@ -223,8 +232,8 @@ export const AsidePane = (props: AsidePaneProps) => {
   // Where it stands as a template, which the Share menu's item says, and which is offered where it
   // can't be opened, where the workspace says. Read again once the dialog that changes it has closed.
   const made = useMadeTemplates(
-    builds?.output.workspaceId ?? (blocked ? gadget?.workspaceId : undefined),
-    builds?.output.workpieceId ?? (blocked ? gadget?.workpieceId : undefined),
+    builds?.output.workspaceId ?? (blocked && !linked ? gadget?.workspaceId : undefined),
+    builds?.output.workpieceId ?? (blocked && !linked ? gadget?.workpieceId : undefined),
     creating === true,
   )
   const stands: 'none' | 'changes' | 'current' = !made.templates || made.templates.length === 0 ? 'none' : made.templates.some(({ changes }) => changes) ? 'changes' : 'current'
@@ -233,11 +242,11 @@ export const AsidePane = (props: AsidePaneProps) => {
   const canShare = builds && snapshot.title !== undefined
   const share = canShare && !shareDisabledReason && (
     <>
-      {page && (
+      {link && (
         <ShareWorkspaceDialog
           workspaceId={builds.output.workspaceId}
           title={builds.workspace.title || 'Workspace'}
-          page={page.href}
+          page={link}
           gadget={{ id: builds.output.workpieceId, title }}
           open={inviting}
           onOpenChange={setInviting}
@@ -364,7 +373,7 @@ export const AsidePane = (props: AsidePaneProps) => {
     ? (readsCode ? () => setSettings({ key: item.key, open: true, tab: settingsHere?.tab ?? DEFAULT_GADGET_SETTINGS_TAB }) : undefined)
     : onOpenSettingsPage && (() => onOpenSettingsPage(gadget, title)))
   const shared = {
-    active: paneItem(item, title),
+    active: paneItem(item, gadgetLook, title),
     people: snapshot.people,
     link,
     onReload: connection?.reload ?? preview?.reload,
@@ -385,7 +394,7 @@ export const AsidePane = (props: AsidePaneProps) => {
     onOpenSettings: openSettings,
     onViewCode: readsCode ? () => setCode({ ...codeHere, key: item.key, open: !viewingCode }) : undefined,
     viewingCode,
-    onInvite: canShare && page ? () => setInviting(true) : undefined,
+    onInvite: canShare && link ? () => setInviting(true) : undefined,
     shareDisabledReason,
     // Up to date, there is nothing to release: what is left to do with it is send people its link.
     template: canShare ? { stands, copy, onOpen: stands === 'current' && templateId ? () => void copyLink(router.buildLocation({ to: '/library/templates/$templateId', params: { templateId } }).href) : () => setCreating(true) } : undefined,
@@ -406,7 +415,7 @@ export const AsidePane = (props: AsidePaneProps) => {
       {...shared}
       placement="beside"
       onHide={props.onHide}
-      choices={props.choices && { items: props.choices.items.map((choice) => paneItem(choice)), onSelect: props.choices.onSelect }}
+      choices={props.choices && { items: props.choices.items.map((choice) => paneItem(choice, gadgetLook)), onSelect: props.choices.onSelect }}
       expanded={props.expanded}
       onShrink={props.onShrink}
       onExpand={props.onExpand}

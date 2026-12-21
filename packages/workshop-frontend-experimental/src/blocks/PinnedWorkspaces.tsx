@@ -10,6 +10,7 @@ import { FOCUS_RING } from '@/components/focusRing'
 import { AppPinIcon } from './AppPinIcon'
 import { ChatsPausedMark } from './ChatsPausedMark'
 import { isAppPinKey, workspacePinKey } from '@/prefs/pinKeys'
+import type { GadgetLook } from '@/prefs/preferenceFields'
 import type { PinDrag } from './pinDrag'
 import { useWorkspaceUnderlay } from './useWorkspaceUnderlay'
 import type { WorkspaceListItemProps } from './WorkspaceListItem'
@@ -25,6 +26,8 @@ export type PinnedApp = {
   title: string
   /** What it was made as (`FormatIcon`). */
   icon?: FormatIconName
+  /** How its icon is drawn, where the gadget says (`GadgetIcon`). */
+  look?: GadgetLook
   /** Its own page, so that it can be opened in another tab. */
   href?: string
 }
@@ -105,7 +108,7 @@ const Tile = ({ id, workspaceLabel, workspaceLook, title, unread, attention, cha
   </LinkButton>
 )
 
-const AppTile = ({ id, title, icon, href, selected, menuOpen, landing, ghost, onSelect }: PinnedApp & TileState) => (
+const AppTile = ({ id, title, icon, look, href, selected, menuOpen, landing, ghost, onSelect }: PinnedApp & TileState) => (
   <LinkButton
     href={href}
     data-app-id={id}
@@ -117,7 +120,7 @@ const AppTile = ({ id, title, icon, href, selected, menuOpen, landing, ghost, on
     className={cn(TILE, 'transition-opacity duration-150', ghost && 'opacity-45', FOCUS_RING)}
   >
     <span data-pin-icon className={cn('relative flex', landing && 'invisible')}>
-      <AppPinIcon icon={icon} />
+      <AppPinIcon icon={icon} look={look} />
     </span>
     <span className={TILE_TITLE}>{title}</span>
   </LinkButton>

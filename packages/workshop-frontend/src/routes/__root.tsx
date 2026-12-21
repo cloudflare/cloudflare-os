@@ -25,6 +25,7 @@ import {
 import { NativeAppBridge } from '../features/native-app/NativeAppBridge'
 import { PageUpdateNotice } from '../features/stale-session/PageUpdateNotice'
 import { ReportFeedbackProvider } from '../features/feedback-reports/ReportFeedbackHost'
+import { useWorkspaceId } from '../workspaceUrlIds'
 
 export const Route = createRootRoute({
   component: RootComponent,
@@ -35,7 +36,9 @@ function RootComponent() {
   const connectionLost = useConnectionLost()
   const { isAuthenticated, authenticatedApi, isLoading, error, logout, login } = useAuth(rpcStub)
   const pathname = useRouterState({ select: (s) => s.location.pathname })
-  const workspace = useMatch({ from: '/workspace/$id', shouldThrow: false })
+  // The workspace its address names, once known (see workspaceUrlIds.ts).
+  const workspaceId = useWorkspaceId(
+    useMatch({ from: '/workspace/$id', shouldThrow: false })?.params.id)
 
   // Routes that don't require auth (public routes)
   const isSignup = pathname === '/signup'
@@ -49,8 +52,9 @@ function RootComponent() {
   // detail) feel native — sidebar and all — instead of floating on a bare page.
   const standalone = isSignup || isHandoff || (isBlueprint && !isAuthenticated)
 
-  // The workspace editor renders fullscreen (no app chrome). /gadget/ is the legacy URL, kept
-  // here so the chrome doesn't flash in during the redirect to /workspace/.
+  // The workspace editor renders fullscreen (no app chrome), as does a link to one gadget
+  // (/gadget/), which opens in it; a legacy /gadget/ workspace URL, too, so the chrome doesn't
+  // flash in during its redirect to /workspace/.
   const isWorkspaceEditor = pathname.startsWith('/workspace/') || pathname.startsWith('/gadget/')
 
   const handleLoginSuccess = () => {
@@ -133,7 +137,7 @@ function RootComponent() {
         <TooltipProvider>
           <Toasty>
             <UnreadStateBridge authenticatedApi={authenticatedApi}
-              scope={workspace ? {workspaceId: workspace.params.id} : 'summary'}>
+              scope={workspaceId !== undefined ? {workspaceId} : 'summary'}>
               <NotificationBridge authenticatedApi={authenticatedApi} />
               <BrowserPushBridge />
               <NativeAppBridge />

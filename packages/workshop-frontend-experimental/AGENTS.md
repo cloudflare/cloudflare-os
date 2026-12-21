@@ -138,7 +138,8 @@ plays one (a script's `restart` step).
 Motion has three levels (`@gadgets/ui`'s `motion`): `full` (springs with some bounce), `calm` (the
 same springs without the overshoot) and `off` (nothing moves). The person's choice in Settings wins
 (`prefs/motion.ts`' `chosenMotionLevel`, given to `provideMotionLevel` in `main.tsx`); until they
-choose, the system's reduce-motion setting gives `off`, else `full`. Never ask the
+choose, the system's reduce-motion setting gives `off`, else `full`, or `calm` on a touch device
+(a coarse pointer with nothing to hover with, not a narrow screen). Never ask the
 browser for `prefers-reduced-motion` or use `motion/react`'s `useReducedMotion`, which hear only of
 the system: use `useReducedMotion()` (true when `off`), `isMotionOff()` outside React, and CSS under
 `:root[data-motion='off']`. Springs go through `useMotionTransition(t)` or `motionTransition(t)` (a
@@ -284,9 +285,10 @@ conversation but there for whoever asks. How it came about is shown above the me
 up to it, the steps as the indicator draws them (`thinkingOf`, `MessageBubble`'s `trace`, as wide as the
 conversation), shown by a brain button among the message's actions (`thinking`; it opens as set by Always show
 thinking, below). What there is to know about the message (`messageInfo`: the model, the time, in developer
-mode how long it took) is a bubble of its own under it, shown by a click on the message, as in other messaging
-apps, and in more as Show details (a link, a button, a view or a selection in the message is not a click for
-that, and a click anywhere else puts it away). The two are independent, each with its own open state
+mode how long it took) is a bubble of its own under it, shown by Show details among the message's actions, or
+by a tap on a person's message on a touch screen (a mouse's click is not: it is as often the start of choosing
+a word; a link, a button, a view or a selection is not a tap for that either), and a click anywhere else puts
+it away. The two are independent, each with its own open state
 (`DisclosureStore` keys `item.key` and `item.key:thinking`), and neither opens by itself when a reply arrives,
 but for the one case below.
 
@@ -306,8 +308,9 @@ line then leaves. Its heights are grid rows, never measured, so closing cannot m
 joins the message's bubble run with the same 2px spacing and meeting corners, and the message does not tuck into
 the one above while its trace is between them. The trace opens and closes on the same stages, with its padding
 inside what is clipped, so that nothing is there that goes at the end, and keeps the reader's place as it does
-(`MessageScroll.keepPlace`): at the end of the conversation that follows it, and elsewhere, if what it moves is
-what the reader can see or is beyond, the view goes with it, so that the message stays where it was looked at.
+(`MessageScroll.keepPlace`): where it starts above what the reader can see, the view goes with what it moves,
+so that stays where it was looked at; where it starts in view, it opens downwards under the summary that was
+clicked, which stays put.
 The mascot's room is always kept, so its coming and going moves nothing.
 
 A turn is everything from one prompt to the next. What a turn produced (an output, a hook) or is
@@ -843,7 +846,7 @@ to a new composer, which is told the offer it had turned down (`initialDraft.dec
 that it does not take it up again. What the spot's page said is there (`spot.context`) is sent
 with it and not said on the line: it is what is on screen at the spot. A sent message says its
 focus the same way, a line over its words (`SentFocus`), whose card has what the agent was told
-was there, and with the icon of what its gadget was made as (`focusIconsOf`). The same gadget
+was there, and with its gadget's icon (`focusLooksOf`). The same gadget
 through another connection, as in another chat, is another version of it: what the last one's
 page said of the spot is dropped (`useGadgetFocus`), and its link is copied with the spot it is
 shown at (`?at=`). The same spot said again, or the gadget's page starting over where it was, is
@@ -1825,8 +1828,8 @@ are one order, by their keys (`prefs/pinKeys.ts`), the preferences' `pinOrder`
 (`workspaces/pinOrder.ts`), what it does not have coming first, as what is pinned from a more
 menu does. Whether a workspace is pinned is the account's; an app is pinned in the preferences (`pinnedApps`, `library/pinnedApps.ts`), with its
 title and icon to draw its tile by until the library has it, and one the library no longer has is
-not shown. An app's tile opens its own page, and its menu has Open in new tab and Unpin from
-sidebar. On the rail it is its icon among the pinned workspaces', in their order (`AppRailItem`).
+not shown. An app's tile opens its own page, and its menu has Open in new tab, Change icon (its
+settings, for one whose settings the user can change) and Unpin from sidebar. On the rail it is its icon among the pinned workspaces', in their order (`AppRailItem`).
 
 Which chats are recent is `workspaces/recentChats.ts` (plain and tested): what waits on
 the viewer and the chats people had that they take part in, all by when they were last active, the
@@ -1865,7 +1868,9 @@ and with one open, the next takes its place with no animation. While one is open
 ## A gadget's own page
 
 A gadget's page (`/app/<id>`, the side pane as the page) shows it as it is kept, which is what
-everyone sees: a chat's changes are only beside that chat (`keptVersion`). It leads to a chat
+everyone sees: a chat's changes are only beside that chat (`keptVersion`). A link to it alone
+(`/gadget/<urlId>`, in both UIs) is laid out the same, as an app to use and nothing
+more (see the sharing paragraphs under Lists, `GadgetLinkPane`). It leads to a chat
 with it, as using it with the agent (a slides gadget whose agent builds the deck with you) and
 carrying on building it both happen in a chat. For whoever builds in its workspace (not
 `role === 'use'`), its header ends with Chat (`GadgetChatMenu`), its one primary button, an icon
@@ -2136,17 +2141,71 @@ the dialog is open: people are invited one at a time, a name that would change n
 without asking, and access is taken away from a person's row, the server first saying what that
 does to whom (`RemovalDialog`); from a gadget, they lose that gadget alone. The viewer's own link
 (each sharer has one default link for what they share) lets anyone in the deployment get it from
-the page it was copied on (from a gadget, its workspace opened on it as the old Workshop names it,
-`/workspace/<id>?w=<gadget>`, so that whoever is served either UI is let in, `sharedPage`; this app
-takes that to `?open=` with the fragment kept, `routes/-legacy.ts`), its key in the fragment, which `ShareLinkGate` sends with the one call
-that opens the workspace (`openWorkspace(id, key)`) before anything is shown, forgetting it from
+the page it was copied on (from a gadget, its gadget link, `/gadget/<urlId>`, whose url id
+`SharingSession` reads from the listing of the workspace it already holds, and which only Copy
+link waits for: people and the link's access are shown and changed without it, and a read that
+fails says so, with Try again (`retryUrlId`); a workspace's is its own page, by its url id once
+its metadata has said it, `sharedPage`), its key in the fragment, which `ShareLinkGate` sends
+with the one call that opens what the address names (`openedByPath`: the workspace,
+`openWorkspace(id, key)`, by its id or its url id, or on a link page the gadget alone,
+`openGadget(urlId, key)`), before anything is shown, forgetting it from
 the address once the server has said what it did, so that a dead link (the workspace takes no
 links, `shareLinksDisabled`, or refuses the viewer even with the key, as an unknown or turned-off
 one comes to), a confirmation declined, which is asked only of someone the key has let in, and a
-dropped connection, which keeps the key to try again, are each said as what they are. It is
+dropped connection, which keeps the key to try again, are each said as what they are. An address
+that finds nothing where it names by a url id keeps the key too, with Try again and the way on
+without it, as the server may be a moment finding one only just made. It is
 found among `listShareLinks()` (the viewer's `default` link for what is shared), and Copy link mints its key only when chosen
 (`SharingSession.linkToCopy`). Turned off, whoever came in by it keeps what it gave them, decided
 by the server as it turns it off (`revokeShareLink(linkId, "everyone")`).
+
+What a url id is, what a link to one gadget lets whom in to, and how each open fails are in
+`docs/sharing.md` ("Url ids", "Gadget links"); here is only this app's part. The link page is
+`routes/_app/gadget.$urlId.tsx`, which takes only a url id (`isUrlId`, `gadgetLinkOfPath`);
+`/app/` and `/library/` take item ids only. Any other `/gadget/<id>` is the old UI's workspace,
+which the root's `beforeLoad` takes to where the old address meant (`routes/-legacy.ts`): the
+workspace's page, or `/workspace/<id>/chat/<n>` for its `?chat=` or `?agent=`, with `?w=` as
+`?open=` and its `?at=`, the fragment kept. The frame shows a link in an app's place
+(`aside/GadgetLinkPane`, keyed by the url id): it opens the link once (`openGadget(urlId)`,
+`useGadgetLink` over `aside/gadgetLink.ts`, plain and tested) to find which workspace it is of,
+as the session says (`getMetadata().id`), and the gadget among what the session lists, then
+shows it through a `GadgetConnection` of its own whose output carries the `urlId`, so that it, and
+its exports, open the link again (`overseerFor`), never the workspace. The session is to use
+that gadget alone, the owner's too (`isViewOnly` asked of every one), so
+the page is an app to use: no settings, code, asks, chats, sharing, templates, pin or storage
+notice (`AsidePane`, for an output with a `urlId`), nothing that would open the rest; the frame
+leaves its workspace unopened (`useLiveWorkspace`). `ObserverAccessProvider` wraps `openGadget`
+too, and knows what is asked through a link, and the link page on screen, by the gadget's url id
+(`gadgetPlace`, `openedByPath`), as neither says the workspace: so the link page hosts only its
+gadget's admission questions, in its pane, and declines any workspace-level prompt. A
+whole-workspace open made there, such as muting one of its chats from the sidebar, still goes
+through where it asks nothing, and is refused as not asked where it would ask. Its Copy link is
+its own address, with `?at=` where the user is in it. A link that can't be opened says why, with
+Try again, which opens it afresh, as access may be given meanwhile: `useGadgetLink` gives the one
+failure with its description, for a session that lists no gadget, a link that finds nothing
+(`workspaceNotFound`), or else the error's own message. Switching to the classic design from it
+stays on the same page, `?at=` and all (`classicRoute`).
+
+A workspace's pages name it in their address by its url id (`/workspace/<urlId>/…`,
+`WorkspaceMetadata.urlId`, which it tells only whoever builds in it), not its
+id, which is what everything in the app is kept by: lists, what is kept on the device, every
+call. `workspaces/workspaceUrlIds.ts` (plain and tested) is which is which, as far as this
+browser has learned, kept between visits in one record the classic UI keeps too, and forgotten
+on signing out of either (`rpc/signOut`); the routes under `/workspace/$workspaceId` read either
+as the workspace's id (`params.parse`) and write its id as its url id once that is known
+(`params.stringify`), so that every link and `navigate` to one is written by it with nothing
+else changed. It is learned as the open workspace says it (`useLiveWorkspace`), when the address
+is written again in place, the page as it was (`useWorkspaceAddress`), and as a workspace is
+opened by it. An address by a url id this browser is yet to learn, as a link followed for the
+first time has, is no workspace the frame knows: in the page's place `WorkspaceUrlIdPage` opens
+the workspace by it (`openWorkspace` takes either), once, to hear which it is
+(`useWorkspaceUrlId`), saying where it finds nothing, with Try again, as one only just made may
+not be found for a moment, or is not let in. The router reads a path's params once for as long
+as the path stays, so the page is then gone to by the workspace's id and from there back to its
+address (`workspaceAddress.ts`), each in place. A shared link's key is sent only by
+`ShareLinkGate`, which remembers what its open said, so that nothing is opened after it to ask.
+Item pages (`/app/`, `/library/`) and a new chat's `?workspace=` still name the workspace by
+its id.
 
 What it reads at other services is said at the dialog's foot (Protected resources, and how many),
 which goes on to a page of its own listing each once under its service's logo, however many of its
@@ -2180,7 +2239,8 @@ line, with the way to switch it, and a service starts on the account that was re
 its resources (`defaultChoices`). The overseer is still answered with an account for each
 connection. On a phone, a card for each service instead, its account under its name and what is
 to be done about it at its end, the resources chips under it, or lines where there is more than
-one account to show each with. Only the workspace on screen asks (`viewedWorkspace`): those the sidebar and the
+one account to show each with. Only what is on screen asks (`openedByPath`; a link page hosts
+only its gadget's admission questions, and declines any workspace-level prompt): those the sidebar and the
 sweeps open in the background are refused as not asked, as is what the user cancelled, until they ask again, and
 going to another workspace leaves what it asked unanswered, which is asked again on coming back; a
 cancelled question is refused as cancelled (`ACCESS_CONFIRMATION_ERROR_CODES`, which the overseer
@@ -2215,14 +2275,17 @@ cannot be undone. Once done, the account drops it from the list (`WorkspacesProv
 its page goes home. The `shared-workspace` scenario's page offers the removal, and
 any other's the deletion: its Settings tab opens it there.
 
-A workspace's icon is a folder with its initials until the user gives it a look: one of the shapes
-and colours in `prefs/preferenceFields.ts` (`WorkspaceLook`), named and filled by
-`components/workspaceLook.ts`. On its page the icon is a button, as its title is a field
+A workspace's icon is a folder with its initials until it has a look: one of the shapes
+and colours of the shared API (`WorkspaceLook`), named and filled by
+`components/workspaceLook.ts`. The look is the workspace's (`WorkspaceMetadata.look`), the same
+for everyone who sees it, as its title is. Nothing guesses one: every workspace starts as the
+folder in the page's opposite, so that a list of them is not a mix of shapes and colours nobody
+chose. On its page the icon is a button, as its title is a field
 (`WorkspaceIconPicker`): it opens a menu of the shapes and, under them, the colours
 (`DropdownMenu.SwatchGroup`), which stays open beside the icon so that each choice is seen on it.
-Each look is the user's own, kept in their preferences (`workspaceLooks`, `setWorkspaceLook` in
-`workspaces/useWorkspaceLooks.ts`) and seen by no one else, so it follows them to another
-browser; a shape or colour the app no longer has is read as the first. Whatever draws a
+A choice is sent to the workspace (`useSetWorkspaceLook`, `Overseer.setLook()`), shown at once and
+put back if it is refused. A shape or colour the app does not have is drawn as the first.
+Whatever draws a
 workspace's icon is given its look with its initials (`useWorkspaceLooks`), so that it is the same
 in the sidebar, the lists, a header and a filter.
 
@@ -2231,6 +2294,26 @@ middle of the layer they are on: say where that is for a new shape (`label`), an
 what the others do. The letters are on its lightest layer and what is behind that is darker, in
 both themes and in every colour. `workspace-icons/` has each as an SVG, beside the folder's
 `workspace.svg`.
+
+A gadget has an icon of its own, of another kind, so that the two are told apart where they are
+pinned side by side: a workspace's is a solid shape with letters on it, a gadget's is a glyph in
+line (`GadgetIcon`), on a tile of its own where it is pinned (`AppPinIcon`). It is one of fifty
+pictures (`GADGET_ICONS`), each of them one of the Hugeicons the rest of the app is drawn with
+(`components/GadgetIcon.tsx` says which, and draws the two the set has none good enough for, in
+its manner), in the colour of the text it is in or, once one is chosen, in one of a workspace's
+colours as a line (`--color-gadget-*`, each deeper than the fill on light and lighter on dark, as
+a thin line of the fill's own colour is faint on a tile). The
+look is the gadget's (`GadgetSummary.look`), the same for everyone who sees it: the agent that
+creates a gadget says which picture, and no colour (`createGadget`'s `icon`), whoever may rename
+it may change either (`GadgetClient.setLook()`), and one with none is drawn as its format, or as
+an app (`gadgetLookOf`). Whatever draws a gadget from something other than its own summary takes
+its look from `useGadgetLooks`, which has it as the library does now: a pinned tile, a card in a
+chat, search, the tab beside a page. It is changed where a workspace's is, on the icon at the top
+of the gadget's settings (`GadgetIconPicker`), which Change icon
+goes to with the picker already open (`pickingIcon` in the route's state), from a pinned
+gadget's menu and from an output's more menu in the Library. A new picture is a glyph of that set
+that is still itself at the size of the rail's tile (14px) and weighs what the others do, and a
+format's own glyph where it pictures one; check it beside the rest in the gallery (Workspace icons).
 
 Pages other than a chat (`PageLayout`) float their header over the content, unfilled, with the
 content fading under it as a conversation's does (`.chat-fade`).

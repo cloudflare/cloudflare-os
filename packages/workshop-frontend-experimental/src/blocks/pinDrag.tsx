@@ -7,7 +7,7 @@ import type { FormatIconName } from '@/components/FormatIcon'
 import { Delete02Icon } from '@/components/icons'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
 import { appPinKey, workspacePinKey } from '@/prefs/pinKeys'
-import type { OutputRef, WorkspaceLook } from '@/prefs/preferenceFields'
+import type { GadgetLook, OutputRef, WorkspaceLook } from '@/prefs/preferenceFields'
 import { AppPinIcon } from './AppPinIcon'
 import { gestureOf } from './swipeGesture'
 
@@ -18,10 +18,10 @@ export const workspacePinSource = ({ id, label, look }: { id: string; label: str
 })
 
 /** What dragging an app, or anything else the library has, pins (`PinTrigger`). */
-export const appPinSource = (app: OutputRef & { title: string; icon?: FormatIconName }): Omit<PinSource, 'from'> => ({
+export const appPinSource = (app: OutputRef & { title: string; icon?: FormatIconName; look?: GadgetLook }): Omit<PinSource, 'from'> => ({
   key: appPinKey(app),
-  ghost: <AppPinIcon icon={app.icon} />,
-  app: { title: app.title, icon: app.icon },
+  ghost: <AppPinIcon icon={app.icon} look={app.look} />,
+  app: { title: app.title, icon: app.icon, look: app.look },
 })
 
 /** Something being dragged to be pinned to the sidebar, or a tile of what is pinned there, moved or unpinned. */
@@ -39,7 +39,7 @@ export type PinSource = {
   /** The icon a copy of lifts off and flies back to: the pointer, where there is none. */
   from?: Element | null
   /** An app's title and what it was made as, kept with its pin to draw its tile until the library has it. */
-  app?: { title: string; icon?: FormatIconName }
+  app?: { title: string; icon?: FormatIconName; look?: GadgetLook }
 }
 
 /**

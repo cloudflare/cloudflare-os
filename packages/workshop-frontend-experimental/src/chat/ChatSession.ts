@@ -208,6 +208,7 @@ const liveEntry = (call: LiveCall, reasoning: string | undefined): ToolEntry => 
   reasoning,
   sections: liveToolSections(call),
   running: !call.finished,
+  ...(call.toolName === 'createGadget' && { creation: true }),
 })
 
 const LOADING: ChatSnapshot = { status: 'loading' }
@@ -1139,14 +1140,17 @@ export class ChatSession {
     if (this.#work) return this.#work
     const { work } = this.#feed
     if (!this.#reasoning && !this.#streaming && this.#calls.length === 0) return (this.#work = work)
-    // Thinking that led straight to a call is kept with that call, as the committed step keeps it.
-    const withCall = this.#streaming === '' && this.#calls.length > 0
+    // Thinking that led straight to a non-creation call is kept with that call, as the committed
+    // step keeps it. A creation call becomes a card rather than a trace step, so thinking before it
+    // stays its own step.
+    const firstWorkCall = this.#calls.findIndex((call) => call.toolName !== 'createGadget')
+    const withCall = this.#streaming === '' && firstWorkCall !== -1
     const live: WorkEntry[] = []
-    // It is still thinking only until it starts to write.
+    // It is still thinking only until it starts to write or call a tool.
     if (this.#reasoning && !withCall) {
       // The same entry for as long as it says the same, so that what was thought is not drawn
       // again for every word written after it.
-      const running = this.#streaming === ''
+      const running = this.#streaming === '' && this.#calls.length === 0
       const was = this.#liveThinking
       live.push(this.#liveThinking = was && was.text === this.#reasoning && was.running === running ? was : { type: 'thinking', key: 'live:thinking', text: this.#reasoning, running })
     }
@@ -1155,7 +1159,7 @@ export class ChatSession {
       const parts = answerParts(this.#streaming, { streaming: true })
       live.push({ type: 'writing', key: 'live:writing', text: this.#streaming, ...(parts.some(({ type }) => type === 'view') && { parts }) })
     }
-    this.#calls.forEach((call, index) => live.push(liveEntry(call, index === 0 && withCall ? this.#reasoning || undefined : undefined)))
+    this.#calls.forEach((call, index) => live.push(liveEntry(call, index === firstWorkCall && withCall ? this.#reasoning || undefined : undefined)))
     return (this.#work = [...work, ...live])
   }
 

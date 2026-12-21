@@ -159,7 +159,7 @@ export const UserMessage = ({ parts, attachments = [], focus, onOpenFocus, descr
             {/* On lines a little taller than a reply's, with or without pills, which leave room
                 between pills on lines that follow. */}
             {viewed}
-            {parts.length > 0 && <div className={cn('leading-[23px]', viewed && 'mt-0.5', linked.some(({ type }) => type !== 'text') && 'chips-on-dark')}>{shown}{more}</div>}
+            {parts.length > 0 && <div className={cn('leading-6.5', viewed && 'mt-0.5', linked.some(({ type }) => type !== 'text') && 'chips-on-dark')}>{shown}{more}</div>}
           </MessageBubble>
         )}
       </div>

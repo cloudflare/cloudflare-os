@@ -22,7 +22,7 @@ const USAGE = [
 const PLANS = [["Basic", 15], ["Everyday", 30], ["Streamer", 45], ["Family", 80]] as const;
 const TOTALS = { Food: 420, Travel: 185, Books: 96 };
 
-const LOG: WorkpieceSummary = { id: 7, type: "gadget", title: "Expense Log" };
+const LOG: WorkpieceSummary = { id: 7, urlId: "url-7", type: "gadget", title: "Expense Log" };
 
 type Totals = Record<string, number>;
 

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createGatekeeperError, createOpenWorkspaceError, GATEKEEPER_ERROR_CODES, OPEN_WORKSPACE_ERROR_CODES, type AgentSpawnerInfo, type GatekeeperCreationSpec, type WorkpiecesSubscriber } from '@gadgets/workshop-shared/api'
 import { agentEnvProblem, bindingNameProblem, boundConnections, buildAgentEnvRows, describeBinding, freeBindingName, GadgetSettings, groupBindings, InvalidBindingName, type GadgetSummary, type SettingsGadget, type SettingsOverseer } from './GadgetSettings'
 
-const summary = (title: string, id = 7): GadgetSummary => ({ id, type: 'gadget', title })
+const summary = (title: string, id = 7): GadgetSummary => ({ id, urlId: `url-${id}`, type: 'gadget', title })
 
 const SPAWNERS: AgentSpawnerInfo[] = [{
   id: 4,
@@ -25,6 +25,7 @@ const fakeWorkspace = ({ subscribe }: { subscribe?: () => Promise<Disposable> } 
   const broken: Array<(error: unknown) => void> = []
   const gadget = {
     setTitle: vi.fn<SettingsGadget['setTitle']>(async () => {}),
+    setLook: vi.fn<SettingsGadget['setLook']>(async () => {}),
     remove: vi.fn<SettingsGadget['remove']>(async () => {}),
     listBindings: vi.fn<SettingsGadget['listBindings']>(async () => [
       { name: 'GITHUB', target: 3, resourceTitle: 'cloudflare/gadgets', vendorId: 'github', kind: 'gatekeeper' },
@@ -429,7 +430,7 @@ describe('GadgetSettings', () => {
     ])).toMatch(/both named "REPO"/)
   })
 
-  it('renames and deletes through its client, and says so while it is still loading', async () => {
+  it('renames, changes its icon and deletes through its client, and says so while it is still loading', async () => {
     const { overseer, gadget, server } = fakeWorkspace()
     const settings = new GadgetSettings(() => overseer, 7)
     await expect(settings.rename('Today')).rejects.toThrow('still loading')
@@ -437,8 +438,10 @@ describe('GadgetSettings', () => {
     await vi.waitFor(() => expect(overseer.subscribeToWorkpieces).toHaveBeenCalled())
     server().entry(summary('Todo'))
     await settings.rename('Today')
+    await settings.setLook({ icon: 'checklist', color: 'teal' })
     await settings.remove()
     expect(gadget.setTitle).toHaveBeenCalledWith('Today')
+    expect(gadget.setLook).toHaveBeenCalledWith({ icon: 'checklist', color: 'teal' })
     expect(gadget.remove).toHaveBeenCalled()
   })
 

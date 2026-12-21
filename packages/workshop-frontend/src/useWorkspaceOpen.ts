@@ -4,6 +4,7 @@ import {
   ACCESS_CONFIRMATION_ERROR_CODES,
   createAccessConfirmationError,
   getAccessConfirmationErrorCode,
+  isUrlId,
   type AuthenticatedApi,
   type WorkspaceMetadata,
   type ObserverAccountChoice,
@@ -15,6 +16,7 @@ import { reportIssue } from './errorReporting'
 import { classifyRpcError } from './rpcErrors'
 import { linkActionLog } from './useActions'
 import { useDocumentTitle } from './useDocumentTitle'
+import { rememberWorkspaceUrlId, workspaceIdOf } from './workspaceUrlIds'
 import {
   classifyWorkspaceOpenFailure,
   type WorkspaceOpenFailureKind,
@@ -66,8 +68,14 @@ export function observerOpenFailureMessage(caught: unknown, subject: 'workspace'
   return null
 }
 
+/**
+ * What to open: a workspace, named as its address names it, by its id or its url id (see
+ * workspaceUrlIds.ts), or one gadget alone, by its url id (see AuthenticatedApi.openGadget()).
+ */
+export type WorkspaceOpenTarget = { workspace: string } | { gadget: string }
+
 type Options = {
-  id: string | undefined
+  target: WorkspaceOpenTarget | undefined
   authenticatedApi: RpcStub<AuthenticatedApi>
   onMetadata: (metadata: WorkspaceMetadata) => void
   onShareKeyConsumed: () => void
@@ -75,12 +83,32 @@ type Options = {
 }
 
 export function useWorkspaceOpen({
-  id,
+  target: wanted,
   authenticatedApi,
   onMetadata,
   onShareKeyConsumed,
   onInvalidShareKey,
 }: Options) {
+  const linked = wanted !== undefined && 'gadget' in wanted
+  const named = wanted === undefined ? undefined : 'gadget' in wanted ? wanted.gadget : wanted.workspace
+  // The name the workspace or gadget in the address was opened by. The address coming to name
+  // the same workspace its other way, as it does once the session says its url id, is no reason
+  // to open it again. A gadget's url id names no workspace, so a link is never so renamed.
+  const [openedBy, setOpenedBy] = useState(named)
+  // The workspace the session opened for `target` turned out to be of, and the url id it goes by
+  // where the session said it.
+  const [session, setSession] = useState<{ target: string; workspaceId: string; urlId?: string }>()
+  // The workspace `name` names: as the open session says of itself, which holds once this browser
+  // has forgotten it (another tab trimmed it, or signed out), else as this browser knows.
+  const workspaceOf = (name: string) =>
+    session !== undefined && session.target === openedBy &&
+    (name === session.workspaceId || name === session.urlId)
+      ? session.workspaceId
+      : workspaceIdOf(name)
+  const renamed = named !== undefined && openedBy !== undefined && named !== openedBy &&
+    workspaceOf(named) !== undefined && workspaceOf(named) === workspaceOf(openedBy)
+  if (named !== openedBy && !renamed) setOpenedBy(named)
+  const target = renamed ? openedBy : named
   const [overseer, setOverseer] = useState<{ stub: RpcStub<Overseer> } | null>(null)
   const [metadata, setMetadata] = useState<WorkspaceMetadata | null>(null)
   const [error, setError] = useState<WorkspaceLoadError | null>(null)
@@ -90,6 +118,11 @@ export function useWorkspaceOpen({
   const openWorkspaceIdRef = useRef<string | undefined>(undefined)
   const reopenFailuresRef = useRef(0)
   const pendingObserverRef = useRef<ObserverConfigState | null>(null)
+  // A share link's key, taken from the address as the page opened, with what it was to open: kept,
+  // there and here, until the server has answered for it, so that an open that reached no
+  // workspace (a url id it found nothing for yet) is tried again with it, by Try again or by
+  // reloading the page.
+  const shareKeyRef = useRef<{ target: string; key: string } | undefined>(undefined)
   const callbacksRef = useRef({ onMetadata, onShareKeyConsumed, onInvalidShareKey })
   callbacksRef.current = { onMetadata, onShareKeyConsumed, onInvalidShareKey }
 
@@ -135,7 +168,7 @@ export function useWorkspaceOpen({
     let cancelled = false
     let reopenTimer: ReturnType<typeof setTimeout> | undefined
     const abort = new AbortController()
-    const hadOpenWorkspace = id !== undefined && openWorkspaceIdRef.current === id
+    const hadOpenWorkspace = target !== undefined && openWorkspaceIdRef.current === target
 
     const disposeAttempt = () => {
       metadataSubscription?.[Symbol.dispose]()
@@ -144,6 +177,11 @@ export function useWorkspaceOpen({
       metadataSubscription = null
       overseerStub = null
       configureObservers = null
+    }
+    // The key is used up: it leaves the address, unless something has taken it from there already.
+    const consumeShareKey = () => {
+      shareKeyRef.current = undefined
+      if (window.location.hash.startsWith('#share=')) callbacksRef.current.onShareKeyConsumed()
     }
 
     const showTerminalError = (nextError: WorkspaceLoadError) => {
@@ -156,7 +194,7 @@ export function useWorkspaceOpen({
     }
 
     const load = async () => {
-      if (!id) {
+      if (!target) {
         showTerminalError({ kind: 'open', failure: 'not-found' })
         return
       }
@@ -164,17 +202,26 @@ export function useWorkspaceOpen({
 
       try {
         const hash = window.location.hash
-        const shareKey = hash.startsWith('#share=') ? hash.slice('#share='.length) : undefined
-        if (shareKey) callbacksRef.current.onShareKeyConsumed()
+        if (hash.startsWith('#share=')) shareKeyRef.current = { target, key: hash.slice('#share='.length) }
+        const shareKey = shareKeyRef.current?.target === target ? shareKeyRef.current.key : undefined
 
-        configureObservers = createObserverConfigCallback(abort.signal, 'workspace')
-
-        overseerStub = authenticatedApi.openWorkspace(id, shareKey, configureObservers)
-        linkActionLog(overseerStub, id)
+        if (linked) {
+          overseerStub = authenticatedApi.openGadget(target, shareKey)
+        } else {
+          configureObservers = createObserverConfigCallback(abort.signal, 'workspace')
+          overseerStub = authenticatedApi.openWorkspace(target, shareKey, configureObservers)
+        }
+        linkActionLog(overseerStub, target)
         setOverseer({ stub: overseerStub })
 
         const resolvedSubscription = await overseerStub.subscribeToMetadata((nextMetadata) => {
           if (cancelled) return
+          // A session that builds says the workspace's url id, and one opened by a url id shows
+          // which workspace that stands for.
+          const urlId = nextMetadata.urlId ?? (!linked && isUrlId(target) ? target : undefined)
+          if (urlId !== undefined) rememberWorkspaceUrlId(nextMetadata.id, urlId)
+          setSession(previous => previous?.target === target && previous.workspaceId === nextMetadata.id &&
+            previous.urlId === urlId ? previous : { target, workspaceId: nextMetadata.id, urlId })
           setMetadata(nextMetadata)
           callbacksRef.current.onMetadata(nextMetadata)
         })
@@ -184,7 +231,8 @@ export function useWorkspaceOpen({
         }
         metadataSubscription = resolvedSubscription
 
-        openWorkspaceIdRef.current = id
+        openWorkspaceIdRef.current = target
+        consumeShareKey()
         reopenFailuresRef.current = 0
         setError(null)
         if (connectionLost) setConnectionLost(false)
@@ -195,18 +243,27 @@ export function useWorkspaceOpen({
         // TODO: Give invalid-share-key and observer failures stable codes so this remaining legacy
         // message classification can be removed.
         const message = caught instanceof Error ? caught.message : ''
-        if (message.includes('Invalid or expired share key')) {
-          callbacksRef.current.onInvalidShareKey()
-        }
+        const invalidShareKey = message.includes('Invalid or expired share key')
+        if (invalidShareKey) callbacksRef.current.onInvalidShareKey()
+        const failure = classifyWorkspaceOpenFailure(caught)
+        // A url id the server finds nothing for may be one just made (see openGadget()).
+        const unfound = failure === 'not-found' && isUrlId(target)
         const observerFailure = observerOpenFailureMessage(caught, 'workspace')
+        // The share key is used up by an answer about it: its own refusal, or any the workspace
+        // gives once it has taken it. A failure that says nothing of it, as when the server could
+        // not be asked or found nothing for a url id yet, leaves it for the next try.
+        if (invalidShareKey || observerFailure !== null || (failure !== 'unexpected' && !unfound)) {
+          consumeShareKey()
+        }
         if (observerFailure !== null) {
           showTerminalError({ kind: 'message', message: observerFailure })
         } else {
-          const failure = classifyWorkspaceOpenFailure(caught)
-          if (failure !== 'unexpected') {
+          if (unfound) {
+            showTerminalError({ kind: 'open', failure: 'link-not-found' })
+          } else if (failure !== 'unexpected') {
             showTerminalError({ kind: 'open', failure })
           } else if (!hadOpenWorkspace) {
-            reportIssue('gadget.load', caught, { gadgetId: id })
+            reportIssue('gadget.load', caught, { gadgetId: target })
             showTerminalError({ kind: 'open', failure })
           } else {
             if (!connectionLost) setConnectionLost(true)
@@ -217,7 +274,7 @@ export function useWorkspaceOpen({
             const errorClass = classifyRpcError(caught)
             const failures = errorClass === 'connection' ? 0 : reopenFailuresRef.current++
             if (failures === REOPEN_RETRIES_BEFORE_REPORT && errorClass !== 'auth') {
-              reportIssue('gadget.reopen', caught, { severity: 'warning', gadgetId: id })
+              reportIssue('gadget.reopen', caught, { severity: 'warning', gadgetId: target })
             }
             const backoff = Math.min(REOPEN_BACKOFF_MS * 2 ** failures, REOPEN_MAX_BACKOFF_MS)
             reopenTimer = setTimeout(
@@ -234,11 +291,14 @@ export function useWorkspaceOpen({
       abort.abort()
       disposeAttempt()
     }
-  }, [id, authenticatedApi, reloadNonce, createObserverConfigCallback])
+  }, [target, linked, authenticatedApi, reloadNonce, createObserverConfigCallback])
 
   return {
     overseer,
     metadata,
+    // The id of the workspace the session is of, once it has said: what a link to one gadget, or
+    // an address with a url id not seen before, doesn't say.
+    workspaceId: session !== undefined && session.target === target ? session.workspaceId : undefined,
     error,
     connectionLost,
     observerConfig,

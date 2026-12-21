@@ -23,6 +23,14 @@ export class DisclosureStore {
     if (!this.#open.delete(key)) this.#open.add(key)
     this.#listeners.forEach((listener) => listener())
   }
+
+  clear = (keys: readonly string[]) => {
+    let changed = false
+    for (const key of keys) {
+      if (this.#open.delete(key)) changed = true
+    }
+    if (changed) this.#listeners.forEach((listener) => listener())
+  }
 }
 
 /** The open ones among `keys`. The caller renders again only when that set changes. */

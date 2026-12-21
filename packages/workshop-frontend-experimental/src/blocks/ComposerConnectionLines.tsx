@@ -1,12 +1,13 @@
 import type { ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
+import { cn } from '@cloudflare/kumo/utils'
 import { Button, DropdownMenu, useReducedMotion } from '@gadgets/ui'
 import { Cancel01Icon } from '@/components/icons'
 import { ServiceLogo } from '@/components/ServiceLogo'
 
 /** What a connection waits on the user for: one thing to do, or one of several to choose. */
 export type ComposerConnectionAsk =
-  | { label: string; onAct: () => void; choices?: never }
+  | { label: string; ariaLabel?: string; onAct: () => void; choices?: never }
   | { label: string; choices: readonly { id: string; label: string }[]; onChoose: (id: string) => void }
 
 /**
@@ -34,6 +35,10 @@ export type ComposerConnection = {
   ask?: ComposerConnectionAsk
   /** What is said in place of its kind, such as what it waits for: "Connect Google to add it". */
   note?: string
+  /** The note is a caution: what connecting it would lock down, which sending adds it despite. */
+  caution?: boolean
+  /** Adds it when the draft is sent, which it then holds as any connecting: one the user was cautioned about. */
+  addOnSend?: () => void
 }
 
 /** What kind a connection is, on its service: "GitHub repository", or "Google Doc" as it is named already. */
@@ -50,7 +55,10 @@ const ASK = 'h-6 shrink-0 px-2.5 text-sm'
 const Line = ({ connection, onRemove }: { connection: ComposerConnection; onRemove: () => void }) => {
   const { ask } = connection
   return (
-    <div className="flex h-9 items-center gap-2 rounded-[15px] bg-kumo-base ps-1.5 pe-1.5 text-sm ring-1 ring-kumo-line ring-inset">
+    <div className={cn(
+      'flex items-center gap-x-2 gap-y-1 rounded-[15px] bg-kumo-base ps-1.5 pe-1.5 text-sm ring-1 ring-kumo-line ring-inset',
+      connection.caution ? 'min-h-9 flex-wrap py-1.5' : 'h-9',
+    )}>
       <ServiceLogo name={connection.service.name} src={connection.service.logoUrl} glyph={connection.service.glyph} color={connection.service.color} tiny />
       <span className="sr-only">Adding the connection:</span>
       <span className="min-w-0 shrink truncate font-medium text-kumo-default">{connection.title}</span>
@@ -58,14 +66,14 @@ const Line = ({ connection, onRemove }: { connection: ComposerConnection; onRemo
         ? <span role="alert" title={connection.problem} className="min-w-0 flex-1 truncate text-kumo-danger">{connection.problem}</span>
         : connection.pending
         ? <span role="status" className="min-w-0 flex-1 truncate text-kumo-subtle">Connecting…</span>
-        : <span className="min-w-0 flex-1 truncate text-kumo-subtle">{connection.note ?? connectionKind(connection)}</span>}
+        : <span className={cn('min-w-0 flex-1', connection.caution ? 'basis-36 wrap-break-word text-kumo-warning' : 'truncate text-kumo-subtle')}>{connection.note ?? connectionKind(connection)}</span>}
       {ask && (ask.choices
         ? (
             <DropdownMenu label={ask.label} caret keepTrigger triggerClassName={ASK} align="end">
               {ask.choices.map(({ id, label }) => <DropdownMenu.Item key={id} onSelect={() => ask.onChoose(id)}>{label}</DropdownMenu.Item>)}
             </DropdownMenu>
           )
-        : <Button onClick={ask.onAct} className={ASK}>{ask.label}</Button>)}
+        : <Button onClick={ask.onAct} aria-label={ask.ariaLabel} className={ASK}>{ask.label}</Button>)}
       <Button
         variant="ghost"
         icon={<Cancel01Icon weight="bold" />}
