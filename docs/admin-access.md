@@ -959,7 +959,12 @@ restore:
   kept has only when it last changed). Each hook that is on now, and that those times do not
   show to have been on throughout the ten minutes either side of `to`, is turned off first, as
   a member would turn it off (`disableHook()`), and the rollback is refused while one cannot
-  be. The others are left on: what is restored holds them on, as their services do. From the
+  be. The others are left on: what is restored holds them on, as their services do. Those
+  times go back with everything else, though: after a rollback they are those of what it
+  restored, and say nothing of the stretch it erased, in which a hook may have been turned off
+  or deleted. So for an instant before the workspace was last rolled back, or while the
+  owner's account cannot say when that was, no hook is known to be held on, and every hook
+  that is on is turned off. From the
   moment it begins, no hook is recorded as on (`enableHookRecord()`, which
   turns it off again at its service): one turned on meanwhile would be missed. That lasts until
   the restart, or until the rollback is refused. One rollback runs at a time: a second, made
@@ -1027,12 +1032,21 @@ everything else since `to`.
 - **A turn an agent was in the middle of at `to` is stopped, not resumed.** What is restored
   holds it as under way, and a workspace resumes such a turn when it starts, as after any
   restart. Going on would do again what the turn did after `to`, at services no rollback
-  reaches, under the mode and the auto-approval rules in force then. So before a turn is
-  resumed the workspace asks when it was last rolled back (`rolledBackAt()`, beside the model
-  lookup the resume makes anyway), and a turn whose chat has not been active since then is
-  ended instead, with an error its chat shows (code `workspace_restored`): a member's retry
-  runs it again. A turn that waited on a decision at `to` ends the same way when the decision
-  is made. While the owner's account cannot say, no turn is resumed.
+  reaches, under the mode and the auto-approval rules in force then. So a turn records when
+  it began (`ActiveAgentRecord.startedAt`), and before one is resumed the workspace asks when
+  it was last rolled back (`restoredUpTo()`, beside the model lookup the resume makes anyway):
+  a turn that began before then is ended instead, with an error its chat shows (code
+  `workspace_restored`), and a member's retry runs it again. A turn that waited on a decision
+  at `to` ends the same way when the decision is made: making it does not make the turn newer.
+  A turn that began since the instance started came back with no rollback, and the account is
+  not asked. While the owner's account cannot say, no older turn is resumed.
+- **A call to an agent that waited at `to` starts no turn by itself.** A gadget's or a hook's
+  call to a callable agent is recorded before it is handled (`pendingAgentCalls`), and what is
+  restored holds the calls that waited then, though they were handled since. Each records when
+  it was made, and those made before the workspace was last rolled back are still put in
+  their chat, for it to show, with an error that says why no agent was started (code
+  `workspace_restored`): a member's retry has it handle them. A call made since starts the
+  agent as ever, which then reads them all.
 - **What the owner's account lists of the workspace** (its title, outputs, hooks, what needs
   attention, unpublished changes and last activity) keeps its newer value until that part next
   changes: the owner is sent the whole listing once, the first time they open the workspace, and
@@ -1092,9 +1106,12 @@ against when the workspace was made or against now, so a rollback can be undone 
 
 It is a rollback in every other way, to the instant the last one was recorded at. Only a super
 admin may make it, and never through the admin connection. Whatever was made since the
-rollback is lost. The hooks turned on since are turned off first, members' accounts drop what
-they hold of its chats, and no grant it restores counts. It leaves a bookmark of its own, so
-undoing it brings the rolled-back workspace back.
+rollback is lost. Members' accounts drop what they hold of its chats, and no grant it restores
+counts. Which hooks the state it restores holds on is known exactly: they were the ones on as
+that rollback asked for its restore, and are kept with the bookmark, each by its id and the
+identity it was bound with (`keepWorkspaceRollbackUndo()`). An undo leaves those on and turns
+every other hook off first. It leaves a bookmark of its own, so undoing it brings the
+rolled-back workspace back.
 
 Only the last rollback can be undone, for the 30 days the platform keeps
 (`ROLLBACK_RETENTION_MS`). The platform is not shown the bookmark until the restore is asked
@@ -1896,7 +1913,8 @@ Writes add these, in the same directory:
   restart), its bounds with the ten minutes' margin, one rollback at a time, every account
   waited for before a refusal, the generation its reset and its record carry, an undo by the
   kept bookmark and none by one the platform no longer keeps, the addresses of gadgets
-  deleted since the instant written again, a hook left on when its times
+  deleted since the instant written again, every hook turned off for an instant before the
+  last rollback, the hooks an undo's bookmark holds on left on, a hook left on when its times
   show it on at the instant, the hooks turned back on and the record withdrawn when it is
   refused, a queued write refused when it
   was asked for before the workspace was last restored, a super admin's alone and never the
@@ -1910,8 +1928,10 @@ Writes add these, in the same directory:
   state sent before the reset, and one that records a rollback of a workspace it owns alone,
   refuses a record that is late or of an earlier attempt, holds the record as pending until
   its restore is taken, and drops it when the rollback is refused;
-  `durable-decision-resume.test.ts`, a turn stopped rather than resumed when its chat has not
-  been active since the workspace was rolled back; `overseer-hooks.test.ts`, an initiator
+  `durable-decision-resume.test.ts`, a turn stopped rather than resumed when it began before
+  the workspace was rolled back, whenever its decision is made; `agent-calls.test.ts`, a call
+  to an agent made before a rollback that is shown and starts no turn; `overseer-hooks.test.ts`,
+  an initiator
   refused a hook that has taken its hook's id; `handle-identity.test.ts`, the identity an id is
   given, the handles to a gadget, a connection and an agent that are refused once the id is
   given out again, a handle with no identity that reaches only what has none, and a binding

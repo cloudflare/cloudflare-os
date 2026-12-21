@@ -2252,10 +2252,12 @@ describe("source authorization and removal", () => {
     expect(first).toBeInstanceOf(Date);
     expect(await undo()).toBeNull();
     // A bookmark for another attempt keeps nothing.
-    await user.keepWorkspaceRollbackUndo(workspaceId, 7, "bookmark-other");
+    // The hooks on in what the bookmark names are kept with it.
+    const hooks = [{id: 3, binding: "first"}, {id: 4}];
+    await user.keepWorkspaceRollbackUndo(workspaceId, 7, "bookmark-other", []);
     expect(await undo()).toBeNull();
-    await user.keepWorkspaceRollbackUndo(workspaceId, 8, "bookmark-first");
-    expect(await undo()).toStrictEqual({at: first, bookmark: "bookmark-first"});
+    await user.keepWorkspaceRollbackUndo(workspaceId, 8, "bookmark-first", hooks);
+    expect(await undo()).toStrictEqual({at: first, bookmark: "bookmark-first", hooks});
     expect(await rolledBackAt()).toStrictEqual(first);
 
     // The next attempt's record counts while it is pending, and the last rollback is not
@@ -2270,17 +2272,17 @@ describe("source authorization and removal", () => {
     expect(await rolledBackAt()).toStrictEqual(second);
     await user.withdrawWorkspaceRollback(workspaceId, 9);
     expect(await rolledBackAt()).toStrictEqual(first);
-    expect(await undo()).toStrictEqual({at: first, bookmark: "bookmark-first"});
+expect(await undo()).toStrictEqual({at: first, bookmark: "bookmark-first", hooks});
     // Withdrawn twice, or after its restore was taken, it changes nothing.
     await user.withdrawWorkspaceRollback(workspaceId, 9);
     await user.withdrawWorkspaceRollback(workspaceId, 8);
-    expect(await undo()).toStrictEqual({at: first, bookmark: "bookmark-first"});
+expect(await undo()).toStrictEqual({at: first, bookmark: "bookmark-first", hooks});
 
     // One that runs takes the last one's place.
     await user.recordWorkspaceRollback(workspaceId, soon(), 10);
     const third = await rolledBackAt();
-    await user.keepWorkspaceRollbackUndo(workspaceId, 10, "bookmark-third");
-    expect(await undo()).toStrictEqual({at: third, bookmark: "bookmark-third"});
+    await user.keepWorkspaceRollbackUndo(workspaceId, 10, "bookmark-third", []);
+    expect(await undo()).toStrictEqual({at: third, bookmark: "bookmark-third", hooks: []});
     // It goes with the workspace's listing.
     await user.workspaceRemoved(workspaceId);
     expect([await undo(), await rolledBackAt()]).toStrictEqual([null, null]);

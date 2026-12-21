@@ -969,6 +969,13 @@ function hookOnThrough(storage: OverseerStorage, record: BoundHookRecord, from: 
       !(toggles[last + 1] <= until);
 }
 
+// Whether what was recorded at `recordedAt` came back with a rollback, given the time up to
+// which things did (see OverseerImpl.restoredUpTo()). What says no time is from before records
+// said when, and so from before any rollback.
+function cameBack(recordedAt: number | undefined, restoredUpTo: number): boolean {
+  return restoredUpTo > 0 && !(recordedAt !== undefined && recordedAt > restoredUpTo);
+}
+
 // Reflect a hook toggle (or deletion, which also severs the hookId reference) onto the hook's
 // bindHook action record, stamping the state-change time the byLastChanged index keys on.
 function stampBindHookAction(storage: OverseerStorage, actionId: number, enabled: boolean,
@@ -2869,21 +2876,20 @@ class OverseerImpl implements AgentHooks {
     let leaveSession = () => {};
     using _resumeSession = {[Symbol.dispose]: () => leaveSession()};
     try {
-      // A chat that has not been active since the workspace was last rolled back held this turn
-      // at the instant restored: it was in the middle of it then, and going on would do again
-      // what the turn did after that, at services a rollback does not reach, under the rules of
-      // that time. Nothing the workspace stores can say so (see rolledBackAt()), and a turn it
-      // cannot be said of is not resumed either. Asked beside the model lookup, not before it.
-      let lastActive = this.storage.chatMeta.get(record.chatId)!.lastActive.getTime();
-      let asked = this.rolledBackAt();
+      // A turn that began before the workspace was last rolled back came back with what was
+      // restored: it was in the middle of this then, and going on would do again what it did
+      // after that, under the rules of that time (see restoredUpTo()). By when it began, which
+      // a decision made on it since does not move. A turn it cannot be said of is not resumed
+      // either. Asked beside the model lookup, not before it.
+      let asked = this.restoredUpTo(record.startedAt);
       let userMeta = await retryOnDoReset(() => this.users.get(
           this.users.idFromString(record.initiatorUserId)).getChatContext(record.modelId), this.logger);
       aiModel = userMeta.aiModel;
-      let rolledBackAt = await asked;
-      if (rolledBackAt === undefined) {
+      let restoredUpTo = await asked;
+      if (restoredUpTo === undefined) {
         throw new Error("The workspace cannot tell whether it has been rolled back.");
       }
-      restored = !(lastActive > rolledBackAt);
+      restored = cameBack(record.startedAt, restoredUpTo);
       if (this.ownerId && record.initiator.type === "user" && record.initiatorUserId !== this.ownerId) {
         let user = this.users.get(this.users.idFromString(record.initiatorUserId));
         if (!await this.authorizeCollaborator(record.initiator.id, user, {requireBuild: true})) {
@@ -9483,6 +9489,20 @@ class OverseerImpl implements AgentHooks {
   }
 
   /**
+   * The time up to which what this workspace recorded came back with a rollback, for something
+   * it recorded at `recordedAt` (a turn begun, a call made to an agent): when the workspace
+   * was last rolled back (see rolledBackAt()), or 0 if never. What a rollback restores holds
+   * the work that was under way at the instant restored, and going on with it by itself would
+   * do again what was done after that, at services no rollback reaches: see cameBack(). What
+   * was recorded since this instance started came back with none, and the account is not
+   * asked. Undefined while it cannot be told.
+   */
+  async restoredUpTo(recordedAt: number | undefined): Promise<number | undefined> {
+    if (recordedAt !== undefined && recordedAt >= this.streamGeneration) return 0;
+    return this.rolledBackAt();
+  }
+
+  /**
    * The stored grants a content call may run under, newest first: liveAdminGrants(ownerOnly) but
    * for any given or last renewed before the workspace was last rolled back. A rollback puts a
    * grant back as it stood at the instant restored, whatever was done to it since: revoked
@@ -10275,11 +10295,21 @@ class OverseerImpl implements AgentHooks {
       let id = this.ctx.id.toString();
       let account = (userId: string) =>
           this.wrapUserDo(this.users.get(this.users.idFromString(userId)));
-      // The state to restore, and the instant it is of.
+      // The state to restore, the instant it is of, and whether it holds a hook as on.
       let bookmark: string, instant: number;
+      let heldOn: (hook: BoundHookRecord) => boolean;
       if (to) {
         bookmark = await this.ctx.storage.getBookmarkForTime(to);
         instant = to.getTime();
+        // A hook's times say whether it was on at the instant (see hookOnThrough()), but they
+        // go back with everything else: after a rollback they are those of what it restored,
+        // and say nothing of the stretch it erased, in which the hook may have been turned off
+        // or deleted. So for an instant before the workspace was last rolled back, no hook is
+        // known to be held on, and each one that is on is turned off.
+        let rolledBackAt = await this.rolledBackAt();
+        let known = rolledBackAt !== undefined && instant - ROLLBACK_MARGIN_MS >= rolledBackAt;
+        heldOn = hook => known && hookOnThrough(this.storage, hook,
+            instant - ROLLBACK_MARGIN_MS, instant + ROLLBACK_MARGIN_MS);
       } else {
         let last = await boundedUserUpdate(account(owner).workspaceRollbackUndo(id));
         // The platform keeps a bookmark only so long, and is not asked about this one until
@@ -10290,6 +10320,10 @@ class OverseerImpl implements AgentHooks {
         }
         ({bookmark} = last);
         instant = last.at.getTime();
+        // What the bookmark names is what this workspace held as that rollback began its
+        // restore: the hooks on then were kept with it, each by its id and its identity.
+        let {hooks} = last;
+        heldOn = hook => !!hooks?.some(on => on.id === hook.id && on.binding === hook.binding);
       }
       // A gadget deleted since the instant had its URL_IDS entry taken out, and what is restored
       // holds the gadget without listing its url id as one to write (see publishUrlIds()): its
@@ -10300,12 +10334,11 @@ class OverseerImpl implements AgentHooks {
           .filter(({at}) => at > instant - ROLLBACK_MARGIN_MS).map(({urlId}) => urlId);
       await Promise.all(readdressed.map(urlId => this.env.URL_IDS.put(urlId, id)));
       for (let hook of Array.from(this.storage.boundHooks.list())) {
-        // Left on only when it was on at the instant, whatever was done to it since: what is
-        // restored then holds it on, as its service does. One whose times do not say so counts
-        // as off then: a hook left on here alone fires nothing, where one left on at its
-        // service alone cannot be turned off.
-        if (hook.enabled && !hookOnThrough(this.storage, hook,
-            instant - ROLLBACK_MARGIN_MS, instant + ROLLBACK_MARGIN_MS)) {
+        // Left on only when what is restored is known to hold it on, as its service does,
+        // whatever was done to it since. One that is not counts as off there: a hook left on
+        // here alone fires nothing, where one left on at its service alone cannot be turned
+        // off.
+        if (hook.enabled && !heldOn(hook)) {
           await this.disableHook(hook.id);
           swept.push(hook.id);
         }
@@ -10350,7 +10383,11 @@ class OverseerImpl implements AgentHooks {
 
           let undo = await this.ctx.storage.onNextSessionRestoreBookmark(bookmark);
           recording = undefined;
-          await boundedUserUpdate(account(ownerId).keepWorkspaceRollbackUndo(id, generation, undo))
+          // With the hooks that are on in what the bookmark names: an undo leaves those on.
+          let hooksOn = Array.from(this.storage.boundHooks.list()).filter(hook => hook.enabled)
+              .map(({id: hookId, binding}) => ({id: hookId, ...binding !== undefined && {binding}}));
+          await boundedUserUpdate(
+              account(ownerId).keepWorkspaceRollbackUndo(id, generation, undo, hooksOn))
               .catch(error => this.logger.warn("failed to keep the bookmark that undoes a rollback", {
                 event: "admin.rollback.undo.keep.failed", error,
               }));
@@ -11525,6 +11562,7 @@ class OverseerImpl implements AgentHooks {
       modelId: aiModel.profile.id,
       initiator,
       callbackInitiated,
+      startedAt: Date.now(),
     });
 
     let liveChat = this.#getLiveChat(chatId);
@@ -11794,6 +11832,7 @@ class OverseerImpl implements AgentHooks {
         argsSummary: summarizeArgs(args),
         initiatorUserId,
         initiatorModelId,
+        at: Date.now(),
       });
     } catch (err) {
       if ((err as {name?: unknown} | null)?.name === "DataCloneError") {
@@ -11874,6 +11913,15 @@ class OverseerImpl implements AgentHooks {
       // so a human sees them and the alarm isn't retrying forever. For that we need the profile
       // alone; if even that fails, the user DO itself is the problem, which is transient -- the
       // calls stay recorded and the alarm retries.
+      //
+      // A call made before the workspace was last rolled back came back with what was restored,
+      // though it was handled since: it is still appended, for its chat to show, but starts no
+      // turn by itself (see restoredUpTo()). Asked of the oldest, before anything else: while
+      // it cannot be told, the calls stay recorded, as when the user DO is the problem.
+      let restoredUpTo = await this.restoredUpTo(first.at);
+      if (restoredUpTo === undefined) {
+        throw new Error("The workspace cannot tell whether it has been rolled back.");
+      }
       let user = this.wrapUserDo(this.users.get(this.users.idFromString(first.initiatorUserId)));
       let userMeta: UserChatContext;
       let modelError: unknown;
@@ -11904,8 +11952,10 @@ class OverseerImpl implements AgentHooks {
       // this point in the log, stamped on the message like capsule binding names are.
       let initiatorUserId = first.initiatorUserId;
       let taken = this.chatScopeNames(chatId);
+      let restored = true;
       for (let call of Array.from(this.storage.pendingAgentCalls.list(
           {prefix: chatKeyPrefix(chatId)}))) {
+        restored &&= cameBack(call.at, restoredUpTo);
         let sequence = this.nextChatSequence(chatId);
         let bindingName = callArgsBindingName(call.methodName, name => taken.has(name));
         taken.add(bindingName);
@@ -11936,6 +11986,13 @@ class OverseerImpl implements AgentHooks {
       }
       if (!userMeta.aiModel) {
         // The spawner has no model: the calls sit in the chat for a human to pick up.
+        return;
+      }
+      if (restored) {
+        // Every one of them came back with a rollback: a member has the agent handle them.
+        this.postAgentErrorMessage(chatId, author,
+            "The agent was not started for its call(s): they were made before this workspace " +
+            "was restored to an earlier time. Retry to have it handle them.", "workspace_restored");
         return;
       }
 

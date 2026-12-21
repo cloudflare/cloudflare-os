@@ -95,8 +95,9 @@ type Workspace = {
   // withdraw.
   pending?: number;
   withdrew: number[];
-  // What the owner's account says undoes the last rollback.
-  undo?: { at: Date; bookmark: string };
+  // What the owner's account says undoes the last rollback, with the hooks on in what its
+  // bookmark names.
+  undo?: { at: Date; bookmark: string; hooks?: { id: number; binding?: string }[] };
   // When the owner's account says the workspace was last rolled back, or a refusal to say.
   rolledBackAt?: Date | Error;
   // How many times an account was asked that, and what happens while it answers.
@@ -134,9 +135,10 @@ function fakeUsers(ws: Workspace) {
         ws.pending = generation;
         ws.told.push(`recorded ${id}`);
       },
-      keepWorkspaceRollbackUndo: async (workspaceId: string, generation: number, bookmark: string) => {
+      keepWorkspaceRollbackUndo: async (workspaceId: string, generation: number, bookmark: string,
+          hooks: unknown[]) => {
         expect(workspaceId).toBe(ws.id);
-        ws.kept.push([id, generation, bookmark]);
+        ws.kept.push([id, generation, bookmark, hooks]);
         if (ws.pending === generation) ws.pending = undefined;
         ws.told.push(`kept ${id}`);
       },
@@ -696,7 +698,7 @@ describe("a rollback", () => {
     // kept after it, on the record the account made.
     expect(ws.told).toHaveLength(6);
     expect(ws.told.slice(-2)).toStrictEqual([`recorded ${OWNER_USER_ID}`, `kept ${OWNER_USER_ID}`]);
-    expect(ws.kept).toStrictEqual([[OWNER_USER_ID, ws.impl.chatGeneration, "bookmark-undo"]]);
+    expect(ws.kept).toStrictEqual([[OWNER_USER_ID, ws.impl.chatGeneration, "bookmark-undo", []]]);
     expect(ws.withdrew).toStrictEqual([]);
     // Each account is given the same two seconds to forget, which it checks for itself.
     expect(new Set(ws.deadlines).size).toBe(1);
@@ -905,6 +907,28 @@ describe("a rollback", () => {
     vi.spyOn(hooks, "put").mockImplementation((record: any) => put({ ...record, controller: {} }));
   }
 
+  // A hook's times go back with everything else, so after a rollback they are those of what it
+  // restored, and say nothing of the stretch it erased.
+  it.each<[string, number | Error, number[]]>([
+    ["turns every hook off for an instant before the workspace was last rolled back", 30, [1, 2]],
+    ["goes by a hook's times for an instant since the workspace was last rolled back", 120, [1]],
+    ["turns every hook off while it cannot tell when the workspace was last rolled back",
+      new Error("The account is down"), [1, 2]],
+  ])("%s", (_name, rolledBack, off) => withWorkspace(async ws => {
+    madeHoursAgo(ws, 48);
+    ws.rolledBackAt = rolledBack instanceof Error ? rolledBack : minutesAgo(rolledBack);
+    putHook(ws, 1, true, 30);   // Turned on since the instant, an hour ago.
+    putHook(ws, 2, true, 90);   // On at the instant, as far as its times say.
+    let events = recordRollback(ws);
+    vi.spyOn(ws.impl, "disableHook").mockImplementation(async (id: unknown) => {
+      events.push(["hook off", id]);
+    });
+
+    await rollback(ws);
+
+    expect(events.flatMap(([step, id]) => step === "hook off" ? [id] : [])).toStrictEqual(off);
+  }));
+
   it("turns the hooks it turned off back on when it is then refused, and keeps the times of " +
       "both", () => withWorkspace(async ws => {
     madeHoursAgo(ws, 48);
@@ -1108,9 +1132,15 @@ describe("a rollback", () => {
     it("puts back what the last rollback replaced, by the bookmark its owner's account keeps, " +
         "as a rollback to the instant that one was recorded at", () => withWorkspace(async ws => {
       // No instant is named, so none is held against when the workspace was made or against now.
-      ws.undo = { at: minutesAgo(5), bookmark: "bookmark-before" };
-      putHook(ws, 1, true, 3);      // Turned on since that rollback: gone in what is restored.
-      putHook(ws, 2, true, 15.5);   // On through it.
+      // What the bookmark names held two hooks on, each bound with its own identity.
+      ws.undo = { at: minutesAgo(5), bookmark: "bookmark-before",
+          hooks: [{ id: 2, binding: "second" }, { id: 3, binding: "third" }, { id: 5 }] };
+      putHook(ws, 1, true, 3);                              // Turned on since: not held on there.
+      putHook(ws, 2, true, 15.5, { binding: "second" });    // Held on there, and on now.
+      // A hook bound since has taken the id of one that was on there.
+      putHook(ws, 3, true, 3, { binding: "another" });
+      putHook(ws, 4, false, 15.5);                          // Off now.
+      putHook(ws, 5, true, 15.5);                           // From before hooks had an identity.
       let events = recordRollback(ws);
       vi.spyOn(ws.impl, "disableHook").mockImplementation(async (id: unknown) => {
         events.push(["hook off", id]);
@@ -1121,14 +1151,32 @@ describe("a rollback", () => {
       // The platform is asked for no time's bookmark: the one kept is exact.
       expect(events).toStrictEqual([
         ["hook off", 1],
+        ["hook off", 3],
         ["recorded", [OWNER_USER_ID]],
         ["forgot", [OWNER_USER_ID]],
         ["restore", "bookmark-before"],
         ["restart", "Gadget restarted."],
       ]);
-      // It is a rollback, undone in turn by the bookmark it leaves.
-      expect(ws.kept).toStrictEqual([[OWNER_USER_ID, ws.impl.chatGeneration, "bookmark-undo"]]);
+      // It is a rollback, undone in turn by the bookmark it leaves, with the hooks on in what
+      // that names: here every hook that was on, since the test's sweep turned none off.
+      expect(ws.kept).toStrictEqual([[OWNER_USER_ID, ws.impl.chatGeneration, "bookmark-undo", [
+        { id: 1 }, { id: 2, binding: "second" }, { id: 3, binding: "another" }, { id: 5 },
+      ]]]);
       expect(await methods(ws)).toStrictEqual(["undoRollback"]);
+    }));
+
+    it("turns every hook off for a bookmark kept before the hooks on in it were",
+        () => withWorkspace(async ws => {
+      ws.undo = { at: minutesAgo(5), bookmark: "bookmark-before" };
+      putHook(ws, 1, true, 15.5);
+      let events = recordRollback(ws);
+      vi.spyOn(ws.impl, "disableHook").mockImplementation(async (id: unknown) => {
+        events.push(["hook off", id]);
+      });
+
+      await undo(ws);
+
+      expect(events[0]).toStrictEqual(["hook off", 1]);
     }));
 
     it("is refused, once recorded, for a workspace with no rollback its owner's account can undo",

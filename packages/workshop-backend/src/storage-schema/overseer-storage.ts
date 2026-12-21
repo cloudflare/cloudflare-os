@@ -1012,6 +1012,13 @@ export type ActiveAgentRecord = {
   callbackInitiated: boolean;
   /** Resume attempts since the turn last persisted a step, bounded across DO resets. */
   resumeAttempts?: number;
+  /**
+   * When the turn began, in milliseconds, which nothing done to its chat since moves: a turn
+   * that began before the workspace was last rolled back came back with what was restored, and
+   * is not resumed (see OverseerImpl.restoredUpTo()). Absent on a record from before turns kept
+   * it, and on one made for a turn that paused before they did.
+   */
+  startedAt?: number;
 };
 
 /**
@@ -1056,6 +1063,10 @@ type PendingAgentCallRecord = {
   argsSummary: string;        // depth-limited summary string (see summarizeArgs)
   initiatorUserId: string;    // hex durable object ID of user DO
   initiatorModelId: string | null;  // null when the spawner has no model (see spawnAgent)
+  // When the call was made, in milliseconds: one made before the workspace was last rolled back
+  // came back with what was restored, and starts no turn by itself (see
+  // OverseerImpl.restoredUpTo()). Absent on a call made before calls kept it.
+  at?: number;
 };
 
 type ChatAttachmentContentRecord = {

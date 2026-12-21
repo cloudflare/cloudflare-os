@@ -453,16 +453,24 @@ describe("decision handoff using the existing execution row", () => {
 
   // What a rollback restores holds the turns that were under way at the instant restored, and
   // going on with one would do again what it did after that, at services no rollback reaches.
-  it.each<[string, number | undefined, number, string]>([
-    ["stops a turn whose chat has not been active since the workspace was rolled back",
-      Date.now() + 60_000, 0, "workspace_restored"],
-    ["resumes a turn whose chat has been active since", 1, 1, ""],
+  // A turn is told by when it began: making the decision it waited on does not make it newer.
+  it.each<[string, number | undefined, number | undefined, number, string]>([
+    ["stops a turn that began before the workspace was rolled back, when its decision is made " +
+      "after", -60_000, -30_000, 0, "workspace_restored"],
+    ["resumes a turn that began after the workspace was rolled back", -60_000, -90_000, 1, ""],
+    ["stops a turn from before turns said when they began, in a workspace rolled back since",
+      undefined, -30_000, 0, "workspace_restored"],
+    ["resumes such a turn in a workspace never rolled back", undefined, 0, 1, ""],
     ["does not resume a turn while it cannot tell whether the workspace was rolled back",
-      undefined, 0, ""],
-  ])("%s", async (_name, rolledBackAt, inferences, code) => {
+      -60_000, undefined, 0, ""],
+  ])("%s", async (_name, began, rolledBack, inferences, code) => {
     const s = await scenario(), requests = inference();
     await s.visit(async impl => {
-      vi.spyOn(impl, "rolledBackAt").mockResolvedValue(rolledBackAt);
+      // Times before this instance started: the turn paused, the workspace was rolled back or
+      // not, and the decision is made now.
+      const before = (ago: number | undefined) => ago && impl.streamGeneration + ago;
+      impl.storage.activeAgents.put({...impl.storage.activeAgents.get(CHAT)!, startedAt: before(began)});
+      vi.spyOn(impl, "rolledBackAt").mockResolvedValue(before(rolledBack));
       decide(impl, "connection"); impl.resumeAgentAfterDecision(CHAT);
       await impl.waitForAllAgentsToComplete();
       expect(impl.storage.activeAgents.get(CHAT)).toBeUndefined();
@@ -473,6 +481,18 @@ describe("decision handoff using the existing execution row", () => {
       else expect(errors).toMatchObject([{message: expect.stringContaining("cannot tell whether")}]);
     });
     expect(requests()).toBe(inferences);
+  });
+
+  it("does not ask whether the workspace was rolled back for a turn that began in this instance", async () => {
+    const s = await scenario(), requests = inference();
+    await s.visit(async impl => {
+      impl.storage.activeAgents.put({...impl.storage.activeAgents.get(CHAT)!, startedAt: Date.now()});
+      const asked = vi.spyOn(impl, "rolledBackAt");
+      decide(impl, "connection"); impl.resumeAgentAfterDecision(CHAT);
+      await impl.waitForAllAgentsToComplete();
+      expect(asked).not.toHaveBeenCalled();
+    });
+    expect(requests()).toBe(1);
   });
 
   it("does not resume a collaborator whose original build authority was revoked", async () => {

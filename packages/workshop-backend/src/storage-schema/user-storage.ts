@@ -368,8 +368,11 @@ export function makeUserStorage(storage: DurableObjectStorage) {
       // as `pending` before its restore is asked for, and takes the last one's place only once
       // the platform has taken the restore: one refused meanwhile is withdrawn, and the last
       // one's record stands. Deleted with the workspace's listing.
+      // `undoHooks` are the hooks that were on in the state `undo` names, each by its id and
+      // the identity it was bound with: the ones an undo finds still registered.
       workspaceRollbacks: collection<{
         workspaceId: string; at?: Date; generation?: number; undo?: string;
+        undoHooks?: {id: number; binding?: string}[];
         pending?: {at: Date; generation: number};
       }>()({
         primaryKey: "workspaceId",
