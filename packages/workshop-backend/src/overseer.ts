@@ -81,7 +81,7 @@ import {
   getGatewayModels,
   type AiGatewayLogRoute,
 } from "./ai-gateway";
-import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, substituteCapsules, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME } from "./agent";
+import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, capsuleLabel, formatMissingBlueprintBindings, runAgent, substituteCapsules, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type StepUsage, type WorktreeTurnAccess, type Steer, type StampedMessageFocus, GIT_BINDING_NAME } from "./agent";
 import { WorktreeSessionImpl } from "./worktree-session";
 import { GitImpl } from "./git-binding";
 import type { WorktreeGitPullHints, WorktreeReplicator } from "@gadgets/workshop-shared/worktree-replica";
@@ -197,7 +197,8 @@ function isCountableChatMessage(message: StoredChatMessage): boolean {
 function headForMessage(meta: AiChatMetadata, message?: StoredChatMessage): ChatTimelineHead {
   return message && isCountableChatMessage(message) ? {chatTitle: meta.title, latestSequence: message.sequence,
     latestActivityAt: message.timestamp, latestMessagePreview: message.type === "message"
-      ? message.message.trim().split(/[\r\n]/, 1)[0].slice(0, 240) || "Attachment" : "",
+      ? substituteCapsules(message.message, message.capsules, capsuleLabel)
+          .trim().split(/[\r\n]/, 1)[0].slice(0, 240) || "Attachment" : "",
     latestAuthor: {type: message.author.type, id: message.author.id, name: message.author.name}}
     : {chatTitle: meta.title, latestSequence: -1, latestMessagePreview: ""};
 }
@@ -10462,8 +10463,19 @@ class OverseerImpl implements AgentHooks {
   // that chat's unaccepted proposal, not (yet) to the workspace). Enforcing this at the single
   // commit chokepoint means everything downstream of the chat log (binding-name stamping, env
   // build, describeBinding) can trust persisted capsule targets, though targets may of course be
-  // deleted later.
-  #validateCapsules(chatId: number, capsules: CapsuleSpecifier[] | undefined): void {
+  // deleted later. Each must also cover text of `message` that no other covers: a capsule stands
+  // in place of the text it covers, in the chat and in what a model reads (see
+  // substituteCapsules), and spans that overlap or run past the text would let the two differ.
+  #validateCapsules(
+      chatId: number, message: string, capsules: CapsuleSpecifier[] | undefined): void {
+    let end = 0;
+    for (let {position, length} of capsules?.toSorted((a, b) => a.position - b.position) ?? []) {
+      if (!Number.isInteger(position) || !Number.isInteger(length) || position < end ||
+          length < 0 || position + length > message.length) {
+        throw new Error("Chat message's resources overlap or lie outside its text.");
+      }
+      end = position + length;
+    }
     for (let capsule of capsules ?? []) {
       let gadget = this.storage.gadgets.get(capsule.gatekeeperId);
       if (gadget) {
@@ -10522,7 +10534,7 @@ class OverseerImpl implements AgentHooks {
       focus: MessageFocus | undefined,
       scratchWorktree?: PreparedScratchWorktree,
       attachmentSourceCommit?: string): void {
-    this.#validateCapsules(chatId, capsules);
+    this.#validateCapsules(chatId, prepared.message ?? "", capsules);
     let stampedFocus = this.#stampFocus(chatId, focus);
     // Format references describe the text the user wrote, which for a slash command is its
     // arguments, what the transcript shows, not the message the provider expanded them into.

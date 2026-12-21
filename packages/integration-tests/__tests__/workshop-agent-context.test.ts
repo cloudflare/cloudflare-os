@@ -180,6 +180,54 @@ it.concurrent("a pasted link becomes a binding for that chat only", async () => 
   expect(await app.listBindings(chatId)).toEqual([]);
 });
 
+it.concurrent("the title generators read a pasted link by its title", async () => {
+  const model = models.script([
+    { toolCall: { id: "create", name: "createGadget",
+                  arguments: { title: "Notes", bindingName: "NOTES" } } },
+    { text: "Made it." },
+  ]);
+  using owner = await newWorkspace(model, "pastedtitle");
+  const { api, account, ws } = owner;
+  // Titles are the quick model's, which newWorkspace() leaves off.
+  await api.setQuickModel(SCRIPTED_MODEL_ID);
+  using pasted = await newConnection(ws, account.id, "pasted");
+  const description = await pasted.describe();
+  const message = "Make notes on [0] for me.";
+  const chatId = await ws.newChat(message, SCRIPTED_MODEL_ID, "auto", {capsules: [{
+    position: message.indexOf("[0]"), length: "[0]".length, gatekeeperId: await pasted.getId(),
+    description, vendorId: TEST_VENDOR_ID,
+  }]});
+  await settle(ws, model, chatId, 2);
+
+  // Neither has a binding to name, so each reads the link as its title, never as the placeholder.
+  for (const kind of ["thread-title", "gadget-title"] as const) {
+    const request = await waitFor(`the ${kind} request`, async () =>
+      model.auxiliaryRequests.find(entry => entry.kind === kind) ?? null);
+    expect(JSON.stringify(request.body)).toContain(`Make notes on [${description.title}] for me.`);
+  }
+});
+
+it.concurrent("a message whose pasted links overlap or lie outside its text is refused", async () => {
+  using owner = await newWorkspace(models.script([]), "pastedspans");
+  const { account, ws } = owner;
+  using pasted = await newConnection(ws, account.id, "pasted");
+  const link = { gatekeeperId: await pasted.getId(), description: await pasted.describe() };
+  const message = "Read [0] for me.";
+  // Each would have the chat show one message and the agent read another.
+  for (const spans of [
+    [{ position: 0, length: message.length }, { position: 0, length: 0 }],
+    [{ position: 5, length: 3 }, { position: 7, length: 2 }],
+    [{ position: -3, length: 3 }],
+    [{ position: message.length - 1, length: 3 }],
+    [{ position: 5.5, length: 3 }],
+  ]) {
+    await expect(ws.newChat(message, null, "review", {
+      capsules: spans.map(span => ({ ...span, ...link })),
+    })).rejects.toThrow("overlap or lie outside");
+  }
+  expect(await ws.listChats()).toEqual([]);
+});
+
 const MODEL_REQUEST = z.object({
   messages: z.array(z.object({
     role: z.string(),
