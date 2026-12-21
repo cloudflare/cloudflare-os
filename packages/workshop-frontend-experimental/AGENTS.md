@@ -2164,11 +2164,15 @@ that would record nothing says why without asking and is left out of search, whi
 the permission graph as the server decides it, not by access (`alreadyInvited`: only the viewer's
 own `user` edges to them count; another's, a link's or a share link's never do, as the viewer's
 would stand beside it), and each row says how its edges let them in (`howAdmitted`, from
-`addedBy`): "Invited by" whoever shared it (the viewer as "you"), "Joined through link", not said
-once only the owner may invite, when a `link` edge counts for nothing, or by a share link. Access
+`addedBy`): "Invited by" whoever shared it (the viewer as "you"), "Joined through link", or by a
+share link, each only while it still gives what it says (`GrantSources`), as the server keeps
+edges that give nothing: an invitation only while whoever made it owns or edits the workspace,
+and once only the owner may invite, only the owner's, as no link counts then; a share link only
+while `listShareLinks()` still lists it and its maker owns or edits it. Access
 holds while whoever shared it can still edit, so taking someone's away can
 cascade to the people they let in. The owner can take anyone's away, cutting every edge to them,
-the link's included; anyone else who may share only their own (`canChange`). Either asks first
+the link's included; anyone else only their own `user` edges to them (from a gadget, those to it),
+even once only the owner may invite (`canRemove`), as the server lets them. Either asks first
 (`RemovalDialog`, `useRemoval`): the server's preview (`previewRemoveCollaborator`) says what
 is left to them and lists who would lose access only through them, each kept unless ticked, and
 the confirmation (`removeCollaborator(profileId, keepUsers, gadgetId?)`) re-roots those kept as
@@ -2176,7 +2180,11 @@ the viewer's. Removing someone takes away what was last said of them (`useInvite
 `forget`), so it never still says they were let in. From a gadget, they lose that gadget alone, and a gadget's row switches between
 Can use and Can view (`changeCollaboratorAccess`): its use for whoever may share, which adds
 their own edge, and narrowing to a view only where they gave that use (the owner: anyone's,
-`canNarrow`), which narrows those edges in place. The link is the address of what is shared, by
+`canNarrow`), which narrows those edges in place; both only for whoever may share. What a
+narrowing left them is what the server says narrowed, so whoever another's share still gives its
+use is said to keep it. A change is done once the server takes it: the people are read again
+after it, and a read that fails says so apart, with Try again (`retryCollaborators`), never as
+the change failing. The link is the address of what is shared, by
 its url id alone (`sharedPage`): a workspace's its page, `/workspace/<urlId>`, by
 `WorkspaceMetadata.urlId`, which its metadata says to whoever builds in it, or this browser has
 learned since (`workspaceUrlIds`); from a gadget, that gadget alone, `/gadget/<urlId>`, by
@@ -2260,7 +2268,9 @@ which is not among those the viewer builds in (the list read, and it not on it, 
 app of it), is opened by its url id in the page's place too, once (`useWorkspaceUrlId`'s
 `admit`), before any of its pages is: its link lets in only whoever opens it so, and everything
 on its pages opens it by its id. Let in, or with access all along, its pages are shown, and it
-is not asked again while the page lasts (`letIn`); refused, it says so, with Try again. A shared
+is not asked again while the viewer stays on it (`useLetIn`), by its url id or its id; leaving it
+forgets that, so coming back, as by Back after the link was turned off and on again, opens it by
+its url id once more, the only way its link lets anyone in. Refused, it says so, with Try again. A shared
 link's key is sent only by
 `ShareLinkGate`, which remembers what its open said, so that nothing is opened after it to ask.
 Item pages (`/app/`, `/library/`) and a new chat's `?workspace=` still name the workspace by

@@ -183,6 +183,7 @@ type OverseerOverrides = {
   collaborators?: CollaboratorInfo[]
   listCollaborators?: () => Promise<CollaboratorInfo[]>
   linkPolicies?: LinkPolicyInfo[]
+  listLinkPolicies?: Overseer['listLinkPolicies']
   addCollaborator?: Overseer['addCollaborator']
   changeCollaboratorAccess?: Overseer['changeCollaboratorAccess']
   removeCollaborator?: Overseer['removeCollaborator']
@@ -203,7 +204,7 @@ function fakeOverseer(overrides: OverseerOverrides = {}): RpcStub<Overseer> {
   return {
     listCollaborators: overrides.listCollaborators ?? (async () => overrides.collaborators ?? []),
     // A fresh array each call, as from the real RPC, so a test may change the list it passed.
-    listLinkPolicies: async () => [...overrides.linkPolicies ?? []],
+    listLinkPolicies: overrides.listLinkPolicies ?? (async () => [...overrides.linkPolicies ?? []]),
     listObserverRequirements:
       overrides.listObserverRequirements ?? (async () => overrides.requirements ?? []),
     addCollaborator: overrides.addCollaborator ??
@@ -1738,7 +1739,7 @@ describe('ShareModal', () => {
       await chooseGeneralAccess(rendered, 'Can join')
       expect(previewSetLinkPolicy).toHaveBeenCalledWith('workspace', 'join')
       // Nobody narrows, so nobody is asked about.
-      expect(setLinkPolicy).toHaveBeenCalledExactlyOnceWith('workspace', 'join', [])
+      expect(setLinkPolicy).toHaveBeenCalledExactlyOnceWith('workspace', 'join', [], [])
       expect(generalAccess(rendered)).toBe('Can join')
     })
 
@@ -1748,7 +1749,7 @@ describe('ShareModal', () => {
 
       expect(accessChoices(rendered, 'Anyone with link: ')).toEqual(['Requires invite', 'Can use', 'Can view'])
       await chooseGeneralAccess(rendered, 'Can view')
-      expect(setLinkPolicy).toHaveBeenCalledExactlyOnceWith({ gadgetId: 0 }, 'view', [])
+      expect(setLinkPolicy).toHaveBeenCalledExactlyOnceWith({ gadgetId: 0 }, 'view', [], [])
     })
 
     it('shows the workspace’s own policy, not a gadget’s', async () => {
@@ -1777,7 +1778,42 @@ describe('ShareModal', () => {
 
       await click(people.querySelector<HTMLInputElement>('input[type="checkbox"]')!)
       await click(button(people, 'Turn off'))
-      expect(setLinkPolicy).toHaveBeenCalledExactlyOnceWith('workspace', null, ['jo@example.com'])
+      expect(setLinkPolicy).toHaveBeenCalledExactlyOnceWith('workspace', null, ['jo@example.com'], ['jo@example.com'])
+    })
+
+    it('says who keeps their access through someone kept, unchecked', async () => {
+      const jo = collaborator('jo@example.com', 'Jo', { role: 'build' }, [viaLink('workspace')])
+      const kit = collaborator('kit@example.com', 'Kit', { role: 'build' }, [invitedBy(jo.profile.id, 'workspace')])
+      const lee = collaborator('lee@example.com', 'Lee', { role: 'build' }, [invitedBy(kit.profile.id, 'workspace')])
+      // Jo gave Ned only a gadget, which keeps nothing of the workspace he joined through the link.
+      const ned = collaborator('ned@example.com', 'Ned', { role: 'build' }, [
+        invitedBy(jo.profile.id, { gadgetId: 0 }), viaLink('workspace'),
+      ])
+      const setLinkPolicy = vi.fn<Overseer['setLinkPolicy']>(async () => [])
+      const rendered = await render(fakeOverseer({
+        collaborators: [jo, kit, lee, ned], linkPolicies: [policy('workspace', 'join')], setLinkPolicy,
+        // Lee is listed before Kit, through whom he keeps access.
+        previewSetLinkPolicy: async () => [
+          affected(lee, null), affected(jo, null), affected(kit, null),
+          affected(ned, { role: 'use', gadgetIds: [0] }),
+        ],
+      }))
+      const people = sectionFor(rendered, 'people-heading')
+      const keepRow = (id: string) => [...people.querySelectorAll('label')]
+        .find(label => label.textContent?.includes(id))!
+
+      await chooseGeneralAccess(rendered, 'Requires invite')
+      expect(people.textContent).not.toContain('Keeps access through')
+
+      await click(keepRow('jo@example.com').querySelector('input')!)
+      expect(keepRow('jo@example.com').textContent).not.toContain('Keeps access through')
+      expect(keepRow('kit@example.com').textContent).toContain('Keeps access through Jo')
+      expect(keepRow('lee@example.com').textContent).toContain('Keeps access through Kit')
+      expect(keepRow('ned@example.com').textContent).not.toContain('Keeps access through')
+
+      await click(button(people, 'Turn off'))
+      expect(setLinkPolicy).toHaveBeenCalledExactlyOnceWith('workspace', null, ['jo@example.com'],
+        ['lee@example.com', 'jo@example.com', 'kit@example.com', 'ned@example.com'])
     })
 
     it('asks before narrowing a gadget’s link to a view, keeping nobody unless chosen', async () => {
@@ -1794,7 +1830,8 @@ describe('ShareModal', () => {
       expect(people.textContent).toContain('1 person’s access will change.')
 
       await click(button(people, 'Change'))
-      expect(setLinkPolicy).toHaveBeenCalledExactlyOnceWith({ gadgetId: 0 }, 'view', [])
+      // Jo was asked about, so the server narrows only whom the preview showed.
+      expect(setLinkPolicy).toHaveBeenCalledExactlyOnceWith({ gadgetId: 0 }, 'view', [], ['jo@example.com'])
     })
 
     it('changes nothing when the change is cancelled', async () => {
@@ -1820,6 +1857,41 @@ describe('ShareModal', () => {
       await chooseGeneralAccess(rendered, 'Can use')
       expect(toastAdd).toHaveBeenCalledWith({ title: refusal, variant: 'error' })
       expect(generalAccess(rendered)).toBe('Requires invite')
+    })
+
+    it('offers no choice while the policy is being read, since it may already be off', async () => {
+      const policies = deferred<LinkPolicyInfo[]>()
+      const previewSetLinkPolicy = vi.fn<Overseer['previewSetLinkPolicy']>(async () => [])
+      const rendered = await renderGadget(fakeOverseer({ listLinkPolicies: () => policies.promise, previewSetLinkPolicy }))
+
+      expect(generalAccess(rendered)).toBe('Checking…')
+      expect(button(rendered, 'Anyone with link: Checking…').disabled).toBe(true)
+      expect(accessChoices(rendered, 'Anyone with link: ')).toEqual([])
+      expect(rendered.textContent).toContain('Checking who the link lets in…')
+      // The link is the gadget's page, whatever its policy.
+      expect(footerCopyLink(rendered).disabled).toBe(false)
+
+      await act(async () => policies.resolve([policy({ gadgetId: 0 }, 'use')]))
+      expect(generalAccess(rendered)).toBe('Can use')
+      await chooseGeneralAccess(rendered, 'Requires invite')
+      expect(previewSetLinkPolicy).toHaveBeenCalledExactlyOnceWith({ gadgetId: 0 }, null)
+    })
+
+    it('says when the policy couldn’t be read, offering no choice until trying again reads it', async () => {
+      const listLinkPolicies = vi.fn<Overseer['listLinkPolicies']>()
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValue([policy('workspace', 'join')])
+      const rendered = await render(fakeOverseer({ listLinkPolicies }))
+
+      expect(generalAccess(rendered)).toBe('Unknown')
+      expect(button(rendered, 'Anyone with link: Unknown').disabled).toBe(true)
+      expect(accessChoices(rendered, 'Anyone with link: ')).toEqual([])
+      expect(rendered.textContent).toContain('Couldn’t check who the link lets in')
+
+      await click(button(rendered, 'Try again'))
+      expect(listLinkPolicies).toHaveBeenCalledTimes(2)
+      expect(generalAccess(rendered)).toBe('Can join')
+      expect(rendered.textContent).not.toContain('Try again')
     })
   })
 
@@ -1859,6 +1931,8 @@ describe('ShareModal', () => {
       const page = advancedPage(rendered)
       expect(page.textContent).toContain('Bea’s link')
       expect(page.textContent).toContain('Can use · 2 gadgets')
+      // Copying or deleting it hands out or takes back every gadget it gives.
+      expect(page.textContent).toContain('Gives Itinerary and Budget')
       expect(page.textContent).not.toContain('Team')
       expect(page.querySelectorAll('[aria-label^="Delete "]')).toHaveLength(1)
     })
@@ -2205,6 +2279,19 @@ describe('ShareModal', () => {
       expect(changeCollaboratorAccess).toHaveBeenCalledExactlyOnceWith(GADGET_RECIPIENT.profile.id, 0, 'view')
       expect(removeCollaborator).not.toHaveBeenCalled()
       expect(toastAdd).toHaveBeenCalledWith({ title: 'Gus can view this gadget.', variant: 'success' })
+    })
+
+    it('says the link still gives live use when narrowing someone while it gives use', async () => {
+      const changeCollaboratorAccess = vi.fn<Overseer['changeCollaboratorAccess']>(
+        async () => [affected(GADGET_RECIPIENT, { role: 'use', gadgetIds: [0, 1], viewOnly: [0] })])
+      const rendered = await renderGadget(fakeOverseer({
+        collaborators: [GADGET_RECIPIENT], linkPolicies: [policy({ gadgetId: 0 }, 'use')], changeCollaboratorAccess,
+      }))
+
+      await chooseAccess(rendered, 'Gus: ', 'Can view')
+      expect(changeCollaboratorAccess).toHaveBeenCalledExactlyOnceWith(GADGET_RECIPIENT.profile.id, 0, 'view')
+      expect(toastAdd).toHaveBeenCalledWith({ title: expect.stringContaining('by opening its link'), variant: 'info' })
+      expect(toastAdd).not.toHaveBeenCalledWith(expect.objectContaining({ variant: 'success' }))
     })
 
     it('gives a viewer the full gadget with one access change', async () => {

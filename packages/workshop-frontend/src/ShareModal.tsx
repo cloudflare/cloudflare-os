@@ -99,6 +99,13 @@ function shareLinkAccessLabel(link: ShareLinkInfo): string | undefined {
   return gadgets.length > 1 ? `${access} · ${gadgets.length} gadgets` : access
 }
 
+// The titles of every gadget share link `link` gives, when it gives more than the one its dialog
+// shares: copying it hands them all out, and deleting it takes them all back.
+function shareLinkGadgetTitles(link: ShareLinkInfo): string[] | undefined {
+  if (link.grant === 'workspace' || link.grant.gadgets.length < 2) return undefined
+  return link.grant.gadgets.map(gadget => gadget.title)
+}
+
 // The label of each choice of a target's general access: off (null), or its link policy's access.
 function generalAccessLabel(gadgetId: WorkpieceId | undefined, access: LinkAccess | null): string {
   if (access === null) return 'Requires invite'
@@ -209,48 +216,93 @@ function InlineConfirm({
   )
 }
 
+// Whether `edges`, besides what `after` still gives, restore everything `before` gave.
+function restoresAccess(before: CollaboratorAccess, after: CollaboratorAccess | null, edges: PermissionEdge[]): boolean {
+  if (after?.role === 'build' || edges.some(edge => (edge.role ?? 'build') === 'build')) return true
+  if (before.role === 'build') return false
+  return before.gadgetIds.every(gadgetId => {
+    const onlyView = before.viewOnly?.includes(gadgetId) === true
+    return (after?.role === 'use' && after.gadgetIds.includes(gadgetId) &&
+        (onlyView || !after.viewOnly?.includes(gadgetId))) ||
+      edges.some(edge => edge.gadgetId === gadgetId && (onlyView || edge.mode !== 'view'))
+  })
+}
+
 // Everyone a previewed change would narrow, each of whom may be kept as they are. The preview
-// lists whoever ends up with less, whether or not they lose everything.
+// lists whoever ends up with less, whether or not they lose everything. Keeping someone gives back
+// their "build", which makes their invitations confer again, so a person they invited keeps their
+// access unchecked: their row says through whom, as does the row of anyone that person invited.
 function AccessChangeKeepList({
   dependents,
   keepSet,
   onKeepSetChange,
+  invitationsConfer,
 }: {
   dependents: AffectedCollaborator[]
   keepSet: Set<string>
   onKeepSetChange: (next: Set<string>) => void
+  // False once the workspace is owner-invites-only, when only the owner's invitations confer.
+  invitationsConfer: boolean
 }) {
   if (dependents.length === 0) return null
+
+  // Whoever holds "build" once the change is made, by name; and the name of the person each
+  // unchecked row keeps everything through.
+  const builders = new Map(dependents
+    .filter(dep => keepSet.has(dep.profile.id) && dep.oldAccess.role === 'build')
+    .map(dep => [dep.profile.id, dep.profile.name] as const))
+  const keptThrough = new Map<string, string>()
+  let grew = invitationsConfer
+  while (grew) {
+    grew = false
+    for (const dep of dependents) {
+      if (keepSet.has(dep.profile.id) || keptThrough.has(dep.profile.id)) continue
+      const through = dep.addedBy.flatMap(edge =>
+        edge.type === 'user' && builders.has(edge.sharer) ? [edge] : [])
+      if (through.length === 0 || !restoresAccess(dep.oldAccess, dep.newAccess, through)) continue
+      keptThrough.set(dep.profile.id, builders.get(through[0].sharer)!)
+      if (dep.oldAccess.role === 'build') builders.set(dep.profile.id, dep.profile.name)
+      grew = true
+    }
+  }
 
   return (
     <div className="mt-2.5 space-y-1.5 share-expand-in">
       <p className="text-[12px] leading-4 text-kumo-subtle">
         {dependents.length} {dependents.length === 1 ? 'person’s' : 'people’s'} access will change. Keep anyone’s current access?
       </p>
-      {dependents.map(dep => (
-        <div
-          key={dep.profile.id}
-          className={`rounded-xl px-3 py-2 transition-colors ${
-            keepSet.has(dep.profile.id) ? 'bg-kumo-tint' : 'bg-kumo-elevated/50 hover:bg-kumo-elevated'
-          }`}
-        >
-          <Checkbox
-            label={(
-              <span className="flex min-w-0 items-baseline gap-1.5">
-                <span className="truncate text-[12px] font-medium text-kumo-default">{dep.profile.name}</span>
-                <span className="truncate text-[11px] text-kumo-subtle">{dep.profile.id}</span>
-              </span>
-            )}
-            checked={keepSet.has(dep.profile.id)}
-            onCheckedChange={(checked) => {
-              const next = new Set(keepSet)
-              if (checked) next.add(dep.profile.id)
-              else next.delete(dep.profile.id)
-              onKeepSetChange(next)
-            }}
-          />
-        </div>
-      ))}
+      {dependents.map(dep => {
+        const through = keptThrough.get(dep.profile.id)
+        return (
+          <div
+            key={dep.profile.id}
+            className={`rounded-xl px-3 py-2 transition-colors ${
+              keepSet.has(dep.profile.id) ? 'bg-kumo-tint' : 'bg-kumo-elevated/50 hover:bg-kumo-elevated'
+            }`}
+          >
+            <Checkbox
+              label={(
+                <span className="block min-w-0">
+                  <span className="flex min-w-0 items-baseline gap-1.5">
+                    <span className="truncate text-[12px] font-medium text-kumo-default">{dep.profile.name}</span>
+                    <span className="truncate text-[11px] text-kumo-subtle">{dep.profile.id}</span>
+                  </span>
+                  {through !== undefined && (
+                    <span className="block text-[11px] leading-4 text-kumo-subtle">Keeps access through {through}</span>
+                  )}
+                </span>
+              )}
+              checked={keepSet.has(dep.profile.id)}
+              onCheckedChange={(checked) => {
+                const next = new Set(keepSet)
+                if (checked) next.add(dep.profile.id)
+                else next.delete(dep.profile.id)
+                onKeepSetChange(next)
+              }}
+            />
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -303,7 +355,9 @@ export default function ShareModal({
   const toasts = useKumoToastManager()
   const [collaborators, setCollaborators] = useState<CollaboratorInfo[]>([])
   const [membershipStatus, setMembershipStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
-  const [linkPolicies, setLinkPolicies] = useState<LinkPolicyInfo[]>([])
+  // The link policies that are on, or why they aren't known: being read, or the read failed. Until
+  // they are read, nobody can say whether a link lets anyone in, so no policy is assumed off.
+  const [linkPolicies, setLinkPolicies] = useState<LinkPolicyInfo[] | 'loading' | 'failed'>('loading')
   // Share links made before link policies: none can be made, but those still listed admit whoever
   // redeems them until deleted.
   const [shareLinks, setShareLinks] = useState<ShareLinkInfo[]>([])
@@ -526,6 +580,9 @@ export default function ShareModal({
       console.error('Failed to load share data:', err)
       toasts.add({ title: 'Failed to load sharing info', variant: 'error' })
       setMembershipStatus(current => current === 'ready' ? current : 'failed')
+      // Unlike the people list, a policy read earlier is not shown in its place: it may have changed
+      // since, as the change this refresh follows may have done.
+      setLinkPolicies('failed')
       return undefined
     }
   }, [overseer])
@@ -562,6 +619,7 @@ export default function ShareModal({
   useEffect(() => {
     if (open) {
       setMembershipStatus('loading')
+      setLinkPolicies('loading')
       loadData()
       if (!wasOpenRef.current) {
         setAddUsername('')
@@ -580,6 +638,7 @@ export default function ShareModal({
       }
     } else {
       setMembershipStatus('loading')
+      setLinkPolicies('loading')
     }
     wasOpenRef.current = open
   }, [open, loadData])
@@ -599,16 +658,15 @@ export default function ShareModal({
   const otherMembersLabel = otherMemberCount === 0
     ? 'you'
     : `you and ${otherMemberCount} ${otherMemberCount === 1 ? 'other' : 'others'}`
-  // The target's link policy: what opening this dialog's link gives anyone signed in, or null
-  // when only the people with access can open it. All are off once the workspace is
-  // owner-invites-only.
+  // The target's link policy: what opening this dialog's link gives anyone signed in, null when
+  // only the people with access can open it, or undefined while that is unknown (see
+  // `linkPolicies`). All are off once the workspace is owner-invites-only.
   const linkTarget: LinkTarget = gadgetId === undefined ? 'workspace' : { gadgetId }
-  const linkPolicy = canUseShareLinks
-    ? linkPolicies.find(policy => gadgetId === undefined
+  const linkAccess: LinkAccess | null | undefined = !canUseShareLinks ? null
+    : typeof linkPolicies === 'string' ? undefined
+    : linkPolicies.find(policy => gadgetId === undefined
       ? policy.target === 'workspace'
-      : policy.target !== 'workspace' && policy.target.gadgetId === gadgetId)
-    : undefined
-  const linkAccess: LinkAccess | null = linkPolicy?.access ?? null
+      : policy.target !== 'workspace' && policy.target.gadgetId === gadgetId)?.access ?? null
   const linkChoices: (LinkAccess | null)[] = gadgetId === undefined
     ? [null, 'join']
     : [null, ...offeredAccess]
@@ -987,14 +1045,20 @@ export default function ShareModal({
 
   // Changes what someone holds of this gadget. Narrowing turns only the grants the viewer may
   // narrow into views (the owner's: all of them), so someone else's share can keep them on "use".
+  // While the gadget's link gives live use, so does opening it, which restores their live grant.
   const handleChangeAccess = async (profile: AiChatAuthorInfo, access: GadgetAccess) => {
     if (gadgetId === undefined || confirmationBusy) return
     setConfirmationBusy(true)
     try {
       const narrowed = await overseer.changeCollaboratorAccess(profile.id, gadgetId, access)
-      toasts.add(access === 'view' && !narrowed.some(entry => entry.profile.id === profile.id)
-        ? { title: `${profile.name} can still use this gadget through someone else’s share.`, variant: 'info' }
-        : { title: `${profile.name} ${ACCESS_LABELS[access].toLowerCase()} this gadget.`, variant: 'success' })
+      toasts.add(access === 'view' && linkAccess === 'use'
+        ? {
+          title: `${profile.name} can still use this gadget by opening its link, since anyone with the link can use it. To limit them to viewing, change “Anyone with link” first.`,
+          variant: 'info',
+        }
+        : access === 'view' && !narrowed.some(entry => entry.profile.id === profile.id)
+          ? { title: `${profile.name} can still use this gadget through someone else’s share.`, variant: 'info' }
+          : { title: `${profile.name} ${ACCESS_LABELS[access].toLowerCase()} this gadget.`, variant: 'success' })
       showLandedPeople([profile.id])
     } catch (err: unknown) {
       toasts.add({
@@ -1007,10 +1071,12 @@ export default function ShareModal({
     }
   }
 
-  const applyLinkPolicy = async (access: LinkAccess | null, keepUsers: string[]) => {
+  // `previewed` lists everyone the user was asked about: the server keeps anyone else the change
+  // would narrow, such as someone the link let in after the preview, rather than drop them unasked.
+  const applyLinkPolicy = async (access: LinkAccess | null, keepUsers: string[], previewed: string[]) => {
     setConfirmationBusy(true)
     try {
-      await overseer.setLinkPolicy(linkTarget, access, keepUsers)
+      await overseer.setLinkPolicy(linkTarget, access, keepUsers, previewed)
       setPolicyChange(null)
       toasts.add({ title: access === null ? 'Link sharing turned off.' : 'General access changed.', variant: 'success' })
     } catch (err: unknown) {
@@ -1027,7 +1093,7 @@ export default function ShareModal({
   // Changing general access asks first only if it narrows anyone, who may then be kept as
   // invitations.
   const handleStartPolicyChange = async (access: LinkAccess | null) => {
-    if (confirmationBusy) return
+    if (confirmationBusy || linkAccess === undefined) return
     setPolicyChange({ access, dependents: [], previewing: true, keepSet: new Set() })
     let dependents: AffectedCollaborator[]
     try {
@@ -1047,12 +1113,13 @@ export default function ShareModal({
       return
     }
     setPolicyChange(null)
-    await applyLinkPolicy(access, [])
+    await applyLinkPolicy(access, [], [])
   }
 
   const handleConfirmPolicyChange = async () => {
     if (!policyChange || policyChange.previewing || confirmationBusy) return
-    await applyLinkPolicy(policyChange.access, [...policyChange.keepSet])
+    await applyLinkPolicy(policyChange.access, [...policyChange.keepSet],
+      policyChange.dependents.map(dep => dep.profile.id))
   }
 
   // Copies a share link's URL: with the key minted for it earlier while this dialog is mounted,
@@ -1247,6 +1314,7 @@ export default function ShareModal({
           <AccessChangeKeepList
             dependents={downstreamDependents}
             keepSet={removing.keepSet}
+            invitationsConfer={!ownerInvitesOnly}
             onKeepSetChange={(keepSet) => setRemoval(current =>
               current?.profileId === profile.id ? { ...current, keepSet } : current)}
           />
@@ -1429,6 +1497,7 @@ export default function ShareModal({
               {visibleShareLinks.map(link => {
                 const name = link.note ?? `${link.createdBy.name}’s link`
                 const access = shareLinkAccessLabel(link)
+                const gadgetTitles = shareLinkGadgetTitles(link)
                 const deletion = linkDeletion?.linkId === link.linkId ? linkDeletion : null
                 const viewForbidden = !snapshotSharingEnabled && link.grant !== 'workspace' && link.grant.mode === 'view'
                 // Only the owner and a link's creator may copy or delete it.
@@ -1470,10 +1539,16 @@ export default function ShareModal({
                       </div>
                     ) : null}
                   >
+                    {gadgetTitles && (
+                      <p className="mt-1 break-words pl-11 text-[12px] leading-4 tracking-[-0.15px] text-kumo-subtle">
+                        Gives {NAME_LIST.format(gadgetTitles)}
+                      </p>
+                    )}
                     {deletion && (
                       <AccessChangeKeepList
                         dependents={deletion.dependents}
                         keepSet={deletion.keepSet}
+                        invitationsConfer={!ownerInvitesOnly}
                         onKeepSetChange={(keepSet) => setLinkDeletion(current => current && { ...current, keepSet })}
                       />
                     )}
@@ -1757,7 +1832,9 @@ export default function ShareModal({
               <AccessRow
                 avatar={<div className={ROW_ICON}><Link size={15} /></div>}
                 title="Anyone with link"
-                detail="Signed in to Cloudflare OS"
+                detail={linkPolicies === 'loading' ? 'Checking who the link lets in…'
+                  : linkPolicies === 'failed' ? 'Couldn’t check who the link lets in'
+                  : 'Signed in to Cloudflare OS'}
                 trailing={policyChange ? (
                   <InlineConfirm
                     label={policyChange.access === null ? 'Turn off' : 'Change'}
@@ -1766,6 +1843,25 @@ export default function ShareModal({
                     onConfirm={handleConfirmPolicyChange}
                     onCancel={() => setPolicyChange(null)}
                   />
+                ) : linkAccess === undefined ? (
+                  // Nothing can be chosen until the policy is known: "Requires invite" may be what
+                  // it already is, or a change.
+                  <div className="flex shrink-0 items-center gap-1">
+                    {linkPolicies === 'failed' && (
+                      <WorkshopButton disabled={confirmationBusy} onClick={() => {
+                        setLinkPolicies('loading')
+                        void loadData()
+                      }}>Try again</WorkshopButton>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`Anyone with link: ${linkPolicies === 'loading' ? 'Checking…' : 'Unknown'}`}
+                      className={ACCESS_MENU_TRIGGER}
+                      disabled
+                    >
+                      {linkPolicies === 'loading' ? 'Checking…' : 'Unknown'} <CaretDown size={13} />
+                    </button>
+                  </div>
                 ) : (
                   <DropdownMenu>
                     <DropdownMenu.Trigger
@@ -1803,6 +1899,7 @@ export default function ShareModal({
                   <AccessChangeKeepList
                     dependents={policyChange.dependents}
                     keepSet={policyChange.keepSet}
+                    invitationsConfer={!ownerInvitesOnly}
                     onKeepSetChange={(keepSet) => setPolicyChange(current => current && { ...current, keepSet })}
                   />
                 )}

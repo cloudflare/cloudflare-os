@@ -4,6 +4,7 @@ import { AlertCircleIcon, SecurityCheckIcon } from '@/components/icons'
 import { PaneNotice } from '@/blocks/PaneNotice'
 import { useAskAccessAgain } from '@/connections/ObserverAccessProvider'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
+import type { LetIn } from './useLetIn'
 import { openByWorkspaceId } from './workspaceAddress'
 import { useWorkspaceUrlId } from './useWorkspaceUrlId'
 
@@ -19,9 +20,10 @@ import { useWorkspaceUrlId } from './useWorkspaceUrlId'
  * Also in the place of a page of a workspace this browser knows the url id of (`known`), but
  * which the viewer does not build in: it is opened by its url id all the same, as its link lets
  * in only whoever opens it so, and the page is already at its address. `onFound` is told the
- * workspace once it has let the viewer in, so that its pages are shown without asking again.
+ * workspace, and the url id it was opened by, once it has let the viewer in, so that its pages
+ * are shown without asking again for as long as the visit lasts (`useLetIn`).
  */
-export const WorkspaceUrlIdPage = ({ urlId, known = false, onFound }: { urlId: string; known?: boolean; onFound: (workspaceId: string) => void }) => {
+export const WorkspaceUrlIdPage = ({ urlId, known = false, onFound }: { urlId: string; known?: boolean; onFound: (letIn: LetIn) => void }) => {
   const { state, retry } = useWorkspaceUrlId(urlId, known)
   const router = useRouter()
   const askAgain = useAskAccessAgain()
@@ -29,7 +31,7 @@ export const WorkspaceUrlIdPage = ({ urlId, known = false, onFound }: { urlId: s
   const found = state.status === 'found' ? state.workspaceId : undefined
   useEffect(() => {
     if (found === undefined) return
-    onFound(found)
+    onFound({ urlId, workspaceId: found })
     if (!known) void openByWorkspaceId(router, urlId, found)
   }, [router, urlId, found, known, onFound])
 

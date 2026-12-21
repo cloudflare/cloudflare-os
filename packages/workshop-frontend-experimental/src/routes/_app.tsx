@@ -64,6 +64,7 @@ import { RecentChatsProvider } from '@/workspaces/RecentChatsProvider'
 import { useLiveWorkspace } from '@/workspaces/useLiveWorkspace'
 import { useRecordVisit } from '@/workspaces/useFrequentVisits'
 import { useWorkspaceAddress } from '@/workspaces/useWorkspaceAddress'
+import { useLetIn } from '@/workspaces/useLetIn'
 import { WorkspaceUrlIdPage } from '@/workspaces/WorkspaceUrlIdPage'
 import { workspaceAddressOf } from '@/workspaces/workspaceUrlIds'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
@@ -176,10 +177,10 @@ const AppFrame = () => {
   // that is no workspace the frame knows, so nothing of its pages is laid out, and nothing is read
   // or kept by it, until what is shown in the page's place has found which it is and come back
   // by its id (`WorkspaceUrlIdPage`). One whose url id this browser knows, but which the viewer
-  // does not build in, is opened by its url id there too, once (`letIn`), before its pages are:
-  // its link lets in only whoever opens it so (`AuthenticatedApi.openWorkspace()`), and
+  // does not build in, is opened by its url id there too, once a visit (`useLetIn`), before its
+  // pages are: its link lets in only whoever opens it so (`AuthenticatedApi.openWorkspace()`), and
   // everything on its pages opens it by its id.
-  const [letIn, setLetIn] = useState<string>()
+  const [letIn, setLetIn] = useLetIn(addressedWorkspace)
   const knownUrlId = addressedWorkspace === undefined || isUrlId(addressedWorkspace) ? undefined : workspaceAddressOf(addressedWorkspace)
   const unjoined = knownUrlId !== undefined && knownUrlId !== addressedWorkspace && letIn !== addressedWorkspace &&
     workspacesState.status === 'ready' && !workspacesState.workspaces.some(({ id, role }) => id === addressedWorkspace && role !== 'use')

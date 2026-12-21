@@ -3,7 +3,7 @@ import { RemovalDialog } from '@/blocks/RemovalDialog'
 import { useApi } from '@/rpc/ApiContext'
 import { memberList } from './memberList'
 import { UserAdd01Icon } from '@/components/icons'
-import { canChange, howAdmitted, shareStanding, type ShareTarget } from './sharingRules'
+import { canRemove, howAdmitted, shareStanding, type ShareTarget } from './sharingRules'
 import type { SharingSession, SharingSnapshot } from './SharingSession'
 import { useRemoval } from './useRemoval'
 import { membersOnly, workspaceMembers, type WorkspaceMember } from './workspaceMembers'
@@ -37,6 +37,8 @@ export const WorkspaceMemberList = ({ snapshot, session, onInvite }: WorkspaceMe
   const collaborators = snapshot.status === 'ready' ? snapshot.collaborators : []
   const removal = useRemoval({ session, viewerId: user.id, people: [user, ...(standing ? [standing.owner] : []), ...collaborators] })
   const names = new Map([...(standing ? [standing.owner] : []), ...collaborators.map(({ profile }) => profile)].map(({ id, name }) => [id, name]))
+  // What still lets people in, which is all each row says of how they came to.
+  const sources = snapshot.status === 'ready' && standing ? { owner: standing.owner, ownerOnly: standing.ownerOnly, collaborators, shareLinks: snapshot.shareLinks } : undefined
   // Someone who can only use it is not told who else can.
   const onlyUses = snapshot.status === 'ready' && snapshot.metadata.role === 'use'
   // Who is in it: whoever only uses one of its apps is that app's, listed where it is shared from.
@@ -57,6 +59,12 @@ export const WorkspaceMemberList = ({ snapshot, session, onInvite }: WorkspaceMe
       {snapshot.status === 'failed' && <p className="px-4 text-center text-base text-kumo-subtle">Couldn’t load members: {snapshot.message}</p>}
       {standing && (
         <div className="flex flex-col gap-4">
+          {snapshot.status === 'ready' && snapshot.collaboratorsStale !== undefined && (
+            <p className="flex items-center justify-center gap-3 px-4 text-base text-kumo-subtle">
+              Couldn’t refresh members: {snapshot.collaboratorsStale}
+              <Button variant="ghost" onClick={() => session.retryCollaborators()}>Try again</Button>
+            </p>
+          )}
           {members.length > 0 && shown.length === 0 && (
             <p className="flex items-center justify-center gap-3 px-4 text-base text-kumo-subtle">
               No members match.
@@ -67,7 +75,7 @@ export const WorkspaceMemberList = ({ snapshot, session, onInvite }: WorkspaceMe
             <ListGroup key={key} label={label}>
               {entries.map(({ value: { profile, role } }) => {
                 const person = collaborators.find((collaborator) => collaborator.profile.id === profile.id)
-                const removable = person !== undefined && profile.id !== user.id && canChange(person, standing, user.id)
+                const removable = person !== undefined && profile.id !== user.id && canRemove(person, WORKSPACE, standing, user.id)
                 const label = ROLE_LABELS[role]
                 return (
                   <MemberListItem
@@ -75,7 +83,7 @@ export const WorkspaceMemberList = ({ snapshot, session, onInvite }: WorkspaceMe
                     name={profile.name}
                     role={label}
                     you={profile.id === user.id}
-                    detail={person && howAdmitted(person, WORKSPACE, !standing.ownerOnly, names, user.id)}
+                    detail={person && sources && howAdmitted(person, WORKSPACE, sources, names, user.id)}
                     access={removable
                       ? <AccessMenu label={label} of={profile.name} remove={{ label: 'Remove from workspace', onRemove: () => removal.ask({ id: profile.id, name: profile.name }) }} />
                       : undefined}

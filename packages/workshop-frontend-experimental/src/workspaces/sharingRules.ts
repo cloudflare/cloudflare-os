@@ -9,6 +9,7 @@ import type {
   ObserverBindingNeed,
   PermissionEdge,
   ObserverBindingPathStep,
+  ShareLinkInfo,
   ShareTarget as LinkTarget,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
@@ -117,11 +118,13 @@ export const alreadyInvited = (person: CollaboratorInfo, target: ShareTarget, ac
 }
 
 /**
- * Whether the viewer may take someone's access away: the owner may take anyone's, and anyone else
- * who can share only what they gave themselves.
+ * Whether the viewer may take someone's access to `target` away: the owner may take anyone's, and
+ * anyone else only what they gave themselves, as the server severs it, even once they may no
+ * longer share (`ownerInvitesOnly`). Whoever can only use it is shown nobody to take away.
  */
-export const canChange = (person: CollaboratorInfo, standing: Pick<ShareStanding, 'isOwner' | 'canShare'>, viewerId: string) =>
-  standing.isOwner || (standing.canShare && person.addedBy.some((edge) => isOwnEdge(edge, viewerId)))
+export const canRemove = (person: CollaboratorInfo, target: ShareTarget, standing: Pick<ShareStanding, 'isOwner'>, viewerId: string) =>
+  standing.isOwner || person.addedBy.some((edge) => isOwnEdge(edge, viewerId) &&
+    (target.kind !== 'gadget' || (edge.role === 'use' && edge.gadgetId === target.gadgetId)))
 
 /**
  * Whether the viewer may narrow someone's use of a gadget to a view: the owner may anyone's, and
@@ -170,22 +173,48 @@ export const sharedPage = (origin: string, target: ShareTarget, urlId: string | 
   urlId === undefined ? undefined
     : new URL(target.kind === 'gadget' ? `/gadget/${urlId}` : `/workspace/${urlId}`, origin).href
 
-const SHARE = 'share='
+/**
+ * What a byline weighs someone's edges against, as only some still give what they say: the
+ * server keeps an invitation from whoever has since stopped editing, which gives nothing until
+ * they edit again, and a revoked share link's edges.
+ */
+export type GrantSources = Pick<ShareStanding, 'owner' | 'ownerOnly'> & {
+  /** Who it is shared with: an invitation, or a share link, gives what it says while its maker edits it. */
+  collaborators: readonly CollaboratorInfo[]
+  /** The share links made before link policies that still work (`listShareLinks()`); until read, none is said. */
+  shareLinks: readonly ShareLinkInfo[] | undefined
+}
+
+// Whether `id`, who invited someone or made a share link, still gives what they gave: the owner
+// does, and whoever edits it.
+const sourceConfers = (id: string, { owner, collaborators }: GrantSources) =>
+  sameId(id, owner.id) || collaborators.some(({ profile, access }) => sameId(profile.id, id) && access.role === 'build')
+
+// Whether an edge still gives what it says. Once only the owner may let anyone in, only their
+// invitations do: no link, and nobody else's.
+const edgeConfers = (edge: PermissionEdge, sources: GrantSources) => {
+  if (edge.type === 'user') return sources.ownerOnly ? sameId(edge.sharer, sources.owner.id) : sourceConfers(edge.sharer, sources)
+  if (sources.ownerOnly) return false
+  if (edge.type === 'link') return true
+  const link = sources.shareLinks?.find(({ linkId }) => linkId === edge.keyId)
+  return link !== undefined && sourceConfers(link.createdBy.id, sources)
+}
 
 /**
  * How someone came to have what is shared, as their row says it under their name: each way of
- * their edges to it (`edgeWords`), invitations first. A `link` edge outlives the workspace's
- * taking only the owner's invitations, when it gives nothing, so it is said only while links
- * count (`linksCount`). Their edges to anything else are not said. Undefined where none.
+ * their edges to it that still gives it (`sources`), invitations first (`edgeWords`). Their edges
+ * to anything else are not said. Undefined where none.
  */
-export const howAdmitted = (person: CollaboratorInfo, target: ShareTarget, linksCount: boolean, names: ReadonlyMap<string, string>, viewerId: string) => {
+export const howAdmitted = (person: CollaboratorInfo, target: ShareTarget, sources: GrantSources, names: ReadonlyMap<string, string>, viewerId: string) => {
   const rank = { user: 0, link: 1, shareKey: 2 }
   const words = person.addedBy
-    .filter((edge) => appliesTo(grantOfEdge(edge), target) && (edge.type !== 'link' || linksCount))
+    .filter((edge) => appliesTo(grantOfEdge(edge), target) && edgeConfers(edge, sources))
     .toSorted((a, b) => rank[a.type] - rank[b.type])
     .map((edge) => edgeWords(edge, names, viewerId))
   return words.length ? [...new Set(words)].join(', ') : undefined
 }
+
+const SHARE = 'share='
 
 /** The key a shared link carries in its fragment (`#share=…`), if it carries one. */
 export const shareKeyOf = (hash: string) => {

@@ -221,6 +221,8 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
       reRoot(affectedBy(before, reach()), keepUsers)
       return affectedBy(before, reach())
     }),
+    // Nobody here came in by a share link made before link policies.
+    listShareLinks: () => later(() => []),
     // Lists the checklist, whose link id its link names it by.
     subscribeToWorkpieces: (subscriber: WorkpiecesSubscriber) => later(() => {
       void subscriber.entry({ ...CHECKLIST, urlId: '7c0ffee07C0FFEE07c0ffe', type: 'gadget' })

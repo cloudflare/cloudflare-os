@@ -25,7 +25,7 @@ import { useApi } from '@/rpc/ApiContext'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { useServerConfig } from '@/rpc/serverConfig'
 import {
-  ACCESS_LABELS, alreadyInvited, canChange, canNarrow, grantOf, holdsOnlyView, howAdmitted, inviteRefusal,
+  ACCESS_LABELS, alreadyInvited, canNarrow, canRemove, grantOf, holdsOnlyView, howAdmitted, inviteRefusal,
   LINK_LABELS, protectedResources, resourceTree, sharedPage, shareStanding, snapshotFixPrompt,
   type GadgetAccess, type ProtectedResource, type ShareTarget,
 } from './sharingRules'
@@ -127,6 +127,8 @@ const ShareContent = ({ workspaceId, title: knownTitle, target, expanded, onExpa
   const viewForbidden = gadget !== undefined && inviteAccess === 'view' && !viewsAllowed
   const heldOf = (person: CollaboratorInfo): GadgetAccess => (gadget && holdsOnlyView(person.access, gadget.gadgetId) ? 'view' : 'use')
   const names = new Map([...(standing ? [standing.owner] : []), ...collaborators.map(({ profile }) => profile)].map(({ id, name }) => [id, name]))
+  // What still lets people in, which is all each row says of how they came to.
+  const sources = ready && standing && { owner: standing.owner, ownerOnly: standing.ownerOnly, collaborators: ready.collaborators, shareLinks: ready.shareLinks }
 
   const refusal = (userId: string, access = inviteAccess) => standing && inviteRefusal(userId, target, standing.owner, user.id, collaborators, access)
   const invite = useInvite({
@@ -211,7 +213,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, target, expanded, onExpa
   const linkAccess = policy?.status === 'on' ? policy.access : undefined
   const feedbackId = `share-${workspaceId}-feedback`
   // The owner may take anyone's access away, anyone else only what they gave.
-  const removable = (person: CollaboratorInfo) => standing !== undefined && person.profile.id !== user.id && canChange(person, standing, user.id)
+  const removable = (person: CollaboratorInfo) => standing !== undefined && person.profile.id !== user.id && canRemove(person, target, standing, user.id)
   const resources = ready?.requirements && protectedResources(ready.requirements, ready.vendors)
   const preflightEntries = useMemo(
     () => (resources ?? []).map((resource) => ({
@@ -512,6 +514,9 @@ const ShareContent = ({ workspaceId, title: knownTitle, target, expanded, onExpa
                 </ShareNote>
               )}
               {problem && <Banner title="Couldn’t change the link" description={problem} />}
+              {ready.collaboratorsStale !== undefined && (
+                <Banner title="Couldn’t refresh who has access" description={ready.collaboratorsStale} action={{ label: 'Try again', onSelect: () => session.retryCollaborators() }} />
+              )}
               {changed && (changed.tone === 'error' ? <Banner title={changed.message} /> : <ShareNote tone={changed.tone}>{changed.message}</ShareNote>)}
               {unverified?.after === 'change' && changed?.tone === 'success' && (
                 <ShareNote tone="info" detail={<button type="button" onClick={() => setSubpage('resources')} className="cursor-pointer underline-offset-2 hover:underline">Review</button>}>
@@ -547,7 +552,7 @@ const ShareContent = ({ workspaceId, title: knownTitle, target, expanded, onExpa
                           name={name}
                           role={label}
                           you={id === user.id}
-                          detail={upgradeBlocked ? (preflightChecking ? 'Checking access…' : preflightSummary.allAllowed ? 'Can open all protected resources' : warning ?? unverifiedText) : howAdmitted(person, target, !standing.ownerOnly, names, user.id)}
+                          detail={upgradeBlocked ? (preflightChecking ? 'Checking access…' : preflightSummary.allAllowed ? 'Can open all protected resources' : warning ?? unverifiedText) : sources && howAdmitted(person, target, sources, names, user.id)}
                           landed={invite.landed === id}
                           access={mine || options.length > 1
                             ? (
