@@ -1010,6 +1010,37 @@ describe("a grant given with a feedback report", () => {
     expect([...ws.impl.storage.owedGrantEnds.list()]).toStrictEqual([]);
   }));
 
+  it("is still told under the owner who gave the grant after the workspace changes hands a second time",
+      () => withWorkspace(async ws => {
+    let store = reportStore(ws);
+    let reportId = await store.file();
+    let grant = await asOwner(ws, client => client.grantAdminAccess({ reportId }));
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    let carol: AiChatAuthorInfo = { type: "user", id: "carol@example.test", name: "Carol" };
+    ws.accounts.set(carol.id, carol);
+    let handOff = async (from: AiChatAuthorInfo, to: AiChatAuthorInfo) => {
+      ws.impl.storage.pendingTransfer.put({
+        requestId: crypto.randomUUID(), from, to, keepPreviousOwner: true,
+        expiresAt: new Date(Date.now() + 3600_000),
+      });
+      // The store cannot be reached as it changes hands.
+      store.fail.noteGrant = 1;
+      let told = store.calls.filter(call => call === "noteGrant").length;
+      expect(await ws.impl.completeTransfer(to.id)).toBe(true);
+      await vi.waitFor(() =>
+          expect(store.calls.filter(call => call === "noteGrant")).toHaveLength(told + 1));
+    };
+    await handOff(OWNER, BOB);
+    // No grant is given in between: the workspace's last is still the one its first owner gave.
+    await handOff(BOB, carol);
+    expect(ws.impl.storage.owedGrantEnds.get(grant.id)).toMatchObject({ owner: OWNER.id });
+
+    await ws.impl.deliverGrantEnd();
+    expect(await store.shown(reportId)).toStrictEqual({
+      id: grant.id, scope: "workspace", expiresAt: grant.expiresAt, endedAt: expect.any(Date),
+    });
+  }));
+
   it("is owed the end a transfer gave its grant only until the grant runs out",
       () => withWorkspace(async ws => {
     let store = reportStore(ws);

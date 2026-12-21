@@ -14966,7 +14966,9 @@ class OverseerImpl implements AgentHooks {
           this.storage.legacySpawnerUserId.put(previousUserId);
         }
         // The report it was given with is owed its end (see deliverGrantEnd()).
-        if (owedEnd?.reportId !== undefined) {
+        // One already owed stays owed under the owner it was given under: a grant an earlier
+        // change of hands ended is still the workspace's last, and was never this owner's.
+        if (owedEnd?.reportId !== undefined && !this.storage.owedGrantEnds.get(owedEnd.id)) {
           this.storage.owedGrantEnds.put({id: owedEnd.id, owner: from.id, grant: owedEnd});
         }
         // The directory takes a new owner only with a newer revision.
