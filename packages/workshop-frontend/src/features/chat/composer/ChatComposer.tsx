@@ -256,7 +256,7 @@ export const ChatComposer = ({
   // so ordinary caret movement doesn't have to re-render the composer.
   const [cursorPosition, setCursorPosition] = useState(0);
   const pickerCaretRef = useRef<{key: string | null; text: string}>({key: null, text: ""});
-  const { authenticatedApi } = useAuthenticatedApi();
+  const { authenticatedApi, currentUser } = useAuthenticatedApi();
   const vendorBranding = useVendorBranding(authenticatedApi);
   const selectedSlashCommandRef = useRef(selectedSlashCommand);
   selectedSlashCommandRef.current = selectedSlashCommand;
@@ -304,6 +304,7 @@ export const ChatComposer = ({
     refineUrl,
     scanAt: scanForResourceUrl,
   } = useComposerResources({
+    viewerId: currentUser?.id,
     createCapsuleGatekeeper,
     getOverseer,
     deferToReplacementSession,

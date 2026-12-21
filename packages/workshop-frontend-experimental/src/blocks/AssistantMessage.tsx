@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Markdown, type MarkdownFiles } from '@gadgets/ui'
-import { InlineView } from './InlineView'
+import { InlineView, InlineViewDraft } from './InlineView'
 import type { InlineViewFileReader } from './inlineViewFrame'
 import { MessageBubble, type MessageBubbleProps, type MessageDetails, type MessageJoins } from './MessageBubble'
 import { MessageFileImage } from './MessageFileImage'
@@ -50,11 +50,17 @@ export type AssistantMessageProps = {
   developerCopies?: MessageBubbleProps['developerCopies']
   /** What there is to know about the message (see `messageInfo`), shown under it while open. */
   details?: MessageDetails
-  /**
-   * How it came about (see `thinkingOf`): above the message while open, with the way to switch it among
-   * its actions. Above the first of its bubbles, where it has several, and the button on the last.
-   */
-  thinking?: { open: boolean; onToggle: () => void; content: ReactNode; shownAlready?: boolean }
+  /** How it came about (see `thinkingOf`): shown above the message while `open`. */
+  thinking?: {
+    open: boolean
+    content: ReactNode
+    shownAlready?: boolean
+    toggle?: { label: string; visible: boolean; disabled?: boolean; onToggle: () => void }
+  }
+  /** Its text was already streaming inline right before it committed: keep it in place without re-animating. */
+  streamedAlready?: boolean
+  /** Hide the footer actions until hovered or focused (for intermediate or earlier replies). */
+  quietActions?: boolean
   /** Sends what one of its views suggested, as the viewer's own message (`InlineView`'s `onSend`). */
   onSendSuggestion?: (message: string) => Promise<boolean>
   /** The files it refers to, where it pinned any. Without them, one it refers to is only named. */
@@ -62,48 +68,58 @@ export type AssistantMessageProps = {
 }
 
 /**
- * What the agent said. Prose is a bubble, and each view it drew is a bubble of its own in the run
- * (`MessageBubble`'s `view`), live, in order; what can be done with the message is on the last.
+ * The live reply as it streams in, drawn in the exact inline prose layout of `AssistantMessage` so
+ * nothing shifts when the finished message takes its place. Live views still being written are
+ * framed as outlined draft cards.
+ */
+export const AssistantDraft = ({ text, parts }: { text: string; parts?: AnswerPart[] }) => {
+  const list: AnswerPart[] = parts && parts.length > 0 ? parts : [{ type: 'text', text }]
+  return (
+    <div className="flex w-full flex-col gap-3 text-[15px]/6.5 text-kumo-default/85 break-words [&_strong]:text-kumo-default [&_h1]:text-kumo-default [&_h2]:text-kumo-default [&_h3]:text-kumo-default">
+      {list.map((part, index) =>
+        part.type === 'text'
+          ? <div key={index} className="px-3"><Markdown streaming>{part.text}</Markdown></div>
+          : (
+            <div key={index} className="rounded-[21px] bg-kumo-base px-4 py-3 text-kumo-default ring-1 ring-inset ring-kumo-line">
+              <InlineViewDraft title={part.title} drawing={part.drawing} />
+            </div>
+          ),
+      )}
+    </div>
+  )
+}
+
+/**
+ * What the agent said, rendered as open inline prose. Any live views it drew (`<inline-html>`) sit
+ * inline in order as outlined cards, with one action row and details panel beneath the reply.
  * Copied, it is the Markdown it was written in.
  */
-export const AssistantMessage = ({ text, parts, joins, onMarkUnread, developerCopies, details, thinking, onSendSuggestion, files }: AssistantMessageProps) => {
-  const trace = thinking && { open: thinking.open, content: thinking.content, shownAlready: thinking.shownAlready }
-  const button = thinking && { open: thinking.open, onToggle: thinking.onToggle }
+export const AssistantMessage = ({ text, parts, joins, onMarkUnread, developerCopies, details, thinking, streamedAlready, quietActions, onSendSuggestion, files }: AssistantMessageProps) => {
+  const trace = thinking && { open: thinking.open, content: thinking.content, shownAlready: thinking.shownAlready, toggle: thinking.toggle }
   const drawnFiles: MarkdownFiles | undefined = files && {
     link: (file) => <MessageFileLink files={files} {...file} />,
     image: (file) => <MessageFileImage files={files} {...file} />,
   }
   if (!parts || (parts.length === 1 && parts[0].type === 'text')) {
     return (
-      <MessageBubble role="assistant" joins={joins} onMarkUnread={onMarkUnread} copyText={text} developerCopies={developerCopies} details={details} thinking={button} trace={trace}>
+      <MessageBubble role="assistant" joins={joins} onMarkUnread={onMarkUnread} copyText={text} developerCopies={developerCopies} details={details} trace={trace} streamedAlready={streamedAlready} quietActions={quietActions}>
         <Markdown files={drawnFiles}>{parts?.[0]?.type === 'text' ? parts[0].text : text}</Markdown>
       </MessageBubble>
     )
   }
-  const last = parts.length - 1
   return (
-    // Spaced as the conversation is, so the bubbles find each other and tuck together as a run.
-    <div className="flex flex-col gap-2">
-      {parts.map((part, index) => {
-        const ends = index === last
-        const bubble = {
-          role: 'assistant',
-          joins: { above: index === 0 && joins?.above, below: ends && joins?.below },
-          onMarkUnread: ends ? onMarkUnread : undefined,
-          developerCopies: ends ? developerCopies : undefined,
-          copyText: ends ? text : undefined,
-          details: ends ? details : undefined,
-          thinking: ends ? button : undefined,
-          trace: index === 0 ? trace : undefined,
-        } as const
-        return part.type === 'text'
-          ? <MessageBubble key={index} {...bubble}><Markdown files={drawnFiles}>{part.text}</Markdown></MessageBubble>
-          : (
-            <MessageBubble key={index} {...bubble} view>
-              <InlineView html={part.html} title={part.title} error={part.error} onSend={onSendSuggestion} readFile={files?.read} />
-            </MessageBubble>
-          )
-      })}
-    </div>
+    <MessageBubble role="assistant" bleed joins={joins} onMarkUnread={onMarkUnread} copyText={text} developerCopies={developerCopies} details={details} trace={trace} streamedAlready={streamedAlready} quietActions={quietActions}>
+      <div className="flex flex-col gap-3">
+        {parts.map((part, index) =>
+          part.type === 'text'
+            ? <div key={index} className="px-3"><Markdown files={drawnFiles}>{part.text}</Markdown></div>
+            : (
+              <div key={index} className="rounded-[21px] bg-kumo-base text-kumo-default ring-1 ring-inset ring-kumo-line">
+                <InlineView html={part.html} title={part.title} error={part.error} onSend={onSendSuggestion} readFile={files?.read} />
+              </div>
+            ),
+        )}
+      </div>
+    </MessageBubble>
   )
 }

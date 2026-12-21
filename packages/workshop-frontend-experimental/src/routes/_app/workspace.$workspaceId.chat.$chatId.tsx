@@ -4,6 +4,7 @@ import { HeaderBubble } from '@gadgets/ui'
 import { formatAsideRef, isApp, itemPage, parseAsideRef, spotFor, validateAsideParam } from '@/aside/asideItems'
 import { asideItemIcon } from '@/aside/asideItemIcon'
 import { useSharedChatLibrary } from '@/aside/ChatLibraryContext'
+import { useGadgetLooks } from '@/library/useGadgetLooks'
 import { useChatLibrary } from '@/aside/useChatLibrary'
 import { carryAside, useAsideNavigation } from '@/aside/useAsideNavigation'
 import { paneFocus } from '@/aside/PaneFocus'
@@ -23,12 +24,12 @@ import { recentChatKey } from '@/workspaces/recentChats'
  */
 export const Route = createFileRoute('/_app/workspace/$workspaceId/chat/$chatId')({
   params: {
-    parse: ({ workspaceId, chatId }) => {
+    parse: ({ chatId }) => {
       const id = Number(chatId)
       if (!Number.isSafeInteger(id) || id < 0) throw notFound()
-      return { workspaceId, chatId: id }
+      return { chatId: id }
     },
-    stringify: ({ workspaceId, chatId }) => ({ workspaceId, chatId: String(chatId) }),
+    stringify: ({ chatId }) => ({ chatId: String(chatId) }),
   },
   validateSearch: (search: Record<string, unknown>): { open?: string; at?: string } => {
     const open = validateAsideParam(search.open)
@@ -137,11 +138,12 @@ const ChatLibraryPicker = ({ workspaceId, chatId }: { workspaceId: string; chatI
   const { items, reading } = shared ?? fallback
   const shown = Route.useSearch({ select: (search) => search.open })
   const aside = useAsideNavigation()
+  const gadgetLook = useGadgetLooks()
   if (parseAsideRef(shown)) return null
   return (
     <HeaderBubble name={LIBRARY_PICKER} origin="end">
       <LibraryPicker
-        items={items.map((item) => ({ key: item.key, title: item.title, icon: asideItemIcon(item) }))}
+        items={items.map((item) => ({ key: item.key, title: item.title, icon: asideItemIcon(item, gadgetLook) }))}
         reading={reading}
         onSelect={(key) => aside.show(key, { workspaceId, chatId })}
         align="end"

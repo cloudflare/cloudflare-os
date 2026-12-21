@@ -1,20 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { AiChatAuthorInfo, CollaboratorInfo, GatekeeperVendorInfo } from '@gadgets/workshop-shared/api'
-import { connectNotice, preflightConnect } from '@gadgets/workshop-shared/connect-preflight'
-
-const person = (id: string, name: string, access: CollaboratorInfo['access']): CollaboratorInfo => ({
-  profile: { type: 'user', id, name },
-  access,
-  addedBy: [],
-})
+import type { AiChatAuthorInfo, PreflightConnectResult } from '@gadgets/workshop-shared/api'
+import { connectNotice, preflightConnectNotice } from '@gadgets/workshop-shared/connect-preflight'
 
 const profile = (id: string, name: string): AiChatAuthorInfo => ({ type: 'user', id, name })
-
-const fakeOverseer = (collaborators: CollaboratorInfo[]) => () => ({
-  listCollaborators: async () => collaborators,
-}) as unknown as ReturnType<Parameters<typeof preflightConnect>[0]>
-
-const mailCandidate = { vendorId: 'google', resourceTypeId: 'gmail' }
 
 describe('connectAccessWarning', () => {
   it('returns undefined for non-ownerOnly resources with no blocked collaborators, and warns for solo ownerOnly', () => {
@@ -23,13 +11,13 @@ describe('connectAccessWarning', () => {
       title: 'This locks down the workspace',
       description: 'This resource is private to one account. Others won’t be able to open this workspace.',
     })
-    expect(connectNotice({ ownerOnly: true, blocked: [], unknown: [] }, 'ada', true)).toEqual({
+    expect(connectNotice({ ownerOnly: true, blocked: [], unknown: [] }, 'ada', { gadget: true })).toEqual({
       title: 'This locks down live use of this gadget',
       description: 'This resource is private to one account. Others won’t be able to use this gadget live.',
     })
   })
 
-  it('formats 1, 2, 3+ blocked collaborators and labels an affected viewer as You', () => {
+  it('formats 1, 2, 3+ blocked collaborators on ownerOnly resources and labels an affected viewer as You', () => {
     expect(connectNotice({ ownerOnly: true, blocked: [profile('bob', 'Bob')], unknown: [] }, 'ada')).toEqual({
       title: 'This locks down the workspace',
       description: 'This resource is private to one account. Bob won’t be able to open this workspace.',
@@ -38,7 +26,7 @@ describe('connectAccessWarning', () => {
       title: 'This locks down the workspace',
       description: 'This resource is private to one account. You won’t be able to open this workspace.',
     })
-    expect(connectNotice({ ownerOnly: true, blocked: [profile('bob', 'Bob'), profile('ryan', 'Ryan')], unknown: [] }, 'ada', true)).toEqual({
+    expect(connectNotice({ ownerOnly: true, blocked: [profile('bob', 'Bob'), profile('ryan', 'Ryan')], unknown: [] }, 'ada', { gadget: true })).toEqual({
       title: 'This locks down live use of this gadget',
       description: 'This resource is private to one account. Bob and Ryan won’t be able to use this gadget live.',
     })
@@ -46,70 +34,59 @@ describe('connectAccessWarning', () => {
       title: 'This locks down the workspace',
       description: 'This resource is private to one account. Bob, Ryan and 1 other won’t be able to open this workspace.',
     })
-    expect(connectNotice({ ownerOnly: true, blocked: [profile('bob', 'Bob'), profile('ryan', 'Ryan'), profile('carol', 'Carol'), profile('dana', 'Dana')], unknown: [] }, 'ada')).toEqual({
-      title: 'This locks down the workspace',
-      description: 'This resource is private to one account. Bob, Ryan and 2 others won’t be able to open this workspace.',
+  })
+
+  it('formats shareable resource denials with resource noun and Share in <service> action', () => {
+    const shareUrl = 'https://docs.google.com/spreadsheets/d/1'
+    expect(connectNotice(
+      { ownerOnly: false, blocked: [profile('bob', 'Bob'), profile('ryan', 'Ryan')], unknown: [], shareUrl },
+      'ada',
+      { serviceName: 'Google', resourceKind: 'Google Sheet' },
+    )).toEqual({
+      title: 'Bob and Ryan can’t open this sheet',
+      description: 'They won’t be able to open this workspace until it’s shared.',
+      action: { label: 'Share in Google', url: shareUrl },
     })
   })
 
-  it('picks build collaborators for workspaces and live use collaborators for gadgets', async () => {
-    const collaborators: CollaboratorInfo[] = [
-      person('bob', 'Bob', { role: 'build' }),
-      person('ryan', 'Ryan', { role: 'use', gadgetIds: [7] }),
-      person('carol', 'Carol', { role: 'use', gadgetIds: [7], viewOnly: [7] }),
-      person('dana', 'Dana', { role: 'use', gadgetIds: [9] }),
-    ]
+  it('drops non-http(s) shareUrl values from the action button', () => {
+    expect(connectNotice(
+      { ownerOnly: false, blocked: [profile('bob', 'Bob')], unknown: [], shareUrl: 'javascript:alert(1)' },
+      'ada',
+      { serviceName: 'Google', resourceKind: 'Google Sheet' },
+    )).toEqual({
+      title: 'Bob can’t open this sheet',
+      description: 'Bob won’t be able to open this workspace until it’s shared.',
+    })
+  })
+})
 
-    const ws = await preflightConnect(fakeOverseer(collaborators), mailCandidate, undefined, { ownerOnly: true })
-    expect(ws.blocked.map((p) => p.name)).toEqual(['Bob'])
+const overseerAnswering = (result: PreflightConnectResult) => {
+  const preflightConnect = vi.fn<() => Promise<PreflightConnectResult>>(async () => result)
+  return { overseer: { preflightConnect } as unknown as Parameters<typeof preflightConnectNotice>[0], preflightConnect }
+}
 
-    // Gadget 7: build collaborators + live gadget 7 users (not view-only, not gadget 9).
-    const gadget = await preflightConnect(fakeOverseer(collaborators), mailCandidate, { gadgetId: 7 }, { ownerOnly: true })
-    expect(gadget.blocked.map((p) => p.name)).toEqual(['Bob', 'Ryan'])
+describe('preflightConnectNotice', () => {
+  const resource = { accountId: 7, resourceUrl: 'https://docs.google.com/document/d/1' }
+
+  it('asks about the resource and warns when someone is decisively blocked, for a gadget when one is given', async () => {
+    const { overseer, preflightConnect } = overseerAnswering({
+      ownerOnly: false, blocked: [profile('bob', 'Bob')], unknown: [], shareUrl: 'https://docs.google.com/document/d/1/share',
+    })
+
+    const notice = await preflightConnectNotice(overseer, { gadgetId: 3, resource }, 'ada', { serviceName: 'Google', resourceKind: 'Google Doc' })
+
+    expect(preflightConnect).toHaveBeenCalledWith({ gadgetId: 3, resource })
+    expect(notice).toEqual({
+      title: 'Bob can’t open this doc',
+      description: 'Bob won’t be able to use this gadget live until it’s shared.',
+      action: { label: 'Share in Google', url: 'https://docs.google.com/document/d/1/share' },
+    })
   })
 
-  it('does not warn on a private workspace that only has a shared gadget', async () => {
-    const gadgetOnly: CollaboratorInfo[] = [
-      person('ryan', 'Ryan', { role: 'use', gadgetIds: [7] }),
-      person('carol', 'Carol', { role: 'use', gadgetIds: [7], viewOnly: [7] }),
-    ]
-    const open = fakeOverseer(gadgetOnly)
-    expect((await preflightConnect(open, mailCandidate, undefined, { ownerOnly: true })).blocked).toEqual([])
-    expect((await preflightConnect(open, mailCandidate, { gadgetId: 7 }, { ownerOnly: true })).blocked.map((p) => p.name)).toEqual(['Ryan'])
-    expect((await preflightConnect(open, mailCandidate, { gadgetId: 9 }, { ownerOnly: true })).blocked).toEqual([])
-  })
+  it('says nothing when no one is decisively blocked, even if some could not be verified', async () => {
+    const { overseer } = overseerAnswering({ ownerOnly: false, blocked: [], unknown: [profile('bob', 'Bob')] })
 
-  it('resolves ownerOnly via listVendors when not pre-supplied, skipping listCollaborators for shareable resources', async () => {
-    const vendors: GatekeeperVendorInfo[] = [{
-      id: 'google',
-      description: { displayName: 'Google', url: 'https://google.com' },
-      supportedResources: [
-        { id: 'gmail', urlPattern: 'https://mail.google.com/*', title: 'Gmail', description: '', ownerOnly: true },
-        { id: 'docs', urlPattern: 'https://docs.google.com/document/d/*', title: 'Google Docs', description: '' },
-      ],
-    }]
-    const listVendors = vi.fn<() => Promise<GatekeeperVendorInfo[]>>(async () => vendors)
-    const listCollaborators = vi.fn<() => Promise<CollaboratorInfo[]>>(async () => [person('bob', 'Bob', { role: 'build' })])
-    const open = () => ({ listCollaborators }) as unknown as ReturnType<Parameters<typeof preflightConnect>[0]>
-
-    const gmail = await preflightConnect(
-      open,
-      { vendorId: 'google', urlPattern: 'https://mail.google.com/*' },
-      undefined,
-      { listVendors },
-    )
-    expect(gmail.ownerOnly).toBe(true)
-    expect(gmail.blocked.map((p) => p.name)).toEqual(['Bob'])
-    expect(listCollaborators).toHaveBeenCalledTimes(1)
-
-    listCollaborators.mockClear()
-    const docs = await preflightConnect(
-      open,
-      { vendorId: 'google', urlPattern: 'https://docs.google.com/document/d/*' },
-      undefined,
-      { listVendors },
-    )
-    expect(docs).toEqual({ ownerOnly: false, blocked: [], unknown: [] })
-    expect(listCollaborators).not.toHaveBeenCalled()
+    expect(await preflightConnectNotice(overseer, { resource }, 'ada')).toBeUndefined()
   })
 })

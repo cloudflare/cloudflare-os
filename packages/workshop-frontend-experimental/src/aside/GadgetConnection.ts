@@ -9,6 +9,7 @@ import {
   type AiChatMetadata,
   type AiChatSubscriber,
   type ConsoleLogEvent,
+  type GadgetLook,
   type GadgetUpstream,
   type Overseer,
   type PresenceParticipant,
@@ -54,6 +55,8 @@ export type GadgetSnapshot = {
   upstream?: GadgetUpstream
   /** The chat it is still to be kept in, where it is one a chat made that nobody has kept yet (`GadgetSummary.chatId`). */
   pendingChatId?: number
+  /** How its icon is drawn, as the workspace has it now (`GadgetSummary.look`), which the library does not say of one still to be kept. */
+  look?: GadgetLook
   /**
    * It is a static snapshot, as the viewer may only view it (`mayBeViewOnly`), taken at
    * `refreshedAt` once the workspace has said.
@@ -204,7 +207,7 @@ class HeadListener extends RpcTarget implements WorkpiecesSubscriber {
   constructor(
     private readonly gadgetId: number,
     private readonly changed: () => void,
-    private readonly summarized: (summary: { title: string; commitId?: string; upstream?: GadgetUpstream; pendingChatId?: number }) => void,
+    private readonly summarized: (summary: { title: string; commitId?: string; upstream?: GadgetUpstream; pendingChatId?: number; look?: GadgetLook }) => void,
     private readonly gone: () => void,
   ) {
     super()
@@ -214,7 +217,7 @@ class HeadListener extends RpcTarget implements WorkpiecesSubscriber {
 
   entry(summary: WorkpieceSummary) {
     if (summary.id !== this.gadgetId || summary.type !== 'gadget') return
-    this.summarized({ title: summary.title, commitId: summary.commitId, upstream: summary.upstream, pendingChatId: summary.chatId })
+    this.summarized({ title: summary.title, commitId: summary.commitId, upstream: summary.upstream, pendingChatId: summary.chatId, look: summary.look })
     // Its other changes, such as a new title, leave the code as it was.
     if (this.#head && summary.commitId !== this.#head.commitId) this.changed()
     this.#head = { commitId: summary.commitId }
@@ -494,10 +497,11 @@ export class GadgetConnection {
     const changed = () => this.#changed(run)
     // Before the code is loaded, so that no change can come between.
     this.#subscriptions = [
-      overseer.subscribeToWorkpieces(new HeadListener(this.workpieceId, changed, ({ title, commitId, upstream, pendingChatId }) => {
+      overseer.subscribeToWorkpieces(new HeadListener(this.workpieceId, changed, ({ title, commitId, upstream, pendingChatId, look }) => {
         const was = this.#snapshot
         const moved = upstream?.blueprintId !== was.upstream?.blueprintId || upstream?.commitId !== was.upstream?.commitId
-        if (run === this.#run && (title !== was.title || commitId !== was.commitId || moved || pendingChatId !== was.pendingChatId)) this.#publish({ title, commitId, upstream, pendingChatId })
+        const redrawn = look?.icon !== was.look?.icon || look?.color !== was.look?.color
+        if (run === this.#run && (title !== was.title || commitId !== was.commitId || moved || pendingChatId !== was.pendingChatId || redrawn)) this.#publish({ title, commitId, upstream, pendingChatId, look })
       }, () => {
         // Deleted, as by someone else there: no longer one of the workspace's gadgets, which is
         // what its title says it is, to whoever would name it in a message.

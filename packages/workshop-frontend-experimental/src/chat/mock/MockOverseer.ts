@@ -54,7 +54,8 @@ type ReadStateEvents = Pick<UnreadStateSubscriber, 'updated' | 'chatUpdated'>
 type ActionEvents = Pick<ActionsSubscriber, 'entry'>
 type ActionMessage = Extract<AiChatMessage, { type: 'action' }>
 
-const lease = (release: () => void) => Promise.resolve({ [Symbol.dispose]: release })
+// A scripted connection is never lost, so nothing waiting on one hears of it.
+const lease = (release: () => void) => Promise.resolve({ [Symbol.dispose]: release, onRpcBroken: () => {} })
 
 // A worktree's three commits, made up from its id: where it started, its agent's last, and as kept.
 const worktreeCommit = (id: number, which: 'base' | 'head' | 'kept') => `${which[0]}${String(id).padStart(39, '0')}`
@@ -368,7 +369,8 @@ export class MockOverseer {
 
   #gadgetSummary(id: number) {
     const upstream = this.#templateUpdate ? { upstream: { blueprintId: TEMPLATE.id, commitId: TEMPLATE_TAKEN } } : {}
-    return { id, type: 'gadget', title: this.#gadgets.get(id)?.title ?? 'Q3 platform review', commitId: this.#head(id), ...upstream } as const
+    // Its link id is a url id, as a real one's is, so that a link copied to it is read as one.
+    return { id, urlId: id.toString(16).padStart(22, '0'), type: 'gadget', title: this.#gadgets.get(id)?.title ?? 'Q3 platform review', commitId: this.#head(id), ...upstream } as const
   }
 
   // Each time a gadget's code was kept, oldest first: the history every gadget has, then its own.

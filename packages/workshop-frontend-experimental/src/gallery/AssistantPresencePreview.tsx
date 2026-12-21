@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import { Tabs } from '@cloudflare/kumo'
 import { Button, Switch } from '@gadgets/ui'
+import { AssistantDraft } from '@/blocks/AssistantMessage'
 import { AssistantPresence } from '@/blocks/AssistantPresence'
+import { LiveTurn } from '@/blocks/LiveTurn'
 import { statusStates, WRITING } from '@/chat/statusWords'
 import { MessageBubble } from '@/blocks/MessageBubble'
 import type { ToolStepEntry } from '@/blocks/ToolStep'
-import { WorkLog } from '@/blocks/WorkLog'
 import { useOpen } from './previewState'
 import { Section } from './Section'
 
@@ -80,7 +81,7 @@ export const AssistantPresencePreview = () => {
 
   return (
     <>
-      <Section title="AssistantPresence (appears while the assistant works and leaves when it is done; its status opens to the work so far, with the mascot the last row of it)">
+      <Section title="AssistantPresence (stationary 32px mascot + status up top; clicking opens the trace beneath it, and once work ends it animates out before becoming a trace toggle)">
         <div className="flex w-full flex-col gap-3">
           <div className="flex flex-wrap items-center gap-4">
             <Switch label="Working" checked={working} onCheckedChange={setWorking} />
@@ -92,17 +93,30 @@ export const AssistantPresencePreview = () => {
           </div>
           <div className="flex w-full flex-col gap-2">
             <MessageBubble role="assistant">I’ll build a personal Jira dashboard.</MessageBubble>
-            <AssistantPresence
-              working={working}
-              status={status}
-              writing={status === WRITING}
-              details={details
-                ? {
-                    ...of('work'),
-                    content: <WorkLog steps={played === undefined ? STEPS : runAt(played)} toggledSteps={open} onToggleStep={toggle} startOpen />,
-                  }
-                : undefined}
-            />
+            {(() => {
+              const liveSteps = played === undefined ? STEPS : runAt(played)
+              const workControl = of('work')
+              const showSteps = working && details && workControl.open && liveSteps.length > 0
+              const showDraft = working && status === WRITING
+              return (
+                <LiveTurn
+                  beforeWorking={working && !showDraft}
+                  afterWorking={false}
+                  status={status}
+                  beforeSteps={liveSteps}
+                  beforeOpen={showSteps}
+                  beforeTraceToggle={showDraft && details && liveSteps.length > 0}
+                  onToggleTrace={details ? workControl.onToggle : undefined}
+                  draft={showDraft ? <AssistantDraft text={'Here’s the updated **twelve-week** chart:\n\n- updated the window constant in `chart.tsx`\n- confirmed the worker already returns twelve weeks'} /> : undefined}
+                  afterSteps={[]}
+                  afterOpen={false}
+                  toggledSteps={open}
+                  onToggleStep={toggle}
+                  panelId="preview-work"
+                  startOpen
+                />
+              )
+            })()}
             <MessageBubble role="user">Make it dark</MessageBubble>
           </div>
         </div>
@@ -122,7 +136,7 @@ const EveryStatusPreview = () => {
         {statusStates().map(({ words, from }) => (
           <div key={words} className="flex flex-wrap items-center gap-x-6 border-t border-kumo-hairline py-1">
             <div className="w-72 shrink-0">
-              <AssistantPresence working={working} status={words} writing={words === WRITING} />
+              <AssistantPresence working={working} status={words} />
             </div>
             <p className="min-w-0 flex-1 text-sm text-kumo-subtle">{from.join(', ')}</p>
           </div>

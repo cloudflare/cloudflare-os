@@ -11,7 +11,7 @@ import type {
 } from '@gadgets/workshop-shared/api'
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
 import { resolveBindingResource } from '@gadgets/workshop-shared/gatekeeper'
-import { parseItemPageId } from '@/aside/asideItems'
+import { gadgetLinkOfPath, parseItemPageId } from '@/aside/asideItems'
 
 /** What a workspace's metadata says of who may share it, as the viewer. */
 export type ShareStanding = {
@@ -112,18 +112,18 @@ export const inviteRefusal = (userId: string, target: ShareTarget, owner: AiChat
 const SHARE = 'share='
 
 /**
- * The page a link to `target` lets people in to, given `page`, the one it is shared from. A
- * gadget's is its workspace opened on it as the old Workshop names that
- * (`/workspace/<id>?w=<gadget>`), which this app takes to the same (`legacyTarget`), so that the
- * link works for whoever is served either. Its own page here (`/app/`, `/library/`) is unknown to
- * the old one.
+ * The page a link to `target` lets people in to, given `page`, the one it is shared from, and
+ * `urlId`, what its address names it by, once that is known. A gadget's is the gadget alone
+ * (`/gadget/<urlId>`), named by its url id (`GadgetSummary.urlId`), with nothing of its
+ * workspace, the same page in this app and the old one, so that the link works for whoever is
+ * served either, and opens that gadget alone whatever else of its workspace they are given later;
+ * unknown until that id is. Its own page here (`/app/`, `/library/`) is unknown to the old one.
+ * A workspace's is its own page, named by its url id (`WorkspaceMetadata.urlId`, which it tells
+ * whoever builds in it) rather than its id, once it has said it; until then, `page` as it is.
  */
-export const sharedPage = (page: string, workspaceId: string, target: ShareTarget) => {
-  if (target.kind !== 'gadget') return page
-  const url = new URL(`/workspace/${encodeURIComponent(workspaceId)}`, page)
-  url.searchParams.set('w', String(target.gadgetId))
-  return url.href
-}
+export const sharedPage = (page: string, target: ShareTarget, urlId: string | undefined) =>
+  urlId === undefined ? (target.kind === 'gadget' ? undefined : page)
+    : new URL(target.kind === 'gadget' ? `/gadget/${urlId}` : `/workspace/${urlId}`, page).href
 
 /**
  * An address that lets whoever opens it in: `page`, with the link's key in its fragment, which a
@@ -142,16 +142,34 @@ export const shareKeyOf = (hash: string) => {
 }
 
 /**
- * The workspace a page's path is in: a workspace's own pages, and an item's (`/app/`, `/library/`),
- * which name it first.
+ * The workspace a page's path is in, which is the one the page shows, as the path names it: a
+ * workspace's own pages, by its id or its url id (`workspaceUrlIds`), and an item's (`/app/`,
+ * `/library/`), which name it first, by its id. Nothing for a link page (`gadgetLinkOfPath`),
+ * which says nothing of its workspace, nor for a path with malformed escapes.
  */
 export const workspaceOfPath = (pathname: string) => {
   const [first, second] = pathname.split('/').filter(Boolean)
   if (second === undefined) return undefined
-  const id = decodeURIComponent(second)
+  let id: string
+  try {
+    id = decodeURIComponent(second)
+  } catch {
+    return undefined
+  }
   if (first === 'workspace') return id
   if (first === 'app' || first === 'library') return parseItemPageId(id)?.workspaceId
   return undefined
+}
+
+/**
+ * What a page's path opens: one gadget alone, on a link page, by its url id (`gadgetLinkOfPath`),
+ * else the workspace the page is in, as the path names it (`workspaceOfPath`).
+ */
+export const openedByPath = (pathname: string): { gadget: string } | { workspace: string } | undefined => {
+  const gadget = gadgetLinkOfPath(pathname)
+  if (gadget !== undefined) return { gadget }
+  const workspace = workspaceOfPath(pathname)
+  return workspace === undefined ? undefined : { workspace }
 }
 
 /** What taking someone's access away would do, from the server's preview of it. */
@@ -194,6 +212,8 @@ export type ProtectedResource = {
   service: { name: string; logoUrl?: string; color?: string }
   /** Shown in place of the service's name: what the admin connection asks of whoever is added. */
   detail?: string
+  /** The whole of what `detail` shortens, shown over it. */
+  detailInFull?: string
   needs: ObserverBindingNeed[]
 }
 

@@ -23,7 +23,7 @@ const fakeWorkspace = ({ heads = ['c1'], files = {}, chats = [chat(1)], merges =
   const overseer = {
     subscribeToWorkpieces: vi.fn<(subscriber: WorkpiecesSubscriber) => Promise<Disposable>>(async (subscriber) => {
       const commitId = heads[Math.min(reads++, heads.length - 1)]
-      subscriber.entry({ id: GADGET, type: 'gadget', title: 'Counter', commitId })
+      subscriber.entry({ id: GADGET, urlId: 'url-counter', type: 'gadget', title: 'Counter', commitId })
       subscriber.ready()
       return { [Symbol.dispose]: () => {} }
     }),
@@ -158,7 +158,7 @@ describe('saveCode', () => {
   it('says why a gadget still waiting in a chat cannot be saved', async () => {
     const overseer = fakeWorkspace()
     overseer.subscribeToWorkpieces.mockImplementationOnce(async (subscriber: WorkpiecesSubscriber) => {
-      subscriber.entry({ id: GADGET, type: 'gadget', title: 'Counter', chatId: 1 })
+      subscriber.entry({ id: GADGET, urlId: 'url-counter', type: 'gadget', title: 'Counter', chatId: 1 })
       subscriber.ready()
       return { [Symbol.dispose]: () => {} }
     })

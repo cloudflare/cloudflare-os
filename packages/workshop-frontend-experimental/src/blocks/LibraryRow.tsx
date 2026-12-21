@@ -2,7 +2,10 @@ import { useState, type ReactNode } from 'react'
 import { cn } from '@cloudflare/kumo/utils'
 import { EditableTitle, LinkButton } from '@gadgets/ui'
 import { ContextMenu } from '@/components/ContextMenu'
-import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
+import type { FormatIconName } from '@/components/FormatIcon'
+import { GadgetIcon } from '@/components/GadgetIcon'
+import { gadgetLookOf } from '@/components/gadgetLook'
+import type { GadgetLook } from '@/prefs/preferenceFields'
 import { LibraryMoreItems, LibraryMoreMenu, type LibraryMoreActions } from './LibraryMoreMenu'
 import { PinTrigger, type PinSource } from './pinDrag'
 import type { SidebarPinning } from './SidebarPinning'
@@ -15,6 +18,8 @@ export type LibraryRowProps = {
   detail?: string
   /** What it is drawn as, when its blueprint says; otherwise an app. */
   icon?: FormatIconName
+  /** How its icon is drawn, where the gadget says, over what `icon` gives it. */
+  look?: GadgetLook
   /** When it was, as the list it is in puts it. */
   time?: string
   starred: boolean
@@ -42,14 +47,14 @@ const ROW = 'flex min-w-0 flex-1 items-center gap-3 rounded-2xl py-3 pr-2.5 pl-3
  * row opens nothing until that is done. On a narrow screen the line has room for less: what waits
  * takes the place of when it was.
  */
-export const LibraryRow = ({ title, detail, icon, time, starred, onStarredChange, href, onSelect, more, waiting = 0, sidebar, pin }: LibraryRowProps) => {
+export const LibraryRow = ({ title, detail, icon, look, time, starred, onStarredChange, href, onSelect, more, waiting = 0, sidebar, pin }: LibraryRowProps) => {
   const [renaming, setRenaming] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const { onRename } = more ?? {}
   const content = (name: ReactNode) => (
     <>
       <span data-pin-icon className="grid size-10 shrink-0 place-items-center rounded-xl bg-kumo-fill text-kumo-subtle">
-        <FormatIcon name={icon} className="size-5" />
+        <GadgetIcon {...gadgetLookOf(look, icon)} className="size-5" />
       </span>
       <span className="min-w-0 flex-1 leading-snug">
         {name}

@@ -8,6 +8,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { RpcStub, RpcTarget } from "capnweb";
 import { expect, it, vi } from "vitest";
 import type { AiChatAuthorInfo, WorkspaceMetadataWithTimestamps, WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
+import { MAX_LOOK_NAME_LENGTH } from "@gadgets/workshop-shared/api";
 import { UserDurableObject } from "../src/user.js";
 import { OverseerDurableObject } from "../src/overseer.js";
 import { makeUserStorage } from "../src/storage-schema/user-storage.js";
@@ -98,6 +99,26 @@ it("mirrors the workspace's rename and activity to its owner", async () => {
     .toMatchObject([workspaceId, {id: workspaceId, title: "Roadmap"}]));
   await vi.waitFor(async () => expect(await owner.getWorkspace(workspaceId))
     .toMatchObject({title: "Roadmap", lastActive, totalCost: 2.5}));
+});
+
+it("mirrors a workspace's look, set by a client, to its owner and to a collaborator", async () => {
+  const {owner, reader, workspace, workspaceId} = await setup();
+  using readerFeed = await subscribed(reader);
+  const look = {shape: "house", color: "teal"} as const;
+  const ownerId = owner.id.toString(), ownerProfileId = (await owner.whoami()).id;
+  await runInDurableObject(env.TEST_OVERSEER.get(workspace.id), async (instance: OverseerDurableObject) => {
+    instance["impl"].ensureAmbientCapsules = async () => {};
+    using notifyClosed = new NativeRpcStub<() => void>(() => {});
+    using client = await instance.open(ownerId, ownerProfileId, notifyClosed);
+    // Only what a look is made of is kept, whatever else a client sends with it.
+    await client.setLook({...look, extra: new Map()} as typeof look);
+    // A name is the client's to draw, so the server keeps any, only so long.
+    await expect(client.setLook({shape: "x".repeat(MAX_LOOK_NAME_LENGTH + 1)})).rejects.toThrow("at most");
+  });
+  // The owner's list has it by the time setLook() returns, as it has a new title.
+  expect((await owner.getWorkspace(workspaceId))?.look).toEqual(look);
+  await vi.waitFor(() => expect(readerFeed.updates.updates.at(-1))
+    .toMatchObject([workspaceId, {id: workspaceId, look}]));
 });
 
 it("ignores activity from a listing older than one already taken", async () => {

@@ -222,12 +222,12 @@ describe('toChatFeed', () => {
       const steps = [user('go'), agent({ toolCalls: [read('a.ts'), read('b.ts')] }), agent({ toolCalls: [run()] })]
       const working = feed(...steps)
       expect(kinds(working)).toEqual(['user'])
-      expect(working.work.map(({ label }) => label)).toEqual(['Read a.ts', 'Read b.ts', 'Ran code'])
+      expect(working.work.map((step) => (step.type === 'thinking' ? step.text : step.label))).toEqual(['Read a.ts', 'Read b.ts', 'Ran code'])
 
       // What it says next leaves those steps behind; what it does as it says it starts the next lot.
       const spoke = feed(...steps, agent({ text: 'Found it', toolCalls: [edit('a.ts')] }))
       expect(kinds(spoke)).toEqual(['user', 'assistant'])
-      expect(spoke.work.map(({ label }) => label)).toEqual(['Edited a.ts'])
+      expect(spoke.work.map((step) => (step.type === 'thinking' ? step.text : step.label))).toEqual(['Edited a.ts'])
       expect(feed(...steps, agent({ text: 'Done' })).work).toEqual([])
     })
 
@@ -257,13 +257,13 @@ describe('toChatFeed', () => {
     it('starts over with the next prompt, but not with a message that steers the turn', () => {
       const turn = [user('go'), agent({ toolCalls: [read('a.ts')] })]
       expect(feed(...turn, user('and now?')).work).toEqual([])
-      expect(feed(...turn, user('shorter', { steered: true })).work.map(({ label }) => label)).toEqual(['Read a.ts'])
+      expect(feed(...turn, user('shorter', { steered: true })).work.map((step) => (step.type === 'thinking' ? step.text : step.label))).toEqual(['Read a.ts'])
     })
 
     it('lists what the agent read through a tool as steps, between the calls that read it', () => {
       const result = feed(agent({ toolCalls: [run()] }), observation({ title: 'PLAT-1' }), observation({ title: 'PLAT-2' }), agent({ toolCalls: [run()] }))
       expect(kinds(result)).toEqual([])
-      expect(result.work.map(({ type, label }) => [type, label])).toEqual([
+      expect(result.work.map((step) => [step.type, step.type === 'thinking' ? step.text : step.label])).toEqual([
         ['call', 'Ran code'], ['observation', 'Read PLAT-1'], ['observation', 'Read PLAT-2'], ['call', 'Ran code'],
       ])
     })
@@ -305,6 +305,15 @@ describe('toChatFeed', () => {
       expect(kinds(result)).toEqual(['user', 'assistant', 'assistant', 'assistant', 'output', 'hook', 'user', 'assistant'])
     })
 
+    it('carries the icon the agent asked for with what it made, when it asked for one', () => {
+      const made = call('createGadget', { title: 'Budget', bindingName: 'BUDGET', icon: 'wallet' }, { output: { gadgetId: 2 } })
+      const result = feed(user('make them'), agent({ toolCalls: [made, createGadget(1)] }), agent({ text: 'Done' }), user('thanks'))
+      expect(result.items.filter(({ kind }) => kind === 'output')).toMatchObject([
+        { workpieceId: 2, look: { icon: 'wallet' } },
+        { workpieceId: 1, look: undefined },
+      ])
+    })
+
     it('keeps the open turn’s artefacts apart, to go under whatever is still streaming', () => {
       const result = feed(user('make a report'), agent({ text: 'Creating it', toolCalls: [createGadget(1)] }), agent({ toolCalls: [edit('report.md')] }))
       expect(result.items.map(({ kind }) => kind)).toEqual(['user', 'assistant'])
@@ -327,7 +336,13 @@ describe('toChatFeed', () => {
       const failed = call('createGadget', { title: 'Broken', bindingName: 'X' }, { error: 'Name taken' })
       const result = feed(agent({ toolCalls: [createGadget(1), failed] }))
       expect(result.pinned).toMatchObject([{ kind: 'output', workpieceId: 1 }])
-      expect(result.work.map(({ label }) => label)).toEqual(['Created gadget Broken'])
+      expect(result.work.map((step) => (step.type === 'thinking' ? step.text : step.label))).toEqual(['Created gadget Broken'])
+    })
+
+    it('keeps reasoning from a creation-only step so what was shown live stays in history', () => {
+      const result = feed(agent({ reasoning: 'Make a Q3 review doc.', toolCalls: [createGadget(1)] }), agent({ text: 'Created it.' }))
+      expect(result.pinned).toMatchObject([{ kind: 'output', workpieceId: 1 }])
+      expect(only(result, 'assistant')[0].trace).toMatchObject([{ type: 'thinking', text: 'Make a Q3 review doc.' }])
     })
 
     it('marks a created gadget as a draft until its changes are accepted', () => {

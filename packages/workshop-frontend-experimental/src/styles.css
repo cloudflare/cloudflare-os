@@ -37,11 +37,11 @@
    geometry is worked out from this (`Composer.css`). Here rather than on the composer, as its
    menu's popup, which is drawn outside it, has a copy of one. */
 :root {
-  --composer-button: 1.875rem;
+  --composer-button: 2.125rem;
 }
 @media (max-width: 767px) {
   :root {
-    --composer-button: 2.25rem;
+    --composer-button: 2.375rem;
   }
 }
 

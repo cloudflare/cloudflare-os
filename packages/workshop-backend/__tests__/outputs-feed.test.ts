@@ -84,6 +84,28 @@ it("pushes an output added or renamed in a workspace to a subscribed user", asyn
   expect(updates.updates.slice(before)).toEqual([[workspaceId, [expect.objectContaining({workspaceTitle: "Renamed"})]]]);
 });
 
+it("pushes a gadget's look, once a client sets it, to a subscribed user", async () => {
+  const {user, workspace, workspaceId} = await setup();
+  const updates = new OutputUpdates();
+  using callback = new RpcStub(updates);
+  using _subscription = await user.subscribeToOutputs(callback);
+  await withImpl(workspace, impl => putGadget(impl, 10, "Budget"));
+  await vi.waitFor(() => expect(updates.updates.at(-1)).toMatchObject([workspaceId, [{workpieceId: 10, title: "Budget"}]]));
+
+  const look = {icon: "wallet", color: "green"} as const;
+  const ownerId = user.id.toString(), profileId = (await user.whoami()).id;
+  await runInDurableObject(env.TEST_OVERSEER.get(workspace.id), async (instance: OverseerDurableObject) => {
+    instance.impl.ensureAmbientCapsules = async () => {};
+    using notifyClosed = new NativeRpcStub<() => void>(() => {});
+    using client = await instance.open(ownerId, profileId, notifyClosed);
+    using gadget = await client.getGadget(10);
+    // Only what a look is made of is kept, whatever else a client sends with it.
+    await gadget.setLook({...look, extra: new Map()} as typeof look);
+  });
+  await vi.waitFor(() => expect(updates.updates.at(-1)).toMatchObject([workspaceId, [{workpieceId: 10, title: "Budget", look}]]));
+  expect((await user.listOutputs()).outputs[0]?.look).toEqual(look);
+});
+
 it("drops a shared workspace's outputs when access is revoked", async () => {
   const {user: owner, workspaceId} = await setup();
   const reader = await newUser("Reader");

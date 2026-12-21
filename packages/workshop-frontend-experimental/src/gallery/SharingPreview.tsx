@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useCallback, useRef, useState, type ReactNode } from 'react'
 import type {
   AffectedCollaborator,
   AiChatAuthorInfo,
@@ -9,6 +9,7 @@ import type {
   ObserverBindingPathStep,
   ShareLinkInfo,
   UserDirectoryRecord,
+  WorkpiecesSubscriber,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
 import { ADMIN_CONNECTION_ID } from '@gadgets/workshop-shared/api'
@@ -18,6 +19,7 @@ import { ConfirmAccessForm, type ConfirmAccessIssue, type ConfirmAccessRow } fro
 import { InviteField } from '@/blocks/InviteField'
 import { ProtectedResourceList, type ProtectedResourceEntry } from '@/blocks/ProtectedResourceList'
 import { RemovalDialog, type RemovalDialogProps } from '@/blocks/RemovalDialog'
+import { RemoveResourceDialog, type AffectedChat } from '@/blocks/RemoveResourceDialog'
 import { ApiContext, type ApiSession } from '@/rpc/ApiContext'
 import type { SharingOverseer } from '@/workspaces/SharingSession'
 import { ShareWorkspaceDialog } from '@/workspaces/ShareWorkspaceDialog'
@@ -97,9 +99,11 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
     people
       .filter(({ profile, addedBy }) => profile.id === id || (addedBy.length > 0 && addedBy.every((edge) => edge.type === 'user' && edge.sharer === id)))
       .map(({ profile, addedBy, access }) => ({ profile, addedBy, oldAccess: access, newAccess: null }))
+  // The chat in the way of removing Gmail, until it is deleted from there.
+  let triage = true
   const linkFor = (grant: CollaboratorGrant): ShareLinkInfo =>
     ({ linkId: 'link', created: new Date(), createdBy: viewer, default: true, ...(grant === 'workspace' ? {} : { role: 'use' as const, gadgetId: grant.gadgetId, mode: grant.mode }) })
-  const overseer = {
+  const sharing = {
     getMetadata: () => later(() => {
       if (failing) throw new Error('The workspace couldn’t be reached.')
       return meta
@@ -107,13 +111,13 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
     listCollaborators: () => later(() => structuredClone(people)),
     // A gadget's say how each is reached, as the server's do for one shared to use.
     listObserverRequirements: (grant: CollaboratorGrant) => later(() => (grant === 'workspace' ? requirements : requirements.map((need) => ({ ...need, paths: REACHED[need.gatekeeperId] ?? [[]] })))),
+    preflightShare: () => later(() => ({ connections: [] })),
     getGatekeeperById: (id: number) => ({
       getId: () => later(() => id),
-      listChatsUsing: () => later(() => (id === 2 ? [{ id: 101, title: 'Weekly inbox triage', created: new Date(0), updated: new Date(0) }] : [])),
+      listChatsUsing: () => later(() => (id === 2 && triage ? [{ id: 101, title: 'Weekly inbox triage', created: new Date(0), updated: new Date(0) }] : [])),
       remove: () => later(() => { requirements = requirements.filter((need) => need.gatekeeperId !== id) }),
       [Symbol.dispose]: () => {},
     }),
-    deleteChat: () => later(() => {}),
     addCollaborator: (username: string, grant: CollaboratorGrant) => later(() => {
       const found = DIRECTORY.find(({ id }) => id === username.trim().toLowerCase())
       if (!found) return null
@@ -143,9 +147,29 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
       own = linkFor(grant)
       return { key: 'preview-key', linkId: 'link', affected: [] }
     }),
+    // Lists the checklist, whose link id its link names it by.
+    subscribeToWorkpieces: (subscriber: WorkpiecesSubscriber) => later(() => {
+      void subscriber.entry({ ...CHECKLIST, urlId: '7c0ffee07C0FFEE07c0ffe', type: 'gadget' })
+      void subscriber.ready()
+      return { [Symbol.dispose]: () => {} }
+    }),
     onRpcBroken: () => {},
     [Symbol.dispose]: () => {},
   } satisfies SharingOverseer
+  const overseer = {
+    ...sharing,
+    // What deleting that chat takes with it (`readChatDeletion`): a change nobody kept.
+    getChatMetadata: (id: number) => later(() => (id === 101 && triage
+      ? { id, title: 'Weekly inbox triage', started: new Date(0), lastActive: new Date(0), mode: 'review', proposedChangeWorkpieces: [7] }
+      : null)),
+    subscribeToWorkpieces: (subscriber: { entry(summary: object): void; ready(): void }) => later(() => {
+      subscriber.entry({ id: 7, type: 'gadget', title: 'Inbox digest' })
+      subscriber.ready()
+      return { [Symbol.dispose]: () => {}, onRpcBroken: () => {} }
+    }),
+    listAgentSpawners: () => later(() => []),
+    deleteChat: () => later(() => { triage = false }),
+  }
   const api = {
     openWorkspace: () => overseer,
     listGatekeeperVendors: () => later(() => [
@@ -331,6 +355,65 @@ const RemovalPreview = () => {
   )
 }
 
+const RESOURCE_REMOVALS: Record<string, { label: string; chats?: AffectedChat[]; unknown?: boolean; failing?: boolean }> = {
+  none: { label: 'No chat read from it', chats: [] },
+  one: { label: 'One chat read from it', chats: [{ id: 1, title: 'Adding Cloudflare-OS GitHub Repository' }] },
+  several: {
+    label: 'Several chats read from it',
+    chats: [
+      { id: 1, title: 'Adding Cloudflare-OS GitHub Repository' },
+      { id: 2, title: 'Triage open issues for the release' },
+      { id: 3, title: '' },
+    ],
+  },
+  unknown: { label: 'Couldn’t check', unknown: true },
+  failing: { label: 'Removing fails', chats: [], failing: true },
+}
+
+const ResourceRemovalPreview = () => {
+  const { report, say } = useReport()
+  const [shown, setShown] = useState<string>()
+  const props = shown ? RESOURCE_REMOVALS[shown] : undefined
+  // The chats deleted from the dialog, which the check again leaves out.
+  const deleted = useRef(new Set<number>())
+  // Stable while one is shown: the dialog checks the chats again whenever this changes.
+  const loadChats = useCallback(() => later(() => {
+    if (props?.unknown) throw new Error('The workspace couldn’t be reached.')
+    return (props?.chats ?? []).filter(({ id }) => !deleted.current.has(id))
+  }), [props])
+  const loadChatLosses = useCallback((chat: AffectedChat) => later(() => (
+    chat.id === 1
+      ? { newGadgets: [], unkept: ['Release notes'], workingCopies: ['cloudflare-os'], pendingActions: 0, agentWorking: false }
+      : { newGadgets: [], unkept: [], workingCopies: [], pendingActions: 0, agentWorking: false }
+  )), [])
+  return (
+    <Section title="RemoveResourceDialog (removes a protected resource only once no chat has read from it; where some have, lists them to be deleted first, each asked about in its place, and turns to the removal once none is left, as chats are never deleted along with it)">
+      {Object.entries(RESOURCE_REMOVALS).map(([key, { label }]) => (
+        <Button key={key} onClick={() => { deleted.current.clear(); setShown(key) }}>{label}</Button>
+      ))}
+      <p role="status" className="w-full text-sm text-kumo-subtle">{report}</p>
+      {props && (
+        <RemoveResourceDialog
+          open
+          onOpenChange={(open) => { if (!open) setShown(undefined) }}
+          title="cloudflare/cloudflare-os"
+          loadChats={loadChats}
+          loadChatLosses={loadChatLosses}
+          onDeleteChat={(chat) => later(() => {
+            deleted.current.add(chat.id)
+            say(`deleted chat ${chat.id}`)
+          })}
+          onConfirm={() => later(() => {
+            if (props.failing) throw new Error('The connection is busy: try again.')
+            say('removed cloudflare/cloudflare-os')
+            setShown(undefined)
+          })}
+        />
+      )}
+    </Section>
+  )
+}
+
 const GOOGLE = { id: 'google', name: 'Google', color: '#e8f0fe' }
 const GITLAB = { id: 'gitlab', name: 'GitLab', color: '#fc6d26' }
 const SLACK = { id: 'slack', name: 'Slack', color: '#4a154b' }
@@ -473,5 +556,6 @@ export const SharingPreview = () => (
     <RowsPreview />
     <InvitePreview />
     <RemovalPreview />
+    <ResourceRemovalPreview />
   </>
 )

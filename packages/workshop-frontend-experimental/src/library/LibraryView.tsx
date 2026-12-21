@@ -17,6 +17,7 @@ import { ViewModeToggle } from '@/components/ViewModeToggle'
 import { resultKeys } from '@/hooks/resultKeys'
 import { GroupedList } from '@/components/GroupedList'
 import { AUTOMATION_EXAMPLES } from '@/automations/startDrafts'
+import type { GadgetLook } from '@/prefs/preferenceFields'
 import type { WorkspaceLooksById } from '@/workspaces/useWorkspaceLooks'
 import { APP, outputDetail, outputKey, outputSearchText, outputTitle, outputWorkspace, type LibraryOrder } from './libraryList'
 import { needingYou } from './libraryRecent'
@@ -76,6 +77,8 @@ export type LibraryViewProps = {
   onExplore: () => void
   /** How each workspace is drawn, by its id, for a card to show the one it is in. */
   looks?: WorkspaceLooksById
+  /** How an output's own icon is drawn, where the gadget says (`useGadgetLooks`). */
+  gadgetLook?: (output: OutputSummary) => GadgetLook | undefined
   /** The user, whose picture a card of their own has, as one shared with them has its owner's. */
   me?: { name: string; avatarUrl?: string }
   /**
@@ -104,7 +107,7 @@ export type LibraryViewProps = {
  * stay one click away.
  */
 export const LibraryView = ({
-  tab, onTabChange, library, catchingUp, list, formats, stars, onStarredChange, onOpenOutput, outputHref, onOpenWorkspace, workspaceHref, onNew, onExplore, looks, me,
+  tab, onTabChange, library, catchingUp, list, formats, stars, onStarredChange, onOpenOutput, outputHref, onOpenWorkspace, workspaceHref, onNew, onExplore, looks, gadgetLook, me,
   actionsOf, waitingOf, sidebarOf, problem, automations, searchValue, onSearchChange,
 }: LibraryViewProps) => {
   const narrow = useNarrowScreen()
@@ -269,6 +272,7 @@ export const LibraryView = ({
   const propsOf = (output: OutputSummary) => ({
     title: outputTitle(output),
     icon: output.output?.icon,
+    look: gadgetLook?.(output),
     starred: starredKeys.has(outputKey(output)),
     onStarredChange: (on: boolean) => onStarredChange(output, on),
     href: outputHref?.(output),
@@ -276,7 +280,7 @@ export const LibraryView = ({
     more: actionsOf?.(output),
     waiting: waitingOf?.(output),
     sidebar: sidebarOf?.(output),
-    pin: appPinSource({ workspaceId: output.workspaceId, workpieceId: output.workpieceId, title: outputTitle(output), icon: output.output?.icon }),
+    pin: appPinSource({ workspaceId: output.workspaceId, workpieceId: output.workpieceId, title: outputTitle(output), icon: output.output?.icon, look: gadgetLook?.(output) }),
   })
 
   // Empty checks per tab and across the whole library.

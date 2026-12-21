@@ -1,4 +1,5 @@
-import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, AiChatMessage, AiChatAuthorInfo, AiToolCall, AiChatMessageBody, AiChatStreamEvent, AlwaysAvailableResource, BlueprintBinding, BlueprintMerge, BlueprintOutput, ChatGadgetPinRecord, MainlineMergeGadget, WorkpieceId, type AiModelConfig, isTextLikeAttachmentMimeType, validateBindingName } from '@gadgets/workshop-shared/api';
+import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, AiChatMessage, AiChatAuthorInfo, AiToolCall, AiChatMessageBody, AiChatStreamEvent, AlwaysAvailableResource, BlueprintBinding, BlueprintMerge, BlueprintOutput, ChatGadgetPinRecord, GadgetLook, MainlineMergeGadget, WorkpieceId, type AiModelConfig, isTextLikeAttachmentMimeType, validateBindingName } from '@gadgets/workshop-shared/api';
+import { GADGET_ICONS } from '@gadgets/workshop-shared/icons';
 import { applyCodeChange, codeChangeSerializedSize, isGitlinkRef, MAX_CODE_CHANGE_SIZE, replaceSpanChange, validateCodeChangeSchema,
   validateCodeChangeContent, type FileContent, type CodeContent, type CodeChange,
   type FileChange } from '@gadgets/workshop-shared/code-change';
@@ -512,10 +513,12 @@ export interface AgentHooks {
    * Throws if the binding name is invalid or already claimed by another gadget (including one
    * still pending in another chat). Returns the id and the (trimmed) title as created.
    * `blueprint` is the blueprint being instantiated, if any, and `output` the format it declares
-   * (see fetchBlueprint). A gadget created from none is recorded as made from scratch.
+   * (see fetchBlueprint). A gadget created from none is recorded as made from scratch. `look` is
+   * how to draw the gadget's icon, if the agent says (GadgetSummary.look).
    */
   createGadget(title: string, bindingName: string, chatId: number,
-               blueprint?: {output?: BlueprintOutput}): {id: WorkpieceId, title: string};
+               blueprint?: {output?: BlueprintOutput}, look?: GadgetLook)
+      : {id: WorkpieceId, title: string};
 
   /**
    * Create a new worktree workpiece, empty when commitId is omitted, otherwise rooted at the
@@ -1470,7 +1473,7 @@ A PNG, JPEG or WebP image is shown to you as the image itself; read it without \
 let CREATE_GADGET_TOOL_DESCRIPTION = `
 Create a new Gadget in this workspace. The new gadget immediately becomes available in your \`env\` under the \`bindingName\` you choose, which is also how you refer to it in other tools (the \`workpiece\` parameter of the file tools, etc.).
 
-Use this when the user's request or established context clearly calls for a new application or saved output. An empty workspace or a one-off task does not require a gadget. Always choose a short, descriptive title — the user will see it.
+Use this when the user's request or established context clearly calls for a new application or saved output. An empty workspace or a one-off task does not require a gadget. Always choose a short, descriptive title — the user will see it — and the \`icon\` that best pictures what the gadget is, which the user can change later. It is drawn instead of the picture a blueprint's format would give (a document, a spreadsheet), so leave it out to keep that one.
 
 By default the new gadget is empty. Pass \`blueprintId\` (discovered with the \`listBlueprints\` tool, or given by the user) to instead start the gadget from a blueprint's code; the result then also describes the bindings the blueprint expects you to wire up.
 `.trim();
@@ -4195,8 +4198,11 @@ async function runAgentPass(
               "If given, initialize the new gadget from this blueprint's code instead of empty. " +
               "Use the listBlueprints tool to discover available blueprint IDs.",
         })),
+        icon: Type.Optional(Type.Enum([...GADGET_ICONS], {
+          description: "The picture the gadget's icon is drawn as: the closest to what it is.",
+        })),
       }),
-      execute: async (toolCallId, {title, bindingName, blueprintId}) => {
+      execute: async (toolCallId, {title, bindingName, blueprintId, icon}) => {
         try {
           validateBindingName(bindingName);
           if (isNameInScope(bindingName)) {
@@ -4224,7 +4230,7 @@ async function runAgentPass(
             emitStreamEvent({type: "toolCallOutputFormat", toolCallId, output: blueprint.output});
           }
 
-          let created = hooks.createGadget(title, bindingName, chatId, blueprint);
+          let created = hooks.createGadget(title, bindingName, chatId, blueprint, icon && {icon});
           pendingCreatedGadgets.push({gadgetId: created.id, title: created.title, bindingName});
           chatBindings.set(bindingName, {type: "workpiece", id: created.id});
 

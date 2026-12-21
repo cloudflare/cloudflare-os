@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { RpcPromise, RpcStub } from "capnweb";
 import type { GatekeeperClient, Overseer, WorkpieceId } from "@gadgets/workshop-shared/api";
 import type { ResourceDescription } from "@gadgets/workshop-shared/gatekeeper";
+import { preflightConnectNotice } from "@gadgets/workshop-shared/connect-preflight";
 import { normalizeResourceUrl } from "../../../resourceMatching";
 import {
   isCuredByReplacementSession,
@@ -79,6 +80,12 @@ const PROMPT_CHANGED_MESSAGE = "The prompt changed before the resource could be 
 const WAIT_FOR_PENDING_MESSAGE = "Please wait for the resource connection to finish";
 
 type UseComposerResourcesOptions = {
+  /**
+   * Who is connecting, for the attach modal's warning of what connecting a pasted URL would lock
+   * down: a URL with one is not connected directly, and is offered in the attach modal, which
+   * shows it again. Without it, pasted URLs are not checked.
+   */
+  viewerId?: string;
   /** Creates a pasted URL's connection; see newCapsuleGatekeeper(). */
   createCapsuleGatekeeper: (
     accountId: number,
@@ -189,6 +196,7 @@ type PendingCapsule = {
 };
 
 export const useComposerResources = ({
+  viewerId,
   createCapsuleGatekeeper,
   getOverseer,
   deferToReplacementSession = false,
@@ -428,6 +436,15 @@ export const useComposerResources = ({
     const session = getOverseerRef.current;
     setIsCreatingResource(true);
     try {
+      // Advice only, as in the attach modal: a check that fails says nothing.
+      const notice = viewerId === undefined ? undefined : await preflightConnectNotice(
+        await getOverseerRef.current(), { resource: { accountId: resolution.accountId, resourceUrl: url } }, viewerId,
+      ).catch(() => undefined);
+      if (operationRef.current !== operation) return;
+      if (notice) {
+        onError(notice.title, notice.description, configure);
+        return;
+      }
       const created = await createCapsuleGatekeeper(resolution.accountId, url);
       if (!created) {
         if (operationRef.current !== operation) return;

@@ -41,6 +41,8 @@ export default defineGadgetsWorker({
     // are reached via ctx.exports and need no explicit durable_objects binding.
     BLUEPRINTS: bindings.kv(),
     AVATARS: bindings.kv(),
+    // Where each url id leads: the workspace it names, or whose gadget it names (url-ids-kv.ts).
+    URL_IDS: bindings.kv(),
     BLUEPRINT_CONTENT: bindings.r2({ name: "gadgets-blueprint-content" }),
     // The images of feedback reports (feedback-reports.ts), and nothing else.
     FEEDBACK_IMAGES: bindings.r2({ name: "gadgets-feedback-images" }),
@@ -70,7 +72,9 @@ export default defineGadgetsWorker({
 
 export const wrangler = {
   build: { command: "pnpm run build:worker", watch_dir: "src" },
-  kvPreviewIds: { BLUEPRINTS: "gadgets-blueprint-metadata", AVATARS: "gadgets-avatars" },
+  kvPreviewIds: {
+    BLUEPRINTS: "gadgets-blueprint-metadata", AVATARS: "gadgets-avatars", URL_IDS: "gadgets-url-ids",
+  },
 } satisfies WranglerExtras;
 
 export const migrations: DurableObjectMigration[] = [

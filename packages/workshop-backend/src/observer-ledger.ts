@@ -28,6 +28,7 @@ import {
   observerRequirementSubresource, observerVerifierSource, type GatekeeperCaller,
   type GatekeeperRecord, type ObserverContext, type ObserverRecord, type OverseerStorage,
 } from "./storage-schema/overseer-storage";
+import { retryOnDoReset } from "./do-retry";
 import { accessIncludesLiveGadget, type SharingManager } from "./sharing";
 import type { UserDurableObject } from "./user";
 import type { WorkshopLogger } from "./observability";
@@ -144,10 +145,17 @@ export interface ObserverLedgerHost {
 
   /**
    * The collaborators holding a live session, by profile id: a client interface, a capability
-   * minted into one, or an admission in flight.
+   * minted into one, or an admission in flight. Each maps to what their sessions can open.
    */
-  liveCollaborators(): string[];
+  liveCollaborators(): Map<string, LiveSessionScope>;
 }
+
+/**
+ * What a collaborator's live sessions can open: "all" if one is a "build" session or a "use"
+ * collaborator's workspace shell, which can get any gadget their access includes; else the
+ * gadgets their "use" sessions hold.
+ */
+export type LiveSessionScope = "all" | WorkpieceId[];
 
 /** Props of a KernelObserverVerifier. */
 export type KernelObserverVerifierProps = {
@@ -288,11 +296,13 @@ export class ObserverLedger {
       let denied: string[];
       try {
         // Looked up for every observer even when one would do: a disconnected account is refused.
+        // The lookup only reads, so one a deploy cut off is made once more, through a fresh stub.
         let observers = await Promise.all(audience.map(async observer => {
-          let user = this.host.wrapUserDo(
-              this.host.users.get(this.host.users.idFromName(observer.profileId)));
-          let verifier = await this.verifierFor(
-              connection, user, observer.profileId, observer.accountId);
+          let verifier = await retryOnDoReset(() => this.verifierFor(connection,
+              this.host.wrapUserDo(
+                  this.host.users.get(this.host.users.idFromName(observer.profileId))),
+              observer.profileId, observer.accountId),
+              this.host.logger.with({gatekeeperId, observerId: observer.observerId}));
           return {id: observer.observerId, verifier};
         }));
         denied = await this.#deniedObservers(connection, observers, subresources);
@@ -334,13 +344,14 @@ export class ObserverLedger {
   }
 
   // Everyone who can see what `context` reads right now, counting only collaborators who hold a
-  // live session, whatever their role: "build" collaborators for any read, anyone with access for
-  // a workspace read (which every chat and gadget includes), and for a gadget's read, those whose
-  // access includes a gadget that reaches it -- whether or not they have opened that gadget. One
-  // without a session is checked against every requirement this read records when they next open,
-  // so an offline collaborator's lapsed account cannot block the read; what can reach them before
-  // then is listed under Known limitations in docs/observers.md. An admission counts as a session
-  // from before it verifies, so a read either checks it or commits before it rescopes.
+  // live session, whatever their role (see LiveSessionScope): a "build" collaborator whose
+  // sessions can open everything sees any read; anyone else, a workspace read (which every chat
+  // and gadget includes) if they can open a live gadget, and a gadget's read if they can open a
+  // gadget that reaches it. One without a session is checked against every requirement this read
+  // records when they next open, so an offline collaborator's lapsed account cannot block the
+  // read; what can reach them before then is listed under Known limitations in
+  // docs/observers.md. An admission counts as a session from before it verifies, so a read either
+  // checks it or commits before it rescopes.
   //
   // Observers without a choice for this connection have had no session holding anything whose
   // verification scope it entered since (every widening restarts the sessions holding what
@@ -351,25 +362,29 @@ export class ObserverLedger {
   #audience(sharing: SharingManager, context: ObserverContext,
             gatekeeperId: WorkpieceId): ObservationRecipient[] {
     let live = this.host.liveCollaborators();
-    if (live.length === 0) return [];
+    if (live.size === 0) return [];
     let effective = sharing.computeEffectiveAccess();
     // Who can read a gadget's state is needed only for a "use" observer of a gadget's read, and
     // finding out walks every gadget's reach, so it is resolved at most once, on demand.
     let readers: WorkpieceId[] | undefined;
     let audience: ObservationRecipient[] = [];
-    for (let profileId of live) {
+    for (let [profileId, held] of live) {
       let access = effective.get(profileId);
       let observer = this.#storage.observers.get(profileId);
       let accountId = observer?.accountChoices[gatekeeperId]?.accountId;
       if (access === undefined || observer === undefined || accountId === undefined) continue;
-      if (access.role !== "build") {
-        // A collaborator with only snapshots opens nothing that sees new reads of any context.
-        if (!access.gadgetIds.some(gadgetId => accessIncludesLiveGadget(access, gadgetId))) continue;
-        if (context.type !== "workspace") {
-          if (context.type === "chat") continue;
-          readers ??= this.host.gadgetsReaching(context.gadgetId);
-          if (!readers.some(gadgetId => accessIncludesLiveGadget(access, gadgetId))) continue;
-        }
+      // The gadgets their sessions can open; null = everything.
+      let scope = typeof held !== "string" ? held
+          : access.role === "build" ? null : access.gadgetIds;
+      if (scope !== null) {
+        if (context.type === "chat") continue;
+        // A snapshot sees no read. A gadget's read reaches whoever opens a gadget reaching it,
+        // which also means they open a live one, as a workspace read asks.
+        let reached = context.type === "workspace"
+            ? scope.some(gadgetId => accessIncludesLiveGadget(access, gadgetId))
+            : (readers ??= this.host.gadgetsReaching(context.gadgetId)).some(gadgetId =>
+                scope.includes(gadgetId) && accessIncludesLiveGadget(access, gadgetId));
+        if (!reached) continue;
       }
       let {observerId} = observer;
       audience.push({
@@ -530,15 +545,27 @@ export class ObserverLedger {
   // Asks the connection's verifyObserverAccess() about `subresources` for `observers`, one call at
   // a time, each carrying at most CHECK_OBSERVER_BATCH_SIZE observers and MAX_SUBRESOURCES IDs.
   // Returns the IDs of the observers denied by the first call that denies anyone. Throws if the
-  // gatekeeper fails to answer or answers malformed.
+  // gatekeeper fails to answer or answers malformed. The check only reads, so a call whose
+  // connection was lost (the facet reset by a deploy, say) is made once more, on a fresh facet that
+  // the remaining calls then use.
   async #deniedObservers(connection: GatekeeperRecord, observers: ObserverVerifier[],
                          subresources: string[]): Promise<string[]> {
+    let log = this.host.logger.with({gatekeeperId: connection.id});
     let facet = await this.host.getGatekeeperFacet(connection.id) as VerifyingGatekeeper;
     for (let i = 0; i < subresources.length; i += MAX_SUBRESOURCES) {
       let batch = subresources.slice(i, i + MAX_SUBRESOURCES);
       for (let j = 0; j < observers.length; j += CHECK_OBSERVER_BATCH_SIZE) {
-        let denied = await askGatekeeper(
-            facet, observers.slice(j, j + CHECK_OBSERVER_BATCH_SIZE), batch);
+        let asked = observers.slice(j, j + CHECK_OBSERVER_BATCH_SIZE);
+        let attempts = 0;
+        let denied = await retryOnDoReset(async () => {
+          if (attempts++ > 0) {
+            facet = await this.host.getGatekeeperFacet(connection.id) as VerifyingGatekeeper;
+          }
+          return askGatekeeper(facet, asked, batch);
+        }, log, {
+          message: "recovered from a lost connection to check observer access",
+          event: "gatekeeper.observer.verify_access.recovered",
+        });
         if (denied.length > 0) return denied;
       }
     }

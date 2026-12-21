@@ -34,6 +34,10 @@
     {
       "binding": "AVATARS",
       "preview_id": "gadgets-avatars"
+    },
+    {
+      "binding": "URL_IDS",
+      "preview_id": "gadgets-url-ids"
     }
   ],
   "r2_buckets": [

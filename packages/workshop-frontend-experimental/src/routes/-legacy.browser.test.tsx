@@ -14,11 +14,29 @@ const opened = async (href: string) => {
 const taken = async (href: string) => (await opened(href)).state.matches.at(-1)!.search
 
 describe('old addresses', () => {
-  it('takes a classic gadget share link to the gadget with its key', async () => {
+  it('takes a classic workspace share link to the gadget with its key', async () => {
     const router = await opened('/workspace/abc?w=3#share=k3y')
     const { pathname, search, hash } = router.state.location
     expect({ pathname, search, hash }).toEqual({ pathname: '/workspace/abc', search: { open: '3' }, hash: 'share=k3y' })
     expect(router.history.location.hash).toBe('#share=k3y')
+  })
+
+  it('opens a link to one gadget alone where it is, its link page, with its key and its spot', async () => {
+    const urlId = '0123456789abcdefABCDEF'
+    const router = await opened(`/gadget/${urlId}?at=cell%2FB7#share=k3y`)
+    const { pathname, search, hash } = router.state.location
+    expect({ pathname, search, hash }).toEqual({ pathname: `/gadget/${urlId}`, search: { at: 'cell/B7' }, hash: 'share=k3y' })
+    expect(router.state.matches.at(-1)!.routeId).toBe('/_app/gadget/$urlId')
+    expect(router.history.location.hash).toBe('#share=k3y')
+  })
+
+  it('takes a workspace from its oldest address, which is no link page, with what it showed and its key', async () => {
+    const workspaceId = 'a'.repeat(64)
+    const router = await opened(`/gadget/${workspaceId}?w=3#share=k3y`)
+    const { pathname, search, hash } = router.state.location
+    expect({ pathname, search, hash }).toEqual({ pathname: `/workspace/${workspaceId}`, search: { open: '3' }, hash: 'share=k3y' })
+    expect(router.state.matches.at(-1)!.routeId).toBe('/_app/workspace/$workspaceId/')
+    expect(router.state.matches.at(-1)!.params).toMatchObject({ workspaceId })
   })
 
   it('shows a template’s shared link outside the signed-in app', async () => {

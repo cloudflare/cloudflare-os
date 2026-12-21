@@ -1,5 +1,5 @@
 import {
-  Folder02Icon, LinkSquare02Icon, Notification01Icon, NotificationOff01Icon, PinIcon,
+  Folder02Icon, LinkSquare02Icon, Notification01Icon, NotificationOff01Icon, PaintBoardIcon, PinIcon,
   PinOffIcon, PlusSignIcon, Tick02Icon, ViewOffSlashIcon,
 } from '@/components/icons'
 import { DropdownMenu } from '@gadgets/ui'
@@ -22,7 +22,9 @@ export type SidebarActions = {
   /** Takes a chat out of the sidebar, until it needs the viewer again. */
   onHideChat?: (chat: SidebarChat) => void
   /** Pins an app, by its `appPinKey`, at a place among everything pinned (`at`, else first), or unpins it. */
-  onPinApp?: (app: Pick<PinnedApp, 'id' | 'title' | 'icon'>, pinned: boolean, at?: number) => void
+  onPinApp?: (app: Pick<PinnedApp, 'id' | 'title' | 'icon' | 'look'>, pinned: boolean, at?: number) => void
+  /** Goes to where an app's icon is changed, its settings: only for one the user can change the settings of. */
+  changeAppIcon?: (app: Pick<PinnedApp, 'id' | 'title'>) => (() => void) | undefined
 }
 
 /** An app pinned to the sidebar, as its menu says it. */
@@ -92,14 +94,18 @@ export const ChatMenuItems = ({ chat, actions }: { chat: SidebarChat; actions: S
   )
 }
 
-/** What a pinned app's menu in the sidebar has: opening it elsewhere, and unpinning it. */
-export const AppMenuItems = ({ app, actions }: { app: MenuApp; actions: SidebarActions }) => (
-  <>
-    {app.href && <DropdownMenu.Item icon={LinkSquare02Icon} onSelect={() => openInNewTab(app.href!)}>Open in new tab</DropdownMenu.Item>}
-    {app.href && actions.onPinApp && <DropdownMenu.Separator />}
-    {actions.onPinApp && <DropdownMenu.Item icon={PinOffIcon} onSelect={() => actions.onPinApp?.(app, false)}>Unpin from sidebar</DropdownMenu.Item>}
-  </>
-)
+/** What a pinned app's menu in the sidebar has: opening it elsewhere, changing its icon, and unpinning it. */
+export const AppMenuItems = ({ app, actions }: { app: MenuApp; actions: SidebarActions }) => {
+  const changeIcon = actions.changeAppIcon?.(app)
+  return (
+    <>
+      {app.href && <DropdownMenu.Item icon={LinkSquare02Icon} onSelect={() => openInNewTab(app.href!)}>Open in new tab</DropdownMenu.Item>}
+      {changeIcon && <DropdownMenu.Item icon={PaintBoardIcon} onSelect={changeIcon}>Change icon</DropdownMenu.Item>}
+      {(app.href || changeIcon) && actions.onPinApp && <DropdownMenu.Separator />}
+      {actions.onPinApp && <DropdownMenu.Item icon={PinOffIcon} onSelect={() => actions.onPinApp?.(app, false)}>Unpin from sidebar</DropdownMenu.Item>}
+    </>
+  )
+}
 
 /**
  * What a workspace's menu in the sidebar has: opening it elsewhere, a new chat in it, marking it

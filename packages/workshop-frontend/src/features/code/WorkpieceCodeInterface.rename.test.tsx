@@ -77,7 +77,7 @@ afterEach(() => {
 })
 
 const render = async () => {
-  const summary: GadgetSummary = { id: 4, type: 'gadget', title: 'Files', commitId: head }
+  const summary: GadgetSummary = { id: 4, urlId: 'url-4', type: 'gadget', title: 'Files', commitId: head }
   const chatChanges: ChatCodeChanges = { chatId: 1, rowsThrough: 0, codeBase: {
     pins: [{ gadgetId: 4, baseCommit: head, mergedCommit: head }], generation: 0, revision: 0,
   } }

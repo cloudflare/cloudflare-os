@@ -163,9 +163,9 @@ const DictatingComposer = ({ onSend }: { onSend: (text: string) => void }) => {
 // What a gadget beside the composer could say its viewer is looking at.
 const IN_VIEW: { says: string; focus?: Omit<DraftFocus, 'offer'> }[] = [
   { says: 'The gadget', focus: { gadgetId: 7, title: 'Budget' } },
-  { says: 'A cell', focus: { gadgetId: 7, title: 'Budget', spot: { anchor: 'sheet/q3/cell/B7', label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331\nLast quarter: 1,872,004' } } },
-  { says: 'Another cell', focus: { gadgetId: 7, title: 'Budget', spot: { anchor: 'sheet/q3/cell/C1', label: 'Q3 › cell C1', context: 'Headcount: 42' } } },
-  { says: 'A long way in', focus: { gadgetId: 9, title: 'Quarterly platform review for the leadership offsite', spot: { anchor: 'section/4/p/2', label: 'Section 4 › Hiring plan for the fourth quarter › second paragraph' } } },
+  { says: 'A cell', focus: { gadgetId: 7, title: 'Budget', look: { icon: 'wallet', color: 'green' }, spot: { anchor: 'sheet/q3/cell/B7', label: 'Q3 › cell B7', context: 'Net revenue: 1,204,331\nLast quarter: 1,872,004' } } },
+  { says: 'Another cell', focus: { gadgetId: 7, title: 'Budget', look: { icon: 'wallet', color: 'green' }, spot: { anchor: 'sheet/q3/cell/C1', label: 'Q3 › cell C1', context: 'Headcount: 42' } } },
+  { says: 'A long way in', focus: { gadgetId: 9, title: 'Quarterly platform review for the leadership offsite', look: { icon: 'document' }, spot: { anchor: 'section/4/p/2', label: 'Section 4 › Hiring plan for the fourth quarter › second paragraph' } } },
   { says: 'Nothing beside it' },
 ]
 
