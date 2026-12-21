@@ -14727,6 +14727,10 @@ class OverseerImpl implements AgentHooks {
     }
     let grant = this.storage.ownerAdminGrant.get();
     let endedGrant = grant && isAdminGrantLive(grant) ? {...grant, revokedAt: new Date()} : undefined;
+    // The grant whose end its report is owed under this owner: the one ended now, or one its
+    // owner ended already, whose end the report may not have (see deliverGrantEnd()).
+    let owedEnd = endedGrant ??
+        (grant?.revokedAt && Date.now() < grant.expiresAt.getTime() ? grant : undefined);
     // What removing a connection does that a rollback could not undo, held until the commit.
     let effects: (() => void)[] = this.#heldEffects = [];
     try {
@@ -14739,8 +14743,8 @@ class OverseerImpl implements AgentHooks {
           this.storage.legacySpawnerUserId.put(previousUserId);
         }
         // The report it was given with is owed its end (see deliverGrantEnd()).
-        if (endedGrant?.reportId !== undefined) {
-          this.storage.owedGrantEnds.put({id: endedGrant.id, owner: from.id, grant: endedGrant});
+        if (owedEnd?.reportId !== undefined) {
+          this.storage.owedGrantEnds.put({id: owedEnd.id, owner: from.id, grant: owedEnd});
         }
         // The directory takes a new owner only with a newer revision.
         this.storage.titleRev.put(Math.max(this.storage.titleRev.get() + 1, Date.now()));
@@ -14783,7 +14787,7 @@ class OverseerImpl implements AgentHooks {
       }
     }
     // Now, and from the alarm until the store has it.
-    if (endedGrant?.reportId !== undefined) this.#armAlarmSoon();
+    if (owedEnd?.reportId !== undefined) this.#armAlarmSoon();
     this.ctx.waitUntil(this.deliverGrantEnd().catch((error: unknown) => this.logger.warn(
         "failed to update a feedback report's copy of its grant",
         {event: "feedback.report.grant.sync.failed", error})));

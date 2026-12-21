@@ -988,6 +988,28 @@ describe("a grant given with a feedback report", () => {
     expect([...ws.impl.storage.owedGrantEnds.list()]).toStrictEqual([]);
   }));
 
+  it("is owed, under the owner who gave it, an end that owner gave before the workspace changed hands",
+      () => withWorkspace(async ws => {
+    let store = reportStore(ws);
+    let reportId = await store.file();
+    let grant = await asOwner(ws, client => client.grantAdminAccess({ reportId }));
+    // The owner ends it while the store cannot be reached, so the report still shows it live.
+    store.fail.noteGrant = 1;
+    await asOwner(ws, client => client.revokeAdminAccess());
+    let revokedAt = ownGrant(ws)!.revokedAt;
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    ws.impl.storage.pendingTransfer.put({
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: true,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
+    await vi.waitFor(async () => expect(await store.shown(reportId)).toStrictEqual({
+      id: grant.id, scope: "workspace", expiresAt: grant.expiresAt, endedAt: revokedAt,
+    }));
+    expect([...ws.impl.storage.owedGrantEnds.list()]).toStrictEqual([]);
+  }));
+
   it("is owed the end a transfer gave its grant only until the grant runs out",
       () => withWorkspace(async ws => {
     let store = reportStore(ws);
