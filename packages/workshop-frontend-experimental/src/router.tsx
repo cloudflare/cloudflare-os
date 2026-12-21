@@ -19,6 +19,8 @@ declare module '@tanstack/react-router' {
     chatTitle?: string
     /** This step showed the aside, so putting it away goes back (`useAsideNavigation`). */
     asideOpenedHere?: boolean
+    /** This step went full screen (`#fullscreen`), so leaving it goes back rather than adding a step. */
+    fullScreenHere?: boolean
     /**
      * This page was opened from the one before it: an output's, opened from beside a chat or a
      * workspace's page, or a chat's settings, from the chat. The way back to that goes back.

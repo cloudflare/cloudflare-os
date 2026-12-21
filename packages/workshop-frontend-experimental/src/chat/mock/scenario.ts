@@ -16,6 +16,7 @@ import type {
   ObserverBindingNeed,
 } from '@gadgets/workshop-shared/api'
 import type { ActionField, ActionKind } from '@gadgets/workshop-shared/gatekeeper'
+import type { BytesRef } from '@gadgets/workshop-shared/code-change'
 
 /** Who the mock backend says is signed in. */
 export const VIEWER: AiChatAuthorInfo = { type: 'user', id: 'ada@example.com', name: 'Ada Lovelace' }
@@ -324,12 +325,13 @@ type StepEffect =
 export type ScriptStep = StepEffect & ({ delay?: number; on?: undefined } | { on: Trigger | Trigger[]; delay?: undefined })
 
 /**
- * A checkout the agent made and worked in (`createWorktree`): its files as last kept, by path,
- * those it changed since it was made, and the commits it made there, newest first.
+ * A checkout the agent made and worked in (`createWorktree`): its files as last kept, by path (as
+ * text, or for one that is not, its blob, which `blobs` holds), those it changed since it was
+ * made, and the commits it made there, newest first.
  */
 export type MockWorktree = {
   title: string
-  files: Record<string, string>
+  files: Record<string, string | BytesRef>
   changed: string[]
   commits: Array<{ message: string; minutesAgo: number }>
 }

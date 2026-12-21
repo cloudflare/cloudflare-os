@@ -45,13 +45,15 @@ const MARKS: Record<ActivityRowOutcome, { Icon: typeof CheckmarkCircle02Icon; co
  * One entry of a workspace's history, as a line of a log, in the overview's columns: a mark of
  * what became of it, what it was and how it stands (in the colour of what wants a look), the chat
  * it was in, and when. It opens in place to what it did or read and at what, when, and the way to
- * the chat.
+ * the chat. The columns go by the row's own width, not the window's, as the log may be narrow
+ * beside an aside on a wide screen: what it was keeps its room, the chat goes under it once
+ * opened where there is no room for its column, and then when it was.
  */
 export const ActivityRow = ({ outcome, title, status, time, resource, chat, open, onToggle, description, fields, when, links }: ActivityRowProps) => {
   const { Icon, colour, words } = MARKS[outcome]
   const id = useId()
   return (
-    <div className={cn('flex flex-col rounded-[1.125rem] has-focus-visible:bg-kumo-contrast/5', open ? 'my-1 bg-kumo-base ring-1 ring-kumo-line' : 'hover:bg-kumo-contrast/5')}>
+    <div className={cn('@container flex flex-col rounded-[1.125rem] has-focus-visible:bg-kumo-contrast/5', open ? 'my-1 bg-kumo-base ring-1 ring-kumo-line' : 'hover:bg-kumo-contrast/5')}>
       <button
         type="button"
         aria-expanded={open}
@@ -63,21 +65,22 @@ export const ActivityRow = ({ outcome, title, status, time, resource, chat, open
           <Icon aria-hidden="true" weight={outcome === 'read' || outcome === 'automation' ? 'regular' : 'bold'} className={cn('size-4', colour)} />
         </span>
         <span className="min-w-0 flex-1 truncate text-kumo-default">{title}</span>
-        <span className={cn('w-28 shrink-0 truncate text-sm sm:w-44', words)}>{status}</span>
-        <span className="flex w-48 shrink-0 items-center gap-1.5 text-sm text-kumo-subtle max-md:hidden">
+        <span className={cn('w-28 shrink-0 truncate text-sm @3xl:w-44', words)}>{status}</span>
+        <span className="flex w-48 shrink-0 items-center gap-1.5 text-sm text-kumo-subtle @max-2xl:hidden">
           {chat && <MessageCircleIcon aria-hidden="true" className="size-4 shrink-0" />}
           <span className="truncate">{chat}</span>
         </span>
-        <span className="w-24 shrink-0 truncate text-end text-sm text-kumo-subtle">{time}</span>
+        <span className="w-24 shrink-0 truncate text-end text-sm text-kumo-subtle @max-md:hidden">{time}</span>
         <ArrowRight01Icon aria-hidden="true" weight="bold" className={cn('size-3 shrink-0 text-kumo-subtle transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
       </button>
       {open && (
-        <div id={`${id}-details`} className="flex flex-col gap-3 px-3 pb-3 md:ps-11">
+        <div id={`${id}-details`} className="flex flex-col gap-3 px-3 pb-3 @md:ps-11">
           {(resource || chat) && (
-            <span className="text-sm text-kumo-subtle">
+            // Only the chat, which the row says where it is wide: nothing to take room for there.
+            <span className={cn('text-sm text-kumo-subtle', !resource && '@2xl:hidden')}>
               {resource?.title}
-              {resource && chat && <span className="md:hidden"> · </span>}
-              {chat && <span className="md:hidden">in “{chat}”</span>}
+              {resource && chat && <span className="@2xl:hidden"> · </span>}
+              {chat && <span className="@2xl:hidden">in “{chat}”</span>}
             </span>
           )}
           {description && <div className="text-sm text-kumo-default"><Markdown>{description}</Markdown></div>}

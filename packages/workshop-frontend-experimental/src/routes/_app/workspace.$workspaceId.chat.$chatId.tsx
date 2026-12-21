@@ -1,14 +1,9 @@
 import { useCallback, useState } from 'react'
 import { createFileRoute, notFound, useLocation, useNavigate, useRouter } from '@tanstack/react-router'
-import { HeaderBubble } from '@gadgets/ui'
-import { formatAsideRef, isApp, itemPage, parseAsideRef, spotFor, validateAsideParam } from '@/aside/asideItems'
-import { asideItemIcon } from '@/aside/asideItemIcon'
-import { useSharedChatLibrary } from '@/aside/ChatLibraryContext'
-import { useGadgetLooks } from '@/library/useGadgetLooks'
-import { useChatLibrary } from '@/aside/useChatLibrary'
+import { formatAsideRef, isApp, itemPage, spotFor, validateAsideParam } from '@/aside/asideItems'
+import { ChatLibraryPicker } from '@/aside/ChatLibraryPicker'
 import { carryAside, useAsideNavigation } from '@/aside/useAsideNavigation'
 import { paneFocus } from '@/aside/PaneFocus'
-import { LIBRARY_PICKER, LibraryPicker } from '@/blocks/LibraryPicker'
 import type { ChatAttachment, ConnectionItem, ItemFocus, OutputItem } from '@/chat/chatItems'
 import { ChatPane } from '@/chat/ChatPane'
 import { useApproveCreation } from '@/connections/ApproveCreation'
@@ -123,31 +118,5 @@ function WorkspaceChat() {
       />
     )}
     </>
-  )
-}
-
-/**
- * The library's button at the end of the chat's header: what the workspace has made, to show
- * beside the chat. Its own component, so that what it reads renders it alone, not the chat. While
- * something is shown beside the chat the button is in the side pane's header instead, which it
- * slides over to and back from (`LIBRARY_PICKER`).
- */
-const ChatLibraryPicker = ({ workspaceId, chatId }: { workspaceId: string; chatId: number }) => {
-  const shared = useSharedChatLibrary(workspaceId, chatId)
-  const fallback = useChatLibrary(shared ? undefined : { workspaceId, chatId })
-  const { items, reading } = shared ?? fallback
-  const shown = Route.useSearch({ select: (search) => search.open })
-  const aside = useAsideNavigation()
-  const gadgetLook = useGadgetLooks()
-  if (parseAsideRef(shown)) return null
-  return (
-    <HeaderBubble name={LIBRARY_PICKER} origin="end">
-      <LibraryPicker
-        items={items.map((item) => ({ key: item.key, title: item.title, icon: asideItemIcon(item, gadgetLook) }))}
-        reading={reading}
-        onSelect={(key) => aside.show(key, { workspaceId, chatId })}
-        align="end"
-      />
-    </HeaderBubble>
   )
 }

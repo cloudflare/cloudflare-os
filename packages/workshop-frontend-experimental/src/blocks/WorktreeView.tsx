@@ -12,10 +12,10 @@ export type WorktreeViewProps = Omit<CodeBrowserProps, 'className' | 'empty' | '
 }
 
 /**
- * A worktree, beside the chat that works in it, as last kept (`CodeBrowser`, filling the pane). Its
- * history leads with everything its agent changed since it was made, which is what it opens to
- * where there is any, then each of its commits; or its code as it is. Changes the chat is still
- * making show once they are kept, which the status line says.
+ * A worktree, beside the chat that works in it, as last kept (`CodeBrowser`, filling the pane): its
+ * code as it is, which it opens to, and in its history everything its agent changed since it was
+ * made, where there is any, then each of its commits. Its code as it is is as its chat has it
+ * where the chat has changes to it not kept yet (`note` says so), as a gadget's code beside its chat is.
  */
 export const WorktreeView = ({ changes, comparing, onCompare, since, ...browser }: WorktreeViewProps) => {
   const sinceMade: CodeBrowserCommit[] = changes.status === 'ready' && changes.changedFiles > 0

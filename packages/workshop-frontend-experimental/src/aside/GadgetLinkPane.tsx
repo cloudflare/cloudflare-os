@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { AlertCircleIcon } from '@/components/icons'
 import { PaneNotice } from '@/blocks/PaneNotice'
 import { SidePane } from '@/blocks/SidePane'
@@ -32,6 +33,12 @@ export type GadgetLinkPaneProps = {
  */
 export const GadgetLinkPane = ({ urlId, address, spot, fullScreen, onFullScreenChange, narrow, onBack }: GadgetLinkPaneProps) => {
   const { state, retry } = useGadgetLink(urlId)
+  // A link that opens nothing has no header to leave full screen by, as a bookmark of a gadget
+  // since deleted has not: full screen is left for it, which gives back the sidebar to go elsewhere by.
+  const failed = state.status === 'failed'
+  useEffect(() => {
+    if (failed && fullScreen) onFullScreenChange(false)
+  }, [failed, fullScreen, onFullScreenChange])
 
   if (state.status === 'found') {
     const { workspaceId, gadget } = state

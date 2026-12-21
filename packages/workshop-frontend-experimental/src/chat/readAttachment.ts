@@ -1,4 +1,5 @@
 import type { ChatAttachmentRef, Overseer } from '@gadgets/workshop-shared/api'
+import type { GitOid } from '@gadgets/workshop-shared/gatekeeper'
 
 /**
  * The bytes of a file sent in a chat. One with a blob (`oid`) is read as a stream
@@ -13,6 +14,14 @@ export const readAttachment = async (
   signal?: AbortSignal,
 ): Promise<Uint8Array> => {
   if (oid === undefined) return overseer.getChatAttachmentContent(chatId, id)
+  return readBlobBytes(overseer, oid, size, signal)
+}
+
+/**
+ * A blob's bytes (`Overseer.readBlob`), read as a stream piece by piece into their place, so that
+ * they are held once: `size` of them, neither more nor fewer. `signal` stops a read nobody waits for.
+ */
+export const readBlobBytes = async (overseer: Pick<Overseer, 'readBlob'>, oid: GitOid, size: number, signal?: AbortSignal): Promise<Uint8Array> => {
   const reader = (await overseer.readBlob(oid)).getReader()
   const cancel = () => void reader.cancel(signal?.reason).catch(() => {})
   if (signal?.aborted) {
@@ -28,7 +37,7 @@ export const readAttachment = async (
       if (done) break
       if (length + value.byteLength > size) {
         cancel()
-        throw new Error('The file is larger than its message says.')
+        throw new Error('It’s larger than it was said to be.')
       }
       bytes.set(value, length)
       length += value.byteLength
@@ -37,6 +46,6 @@ export const readAttachment = async (
     signal?.removeEventListener('abort', cancel)
   }
   signal?.throwIfAborted()
-  if (length < size) throw new Error('The file is smaller than its message says.')
+  if (length < size) throw new Error('It’s smaller than it was said to be.')
   return bytes
 }

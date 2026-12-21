@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatCost, formatDuration, formatExactCost, formatTokenCount, formatTotalCost } from './usageFormat'
+import { formatCost, formatDuration, formatExactCost, formatTokenCount } from './usageFormat'
 
 describe('formatTokenCount', () => {
   it('is whole below a thousand', () => {
@@ -26,15 +26,11 @@ describe('formatTokenCount', () => {
 })
 
 describe('costs', () => {
-  it('gives a chat’s to four places, and nothing for none', () => {
-    expect(formatCost(0.04123)).toBe('$0.0412')
+  it('gives one in dollars and cents, to read at a glance', () => {
+    expect(formatCost(2.4285)).toBe('$2.43')
+    expect(formatCost(1.5)).toBe('$1.50')
+    expect(formatCost(0.004)).toBe('<$0.01')
     expect(formatCost(0)).toBe('$0')
-  })
-
-  it('gives a workspace’s as a total', () => {
-    expect(formatTotalCost(0)).toBe('$0')
-    expect(formatTotalCost(0.004)).toBe('<$0.01')
-    expect(formatTotalCost(1.234)).toBe('$1.23')
   })
 
   it('can give one to the last place', () => {

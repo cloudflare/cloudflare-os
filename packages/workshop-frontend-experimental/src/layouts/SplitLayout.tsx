@@ -110,7 +110,7 @@ const useFullScreen = (fullScreen: boolean, reduceMotion: boolean) => {
 }
 
 /** The second card, which stays for as long as closing takes. */
-const AsideCard = ({ share, open, alone, isPage, dim, fullScreen, onGone, children }: {
+const AsideCard = ({ share, open, alone, isPage, dim, fullScreen, settledWidth, onGone, children }: {
   share: MotionValue<number>
   open: MotionValue<number>
   /** How far it has taken all of the room, 0 to 1. */
@@ -122,6 +122,8 @@ const AsideCard = ({ share, open, alone, isPage, dim, fullScreen, onGone, childr
   isPage: boolean
   dim: MotionValue<number>
   fullScreen: boolean
+  /** How wide it will be once it is open. */
+  settledWidth: () => number
   /** It has gone, all the way. */
   onGone: () => void
   children: ReactNode
@@ -132,8 +134,11 @@ const AsideCard = ({ share, open, alone, isPage, dim, fullScreen, onGone, childr
   // The card is there first, then what is in it: at a few pixels' width that would only be a smear.
   const cardOpacity = useTransform(() => clampSize(open.get() / 0.4, 0, 1) * (1 - CLOSING_DIM * dim.get()))
   const contentOpacity = useTransform(open, [0.4, 1], [0, 1])
-  // Going, what is in it keeps the width it had, so it slides out under the edge rather than
-  // being laid out again, narrower, at every step.
+  // Coming, what is in it is laid out at the width it will have, which the card uncovers; going, it
+  // keeps the width it had, so it slides out under the edge. Either way it is never laid out again
+  // at every step, as narrow as the card is then: what it lays out by its own width, such as a code
+  // view's file tree, would come and go on the way, and a document drawn to fit would be drawn
+  // again at each width, then jump.
   const content = useRef<HTMLDivElement>(null)
   const contentWidth = useMotionValue<number | 'auto'>('auto')
 
@@ -145,16 +150,34 @@ const AsideCard = ({ share, open, alone, isPage, dim, fullScreen, onGone, childr
   // As it was when it arrived or went, not as it is later.
   const asPage = useEffectEvent(() => isPage)
   const [arrivedAsPage] = useState(isPage)
-  useEffect(() => {
+  const widthOpen = useEffectEvent(() => settledWidth())
+  // Before paint, so what is in it is never laid out at the width it starts from.
+  useLayoutEffect(() => {
     const to = isPresent ? 1 : 0
     // Shown again before it had gone, it is not about to close any more.
     if (isPresent) dim.jump(0)
-    contentWidth.jump(isPresent ? 'auto' : content.current!.offsetWidth)
     // At once, but still as an animation: what follows the value is updated on the next frame, and
     // a value only jumped to would be lost when development runs this twice.
     const instant = reduceMotion || asPage()
-    const opening = animate(open, to, { ...(instant ? { duration: 0 } : OPENING_TIMING), onComplete: closed })
-    return () => opening.stop()
+    // Open already, as on arriving with it shown, it has nowhere to come from: nor is the layout's
+    // own width to be had yet, as this runs before the layout around it is attached.
+    const coming = isPresent && !instant && open.get() < 1
+    contentWidth.jump(isPresent ? (coming ? widthOpen() : 'auto') : content.current!.offsetWidth)
+    // Open, or stopped on the way, as by the divider taken hold of, it follows its card again.
+    const settled = () => isPresent && contentWidth.jump('auto')
+    const opening = animate(open, to, {
+      ...(instant ? { duration: 0 } : OPENING_TIMING),
+      onComplete: () => {
+        settled()
+        closed()
+      },
+    })
+    // Heard only once it has started: starting it stops whatever was animating it before.
+    const stopped = open.on('animationCancel', settled)
+    return () => {
+      stopped()
+      opening.stop()
+    }
   }, [isPresent, reduceMotion, open, dim, contentWidth])
 
   const lift = useFullScreen(fullScreen, reduceMotion)
@@ -284,6 +307,16 @@ export const SplitLayout = ({
     onCloseAside?.()
   }
 
+  // Coming, it keeps to its limits, which the share it was left at, in a window that was wider, may
+  // be outside of: as wide as what is in it is laid out at (`settledWidth`), so it is never laid out
+  // again once open. The share it was left at is still the one kept.
+  const keepWithin = useEffectEvent(() => {
+    if (reopensAt.current === undefined) share.jump(within(share.get()))
+  })
+  useLayoutEffect(() => {
+    if (shown) keepWithin()
+  }, [shown])
+
   // Back before it had gone.
   useEffect(() => {
     if (!shown || reopensAt.current === undefined) return
@@ -372,7 +405,22 @@ export const SplitLayout = ({
         </div>
       )}
       <AnimatePresence initial={false}>
-        {shown ? <AsideCard key="aside" share={share} open={open} alone={alone} isPage={asideAlone} dim={dim} fullScreen={asideFullScreen} onGone={reopened}>{aside}</AsideCard> : null}
+        {shown ? (
+          <AsideCard
+            key="aside"
+            share={share}
+            open={open}
+            alone={alone}
+            isPage={asideAlone}
+            dim={dim}
+            fullScreen={asideFullScreen}
+            // Its share of the room, or the one it was dragged shut at, which it opens to again.
+            settledWidth={() => (asideAlone ? root.current!.clientWidth : room().width * within(reopensAt.current ?? share.get()))}
+            onGone={reopened}
+          >
+            {aside}
+          </AsideCard>
+        ) : null}
       </AnimatePresence>
       {/* Over the whole layout, at the window's `top-4`; over the window when the aside fills it.
           The same element either way, so that what is in it carries on. */}

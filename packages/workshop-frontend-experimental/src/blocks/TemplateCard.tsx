@@ -1,7 +1,7 @@
 import { FormatIcon, type FormatIconName } from '@/components/FormatIcon'
 import { CardAction, LinkButton, Tooltip } from '@gadgets/ui'
 import { StarButton } from './StarButton'
-import { TemplateByline, type TemplateCreator } from './TemplateByline'
+import { TemplateByline, type TemplateBylineProps, type TemplateCreator } from './TemplateByline'
 import { TemplatePreview } from './TemplatePreview'
 
 export type TemplateCardProps = {
@@ -14,8 +14,8 @@ export type TemplateCardProps = {
   icon?: FormatIconName
   /** Who it is by. */
   creator: TemplateCreator
-  /** The services it has to be connected to before it can be used, by name. */
-  connections?: string[]
+  /** The services it has to be connected to before it can be used, each with its logo where it is known. */
+  connections?: TemplateBylineProps['connections']
   /** A picture of what it makes, where its creator gave one. */
   previewUrl?: string
   starred: boolean

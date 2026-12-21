@@ -86,7 +86,7 @@ it('warns beside its answers that the workspace has read sensitive data, open or
 it('takes no answer as it leaves, once what it asked about was answered elsewhere', async () => {
   const onKeepAlways = vi.fn<() => void>()
   const card = <KeepChangesCard key="keep" changes={[]} requests={[EMAIL]} onDenyRequests={() => {}} onKeep={() => {}} onKeepAlways={onKeepAlways} onDiscard={() => {}} open={false} onToggle={() => {}} />
-  const always = () => [...container.querySelectorAll('button')].find((button) => button.textContent === 'Approve and switch to Auto')
+  const always = () => [...container.querySelectorAll('button')].find((button) => button.textContent === 'Approve, and let the agent act on its own')
   root.render(<AnimatePresence>{card}</AnimatePresence>)
   await vi.waitFor(() => expect(always()).toBeDefined())
   root.render(<AnimatePresence>{null}</AnimatePresence>)

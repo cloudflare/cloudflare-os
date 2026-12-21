@@ -9,7 +9,7 @@ import { TemplateMoreMenu, type TemplateMoreMenuProps } from '@/blocks/TemplateM
 import { TemplatePreview } from '@/blocks/TemplatePreview'
 import type { ReadConnections } from '@/blocks/TemplateConnectionFields'
 import type { PreparePicture } from '@/blocks/TemplateScreenshotField'
-import { Button, ConfirmMenu, HeaderBubble, PageLayout } from '@gadgets/ui'
+import { Button, ConfirmMenu, HeaderBubble, LinkButton, PageLayout } from '@gadgets/ui'
 import { ClampedText } from '@/components/ClampedText'
 import { FactStrip } from '@/components/FactStrip'
 import { FormatIcon } from '@/components/FormatIcon'
@@ -42,9 +42,11 @@ export type TemplatePageViewProps = {
    * reads those of the gadget it was made from, where that is known), and delete it, from buttons
    * beside its star. `busy` is one of those under way, and `problem` why the last did not go
    * through. `orphaned` is one whose workspace is gone, which the page says, as it can then only
-   * be deleted.
+   * be deleted. `madeIn` is the workspace it was made in, while that is there, named under its
+   * title and gone to from there: what tells apart two of the same name, as demos often are.
    */
   owner?: {
+    madeIn?: { title: string; href?: string; onOpen: () => void }
     onEdit?: (edits: TemplateEdits) => Promise<void>
     prepareScreenshot?: PreparePicture
     readConnections?: ReadConnections
@@ -118,6 +120,8 @@ export const TemplatePageView = ({ template, status, starred, onStarredChange, o
   const { noun, plural, icon } = templateType(template)
   const needs = templateNeeds(template)
   const names = needs.map(({ name }) => name).join(', ')
+  // A workspace never named is called as the workspaces' list calls it, so the link always has words.
+  const madeInTitle = owner?.madeIn?.title.trim() || 'Untitled workspace'
 
   return (
     <PageLayout header={header}>
@@ -130,7 +134,22 @@ export const TemplatePageView = ({ template, status, starred, onStarredChange, o
             </span>
             <div className="flex min-w-0 flex-1 flex-col gap-1">
               <h1 className="text-2xl leading-tight font-semibold wrap-anywhere text-kumo-default">{title}</h1>
-              <p className="text-base text-kumo-subtle">{noun} · {creator.organization ? 'From your organization' : `By ${creator.name}`}</p>
+              <p className="text-base text-kumo-subtle">
+                {noun} · {creator.organization ? 'From your organization' : `By ${creator.name}`}
+                {owner?.madeIn && (
+                  <>
+                    {' · Made\u00a0in\u00a0'}
+                    <LinkButton
+                      href={owner.madeIn.href}
+                      onClick={owner.madeIn.onOpen}
+                      title={`Go to ${madeInTitle}`}
+                      className="rounded-sm font-medium text-kumo-default underline decoration-kumo-subtle/50 underline-offset-4 outline-none hover:decoration-kumo-default focus-visible:ring-2 focus-visible:ring-kumo-ring"
+                    >
+                      {madeInTitle}
+                    </LinkButton>
+                  </>
+                )}
+              </p>
             </div>
           </div>
           <div className="ms-auto flex items-center gap-2">

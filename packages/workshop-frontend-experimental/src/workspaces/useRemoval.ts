@@ -14,7 +14,8 @@ export const useRemoval = ({ session, people, onRemoved }: {
   session: SharingSession
   /** Everyone whose name may be asked for: the owner, the viewer and those it is shared with. */
   people: readonly (AiChatAuthorInfo | CollaboratorInfo)[]
-  onRemoved?: (name: string) => void
+  /** Someone's access was taken away. */
+  onRemoved?: (person: { id: string; name: string }) => void
 }) => {
   const connection = useConnectionNotice()
   const [target, setTarget] = useState<{ id: string; name: string }>()
@@ -55,7 +56,7 @@ export const useRemoval = ({ session, people, onRemoved }: {
       const keep = (known?.dependents ?? []).map(({ profile }) => profile.id).filter((id) => !removing.has(id))
       await session.remove(target.id, keep)
       setOpen(false)
-      onRemoved?.(target.name)
+      onRemoved?.(target)
     },
   }
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintPublicInfo, BlueprintSource, BlueprintUserSummary, GatekeeperVendorInfo } from '@gadgets/workshop-shared/api'
 import { narrowList } from '@gadgets/ui'
 import { recentlyAdded, templateList, templatesByType } from './templateList'
-import { templateHold, templateNeeds, templateSearchText, templatesOf, templateTypes, type Template } from './templates'
+import { templateHold, templateNeeds, templateSearchText, templatesOf, templateTypes, withServices, type Template } from './templates'
 
 const DOCUMENT: BlueprintOutput = { id: 'document', noun: 'Document', plural: 'Documents', icon: 'fileText' }
 
@@ -159,5 +159,12 @@ describe('templatesOf', () => {
     const vendors = [{ id: 'jira', description: { displayName: 'Jira Cloud', logo: { url: '/jira.svg' } } }] as unknown as GatekeeperVendorInfo[]
     const { templates: [made] } = templatesOf({ featured: [{ ...info('a', 'Board'), metadata: metadata('Board', { bindings: { JIRA: service('Jira'), OTHER: service('Other') } }) }], library: [], own: [], vendors })
     expect(made.services).toEqual({ JIRA: { name: 'Jira Cloud', logoUrl: '/jira.svg', color: undefined } })
+  })
+
+  it('names those of one that is not listed too, as one whose link was shared, logo and all', () => {
+    const vendors = [{ id: 'jira', description: { displayName: 'Jira Cloud', logo: { url: '/jira.svg' } } }] as unknown as GatekeeperVendorInfo[]
+    const shared = { ...info('s', 'Sprint board'), metadata: metadata('Sprint board', { bindings: { JIRA: service('Jira') } }) }
+    expect(templateNeeds(withServices(shared, vendors)).map(({ name, logoUrl }) => [name, logoUrl])).toEqual([['Jira Cloud', '/jira.svg']])
+    expect(withServices(shared, [])).toBe(shared)
   })
 })

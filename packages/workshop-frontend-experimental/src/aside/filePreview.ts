@@ -14,7 +14,11 @@ import { isSvgImage, looksLikeSvg, SVG_TYPE } from '@/files/svgImage'
  */
 export type FilePreview =
   | { kind: 'image' | 'audio' | 'video'; type: string }
-  | { kind: 'markdown' | 'text'; text: string }
+  /**
+   * As written, or only its beginning (`cut`, with how many bytes of how many) where it is too long
+   * to lay out whole: a page of megabytes is more than a tab can hold.
+   */
+  | { kind: 'markdown' | 'text'; text: string; cut?: { shown: number; size: number } }
   | { kind: DrawnKind }
   | { kind: 'none' }
 
@@ -55,10 +59,19 @@ export const decodeText = (bytes: Uint8Array): string | undefined => {
 
 const isMarkdown = (name: string, mimeType: string) => mimeType === 'text/markdown' || /\.(md|markdown)$/i.test(name)
 
+/** The most of a text file that is shown, in bytes: past it, only its beginning is. */
+export const TEXT_SHOWN = 1_000_000
+
 const asText = (name: string, mimeType: string, bytes: Uint8Array): FilePreview => {
   const text = decodeText(bytes)
   if (text === undefined) return { kind: 'none' }
-  return { kind: isMarkdown(name, mimeType) ? 'markdown' : 'text', text }
+  if (bytes.length <= TEXT_SHOWN) return { kind: isMarkdown(name, mimeType) ? 'markdown' : 'text', text }
+  // Its beginning, to the last whole character (`stream` holds back one cut short) and then the
+  // last whole line, where there is one; as text, since Markdown cut anywhere reads wrong.
+  const start = new TextDecoder().decode(bytes.subarray(0, TEXT_SHOWN), { stream: true })
+  const line = start.lastIndexOf('\n')
+  const shown = line > 0 ? start.slice(0, line + 1) : start
+  return { kind: 'text', text: shown, cut: { shown: new TextEncoder().encode(shown).length, size: bytes.length } }
 }
 
 /** How to show a file, from what it says it is and what its bytes are. */

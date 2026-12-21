@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from 'react'
 import { createFileRoute, useNavigate, useRouter, useRouterState } from '@tanstack/react-router'
 import { outputPage, spotFor, validateAsideParam } from '@/aside/asideItems'
 import { rememberShown } from '@/aside/lastShown'
+import { ChatLibraryPicker } from '@/aside/ChatLibraryPicker'
 import { carryAside } from '@/aside/useAsideNavigation'
 import { ChatHeader } from '@/blocks/ChatHeader'
 import { shortcutKey, type StartShortcutChoice, type StartShortcutsProps } from '@/blocks/StartShortcuts'
@@ -299,6 +300,7 @@ function Home() {
       // said to its admins where main's home page said it.
       header={chosen ? chatHeader : <UpdateNotice onOpen={() => navigate({ to: '/settings', search: { section: 'admin-updates' } })} />}
       sendingHeader={chatHeader}
+      headerEnd={chosen && <ChatLibraryPicker workspaceId={chosen.id} />}
       greeting={greeting(user.name, about)}
       workspaceHero={chosen && {
         id: chosen.id,
@@ -320,8 +322,11 @@ function Home() {
       // From a workspace, in its place, so that going back goes to where it was started from
       // rather than to an empty chat.
       onStarted={({ workspaceId, chatId }) => {
-        if (open) rememberShown(preferences, workspaceId, chatId, open)
-        return navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId, chatId }, search: { open }, state: { chatTitle: NEW_CHAT_TITLE }, replace: startsIn !== undefined })
+        // What is beside the page is its workspace's: a chat made in another, as one whose message
+        // was still going when the page was turned to this workspace, opens without it.
+        const beside = workspaceId === startsIn ? open : undefined
+        if (beside) rememberShown(preferences, workspaceId, chatId, beside)
+        return navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId, chatId }, search: { open: beside }, state: { chatTitle: NEW_CHAT_TITLE }, replace: startsIn !== undefined })
       }}
     />
   )

@@ -342,8 +342,8 @@ nothing for code alone), each app they change with its format's icon and how man
 written, plain and tested), opened beside the chat from its row, and what else they make, give and
 bring in (`chat/keepChanges.ts`, plain and tested), each gadget named and drawn as the workspace
 has it (`useGadgetTitles`) where the conversation does not. Keep waits while edits typed beside the
-chat are on their way (`KeepAsk.sending`), as it would leave them out (as do Deny and "Keep and
-switch to Auto", which keep too), and brings in what was kept
+chat are on their way (`KeepAsk.sending`), as it would leave them out (as do Deny and "Keep, and
+let the agent act on its own", which keep too), and brings in what was kept
 elsewhere first where that has moved on, unless that leaves conflicts. Each keep is marked in the
 conversation, as a discard is, naming what it kept where the conversation made it ("You kept
 changes to “Tip Jar”", or how many apps).
@@ -371,8 +371,14 @@ card draws what was answered, as it closes too. An action decided after its turn
 say stays among the turn's cards where it waited (`toChatFeed`), rather than moving up out of them,
 and what its answer takes off its card (the buttons, the notes) folds shut.
 
-In Review, the question has "Keep and switch to Auto" under it ("Approve and…" where it asks about
-actions), quieter than the answers, which does both at once, with no second question
+In Review, the question has "Keep, and let the agent act on its own" under it ("Approve, and let
+the agent act on its own" where it asks about actions), a button of its own on its
+own line (an outlined pill, its words alone: an icon on it read as decoration), quieter than the answers, which does both at once,
+with no second question. It says what changes as what the agent does from now on, short enough for a pill, and "act" takes
+in both its changes and its actions, not as a mode's name: "switch to Auto" was read as the model,
+"auto-keep" left a business user to work out what goes ahead, "let the agent go ahead without asking"
+was too long, and "don't ask again" read as this question alone, not the changes and actions after
+it; its tooltip says both, names Auto and where to switch back. As part of the line of notes it was not seen as a button
 (`ChatSession.keepAlways`, which switches only once they are kept, and not over a mode chosen meanwhile): the prompt to go
 to Auto comes where the user is keeping changes, not before. A chat in Auto keeps its changes itself
 at the end of each turn, so where it asks, it is for a reason. Most often an action the organization
@@ -1080,7 +1086,8 @@ tested: starred, needing nothing connected, and the services they work with). A 
 filter lists what it leaves in place of the front. Its entries are `TemplateListing`s, which have
 no button of their own: a template is used from its page. Each ends in who it is by (their
 picture, or the organization's mark) and the services it needs connected as a stack of their
-logos (`TemplateByline`, `ServiceStack`).
+logos (`TemplateByline`, `ServiceStack`), handed the services whole (`templateServices`), logos and
+all, not their names alone, which would draw each as its first letter.
 
 A template's own page (`/library/templates/<id>`, `TemplatePageView`), its header a back arrow to the
 templates (the one the templates' page has back to the Library, staying put) and its title, is laid out as a store's
@@ -1099,6 +1106,9 @@ offered only where `isBlueprintFeatured()` says it can be; the templates are rea
 changed, as the featured are the organization's own. A template of the user's with no workspace
 to change it from (`templateHold`: one whose workspace is gone, which the page says, or one they
 uploaded) has Delete alone, which takes it out of their account (`deleteOrphanedBlueprint()`).
+One of theirs whose workspace is there names it under its title, "Made in" it, a link to it with
+the gadget it was made from open beside (`BlueprintSource`, `formatAsideRef`): the way back the old
+Workshop's more menu had, and what tells apart two of the same name, as demos often are.
 Starring someone else's saves it to the user's library (`setBlueprintPinned()` does), where it
 stays once unstarred, so the more menu of one they saved (`Template.saved`, and not one the
 organization features, which is listed either way) ends in Remove from library
@@ -1116,7 +1126,9 @@ are named as the deployment's vendors name them, and are the connections setup a
 the backend's `pinned` (`setBlueprintPinned()`, which saves one to the library first), shown at once
 and put back if refused. Every ranking of them is the latest created first: the banner's, the
 organization's own first; the front's and each kind's; and a template's page's others of its kind.
-A template whose link was shared, which is not listed, is read on its own (`getBlueprint()`). Use
+A template whose link was shared, which is not listed, is read on its own (`getBlueprint()`), its
+services named as the listed ones' are (`withServices`, with the store's `vendors`), or they would be
+letters named after its bindings in place of their logos. Use
 template (`UseTemplate`, `UseTemplateDialog`) sets up each binding with the user's own (a
 connection in its service's form, `ConnectResource`; a model, starting as its creator suggested,
 `library/templateSetup.ts`), then makes it in a new workspace named after it
@@ -1154,7 +1166,8 @@ reads the name and makes one from the deployment's blueprint, and the feed draws
 `/connections` (the sidebar's Connections button) lists the services the app can use on the
 user's behalf, the way a store lists apps (`useConnections`): one entry for each account
 connected, and one for each service on offer that could be connected, which is every one but those
-added as they are that have their one account: a service that is signed in to takes another
+added as they are that have their one account, or that the deployment adds for everyone (not
+`listAddableGatekeepers()`'s), which have nothing to add: a service that is signed in to takes another
 account, so it is offered beside the accounts it has. It is the old app's Gatekeepers page,
 without a service's own page.
 
@@ -1280,6 +1293,14 @@ ends on `/connect/handoff` (`ConnectHandoffPane`, outside the app's frame), whic
 ticket with the nonce over its own session. Redeeming is what connects the account, which then
 shows on the page through `subscribeConnectedAccounts()`. The flow ends on the deployment's public
 address, so in development it only finishes when that is this app's.
+
+Approving what an agent asked to have created (`useApproveCreation`) asks which account only where
+there is a choice, or a form of the service's. A service added as it is, such as Linux Container,
+has none: it is created at once in its one account, read first and added only where there is none
+(`ambientAccountOf`), as adding one the deployment adds for everyone while that is under way could
+leave two, and read on its own, as `useConnections` does not list one the deployment
+adds for everyone; it is found among the services on offer (`useConnections`' `services`), which
+the list leaves it out of. Never offer such a service a sign-in: it has none, and `connectAccount()` throws.
 
 ## The Settings page
 
@@ -1545,7 +1566,8 @@ can be held to a smaller window there as in the settings (`useModelConfig`, `con
 plain and tested), which applies to every chat on the model from its next step; a deployment's
 model has no window to change. A workspace's page shows its total cost in
 the header (`LiveWorkspaceFields.totalCost` keeps it live), the chat list has each chat's cost and
-a Cost order, and a message's details say how long a reply took (`AssistantItem.workedFor`, from
+a Cost order (every cost in dollars and cents, `formatCost`, as `$2.4285` was read as thousands;
+the exact figure when pointed at), and a message's details say how long a reply took (`AssistantItem.workedFor`, from
 the message before it), its more menu copies the message's ID and raw JSON, and the chat's, the
 workspace's and the gadget's settings pages list their IDs (`DeveloperIds`), each copied by pressing it. Per-message tokens and cost are not on the
 wire (the server keeps the step's usage only in the chat's totals), so they are not shown. Turning it
@@ -2139,7 +2161,8 @@ says only the owner may let anyone in (`ownerInvitesOnly`). Someone who can only
 told who else can. `SharingSession` (plain, tested, like `ChatSession`) holds the workspace while
 the dialog is open: people are invited one at a time, a name that would change nothing says why
 without asking, and access is taken away from a person's row, the server first saying what that
-does to whom (`RemovalDialog`); from a gadget, they lose that gadget alone. The viewer's own link
+does to whom (`RemovalDialog`); from a gadget, they lose that gadget alone. Removing someone takes
+away what was last said of them (`useInvite`'s `forget`), so it never still says they were let in. The viewer's own link
 (each sharer has one default link for what they share) lets anyone in the deployment get it from
 the page it was copied on (from a gadget, its gadget link, `/gadget/<urlId>`, whose url id
 `SharingSession` reads from the listing of the workspace it already holds, and which only Copy
@@ -2183,7 +2206,9 @@ through where it asks nothing, and is refused as not asked where it would ask. I
 its own address, with `?at=` where the user is in it. A link that can't be opened says why, with
 Try again, which opens it afresh, as access may be given meanwhile: `useGadgetLink` gives the one
 failure with its description, for a session that lists no gadget, a link that finds nothing
-(`workspaceNotFound`), or else the error's own message. Switching to the classic design from it
+(`workspaceNotFound`), or else the error's own message. One opened full screen, as from a bookmark
+of a gadget since deleted, leaves full screen as it fails, as it has no header to leave it by, and
+the sidebar is the way elsewhere. Switching to the classic design from it
 stays on the same page, `?at=` and all (`classicRoute`).
 
 A workspace's pages name it in their address by its url id (`/workspace/<urlId>/…`,
@@ -2395,7 +2420,11 @@ that name comes after the library's button (`choices`, `LibraryPicker`): its ico
 caret, which opens to all of them under a field to find one by (`OptionPicker`),
 the one shown ticked, to show another. The picker is with the library, so there is only ever one: in the
 pane's header while the pane is open, beside a chat as much as anywhere, and at the end of a chat's header
-(`ChatLayout`'s `headerEnd`) while it is not, as the sign that the library is there. It slides from the one to
+(`ChatLayout`'s `headerEnd`) while it is not, as the sign that the library is there: a new chat's in a
+workspace too (`ChatLibraryPicker`, `StartLayout`'s `headerEnd`), before its first message, so what the
+chat will have to hand is seen before it starts; one opened from it while that message is sent is
+what the chat opens with beside it (`NewChatPane` calls the `onStarted` it was last given), where the
+page is still that chat's workspace's. It slides from the one to
 the other as the pane opens and is put away (`LIBRARY_PICKER`, a `HeaderBubble` name, which carries on from
 one still on its way out with its pane too). With nothing in the library, once it is read, the button is drawn disabled
 but stays focusable, and pointing at it, focusing it or clicking it says so in a tooltip, opening no menu. The way to its code is always in more ("Show the code", or "Show the gadget" back), never in the
@@ -2486,6 +2515,8 @@ of tabs along its top (`CodeFileStrip`, with Go to file before them, New file af
 file's menu inside its tab, which `CodeFileMenu` shares with the tree; a new file is a tab at once,
 after the others, with its name typed in it until Enter, and a file is renamed in its own tab; the
 tree does the same in a row at the end of its folder, both by `useCodeNaming` and `CodeNameField`).
+Under 28rem, Markdown's choice of Preview, Code or Changes takes a row of its own under the file's
+name, so the name and the file's menu still fit.
 The code is not a card on the surface it is on: a line (`kumo-contrast` at 12%, stronger than the
 hairline, so that the files read as apart from it) sets it off from the files: under the tabs where
 they are along its top, and beside it where they are the tree, never both. Its controls are the
@@ -2495,7 +2526,10 @@ history (`useCodeHistory`, `getCommitLog()`) lists each time the code was kept; 
 only what changed then, each file as a diff from the commit before (`@codemirror/merge`, unified
 first, or side by side for as long as the file is shown), with what was compared over it and the way back. Reads are
 kept by commit, which never changes (`gadgets/codeReads`). A gadget's first commit, which it was
-made with and is empty, is not listed.
+made with and is empty, is not listed. Markdown is never only a diff: it is read (Preview) with its
+source a click away (Code), and where it was changed its change is a third choice (Changes), which
+it opens on, compared or not; one that was added opens read, as its change would only be its
+source. A file asked for whole while a past version is compared does not wait on that version.
 
 A gadget's code is edited in one of two ways, by where it is shown (`GadgetCodeView`), both with
 the same file actions: what is typed, and its files made (a `/` in the name makes folders),
@@ -2552,13 +2586,29 @@ has each state.
 
 A worktree (a repository an agent checked out, `WorktreeSummary`) is shown as its code
 (`WorktreeView` over `CodeBrowser`, read by `aside/useWorktree`): as kept (`pinBase`), opening on
+its code as it is, as what was kept is no longer a change to review; its history leads with
 everything its agent changed since it was made (`baseCommit` to `pinBase`) where there is any,
-which leads its history, then its agent's commits (`getCommitLog` from `headCommit`, back to
-`baseCommit`). The `worktree` scenario plays one, and the `output` scenario's gadget has a history
-of its code to view.
+then its agent's commits (`getCommitLog` from `headCommit`, back to
+`baseCommit`). Where its chat has changes to it not kept yet (`useChatCode`, keyed by its id as a
+gadget's are, or its pin moved, as by a command that committed in it), it opens to its code as the chat has it (`useChatGadgetCode` over `pinBase`), saying
+it is only in this chat until it's kept, not to "It has no files yet". The `worktree` scenario plays
+one, with a PDF among its kept files, `worktree-pending` one whose Markdown file, picture and
+plain-text PDF wait to be kept, and the `output` scenario's gadget has a history of its code to view.
+
+A file of any code that is not text (a `blob` at a commit, a chat's `setBytes`) is shown as what it
+is, as a file sent in a chat is: its blob read whole (`codeReads.readCodeBytes`, kept by its id for
+the last few up to 8 MB each; one over 32 MB is not read, only offered to download as it streams,
+saying why where that fails) and shown by the same rules and drawing (`gadgets/useCodeFile` over
+`useShownBytes`, `FileView` in `CodeBrowser`), a picture as a picture and a PDF as its pages, its
+size in the status line, and anything that can't be shown offered as a download. A PDF written all
+in plain characters, which comes as text, is shown as its pages all the same, and text over a
+megabyte, kept or not, as text sent in a chat is: only its beginning. It is never shown as a
+change, only as it is now.
 
 A file is shown as what it is (`aside/filePreview.ts`, tested; `FileView` draws each kind): an
-image, audio, video, Markdown, and text or code as written. A PDF is drawn page by page with
+image, audio, video, Markdown, and text or code as written, which over a megabyte (`TEXT_SHOWN`)
+is shown only to its last whole line within it, saying how much of how much with its download
+beside, as laying out a page of many megabytes whole runs the tab out of memory. A PDF is drawn page by page with
 pdf.js (`PdfPreview`), white sheets on the pane as a Word document's are, each drawn only while near
 the screen and given up again far from it, with its text laid over it to select and find
 (`pdfTextLayer.css`, pdf.js's own rules) and its web links followed. A Word document, PowerPoint
@@ -2589,7 +2639,11 @@ page, from the size menu beside the page and a button of its own as the page, an
 kept, to go back to) and grows to the window's edges by animating the edges themselves, not a scale,
 so the gadget is laid out at each size rather than stretched, and its frame is never moved in the
 document, which would reload it. Escape leaves full screen, also from inside the gadget, whose page
-passes the key on.
+passes the key on. It is in the address, `#fullscreen` as the old Workshop had it, so that it can be
+bookmarked and survives a reload: going into it is a step Back undoes (`HistoryState.fullScreenHere`),
+and leaving it goes back over that step, so that no second step the same is left for Back to seem to
+do nothing on; one opened as it is, from a bookmark, is left in place. Going anywhere leaves it
+behind as the hash goes.
 
 The header then has what it has out of full screen but for Chat: the way out is the size menu,
 or the button, that full screen was gone into by. The header is put away and had back by the bar as beside the page; doing so squares off the surface's top corners

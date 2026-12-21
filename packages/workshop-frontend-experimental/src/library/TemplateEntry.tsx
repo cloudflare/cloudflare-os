@@ -20,7 +20,7 @@ export const TemplateEntry = ({ template, onOpenTemplate, templateHref }: Templa
       kind={noun}
       icon={icon}
       creator={templateCreator(template)}
-      connections={templateServices(template).map(({ name }) => name)}
+      connections={templateServices(template)}
       href={templateHref?.(template)}
       onSelect={() => onOpenTemplate(template)}
     />

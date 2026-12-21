@@ -95,7 +95,7 @@ export const CreateTemplate = ({ gadget, open, onOpenChange, onReleased }: Creat
               kind={noun}
               icon={icon}
               creator={templateCreator(made)}
-              connections={templateServices(made).map(({ name }) => name)}
+              connections={templateServices(made)}
               previewUrl={made.screenshotUrl}
               starred={state.stars.includes(templateId)}
               onStarredChange={(on) => setStars(withStar(state.stars, templateId, on))}

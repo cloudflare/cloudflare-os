@@ -8,11 +8,11 @@ export const formatTokenCount = (tokens: number) => {
   return `${trimmed(tokens / 1_000_000, 1)}M`
 }
 
-/** What a chat has cost, to the fraction of a cent that chats cost: $0.0412. */
-export const formatCost = (dollars: number) => (dollars === 0 ? '$0' : `$${dollars.toFixed(4)}`)
-
-/** What a workspace has cost, as a total to read at a glance: $0, <$0.01, $1.23. */
-export const formatTotalCost = (dollars: number) => (dollars === 0 ? '$0' : dollars < 0.01 ? '<$0.01' : `$${dollars.toFixed(2)}`)
+/**
+ * What a chat or a workspace has cost, to read at a glance, in dollars and cents: $0, <$0.01, $2.43.
+ * Not to four places, where $2.4285 was read as thousands; `formatExactCost` is for pointing at it.
+ */
+export const formatCost = (dollars: number) => (dollars === 0 ? '$0' : dollars < 0.01 ? '<$0.01' : `$${dollars.toFixed(2)}`)
 
 /** A cost to the last digit it is kept to, for where there is room to say it. */
 export const formatExactCost = (dollars: number) => `$${dollars.toFixed(6)}`

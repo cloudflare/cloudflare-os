@@ -1,14 +1,14 @@
 import { Building06Icon } from '@/components/icons'
 import { Avatar, Tooltip } from '@gadgets/ui'
-import { ServiceStack } from '@/components/ServiceStack'
+import { ServiceStack, type ServiceStackProps } from '@/components/ServiceStack'
 
 /** Who a template is by: one of the organization's people, or the organization itself. */
 export type TemplateCreator = { name: string; organization?: boolean }
 
 export type TemplateBylineProps = {
   creator: TemplateCreator
-  /** The services the template has to be connected to before it can be used, by name. */
-  connections?: string[]
+  /** The services the template has to be connected to before it can be used, each with its logo where it is known. */
+  connections?: ServiceStackProps['services']
   /** The services are at the line's far end, rather than beside the picture: for a card that is wider than it is long. */
   spread?: boolean
 }
@@ -35,6 +35,6 @@ export const TemplateByline = ({ creator, connections = [], spread = false }: Te
           : <Avatar name={creator.name} className="size-6 bg-kumo-base text-[0.625rem]" />}
       </span>
     </Tooltip>
-    {connections.length > 0 && <ServiceStack label="Needs" services={connections.map((name) => ({ name }))} />}
+    {connections.length > 0 && <ServiceStack label="Needs" services={connections} />}
   </span>
 )

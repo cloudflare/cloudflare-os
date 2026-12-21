@@ -77,6 +77,8 @@ export const DeveloperPreview = () => {
         <div className="flex w-96 max-w-full flex-col rounded-3xl bg-kumo-tint p-1.5">
           <ChatListItem title="Jira dashboard" time="4 hours ago" cost={0.0412} onSelect={() => {}} />
           <ChatListItem title="Morning brief" time="Oct 26" waiting cost={1.5} onSelect={() => {}} />
+          <ChatListItem title="Incremental mass check results" time="19 hours ago" cost={2.4285} onSelect={() => {}} />
+          <ChatListItem title="Quick question" time="Monday" cost={0.0031} onSelect={() => {}} />
         </div>
       </Section>
       <Section title="DeveloperIds (on a chat’s, a workspace’s and a gadget’s settings: each ID copies when pressed)">
