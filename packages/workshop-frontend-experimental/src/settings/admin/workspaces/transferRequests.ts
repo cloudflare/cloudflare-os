@@ -183,10 +183,13 @@ export const findWorkspace = async (list: (query: AdminWorkspaceQuery) => Promis
 export const completedElsewhere = (chosen: readonly AdminWorkspaceRecord[], latest: readonly AdminContentRequest[]): TransferOutcomes['moved'] =>
   Object.fromEntries(chosen.flatMap((workspace) => {
     const at = (request: AdminContentRequest) => (request.resolvedAt ?? request.requestedAt).getTime()
+    // One approved since whose answer never came may have moved it on unheard, to the owner
+    // shown among others: nothing can then be told from the approvals before it.
     const last = latest
-      .filter((request) => request.workspaceId === workspace.id && request.state === 'approved' && request.transfer?.completed !== undefined)
+      .filter((request) => request.workspaceId === workspace.id && request.transfer !== undefined &&
+        (request.state === 'failed' || (request.state === 'approved' && request.transfer.completed !== undefined)))
       .toSorted((a, b) => at(b) - at(a))[0]
-    if (!last?.transfer) return []
+    if (!last?.transfer || last.state === 'failed') return []
     const shown = workspace.owner.id
     const mayOwn = sameOwner(last.transfer.newOwner, shown) || (!last.transfer.completed && sameOwner(last.workspaceOwner, shown))
     // Whose it is known to be at least: its new owner's, or whoever a held one is taken from.

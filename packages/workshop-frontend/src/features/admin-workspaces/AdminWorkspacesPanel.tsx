@@ -188,7 +188,7 @@ const resultsToast = (results: TransferResult[]) => {
  * Listing workspaces shows their titles and owners, as the deployment's directory holds them, and
  * nothing of their content.
  */
-export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOutcomesChange }: {
+export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmin, outcomes, onOutcomesChange }: {
   admin: RpcStub<AdminApi>
   outcomes: TransferOutcomes
   /** Takes what to remember next, or how to get it from what is remembered now, as a state
@@ -196,10 +196,18 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
   onOutcomesChange: Dispatch<SetStateAction<TransferOutcomes>>
   /** The signed-in admin, by canonical user id, once confirmed. */
   userId: string | undefined
-  /** Whether the signed-in admin is a super admin; undefined from a backend that does not say. */
+  /** Whether the signed-in admin is a super admin, as the admin page last read it; undefined
+   * from a backend that does not say. */
   superAdmin: boolean | undefined
 }) => {
   const toasts = useKumoToastManager()
+  // Whether the admin is a super admin, with the capability that said so. A new connection's is
+  // asked again before a transfer can be asked for over it: the server approves by the role it
+  // has for them now, which the admin page's last reading may no longer be.
+  const [role, setRole] = useState(() => ({ of: admin, superAdmin: firstSuperAdmin }))
+  const [roleFailed, setRoleFailed] = useState(false)
+  const roleKnown = role.of === admin
+  const superAdmin = role.superAdmin
   const [draft, setDraft] = useState<Filter>({ owner: '', query: '' })
   const [filter, setFilter] = useState<Filter>(draft)
   // Bumped to list again, from the first page, after a transfer or a decision.
@@ -339,6 +347,22 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
     return () => cancelAnimationFrame(frame)
   }, [results])
 
+  useEffect(() => {
+    if (role.of === admin) return
+    let stale = false
+    setRoleFailed(false)
+    admin.getSettings().then(
+      (view) => { if (!stale) setRole({ of: admin, superAdmin: view.superAdmin }) },
+      (err: unknown) => {
+        if (stale) return
+        logRpcFailure('Failed to read whether the admin is a super admin:', err)
+        setRoleFailed(true)
+      },
+    )
+    return () => { stale = true }
+    // Asked again with the lists, which is what the dialog's Try again reads again.
+  }, [admin, loads])
+
   // A decision's card goes once the requests are listed again, and the focus its button held with
   // it: the next card's place takes it, or the tab's heading when no transfer waits any more.
   useEffect(() => {
@@ -384,7 +408,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
   const movedTo = (workspace: AdminWorkspaceRecord) =>
     moved[workspace.id] && sameOwner(moved[workspace.id].from, workspace.owner.id) ? moved[workspace.id].to : undefined
   // A workspace with a request waiting can't be put in a transfer; one held for a new owner can.
-  const blocked = (workspace: AdminWorkspaceRecord) => !requestsReady || !listed || inFlight > 0 ||
+  const blocked = (workspace: AdminWorkspaceRecord) => !roleKnown || !requestsReady || !listed || inFlight > 0 ||
     requestsOf(workspace, requests).waiting !== undefined || movedTo(workspace) !== undefined
   const selectable = shown.filter((workspace) => !blocked(workspace))
   const selected = selectable.filter((workspace) => selectedIds.has(workspace.id))
@@ -471,10 +495,13 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
       // workspace its new owner's. A held one says nothing of whether it has been opened, so the
       // owner shown may still have the workspace where they are the one it is held from or for,
       // and has left it where they are neither.
+      // One approved since whose answer never came may have moved it on unheard, to the owner
+      // shown among others: nothing can then be told from the approvals before it.
       const last = latest
-        .filter((made) => made.workspaceId === workspace.id && made.state === 'approved' && made.transfer?.completed !== undefined)
+        .filter((made) => made.workspaceId === workspace.id && made.transfer !== undefined &&
+          (made.state === 'failed' || (made.state === 'approved' && made.transfer.completed !== undefined)))
         .toSorted((a, b) => (b.resolvedAt ?? b.requestedAt).getTime() - (a.resolvedAt ?? a.requestedAt).getTime())[0]
-      if (!last?.transfer) return []
+      if (!last?.transfer || last.state === 'failed') return []
       const shown = workspace.owner.id
       const mayOwn = sameOwner(last.transfer.newOwner, shown) ||
         (!last.transfer.completed && sameOwner(last.workspaceOwner, shown))
@@ -851,9 +878,9 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
             return recipient !== undefined ? [[workspace.id, recipient]] : unconfirmed ? [[workspace.id, null]] : []
           }))}
           // Not known either while one the listing leaves out is being asked for by id.
-          unconfirmed={!requestsReady || !listed || asking.some((workspace) => rowOf(workspace) === undefined)}
+          unconfirmed={!roleKnown || !requestsReady || !listed || asking.some((workspace) => rowOf(workspace) === undefined)}
           // Offered once a read has failed, not while one is on its way.
-          onRetry={requestsFailed || failed || lookupFailed ? () => setLoads((n) => n + 1) : undefined}
+          onRetry={requestsFailed || failed || lookupFailed || roleFailed ? () => setLoads((n) => n + 1) : undefined}
           // One a request came to wait on, or that changed hands, here or as the directory now
           // has it, since the dialog opened: under another owner, or not at all.
           ineligible={new Set(asking.filter((workspace) =>

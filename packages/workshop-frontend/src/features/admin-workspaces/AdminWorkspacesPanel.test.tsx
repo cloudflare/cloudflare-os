@@ -1058,6 +1058,27 @@ describe('AdminWorkspacesPanel', () => {
       .toContain('One of these workspaces can no longer be transferred')
   })
 
+  it('asks for nothing over a new connection until it has said whether the admin is a super admin', async () => {
+    // Not a super admin when the page last read it, and promoted by the time it reconnects.
+    await render(fakeAdmin([LAUNCH]), { superAdmin: false })
+    await click(button('Transfer Launch tracker'))
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('Nothing changes until a super admin approves it.')
+
+    let answer!: (view: { superAdmin: boolean }) => void
+    const reconnected = { ...fakeAdmin([LAUNCH]), getSettings: vi.fn<() => Promise<{ superAdmin: boolean }>>(() => new Promise((resolve) => { answer = resolve })) }
+    await act(async () => {
+      root.render(<Held admin={reconnected as unknown as RpcStub<AdminApi>} userId="bob@example.test" superAdmin={false} />)
+    })
+    // The lists have answered over it, and the role has not: nothing can be asked for yet.
+    expect(reconnected.listContentAccessRequests).toHaveBeenCalled()
+    expect(button('Request transfer').disabled).toBe(true)
+
+    await act(async () => answer({ superAdmin: true }))
+    expect(document.body.querySelector('[role="dialog"]')?.textContent)
+      .toContain('You are a super admin, so this is approved as you ask for it.')
+    expect(button('Transfer').disabled).toBe(false)
+  })
+
   it('lets any admin deny a pending transfer', async () => {
     const admin = await render(
       fakeAdmin([LAUNCH], [transferRequest()]), { userId: 'dave@example.test', superAdmin: false })

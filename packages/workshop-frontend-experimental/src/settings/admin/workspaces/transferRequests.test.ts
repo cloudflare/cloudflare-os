@@ -171,6 +171,15 @@ describe('completedElsewhere', () => {
     ])).toEqual({ [LAUNCH.id]: { from: OWNER.id, to: 'erin@example.test' } })
   })
 
+  it('does not guard one a later approval may have moved on unheard', () => {
+    // Away at approval, then approved on to the owner shown, whose answer never came: the
+    // directory, which lists them, is not to be overruled by the approval before it.
+    expect(completedElsewhere([LAUNCH], [
+      done('erin@example.test', { resolvedAt: new Date('2026-10-21T09:00:00Z') }),
+      request({ id: 'lost', state: 'failed', workspaceOwner: 'erin@example.test', resolvedAt: new Date('2026-10-21T10:00:00Z'), transfer: { newOwner: OWNER.id, keepPreviousOwner: true } }),
+    ])).toEqual({})
+  })
+
   it('does not guard one held from the owner shown, who has it until it is opened', () => {
     expect(completedElsewhere([LAUNCH], [held('dave@example.test')])).toEqual({})
   })
