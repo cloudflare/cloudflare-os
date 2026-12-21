@@ -66,8 +66,8 @@ type ReportPartsProps = {
   initialFilter?: ReportFilter
   /** Goes to look into a report's reporter or workspace, for that report. */
   onInspect?: (target: InspectTarget, report: AdminFeedbackReport) => void
-  /** Where that is, so that it can be opened in another tab. */
-  inspectHref?: (target: InspectTarget) => string
+  /** Where that is, for that report, so that it can be opened in another tab. */
+  inspectHref?: (target: InspectTarget, report: AdminFeedbackReport) => string
 }
 
 const ReportParts = ({ admin, retention, reportId, onOpenReport, reportHref, initialFilter = {}, onShowWorkspaceAudit, workspaceAuditHref, onInspect, inspectHref }: ReportPartsProps) => {

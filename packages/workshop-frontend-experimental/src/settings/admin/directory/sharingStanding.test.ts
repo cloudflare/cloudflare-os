@@ -35,6 +35,15 @@ describe('sharingStanding', () => {
     })
   })
 
+  it('does not call a connection removed before the connections are read, naming it by its service and id', () => {
+    const observers: AdminObserver[] = [{
+      profile: profile('tomas'), accountChoices: [],
+      lastRefusal: { at, connections: [{ gatekeeperId: 7, vendorId: 'wiki', cause: 'requirements_denied' }, { gatekeeperId: 9, cause: 'account_gone' }] },
+    }]
+    const standing = sharingStanding('tomas', observers, undefined, vendorName)
+    expect(standing.kind === 'refused' && standing.connections.map(({ name }) => name)).toEqual(['Wiki (connection 7)', 'Connection 9'])
+  })
+
   it('says a refusal was of a gadget they were given, where it was', () => {
     const observers: AdminObserver[] = [{
       profile: profile('priya'), accountChoices: [],

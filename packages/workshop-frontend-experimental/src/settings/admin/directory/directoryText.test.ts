@@ -118,6 +118,14 @@ describe('liveGrant', () => {
     // A grant listed as live when the workspace was described runs out while the page is open.
     expect(liveGrant([admins], NOW + 6 * HOUR)).toBeUndefined()
   })
+
+  it('is the one from a source where one is asked for, though another outlasts it', () => {
+    const admins = grant({ id: 'admins', source: 'admins', expiresAt: new Date(NOW + 5 * HOUR) })
+    const owner = grant({ id: 'owner' })
+    expect(liveGrant([owner, admins], NOW, 'admins')?.id).toBe('admins')
+    expect(liveGrant([owner], NOW, 'admins')).toBeUndefined()
+    expect(liveGrant([owner, grant({ id: 'ended', source: 'admins', revokedAt: new Date(NOW) })], NOW, 'admins')).toBeUndefined()
+  })
 })
 
 describe('grantGiver', () => {

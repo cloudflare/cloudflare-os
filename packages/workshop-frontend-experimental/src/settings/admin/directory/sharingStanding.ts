@@ -23,10 +23,13 @@ export type SharingStanding =
 
 /**
  * A collaborator's standing, from the observers the workspace lists and its connections, which
- * name the ones a refusal counts. A connection since removed is named as that, and a step of a
- * kind this does not know, as a newer backend may send, is said to be unknown rather than guessed.
+ * name the ones a refusal counts. A connection the list lacks is named as since removed, but
+ * only once the list is read: until then (`connections` undefined, as while it is being read
+ * or when reading it failed) one is named by what the refusal says of it, its service and its
+ * id. A step of a kind this does not know, as a newer backend may send, is said to be unknown
+ * rather than guessed.
  */
-export const sharingStanding = (profileId: string, observers: AdminObserver[], connections: AdminGatekeeperInfo[], vendorName: (vendorId: string) => string): SharingStanding => {
+export const sharingStanding = (profileId: string, observers: AdminObserver[], connections: AdminGatekeeperInfo[] | undefined, vendorName: (vendorId: string) => string): SharingStanding => {
   const observer = observers.find(({ profile }) => profile.id === profileId)
   if (!observer) return { kind: 'unknown' }
   if (observer.lastRefusal) {
@@ -35,10 +38,12 @@ export const sharingStanding = (profileId: string, observers: AdminObserver[], c
       at: observer.lastRefusal.at,
       gadget: observer.lastRefusal.gadgetId !== undefined,
       connections: observer.lastRefusal.connections.map(({ gatekeeperId, vendorId, cause }) => {
-        const connection = connections.find(({ id }) => id === gatekeeperId)
+        const connection = connections?.find(({ id }) => id === gatekeeperId)
         const vendor = vendorId === undefined ? undefined : vendorName(vendorId)
         const title = connection?.resourceTitle
-        const name = connection === undefined ? 'A connection since removed' : title && vendor ? `${vendor} (${title})` : title || vendor || 'A connection'
+        const name = connection
+          ? title && vendor ? `${vendor} (${title})` : title || vendor || 'A connection'
+          : connections ? 'A connection since removed' : vendor ? `${vendor} (connection ${gatekeeperId})` : `Connection ${gatekeeperId}`
         return { name, why: Object.hasOwn(CAUSES, cause) ? CAUSES[cause] : 'for a reason this page does not know' }
       }),
     }

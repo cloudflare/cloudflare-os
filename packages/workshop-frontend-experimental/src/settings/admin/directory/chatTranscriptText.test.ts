@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AiChatMessage } from '@gadgets/workshop-shared/api'
-import { transcriptLines } from './chatTranscriptText'
+import { earlierPageFrom, transcriptLines } from './chatTranscriptText'
 
 const at = new Date('2026-12-18T09:00:00Z')
 const rita = { type: 'user', id: 'rita@example.com', name: 'Rita' } as const
@@ -35,5 +35,19 @@ describe('transcriptLines', () => {
   it('names an entry of a kind it does not know rather than leave it out', () => {
     expect(transcriptLines([entry(1, { type: 'toString' }), entry(2, { type: 'somethingNew' })]).map(({ text }) => text))
       .toEqual(['An entry of kind “toString”', 'An entry of kind “somethingNew”'])
+  })
+})
+
+describe('earlierPageFrom', () => {
+  it('pages back from where the chat was compacted, as an admin’s read is paged', () => {
+    expect(earlierPageFrom({ messages: [entry(7, { type: 'message', message: 'Later.' })], compacted: { to: 7, summary: 'Earlier…' } })).toBe(7)
+  })
+
+  it('has nothing before a page that reaches the chat’s start', () => {
+    expect(earlierPageFrom({ messages: [entry(1, { type: 'message', message: 'First.' })] })).toBeUndefined()
+  })
+
+  it('does not take a member’s cursor for one', () => {
+    expect(earlierPageFrom({ messages: [], nextBeforeSequence: 3 })).toBeUndefined()
   })
 })

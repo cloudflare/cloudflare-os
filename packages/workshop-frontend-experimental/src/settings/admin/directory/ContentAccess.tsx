@@ -31,6 +31,11 @@ export type ContentAccessProps = {
   /** What came of asking in this visit, which whoever holds the view keeps. */
   asked: string | undefined
   onAsked: (outcome: string) => void
+  /**
+   * The request was approved as it was made, as a super admin's own is, so the workspace may
+   * list a grant that whoever read its description has not seen.
+   */
+  onApproved: () => void
 }
 
 /**
@@ -40,7 +45,7 @@ export type ContentAccessProps = {
  * and is announced. This part never reads the content itself: a chat is read from its line in
  * the list over it (`WorkspaceContent`), while a grant lasts.
  */
-export const ContentAccess = ({ admin, workspaceId, title, reason, grant, reportGrantUntil, contentLevel, asked, onAsked }: ContentAccessProps) => {
+export const ContentAccess = ({ admin, workspaceId, title, reason, grant, reportGrantUntil, contentLevel, asked, onAsked, onApproved }: ContentAccessProps) => {
   const notice = useConnectionNotice()
   const { refresh } = useAdminSummary()
   const [asking, setAsking] = useState(false)
@@ -70,6 +75,8 @@ export const ContentAccess = ({ admin, workspaceId, title, reason, grant, report
       const request = await admin.requestContentAccess(workspaceId, why)
       // A super admin's own request is approved at once, so it may no longer wait.
       said(request.state === 'pending' ? 'Your request is waiting for a decision.' : requestOutcome(request).text)
+      // One whose grant was not confirmed may have given it all the same.
+      if (request.state === 'approved' || request.state === 'failed') onApproved()
       // The ways to the parts say how many requests wait.
       refresh()
     } catch (error) {

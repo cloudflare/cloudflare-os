@@ -107,6 +107,7 @@ export const AdminAreaPages = ({ search, onSearchChange, onClose, href }: AdminA
   const narrow = useNarrowScreen()
   const admin = useAreaAdmin()
   const { section, report, list, user, workspace, ...rest } = search
+  const fromReport = section === 'directory' ? report : undefined
   const auditFilter: AuditFilter = section === 'audit' ? { ...rest, ...(workspace !== undefined && { workspace }) } : {}
   const target: InspectTarget | undefined = section !== 'directory' ? undefined : user !== undefined ? { user } : workspace !== undefined ? { workspace } : undefined
 
@@ -116,13 +117,13 @@ export const AdminAreaPages = ({ search, onSearchChange, onClose, href }: AdminA
       onSectionChange={(next) => onSearchChange(next === undefined ? {} : { section: next })}
       sectionHref={(id) => href({ section: id })}
       audit={{ filter: auditFilter, onFilterChange: (filter) => onSearchChange({ section: 'audit', ...filter }, true) }}
-      report={report}
+      report={section === 'reports' ? report : undefined}
       onOpenReport={(next) => onSearchChange({ section: 'reports', ...(next !== undefined && { report: next }) })}
       reportHref={(id) => href({ section: 'reports', report: id })}
-      directory={{ list: list ?? 'people', target }}
+      directory={{ list: list ?? 'people', target, report: fromReport }}
       onDirectoryListChange={(next) => onSearchChange({ section: 'directory', ...(next === 'workspaces' && { list: next }) }, true)}
-      onInspect={(next) => onSearchChange(next ? targetSearch(next) : { section: 'directory', ...(workspace !== undefined && { list: 'workspaces' as const }) })}
-      inspectHref={(next) => href(targetSearch(next))}
+      onInspect={(next, from) => onSearchChange(next ? { ...targetSearch(next), ...(from !== undefined && { report: from }) } : { section: 'directory', ...(workspace !== undefined && { list: 'workspaces' as const }) })}
+      inspectHref={(next, from) => href({ ...targetSearch(next), ...(from !== undefined && { report: from }) })}
       onShowWorkspaceAudit={(id) => onSearchChange({ section: 'audit', workspace: id })}
       workspaceAuditHref={(id) => href({ section: 'audit', workspace: id })}
     />

@@ -4,9 +4,9 @@ import { Banner, Button, SettingsCard, Tag } from '@gadgets/ui'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import type { AdminCapability } from '../AdminContext'
 import { ChatTranscript } from './ChatTranscript'
+import { earlierPageFrom } from './chatTranscriptText'
 import { viewFailureOf, type ViewFailure } from './directoryText'
 import { useInspection } from './useInspection'
-
 
 // What has been read of one chat: its messages, oldest first, and where the page before them starts.
 type Read = { chatId: number; messages: AiChatMessage[]; before?: number }
@@ -53,8 +53,8 @@ export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, 
     let current = true
     setFailure(undefined)
     view.getChat(chat.id).then(
-      ({ messages, nextBeforeSequence }) => {
-        if (current) setRead({ chatId: chat.id, messages, before: nextBeforeSequence })
+      (page) => {
+        if (current) setRead({ chatId: chat.id, messages: page.messages, before: earlierPageFrom(page) })
       },
       (error: unknown) => {
         if (current) setFailure(viewFailureOf(error))
@@ -72,8 +72,8 @@ export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, 
     if (!view || !shown || shown.before === undefined || earlier || notice?.blocked()) return
     setEarlier(true)
     try {
-      const { messages, nextBeforeSequence } = await view.getChat(chat.id, shown.before)
-      setRead((held) => held?.chatId === chat.id ? { chatId: chat.id, messages: [...messages, ...held.messages], before: nextBeforeSequence } : held)
+      const page = await view.getChat(chat.id, shown.before)
+      setRead((held) => held?.chatId === chat.id ? { chatId: chat.id, messages: [...page.messages, ...held.messages], before: earlierPageFrom(page) } : held)
     } catch (error) {
       setFailure(viewFailureOf(error))
     } finally {

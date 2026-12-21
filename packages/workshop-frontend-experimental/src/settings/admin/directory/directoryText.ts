@@ -108,10 +108,12 @@ export const accountWorkspaceFacts = ({ owner, role, created, lastActive }: Admi
  * The grant that lets admins read a workspace's content at `now`: of those the workspace listed
  * when it was described, the one that lasts longest, and none once each has run out or been
  * ended. An owner's account-wide grant is never among them, as the workspace does not list it.
+ * With a `source` it is the longest of those from there alone: the one the admins approved is
+ * theirs to end, whether or not one from the workspace's side outlasts it.
  */
-export const liveGrant = (grants: readonly AdminAccessGrant[], now: number): AdminAccessGrant | undefined =>
+export const liveGrant = (grants: readonly AdminAccessGrant[], now: number, source?: AdminAccessGrant['source']): AdminAccessGrant | undefined =>
   grants
-    .filter(({ level, revokedAt, expiresAt }) => level === 'content' && revokedAt === undefined && expiresAt.getTime() > now)
+    .filter((grant) => grant.level === 'content' && grant.revokedAt === undefined && grant.expiresAt.getTime() > now && (source === undefined || grant.source === source))
     .reduce<AdminAccessGrant | undefined>((longest, grant) => (longest && longest.expiresAt.getTime() >= grant.expiresAt.getTime() ? longest : grant), undefined)
 
 /** Who a grant came from: whoever gave it from the workspace's side, or the super admin who approved it, and the admin it was approved for where that is another. */

@@ -1,7 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { ArrowLeft01Icon, SecurityCheckIcon } from '@/components/icons'
 import type { AdminFeedbackReport } from '@gadgets/workshop-shared/api'
-import { firstLine } from '@/blocks/FeedbackReportRow'
 import { SettingsMenu } from '@/blocks/SettingsMenu'
 import { Button, HeaderBubble, PageLayout, useNarrowScreen } from '@gadgets/ui'
 import { useFeedbackReportsShown } from '@/feedbackReports/FeedbackReportsContext'
@@ -40,13 +39,19 @@ export type AdminPaneProps = {
   onOpenReport: (report: string | undefined) => void
   /** A feedback report's address in the Reports part, so that it can be opened in another tab. */
   reportHref?: (report: string) => string
-  /** Which of the people and the workspaces are listed, and the account or workspace open among them, from the address. */
-  directory: { list: DirectoryList; target?: InspectTarget }
+  /**
+   * Which of the people and the workspaces are listed, and the account or workspace open among
+   * them with the feedback report it was opened from, by its id, all from the address.
+   */
+  directory: { list: DirectoryList; target?: InspectTarget; report?: string }
   onDirectoryListChange: (list: DirectoryList) => void
-  /** Goes to an account or a workspace among the people and workspaces, or with none back to their listing. */
-  onInspect: (target: InspectTarget | undefined) => void
+  /**
+   * Goes to an account or a workspace among the people and workspaces, from the feedback report
+   * `fromReport` names where it is the way in, or with no target back to their listing.
+   */
+  onInspect: (target: InspectTarget | undefined, fromReport?: string) => void
   /** That account's or workspace's address there, so that it can be opened in another tab. */
-  inspectHref?: (target: InspectTarget) => string
+  inspectHref?: (target: InspectTarget, fromReport?: string) => string
   /** Goes to the Audit log, narrowed to a workspace. */
   onShowWorkspaceAudit?: (workspaceId: string) => void
   /** The Audit log's address narrowed to a workspace, so that it can be opened in another tab. */
@@ -74,8 +79,9 @@ export const AdminPane = ({
   const [reasons, setReasons] = useState<ReadonlyMap<string, string>>(new Map())
   // The reports the Reports part starts on, when it is come to for those nobody holds.
   const [reportsStart, setReportsStart] = useState<'unassigned'>()
-  // The report an account or a workspace was last opened from, for its reason to start from.
-  const [inspectedFrom, setInspectedFrom] = useState<{ key: string; report: AdminFeedbackReport }>()
+  // The report an account or a workspace was last opened from here, which the address names
+  // too: kept so that it is not read again for what is opened in this tab.
+  const [inspectedFrom, setInspectedFrom] = useState<AdminFeedbackReport>()
 
   const shown = narrow ? section : (section ?? FIRST_ADMIN_SECTION)
   const info = shown && adminSectionInfo(shown)
@@ -105,10 +111,10 @@ export const AdminPane = ({
         onShowWorkspaceAudit={onShowWorkspaceAudit}
         workspaceAuditHref={workspaceAuditHref}
         onInspect={(target, from) => {
-          setInspectedFrom({ key: targetKey(target), report: from })
-          onInspect(target)
+          setInspectedFrom(from)
+          onInspect(target, from.id)
         }}
-        inspectHref={inspectHref}
+        inspectHref={inspectHref && ((target, from) => inspectHref(target, from.id))}
       />
     ),
     directory: () => (
@@ -120,8 +126,8 @@ export const AdminPane = ({
         targetHref={inspectHref}
         reasons={reasons}
         onReason={(target, reason) => setReasons((given) => new Map(given).set(targetKey(target), reason))}
-        suggestedReason={(target) => inspectedFrom?.key === targetKey(target) ? `Feedback report: ${firstLine(inspectedFrom.report.text)}` : undefined}
-        reportOf={(target) => inspectedFrom?.key === targetKey(target) ? { id: inspectedFrom.report.id, grant: inspectedFrom.report.grant } : undefined}
+        reportId={directory.report}
+        knownReport={inspectedFrom}
         onShowWorkspaceAudit={onShowWorkspaceAudit}
         workspaceAuditHref={workspaceAuditHref}
       />

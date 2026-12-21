@@ -1554,17 +1554,24 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   open, `?user=` or `?workspace=`, looked into (`directory/`: `inspectUser`, `inspectWorkspace`).
   Opening one asks why first, once a visit for each (the page keeps the reasons, and starts one
   from the report it was opened from), as the reason is recorded with every call made on the
-  view. Each call on a view is a record in the audit log, so a tab reads only what it shows, as it
+  view. A report's ways to its reporter's account and its workspace keep the report in the
+  address (`?report=` beside the target), so that another tab or a reload opens it for the
+  report too: `useOpenedFromReport` reads the report where the page has not got it, and it
+  counts only for what it is about. Each call on a view is a record in the audit log, so a tab reads only what it shows, as it
   is shown. A workspace is opened for its metadata alone; where the deployment allows content, an
   admin asks for it from the workspace's chats (`requestContentAccess`). While a grant lets
   admins read it (one the workspace lists, or the one given with the feedback report it was
   opened from, which is read under with `forFeedbackReport`), a chat is read from its line, on a
   view of its own opened for content (`WorkspaceContent`), as a plain transcript
   (`chatTranscriptText.ts`, plain and tested: what was written, with what else a message held
-  counted and not shown), and a grant the admins approved is ended from the summary. Who a
-  workspace is shared with says how each stands with its connections (`sharingStanding.ts`, plain
-  and tested, from `listObservers()`): refused when they last tried to open it, by which
-  connection and why, or got in. Where the deployment lets admins change a workspace
+  counted and not shown), paged back from where its context was compacted (`compacted.to`, which
+  is how `AdminWorkspaceView.getChat()` pages, never `nextBeforeSequence`). A grant the admins
+  approved is ended from the summary, whether or not one from the workspace's side outlasts it,
+  and a request approved as it is made (a super admin's own) has the description read again for
+  the grant it gave. Who a workspace is shared with says how each stands with its connections
+  (`sharingStanding.ts`, plain and tested, from `listObservers()`): refused when they last tried
+  to open it, by which connection and why, or got in. A connection is said to be since removed
+  only once the connections are read: until then it is named by its service and id. Where the deployment lets admins change a workspace
   (`AdminSettingsView.adminWorkspaceWrites`), an agent's turn is stopped from its chat and the
   workspace restarted from its summary (`ReasonedAction`, which asks why first, as each is
   recorded with a reason).

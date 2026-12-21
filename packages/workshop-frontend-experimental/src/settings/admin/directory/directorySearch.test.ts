@@ -14,6 +14,13 @@ describe('directoryOf', () => {
     expect(directoryOf({ user: 'ada', workspace: 'abc' })).toEqual({ user: 'ada' })
   })
 
+  it('keeps the feedback report an account or a workspace was opened from, and none beside a listing', () => {
+    expect(directoryOf({ workspace: 'abc', report: 'r-1' })).toEqual({ workspace: 'abc', report: 'r-1' })
+    expect(directoryOf({ user: 'ada', report: 7 })).toEqual({ user: 'ada', report: '7' })
+    expect(directoryOf({ workspace: 'abc', report: '' })).toEqual({ workspace: 'abc' })
+    expect(directoryOf({ list: 'workspaces', report: 'r-1' })).toEqual({ list: 'workspaces' })
+  })
+
   it('takes an id written as a number, and none that is empty or longer than any id', () => {
     expect(directoryOf({ workspace: 12 })).toEqual({ workspace: '12' })
     expect(directoryOf({ user: '' })).toEqual({})

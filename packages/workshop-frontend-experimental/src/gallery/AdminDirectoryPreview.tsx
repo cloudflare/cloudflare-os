@@ -6,6 +6,7 @@ import {
   ADMIN_GRANT_ERROR_CODES,
   type ActionLogEntry,
   type AdminApi,
+  type AdminFeedbackReport,
   type AdminGatekeeperInfo,
   type AdminResourceVendor,
   type AdminUserRecord,
@@ -64,6 +65,12 @@ const WORKSPACES: AdminWorkspaceRecord[] = [
 
 // The one whose owner lets admins read its content, and the one that has read restricted data.
 const [GRANTED, RESTRICTED] = WORKSPACES
+
+// The feedback report the restricted workspace is opened from, which its reason starts from.
+const RESTRICTED_REPORT: AdminFeedbackReport = {
+  id: 'r-notes', text: 'The interview notes are missing', status: 'new', filedAt: new Date(Date.now() - 3_600_000), updatedAt: new Date(Date.now() - 3_600_000),
+  reporter: RESTRICTED.owner, context: { workspaceId: RESTRICTED.id }, images: [], links: [],
+}
 
 const VENDORS: AdminResourceVendor[] = [
   { vendorId: 'google', displayName: 'Google', autoProvisions: false, enabled: true, resources: [] },
@@ -343,7 +350,8 @@ export const AdminDirectoryPreview = () => {
                 onOpen={setTarget}
                 reasons={reasons}
                 onReason={(opened, reason) => setReasons((given) => new Map(given).set(targetKey(opened), reason))}
-                suggestedReason={(opened) => ('workspace' in opened && opened.workspace === RESTRICTED.id ? 'Feedback report: the interview notes are missing' : undefined)}
+                reportId={RESTRICTED_REPORT.id}
+                knownReport={RESTRICTED_REPORT}
                 onShowWorkspaceAudit={() => {}}
               />
             </AdminCapabilityProvider>

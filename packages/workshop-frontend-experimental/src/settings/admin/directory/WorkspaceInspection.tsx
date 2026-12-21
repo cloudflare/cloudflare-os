@@ -164,6 +164,10 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                 <ViewAnswer read={description} what="the workspace" onReopen={reopen}>
                   {(workspace) => {
                     const grant = grantOf(workspace)
+                    // The one the admins approved is theirs to end. One from the workspace's side
+                    // is its owner's, and may go on letting admins read once theirs has ended.
+                    const approved = liveGrant(workspace.grants, now, 'admins')
+                    const outlasting = grant && approved && grant.id !== approved.id ? grant : undefined
                     return (
                       <SettingsCard>
                         <SettingRow title="Owner" description={<span className="font-mono break-all">{workspace.owner.id}</span>}>
@@ -174,23 +178,24 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                         <SettingRow
                           title="What admins can see"
                           description={grant
-                            ? `${grantGiver(grant)}. Its chats can be read from the Chats tab, and each read is recorded.`
+                            ? `${grantGiver(grant)}. Its chats can be read from the Chats tab, and each read is recorded.${outlasting && approved ? ` Admins also approved a grant of their own, until ${TIME.format(approved.expiresAt)}.` : ''}`
                             : reportGrant
                               ? 'Its owner gave admins access with the feedback report this was opened from. Its chats can be read from the Chats tab, and each read is recorded.'
                               : 'How it is set up, and none of what is in it.'}
                         >
                           <Tag>{grant ?? reportGrant ? `Content until ${TIME.format((grant ?? reportGrant)!.expiresAt)}` : 'Metadata'}</Tag>
-                          {/* A grant the admins approved is theirs to end. One its owner gave is the owner's. */}
-                          {grant?.source === 'admins' && (
+                          {approved && (
                             <ReasonedAction
-                              label="End now"
-                              title={`Stop admins reading ${workspace.title || 'this workspace'}’s content?`}
-                              description="The grant ends now, for every admin. It is recorded in the audit log with your reason."
+                              label={outlasting ? 'End admins’ grant' : 'End now'}
+                              title={outlasting ? `End the grant admins approved for ${workspace.title || 'this workspace'}?` : `Stop admins reading ${workspace.title || 'this workspace'}’s content?`}
+                              description={outlasting
+                                ? `The grant the admins approved ends now. Admins can still read its content until ${TIME.format(outlasting.expiresAt)}, under the one from the workspace’s side. It is recorded in the audit log with your reason.`
+                                : 'The grant ends now, for every admin. It is recorded in the audit log with your reason.'}
                               initialReason={reason}
                               confirmLabel="End grant"
                               pendingLabel="Ending…"
                               onConfirm={async (why) => {
-                                await admin.endWorkspaceGrant(workspaceId, grant.id, why)
+                                await admin.endWorkspaceGrant(workspaceId, approved.id, why)
                                 setReading(undefined)
                                 description.retry()
                               }}
@@ -281,6 +286,8 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                     contentLevel={settings && settings.adminWorkspaceAccess.effective === 'content'}
                     asked={asked}
                     onAsked={setAsked}
+                    // Read again for the grant it gave, which is what lets a chat be read.
+                    onApproved={description.retry}
                   />
                 )}
               </Tabs.Panel>
@@ -305,7 +312,7 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                           <Fragment key={profile.id}>
                             <MemberListItem name={profile.name || profile.id} role={accessName(access)} detail={profile.name ? profile.id : undefined} />
                             {observers.answer && (
-                              <Standing standing={sharingStanding(profile.id, observers.answer, connections.answer ?? [], (vendorId) => vendorName(vendors, vendorId))} />
+                              <Standing standing={sharingStanding(profile.id, observers.answer, connections.answer, (vendorId) => vendorName(vendors, vendorId))} />
                             )}
                           </Fragment>
                         ))}
@@ -314,6 +321,13 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                         <p role="alert" className="flex flex-wrap items-center gap-3 px-5 text-sm text-kumo-subtle">
                           Couldn’t read how each of them stands with its connections: {observers.failure.message}
                           <Button variant="ghost" onClick={observers.retry}>Try again</Button>
+                        </p>
+                      )}
+                      {/* What names the connections a refusal counts, which are told by their ids until it is read. */}
+                      {observers.answer && connections.failure && (
+                        <p role="alert" className="flex flex-wrap items-center gap-3 px-5 text-sm text-kumo-subtle">
+                          Couldn’t read what its connections are called: {connections.failure.message}
+                          <Button variant="ghost" onClick={connections.retry}>Try again</Button>
                         </p>
                       )}
                       <p className="px-5 text-sm text-kumo-subtle">

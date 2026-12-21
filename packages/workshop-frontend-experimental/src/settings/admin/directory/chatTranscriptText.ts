@@ -1,4 +1,4 @@
-import type { AiChatMessage } from '@gadgets/workshop-shared/api'
+import type { AiChatHistoryPage, AiChatMessage } from '@gadgets/workshop-shared/api'
 
 // What each entry of a chat that is nobody's words is, said in a line. Those a chat itself shows
 // nothing for are left out here too.
@@ -49,3 +49,11 @@ export const transcriptLines = (messages: AiChatMessage[]): TranscriptLine[] =>
     const text = EVENTS[message.type]
     return text === undefined ? [] : [{ kind: 'event', sequence, at, text }]
   })
+
+/**
+ * Where to read the page before `page` from, or nothing once it reaches the chat's start. An
+ * admin's read of a chat (`AdminWorkspaceView.getChat()`) is paged by where its context was
+ * compacted, so the way back is `compacted.to`: `nextBeforeSequence` is only for a member's reads
+ * of a set length, and is never set here.
+ */
+export const earlierPageFrom = (page: AiChatHistoryPage): number | undefined => page.compacted?.to

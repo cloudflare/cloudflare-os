@@ -192,8 +192,10 @@ const workspaceView = (workspace: FakeWorkspace) => held({
   },
   getChat: async (_chatId: number, beforeSequence?: number) => {
     await previewDelay()
-    // Two pages, so that the way to the earlier one shows.
-    return beforeSequence === undefined ? { messages: CHART_CHAT.slice(2), nextBeforeSequence: 3 } : { messages: CHART_CHAT.slice(0, 2) }
+    // Two pages, as a chat whose context was compacted once has, so that the way to the earlier one shows.
+    return beforeSequence === undefined
+      ? { messages: CHART_CHAT.slice(2), compacted: { to: CHART_CHAT[2].sequence, summary: 'Rita connected the Q3 sheet and asked for a chart of it.' } }
+      : { messages: CHART_CHAT.slice(0, 2) }
   },
 })
 
