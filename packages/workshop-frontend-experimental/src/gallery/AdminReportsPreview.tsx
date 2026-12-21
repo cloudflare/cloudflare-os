@@ -58,8 +58,8 @@ const entry = (report: Opened, fields: Partial<FeedbackReportEntry>): Opened => 
   ...report, entries: [...report.entries, { id: `e-${report.entries.length + 1}`, at: new Date(), author: ADA, visibility: 'admins', via: 'api', text: '', ...fields }],
 })
 
-// A deployment whose reports are the ones above, changed as the admin works them.
-const fake = (empty = false) => {
+/** A deployment whose reports are the ones above, changed as the admin works them. */
+export const reportsPreviewAdmin = (empty = false) => {
   let reports = empty ? [] : REPORTS.map((report) => ({ ...report }))
   const change = (id: string, made: (report: Opened) => Opened) => {
     reports = reports.map((report) => (report.id === id ? made(report) : report))
@@ -112,7 +112,7 @@ const fake = (empty = false) => {
   })
 }
 
-const SHOWN = { report: () => {}, count: { count: 0, reads: 0, refresh: () => {} }, shown: true }
+export const FEEDBACK_SHOWN = { report: () => {}, count: { count: 0, reads: 0, refresh: () => {} }, shown: true }
 
 const STATES = { ready: 'Reports', empty: 'None filed', older: 'An older backend', loading: 'Loading' } as const
 type State = keyof typeof STATES
@@ -125,7 +125,7 @@ export const AdminReportsPreview = () => {
     ? previewAdmin({ getSettings: () => never() })
     : state === 'older'
       ? previewAdmin({ getSettings: async () => { const { feedbackReportRetentionDays: _, ...older } = PREVIEW_ADMIN_SETTINGS; return older as typeof PREVIEW_ADMIN_SETTINGS } })
-      : fake(state === 'empty')
+      : reportsPreviewAdmin(state === 'empty')
   return (
     <Section title="AdminReportSettings (an admin’s Reports part: the feedback reports users filed, narrowed by status, priority and who holds them, or from a row by its reporter, workspace or holder; a report open with its whole thread, admins-only notes set apart, its status, the priority an admin gives it, its assignee, a note or a reply, its links, the grant given with it and where its reporter was; how long reports are kept; with none filed; a backend older than the feedback reports; and while it loads)">
       <div className="flex w-full flex-col gap-3">
@@ -136,7 +136,7 @@ export const AdminReportsPreview = () => {
         </div>
         <div className="flex w-full max-w-3xl flex-col gap-12 rounded-3xl bg-kumo-base py-6 ring-1 ring-kumo-line">
           {/* Feedback reports shown, as a deployment that takes them has them (useFeedbackReportsShown()). */}
-          <FeedbackReportsContext value={SHOWN}>
+          <FeedbackReportsContext value={FEEDBACK_SHOWN}>
             {/* A deployment of its own for each state, as the part reads it once. */}
             <AdminCapabilityProvider key={state} admin={admin}>
               <AdminReportSettings reportId={report} onOpenReport={setReport} onShowWorkspaceAudit={() => {}} />

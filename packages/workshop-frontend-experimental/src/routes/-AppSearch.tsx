@@ -18,6 +18,10 @@ import { useLibrary } from '@/library/OutputsFeedContext'
 import { formatEntries, templateEntries } from '@/library/templateSearchEntries'
 import { useOutputFormats } from '@/library/useOutputFormats'
 import { useTemplates } from '@/library/useTemplates'
+import { adminSectionEntries } from '@/settings/admin/adminSearchEntries'
+import type { AdminSection } from '@/settings/admin/adminSections'
+import { useIsAdmin } from '@/settings/admin/useIsAdmin'
+import { useFeedbackReportsShown } from '@/feedbackReports/FeedbackReportsContext'
 import { useSettingsSearchEntries } from '@/settings/search/useSettingsSearchEntries'
 import type { SettingsSection } from '@/settings/settingsSections'
 import { shareStanding } from '@/workspaces/sharingRules'
@@ -78,6 +82,15 @@ export const AppSearch = ({ open, onOpenChange, connections, context }: {
         () => void navigate({ to: '/apps/$appId', params: { appId }, replace: true, state: true }))
   }
   const settings = useSettingsSearchEntries(open, openSection)
+  // The admin area, for one of the deployment's admins, opened and chosen in as the settings are.
+  const admin = useIsAdmin()
+  const feedbackShown = useFeedbackReportsShown()
+  const inAdmin = useRouterState({ select: ({ location }) => location.pathname.startsWith('/admin') })
+  const openAdminSection = (section: AdminSection) => {
+    if (!inAdmin) return void navigate({ to: '/admin', search: { section }, state: { settingsOpenedHere: true } })
+    atSettingsStart(router.history, router.state.location.state,
+        () => void navigate({ to: '/admin', search: { section }, replace: true, state: true }))
+  }
   // Everything the user has made, found by typing, from the library the app keeps live.
   const library = useLibrary()
   const gadgetLook = useGadgetLooks()
@@ -133,6 +146,7 @@ export const AppSearch = ({ open, onOpenChange, connections, context }: {
       icon: icon ? <MaskIcon src={icon.url} fallback={<AppWindowIcon />} /> : <AppWindowIcon />,
       onSelect: () => openApp(id),
     })),
+    ...(admin ? adminSectionEntries(feedbackShown, openAdminSection) : []),
   ]
   // Most recently active first, as the provider keeps them: those the user is in, as the sidebar lists them.
   const listed: SearchEntry[] = workspaces.status === 'ready'

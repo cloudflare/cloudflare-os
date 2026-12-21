@@ -19,9 +19,13 @@ import { Banner, Button, LinkButton, Select, SettingRow, SettingsGroup } from '@
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { messageOf } from '../../useAttempt'
 import type { AdminCapability } from '../AdminContext'
+import type { InspectTarget } from '../directory/inspectTarget'
 import { GRANT_SCOPE_NAMES, grantStanding } from './reportGrant'
 
 type Opened = AdminFeedbackReport & { entries: FeedbackReportEntry[] }
+
+// A link drawn as a button, as the ways out of a report to another part are.
+const WAY_OUT = 'inline-flex h-(--control-size) items-center rounded-full px-(--control-pad) font-medium text-kumo-default ring-1 ring-kumo-line hover:bg-kumo-tint'
 
 // The priority select's choice for a report no admin gave one.
 const NO_PRIORITY = 'none'
@@ -32,11 +36,12 @@ const Mono = ({ children }: { children: ReactNode }) => <span className="font-mo
  * One feedback report as the admins work it: its whole thread, admins-only entries included, where
  * an admin writes a note or a reply; its status, saying what the reporter reads where that is not
  * what the admins read; its priority, which only admins set and see; who holds it; its links; its images, read through the admin capability;
- * the grant given with it; where its reporter was, with the way to the workspace's records in the
- * Audit part (`onShowWorkspaceAudit`). It is read again after each change, so what is shown is what
+ * the grant given with it; where its reporter was, with the ways to their account and to the
+ * workspace among the people and workspaces (`onInspect`), and to the workspace's records in the
+ * Audit log (`onShowWorkspaceAudit`). It is read again after each change, so what is shown is what
  * the server holds, and `onRead` is told each time. Whoever renders it keys it by the report.
  */
-export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit, workspaceAuditHref }: {
+export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit, workspaceAuditHref, onInspect, inspectHref }: {
   admin: AdminCapability
   reportId: string
   /** The admin reading it, once known. */
@@ -45,6 +50,10 @@ export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit
   onShowWorkspaceAudit?: (workspaceId: string) => void
   /** That part's address, so that it opens in another tab and a draft here stays. */
   workspaceAuditHref?: (workspaceId: string) => string
+  /** Goes to look into the reporter's account or the workspace the report names, for this report. */
+  onInspect?: (target: InspectTarget, report: AdminFeedbackReport) => void
+  /** Where that is, so that it opens in another tab and a draft here stays. */
+  inspectHref?: (target: InspectTarget) => string
 }) => {
   const connection = useConnectionNotice()
   const [open, setOpen] = useState<{ report: Opened } | { problem: string }>()
@@ -225,11 +234,22 @@ export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit
       </SettingsGroup>
       <SettingsGroup title="Where the reporter was">
         <>
-          <SettingRow title="Reporter" description={<Mono>{report.reporter.id}</Mono>}><span className="text-base">{report.reporter.name}</span></SettingRow>
+          <SettingRow title={report.reporter.name} description={<Mono>{report.reporter.id}</Mono>}>
+            {onInspect && (
+              <LinkButton href={inspectHref?.({ user: report.reporter.id })} onClick={() => onInspect({ user: report.reporter.id }, report)} className={WAY_OUT}>
+                Open account
+              </LinkButton>
+            )}
+          </SettingRow>
           <SettingRow title="Workspace" description={workspaceId === undefined ? 'None: filed outside a workspace' : <Mono>{workspaceId}</Mono>}>
+            {workspaceId !== undefined && onInspect && (
+              <LinkButton href={inspectHref?.({ workspace: workspaceId })} onClick={() => onInspect({ workspace: workspaceId }, report)} className={WAY_OUT}>
+                Inspect workspace
+              </LinkButton>
+            )}
             {workspaceId !== undefined && onShowWorkspaceAudit && (
-              <LinkButton href={workspaceAuditHref?.(workspaceId)} onClick={() => onShowWorkspaceAudit(workspaceId)} className="inline-flex h-(--control-size) items-center rounded-full px-(--control-pad) font-medium text-kumo-default ring-1 ring-kumo-line hover:bg-kumo-tint">
-                See in the Audit log
+              <LinkButton href={workspaceAuditHref?.(workspaceId)} onClick={() => onShowWorkspaceAudit(workspaceId)} className={WAY_OUT}>
+                Audit records
               </LinkButton>
             )}
           </SettingRow>

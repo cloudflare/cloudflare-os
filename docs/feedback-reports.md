@@ -663,7 +663,7 @@ finished with no firing.
 The reworked frontend (`packages/workshop-frontend-experimental`, see its `AGENTS.md`) has Report
 feedback too, with the same dialog, in the user's own menu, on the Feedback page, a workspace's
 more menu on the Workspaces page and a workspace's Settings tab, Feedback at the same address, and
-the Reports tab as the Reports part of an admin's settings (`/settings?section=admin-reports`).
+the Reports tab as the Reports part of the admin area (`/admin?section=reports`).
 
 ## Error codes
 

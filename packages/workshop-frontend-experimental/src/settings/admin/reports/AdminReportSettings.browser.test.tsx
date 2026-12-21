@@ -67,7 +67,7 @@ const Harness = ({ admin, onAudit }: { admin: AdminCapability; onAudit: (id: str
   const [report, setReport] = useState<string>()
   return (
     <AdminCapabilityProvider admin={admin}>
-      <AdminReportSettings reportId={report} onOpenReport={setReport} onShowWorkspaceAudit={onAudit} workspaceAuditHref={(id) => `/settings?section=admin-audit&workspace=${id}`} />
+      <AdminReportSettings reportId={report} onOpenReport={setReport} onShowWorkspaceAudit={onAudit} workspaceAuditHref={(id) => `/admin?section=audit&workspace=${id}`} />
     </AdminCapabilityProvider>
   )
 }
@@ -96,8 +96,8 @@ it('opens a report from its row, and back on its list gives that row focus', asy
   // The row that opened it is gone: the way back has focus.
   expect(document.activeElement).toBe(buttonNamed('All reports'))
   // A link, so that the log opens in another tab and the report, with any draft, stays.
-  const audit = [...container.querySelectorAll('a')].find((link) => link.textContent === 'See in the Audit log')!
-  expect(audit.getAttribute('href')).toBe('/settings?section=admin-audit&workspace=ws-1')
+  const audit = [...container.querySelectorAll('a')].find((link) => link.textContent === 'Audit records')!
+  expect(audit.getAttribute('href')).toBe('/admin?section=audit&workspace=ws-1')
   await act(async () => audit.click())
   expect(onAudit).toHaveBeenCalledWith('ws-1')
 

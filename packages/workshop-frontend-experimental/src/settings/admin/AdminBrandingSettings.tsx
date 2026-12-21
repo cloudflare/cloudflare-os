@@ -3,12 +3,10 @@ import {
   BANNER_COLORS,
   DEFAULT_SITE_NAME,
   MAX_ANNOUNCEMENT_LENGTH,
-  MAX_INSTANCE_INSTRUCTIONS_LENGTH,
   MAX_SITE_NAME_LENGTH,
   type BannerColor,
 } from '@gadgets/workshop-shared/api'
 import { AccentColorMenu, type AccentColorPreset } from '@/blocks/AccentColorMenu'
-import { RestrictedWebFetch } from '@/blocks/RestrictedWebFetch'
 import { type SaveOutcome, Select, SettingField, SettingRow, SettingsGroup } from '@gadgets/ui'
 import { SettingText } from '@/blocks/SettingText'
 import { SiteLogoPicker } from '@/blocks/SiteLogoPicker'
@@ -36,12 +34,11 @@ const BANNER_COLOR_OPTIONS = BANNER_COLORS.map((color) => ({ id: color, label: c
 const tooLong = (text: string, most: number) => text.length > most ? `That’s ${text.length - most} characters too many.` : undefined
 
 /**
- * What the deployment is called and looks like to everyone on it, what it tells them across the
- * top of the app, what every agent is told, and what an agent may fetch from the web once it has
- * read restricted data. Each applies to a person the next time they connect.
+ * What the deployment is called and looks like to everyone on it, and what it tells them across
+ * the top of the app. Each applies to a person the next time they connect.
  */
-export const AdminGeneralSettings = () => {
-  const { admin: capability, state, change, show } = useAdminSettings()
+export const AdminBrandingSettings = () => {
+  const { admin: capability, state, change } = useAdminSettings()
   const { problem, attempt } = useAttempt()
   const notice = useConnectionNotice()
   const [savingLogo, setSavingLogo] = useState(false)
@@ -106,7 +103,7 @@ export const AdminGeneralSettings = () => {
               />
             </SettingRow>
           </SettingsGroup>
-          <SettingsGroup title="Notices">
+          <SettingsGroup title="Notices" description="Each is shown to a person the next time they connect.">
             <SettingText
               title="Banner"
               description="A bar across the very top of the app, signed in or not, which can be put away. Markdown, so it can link. Leave empty for none."
@@ -133,31 +130,6 @@ export const AdminGeneralSettings = () => {
               onSave={(text) => save(() => change((shown) => ({ ...shown, announcement: text }), (admin) => admin.setAnnouncement(text)))}
             />
           </SettingsGroup>
-          <SettingsGroup title="Agents">
-            <SettingText
-              title="Agent instructions"
-              description="Added to what every agent on this deployment is told: what it should know of the organization, its conventions and its limits."
-              value={view.instanceInstructions}
-              rows={6}
-              placeholder="ACME Corp is a logistics company that helps small businesses ship internationally."
-              maxLength={MAX_INSTANCE_INSTRUCTIONS_LENGTH}
-              onSave={(text) => save(() => change((shown) => ({ ...shown, instanceInstructions: text }), (admin) => admin.setInstanceInstructions(text)))}
-            />
-          </SettingsGroup>
-          <RestrictedWebFetch
-            hosts={view.restrictedWebFetchHosts}
-            onHostsChange={(hosts) => attempt('change the trusted hosts', async () => {
-              let kept = hosts
-              await change((shown) => ({ ...shown, restrictedWebFetchHosts: hosts }), async (admin) => {
-                kept = await admin.setRestrictedWebFetchHosts(hosts)
-              })
-              // As the server keeps them, which may be written otherwise.
-              show((shown) => ({ ...shown, restrictedWebFetchHosts: kept }))
-            })}
-            approvals={view.restrictedWebFetchApprovals}
-            onApprovalsChange={(enabled) => void attempt(enabled ? 'let people approve other addresses' : 'stop people approving other addresses', () =>
-              change((shown) => ({ ...shown, restrictedWebFetchApprovals: enabled }), (admin) => admin.setRestrictedWebFetchApprovals(enabled)))}
-          />
         </>
       )}
     </AdminSettingsStatus>

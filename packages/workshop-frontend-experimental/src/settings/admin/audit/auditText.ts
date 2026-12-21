@@ -1,14 +1,21 @@
 import {
   ADMIN_ACCESS_ERROR_CODES,
+  UNRESOLVED_GATEKEEPER_TARGET,
   type AdminAccessExposure,
   type AdminAccessRecord,
   type AdminAgentOrigin,
   type AdminAuditKind,
   type AdminAuditRecord,
+  type AdminGrantMethod,
   type AdminSettingChange,
+  type AdminSettingMethod,
+  type AdminUserMethod,
   type AdminVia,
   type AdminViewAccess,
   type AdminWorkspaceAccess,
+  type AdminWorkspaceMethod,
+  type AdminWriteAction,
+  type GatewayModelMode,
 } from '@gadgets/workshop-shared/api'
 import type { AuditSettings } from './auditSettings'
 
@@ -66,6 +73,214 @@ export const VIA_NAMES: Record<AdminVia, string> = { api: 'API', cli: 'CLI', gat
 export const agentOf = (record: AdminAuditRecord): AdminAgentOrigin | undefined =>
   record.kind === 'write' ? record.agent : undefined
 
+// What a record's row says happened (`recordSaid`). Each kind of record has a table of what its
+// methods are said as, typed by the API's list of them, so that a method added there does not
+// compile until it is worded here.
+
+// The verbs a call is said with, each under its infinitive: as done, and as refused ("was refused
+// reading").
+const VERBS = {
+  open: ['opened', 'opening'],
+  read: ['read', 'reading'],
+  list: ['listed', 'listing'],
+  call: ['called', 'calling'],
+} as const
+
+type Verb = keyof typeof VERBS
+
+// A call into a workspace: its verb, then what of the workspace, which the workspace's name
+// follows. The API's five content reads, which answer with content alone, are marked.
+type WorkspaceCall = readonly [verb: Verb, what: string, answers?: 'content']
+
+const WORKSPACE_CALLS: Record<AdminWorkspaceMethod, WorkspaceCall> = {
+  inspectWorkspace: ['open', ''],
+  describe: ['read', 'the details of'],
+  listChats: ['list', 'the chats of'],
+  getChat: ['read', 'a chat in', 'content'],
+  getChatState: ['read', 'the state of a chat in'],
+  listChatAttachments: ['list', 'the attachments of a chat in'],
+  readChatAttachment: ['read', 'an attachment of a chat in', 'content'],
+  listActions: ['read', 'the activity of'],
+  listFiles: ['list', 'the files of a gadget in'],
+  readFile: ['read', 'a file in', 'content'],
+  getCommitLog: ['read', 'the history of a commit in'],
+  listFilesAtCommit: ['list', 'the files at a commit in'],
+  readFileAtCommit: ['read', 'a file at a commit in', 'content'],
+  listChangedPaths: ['list', 'the files that differ between two commits in'],
+  listPendingChanges: ['list', 'the pending changes of a chat in'],
+  readPendingFile: ['read', 'a file of a chat’s pending changes in', 'content'],
+  listGatekeepers: ['list', 'the connections of'],
+  listObservers: ['list', 'the accounts collaborators chose for the connections of'],
+  listObserverRequirements: ['list', 'what sharing asks of a recipient in'],
+  listShareLinks: ['list', 'the share links of'],
+  listAutoApprovals: ['list', 'the auto-approval rules of'],
+  listBlueprints: ['list', 'the blueprints published from'],
+  getDiagnostics: ['read', 'the diagnostics of'],
+}
+
+// A call into a user's account: its verb, then what of the account, after whose it is.
+const USER_CALLS: Record<AdminUserMethod, readonly [verb: Verb, what: string]> = {
+  inspectUser: ['open', 'account'],
+  describe: ['read', 'account details'],
+  listWorkspaces: ['list', 'workspaces'],
+  listConnectedAccounts: ['list', 'connected accounts'],
+  listModels: ['list', 'models'],
+  listSessions: ['list', 'sign-in sessions'],
+  listBlueprints: ['list', 'blueprints'],
+  getDiagnostics: ['read', 'account diagnostics'],
+}
+
+// What a setter is said to have done. One said by the value it set gives each value as a record
+// holds it after the change ("true" for a switch turned on), and what to say of a record that
+// does not hold one such value.
+type SettingSaid = string | { set: Record<string, string>; otherwise: string }
+
+const switched = (what: string): SettingSaid => ({
+  set: { true: `turned on ${what}`, false: `turned off ${what}` },
+  otherwise: `turned ${what} on or off`,
+})
+
+const MODEL_MODES_SAID: Record<GatewayModelMode, string> = {
+  enabled: 'enabled a model',
+  hidden: 'hid a model',
+  disabled: 'disabled a model',
+}
+
+const SETTING_CHANGES: Record<AdminSettingMethod, SettingSaid> = {
+  setSignupsEnabled: switched('new sign-ups'),
+  setUserSearchEnabled: switched('user search'),
+  setSnapshotSharingEnabled: switched('view-only gadget sharing'),
+  setSiteName: 'changed the site name',
+  setSiteLogo: 'changed the site logo',
+  setAccentColor: 'changed the accent color',
+  setBanner: 'changed the banner',
+  setAnnouncement: 'changed the top-bar notice',
+  setInstanceInstructions: 'changed the agent instructions',
+  setGatekeeperMode: 'changed how a service is offered',
+  setResourceEnabled: 'turned one of a service’s resources on or off',
+  setRestrictedWebFetchHosts: 'changed the trusted hosts for web fetch in restricted workspaces',
+  setRestrictedWebFetchApprovals: switched('approvals for web fetch in restricted workspaces'),
+  setBlueprintFeatured: {
+    set: { true: 'featured a blueprint', false: 'stopped featuring a blueprint' },
+    otherwise: 'changed whether a blueprint is featured',
+  },
+  promoteFormat: 'added a format',
+  removeFormat: 'removed a format',
+  updateFormat: 'changed a format',
+  setFormatOrder: 'reordered the formats',
+  setGatewayModelMode: { set: MODEL_MODES_SAID, otherwise: 'changed how a model is offered' },
+  addGatewayModel: 'added a model',
+  removeGatewayModel: 'removed a model',
+  setGatewayModelSettings: 'changed a model’s settings',
+  setGatewayModelOrder: 'reordered a provider’s models',
+  setGatewayProviderEnabled: 'turned a model provider on or off',
+  setGatewayProviderOrder: 'reordered the model providers',
+  setDefaultReasoning: 'changed the default reasoning level',
+  setUserModelsEnabled: switched('users’ own models'),
+  setModelsDevSuggestions: switched('model suggestions from models.dev'),
+  setUpdateChecksEnabled: switched('automatic update checks'),
+  setUpdateCheckIntervalMinutes: 'changed how often updates are checked for',
+  setUpdateMinimumAgeHours: 'changed the minimum release age for update notices',
+  setUpdateNoticeSnoozeHours: 'changed how long a closed update notice stays hidden',
+  setAdminWorkspaceAccess: 'set how far admins may look',
+  setAdminAuditRetentionDays: 'changed how long audit records are kept',
+  setFeedbackReportRetentionDays: 'changed how long feedback reports are kept',
+}
+
+// A write to a workspace, which the workspace's name follows.
+const WRITES: Record<AdminWriteAction, string> = {
+  stopAgent: 'stopped a chat’s agent in',
+  restartWorkspace: 'restarted',
+}
+
+// A step of a request to read a workspace's content, which the workspace's name follows. A
+// decision says whose request it is on, and a requester who denies their own withdraws it.
+const GRANT_STEPS: Record<AdminGrantMethod, (request: string, own: boolean) => string> = {
+  requestContentAccess: () => 'asked to read the content of',
+  approveContentAccess: (request) => `approved ${request} to read the content of`,
+  denyContentAccess: (request, own) => `${own ? 'withdrew' : 'denied'} ${request} to read the content of`,
+  endWorkspaceGrant: () => 'ended a grant to read the content of',
+}
+
+// A table's entry for a method, and none for a method the table lacks: the log returns each record
+// as it is stored, so one from a newer backend can name a method no table has, and every object
+// answers to names such as "constructor".
+const entryOf = <Entry>(table: Record<string, Entry>, method: string): Entry | undefined =>
+  Object.hasOwn(table, method) ? table[method] : undefined
+
+// The workspace a record is of, by its title. One an agent named that was never resolved (see
+// UNRESOLVED_GATEKEEPER_TARGET) is only a workspace.
+const workspaceSaid = ({ workspaceId, workspaceTitle }: { workspaceId: string; workspaceTitle: string }) =>
+  workspaceId === UNRESOLVED_GATEKEEPER_TARGET ? 'a workspace' : workspaceTitle || 'an untitled workspace'
+
+// A call into a workspace or an account: as refused where it was, as tried where its record says
+// it read none of what it asked for, and as done otherwise.
+const callSaid = (verb: Verb, what: string, refused: boolean, tried = false) => {
+  const [did, doing] = VERBS[verb]
+  return refused ? `was refused ${doing} ${what}` : tried ? `tried to ${verb} ${what}` : `${did} ${what}`
+}
+
+// What a record says was done, after who did it.
+const doneSaid = (record: AdminAuditRecord): string => {
+  const { method } = record
+  switch (record.kind) {
+    case 'workspace': {
+      const [verb, what, answers]: WorkspaceCall = entryOf(WORKSPACE_CALLS, method) ?? ['call', `${method} on`]
+      const workspace = workspaceSaid(record)
+      // A content read that failed, or found nothing, is recorded as having exposed metadata.
+      const tried = answers === 'content' && record.exposed === 'metadata'
+      return callSaid(verb, what ? `${what} ${workspace}` : workspace, Boolean(record.refused), tried)
+    }
+    case 'user': {
+      const whose = record.userId === UNRESOLVED_GATEKEEPER_TARGET ? 'someone’s' : `${record.userId}’s`
+      const call = entryOf(USER_CALLS, method)
+      return call
+        ? callSaid(call[0], `${whose} ${call[1]}`, Boolean(record.refused))
+        : callSaid('call', `${method} on ${whose} account`, Boolean(record.refused))
+    }
+    case 'write':
+      return `${entryOf(WRITES, method) ?? `called ${method} on`} ${workspaceSaid(record)}`
+    case 'grant': {
+      const own = record.requestedBy === record.admin
+      const request = !record.requestedBy ? 'a request' : own ? 'their own request' : `${record.requestedBy}’s request`
+      const step = entryOf(GRANT_STEPS, method)
+      return `${step ? step(request, own) : `called ${method} on`} ${workspaceSaid(record)}`
+    }
+    case 'setting': {
+      const said = entryOf(SETTING_CHANGES, method)
+      if (said === undefined) return `called ${method}`
+      if (typeof said === 'string') return said
+      const after = record.changes.length === 1 ? record.changes[0]?.after : undefined
+      return (after !== undefined && entryOf(said.set, after)) || said.otherwise
+    }
+    // A kind a newer backend recorded.
+    default:
+      return `called ${method}`
+  }
+}
+
+// Whether a call came through the admin connection, made by an agent or a gadget in the workspace
+// that holds it and not by its admin: `via` says so of every kind of record, and a write names
+// that workspace too.
+const fromAgent = (record: AdminAuditRecord) => record.via === 'gatekeeper' || agentOf(record) !== undefined
+
+/**
+ * What a record says happened, in a sentence without its full stop: who did it, what they did,
+ * and the workspace or the account they did it to. A call through the admin connection is said of
+ * an agent of the admin's. A refused call is said as refused, and a content read whose record
+ * exposed no content as tried. A setter says the value it set only where its record holds that one
+ * value. A method no table has is named, as called.
+ */
+export const recordSaid = (record: AdminAuditRecord): string =>
+  `${fromAgent(record) ? `An agent of ${record.admin}’s` : record.admin} ${doneSaid(record)}`
+
+/**
+ * How a record's call came, as its row says it under the sentence: nothing for the API, which the
+ * admin area itself calls through, and nothing for the admin connection, which the sentence says.
+ */
+export const viaSaid = (record: AdminAuditRecord): string | undefined =>
+  record.via === 'api' || fromAgent(record) ? undefined : VIA_NAMES[record.via]
+
 // The settings kept as lists of entries with ids, whose change with no key is a change of order.
 const ORDERED_SETTING_NAMES = new Map([
   ['formats', 'formats'],
@@ -120,36 +335,35 @@ export const layOut = (value: string) => {
   return JSON.stringify(parsed, null, 2)
 }
 
+/** What an admin sees of a workspace or an account at each level, a line to a level. */
+export const ACCESS_LEVEL_SHOWS: Record<AdminWorkspaceAccess, string> = {
+  off: 'Admins can’t open a workspace or an account at all. It reaches what is already open within about a minute.',
+  metadata:
+    'How it is set up: titles, who owns and shares it, its chats by name, its connections, its activity and its health. ' +
+    'No chat messages, file contents, attachments or commit messages, and nothing of what an action, an observation or a ' +
+    'hook says. Of an account, not which account a connection is. Titles and file names stay, and can echo content.',
+  content:
+    'Also what Metadata withholds of a workspace, and only while a grant is live: one its owner or someone who can edit it ' +
+    'gave, or one a super admin approved. Never without one. Each read is recorded with the grant it ran under.',
+}
+
 /**
- * What inspection access is, and what limits it: the deployment's maximum where that allows
- * none, and where it holds the level an admin chose down, how to make that level the admins' own.
+ * What limits the level admins may look at: the deployment's maximum where that allows none or
+ * no content, and where it holds the level an admin chose down, how to make that level the
+ * admins' own. Nothing while nothing limits it.
  */
-export const accessHelp = ({ chosen, effective, max }: AuditSettings['adminWorkspaceAccess']): string[] => {
-  const help = [
-    'Whether an admin may inspect a workspace or a user’s account. Metadata shows a workspace’s ' +
-      'structure and withholds chat messages, messages queued for an agent, attachments, file ' +
-      'contents, commit messages, the arguments of calls queued for an agent, the configuration ' +
-      'an agent suggested for a connection, which blueprint a gadget follows, the ids of the ' +
-      'blueprints a workspace publishes, and the descriptions and fields of actions, ' +
-      'observations and hooks. Titles, file names, commit authors, share links’ notes, blueprint ' +
-      'descriptions, and the names and hashes of attachments stay, and can echo content. Of a ' +
-      'user’s account, Metadata withholds what each connected account’s gatekeeper says of it ' +
-      '(its names, avatar and what it grants) and the ids of the user’s blueprints. Off refuses ' +
-      'inspection, and reaches views already open within about a minute.',
-    'Content lets an admin also read what Metadata withholds of a workspace, but only under a live ' +
-      'grant: one its owner or someone who can edit it gave, or one given through an approved content access request. Never without one. ' +
-      'Each such read is recorded here with the grant it ran under.',
-  ]
+export const accessLimits = ({ chosen, effective, max }: AuditSettings['adminWorkspaceAccess']): string[] => {
+  const limits: string[] = []
   if (max === 'off') {
-    help.push('This deployment’s ADMIN_WORKSPACE_ACCESS_MAX allows no inspection (a value that is not a level counts as off).')
+    limits.push('This deployment’s ADMIN_WORKSPACE_ACCESS_MAX allows no inspection (a value that is not a level counts as off).')
   } else if (max !== 'content') {
-    help.push('Content cannot be chosen here: only this deployment’s ADMIN_WORKSPACE_ACCESS_MAX can allow it.')
+    limits.push('Content cannot be chosen here: only this deployment’s ADMIN_WORKSPACE_ACCESS_MAX can allow it.')
   }
   if (chosen !== effective) {
-    help.push(
+    limits.push(
       `The level set here is ${ACCESS_LEVEL_NAMES[chosen]}, which that maximum limits to ${ACCESS_LEVEL_NAMES[effective]}. ` +
         `Set ${ACCESS_LEVEL_NAMES[effective]} here, so that a higher maximum does not raise it.`,
     )
   }
-  return help
+  return limits
 }

@@ -1287,8 +1287,10 @@ address, so in development it only finishes when that is this app's.
 out, done at once) is one route, with `?section=` naming the part
 that is showing (`settings/settingsSections.ts` has them, in order, with their names and icons).
 The user's own parts are one list with no heading over it (`SETTINGS_GROUP`: Profile, Preferences,
-Notifications, Models, Usage & billing, then the apps of the user's tools, see Gatekeeper apps),
-and an admin's come after it under Admin.
+Notifications, Models, Usage & billing, then the apps of the user's tools, see Gatekeeper apps).
+The deployment's own settings are not among them: they are its admin area (see The admin area).
+Main's AI models page, `/providers`, is the Models part (`/settings?section=models`), both ways
+(`routes/-legacy.ts`, `rpc/classicRoute.ts`).
 Where there is room for a sidebar, the parts are listed there in place of the app's own
 (`SettingsSidebar`, which `_app.tsx` swaps in for as long as the page is a settings one), and
 choosing one replaces the address, so that going back leaves the settings rather than going
@@ -1325,8 +1327,8 @@ part of the page, current value and `set`), by a hook or a plain function in `se
 for it (`SettingDefinitionRow`, or `SettingField` for text) and search its own entry
 (`settings/search/settingEntry.tsx`), so the two cannot differ. Anything that is not one of those three kinds (a form, a dialog, a list, an
 action) is an entry of its own in `settings/search/`, or a way into its part of the page
-(`sectionEntries`). Search offers none of the admin parts, which hold a capability that audits
-what is done with it. One that is refused says why under the field. An on/off setting shows as a
+(`sectionEntries`). Search changes nothing of the deployment's, which is everyone's and audited;
+for an admin it has a way to each part of the admin area (`adminSectionEntries`). One that is refused says why under the field. An on/off setting shows as a
 switch at the end of its row (`SearchEntry.on`, drawn by `components/SwitchIndicator`, which shares
 its look with `Switch` through `switchStyle.ts`), which choosing the row flips; the switch has
 nothing to press of its own, as a listbox option holds no control, and the state is said in words to
@@ -1429,71 +1431,6 @@ place of Add model. A decision model, which judges rather than chats (`decides`,
 that chat, each with Decides, and are edited, duplicated and removed the same way; none is
 offered as the default or the quick model, which only a model that chats can be.
 
-### Admin
-
-The deployment's own settings, main's Admin page, a tab to a part: an Admin group after the
-user's own (`ADMIN_GROUP` in `settingsSections.ts`, ids `admin-*`), listed only once the server
-says the user is an admin (`useIsAdmin`, `amIAdmin()` asked once a connection). Anyone else named
-one is shown their first part instead. The parts are in `settings/admin/`, one file each, with
-their pieces in a folder of the part's (`models/`, `formats/`, `audit/`, `reports/`, `updates/`). Main's
-`/admin?tab=<tab>` is the part's `/settings?section=admin-*` here (`routes/-legacy.ts`), and back
-(`rpc/classicRoute.ts`). Main's AI models page, `/providers`, is the user's Models part
-(`/settings?section=models`) the same way, both ways.
-
-`AdminProvider`, round the settings page, holds the admin capability for the visit, so what an
-admin does there is one session in the audit log: the promise of `getAdminApi()`, never awaited,
-which calls are pipelined on (`AdminCapability`), disposed as the page goes or the connection is
-made again. A part reads the settings as it opens (`useAdminSettings`, `AdminSettingsStatus` for
-while they load or could not be read): a change is shown at once and made (`change`), and on a
-refusal they are read again, why being said over the part (`useAttempt`). What is written at
-length is saved or discarded by hand (`SettingText`), as Enter is a new line there.
-
-- General: the site name, the logo (`SiteLogoPicker`, made a PNG by `siteLogo.ts`, ported and
-  tested), the accent (`AccentColorMenu`; it is not applied to this app yet, which has its own
-  theme), the banner and its colour, the top-bar notice, agent instructions, and what an agent may
-  fetch once it has read restricted data (`RestrictedWebFetch`). This app shows none of the
-  notices or the branding yet, but for the site name on the sign-in page.
-- Services: a surface to a service, its kinds switched on and off under it; one made for each
-  person without connecting it is Off, Optional or On for everyone.
-- Formats: the blueprints promoted to be started by name (`FormatCard`), in order, each opening
-  to how it is presented; a field left empty or saying what the blueprint does follows it
-  (`formats/formatChanges.ts`, plain and tested).
-- Gateway models: main's Models tab, a line saying so outside AI Gateway mode. Each change is
-  made and the settings read again, one at a time; what else is done to a provider or a model
-  (Test, Settings…, moving it, Remove…) is in its more menu, so a row stays one line on a phone.
-- Access: sign-ups, finding people by name, and whether a gadget may be shared to view only
-  (`setSnapshotSharingEnabled`), which the share dialog follows from the server's config.
-- Audit: what admins did this week, the log a page at a time under a filter menu (`ListToolbar`'s
-  kind), and how far an admin may inspect and how long records are kept. What the log is narrowed
-  to is in the address beside the part, under main's names
-  (`?section=admin-audit&kind=grant&pending=true`, read by `auditFilterOf`, plain and tested), so
-  a narrowed log can be linked and lasts a reload; a filter replaces the address, as choosing a
-  part does, and no other part's address keeps one. The page reads them with `auditFilterOf`
-  again rather than from what the route leaves, as whatever else an address says reaches
-  `useSearch()` too. Main's `/admin?tab=audit&…` arrives narrowed the same way, and goes back so.
-  A backend older than the log says so
-  (`auditSettingsOf`). A pending content access request is approved, denied or withdrawn in its
-  record's details (`RequestDecision`), and what came of it is said above the log, as there are no toasts.
-- Reports: the feedback reports users filed (`AdminReportSettings`), narrowed by status, priority
-  and who holds them, or from a row by its reporter, workspace or holder, a page at a time; the
-  filters last for the visit, and the report open is `?report=`, which takes the list's place. A
-  report (`reports/ReportDetail`) has its status, under the admins' names and saying what the
-  reporter reads where that differs, its priority, which only admins set and see and a report has
-  none of until one does (the list names it only then, and the filter has No priority), its
-  assignee (`ReportAssignee`: take, release, or take over after asking), its whole thread with the composer, which starts as a note for the admins alone and
-  is one again after each entry (`ReportComposer`), the grant given with it, where its reporter was,
-  with the way to the Audit part narrowed to the workspace (`?workspace=`), and its links. A read
-  that moves the open report across the filters loads the list again. A backend without the feedback
-  report store says so (`reportRetentionOf`).
-- Updates: the release, Check now and the way to the deploy flow, after the backend is told the
-  router's tag (`updates/probeRouterTag.ts`). A deployment the deploy flow did not install is not
-  updated from here, which is all that is said. `UpdateNotice` tells an admin of a newer release
-  in the home page's header, with a capability of its own, until it is closed, which hides it in
-  that browser for the deployment's snooze, under the old app's key (`updateNoticeDismissal.ts`).
-
-Inspecting a workspace or a user's account (`inspectWorkspace`, `inspectUser`) has no page, as
-main has none. The gallery draws every part over a fake capability (`gallery/adminPreview.ts`).
-
 ### Thinking
 
 Preferences' Thinking, under Chat (`prefs/thinkingDisplay.ts`, kept on this device and read by
@@ -1551,6 +1488,115 @@ workspace's and the gadget's settings pages list their IDs (`DeveloperIds`), eac
 wire (the server keeps the step's usage only in the chat's totals), so they are not shown. Turning it
 on also sets Thinking to Expanded (`prefs/thinkingDisplay.ts`), which a chat's own click puts away for that
 chat alone, as it is for anyone.
+
+## The admin area
+
+`/admin` (Admin in the user's own menu, for one of the deployment's admins: `useIsAdmin`,
+`amIAdmin()` asked once a connection) is the deployment's own page, apart from the settings: what
+it holds is everyone's, and some of it is work that waits rather than settings. It is one route,
+with `?section=` naming the part that is showing (`settings/admin/adminSections.ts` has them, by
+what an admin comes to do). The Overview is first, with no heading; then Support (Reports, People
+and workspaces), Setup (Branding and notices, Sign-up and sharing, Services, Agents, Models) and
+Oversight (Audit log, Admin access, Updates). A part the deployment has nothing for is not
+listed, once that is known: Reports where it takes none, Models outside AI Gateway mode, Updates
+where the deploy flow did not install it. Anyone else is told that only admins can open the page.
+
+Where there is room for a sidebar the parts are listed there in the app's own sidebar's place
+(`AdminSidebar`, over the `SettingsSidebar` block with its own title, which `_app.tsx` swaps in as
+it does the settings'), each saying what waits in it: how many open reports nobody holds, how many
+content requests wait for a decision, and a mark for a newer release. On a narrow screen `/admin`
+is the list of the parts (`SettingsMenu`, with no user over it). It is opened, left and stepped
+through as the settings are, and counts its steps in the same history state (`-settingsSteps`),
+as only one of the two is ever open. Main's `/admin?tab=<tab>` is the part nearest it here, and
+what was `/settings?section=admin-*` here goes to its part too (`routes/-legacy.ts`); the other
+way, a part goes to the tab nearest it (`rpc/classicRoute.ts`).
+
+`AdminArea`, round the frame while an admin has the area open (`AdminAreaGate` in `_app.tsx`),
+holds two things for the page and the sidebar both. `AdminProvider` holds the admin capability
+for the visit, so what an admin does there is one session in the audit log: the promise of
+`getAdminApi()`, never awaited, which calls are pipelined on (`AdminCapability`), disposed as the
+area is left or the connection is made again. `AdminSummaryProvider` reads over it what the area
+knows before any part is opened (`useAdminSummary`: the settings, the update status, the open
+reports nobody holds, the pending content requests), each in a call of its own so that one the
+deployment refuses leaves the rest, and again on `refresh()`, which a part calls after a change
+that what waits depends on (a report taken, a request decided). A part reads the settings as it
+opens (`useAdminSettings`, `AdminSettingsStatus` for while they load or could not be read): a
+change is shown at once and made (`change`), and on a refusal they are read again, why being said
+over the part (`useAttempt`). What is written at length is saved or discarded by hand
+(`SettingText`), as Enter is a new line there. A change that breaks what is in use is asked
+first (`ConfirmChangeDialog`): a model disabled or removed, view-only sharing turned off.
+
+The parts are in `settings/admin/`, one file each, with their pieces in a folder of the part's
+(`models/`, `formats/`, `audit/`, `reports/`, `updates/`, `directory/`):
+
+- Overview (`AdminOverview`): what waits for an admin, each a line that goes to where it is dealt
+  with (`overviewText.ts`' `attentionOf`, plain and tested: a deployment changed outside the
+  deploy flow, content requests, reports nobody holds, a newer release); what admins did in the
+  last week; and how the deployment is set up where its settings cannot change it (the release,
+  how people sign in, the most admins may see, where models come from).
+- Reports: the feedback reports users filed (`AdminReportSettings`), narrowed by status, priority
+  and who holds them, or from a row by its reporter, workspace or holder, a page at a time; the
+  filters last for the visit (it opens on the reports nobody holds when come to from the
+  Overview's line for them), and the report open is `?report=`, which takes the list's place. A
+  report (`reports/ReportDetail`) has its status, under the admins' names and saying what the
+  reporter reads where that differs, its priority, which only admins set and see and a report has
+  none of until one does (the list names it only then, and the filter has No priority), its
+  assignee (`ReportAssignee`: take, release, or take over after asking), its whole thread with the composer, which starts as a note for the admins alone and
+  is one again after each entry (`ReportComposer`), the grant given with it, where its reporter was,
+  with the ways to their account and to the workspace among the people and workspaces (Open
+  account, Inspect workspace) and to the Audit log narrowed to the workspace (`?workspace=`), and
+  its links. A read that moves the open report across the filters loads the list again. A backend
+  without the feedback report store says so (`reportRetentionOf`).
+- People and workspaces (`AdminDirectory`): the deployment's accounts and workspaces, found by
+  typing (`listUsers`, `listWorkspaces`, a page at a time, which are not audited), and the one
+  open, `?user=` or `?workspace=`, looked into (`directory/`: `inspectUser`, `inspectWorkspace`).
+  Opening one asks why first, once a visit for each (the page keeps the reasons, and starts one
+  from the report it was opened from), as the reason is recorded with every call made on the
+  view. Each call on a view is a record in the audit log, so a tab reads only what it shows, as it
+  is shown. A workspace is opened for its metadata alone; where the deployment allows content, an
+  admin asks for it from the workspace's chats (`requestContentAccess`).
+- Branding and notices: the site name, the logo (`SiteLogoPicker`, made a PNG by `siteLogo.ts`,
+  ported and tested), the accent (`AccentColorMenu`; it is not applied to this app yet, which has
+  its own theme), the banner and its colour, and the top-bar notice. This app shows none of the
+  notices or the branding yet, but for the site name on the sign-in page.
+- Sign-up and sharing: sign-ups, finding people by name, and whether a gadget may be shared to
+  view only (`setSnapshotSharingEnabled`), which the share dialog follows from the server's
+  config, and which is asked first before it is turned off, as the shares already made stop opening.
+- Services: a surface to a service, its kinds switched on and off under it; one made for each
+  person without connecting it is Off, Optional or On for everyone. Then, in groups of their own,
+  the admin connection, which is no service (`ADMIN_CONNECTION_ID`), and what an agent may fetch
+  once it has read restricted data (`RestrictedWebFetch`).
+- Agents (`AdminAgentSettings`): what every agent is told, then the standard formats
+  (`AdminFormatSettings`): the blueprints promoted to be started by name (`FormatCard`), in
+  order, each opening to how it is presented; a field left empty or saying what the blueprint
+  does follows it (`formats/formatChanges.ts`, plain and tested).
+- Models: the models the deployment provides through AI Gateway. Each change is made and the
+  settings read again, one at a time; what else is done to a provider or a model (Test,
+  Settings…, moving it, Remove…) is in its more menu, so a row stays one line on a phone.
+- Audit log: what admins did this week, and the log a page at a time under a filter menu
+  (`ListToolbar`'s kind). A record says what happened in words (`audit/auditText.ts`, plain and
+  tested), with the API method among its details. What the log is narrowed to is in the address
+  beside the part, under main's names (`?section=audit&kind=grant&pending=true`, read by
+  `auditFilterOf`, plain and tested), so a narrowed log can be linked and lasts a reload; a
+  filter replaces the address, as choosing a part does, and no other part's address keeps one.
+  The page reads them with `auditFilterOf` again rather than from what the route leaves, as
+  whatever else an address says reaches `useSearch()` too. Main's `/admin?tab=audit&…` arrives
+  narrowed the same way, and goes back so. A backend older than the log says so
+  (`auditSettingsOf`). A pending content access request can be decided in its record's details
+  too (`RequestDecision`), and what came of it is said above the log, as there are no toasts.
+- Admin access (`AdminInspectionSettings`): the content access requests as a queue of their own
+  (`ContentRequests`: those that wait, each with who asked, of whose workspace and why, and its
+  `RequestDecision`, then those decided in the last day, `contentRequestText.ts`); how far an
+  admin may look, a line to the setting and what each level shows opened from under it; and how
+  long audit records and feedback reports are kept.
+- Updates: the release, Check now and the way to the deploy flow, after the backend is told the
+  router's tag (`updates/probeRouterTag.ts`). `UpdateNotice` tells an admin of a newer release in
+  the home page's header, with a capability of its own, until it is closed, which hides it in
+  that browser for the deployment's snooze, under the old app's key (`updateNoticeDismissal.ts`).
+
+The gallery draws every part over a fake capability (`gallery/adminPreview.ts`), and the area
+whole, in the app's frame with its own sidebar, at `/gallery/admin` (`gallery/AdminAreaPages`, one
+fake deployment made of the parts' own, at the addresses the area has in the app).
 
 ## Skills
 

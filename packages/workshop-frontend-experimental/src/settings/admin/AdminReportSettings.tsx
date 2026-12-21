@@ -3,7 +3,6 @@ import { ArrowLeft01Icon, Cancel01Icon, RefreshCwIcon } from '@/components/icons
 import {
   FEEDBACK_REPORT_PRIORITIES,
   FEEDBACK_REPORT_STATUSES,
-  MAX_FEEDBACK_REPORT_RETENTION_DAYS,
   type AdminFeedbackReport,
   type FeedbackReportPriority,
   type FeedbackReportStatus,
@@ -11,7 +10,7 @@ import {
 } from '@gadgets/workshop-shared/api'
 import { FeedbackReportRow } from '@/blocks/FeedbackReportRow'
 import { ADMIN_FEEDBACK_STATUS_NAMES, FEEDBACK_PRIORITY_NAMES } from '@/blocks/feedbackLabels'
-import { Button, ListGroup, type SaveOutcome, Select, SettingField, SettingsGroup, Tag } from '@gadgets/ui'
+import { Button, ListGroup, Select, SettingsGroup, Tag } from '@gadgets/ui'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { messageOf } from '../useAttempt'
 import type { AdminCapability } from './AdminContext'
@@ -20,7 +19,9 @@ import { ReportDetail } from './reports/ReportDetail'
 import { useLoadMoreFocus } from '@/hooks/useLoadMoreFocus'
 import { isFiltered, matchesChangingFilters, type ReportFilter } from './reports/reportFilter'
 import { grantStanding } from './reports/reportGrant'
+import type { InspectTarget } from './directory/inspectTarget'
 import { reportRetentionOf, type ReportRetention } from './reports/reportRetention'
+import { useAdminSummary } from './AdminSummary'
 import { useAdminSettings } from './useAdminSettings'
 import { useFeedbackReportsShown } from '@/feedbackReports/FeedbackReportsContext'
 
@@ -54,7 +55,6 @@ const RowFilter = ({ label, name, onSelect }: { label: string; name: string; onS
 type ReportPartsProps = {
   admin: AdminCapability
   retention: ReportRetention
-  onSettingsChanged: () => Promise<void>
   reportId?: string
   onOpenReport: (reportId: string | undefined) => void
   /** A report's address, so that a row can be opened in another tab. */
@@ -62,12 +62,19 @@ type ReportPartsProps = {
   onShowWorkspaceAudit?: (workspaceId: string) => void
   /** The Audit part's address narrowed to a workspace, so that it can be opened in another tab. */
   workspaceAuditHref?: (workspaceId: string) => string
+  /** What the list is narrowed to as it opens, such as to the reports nobody holds. */
+  initialFilter?: ReportFilter
+  /** Goes to look into a report's reporter or workspace, for that report. */
+  onInspect?: (target: InspectTarget, report: AdminFeedbackReport) => void
+  /** Where that is, so that it can be opened in another tab. */
+  inspectHref?: (target: InspectTarget) => string
 }
 
-const ReportParts = ({ admin, retention, onSettingsChanged, reportId, onOpenReport, reportHref, onShowWorkspaceAudit, workspaceAuditHref }: ReportPartsProps) => {
+const ReportParts = ({ admin, retention, reportId, onOpenReport, reportHref, initialFilter = {}, onShowWorkspaceAudit, workspaceAuditHref, onInspect, inspectHref }: ReportPartsProps) => {
   const notice = useConnectionNotice()
+  const { refresh } = useAdminSummary()
   const [me, setMe] = useState<NamedUser>()
-  const [filter, setFilter] = useState<ReportFilter>({})
+  const [filter, setFilter] = useState<ReportFilter>(initialFilter)
   const [listed, setListed] = useState<Listed>()
   // Each press of Refresh or Try again, and each read that moves a report across the filters, is one of these.
   const [reloads, setReloads] = useState(0)
@@ -148,6 +155,8 @@ const ReportParts = ({ admin, retention, onSettingsChanged, reportId, onOpenRepo
     lastRead.current = report
     setListed((previous) => previous && 'reports' in previous ? { ...previous, reports: previous.reports.map((other) => (other.id === report.id ? report : other)) } : previous)
     if (before && matchesChangingFilters(before, filter) !== matchesChangingFilters(report, filter)) setReloads((count) => count + 1)
+    // The ways to the parts say how many nobody holds, which a report taken, released or closed changes.
+    if (before && (before.assignee?.id !== report.assignee?.id || before.status !== report.status)) refresh()
   }
 
   // Back from a report, its row takes focus, or the list where it is not there.
@@ -176,27 +185,13 @@ const ReportParts = ({ admin, retention, onSettingsChanged, reportId, onOpenRepo
   const reporterName = list?.reports.find((report) => report.reporter.id === reporter)?.reporter.name ?? reporter
   const assigneeName = list?.reports.find((report) => report.assignee?.id === assignee)?.assignee?.name ?? assignee
 
-  const setRetention = async (typed: string): Promise<SaveOutcome> => {
-    if (notice?.blocked()) return { saved: false }
-    const days = Number(typed.replace(/[\s,]/g, ''))
-    if (!Number.isInteger(days) || days < retention.min || days > MAX_FEEDBACK_REPORT_RETENTION_DAYS) {
-      return { saved: false, problem: `Enter a whole number of days from ${NUMBER.format(retention.min)} to ${NUMBER.format(MAX_FEEDBACK_REPORT_RETENTION_DAYS)}.` }
-    }
-    try {
-      await admin.setFeedbackReportRetentionDays(days)
-      await onSettingsChanged()
-      return { saved: true }
-    } catch (error) {
-      return { saved: false, problem: messageOf(error) }
-    }
-  }
 
   if (reportId !== undefined) {
     return (
       <>
         <div ref={opened} className="px-3"><Button variant="ghost" icon={ArrowLeft01Icon} onClick={() => onOpenReport(undefined)}>All reports</Button></div>
         {/* Keyed by the report, so that nothing drafted for one is ever written to another. */}
-        <ReportDetail key={reportId} admin={admin} reportId={reportId} me={me} onRead={noteRead} onShowWorkspaceAudit={onShowWorkspaceAudit} workspaceAuditHref={workspaceAuditHref} />
+        <ReportDetail key={reportId} admin={admin} reportId={reportId} me={me} onRead={noteRead} onShowWorkspaceAudit={onShowWorkspaceAudit} workspaceAuditHref={workspaceAuditHref} onInspect={onInspect} inspectHref={inspectHref} />
       </>
     )
   }
@@ -279,29 +274,19 @@ const ReportParts = ({ admin, retention, onSettingsChanged, reportId, onOpenRepo
           )}
         </div>
       </SettingsGroup>
-      <SettingsGroup title="Feedback report retention">
-        <SettingField
-          title="Keep reports for"
-          description={retention.chosen < retention.min
-            ? `In days, with each report’s thread and images. The retention set here is ${NUMBER.format(retention.chosen)} days, so this deployment’s minimum of ${NUMBER.format(retention.min)} days (FEEDBACK_REPORT_RETENTION_MIN_DAYS) is what holds it up. To keep a retention either way, enter it here, even the minimum.`
-            : `In days, with each report’s thread and images. This deployment keeps at least ${NUMBER.format(retention.min)}, which its FEEDBACK_REPORT_RETENTION_MIN_DAYS sets, and at most ${NUMBER.format(MAX_FEEDBACK_REPORT_RETENTION_DAYS)}.`}
-          value={String(retention.effective)}
-          onSave={setRetention}
-        />
-      </SettingsGroup>
     </>
   )
 }
 
 /**
  * The feedback reports users filed for the deployment's admins: the list, narrowed and a page at a
- * time, the report open (`reportId`, from the address) with its whole thread, and how long
- * reports are kept. Main's Reports tab. A backend without the feedback report store has none of it,
+ * time, and the report open (`reportId`, from the address) with its whole thread. How long
+ * reports are kept is set in the Admin access part. A backend without the feedback report store has none of it,
  * nor one that takes no reports or a user whose `feedback-reports` flag is off (useFeedbackReportsShown),
  * which is said in its place.
  */
-export const AdminReportSettings = ({ reportId, onOpenReport, reportHref, onShowWorkspaceAudit, workspaceAuditHref }: Pick<ReportPartsProps, 'reportId' | 'onOpenReport' | 'reportHref' | 'onShowWorkspaceAudit' | 'workspaceAuditHref'>) => {
-  const { admin, state, reload } = useAdminSettings()
+export const AdminReportSettings = (props: Omit<ReportPartsProps, 'admin' | 'retention'>) => {
+  const { admin, state } = useAdminSettings()
   const shown = useFeedbackReportsShown()
   return (
     <AdminSettingsStatus state={state}>
@@ -309,7 +294,7 @@ export const AdminReportSettings = ({ reportId, onOpenReport, reportHref, onShow
         const retention = reportRetentionOf(view)
         if (!retention || !shown) return <p className="px-5 text-base text-kumo-subtle">Feedback reports are turned off on this deployment.</p>
         if (!admin) return <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading…</p>
-        return <ReportParts admin={admin} retention={retention} onSettingsChanged={reload} reportId={reportId} onOpenReport={onOpenReport} reportHref={reportHref} onShowWorkspaceAudit={onShowWorkspaceAudit} workspaceAuditHref={workspaceAuditHref} />
+        return <ReportParts admin={admin} retention={retention} {...props} />
       }}
     </AdminSettingsStatus>
   )

@@ -1,0 +1,185 @@
+import { useEffect, useRef, useState } from 'react'
+import type { AdminUserRecord, AdminWorkspaceRecord } from '@gadgets/workshop-shared/api'
+import { ArrowLeft01Icon } from '@/components/icons'
+import { Button, SettingsCard } from '@gadgets/ui'
+import { useAdmin, type AdminCapability } from './AdminContext'
+import { useAdminSummary } from './AdminSummary'
+import { DirectoryListing, type DirectoryList } from './directory/DirectoryListing'
+import { targetLabel } from './directory/directoryText'
+import { targetKey, type InspectTarget } from './directory/inspectTarget'
+import { ReasonDialog } from './directory/ReasonDialog'
+import { useDirectoryPages, type ReadDirectoryPage } from './directory/useDirectoryPages'
+import { UserInspection } from './directory/UserInspection'
+import { WorkspaceInspection } from './directory/WorkspaceInspection'
+
+export type { DirectoryList }
+
+export type AdminDirectoryProps = {
+  /** Which listing shows, from the address. */
+  list: DirectoryList
+  onListChange: (list: DirectoryList) => void
+  /** The account or workspace that is open, from the address. With none the listing shows. */
+  target?: InspectTarget
+  /** Opens an account or a workspace, or with none goes back to the listing. */
+  onOpen: (target: InspectTarget | undefined) => void
+  /** A target's address, so that it can be opened in another tab. */
+  targetHref?: (target: InspectTarget) => string
+  /** The reason given for each target already opened in this visit, by `targetKey()`. The caller keeps them. */
+  reasons: ReadonlyMap<string, string>
+  onReason: (target: InspectTarget, reason: string) => void
+  /** A reason to start the dialog from for a target, such as the feedback report it was opened from. */
+  suggestedReason?: (target: InspectTarget) => string | undefined
+  /** Goes to the Audit log narrowed to a workspace, and that address. */
+  onShowWorkspaceAudit?: (workspaceId: string) => void
+  workspaceAuditHref?: (workspaceId: string) => string
+}
+
+// How long what is typed in the search stands before the listings are narrowed to it.
+const SEARCH_SETTLES = 250
+
+const readPeople: ReadDirectoryPage<AdminUserRecord> = (admin, options) =>
+  admin.listUsers(options).then(({ users, nextCursor }) => ({ rows: users, nextCursor }))
+
+const readWorkspaces: ReadDirectoryPage<AdminWorkspaceRecord> = (admin, options) =>
+  admin.listWorkspaces(options).then(({ workspaces, nextCursor }) => ({ rows: workspaces, nextCursor }))
+
+const DirectoryParts = ({
+  admin, list, onListChange, target, onOpen, targetHref, reasons, onReason, suggestedReason, onShowWorkspaceAudit, workspaceAuditHref,
+}: AdminDirectoryProps & { admin: AdminCapability }) => {
+  const { settings } = useAdminSummary().summary
+  const [search, setSearch] = useState('')
+  // What the listings are narrowed to: what is typed, once it has stood for a moment.
+  const [query, setQuery] = useState('')
+  useEffect(() => {
+    const settled = setTimeout(() => setQuery(search.trim()), SEARCH_SETTLES)
+    return () => clearTimeout(settled)
+  }, [search])
+
+  // Read here rather than by what draws them, so that a listing is as it was left on the way
+  // back from an account or a workspace.
+  const listed = target === undefined
+  const people = useDirectoryPages(admin, readPeople, query, listed && list === 'people')
+  const workspaces = useDirectoryPages(admin, readWorkspaces, query, listed && list === 'workspaces')
+
+  // What each account and workspace opened from here was called where it was opened, by
+  // `targetKey()`: what its reason is asked by, and what heads it until it says its own name.
+  const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map())
+  // The reason the one that was open was opened for, for the one opened from it, which is most
+  // often looked into for the same reason.
+  const [carried, setCarried] = useState<{ key: string; reason: string }>()
+
+  const key = target && targetKey(target)
+  const reason = key === undefined ? undefined : reasons.get(key)
+  const opened = reason !== undefined
+
+  const open = (next: InspectTarget, name?: string) => {
+    const nextKey = targetKey(next)
+    if (name !== undefined) setNames((known) => new Map(known).set(nextKey, name))
+    if (reason !== undefined) setCarried({ key: nextKey, reason })
+    onOpen(next)
+  }
+
+  // Back from an account or a workspace, its row takes focus, or the listing where it is not there.
+  const listing = useRef<HTMLDivElement>(null)
+  const closedFrom = useRef<string>(undefined)
+  useEffect(() => {
+    if (key !== undefined) {
+      closedFrom.current = key
+      return
+    }
+    const closed = closedFrom.current
+    closedFrom.current = undefined
+    if (closed === undefined) return
+    ;(listing.current?.querySelector<HTMLElement>(`[data-target="${CSS.escape(closed)}"]`) ?? listing.current)?.focus()
+  }, [key])
+  // Into one, its way back takes focus, as the row or the dialog that opened it is gone.
+  const wayBack = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (opened && (document.activeElement === null || document.activeElement === document.body)) wayBack.current?.querySelector('button')?.focus()
+  }, [opened, key])
+
+  if (target === undefined || key === undefined) {
+    return (
+      <DirectoryListing
+        list={list}
+        onListChange={onListChange}
+        search={search}
+        onSearchChange={setSearch}
+        searching={query !== ''}
+        people={people}
+        workspaces={workspaces}
+        listing={listing}
+        onOpen={open}
+        targetHref={targetHref}
+      />
+    )
+  }
+
+  const name = names.get(key)
+  const label = targetLabel(target, name)
+  const id = 'user' in target ? target.user : target.workspace
+  return (
+    <div className="flex flex-col gap-6">
+      <div ref={wayBack} className="px-3">
+        <Button variant="ghost" icon={ArrowLeft01Icon} onClick={() => onOpen(undefined)}>{'user' in target ? 'People' : 'Workspaces'}</Button>
+      </div>
+      {reason === undefined && (
+        <>
+          <SettingsCard>
+            <p className="py-4 wrap-anywhere text-kumo-subtle">Opening {label} takes a reason, which the audit log keeps.</p>
+          </SettingsCard>
+          {/* Keyed by what it asks about, so that a reason written for one is never given for another. */}
+          <ReasonDialog
+            key={key}
+            title={`Why are you opening ${label}?`}
+            description={(
+              <>
+                Your reason is kept in the audit log with everything you open here.
+                {/* What the log will name it by, where the question names it otherwise. */}
+                {id !== label && <span className="mt-1 block font-mono break-all">{id}</span>}
+              </>
+            )}
+            initialReason={suggestedReason?.(target) ?? (carried?.key === key ? carried.reason : undefined)}
+            confirmLabel="Open"
+            onConfirm={(given) => onReason(target, given)}
+            onCancel={() => onOpen(undefined)}
+          />
+        </>
+      )}
+      {/* Keyed by what is open, so that nothing read of one is ever shown of another. */}
+      {reason !== undefined && 'user' in target && (
+        <UserInspection key={key} admin={admin} userId={target.user} reason={reason} knownName={name} settings={settings} onOpen={open} targetHref={targetHref} />
+      )}
+      {reason !== undefined && 'workspace' in target && (
+        <WorkspaceInspection
+          key={key}
+          admin={admin}
+          workspaceId={target.workspace}
+          reason={reason}
+          knownTitle={name}
+          settings={settings}
+          onOpen={open}
+          targetHref={targetHref}
+          onShowWorkspaceAudit={onShowWorkspaceAudit}
+          workspaceAuditHref={workspaceAuditHref}
+        />
+      )}
+    </div>
+  )
+}
+
+/**
+ * The people and workspaces part: where an admin finds an account or a workspace and looks into
+ * how it is set up. With nothing open (`target`, from the address) it lists the deployment's
+ * accounts or its workspaces, narrowed by a search the server makes. Opening one asks why first,
+ * once in a visit for each (`reasons`, which the caller keeps), as every open and every read
+ * through it is recorded in the audit log under that reason. Then it shows the account
+ * (`UserInspection`) or the workspace (`WorkspaceInspection`), each of which goes on to the
+ * other: a workspace to its owner, an account to its workspaces.
+ */
+export const AdminDirectory = (props: AdminDirectoryProps) => {
+  const admin = useAdmin()
+  // Between connections, until the new one's capability is there.
+  if (!admin) return <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading…</p>
+  return <DirectoryParts admin={admin} {...props} />
+}

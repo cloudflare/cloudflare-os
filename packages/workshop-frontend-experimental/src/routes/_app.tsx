@@ -46,6 +46,8 @@ import { unsentWork } from '@/hooks/unsentWork'
 import { SwitchDesignDialog } from '@/blocks/SwitchDesignDialog'
 import { useServerConfig } from '@/rpc/serverConfig'
 import { sharedConnection } from '@/rpc/sharedConnection'
+import { AdminArea } from '@/settings/admin/AdminArea'
+import { AdminSidebar } from '@/settings/admin/AdminSidebar'
 import { useIsAdmin } from '@/settings/admin/useIsAdmin'
 import { SiteFrame } from '@/rpc/SiteFrame'
 import { siteLogoUrl } from '@/rpc/siteLook'
@@ -106,7 +108,9 @@ export const Route = createFileRoute('/_app')({
                                 {/* Around the sidebar and the pages both, as what is pinned is dragged from one to the other. */}
                                 <PinDragProvider>
                                   <FeedbackReportsProvider>
-                                    <AppFrame />
+                                    <AdminAreaGate>
+                                      <AppFrame />
+                                    </AdminAreaGate>
                                   </FeedbackReportsProvider>
                                 </PinDragProvider>
                                 {/* Which Cloudflare account to bill, asked wherever the user is. */}
@@ -138,6 +142,17 @@ const ClassicUiFallback = () => {
 const FALLBACK_WORKSPACES = 8
 
 const absolute = (href: string) => new URL(href, window.location.origin).href
+
+/**
+ * The admin area's own capability and what waits for an admin, around the frame while one of the
+ * deployment's admins has the area open: its page and the sidebar in the app's own sidebar's
+ * place both read them.
+ */
+const AdminAreaGate = ({ children }: { children: ReactNode }) => {
+  const adminPage = useMatch({ from: '/_app/admin', shouldThrow: false })
+  const admin = useIsAdmin()
+  return <AdminArea enabled={adminPage !== undefined && admin === true}>{children}</AdminArea>
+}
 
 /**
  * The frame, laid out for the page the URL names (see `AppShell`): beside a chat or a workspace's
@@ -178,7 +193,7 @@ const AppFrame = () => {
   useWorkspaceAddress(pathWorkspaceId)
   const [prefs] = useState(readLayoutPrefs)
   const narrow = useNarrowScreen()
-  // Whether the deployment's own settings are listed after the user's.
+  // Whether the user is one of the deployment's admins, whose own menu has its admin area.
   const admin = useIsAdmin()
   // The logos on the sidebar's connect button, once the services are read.
   const { state: connectionsState, accountsSnapshot } = useConnections()
@@ -210,6 +225,8 @@ const AppFrame = () => {
   const feedbackPage = useMatch({ from: '/_app/feedback', shouldThrow: false })
   // A tool's app is one of the settings, listed with their parts.
   const inSettings = settingsPage !== undefined || gatekeeperAppPage !== undefined
+  const adminPage = useMatch({ from: '/_app/admin', shouldThrow: false })
+  const inAdmin = adminPage !== undefined
   const itemPage = appPage ?? libraryItemPage
   const pageItem = itemPage && parseItemPageId(itemPage.params.itemId)
   // A link to one gadget (`/gadget/<urlId>`), which opens it alone, and nothing else of its
@@ -650,14 +667,35 @@ const AppFrame = () => {
     if (back !== undefined) return router.history.go(-back)
     void navigate({ to: '/' })
   }
+  // The admin area is opened and left as the settings are, and its steps counted as theirs.
+  const openAdminPage = () => {
+    leaveSidebar()
+    if (!inAdmin) void navigate({ to: '/admin', state: { settingsOpenedHere: true } })
+  }
+  const closeAdmin = () => {
+    leaveSidebar()
+    const back = settingsExitSteps(router.state.location.state)
+    if (back !== undefined) return router.history.go(-back)
+    void navigate({ to: '/' })
+  }
+  // Beside the admin area, its parts take the sidebar's place, as the settings' do beside them.
+  const adminSidebar = (collapsed: boolean) => (
+    <AdminSidebar
+      current={adminPage?.search.section}
+      // In place, so that going back leaves the admin area rather than going through its parts.
+      onSelect={(section) => atSettingsStart(router.history, router.state.location.state,
+        () => void navigate({ to: '/admin', search: { section }, replace: true, state: true }))}
+      sectionHref={(section) => router.buildLocation({ to: '/admin', search: { section } }).href}
+      onClose={closeAdmin}
+      collapsed={collapsed}
+    />
+  )
   // Beside the settings, their parts take the sidebar's place. Not on a narrow screen, where the
   // sidebar is beneath the page and the parts are the page itself.
   const settingsSidebar = (collapsed: boolean) => (
     <SettingsSidebar
       groups={settingsNavGroups(
         (section) => router.buildLocation({ to: '/settings', search: { section } }).href,
-        admin,
-        feedbackShown,
         gatekeeperApps.map(({ id, title, icon }) => ({ id, title, iconUrl: icon?.url, href: router.buildLocation({ to: '/apps/$appId', params: { appId: id } }).href })),
       )}
       current={gatekeeperAppPage ? appNavId(gatekeeperAppPage.params.appId) : (settingsPage?.search.section ?? FIRST_SECTION)}
@@ -733,6 +771,7 @@ const AppFrame = () => {
         },
       }}
       settingsPage={{ current: inSettings, onOpen: openSettingsPage }}
+      adminPage={admin ? { current: inAdmin, onOpen: openAdminPage } : undefined}
       feedbackPage={feedbackShown ? {
         current: feedbackPage !== undefined,
         unseen: feedbackCount.count,
@@ -870,7 +909,7 @@ const AppFrame = () => {
           // On the pages the sidebar goes to. Those further in have their way up already, such as
           // a chat's workspace crumb, or an item's own back button.
           // The settings' list of parts is one of them; a part has its way back to the list.
-          button: [homePage, workspacePage, unresolved, libraryPage, workspacesPage, connectionsPage, feedbackPage?.search.report === undefined ? feedbackPage : undefined, settingsPage?.search.section === undefined ? settingsPage : undefined].some((match) => match !== undefined),
+          button: [homePage, workspacePage, unresolved, libraryPage, workspacesPage, connectionsPage, feedbackPage?.search.report === undefined ? feedbackPage : undefined, settingsPage?.search.section === undefined ? settingsPage : undefined, adminPage?.search.section === undefined ? adminPage : undefined].some((match) => match !== undefined),
         }}
         status={status}
         aside={ownPage ? undefined : asideElement}
@@ -887,7 +926,7 @@ const AppFrame = () => {
   return (
     <>
     <AppShell
-      sidebar={inSettings ? settingsSidebar : sidebar}
+      sidebar={inSettings ? settingsSidebar : inAdmin ? adminSidebar : sidebar}
       status={status}
       initialSidebar={prefs.sidebar}
       onSidebarChange={(size) => writeLayoutPrefs({ sidebar: size })}
