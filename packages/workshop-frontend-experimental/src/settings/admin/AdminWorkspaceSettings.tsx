@@ -53,11 +53,18 @@ type WorkspacePartsProps = {
   admin: AdminCapability
   /** Whether `admin` is the connection's own: between connections it is the last one's, kept so that what is drafted here stays, and nothing can be asked of it. */
   connected: boolean
-  /** Whether the signed-in admin is a super admin; undefined from a backend that does not say. */
+  /** Whether the signed-in admin is a super admin, as the capability the part opened with said; undefined from a backend that does not say. */
   superAdmin: boolean | undefined
 }
 
-const WorkspaceParts = ({ admin, connected, superAdmin }: WorkspacePartsProps) => {
+const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: WorkspacePartsProps) => {
+  // Whether the admin is a super admin, with the capability that said so: a new connection's is
+  // asked again, as the server approves a transfer by the role it has for them now, and nothing
+  // is asked for until it has answered.
+  const [role, setRole] = useState(() => ({ of: admin, superAdmin: firstSuperAdmin }))
+  const [roleFailed, setRoleFailed] = useState(false)
+  const roleKnown = role.of === admin
+  const superAdmin = role.superAdmin
   const { user } = useApi()
   const notice = useConnectionNotice()
   const [outcomes, setOutcomes] = useTransferOutcomes()
@@ -178,6 +185,24 @@ const WorkspaceParts = ({ admin, connected, superAdmin }: WorkspacePartsProps) =
     // What the dialog asks about and what is guarded are read as they are when a listing begins.
   }, [admin, connected, filter, loads, settled])
 
+  useEffect(() => {
+    if (!connected || role.of === admin) return
+    let stale = false
+    setRoleFailed(false)
+    admin.getSettings().then(
+      (view) => {
+        if (!stale) setRole({ of: admin, superAdmin: view.superAdmin })
+      },
+      () => {
+        if (!stale) setRoleFailed(true)
+      },
+    )
+    return () => {
+      stale = true
+    }
+    // Asked again with the lists, which is what the dialog's Try again reads again.
+  }, [admin, connected, loads])
+
   // A card that held the focus has gone: the list takes it, rather than the page.
   useEffect(() => {
     if (refocus.current === undefined || listing.current === refocus.current) return
@@ -214,7 +239,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin }: WorkspacePartsProps) =
   }
 
   const shown = workspaces ?? []
-  const ready = connected && requestsReady && listed && inFlight === 0
+  const ready = connected && roleKnown && requestsReady && listed && inFlight === 0
   // A workspace with a request waiting can't be put in a transfer; one held for a new owner can.
   const blocked = (workspace: AdminWorkspaceRecord) => !ready ||
     requestsOf(workspace, requests).waiting !== undefined || movedTo(moved, workspace) !== undefined
@@ -555,9 +580,9 @@ const WorkspaceParts = ({ admin, connected, superAdmin }: WorkspacePartsProps) =
           }))}
           ineligible={listed ? ineligibleOf(asking, requests, moved, rowOf) : ineligibleOf(asking, requests, moved, () => undefined)}
           // Not known either while one the listing leaves out is being asked for by id.
-          hold={!connected || !requestsReady || !listed || asking.some((workspace) => rowOf(workspace) === undefined) ? 'unknown' : changed ? 'changed' : undefined}
+          hold={!connected || !roleKnown || !requestsReady || !listed || asking.some((workspace) => rowOf(workspace) === undefined) ? 'unknown' : changed ? 'changed' : undefined}
           // Offered once a read has failed, not while one is on its way.
-          onRetry={connected && (requestsFailed !== undefined || failed !== undefined || lookupFailed) ? () => { if (!notice?.blocked()) setLoads((count) => count + 1) } : undefined}
+          onRetry={connected && (requestsFailed !== undefined || failed !== undefined || lookupFailed || roleFailed) ? () => { if (!notice?.blocked()) setLoads((count) => count + 1) } : undefined}
           superAdmin={superAdmin}
           onCancel={() => {
             setAsking(undefined)

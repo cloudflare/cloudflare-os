@@ -180,3 +180,31 @@ it('says what came of a decision on coming back to the part it was made in', asy
   // A failure the server does not name is a reply that never came.
   await expect.poll(() => container.textContent).toContain('Approval of Launch tracker not confirmed')
 })
+
+it('asks for nothing after a reconnect until the new connection has said whether the admin is a super admin', async () => {
+  // Not a super admin on the first connection, and promoted by the time of the second.
+  const before = fakeAdmin()
+  before.getSettings.mockResolvedValue({ superAdmin: false } as AdminSettingsView)
+  const after = fakeAdmin()
+  let answer!: (view: AdminSettingsView) => void
+  after.getSettings.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+  const session = (admin: ReturnType<typeof fakeAdmin>): ApiSession =>
+    ({ ...SESSION, api: { getAdminApi: () => admin } as unknown as ApiSession['api'] })
+  const draw = (shown: ApiSession) => act(async () => root.render(
+    <ApiContext value={shown}>
+      <AdminProvider enabled><AdminWorkspaceSettings /></AdminProvider>
+    </ApiContext>,
+  ))
+  await draw(session(before))
+  await userEvent.click(page.getByRole('button', { name: 'Transfer Standup notes' }))
+  await expect.poll(() => dialogText()).toContain('Nothing changes until a super admin approves it.')
+
+  await draw(session(after))
+  // The lists have answered, and the role has not: the dialog still says what the last one said.
+  await expect.poll(() => after.listContentAccessRequests.mock.calls.length).toBeGreaterThan(0)
+  expect((page.getByRole('button', { name: 'Request transfer' }).element() as HTMLButtonElement).disabled).toBe(true)
+
+  await act(async () => answer({ superAdmin: true } as AdminSettingsView))
+  await expect.poll(() => dialogText()).toContain('You are a super admin, so this is approved as you ask for it.')
+  expect((page.getByRole('button', { name: 'Transfer', exact: true }).element() as HTMLButtonElement).disabled).toBe(false)
+})
