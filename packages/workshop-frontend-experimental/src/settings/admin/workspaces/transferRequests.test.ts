@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AdminContentRequest, AdminWorkspaceQuery, AdminWorkspaceRecord } from '@gadgets/workshop-shared/api'
 import {
-  findWorkspace, handoffLink, ineligibleOf, movedTo, NO_TRANSFER_OUTCOMES, requestsOf, resultOf, retireMoved, sameOwner, transferDecided,
+  completedElsewhere, findWorkspace, handoffLink, ineligibleOf, movedTo, NO_TRANSFER_OUTCOMES, requestsOf, resultOf, retireMoved, sameOwner, transferDecided,
   transferOutcomeText, workspaceQuery,
 } from './transferRequests'
 
@@ -142,6 +142,23 @@ describe('findWorkspace', () => {
   it('stops once the id is passed, or the pages end', async () => {
     expect(await findWorkspace(async () => ({ workspaces: [workspace('ws-z')], nextCursor: 'next' }), LAUNCH.id)).toBeUndefined()
     expect(await findWorkspace(async () => ({ workspaces: [] }), LAUNCH.id)).toBeUndefined()
+  })
+})
+
+describe('completedElsewhere', () => {
+  const done = (newOwner: string, patch: Partial<AdminContentRequest> = {}) =>
+    request({ id: `done-${newOwner}`, state: 'approved', transfer: { newOwner, keepPreviousOwner: true, completed: true }, ...patch })
+
+  it('guards a workspace a completed transfer took from the owner shown, and no other', () => {
+    expect(completedElsewhere([LAUNCH, workspace('ws-other')], [done('erin@example.test')])).toEqual({ [LAUNCH.id]: { from: OWNER.id, to: 'erin@example.test' } })
+    expect(completedElsewhere([LAUNCH], [held('erin@example.test'), request()])).toEqual({})
+  })
+
+  it('goes by the latest completed transfer, so one given back to the owner shown is not guarded', () => {
+    expect(completedElsewhere([LAUNCH], [
+      done('erin@example.test', { resolvedAt: new Date('2026-10-21T09:00:00Z') }),
+      done(OWNER.id, { workspaceOwner: 'erin@example.test', resolvedAt: new Date('2026-10-21T10:00:00Z') }),
+    ])).toEqual({})
   })
 })
 

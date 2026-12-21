@@ -21,6 +21,8 @@ export type TransferDialogProps = {
   /** The ids of those that can no longer be transferred, as a request came to wait on each or it changed hands since this opened. */
   ineligible: ReadonlySet<string>
   hold?: TransferHold
+  /** Reads what is not known again, where the last read failed: offered in the dialog, so that what is written in it is kept. */
+  onRetry?: () => void
   /** Whether the signed-in admin is a super admin, whose transfer needs nobody else. */
   superAdmin: boolean | undefined
   onCancel: () => void
@@ -38,7 +40,7 @@ const REMOVE = 'remove'
  * tab. Nothing is asked for while one of the workspaces can no longer be transferred, or what
  * waits on them is not known or was just found changed: the list says which, to be read first.
  */
-export const TransferDialog = ({ workspaces, heldFor, ineligible, hold, superAdmin, onCancel, onRequest }: TransferDialogProps) => {
+export const TransferDialog = ({ workspaces, heldFor, ineligible, hold, onRetry, superAdmin, onCancel, onRequest }: TransferDialogProps) => {
   const [to, setTo] = useState('')
   const [previousOwner, setPreviousOwner] = useState<typeof KEEP | typeof REMOVE>(KEEP)
   const [reason, setReason] = useState('')
@@ -182,9 +184,9 @@ export const TransferDialog = ({ workspaces, heldFor, ineligible, hold, superAdm
             </p>
           )}
           {!pending && hold === 'unknown' && (
-            <p role="alert" className="text-sm text-kumo-danger">
-              Which transfers are waiting on these workspaces isn’t known right now, so this can’t be asked for. Close this and try again once the list
-              has loaded.
+            <p role="alert" className="flex flex-wrap items-center gap-3 text-sm text-kumo-danger">
+              What is waiting on these workspaces, or who owns them now, isn’t known right now, so this can’t be asked for until it is.
+              {onRetry && <Button type="button" variant="ghost" onClick={onRetry}>Try again</Button>}
             </p>
           )}
           <div className="flex justify-end gap-2">

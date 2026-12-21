@@ -22,7 +22,7 @@ import { useAdminSettings } from './useAdminSettings'
 import { TransferDialog, type TransferAsked } from './workspaces/TransferDialog'
 import { useTransferOutcomes } from './workspaces/TransferOutcomesContext'
 import {
-  findWorkspace, handoffLink, ineligibleOf, movedTo, requestsOf, resultOf, retireMoved, sameOwner, transferDecided, workspaceQuery,
+  completedElsewhere, findWorkspace, handoffLink, ineligibleOf, movedTo, requestsOf, resultOf, retireMoved, sameOwner, transferDecided, workspaceQuery,
   type TransferResult, type WorkspaceFilter,
 } from './workspaces/transferRequests'
 
@@ -82,6 +82,8 @@ const WorkspaceParts = ({ admin, superAdmin }: WorkspacePartsProps) => {
   // to its first page does one from a later page, each as the directory has it by id: null where
   // it has none, and absent until it has answered.
   const [lookedUp, setLookedUp] = useState<Record<string, AdminWorkspaceRecord | null>>({})
+  // One of them could not be asked for, so it stays unknown until the listing is read again.
+  const [lookupFailed, setLookupFailed] = useState(false)
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set())
   // The workspaces the open dialog asks about: those selected, or the one whose row asked.
   const [asking, setAsking] = useState<AdminWorkspaceRecord[]>()
@@ -103,6 +105,7 @@ const WorkspaceParts = ({ admin, superAdmin }: WorkspacePartsProps) => {
     setRequestsReady(false)
     setListed(false)
     setLookedUp({})
+    setLookupFailed(false)
     // A page still on its way belongs to the listing this one replaces, and is dropped, and so
     // is the cursor, which pages that listing: no more is offered until this one's first page.
     setLoadingMore(false)
@@ -124,7 +127,8 @@ const WorkspaceParts = ({ admin, superAdmin }: WorkspacePartsProps) => {
               if (!stale) setLookedUp((held) => ({ ...held, [id]: found ?? null }))
             },
             () => {
-              if (!stale) setLookedUp((held) => ({ ...held, [id]: null }))
+              // Not the same as finding none: it is not known, and the dialog offers to try again.
+              if (!stale) setLookupFailed(true)
             },
           )
         }
@@ -260,6 +264,15 @@ const WorkspaceParts = ({ admin, superAdmin }: WorkspacePartsProps) => {
     if (listing.current !== current || waits(latest) !== waits(requests)) {
       if (listing.current === current) setRequests(latest)
       setChanged(true)
+      return undefined
+    }
+    // A transfer the server has carried out since takes a workspace from the owner the dialog
+    // shows, which the directory may not list yet: none of the batch is sent, and the dialog
+    // says which can no longer be transferred.
+    const left = completedElsewhere(chosen, latest)
+    if (Object.keys(left).length > 0) {
+      setRequests(latest)
+      setOutcomes((held) => ({ ...held, moved: { ...held.moved, ...left } }))
       return undefined
     }
     setChanged(false)
@@ -500,7 +513,13 @@ const WorkspaceParts = ({ admin, superAdmin }: WorkspacePartsProps) => {
                             either: its address, with no share key, is the way to it. Offered too
                             where the last approval is not confirmed: a transfer may be held all the
                             same, and the address is the same whoever it is held for. */}
-                        {(held ?? unconfirmed) && <CopyValueButton value={handoffLink(workspace.id, window.location.origin)} name={`Copy the handoff link for ${title}`} />}
+                        {(held ?? unconfirmed) && (
+                          <CopyValueButton
+                            value={handoffLink(workspace.id, window.location.origin)}
+                            // A handoff only where a transfer is known to wait for its new owner.
+                            name={`${held ? 'Copy the handoff link' : 'Copy the workspace link'} for ${title}`}
+                          />
+                        )}
                         {!unavailable && <Button aria-label={`Transfer ${title}`} onClick={() => { if (!notice?.blocked()) setAsking([workspace]) }}>Transfer</Button>}
                       </div>
                     </div>
@@ -527,6 +546,8 @@ const WorkspaceParts = ({ admin, superAdmin }: WorkspacePartsProps) => {
           ineligible={listed ? ineligibleOf(asking, requests, moved, rowOf) : ineligibleOf(asking, requests, moved, () => undefined)}
           // Not known either while one the listing leaves out is being asked for by id.
           hold={!requestsReady || !listed || asking.some((workspace) => rowOf(workspace) === undefined) ? 'unknown' : changed ? 'changed' : undefined}
+          // Offered once a read has failed, not while one is on its way.
+          onRetry={requestsFailed !== undefined || failed !== undefined || lookupFailed ? () => { if (!notice?.blocked()) setLoads((count) => count + 1) } : undefined}
           superAdmin={superAdmin}
           onCancel={() => {
             setAsking(undefined)

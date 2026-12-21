@@ -19,11 +19,14 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
  * `onRequest` makes the requests and resolves once they are made, with what is wrong with the new
  * owner when that is why none could be: the dialog then stays open and says so beside the field.
  */
-export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, ineligible, changed, superAdmin, onCancel, onRequest }: {
+export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, onRetry, ineligible, changed, superAdmin, onCancel, onRequest }: {
   workspaces: AdminWorkspaceRecord[]
   /** What waits on these workspaces is not known now, as while it is read again or after that
    * failed: nothing is asked for until it is, since `heldFor` may be missing someone. */
   unconfirmed: boolean
+  /** Reads it again, where the last read failed: offered in the dialog, so that what is written
+   * in it is kept. */
+  onRetry?: () => void
   /** The ids of those among `workspaces` that can no longer be transferred, as a request came to
    * wait on each or it changed hands since this opened: nothing is asked for while there is one. */
   ineligible: ReadonlySet<string>
@@ -208,8 +211,11 @@ export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, inel
           )}
           {unconfirmed && !busy && (
             <p role="alert" className="text-sm text-kumo-danger">
-              Which transfers are waiting on these workspaces isn&rsquo;t known right now, so this
-              can&rsquo;t be asked for. Close this and try again once the list has loaded.
+              What is waiting on these workspaces, or who owns them now, isn&rsquo;t known right
+              now, so this can&rsquo;t be asked for until it is.
+              {onRetry && (
+                <Button type="button" variant="secondary" size="sm" className="ml-2" onClick={onRetry}>Try again</Button>
+              )}
             </p>
           )}
           <div className="flex justify-end gap-2">

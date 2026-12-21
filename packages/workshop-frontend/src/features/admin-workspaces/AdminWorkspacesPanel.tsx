@@ -231,6 +231,8 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
   // to its first page does one from a later page, each as the directory has it by id: null where
   // it has none, and absent until it has answered.
   const [lookedUp, setLookedUp] = useState<Record<string, AdminWorkspaceRecord | null>>({})
+  // One of them could not be asked for, so it stays unknown until the listing is read again.
+  const [lookupFailed, setLookupFailed] = useState(false)
   const pendingHeadingId = useId()
   const resultsHeadingId = useId()
   const heading = useRef<HTMLHeadingElement>(null)
@@ -261,6 +263,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
     setRequestsReady(false)
     setListed(false)
     setLookedUp({})
+    setLookupFailed(false)
     // A page still on its way belongs to the listing this one replaces, and is dropped, and so
     // is the cursor, which pages that listing: no more is offered until this one's first page.
     setLoadingMore(false)
@@ -280,8 +283,9 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
             (found) => { if (!stale) setLookedUp((held) => ({ ...held, [id]: found ?? null })) },
             (err: unknown) => {
               if (stale) return
+              // Not the same as finding none: it is not known, and the dialog offers to try again.
               logRpcFailure('Failed to look up a workspace being transferred:', err)
-              setLookedUp((held) => ({ ...held, [id]: null }))
+              setLookupFailed(true)
             },
           )
         }
@@ -410,10 +414,17 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
       : new Set(selectable.map((workspace) => workspace.id)))
   }
 
-  const copyHandoffLink = async ({ id, title }: AdminWorkspaceRecord) => {
+  // `held` says a transfer is known to wait for its new owner, whom the link is then for.
+  const copyLink = async ({ id, title }: AdminWorkspaceRecord, held: boolean) => {
     const link = `${window.location.origin}/workspace/${id}`
     toasts.add(await copyToClipboard(link)
-      ? { title: `Copied the link to ${title || 'Untitled'}`, description: 'Send it to the new owner to open.', variant: 'success' }
+      ? {
+        title: `Copied the link to ${title || 'Untitled'}`,
+        description: held
+          ? 'Send it to the new owner to open.'
+          : 'The last transfer was not confirmed. Check that one is waiting for its new owner before sending it.',
+        variant: 'success',
+      }
       : { title: 'Couldn’t copy the link', description: link, variant: 'error' })
   }
 
@@ -450,6 +461,21 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
     if (waits(latest) !== waits(requests)) {
       setRequests(latest)
       setChanged(true)
+      return undefined
+    }
+    // A transfer the server has carried out since takes a workspace from the owner the dialog
+    // shows, which the directory may not list yet: none of the batch is sent, and the dialog
+    // says which can no longer be transferred.
+    const left = chosen.flatMap((workspace) => {
+      const last = latest
+        .filter((made) => made.workspaceId === workspace.id && made.state === 'approved' && made.transfer?.completed === true)
+        .toSorted((a, b) => (b.resolvedAt ?? b.requestedAt).getTime() - (a.resolvedAt ?? a.requestedAt).getTime())[0]
+      return last?.transfer && sameOwner(last.workspaceOwner, workspace.owner.id)
+        ? [[workspace.id, { from: workspace.owner.id, to: last.transfer.newOwner }] as const] : []
+    })
+    if (left.length > 0) {
+      setRequests(latest)
+      onOutcomesChange((held) => ({ ...held, moved: { ...held.moved, ...Object.fromEntries(left) } }))
       return undefined
     }
     setChanged(false)
@@ -775,10 +801,10 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
                             variant="secondary"
                             size="sm"
                             className="mr-2"
-                            aria-label={`Copy handoff link for ${title}`}
-                            onClick={() => void copyHandoffLink(workspace)}
+                            aria-label={`${held ? 'Copy handoff link' : 'Copy workspace link'} for ${title}`}
+                            onClick={() => void copyLink(workspace, held !== undefined)}
                           >
-                            Copy handoff link
+                            {held ? 'Copy handoff link' : 'Copy workspace link'}
                           </Button>
                         )}
                         {!unavailable && (
@@ -818,6 +844,8 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
           }))}
           // Not known either while one the listing leaves out is being asked for by id.
           unconfirmed={!requestsReady || !listed || asking.some((workspace) => rowOf(workspace) === undefined)}
+          // Offered once a read has failed, not while one is on its way.
+          onRetry={requestsFailed || failed || lookupFailed ? () => setLoads((n) => n + 1) : undefined}
           // One a request came to wait on, or that changed hands, here or as the directory now
           // has it, since the dialog opened: under another owner, or not at all.
           ineligible={new Set(asking.filter((workspace) =>

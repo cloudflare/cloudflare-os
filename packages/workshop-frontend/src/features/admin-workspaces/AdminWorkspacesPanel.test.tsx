@@ -978,7 +978,9 @@ describe('AdminWorkspacesPanel', () => {
     // Who it is held for is not certain, so nobody is named, but its link is the same either way.
     expect(container.textContent).not.toContain('Waiting for alice@example.test')
     expect(container.textContent).toContain('Last transfer not confirmed')
-    expect(buttons('Copy handoff link for Launch tracker')).toHaveLength(1)
+    // It may not be held for anyone, so the link is not called a handoff.
+    expect(buttons('Copy handoff link for Launch tracker')).toEqual([])
+    expect(buttons('Copy workspace link for Launch tracker')).toHaveLength(1)
     await click(button('Transfer Launch tracker'))
     const dialog = document.body.querySelector('[role="dialog"]')?.textContent
     expect(dialog).toContain('This replaces any transfer still waiting for a new owner to open it')
@@ -1002,6 +1004,58 @@ describe('AdminWorkspacesPanel', () => {
     await ask('bob@example.test')
     expect(admin.requestOwnershipTransfer).toHaveBeenCalledWith(
       STANDUP.id, 'bob@example.test', true, 'Its owner moved teams', OWNER.id)
+  })
+
+  it('tries the check before a transfer again from the dialog, keeping what is written in it', async () => {
+    const admin = fakeAdmin([LAUNCH])
+    await render(admin)
+    await click(button('Transfer Launch tracker'))
+    admin.listContentAccessRequests.mockRejectedValueOnce(new Error('requests down'))
+    await ask('alice@example.test')
+    expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
+    expect(button('Transfer').disabled).toBe(true)
+
+    await click(button('Try again'))
+    expect(field('New owner').value).toBe('alice@example.test')
+    expect(field<HTMLTextAreaElement>('Reason').value).toBe('Its owner moved teams')
+    await click(button('Transfer'))
+    expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers to look a later-page workspace up again when that failed, and does not call it gone', async () => {
+    const admin = fakeAdmin()
+    let lookups = 0
+    admin.listWorkspaces.mockImplementation(async (query) => {
+      if (query?.query === STANDUP.id && lookups++ === 0) throw new Error('directory down')
+      return query?.query === STANDUP.id || query?.cursor === 'next' ? { workspaces: [STANDUP] } : { workspaces: [LAUNCH], nextCursor: 'next' }
+    })
+    await render(admin)
+    await click(button('Load more'))
+    await click(button('Transfer Standup notes'))
+    await click(button('Refresh'))
+
+    const dialog = () => document.body.querySelector('[role="dialog"]')?.textContent
+    expect(dialog()).not.toContain('can no longer be transferred')
+    expect(button('Transfer').disabled).toBe(true)
+    await click(button('Try again'))
+    expect(button('Transfer').disabled).toBe(false)
+  })
+
+  it('sends none of a batch once the check before it finds one of them transferred elsewhere', async () => {
+    const admin = fakeAdmin([LAUNCH, STANDUP])
+    await render(admin)
+    await click(checkbox('Select every workspace shown'))
+    await click(button('Transfer 2 selected'))
+    // Completed elsewhere, which the directory does not list yet.
+    admin.listContentAccessRequests.mockResolvedValue([transferRequest({
+      id: 'request-2', workspaceId: STANDUP.id, state: 'approved',
+      transfer: { newOwner: 'erin@example.test', keepPreviousOwner: true, completed: true },
+    })])
+    await ask('bob@example.test')
+
+    expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
+    expect(document.body.querySelector('[role="dialog"]')?.textContent)
+      .toContain('One of these workspaces can no longer be transferred')
   })
 
   it('lets any admin deny a pending transfer', async () => {

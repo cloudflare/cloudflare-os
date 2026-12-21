@@ -171,6 +171,20 @@ export const findWorkspace = async (list: (query: AdminWorkspaceQuery) => Promis
 }
 
 /**
+ * The guards for those of `chosen` that a transfer the server has carried out, as `latest` says,
+ * took from the owner the dialog shows, which the directory may not list yet: by id, as
+ * `TransferOutcomes.moved` keeps them. The latest completed transfer of each is what counts.
+ */
+export const completedElsewhere = (chosen: readonly AdminWorkspaceRecord[], latest: readonly AdminContentRequest[]): TransferOutcomes['moved'] =>
+  Object.fromEntries(chosen.flatMap((workspace) => {
+    const at = (request: AdminContentRequest) => (request.resolvedAt ?? request.requestedAt).getTime()
+    const last = latest
+      .filter((request) => request.workspaceId === workspace.id && request.state === 'approved' && request.transfer?.completed === true)
+      .toSorted((a, b) => at(b) - at(a))[0]
+    return last?.transfer && sameOwner(last.workspaceOwner, workspace.owner.id) ? [[workspace.id, { from: workspace.owner.id, to: last.transfer.newOwner }]] : []
+  }))
+
+/**
  * Which of the workspaces an open transfer dialog asks about can no longer be transferred, by
  * id: one a request came to wait on, or that changed hands, here (`moved`) or as the directory
  * now has it (`rowOf`: its row, null where it has none, undefined while that is not known).
