@@ -221,9 +221,10 @@ Three of these give less than their names promise:
 
 - **`listObservers()` lists who holds a record, not who was admitted.** An observer record is
   reserved at a collaborator's first admission, before anything is verified, and outlives a failed
-  one. A record with no account choice has nothing verified yet. An open that ends refused over
-  a connection leaves which connections failed, and the step each failed at, on the record
-  (`lastRefusal`, see `ObserverRecord.lastRefusal`), until an open of the same thing (the
+  one. A record with no account choice has nothing verified yet. An open that a connection fails
+  leaves which connections failed, and the step each failed at, on the record (`lastRefusal`,
+  see `ObserverRecord.lastRefusal`), whether it ends refused there or on a prompt to repair the
+  account that the collaborator leaves unanswered. It stays until an open of the same thing (the
   workspace, or the gadget the open was of, which the record names) is admitted: it says why
   someone the workspace is shared with could not get in when they last tried, and not that they
   would be refused now, since what a connection checks can change without the workspace hearing

@@ -1312,10 +1312,12 @@ export type ObserverRecord = {
   accountChoices: { [gatekeeperId: number]: ObserverAccountChoice };
 
   /**
-   * The connections that refused the collaborator's latest open, when that open ended refused
-   * over them, so that an admin looking into the workspace can tell why someone it is shared with
-   * cannot get in (AdminObserver.lastRefusal). The next open of the same thing (the workspace,
-   * or that gadget) that is admitted clears it, one with nothing left to verify included: an
+   * The connections that refused the collaborator's latest open, so that an admin looking into
+   * the workspace can tell why someone it is shared with cannot get in
+   * (AdminObserver.lastRefusal). It is kept as soon as they fail a verification pass, so it
+   * stands whether the open ends refused there or on a prompt to repair an account that nobody
+   * answers. The next open of the same thing (the workspace, or that gadget) that is admitted
+   * clears it, a repair within the same open and one with nothing left to verify included: an
    * open of another gadget they hold does not, as each is verified apart. It says what that open
    * found, not what the next will.
    */
@@ -1324,7 +1326,7 @@ export type ObserverRecord = {
 
 /** What refused an open (see ObserverRecord.lastRefusal). */
 export type ObserverRefusal = {
-  /** When the open was refused. */
+  /** When the connections failed the open. */
   at: Date;
   /** The gadget the open was of (a gadget grant's); absent for an open of the workspace. */
   gadgetId?: number;

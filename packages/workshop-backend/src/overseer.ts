@@ -14535,6 +14535,10 @@ class OverseerImpl implements AgentHooks {
             delete accountChoices[id];
           }
 
+          // Kept before the user is asked to repair it, so that it stands however the open then
+          // ends, a prompt nobody answers included. An admitted repair clears it (step 7).
+          this.#recordObserverRefusal(profileId, observerId, grant, failures);
+
           // Offer the user a chance to repair (typically re-authenticate the expired account),
           // unless we have no way to prompt or have already spent the budget.
           if (configureCb && reprompts < MAX_CONFIG_REPROMPTS) {
@@ -14547,7 +14551,6 @@ class OverseerImpl implements AgentHooks {
 
           // Terminal. Name each failed connection and account so the user knows what to fix, rather
           // than reporting an anonymous refusal.
-          this.#recordObserverRefusal(profileId, observerId, grant, failures);
           open?.refuse("verify_failed");
           throw new Error(
               "This workspace could not confirm that you are permitted to observe all of the data it " +

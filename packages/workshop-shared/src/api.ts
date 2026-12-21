@@ -4486,7 +4486,7 @@ export type AdminObserverRefusalCause = typeof ADMIN_OBSERVER_REFUSAL_CAUSES[num
  * hearing of it.
  */
 export type AdminObserverRefusal = {
-  /** When the open was refused. */
+  /** When the connections failed the open. */
   at: Date;
   /** The gadget the open was of, for a collaborator who is given gadgets to use; absent for an
    * open of the workspace. An admitted open of something else they hold leaves the refusal. */
@@ -4516,8 +4516,9 @@ export type AdminObserver = {
    * and admits whoever is a deployment admin. So where it is the only connection, empty does not
    * tell an admitted admin from a refused collaborator. */
   accountChoices: AdminObserverAccountChoice[];
-  /** What refused their latest open, when it ended refused over a connection. Absent for one
-   * never refused so, and once an open of what was refused is admitted. */
+  /** What refused their latest open: the connections that failed it, whether it ended refused
+   * there or on a prompt to repair an account that they left unanswered. Absent for one never
+   * refused so, and once an open of what was refused is admitted. */
   lastRefusal?: AdminObserverRefusal;
 };
 

@@ -9,6 +9,9 @@ import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import type { SharingMetricInput } from "@gadgets/observability/metrics";
+import {
+  ACCESS_CONFIRMATION_ERROR_CODES, createAccessConfirmationError,
+} from "@gadgets/workshop-shared/api";
 import type { OverseerDurableObject } from "../src/overseer.js";
 import { SharingOpen } from "../src/sharing-metrics.js";
 import type { GatekeeperRecord, ObserverRecord } from "../src/storage-schema/overseer-storage.js";
@@ -480,6 +483,45 @@ describe("what a refused open leaves on the collaborator's record", () => {
 
       await expect(impl.ensureObserver("alice", fakeClientUser, "workspace", configureAll))
           .rejects.toThrow(/could not confirm/);
+      expect(impl.storage.observers.get("alice")?.lastRefusal?.connections)
+          .toEqual([{ gatekeeperId: 2, cause: "add_observer_threw" }]);
+    });
+  });
+
+  it("keeps it when she declines the prompt to repair the account, though not the first prompt",
+      async () => {
+    let stub = env.TEST_OVERSEER.getByName("observer-verify-last-refusal-declined");
+    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+      let impl = instance["impl"];
+      seedOwner(impl);
+      seedGatekeepers(impl);
+      setObserverFacets(impl, {
+        addObserver: async id => { if (id === 2) throw new Error("Not permitted."); },
+      });
+      // Answers its first `answered` prompts with an account for each, and declines the next.
+      let asked: number[][] = [];
+      let decliningAfter = (answered: number) => ({
+        configure: async (needs: {gatekeeperId: number}[]) => {
+          asked.push(needs.map(need => need.gatekeeperId));
+          if (asked.length > answered) {
+            throw createAccessConfirmationError(ACCESS_CONFIRMATION_ERROR_CODES.cancelled);
+          }
+          return configureAll.configure(needs);
+        },
+      }) as unknown as ObserverConfigureCallback;
+      let declined = { code: ACCESS_CONFIRMATION_ERROR_CODES.cancelled };
+
+      // Declined before anything was verified, so no connection refused her.
+      await expect(impl.ensureObserver("alice", fakeClientUser, "workspace", decliningAfter(0)))
+          .rejects.toMatchObject(declined);
+      expect(asked).toEqual([[1, 2]]);
+      expect(impl.storage.observers.get("alice")?.lastRefusal).toBeUndefined();
+
+      // She chooses accounts, connection 2 refuses hers, and she declines to choose another.
+      asked = [];
+      await expect(impl.ensureObserver("alice", fakeClientUser, "workspace", decliningAfter(1)))
+          .rejects.toMatchObject(declined);
+      expect(asked).toEqual([[1, 2], [2]]);
       expect(impl.storage.observers.get("alice")?.lastRefusal?.connections)
           .toEqual([{ gatekeeperId: 2, cause: "add_observer_threw" }]);
     });
