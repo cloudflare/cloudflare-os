@@ -126,6 +126,8 @@ export type AppPreferences = {
   pinOrder: string[]
   /** How the user has each workspace's icon drawn, by the workspace's id. At most MAX_WORKSPACE_LOOKS. */
   workspaceLooks: Record<string, WorkspaceLook>
+  /** The workspace last chosen in the sidebar's workspace switcher, or empty when none has been chosen yet. */
+  activeWorkspace: string
 }
 
 export const EMPTY_PREFERENCES: AppPreferences = {
@@ -138,6 +140,7 @@ export const EMPTY_PREFERENCES: AppPreferences = {
   pinnedApps: [],
   pinOrder: [],
   workspaceLooks: {},
+  activeWorkspace: '',
 }
 
 const isSavedExport = (value: unknown): value is SavedExport =>
@@ -207,6 +210,10 @@ export const decodePreferences = (stored: StoredPreferences): AppPreferences => 
   pinnedApps: listOfFound(parse(stored.pinnedApps), pinnedAppOf),
   pinOrder: listOf(parse(stored.pinOrder), isString),
   workspaceLooks: Object.fromEntries(Object.entries(entriesOf(parse(stored.workspaceLooks), isRecord)).map(([id, look]) => [id, lookOf(look)])),
+  activeWorkspace: (() => {
+    const parsed = parse(stored.activeWorkspace)
+    return isString(parsed) ? parsed : ''
+  })(),
 })
 
 /** `update` as kept in the account: each field it has as JSON text under its own key. */

@@ -13,6 +13,7 @@ import { newChatDraftKey } from '@/prefs/keptDrafts'
 import { usePreferences } from '@/prefs/UserPreferencesContext'
 import { useApi } from '@/rpc/ApiContext'
 import { UpdateNotice } from '@/settings/admin/UpdateNotice'
+import { useActiveWorkspace } from '@/workspaces/ActiveWorkspaceContext'
 import { useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { useWorkspaceLooks } from '@/workspaces/useWorkspaceLooks'
 import { workspaceLabel } from '@/workspaces/workspaceLabel'
@@ -63,13 +64,16 @@ function Home() {
   const about = useRouterState({ select: ({ location }) => (open ? location.state.gadgetTitle : undefined) })
   // One the deployment does not offer starts nothing.
   const format = startableFormats(useOutputFormats(formatId !== undefined)).find(({ id }) => id === formatId)
+  const { activeWorkspaceId } = useActiveWorkspace()
   const workspaces = useWorkspaces()
   const looks = useWorkspaceLooks()
   // Those a chat can be started in, which one the user may only use is not.
   const startable = workspaces.status === 'ready' ? workspaces.workspaces.filter(({ role }) => role !== 'use') : []
+  // Land on the active/default workspace (Personal by default) unless the URL names another workspace.
+  const targetWorkspaceId = namedId ?? activeWorkspaceId
   // One that is not listed is not chosen, so what the page says is what sending does. Until the
   // list is read, the one named is taken at its word, so that a message sent meanwhile goes there.
-  const startsIn = workspaces.status === 'loading' || startable.some(({ id }) => id === namedId) ? namedId : undefined
+  const startsIn = workspaces.status === 'loading' || startable.some(({ id }) => id === targetWorkspaceId) ? targetWorkspaceId : undefined
   const chosen = startable.find(({ id }) => id === startsIn)
   // The new workspace it starts in, made before it is sent where its commands are looked for or
   // a connection is added to it first, either of which needs a workspace. Until it has a chat the
@@ -103,10 +107,6 @@ function Home() {
       overseer[Symbol.dispose]()
     }
   }, [api, startIn])
-  // With none to choose, there is nothing to pick but a new workspace, so it is left out. Kept
-  // while the list loads, so that it does not pop in under the composer for whoever has some,
-  // unless one is named, which it could not say the title of until then.
-  const offersChoice = workspaces.status === 'loading' ? namedId === undefined : startable.length > 0
   // As the chat's will be, in the workspace it starts in; a new one is named once it is listed.
   const chatHeader = (
     <ChatHeader
@@ -129,13 +129,6 @@ function Home() {
       sendingHeader={chatHeader}
       greeting={greeting(user.name, about)}
       format={format && { noun: format.noun, icon: format.icon, onRemove: () => navigate({ to: '/', search: (previous: NewChatSearch) => ({ ...previous, format: undefined }), replace: true }) }}
-      // In place, so that the draft stays and going back does not step through each choice.
-      // What was shown beside one workspace is not another's.
-      workspace={offersChoice ? {
-        workspaces: startable.map((workspace) => ({ id: workspace.id, title: workspaceTitle(workspace), label: workspaceLabel(workspace.title), look: looks[workspace.id] })),
-        value: startsIn,
-        onValueChange: (id) => navigate({ to: '/', search: (previous: NewChatSearch) => ({ ...previous, workspace: id, open: undefined }), replace: true }),
-      } : undefined}
       initialText={draft}
       draftKey={newChatDraftKey(user.id)}
       startIn={startIn}
@@ -145,11 +138,11 @@ function Home() {
       madeWorkspaceId={made}
       start={(text, files, modelId, command, formats, connections, focus, mode) =>
         startConversation(() => (startIn === undefined ? api.newWorkspace() : api.openWorkspace(startIn)), text, files, modelId, command, formats, connections, focus, mode)}
-      // From a workspace, in its place, so that going back goes to where it was started from
+      // From a workspace link, in its place, so that going back goes to where it was started from
       // rather than to an empty chat.
       onStarted={({ workspaceId, chatId }) => {
         if (open) rememberShown(preferences, workspaceId, chatId, open)
-        return navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId, chatId }, search: { open }, state: { chatTitle: NEW_CHAT_TITLE }, replace: startsIn !== undefined })
+        return navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId, chatId }, search: { open }, state: { chatTitle: NEW_CHAT_TITLE }, replace: namedId !== undefined })
       }}
     />
   )

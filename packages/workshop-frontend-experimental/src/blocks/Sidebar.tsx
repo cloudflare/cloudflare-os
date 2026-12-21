@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import {
-  ArrowLeftRightIcon, Bug01Icon, LibrariesIcon, FlashIcon, Folder02Icon, Logout05Icon, PuzzleIcon,
+  ArrowLeftRightIcon, Bug01Icon, LibrariesIcon, FlashIcon, Folder02Icon, Logout05Icon, PencilEdit02Icon, PuzzleIcon,
   Search01Icon, Settings01Icon,
 } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
@@ -13,8 +13,9 @@ import { useWorkspaceUnderlay } from './useWorkspaceUnderlay'
 import type { SidebarChat } from './SidebarChatItem'
 import type { SidebarActions } from './SidebarMenus'
 import { WorkspaceNav, type SidebarPin, type SidebarWorkspace } from './WorkspaceNav'
+import { WorkspaceFolderList, type WorkspaceFolder, type WorkspaceFolderListProps } from './WorkspaceFolderList'
 
-export type { SidebarActions, SidebarChat, SidebarPin, SidebarWorkspace }
+export type { SidebarActions, SidebarChat, SidebarPin, SidebarWorkspace, WorkspaceFolder, WorkspaceFolderListProps }
 
 /** A service as the connect button shows it. */
 export type SidebarConnection = {
@@ -89,6 +90,13 @@ export type SidebarProps = {
   onUseClassicDesign?: () => void
   /** Opens search, as ⌘K (Ctrl K) does anywhere. */
   onSearch?: () => void
+  /**
+   * Collapsible workspace folders: when given, workspaces render as expandable folders with their
+   * chats nested underneath.
+   */
+  workspaceFolders?: Omit<WorkspaceFolderListProps, 'selectedWorkspaceId' | 'selectedChatId' | 'onOpenWorkspace' | 'onSelectChat' | 'actions' | 'notice' | 'rail' | 'fades'>
+  /** Starts a new chat in the active workspace (shown on the collapsed rail). */
+  newChat?: { onNewChat: () => void; current?: boolean }
   /** Drawn as a rail one button wide: the same buttons in a column, and each workspace's icon. */
   collapsed?: boolean
   /**
@@ -201,11 +209,24 @@ export const Sidebar = ({
   onSignOut,
   onUseClassicDesign,
   onSearch,
+  workspaceFolders,
+  newChat,
   collapsed = false,
   layout = 'rows',
 }: SidebarProps) => {
   const narrow = useNarrowScreen()
   const rows = layout === 'rows'
+  const newChatButton = newChat && (
+    <Tooltip content="New chat" side={collapsed ? 'right' : 'top'}>
+      <Button
+        icon={PencilEdit02Icon}
+        aria-label="New chat"
+        aria-current={newChat.current ? 'page' : undefined}
+        onClick={newChat.onNewChat}
+        className="aria-[current=page]:bg-kumo-tint"
+      />
+    </Tooltip>
+  )
   const home = (
     <Button
       icon={logoUrl ? <img src={logoUrl} alt="" className="size-[1.5em] object-contain" /> : <LogoIcon />}
@@ -291,26 +312,40 @@ export const Sidebar = ({
         : undefined}
     </ConnectButton>
   )
-  const nav = (
-    <WorkspaceNav
-      key={collapsed ? 'rail' : 'list'}
-      pinned={pinned}
-      onReorderPinned={onReorderPinned}
-      selectedAppId={selectedAppId}
-      onSelectApp={onSelectApp}
-      workspaces={workspaces}
-      selectedWorkspaceId={selectedWorkspaceId}
-      onSelectWorkspace={onSelectWorkspace}
-      chats={chats}
-      selectedChatId={selectedChatId}
-      onSelectChat={onSelectChat}
-      actions={actions}
-      notice={notice}
-      empty={empty}
-      rail={collapsed}
-      fades={rows}
-    />
-  )
+  const nav = workspaceFolders
+    ? (
+        <WorkspaceFolderList
+          {...workspaceFolders}
+          selectedWorkspaceId={selectedWorkspaceId}
+          selectedChatId={selectedChatId}
+          onOpenWorkspace={onSelectWorkspace}
+          onSelectChat={(chat) => onSelectChat?.(chat)}
+          actions={actions}
+          notice={notice}
+          rail={collapsed}
+          fades={rows}
+        />
+      )
+    : (
+        <WorkspaceNav
+          key={collapsed ? 'rail' : 'list'}
+          pinned={pinned}
+          onReorderPinned={onReorderPinned}
+          selectedAppId={selectedAppId}
+          onSelectApp={onSelectApp}
+          workspaces={workspaces}
+          selectedWorkspaceId={selectedWorkspaceId}
+          onSelectWorkspace={onSelectWorkspace}
+          chats={chats}
+          selectedChatId={selectedChatId}
+          onSelectChat={onSelectChat}
+          actions={actions}
+          notice={notice}
+          empty={empty}
+          rail={collapsed}
+          fades={rows}
+        />
+      )
 
   if (rows && collapsed) {
     return (
@@ -318,13 +353,14 @@ export const Sidebar = ({
         <header className="flex flex-col items-center">
           <div className="flex flex-col gap-1.5">
             {home}
+            {newChatButton}
             {search}
           </div>
           <RailDivider />
         </header>
         {nav}
         <footer className="mt-5 flex flex-col items-center gap-1.5">
-          {workspacesButton}
+          {workspacesPage && workspacesButton}
           {libraryButton}
           {automationsButton}
           <span className="relative flex">
@@ -356,9 +392,8 @@ export const Sidebar = ({
   if (rows) {
     return (
       <div className="flex min-h-0 flex-1 flex-col gap-3 px-1.5 py-2.5">
-        <header className="flex items-center justify-between">
+        <header className="flex items-center justify-between gap-1.5">
           {home}
-          {/* A keyboard's shortcut says nothing on a phone. */}
           {narrow ? search : (
             <Button icon={Search01Icon} aria-label="Search" onClick={onSearch}>
               <kbd className="font-sans font-normal text-kumo-subtle">{searchKeys()}</kbd>
@@ -369,7 +404,7 @@ export const Sidebar = ({
         {nav}
         <footer className="mt-0.5">
           <NavRows>
-            <NavRow icon={<Folder02Icon />} label="Workspaces" current={workspacesPage?.current} onClick={workspacesPage?.onOpen} />
+            {workspacesPage && <NavRow icon={<Folder02Icon />} label="Workspaces" current={workspacesPage.current} onClick={workspacesPage.onOpen} />}
             <NavRow
               icon={<LibrariesIcon />}
               label="Library"

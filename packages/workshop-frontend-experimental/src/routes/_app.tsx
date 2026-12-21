@@ -1,29 +1,22 @@
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createFileRoute, Outlet, useLocation, useMatch, useNavigate, useParams, useRouter } from '@tanstack/react-router'
-import { asideItemFor, carriedOpen, formatAsideRef, itemPage as itemPageTo, itemPageId, keptVersion, outputPage, pageOf, parseAsideRef, parseItemPageId, type AsideItem, type AsideOutput } from '@/aside/asideItems'
+import { asideItemFor, carriedOpen, formatAsideRef, itemPageId, keptVersion, pageOf, parseAsideRef, parseItemPageId, type AsideItem, type AsideOutput } from '@/aside/asideItems'
 import { asideItemIcon } from '@/aside/asideItemIcon'
 import { AsidePane } from '@/aside/AsidePane'
 import { rememberShown } from '@/aside/lastShown'
 import { carryAside, useAsideNavigation, useSpotAddress, type BesideRef } from '@/aside/useAsideNavigation'
 import { ChatLibraryContext, chatLibraryKey } from '@/aside/ChatLibraryContext'
 import { useChatLibrary } from '@/aside/useChatLibrary'
-import { waitingCountsOf, waitingWords } from '@/workspaces/waitingWords'
 import { ConnectionIsland, type ConnectionIslandState } from '@/blocks/ConnectionIsland'
-import { SettingsSidebar } from '@/blocks/SettingsSidebar'
-import type { PinnedApp } from '@/blocks/PinnedWorkspaces'
 import { PinDragProvider } from '@/blocks/pinDrag'
-import { Sidebar, type SidebarActions, type SidebarChat, type SidebarPin, type SidebarWorkspace } from '@/blocks/Sidebar'
+import { SettingsSidebar } from '@/blocks/SettingsSidebar'
+import { Sidebar, type SidebarActions, type SidebarChat, type WorkspaceFolder } from '@/blocks/Sidebar'
 import { ChatSessionsProvider } from '@/chat/ChatSessionsProvider'
 import { totalGadgetAsks } from '@/workspaces/WorkspaceSummaries'
 import { useWorkspaceSummaries } from '@/workspaces/WorkspaceSummariesContext'
 import { WorkspaceSummariesProvider } from '@/workspaces/WorkspaceSummariesProvider'
 import { OutputsFeedProvider } from '@/library/OutputsFeedProvider'
-import { useLibrarySnapshot } from '@/library/OutputsFeedContext'
-import { outputTitle } from '@/library/libraryList'
-import { setAppPinned } from '@/library/pinnedApps'
-import { appOfPinKey, appPinKey, workspacePinKey } from '@/prefs/pinKeys'
-import { keepPinOrder, withPinAt } from '@/workspaces/pinOrder'
-import { formatActivity, useNarrowScreen } from '@gadgets/ui'
+import { useNarrowScreen } from '@gadgets/ui'
 import { usePreferences, usePreferencesSnapshot } from '@/prefs/UserPreferencesContext'
 import { UserPreferencesProvider } from '@/rpc/UserPreferencesProvider'
 import { AppShell } from '@/layouts/AppShell'
@@ -50,13 +43,15 @@ import { BillingAccountPrompt } from '@/settings/BillingAccountPrompt'
 import { OnboardingGate } from '@/settings/OnboardingGate'
 import { appNavId, appOfNavId, FIRST_SECTION, isSettingsSection, settingsNavGroups } from '@/settings/settingsSections'
 import { useOwnAvatar } from '@/settings/useOwnAvatar'
+import { useActiveWorkspace } from '@/workspaces/ActiveWorkspaceContext'
+import { ActiveWorkspaceProvider } from '@/workspaces/ActiveWorkspaceProvider'
 import { ShareLinkGate } from '@/workspaces/ShareLinkGate'
 import { useSetWorkspaceMuted, useSetWorkspacePinned, useWorkspaces } from '@/workspaces/WorkspacesContext'
 import { WorkspacesProvider } from '@/workspaces/WorkspacesProvider'
 import { recentChatKey } from '@/workspaces/recentChats'
-import { orderStarred } from '@/workspaces/starredOrder'
 import { useRecentChats } from '@/workspaces/useRecentChats'
 import { useGhostChats, type GhostChat } from '@/workspaces/useGhostChats'
+import { useMultiWorkspaceChats } from '@/workspaces/useMultiWorkspaceChats'
 import { isWorkspaceMuted } from '@/workspaces/workspaceMute'
 import { RecentChatsProvider } from '@/workspaces/RecentChatsProvider'
 import { useLiveWorkspace } from '@/workspaces/useLiveWorkspace'
@@ -100,7 +95,7 @@ export const Route = createFileRoute('/_app')({
                                 {/* Around the sidebar and the pages both, as what is pinned is dragged from one to the other. */}
                                 <PinDragProvider>
                                   <FeedbackReportsProvider>
-                                    <AppFrame />
+                                    <AppWithActiveWorkspace />
                                   </FeedbackReportsProvider>
                                 </PinDragProvider>
                                 {/* Which Cloudflare account to bill, asked wherever the user is. */}
@@ -128,8 +123,16 @@ const ClassicUiFallback = () => {
   return null
 }
 
-// How many of the latest workspaces the sidebar lists while it has nothing pinned and no recent chats.
-const FALLBACK_WORKSPACES = 8
+const AppWithActiveWorkspace = () => {
+  const { workspaceId: pathWorkspaceId } = useParams({ strict: false })
+  const homePage = useMatch({ from: '/_app/', shouldThrow: false })
+  const routeWorkspaceId = pathWorkspaceId ?? homePage?.search.workspace
+  return (
+    <ActiveWorkspaceProvider routeWorkspaceId={routeWorkspaceId}>
+      <AppFrame />
+    </ActiveWorkspaceProvider>
+  )
+}
 
 const absolute = (href: string) => new URL(href, window.location.origin).href
 
@@ -173,11 +176,12 @@ const AppFrame = () => {
   const feedbackShown = useFeedbackReportsShown()
   const reportFeedback = useReportFeedback()
 
+  const { activeWorkspaceId, selectWorkspace, createWorkspace } = useActiveWorkspace()
   const homePage = useMatch({ from: '/_app/', shouldThrow: false })
   const workspacePage = useMatch({ from: '/_app/workspace/$workspaceId/', shouldThrow: false })
   const chatPage = useMatch({ from: '/_app/workspace/$workspaceId/chat/$chatId', shouldThrow: false })
-  // A new chat in a workspace is home, with the workspace chosen.
-  const newChatIn = homePage?.search.workspace
+  // A new chat in a workspace is home, with the workspace chosen (or the active workspace by default).
+  const newChatIn = homePage ? (homePage.search.workspace ?? activeWorkspaceId) : undefined
   const workspaceId = pathWorkspaceId ?? newChatIn
   const appPage = useMatch({ from: '/_app/app/$itemId', shouldThrow: false })
   const libraryItemPage = useMatch({ from: '/_app/library/$itemId', shouldThrow: false })
@@ -357,112 +361,126 @@ const AppFrame = () => {
     )
   }
 
-  // The viewer's recent chats, each with its workspace, for whoever is in it.
-  const recentChats = useRecentChats()
-  // Each workspace the user is in is listed by its title and when it was last active, or what waits
-  // on the user in it (its gadgets that ask something, and its chats that wait), and marked while
-  // it has anything unread, and while its chats are not kept up to date.
-  const joined = workspacesState.status === 'ready' ? joinedWorkspaces(workspacesState.workspaces) : []
-  const joinedById = new Map(joined.map((workspace) => [workspace.id, workspace]))
-  const workspaceHref = (id: string) => router.buildLocation({ to: '/workspace/$workspaceId', params: { workspaceId: id } }).href
-  const sidebarWorkspaceOf = (workspace: (typeof joined)[number]): SidebarWorkspace => {
-    const { id, lastActive } = workspace
-    const title = workspaceTitle(workspace)
-    return {
-      id,
-      title,
-      workspaceLabel: workspaceLabel(title),
-      workspaceLook: looks[id],
-      subtitle: formatActivity(lastActive),
-      attention: waitingWords(waitingCountsOf(summaries.workspaces.get(id), recentChats.waiting.get(id) ?? 0)),
-      unread: unread?.totals.workspaces.has(id),
-      chatsPaused: chatsPaused(workspace),
-      href: workspaceHref(id),
-      pinned: workspace.pinned === true,
-      muted: isWorkspaceMuted(workspace),
-    }
+  // Collapsible workspace folders: the active/default workspace starts expanded so its chats are visible on load.
+  const [toggledFolders, setToggledFolders] = useState<ReadonlyMap<string, boolean>>(() => new Map())
+  const defaultExpanded = (id: string) => id === activeWorkspaceId || chatPage?.params.workspaceId === id || workspacePage?.params.workspaceId === id
+  const isFolderExpanded = (id: string) => toggledFolders.get(id) ?? defaultExpanded(id)
+  const toggleFolder = (id: string) => {
+    setToggledFolders((prev) => {
+      const next = new Map(prev)
+      next.set(id, !(prev.get(id) ?? defaultExpanded(id)))
+      return next
+    })
   }
+
+  // The viewer's recent chats, used to enrich sidebar chats with unread/working/muted state.
+  const recentChats = useRecentChats()
+  const { pinnedChats } = usePreferencesSnapshot()
+  const pinnedChatKeys = new Set(pinnedChats.map(({ key }) => key))
+  const joined = workspacesState.status === 'ready' ? joinedWorkspaces(workspacesState.workspaces) : []
+  const workspaceHref = (id: string) => router.buildLocation({ to: '/workspace/$workspaceId', params: { workspaceId: id } }).href
   const recentById = new Map(recentChats.chats.map((chat) => [chat.key, chat]))
   const chatHref = (inWorkspace: string, chat: number) => router.buildLocation({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId: inWorkspace, chatId: chat } }).href
-  // A chat open that is not among them is listed first while it is, faintly until something is said in it.
+
+  // Subscribe to live chats for each expanded workspace folder.
+  const expandedFolderIds = joined.filter(({ id }) => isFolderExpanded(id)).map(({ id }) => id)
+  const folderChatsMap = useMultiWorkspaceChats(expandedFolderIds)
+
+  const activeChatsById = new Map<string, { workspaceId: string; chatId: number; title?: string }>()
+  for (const [folderId, state] of folderChatsMap) {
+    if (state.status !== 'ready') continue
+    for (const chat of state.chats) {
+      activeChatsById.set(recentChatKey(folderId, chat.id), { workspaceId: folderId, chatId: chat.id, title: chat.title })
+    }
+  }
+
+  // A chat open in a visible workspace that has not appeared in WorkspaceChats yet is listed first.
   const openedTitle = useLocation({ select: (location) => location.state.chatTitle })
   const ghosts = useGhostChats(
-    chatPage && { workspaceId: chatPage.params.workspaceId, chatId: chatPage.params.chatId, title: openedTitle },
-    (key) => recentById.has(key),
+    chatPage
+      ? { workspaceId: chatPage.params.workspaceId, chatId: chatPage.params.chatId, title: openedTitle }
+      : undefined,
+    (key) => activeChatsById.has(key),
   )
   const ghostById = new Map(ghosts.map((ghost) => [ghost.key, ghost]))
-  const ghostChatOf = (ghost: GhostChat): SidebarChat[] => {
-    const workspace = joinedById.get(ghost.workspaceId)
-    if (!workspace) return []
-    return [{
-      id: ghost.key,
-      workspaceId: ghost.workspaceId,
-      title: chatTitle({ title: ghost.title ?? '' }),
-      workspaceTitle: workspaceTitle(workspace),
-      workspaceLabel: workspaceLabel(workspaceTitle(workspace)),
-      workspaceLook: looks[workspace.id],
-      preview: ghost.preview,
-      previewLoading: ghost.loading,
-      speaker: ghost.speaker,
-      working: ghost.working,
-      workspaceMuted: isWorkspaceMuted(workspace),
-      workspacePinned: workspace.pinned === true,
-      ghost: ghost.fresh ? 'active' : 'quiet',
-      href: chatHref(ghost.workspaceId, ghost.chatId),
-      workspaceHref: workspaceHref(ghost.workspaceId),
-    }]
+
+  const mapWorkspaceChats = (
+    workspace: (typeof joined)[number] | undefined,
+    workspaceIdForChats: string,
+    chats: readonly { id: number; title: string }[],
+  ): SidebarChat[] => {
+    const wsTitle = workspace ? workspaceTitle(workspace) : ''
+    const wsLabel = workspaceLabel(wsTitle)
+    const wsLook = looks[workspaceIdForChats]
+    const wsMuted = workspace ? isWorkspaceMuted(workspace) : false
+    const wsPinned = workspace?.pinned === true
+    const wsGhosts = ghosts
+      .filter((ghost) => ghost.workspaceId === workspaceIdForChats)
+      .map((ghost: GhostChat): SidebarChat => ({
+        id: ghost.key,
+        workspaceId: ghost.workspaceId,
+        title: chatTitle({ title: ghost.title ?? '' }),
+        workspaceTitle: wsTitle,
+        workspaceLabel: wsLabel,
+        workspaceLook: wsLook,
+        preview: ghost.preview,
+        previewLoading: ghost.loading,
+        speaker: ghost.speaker,
+        working: ghost.working,
+        workspaceMuted: wsMuted,
+        workspacePinned: wsPinned,
+        ghost: ghost.fresh ? 'active' : 'quiet',
+        href: chatHref(ghost.workspaceId, ghost.chatId),
+        workspaceHref: workspaceHref(ghost.workspaceId),
+      }))
+    const mapped = chats.map((chat): SidebarChat => {
+      const key = recentChatKey(workspaceIdForChats, chat.id)
+      const recent = recentById.get(key)
+      const author = recent?.latest?.author
+      return {
+        id: key,
+        workspaceId: workspaceIdForChats,
+        title: chatTitle(chat),
+        workspaceTitle: wsTitle,
+        workspaceLabel: wsLabel,
+        workspaceLook: wsLook,
+        preview: recent?.latest?.text,
+        // A chat's own assistant is not named: it is whose the chat is.
+        speaker: author?.type === 'user' ? (author.id === user.id ? 'You' : author.name) : undefined,
+        working: recent?.working,
+        unread: recent?.unread,
+        pinned: pinnedChatKeys.has(key),
+        muted: recent?.muted,
+        workspaceMuted: wsMuted,
+        workspacePinned: wsPinned,
+        href: chatHref(workspaceIdForChats, chat.id),
+        workspaceHref: workspaceHref(workspaceIdForChats),
+      }
+    })
+    return [...wsGhosts, ...mapped]
   }
-  const sidebarChats: SidebarChat[] = [...ghosts.flatMap(ghostChatOf), ...recentChats.chats.flatMap((chat) => {
-    const workspace = joinedById.get(chat.workspaceId)
-    if (!workspace) return []
-    const author = chat.latest?.author
-    return [{
-      id: chat.key,
-      workspaceId: chat.workspaceId,
-      title: chatTitle(chat),
-      workspaceTitle: workspaceTitle(workspace),
-      workspaceLabel: workspaceLabel(workspaceTitle(workspace)),
+
+  const workspaceFolders: WorkspaceFolder[] = joined.map((workspace) => {
+    const title = workspaceTitle(workspace)
+    const folderExpanded = isFolderExpanded(workspace.id)
+    const state = folderChatsMap.get(workspace.id)
+    return {
+      id: workspace.id,
+      title,
+      workspaceLabel: workspaceLabel(title),
       workspaceLook: looks[workspace.id],
-      preview: chat.latest?.text,
-      // A chat's own assistant is not named: it is whose the chat is.
-      speaker: author?.type === 'user' ? (author.id === user.id ? 'You' : author.name) : undefined,
-      working: chat.working,
-      unread: chat.unread,
-      pinned: chat.pinned,
-      muted: chat.muted,
-      workspaceMuted: isWorkspaceMuted(workspace),
-      workspacePinned: workspace.pinned === true,
-      href: chatHref(chat.workspaceId, chat.chatId),
-      workspaceHref: workspaceHref(chat.workspaceId),
-    }]
-  })]
-  // The pinned workspaces; with nothing pinned and no recent chats to list either, the latest
-  // workspaces, as the sidebar had before there were chats in it.
-  const { pinnedApps: pinnedAppRefs, pinOrder } = usePreferencesSnapshot()
-  const pinnedWorkspaces = joined.filter(({ pinned }) => pinned).map(sidebarWorkspaceOf)
-  // The apps pinned, as the library has them, or as they were pinned until it has read them; one
-  // it no longer has is not shown. Only what was made as a format has an icon: an app has none.
-  const { library: outputs, catchingUp: libraryCatchingUp } = useLibrarySnapshot()
-  const readOutputs = outputs.status === 'ready' ? outputs.outputs : undefined
-  const listedOutputs = !libraryCatchingUp ? readOutputs : undefined
-  const pinnedApps = pinnedAppRefs.flatMap((ref) => {
-    const found = readOutputs?.find((output) => output.workspaceId === ref.workspaceId && output.workpieceId === ref.workpieceId)
-    if (readOutputs && !found) return []
-    const page = found ? outputPage(found) : itemPageTo(ref.workspaceId, { kind: 'output', workpieceId: ref.workpieceId }, ref.icon === undefined)
-    const app: PinnedApp = { id: appPinKey(ref), title: found ? outputTitle(found) : ref.title || 'Untitled', icon: found ? found.output?.icon : ref.icon, href: router.buildLocation(page).href }
-    return [{ app, page }]
+      unread: unread?.totals.workspaces.has(workspace.id),
+      muted: isWorkspaceMuted(workspace),
+      pinned: workspace.pinned === true,
+      chatsPaused: chatsPaused(workspace),
+      href: workspaceHref(workspace.id),
+      expanded: folderExpanded,
+      chatsLoading: folderExpanded && (!state || state.status === 'loading'),
+      chatsError: folderExpanded && state?.status === 'failed' ? `Couldn’t load chats: ${state.message}` : undefined,
+      chats: folderExpanded && state?.status === 'ready' ? mapWorkspaceChats(workspace, workspace.id, state.chats) : undefined,
+    }
   })
-  // Everything pinned, workspaces and apps among each other, in the user's order: what it does not
-  // have was pinned since, and comes first.
-  const pins = orderStarred<{ id: string; pin: SidebarPin }>([
-    ...pinnedWorkspaces.map((workspace) => ({ id: workspacePinKey(workspace.id), pin: { kind: 'workspace' as const, workspace } })),
-    ...pinnedApps.map(({ app }) => ({ id: app.id, pin: { kind: 'app' as const, app } })),
-  ], pinOrder)
-  const pinKeys = pins.map(({ id }) => id)
-  const selectedAppId = pageItem?.ref.kind === 'output' ? appPinKey({ workspaceId: pageItem.workspaceId, workpieceId: pageItem.ref.workpieceId }) : undefined
-  const workspaces = pins.length === 0 && sidebarChats.length === 0 && recentChats.known
-    ? joined.slice(0, FALLBACK_WORKSPACES).map(sidebarWorkspaceOf)
-    : []
+
   const selectedChatId = chatPage ? recentChatKey(chatPage.params.workspaceId, chatPage.params.chatId) : undefined
   // Where a report filed from the user's own menu is from: the workspace that is open, the chat in
   // it, and the gadget shown beside it or on its own page.
@@ -502,11 +520,11 @@ const AppFrame = () => {
     void navigate({ to: '/workspace/$workspaceId', params: { workspaceId: id }, search: { open } })
   }
   const openChat = (chat: SidebarChat) => {
-    const recent = recentOf(chat) ?? ghostById.get(chat.id)
-    if (!recent) return
+    const target = activeChatsById.get(chat.id) ?? recentOf(chat) ?? ghostById.get(chat.id)
+    if (!target) return
     leaveSidebar()
-    const open = besideOf?.workspaceId === recent.workspaceId ? carryAside(preferences, besideOf.open, { workspaceId: recent.workspaceId, chatId: recent.chatId }) : undefined
-    void navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId: recent.workspaceId, chatId: recent.chatId }, search: { open }, state: { chatTitle: recent.title } })
+    const open = besideOf?.workspaceId === target.workspaceId ? carryAside(preferences, besideOf.open, { workspaceId: target.workspaceId, chatId: target.chatId }) : undefined
+    void navigate({ to: '/workspace/$workspaceId/chat/$chatId', params: { workspaceId: target.workspaceId, chatId: target.chatId }, search: { open }, state: { chatTitle: target.title } })
   }
   const setPinned = useSetWorkspacePinned()
   const setWorkspaceMuted = useSetWorkspaceMuted()
@@ -520,45 +538,24 @@ const AppFrame = () => {
   const recentOf = (chat: SidebarChat) => recentById.get(chat.id)
   const sidebarActions: SidebarActions = {
     onOpenWorkspace: (id) => openWorkspace(id),
-    onPinWorkspace: (id, pinned, at = 0) => attempt(pinned ? 'pin the workspace' : 'unpin the workspace', () => {
-      // Where it was dropped among the pinned as they are shown, else first, as the latest pinned is.
-      keepPinOrder(preferences, withPinAt(pinKeys, workspacePinKey(id), pinned, at))
-      return setPinned(id, pinned)
-    }),
+    onPinWorkspace: (id, pinned) => attempt(pinned ? 'pin the workspace' : 'unpin the workspace', () => setPinned(id, pinned)),
     onMuteWorkspace: (id, mute) => attempt(mute === false ? 'unmute the workspace' : 'mute the workspace', () => setWorkspaceMuted(id, mute)),
     onMarkWorkspaceRead: unread === null ? undefined : (id) => attempt('mark the workspace read', () => unread.markWorkspaceRead(id)),
     onNewChat: (id) => {
       leaveSidebar()
       void navigate({ to: '/', search: { workspace: id } })
     },
-    // A ghost too, which is then listed as the pinned are.
     onPinChat: (chat, pinned) => {
-      const found = recentOf(chat) ?? ghostById.get(chat.id)
-      if (found) recentChats.setPinned({ key: found.key, title: found.title ?? '' }, pinned)
+      recentChats.setPinned({ key: chat.id, title: chat.title }, pinned)
     },
     onMuteChat: (chat, muted) => attempt(muted ? 'mute the chat' : 'unmute the chat', () => {
       const recent = recentOf(chat)
       return recent && recentChats.setMuted(recent, muted)
     }),
-    onHideChat: (chat) => {
-      const recent = recentOf(chat)
-      if (recent) recentChats.hide(recent)
-    },
-    onPinApp: ({ id, title, icon }, pinned, at = 0) => {
-      const ref = appOfPinKey(id)
-      if (!ref) return
-      if (setAppPinned(preferences, { ...ref, title, icon }, pinned, listedOutputs)) {
-        keepPinOrder(preferences, withPinAt(pinKeys, id, pinned, at))
-      }
-    },
   }
-  const openPinnedApp = (id: string) => {
-    const found = pinnedApps.find(({ app }) => app.id === id)
-    if (!found) return
-    leaveSidebar()
-    void navigate(found.page)
-  }
-  const notice = workspacesState.status === 'failed' ? `Couldn’t load workspaces: ${workspacesState.message}` : sidebarProblem
+  const notice = workspacesState.status === 'failed'
+    ? `Couldn’t load workspaces: ${workspacesState.message}`
+    : sidebarProblem
 
   // The user's own menu has the settings, which are only stayed in when already there.
   const openSettingsPage = () => {
@@ -602,16 +599,38 @@ const AppFrame = () => {
   const sidebar = (collapsed: boolean) => (
     <Sidebar
       user={{ name: user.name, avatarUrl }}
-      pinned={pins.map(({ pin }) => pin)}
-      onReorderPinned={(order) => keepPinOrder(preferences, order)}
-      selectedAppId={selectedAppId}
-      onSelectApp={openPinnedApp}
-      workspaces={workspaces}
-      // The chat open is marked where it is listed, and its workspace only on the rail, or where it is not.
-      selectedWorkspaceId={collapsed || selectedChatId === undefined || !sidebarChats.some(({ id }) => id === selectedChatId) ? workspaceId : undefined}
-      // Each puts the sidebar away on a narrow screen, even where it goes to the page it is over.
+      workspaceFolders={{
+        folders: workspaceFolders,
+        newChat: {
+          current: homePage !== undefined,
+          onNewChat: () => {
+            leaveSidebar()
+            void navigate({ to: '/' })
+          },
+        },
+        onToggleFolder: toggleFolder,
+        onNewChat: (id) => {
+          selectWorkspace(id)
+          leaveSidebar()
+          void navigate({ to: '/', search: { workspace: id } })
+        },
+        onNewWorkspace: () => attempt('create a workspace', async () => {
+          const id = await createWorkspace()
+          setToggledFolders((prev) => new Map(prev).set(id, true))
+          leaveSidebar()
+          void navigate({ to: '/', search: { workspace: id } })
+        }),
+      }}
+      newChat={{
+        current: homePage !== undefined,
+        onNewChat: () => {
+          leaveSidebar()
+          void navigate({ to: '/' })
+        },
+      }}
+      workspaces={[]}
+      selectedWorkspaceId={workspaceId}
       onSelectWorkspace={openWorkspace}
-      chats={sidebarChats}
       selectedChatId={selectedChatId}
       onSelectChat={openChat}
       actions={sidebarActions}
@@ -622,16 +641,6 @@ const AppFrame = () => {
       logoUrl={siteLogoUrl(config)}
       announcement={config?.announcement?.trim() || undefined}
       notice={notice}
-      empty={workspacesState.status === 'ready' && workspaces.length === 0
-        ? {
-            href: router.buildLocation({ to: '/' }).href,
-            current: homePage !== undefined,
-            onNewWorkspace: () => {
-              leaveSidebar()
-              void navigate({ to: '/' })
-            },
-          }
-        : undefined}
       connections={connectionLogos}
       library={{
         current: [libraryPage, libraryItemPage, templatesPage, templatePage].some((match) => match !== undefined),
@@ -639,13 +648,6 @@ const AppFrame = () => {
         onOpen: () => {
           leaveSidebar()
           void navigate({ to: '/library' })
-        },
-      }}
-      workspacesPage={{
-        current: workspacesPage !== undefined,
-        onOpen: () => {
-          leaveSidebar()
-          void navigate({ to: '/workspaces' })
         },
       }}
       automationsPage={{
