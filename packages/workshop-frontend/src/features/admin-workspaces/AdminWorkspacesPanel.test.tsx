@@ -962,6 +962,29 @@ describe('AdminWorkspacesPanel', () => {
     expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
   })
 
+  it('keeps the way to a held transfer’s link when a later approval to replace it failed', async () => {
+    await render(fakeAdmin([LAUNCH], [
+      transferRequest({
+        id: 'request-0', state: 'approved', resolvedAt: new Date('2026-10-21T09:00:00Z'),
+        transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true, completed: false },
+      }),
+      transferRequest({
+        id: 'request-1', state: 'failed', error: 'The record could not be written.',
+        resolvedAt: new Date('2026-10-21T10:00:00Z'),
+        transfer: { newOwner: 'bob@example.test', keepPreviousOwner: true },
+      }),
+    ]))
+
+    // Who it is held for is not certain, so nobody is named, but its link is the same either way.
+    expect(container.textContent).not.toContain('Waiting for alice@example.test')
+    expect(container.textContent).toContain('Last transfer not confirmed')
+    expect(buttons('Copy handoff link for Launch tracker')).toHaveLength(1)
+    await click(button('Transfer Launch tracker'))
+    const dialog = document.body.querySelector('[role="dialog"]')?.textContent
+    expect(dialog).toContain('This replaces any transfer still waiting for a new owner to open it')
+    expect(dialog).not.toContain('waiting for alice@example.test')
+  })
+
   it('lets any admin deny a pending transfer', async () => {
     const admin = await render(
       fakeAdmin([LAUNCH], [transferRequest()]), { userId: 'dave@example.test', superAdmin: false })

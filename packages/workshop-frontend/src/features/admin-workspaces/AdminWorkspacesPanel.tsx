@@ -744,8 +744,11 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin, outcomes, onOu
                       </Table.Cell>
                       <Table.Cell className="text-right">
                         {/* Its new owner does not list it until it is theirs, and the admin may
-                            not either: its address, with no share key, is the way to it. */}
-                        {held && (
+                            not either: its address, with no share key, is the way to it. Offered
+                            too where the last approval is not confirmed: a transfer may be held
+                            all the same, that one or one before it, and the address is the same
+                            whoever it is held for. */}
+                        {(held ?? unconfirmed) && (
                           <Button
                             variant="secondary"
                             size="sm"
