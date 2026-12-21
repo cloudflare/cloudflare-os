@@ -439,39 +439,6 @@ export class ObserverLedger {
         .map(({id, title}) => ({id, title}));
   }
 
-  /**
-   * The connections through which any of `gadgetIds` recorded requirements. A gadget's state may
-   * hold what it read through one whether or not it still binds it, so whoever opens it is
-   * verified against these too. `onProducer`, if given, hears every (gadget, connection) pair
-   * found, at the cost of probing every gadget rather than stopping at a connection's first.
-   */
-  gadgetProducers(gadgetIds: Iterable<WorkpieceId>,
-                  onProducer?: (gadgetId: WorkpieceId, gatekeeperId: WorkpieceId) => void)
-      : WorkpieceId[] {
-    let index = this.#storage.actions.byObserverRequirement;
-    let contexts = Array.from(gadgetIds, gadgetId => ({type: "gadget" as const, gadgetId}));
-    let recorded = (prefix: string) => {
-      for (let _ of index.listKeys({prefix, limit: 1})) return true;
-      return false;
-    };
-    // Listed up front: each probe lists the index, which would end this listing.
-    return Array.from(this.#storage.gatekeepers.list())
-        .filter(connection => {
-          if (!onProducer) {
-            return contexts.some(
-                context => recorded(observerRequirementPrefix(connection.id, context)));
-          }
-          let found = false;
-          for (let context of contexts) {
-            if (!recorded(observerRequirementPrefix(connection.id, context))) continue;
-            onProducer(context.gadgetId, connection.id);
-            found = true;
-          }
-          return found;
-        })
-        .map(connection => connection.id);
-  }
-
   // ---------------------------------------------------------------------------------------
   // Background reads
 

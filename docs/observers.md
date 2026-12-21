@@ -397,11 +397,10 @@ Logic:
    - `build`: all gatekeepers.
    - one gadget (a `use` collaborator's `getGadget`): only those the gadget reaches —
      its bindings, the connection of every enabled hook waking it (or naming no gadget), and
-     transitively its agent spawners' bindings — and
-     connections a reached gadget recorded requirements through (`#gadgetReach`,
-     `#enabledHookConnections`, `ObserverLedger.gadgetProducers` — a hook recorded for a
-     still-provisional gadget reaches nothing until promotion; the merge diff reports that
-     widening).
+     transitively its agent spawners' bindings (`#gadgetReach`, `#enabledHookConnections` — a
+     hook recorded for a still-provisional gadget reaches nothing until promotion; the merge
+     diff reports that widening). A connection a reached gadget recorded requirements through
+     but no route reaches any more is not included.
    - A `creationSpec` with a `vendorId` requires an account. The admin connection (`{type:
      "admin"}`, built in) verifies who the collaborator is with a `KernelObserverVerifier` the
      Workshop mints for them, and asks no account. Other specs need no verifier or account choice.
@@ -599,10 +598,13 @@ already-bound connection all widen nothing and must not sever a shared workspace
 Because the comparison is per gadget, binding to A a connection B already reaches still widens A.
 Two things widen a gadget: an account-requiring connection it newly reaches, and a gadget it newly
 reaches through an agent spawner. The second widens it even when no connection is new, because
-admission to A also checks the recorded history of every gadget A reaches, and the
-connections that history was read through (`#observerScope`): with A and B both reporting
-subresources through connection C, a spawner exposing B to A adds no connection, but adds B's
-subresources on C, and on any connection B read through before and has since unbound.
+admission to A also checks the recorded history of every gadget A reaches on the connections A
+reaches (`#observerScope`): with A and B both reporting subresources through connection C, a
+spawner exposing B to A adds no connection, but adds B's subresources on C. Recorded history
+alone keeps no connection in a gadget's scope: once no live route (binding, enabled hook, or
+spawner, from A or a gadget A reaches) reaches a connection, history recorded through it is not
+checked for A's holders. Unbinding one edge leaves a connection in scope while another route
+still reaches it, and "build" scope is unchanged: every connection, every context.
 
 Shrinking scope needs no restart (`unbindWorkpiece`, `removeGatekeeper`, `disableHook`,
 `deleteHook`): a narrower scope can never under-verify a session admitted at the wider one. That
@@ -715,12 +717,9 @@ For each id in `description.excludeObservers`:
      registrations and exclusions cover the connection rather than one gadget: an exclusion it
      names while gadget B reads still blocks if the collaborator holds gadget A and A reaches the
      connection too. Reported subresources (§10) are checked per gadget, but do not narrow an exclusion.
-     This deliberately differs from admission: `#inScopeGatekeepers` also includes historical
-     producers with requirements recorded by a reached gadget, to protect data its state may
-     retain. Those requirements do not create a route for new observations. Such a producer's
-     registration is removed here and re-added at the next gadget open, which must still pass
-     verification for the retained data. Without recorded requirements, an unbound connection
-     stays outside admission scope until a rebind makes it reachable again.
+     Admission likewise leaves out a connection a reached gadget once read through but no route
+     reaches any more: its recorded requirements leave the gadget's scope with its last route,
+     though the gadget's state may retain what it read.
      **Known gap: "outside forward reach" does not yet imply "cannot reach".** This classification
      derives reachability purely from stored graph state, but a binding loopback's props name the
      gatekeeper id — never the (gadget, binding) edge — and every call re-resolves a session
@@ -845,8 +844,10 @@ already in the JSDoc in `gatekeeper.ts`; add anything missing there rather than 
    bind — see `#gadgetReach`). Unbinding shrinks a gadget's scope silently, so a formerly-bound
    producer's later restricted reads that omit `subresources` are not covered for `use`
    collaborators added after the unbind. Accepted because `use` sessions cannot read chat history
-   or the action log, and a rebind restores coverage at the next open. (A producer stays in the
-   gadget's scope through the subresource requirements the gadget recorded through it.)
+   or the action log, and a rebind restores coverage at the next open. The same holds for
+   subresource requirements the gadget recorded through it: once no route reaches the producer,
+   they leave the gadget's scope, so data its state retains from that producer is not verified
+   either. (`build` collaborators are still checked against them.)
    The *never*-bound flavor of the same skip is broader: a producer reachable only through
    chat bindings (an ambient singleton the agent reads in chat) was never in any gadget's scope
    — the agent can persist its restricted data into gadget code or storage without any `use`
@@ -1133,9 +1134,11 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   `subresources`, and everything it recorded before it began reporting them.
 - **Checks.** Account choices stay in `observers.accountChoices`, keyed by connection id.
   Connections enter "build" scope at creation, and a gadget's scope while it reaches them through
-  bindings, enabled hooks waking it, or spawners — and also while a reached gadget has recorded
-  requirements through them, since its state may hold what it read. Within that scope, admission
-  checks every requirement reached by what is opened: "build" reaches every context; a gadget, the
+  bindings, enabled hooks waking it, or spawners. Requirements a reached gadget recorded through a
+  connection are checked only while one of those routes still reaches it, though the gadget's
+  state may still hold what it read; "build" scope covers every connection regardless. Within
+  that scope, admission checks every requirement reached by what is opened: "build" reaches every
+  context; a gadget, the
   workspace context and the contexts of the gadgets it reaches
   (`ObserverLedger.observerScope`), never an unrelated gadget's. Two gadgets
   reporting different subresources through one connection have those requirements checked
@@ -1287,9 +1290,12 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   connection is usable on each call and synchronously before the observation's audit/policy
   commit, after asynchronous verification. A racing disable/delete prevents delivery. Disabling
   or deleting a hook stops future events and leaves delivered data's requirements in the action
-  log, including across workspace restarts; "build" collaborators stay verified against them, and
-  "use" collaborators for gadgets that still reach the connection or recorded requirements
-  through it, which includes the hook's own gadget.
+  log, including across workspace restarts; "build" collaborators stay verified against them.
+  "Use" collaborators stay verified only while a gadget their grant reaches still reaches the
+  connection: once the hook was its last route, its connection leaves their scope though the
+  hook's gadget may still store what it delivered. Pausing a hook loosens admission exactly as
+  deleting it or unbinding does; re-enabling it widens scope again and restarts sessions holding
+  the gadget (`enableHookRecord`), so nothing delivered afterwards reaches anyone unverified.
 
 The integration fixture's "reports subresources" mode exercises this end to end in
 `packages/integration-tests/__tests__/observer-tracking.test.ts`.

@@ -1081,8 +1081,8 @@ describe("agent spawner envs widen the binding gadget's scope", () => {
     });
   }
 
-  it("explains each route to a requirement once, through spawners, nested gadgets, hooks and " +
-      "history, without looping", () => withImpl(async (impl) => {
+  it("explains each route to a requirement once, through spawners, nested gadgets and hooks, " +
+      "without looping", () => withImpl(async (impl) => {
     seedGadget(impl, 100);
     seedGadget(impl, 101);
     for (let id of [1, 2, 3, 4, 5, 6]) seedGatekeeper(impl, id);
@@ -1095,9 +1095,8 @@ describe("agent spawner envs widen the binding gadget's scope", () => {
     impl.bindWorkpiece(100, "LOOKUP", 11);
     impl.bindWorkpiece(100, "LOOKUP_AGAIN", 11);
     impl.bindWorkpiece(101, "DOCUMENTS", 3);
+    // History through a connection the gadget no longer binds puts it in no one's scope.
     seedGadgetHistory(impl, 101, 4);
-    // History through a connection the gadget still binds adds no route: the binding lists it.
-    seedGadgetHistory(impl, 101, 3);
     for (let id of [5, 6]) {
       impl.storage.boundHooks.put({
         id, actionId: 999, gatekeeperId: id, gadgetId: 101, enabled: id === 5,
@@ -1109,12 +1108,10 @@ describe("agent spawner envs widen the binding gadget's scope", () => {
     let lookup = {type: "agentSpawner", id: 11, title: "Spawner 11"};
     let desk = {type: "gadget", id: 101, title: "G"};
     let hook = {type: "hook", id: 5, title: "On update"};
-    let history = {type: "historicalRequirement"};
     expect(impl.listObserverRequirements({gadgetId: 100})).toEqual([
       expect.objectContaining({gatekeeperId: 1, paths: [[], [worker]]}),
       expect.objectContaining({gatekeeperId: 2, paths: [[worker]]}),
       expect.objectContaining({gatekeeperId: 3, paths: [[lookup, desk]]}),
-      expect.objectContaining({gatekeeperId: 4, paths: [[lookup, desk, history]]}),
       expect.objectContaining({gatekeeperId: 5, paths: [[lookup, desk, hook]]}),
     ]);
     expect(impl.listObserverRequirements({gadgetId: 100, mode: "view"})).toEqual([]);
@@ -1217,9 +1214,9 @@ describe("agent spawner envs widen the binding gadget's scope", () => {
         (need: { gatekeeperId: number }) => need.gatekeeperId)).toEqual([1]);
   }));
 
-  // A gadget a spawner newly exposes brings its recorded history -- and the connections it
-  // was read through -- into the binding gadget's scope even when no connection is newly reachable,
-  // so the binding gadget's live sessions must re-verify.
+  // A gadget a spawner newly exposes brings its recorded history into the binding gadget's scope
+  // even when no connection is newly reachable, so the binding gadget's live sessions must
+  // re-verify.
   it("binding a spawner that exposes another gadget's history restarts sessions holding the " +
       "binding gadget, though no connection is new", () => withImpl(async (impl, restarts) => {
     seedGatekeeper(impl, 1);
@@ -1238,9 +1235,10 @@ describe("agent spawner envs widen the binding gadget's scope", () => {
     impl.bindWorkpiece(100, "SPAWN", 2);
 
     expect(restarts).toHaveLength(1);
-    // What reopening gadget 100 now demands: gadget 101's history on both connections.
+    // What reopening gadget 100 now demands: the connection both bind, with gadget 101's history
+    // on it; the one 101 no longer binds is not asked about.
     expect(impl.listObserverRequirements({ gadgetId: 100 })
-        .map((need: { gatekeeperId: number }) => need.gatekeeperId)).toEqual([1, 3]);
+        .map((need: { gatekeeperId: number }) => need.gatekeeperId)).toEqual([1]);
     // The spawner is the newly exposed route to gadget 101, so it is blocked until the reset
     // lands; the connection reachable before stays usable.
     expect(() => impl.assertGatekeeperUsable(2)).toThrow(/restarting/);

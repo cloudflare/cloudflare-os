@@ -9083,9 +9083,6 @@ class OverseerImpl implements AgentHooks {
   // If no named observer can reach the observation, it is allowed. Every id is classified before
   // anything is torn down, so a blocked observation leaves no teardown behind it; the removals are
   // then all issued together and awaited at once.
-  //
-  // Unlike admission (#inScopeGatekeepers), historical producers alone do not block: their recorded
-  // requirements protect data a gadget's state retains, not a route for new observations.
   async #enforceExcludeObservers(gatekeeperId: number, observerIds: string[]): Promise<void> {
     let sharing = await this.getSharingManager();
     let vendorless = !gatekeeperVendorId(this.storage.gatekeepers.get(gatekeeperId));
@@ -13919,9 +13916,9 @@ class OverseerImpl implements AgentHooks {
   // Selects the gatekeepers a non-owner observer holding `grant` must be verified against:
   //   - "workspace" (a "build" collaborator, full access): every account-requiring gatekeeper.
   //   - a "use" collaborator's gadget: only account-requiring gatekeepers the gadget reaches (see
-  //     #gadgetReach), since that is all a session holding it can reach -- plus every connection
-  //     through which a gadget it reaches recorded requirements, whose data that gadget's state
-  //     may hold whether or not it still binds the connection.
+  //     #gadgetReach), since that is all a session holding it can reach. A connection a reached
+  //     gadget once read through but no longer reaches is not included, though its state may
+  //     still hold that data.
   //
   // TODO(known-risk): a "use" collaborator is never verified against a producer that never
   //   reached their gadget, yet restricted data read from it can reach gadget state they see,
@@ -13929,11 +13926,9 @@ class OverseerImpl implements AgentHooks {
   //   risk -- never-bound producers" in plans/restricted-data-sharing.md.
   #inScopeGatekeepers(
       grant: CollaboratorGrant,
-      reach = grant === "workspace" ? undefined : this.#gadgetReach(grant.gadgetId),
-      onProducer?: (gadgetId: WorkpieceId, gatekeeperId: WorkpieceId) => void)
+      reach = grant === "workspace" ? undefined : this.#gadgetReach(grant.gadgetId))
       : GatekeeperRecord[] {
-    let ids = reach && new Set([...reach.gatekeeperIds,
-        ...this.observerLedger.gadgetProducers(reach.gadgetIds, onProducer)]);
+    let ids = reach?.gatekeeperIds;
 
     let result: GatekeeperRecord[] = [];
     for (let gk of this.storage.gatekeepers.list()) {
@@ -13955,13 +13950,7 @@ class OverseerImpl implements AgentHooks {
 
     let edges = new Map<WorkpieceId, ObserverReachEdge[]>();
     let reach = this.#gadgetReach(gadgetId, undefined, edges);
-    // Heard from the same ledger pass that puts them in scope.
-    let producers = new Map<WorkpieceId, WorkpieceId[]>();
-    let gatekeepers = this.#inScopeGatekeepers(grant, reach, (gadget, gatekeeper) => {
-      let ids = producers.get(gadget);
-      if (ids) ids.push(gatekeeper);
-      else producers.set(gadget, [gatekeeper]);
-    });
+    let gatekeepers = this.#inScopeGatekeepers(grant, reach);
     // Keyed by each path's JSON, so two edges to one workpiece explain it once.
     let paths = new Map(gatekeepers.map(
         gk => [gk.id, new Map<string, ObserverBindingPathStep[]>()]));
@@ -13989,15 +13978,8 @@ class OverseerImpl implements AgentHooks {
     };
     // Records what `id` reaches along `path`, returning the workpieces to descend into.
     let visit = (id: WorkpieceId, path: ObserverBindingPathStep[]) => {
-      let edgesFrom = edges.get(id) ?? [];
-      for (let producer of producers.get(id) ?? []) {
-        // A connection `id` still binds is already listed by that binding.
-        if (edgesFrom.some(edge => !("hook" in edge) && edge.target === producer)) continue;
-        let historical: ObserverBindingPathStep[] = [...path, {type: "historicalRequirement"}];
-        paths.get(producer)?.set(JSON.stringify(historical), historical);
-      }
       let next: {id: WorkpieceId, path: ObserverBindingPathStep[]}[] = [];
-      for (let edge of edgesFrom) {
+      for (let edge of edges.get(id) ?? []) {
         let via = "hook" in edge ? [...path, edge.hook] : path;
         paths.get(edge.target)?.set(JSON.stringify(via), via);
         let step = node(edge);
