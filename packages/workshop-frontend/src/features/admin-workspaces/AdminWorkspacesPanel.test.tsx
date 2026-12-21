@@ -1079,6 +1079,50 @@ describe('AdminWorkspacesPanel', () => {
     expect(button('Transfer').disabled).toBe(false)
   })
 
+  it('sends none of a batch once a workspace held for its new owner has become theirs', async () => {
+    const held = transferRequest({
+      id: 'request-2', workspaceId: STANDUP.id, state: 'approved',
+      transfer: { newOwner: 'erin@example.test', keepPreviousOwner: true, completed: false },
+    })
+    const admin = fakeAdmin([LAUNCH, STANDUP], [held])
+    await render(admin)
+    await click(checkbox('Select every workspace shown'))
+    await click(button('Transfer 2 selected'))
+    // Erin opens it and takes it, which no request says: only the directory, asked by id, does.
+    admin.listWorkspaces.mockImplementation(async (query) => query?.query === STANDUP.id
+      ? { workspaces: [workspace(STANDUP.id, STANDUP.title, { owner: { id: 'erin@example.test', name: 'Erin' } })] }
+      : { workspaces: [LAUNCH, STANDUP] })
+    await ask('bob@example.test')
+
+    expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
+    expect(document.body.querySelector('[role="dialog"]')?.textContent)
+      .toContain('One of these workspaces can no longer be transferred')
+  })
+
+  it('offers a workspace again once a later transfer has given it back to the owner listed', async () => {
+    const admin = fakeAdmin([LAUNCH])
+    await render(admin)
+    await click(button('Transfer Launch tracker'))
+    await ask('alice@example.test')
+    expect(container.textContent).toContain('Transferred to alice@example.test')
+
+    // Given back elsewhere before this tab lists again: the directory, which still says its
+    // first owner, is right, and the latest transfer carried out says so too.
+    admin.listContentAccessRequests.mockResolvedValue([
+      transferRequest({
+        id: 'request-ws-launch', state: 'approved', resolvedAt: new Date('2026-10-21T12:00:00Z'),
+        transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true, completed: true },
+      }),
+      transferRequest({
+        id: 'request-back', state: 'approved', workspaceOwner: 'alice@example.test', resolvedAt: new Date('2026-10-21T13:00:00Z'),
+        transfer: { newOwner: OWNER.id, keepPreviousOwner: true, completed: true },
+      }),
+    ])
+    await click(button('Refresh'))
+    expect(container.textContent).not.toContain('Transferred to alice@example.test')
+    expect(buttons('Transfer Launch tracker')).toHaveLength(1)
+  })
+
   it('lets any admin deny a pending transfer', async () => {
     const admin = await render(
       fakeAdmin([LAUNCH], [transferRequest()]), { userId: 'dave@example.test', superAdmin: false })

@@ -125,11 +125,31 @@ export const retireMoved = (held: TransferOutcomes, rows: readonly AdminWorkspac
   return { ...held, moved }
 }
 
-/** Who `workspace` was confirmed as transferred to, while the directory still lists it under the owner it left. */
-export const movedTo = (moved: TransferOutcomes['moved'], workspace: AdminWorkspaceRecord) => {
+/**
+ * Who `workspace` was confirmed as transferred to, while the directory still lists it under the
+ * owner it left. Not once the latest transfer of it the server carried out, as `requests` say,
+ * gave it to the owner listed: it has come back to them, and the directory is right.
+ */
+export const movedTo = (moved: TransferOutcomes['moved'], workspace: AdminWorkspaceRecord, requests: readonly AdminContentRequest[]) => {
   const guard = moved[workspace.id]
-  return guard && sameOwner(guard.from, workspace.owner.id) ? guard.to : undefined
+  if (!guard || !sameOwner(guard.from, workspace.owner.id)) return undefined
+  const at = (request: AdminContentRequest) => (request.resolvedAt ?? request.requestedAt).getTime()
+  const last = requests
+    .filter((request) => request.workspaceId === workspace.id && request.state === 'approved' && request.transfer?.completed === true)
+    .toSorted((a, b) => at(b) - at(a))[0]
+  return last?.transfer && sameOwner(last.transfer.newOwner, workspace.owner.id) ? undefined : guard.to
 }
+
+/**
+ * The guards for those of `chosen` the directory, asked for each by id (`found`, in their order),
+ * no longer has under the owner the dialog shows: one a transfer held for its new owner has
+ * given them since, which no request says.
+ */
+export const ownedElsewhere = (chosen: readonly AdminWorkspaceRecord[], found: readonly (AdminWorkspaceRecord | undefined)[]): TransferOutcomes['moved'] =>
+  Object.fromEntries(chosen.flatMap((workspace, index) => {
+    const now = found[index]
+    return now?.owner.id === workspace.owner.id ? [] : [[workspace.id, { from: workspace.owner.id, to: now?.owner.id ?? 'someone else' }]]
+  }))
 
 /** What an approved transfer the workspace answered came to, with the way to finish one it holds. */
 export const transferOutcomeText = (request: AdminContentRequest, origin: string): string | undefined => {
@@ -208,6 +228,6 @@ export const ineligibleOf = (
   rowOf: (workspace: AdminWorkspaceRecord) => AdminWorkspaceRecord | null | undefined,
 ): ReadonlySet<string> => new Set(asking.filter((workspace) => {
   const row = rowOf(workspace)
-  return requestsOf(workspace, requests).waiting !== undefined || movedTo(moved, workspace) !== undefined ||
+  return requestsOf(workspace, requests).waiting !== undefined || movedTo(moved, workspace, requests) !== undefined ||
     (row !== undefined && row?.owner.id !== workspace.owner.id)
 }).map((workspace) => workspace.id))

@@ -405,8 +405,17 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
   const shown = workspaces ?? []
   // A workspace the server confirmed as transferred, which the directory has yet to list under
   // its new owner: the row says so rather than offer it again from an owner it has left.
-  const movedTo = (workspace: AdminWorkspaceRecord) =>
-    moved[workspace.id] && sameOwner(moved[workspace.id].from, workspace.owner.id) ? moved[workspace.id].to : undefined
+  // Not once the latest transfer of it the server carried out gave it to the owner listed: it
+  // has come back to them, and the directory is right.
+  const movedTo = (workspace: AdminWorkspaceRecord) => {
+    const guard = moved[workspace.id]
+    if (!guard || !sameOwner(guard.from, workspace.owner.id)) return undefined
+    const at = (made: AdminContentRequest) => (made.resolvedAt ?? made.requestedAt).getTime()
+    const last = requests
+      .filter((made) => made.workspaceId === workspace.id && made.state === 'approved' && made.transfer?.completed === true)
+      .toSorted((a, b) => at(b) - at(a))[0]
+    return last?.transfer && sameOwner(last.transfer.newOwner, workspace.owner.id) ? undefined : guard.to
+  }
   // A workspace with a request waiting can't be put in a transfer; one held for a new owner can.
   const blocked = (workspace: AdminWorkspaceRecord) => !roleKnown || !requestsReady || !listed || inFlight > 0 ||
     requestsOf(workspace, requests).waiting !== undefined || movedTo(workspace) !== undefined
@@ -508,9 +517,30 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
       const to = last.transfer.completed ? last.transfer.newOwner : last.workspaceOwner
       return mayOwn ? [] : [[workspace.id, { from: shown, to }] as const]
     })
-    if (left.length > 0) {
+    // One held for a new owner may have been opened by them since, which makes it theirs with
+    // no request saying so: each such is asked for by id, and none is sent if its owner changed.
+    const heldOnes = chosen.filter((workspace) => {
+      const { held, unconfirmed } = requestsOf(workspace, latest)
+      return held !== undefined || unconfirmed !== undefined
+    })
+    let elsewhere: (readonly [string, { from: string; to: string }])[]
+    try {
+      const found = await Promise.all(heldOnes.map(({ id }) => findWorkspace(admin, id)))
+      elsewhere = heldOnes.flatMap((workspace, index) => found[index]?.owner.id === workspace.owner.id
+        ? [] : [[workspace.id, { from: workspace.owner.id, to: found[index]?.owner.id ?? 'someone else' }] as const])
+    } catch (err) {
+      // Not known, so nothing is sent: the dialog is the admin's to ask from again.
+      logRpcFailure('Failed to look up a workspace being transferred:', err)
+      if (listing.current === current) setChanged(true)
+      return undefined
+    }
+    if (listing.current !== current) {
+      setChanged(true)
+      return undefined
+    }
+    if (left.length + elsewhere.length > 0) {
       setRequests(latest)
-      onOutcomesChange((held) => ({ ...held, moved: { ...held.moved, ...Object.fromEntries(left) } }))
+      onOutcomesChange((held) => ({ ...held, moved: { ...held.moved, ...Object.fromEntries([...left, ...elsewhere]) } }))
       return undefined
     }
     setChanged(false)

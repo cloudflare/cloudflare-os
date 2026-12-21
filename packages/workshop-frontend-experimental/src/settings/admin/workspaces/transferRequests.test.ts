@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AdminContentRequest, AdminWorkspaceQuery, AdminWorkspaceRecord } from '@gadgets/workshop-shared/api'
 import {
-  completedElsewhere, findWorkspace, handoffLink, ineligibleOf, movedTo, NO_TRANSFER_OUTCOMES, requestsOf, resultOf, retireMoved, sameOwner, transferDecided,
+  completedElsewhere, findWorkspace, ownedElsewhere, handoffLink, ineligibleOf, movedTo, NO_TRANSFER_OUTCOMES, requestsOf, resultOf, retireMoved, sameOwner, transferDecided,
   transferOutcomeText, workspaceQuery,
 } from './transferRequests'
 
@@ -90,7 +90,7 @@ describe('the guard on a workspace that changed hands', () => {
   it('is set by an approval that completed, and counts every decision as settled', () => {
     const after = transferDecided(NO_TRANSFER_OUTCOMES, approved)
     expect(after).toMatchObject({ settled: 1, moved: { [LAUNCH.id]: { from: OWNER.id, to: 'alice@example.test' } } })
-    expect(movedTo(after.moved, LAUNCH)).toBe('alice@example.test')
+    expect(movedTo(after.moved, LAUNCH, [approved])).toBe('alice@example.test')
     expect(transferDecided(NO_TRANSFER_OUTCOMES)).toMatchObject({ settled: 1, moved: {} })
     expect(transferDecided(NO_TRANSFER_OUTCOMES, held('alice@example.test'))).toMatchObject({ settled: 1, moved: {} })
   })
@@ -105,7 +105,33 @@ describe('the guard on a workspace that changed hands', () => {
     const caughtUp = retireMoved(guarded, [workspace(LAUNCH.id, { owner: { id: 'alice@example.test', name: 'Alice' } })])
     expect(caughtUp.moved).toEqual({})
     // Given back to its first owner later, it is not held as if the directory lagged.
-    expect(movedTo(caughtUp.moved, LAUNCH)).toBeUndefined()
+    expect(movedTo(caughtUp.moved, LAUNCH, [])).toBeUndefined()
+  })
+})
+
+describe('a guard the directory has outlived', () => {
+  const away = request({ state: 'approved', resolvedAt: new Date('2026-10-21T09:00:00Z'), transfer: { newOwner: 'bob@example.test', keepPreviousOwner: true, completed: true } })
+  const guarded = transferDecided(NO_TRANSFER_OUTCOMES, away)
+
+  it('goes once a later transfer the server carried out gave the workspace back to the owner listed', () => {
+    const back = request({ id: 'back', state: 'approved', workspaceOwner: 'bob@example.test', resolvedAt: new Date('2026-10-21T10:00:00Z'), transfer: { newOwner: OWNER.id, keepPreviousOwner: true, completed: true } })
+    expect(movedTo(guarded.moved, LAUNCH, [away])).toBe('bob@example.test')
+    expect(movedTo(guarded.moved, LAUNCH, [away, back])).toBeUndefined()
+  })
+
+  it('stays while the latest one carried out took it from them, whatever is held since', () => {
+    expect(movedTo(guarded.moved, LAUNCH, [away, held(OWNER.id, { workspaceOwner: 'bob@example.test', resolvedAt: new Date('2026-10-21T10:00:00Z') })])).toBe('bob@example.test')
+  })
+})
+
+describe('ownedElsewhere', () => {
+  it('guards one the directory has under another owner, or not at all, and none it has as shown', () => {
+    const other = workspace('ws-other')
+    const gone = workspace('ws-gone')
+    expect(ownedElsewhere([LAUNCH, other, gone], [LAUNCH, workspace(other.id, { owner: { id: 'bob@example.test', name: 'Bob' } }), undefined])).toEqual({
+      [other.id]: { from: OWNER.id, to: 'bob@example.test' },
+      [gone.id]: { from: OWNER.id, to: 'someone else' },
+    })
   })
 })
 
