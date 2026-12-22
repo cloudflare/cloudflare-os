@@ -409,6 +409,9 @@ describe("an open's recorded verification failures", () => {
   });
 });
 
+// An open of the workspace by "alice", which is what keeps and clears what refused her.
+const opening = (impl: ObserverImpl) => new SharingOpen(impl, "alice-user", "workspace");
+
 describe("what a refused open leaves on the collaborator's record", () => {
   it("keeps which connections refused it and at which step, until an admission passes", async () => {
     let stub = env.TEST_OVERSEER.getByName("observer-verify-last-refusal");
@@ -429,7 +432,7 @@ describe("what a refused open leaves on the collaborator's record", () => {
       });
 
       let before = Date.now();
-      await expect(impl.ensureObserver("alice", fakeClientUser, "workspace"))
+      await expect(impl.ensureObserver("alice", fakeClientUser, "workspace", undefined, opening(impl)))
           .rejects.toThrow(/could not confirm/);
       let refusal = impl.storage.observers.get("alice")?.lastRefusal;
       expect(refusal?.connections).toEqual([{ gatekeeperId: 2, cause: "add_observer_threw" }]);
@@ -437,9 +440,19 @@ describe("what a refused open leaves on the collaborator's record", () => {
       // What she chose is kept as it was: a refusal changes nothing an admission published.
       expect(accountIds(impl.storage.observers.get("alice"))).toEqual({ 1: 10, 2: 20 });
 
-      // The next open of hers that every connection admits clears it.
+      // A check that is not an open, as a resumed turn's is, leaves it: she has not got in.
       refusing = false;
       await impl.ensureObserver("alice", fakeClientUser, "workspace");
+      expect(impl.storage.observers.get("alice")?.lastRefusal).toEqual(refusal);
+
+      // The next open of hers that every connection admits clears it.
+      await impl.ensureObserver("alice", fakeClientUser, "workspace", undefined, opening(impl));
+      expect(impl.storage.observers.get("alice")?.lastRefusal).toBeUndefined();
+
+      // And one that fails outside an open keeps nothing: she did not try to open anything.
+      refusing = true;
+      await expect(impl.ensureObserver("alice", fakeClientUser, "workspace"))
+          .rejects.toThrow(/could not confirm/);
       expect(impl.storage.observers.get("alice")?.lastRefusal).toBeUndefined();
     });
   });
@@ -454,12 +467,12 @@ describe("what a refused open leaves on the collaborator's record", () => {
       setObserverFacets(impl, {
         addObserver: async () => { throw new Error("Not permitted."); },
       });
-      await expect(impl.ensureObserver("alice", fakeClientUser, "workspace", configureAll))
+      await expect(impl.ensureObserver("alice", fakeClientUser, "workspace", configureAll, opening(impl)))
           .rejects.toThrow(/could not confirm/);
       expect(impl.storage.observers.get("alice")?.lastRefusal).toBeDefined();
 
       impl.storage.gatekeepers.delete(1);
-      await impl.ensureObserver("alice", fakeClientUser, "workspace");
+      await impl.ensureObserver("alice", fakeClientUser, "workspace", undefined, opening(impl));
       let record = impl.storage.observers.get("alice");
       expect(record?.lastRefusal).toBeUndefined();
       // The record itself stands: only what refused her is gone from it.
@@ -481,7 +494,7 @@ describe("what a refused open leaves on the collaborator's record", () => {
         addObserver: async () => { throw new Error("Not permitted."); },
       });
 
-      await expect(impl.ensureObserver("alice", fakeClientUser, "workspace", configureAll))
+      await expect(impl.ensureObserver("alice", fakeClientUser, "workspace", configureAll, opening(impl)))
           .rejects.toThrow(/could not confirm/);
       expect(impl.storage.observers.get("alice")?.lastRefusal?.connections)
           .toEqual([{ gatekeeperId: 2, cause: "add_observer_threw" }]);
@@ -519,7 +532,7 @@ describe("what a refused open leaves on the collaborator's record", () => {
         },
       } as unknown as ObserverClientUser;
 
-      let admission = impl.ensureObserver("alice", slowUser, "workspace");
+      let admission = impl.ensureObserver("alice", slowUser, "workspace", undefined, opening(impl));
       await describing;
       // What refused her is kept already, before the wait.
       expect(impl.storage.observers.get("alice")?.lastRefusal?.connections).toHaveLength(2);
@@ -557,14 +570,16 @@ describe("what a refused open leaves on the collaborator's record", () => {
       let declined = { code: ACCESS_CONFIRMATION_ERROR_CODES.cancelled };
 
       // Declined before anything was verified, so no connection refused her.
-      await expect(impl.ensureObserver("alice", fakeClientUser, "workspace", decliningAfter(0)))
+      await expect(impl.ensureObserver(
+          "alice", fakeClientUser, "workspace", decliningAfter(0), opening(impl)))
           .rejects.toMatchObject(declined);
       expect(asked).toEqual([[1, 2]]);
       expect(impl.storage.observers.get("alice")?.lastRefusal).toBeUndefined();
 
       // She chooses accounts, connection 2 refuses hers, and she declines to choose another.
       asked = [];
-      await expect(impl.ensureObserver("alice", fakeClientUser, "workspace", decliningAfter(1)))
+      await expect(impl.ensureObserver(
+          "alice", fakeClientUser, "workspace", decliningAfter(1), opening(impl)))
           .rejects.toMatchObject(declined);
       expect(asked).toEqual([[1, 2], [2]]);
       expect(impl.storage.observers.get("alice")?.lastRefusal?.connections)

@@ -14208,7 +14208,9 @@ class OverseerImpl implements AgentHooks {
   // residual documented in docs/observers.md. The exception is an admission whose record was
   // deleted or replaced while it ran: it de-registers its id (see the catch).
   //
-  // `open`, given for an open, is told how verification goes (see SharingOpen).
+  // `open`, given for an open, is told how verification goes (see SharingOpen). Only an open
+  // keeps what refused it on the record, or clears it (see ObserverRecord.lastRefusal): a turn
+  // resumed for the collaborator is verified here too, and is not their opening anything.
   //
   // See observers-implementation-plan.md §5 Step 3.
   async ensureObserver(
@@ -14224,7 +14226,7 @@ class OverseerImpl implements AgentHooks {
     open?.scoped(scope);
     if (scope.gatekeepers.length === 0) {
       // Nothing refuses this open, so what refused an earlier one of it no longer stands.
-      let kept = this.storage.observers.get(profileId);
+      let kept = open && this.storage.observers.get(profileId);
       let admitted = kept && withoutRefusalOf(kept, grant);
       if (admitted && admitted !== kept) this.storage.observers.put(admitted);
       return;
@@ -14512,8 +14514,10 @@ class OverseerImpl implements AgentHooks {
           endBackgroundReads();
           // Kept before anything more is awaited, as the account refusals below are: another
           // admission of theirs may publish while the labels are read, and must not be written over.
-          this.#recordObserverRefusal(
-              profileId, observerId, grant, new Map([...failures, ...refused]));
+          if (open) {
+            this.#recordObserverRefusal(
+                profileId, observerId, grant, new Map([...failures, ...refused]));
+          }
           let lines = inScope.filter(gk => refused.has(gk.id)).map(gk =>
               `${observerBindingTitle(gk)} — ${oneLineReason(refused.get(gk.id)!.reason)}`);
           if (failures.size > 0) {
@@ -14539,7 +14543,7 @@ class OverseerImpl implements AgentHooks {
 
           // Kept before the user is asked to repair it, so that it stands however the open then
           // ends, a prompt nobody answers included. An admitted repair clears it (step 7).
-          this.#recordObserverRefusal(profileId, observerId, grant, failures);
+          if (open) this.#recordObserverRefusal(profileId, observerId, grant, failures);
 
           // Offer the user a chance to repair (typically re-authenticate the expired account),
           // unless we have no way to prompt or have already spent the budget.
@@ -14589,7 +14593,8 @@ class OverseerImpl implements AgentHooks {
             ? {accountId, verifiedThroughActionId: latestAction, admissionId}
             : previous?.accountId === accountId ? previous : {accountId};
       }
-      this.storage.observers.put({...withoutRefusalOf(latest, grant), accountChoices: published});
+      this.storage.observers.put(
+          {...(open ? withoutRefusalOf(latest, grant) : latest), accountChoices: published});
     } catch (err) {
       // An admission whose record was deleted or replaced while it awaited, whether refused in
       // step 7 or failed before it, de-registers its id as tearDownLostObservers does:

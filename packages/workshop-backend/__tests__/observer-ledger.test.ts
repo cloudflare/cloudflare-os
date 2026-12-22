@@ -23,6 +23,7 @@ import type {
   ObservationAuthorizer, ObservationDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import type { OverseerDurableObject } from "../src/overseer.js";
+import { SharingOpen } from "../src/sharing-metrics.js";
 import {
   observerContextOf, type GatekeeperCaller, type GatekeeperRecord, type ObserverContext,
 } from "../src/storage-schema/overseer-storage.js";
@@ -1519,21 +1520,23 @@ describe("admission against recorded requirements", () => {
 
     // Holding both grants is not having passed both checks: B is refused...
     calls.length = 0;
+    let opening = (gadgetId: number) => new SharingOpen(impl, "carol-user", "gadget", { gadgetId });
     await expect(impl.ensureObserver("carol", world.clientUser("carol"), { gadgetId: GADGET + 1 },
-        configureAll)).rejects.toThrow(/could not confirm/);
+        configureAll, opening(GADGET + 1))).rejects.toThrow(/could not confirm/);
     expect(world.checks.at(-1)).toEqual({ profileId: "carol", ids: ["b"] });
     expect(callsTo(calls, "addObserver")).toContain(CONN);
     expect(calls.every(call => call.gatekeeperId === CONN)).toBe(true);
 
     // ...without touching what admitted A: her choices and registrations stand, with what
-    // refused B noted beside them, and A opens again, which leaves B's refusal standing.
+    // refused her open of B noted beside them, and A opens again, which leaves B's refusal standing.
     let refusal = {
       at: expect.any(Date), gadgetId: GADGET + 1,
       connections: [{ gatekeeperId: CONN, cause: "requirements_denied" }],
     };
     expect(impl.storage.observers.get("carol")).toEqual({ ...admitted, lastRefusal: refusal });
     expect(callsTo(calls, "removeObserver")).toEqual([]);
-    await impl.ensureObserver("carol", world.clientUser("carol"), { gadgetId: GADGET }, configureAll);
+    await impl.ensureObserver(
+        "carol", world.clientUser("carol"), { gadgetId: GADGET }, configureAll, opening(GADGET));
     expect(world.checks.at(-1)).toEqual({ profileId: "carol", ids: ["a"] });
     expect(impl.storage.observers.get("carol")?.lastRefusal).toEqual(refusal);
   }));
@@ -2184,14 +2187,10 @@ describe("additive admission", () => {
     await expect(admission).rejects.toThrow(/can't access some of the data/);
     expect(callsTo(calls, "addObserver")).toEqual([CONN]);
     expect(world.checks).toEqual([{ profileId: "carol", ids: ["a"] }]);
-    // A returning observer keeps her registrations and her choices, with what refused her noted.
+    // A returning observer keeps her registrations and her record.
     expect(callsTo(calls, "removeObserver")).toEqual([]);
-    expect(impl.storage.observers.get("carol")).toEqual({
-      profileId: "carol", observerId: "obs-c", accountChoices: { [CONN]: { accountId: 20 } },
-      lastRefusal: {
-        at: expect.any(Date), connections: [{ gatekeeperId: CONN, cause: "requirements_denied" }],
-      },
-    });
+    expect(impl.storage.observers.get("carol"))
+        .toEqual({ profileId: "carol", observerId: "obs-c", accountChoices: { [CONN]: { accountId: 20 } } });
   }));
 
   it("asks verifyObserverAccess only of connections with recorded requirements", () =>

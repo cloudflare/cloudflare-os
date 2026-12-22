@@ -225,11 +225,14 @@ Three of these give less than their names promise:
   leaves which connections failed, and the step each failed at, on the record (`lastRefusal`,
   see `ObserverRecord.lastRefusal`), whether it ends refused there or on a prompt to repair the
   account that the collaborator leaves unanswered. It stays until an open of the same thing (the
-  workspace, or the gadget the open was of, which the record names) is admitted: it says why
-  someone the workspace is shared with could not get in when they last tried, and not that they
-  would be refused now, since what a connection checks can change without the workspace hearing
-  of it. An admitted open of another gadget they hold leaves it, as each grant is verified apart. A step is a name from a fixed list (`ADMIN_OBSERVER_REFUSAL_CAUSES`), never the
-  connection's own words, which can echo what it holds.
+  workspace, or the gadget the open was of, which the record names) is admitted. Only an open
+  keeps or clears it: a turn of theirs that the workspace resumes is verified the same way, and
+  leaves it as it is. It says why someone the workspace is shared with could not get in when
+  they last tried, and not that they would be refused now, since what a connection checks can
+  change without the workspace hearing of it. An admitted open of another gadget they hold
+  leaves it, as each grant is verified apart. A step is a name from a fixed list
+  (`ADMIN_OBSERVER_REFUSAL_CAUSES`), never the connection's own words, which can echo what it
+  holds.
 - **`listPendingChanges()` is not always all that accepting would change.** It compares a chat's
   content with each pin's `baseCommit`, while accepting compares it with the pin's `mergedCommit`.
   Where the two differ (a pin rooted at a merge commit, after an update from mainline or for a
