@@ -263,12 +263,16 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
 
   // The rows as the directory last had them: one asked for by id since the listing was read is
   // as that found it, and gone where it found none.
-  // One found under another owner no longer answers a listing narrowed by owner or by words,
-  // which match owners too, so it is left out of that.
+  // One found under another owner stays where it still answers the listing in force, as the
+  // directory would: its owner is the one the list is narrowed to, if any, and its id, title or
+  // owner has the words searched for, if any.
+  const answers = ({ id, title, owner }: AdminWorkspaceRecord) =>
+    (filter.owner === '' || owner.id === filter.owner) &&
+    [id, title, owner.id].some((text) => text.toLowerCase().includes(filter.query.toLowerCase()))
   const shown = (workspaces ?? []).flatMap((row) => {
     const newer = lookedUp[row.id]
     if (newer === undefined) return [row]
-    return newer === null || (newer.owner.id !== row.owner.id && (filter.owner !== '' || filter.query !== '')) ? [] : [newer]
+    return newer === null || (newer.owner.id !== row.owner.id && !answers(newer)) ? [] : [newer]
   })
   const ready = connected && roleKnown && requestsReady && listed && inFlight === 0
   // A workspace with a request waiting can't be put in a transfer; one held for a new owner can.
@@ -370,7 +374,26 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
     setChanged(false)
     const came: (TransferResult & { owned: boolean; at?: number })[] = []
     setOutcomes((held) => ({ ...held, inFlight: chosen.length }))
+    let unattempted = 'Not attempted.'
     for (const workspace of chosen) {
+      if (came.length > 0) {
+        // What waits on it is read again once those before it have been asked for: an approval
+        // made meanwhile may hold it for someone other than the dialog said this would replace.
+        // Where it has, or cannot be read, the rest are left, to be looked at and asked for again.
+        const waitsOn = (from: AdminContentRequest[]) => {
+          const { waiting, held, unconfirmed } = requestsOf(workspace, from)
+          return JSON.stringify([waiting?.id, held?.id, unconfirmed?.id])
+        }
+        try {
+          if (waitsOn(await admin.listContentAccessRequests()) !== waitsOn(latest)) {
+            unattempted = 'Not attempted: what is waiting on these workspaces changed while the others were asked for. Check them, then ask again.'
+            break
+          }
+        } catch {
+          unattempted = 'Not attempted: what is waiting on these workspaces could not be read again. Check them, then ask again.'
+          break
+        }
+      }
       try {
         // Naming the owner the dialog showed: one that changed hands meanwhile is refused.
         const request = await admin.requestOwnershipTransfer(workspace.id, newOwner, keepPreviousOwner, reason, workspace.owner.id)
@@ -393,7 +416,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
         }
       }
     }
-    for (const workspace of chosen.slice(came.length)) came.push({ workspace, failed: true, owned: false, text: 'Not attempted.' })
+    for (const workspace of chosen.slice(came.length)) came.push({ workspace, failed: true, owned: false, text: unattempted })
     setAsking(undefined)
     setSelectedIds(new Set())
     refocus.current = listing.current

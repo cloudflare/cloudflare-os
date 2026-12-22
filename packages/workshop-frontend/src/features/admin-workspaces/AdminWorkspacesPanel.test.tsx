@@ -1247,6 +1247,44 @@ describe('AdminWorkspacesPanel', () => {
     expect(dialog?.textContent).toContain('dave@example.test')
   })
 
+  it('asks for none after the first once who a later workspace is held for changed while the first was asked for', async () => {
+    const heldFor = (newOwner: string) => transferRequest({
+      id: `held-${newOwner}`, workspaceId: STANDUP.id, state: 'approved',
+      transfer: { newOwner, keepPreviousOwner: true, completed: false },
+    })
+    const admin = fakeAdmin([LAUNCH, STANDUP], [heldFor('alice@example.test')])
+    await render(admin)
+    await click(checkbox('Select every workspace shown'))
+    await click(button('Transfer 2 selected'))
+    // Approved elsewhere while the first is asked for: Standup notes is held for Dave now.
+    let answer!: (request: AdminContentRequest) => void
+    admin.requestOwnershipTransfer.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    await ask('bob@example.test')
+    admin.listContentAccessRequests.mockResolvedValue([heldFor('dave@example.test')])
+    await act(async () => answer(transferRequest({
+      id: 'request-ws-launch', state: 'approved', transfer: { newOwner: 'bob@example.test', keepPreviousOwner: true, completed: true },
+    })))
+
+    expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(1)
+    expect(card('Last transfer').textContent).toContain('Not attempted: what is waiting on these workspaces changed')
+  })
+
+  it('keeps a workspace found under another owner in a search its id still answers', async () => {
+    const admin = fakeAdmin([LAUNCH])
+    await render(admin)
+    await type(field('Search'), LAUNCH.id)
+    await click(button('Search'))
+    await click(button('Transfer Launch tracker'))
+    const moved = workspace(LAUNCH.id, LAUNCH.title, { owner: { id: 'erin@example.test', name: 'Erin' } })
+    admin.listWorkspaces.mockImplementation(async (query) => ({ workspaces: query?.owner === undefined ? [moved] : [] }))
+    await ask('bob@example.test')
+    expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
+
+    await click(button('Cancel'))
+    expect(container.textContent).toContain('Erin')
+    expect(buttons('Transfer Launch tracker')).toHaveLength(1)
+  })
+
   it('leaves a workspace found under another owner out of a list narrowed to the owner it left', async () => {
     const admin = fakeAdmin([LAUNCH, STANDUP])
     await render(admin)
