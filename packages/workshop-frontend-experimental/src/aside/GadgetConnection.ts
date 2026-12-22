@@ -469,6 +469,8 @@ export class GadgetConnection {
   /** The code shown changed: it is loaded again once the changes have stopped coming for a moment. */
   #changed(run: number) {
     if (run !== this.#run) return
+    // From now, though the load waits: the page shown was written for the code as it was.
+    this.#link?.server.retire()
     clearTimeout(this.#refresh)
     this.#refresh = setTimeout(() => void this.#load(run, true), REFRESH_DELAY)
   }
@@ -604,6 +606,8 @@ export class GadgetConnection {
   async #load(run: number, quietly = false) {
     const load = ++this.#loads
     const current = () => run === this.#run && load === this.#loads
+    // The page shown stays only until the new one takes its place, which connects for itself.
+    this.#link?.server.retire()
     if (!quietly) {
       this.#unlink()
       this.#published = undefined
@@ -711,8 +715,7 @@ export class GadgetConnection {
       })
       return stub
     }
-    // A page about to be replaced is left as it is: the new one connects as it is to be shown.
-    const server = new GadgetServer(connect, () => handshake === this.#handshakes && !this.#loading)
+    const server = new GadgetServer(connect)
     const gone = new AbortController()
     const host = new WorkshopGadgetHost({
       ...this.#focus.connect(),
@@ -729,9 +732,7 @@ export class GadgetConnection {
       escape: () => this.options.onEscape?.(),
       pointerAt: (y) => this.options.onPointerAt?.(y),
     })
-    // Every error the page is sent passes here, so a restart is seen whatever its code does with it.
-    const session = newMessagePortRpcSession(port, root, { onSendError: (error) => server.sent(error) })
-    this.#link = { server, session, gone, chatId: connectChat, load: target.load }
+    this.#link = { server, session: newMessagePortRpcSession(port, root), gone, chatId: connectChat, load: target.load }
   }
 
   #unlink(stopping = false) {

@@ -622,18 +622,25 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
     void reconnect()
   }
 
-  // A restart error is on its way to the frame: the stub its calls go to is dead. While a
-  // replacement is being made, the error is from the stub being replaced.
-  const noteGadgetRestart = () => {
-    const stub = gadgetStubRef.current
+  // A restart cut `stub` off. One already replaced is done with, whatever its calls still in
+  // flight come to.
+  const noteGadgetRestart = (stub: unknown) => {
     const restart = restartRef.current
-    if (!stub || pendingGadgetStubRef.current || restart.stub === stub) return
+    if (stub !== gadgetStubRef.current || restart.stub === stub) return
     const now = Date.now()
     const wait = now - restart.replacedAt < RESTART_RETRY_MS.quiet
       ? Math.min(restart.wait ? restart.wait * 2 : RESTART_RETRY_MS.first, RESTART_RETRY_MS.most)
       : 0
     restartRef.current = { ...restart, stub, wait, notBefore: now + wait }
   }
+
+  // Calls the gadget's `method` on `stub`, for the frame. A call that fails as a restart fails it
+  // says the stub is dead.
+  const callGadget = (stub: any, method: string, args: unknown[]) =>
+    Promise.resolve(stub[method](...args)).catch((caught: unknown) => {
+      if (isGadgetRestart(caught)) noteGadgetRestart(stub)
+      throw caught
+    })
 
   // Replaces a stub a restart cut off, as the frame calls it. Only then, since connecting restarts
   // the gadget for whatever else is running it (see RESTART_RETRY_MS), which a frame nobody is
@@ -808,19 +815,17 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
               }
               replaceRestartedStub()
               const pending = pendingGadgetStubRef.current
-              return pending
-                ? (...args: any[]) => pending.promise.then(stub => stub[property](...args))
-                : gadgetStubRef.current[property]
+              const current = gadgetStubRef.current
+              return (...args: unknown[]) => pending
+                ? pending.promise.then(stub => callGadget(stub, property, args))
+                : callGadget(current, property, args)
             },
           })
           const frame: FrameFocus = { navigate: null, navigating: Promise.resolve(), targets: 0, running: false, waiting: false }
           frameFocusRef.current = frame
           const sessionAbort = new AbortController()
           rpcSessionRef.current = newMessagePortRpcSession(
-              port, new GadgetFrameRoot(forwardingTarget, createHost(frame, sessionAbort.signal), frameEvents),
-              // Every error the frame is sent passes here, so a restart is seen whatever the gadget's
-              // code does with it.
-              { onSendError: sent => { if (isGadgetRestart(sent)) noteGadgetRestart() } })
+              port, new GadgetFrameRoot(forwardingTarget, createHost(frame, sessionAbort.signal), frameEvents))
           rpcSessionRef.current.onRpcBroken((reason: unknown) => sessionAbort.abort(reason))
           rpcSessionAbortRef.current = sessionAbort
         } catch (caught) {

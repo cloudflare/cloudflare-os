@@ -4,18 +4,39 @@ import { GadgetServer } from './GadgetServer'
 // As the kernel fails a call when it restarts the gadget.
 const restarted = () => Object.assign(new Error('Gadget restarted to test proposed changes.'), { gadgetRestart: true })
 
-const setUp = (mayConnect?: () => boolean) => {
+type Stub = Disposable & { read(): Promise<number>; slow(): Promise<number>; fail(): Promise<never> }
+
+const setUp = () => {
   const disposed: number[] = []
-  // Each stub is numbered, from 1, in the order it was connected.
+  // The stubs a restart has cut off, each by its number: numbered from 1, in the order connected.
+  const cut = new Set<number>()
+  // What settles each stub's slow(), a call still in flight.
+  const slow = new Map<number, PromiseWithResolvers<number>>()
   let connected = 0
-  const connect = vi.fn<() => Disposable & { read(): number }>(() => {
+  const connect = vi.fn<() => Stub>(() => {
     const id = ++connected
-    return { read: () => id, [Symbol.dispose]: () => void disposed.push(id) }
+    slow.set(id, Promise.withResolvers<number>())
+    return {
+      read: async () => {
+        if (cut.has(id)) throw restarted()
+        return id
+      },
+      slow: () => slow.get(id)!.promise,
+      fail: async () => {
+        throw new Error('The gadget failed.')
+      },
+      [Symbol.dispose]: () => void disposed.push(id),
+    }
   })
-  const server = new GadgetServer(connect, mayConnect)
+  const server = new GadgetServer(connect)
   // The gadget, as the page calls it.
-  const page = server.target as unknown as { read(): number }
-  return { server, page, connect, disposed }
+  const page = server.target as unknown as Stub
+  /** A restart cuts off the stub connected, which the page's next call finds. */
+  const restart = async () => {
+    cut.add(connected)
+    await expect(page.read()).rejects.toThrow('Gadget restarted')
+  }
+  return { server, page, connect, disposed, slow, restart }
 }
 
 beforeEach(() => {
@@ -26,15 +47,15 @@ afterEach(() => {
 })
 
 describe('GadgetServer', () => {
-  it('gives the page’s calls to the stub connected, and to a new one once a restart has cut that off', () => {
-    const { server, page, connect, disposed } = setUp()
-    expect(page.read()).toBe(1)
+  it('makes the page’s calls on the stub connected, and on a new one once a restart has cut that off', async () => {
+    const { server, page, connect, disposed, restart } = setUp()
+    expect(await page.read()).toBe(1)
 
-    server.sent(restarted())
-    // Not until the page calls.
+    await restart()
+    // Not until the page calls again.
     expect(connect).toHaveBeenCalledTimes(1)
-    expect(page.read()).toBe(2)
-    expect(page.read()).toBe(2)
+    expect(await page.read()).toBe(2)
+    expect(await page.read()).toBe(2)
     expect(connect).toHaveBeenCalledTimes(2)
     expect(disposed).toEqual([1])
 
@@ -42,56 +63,65 @@ describe('GadgetServer', () => {
     expect(disposed).toEqual([1, 2])
   })
 
-  it('stays connected when the page is sent any other error', () => {
-    const { server, page, connect } = setUp()
-    server.sent(new Error('The gadget failed.'))
-    server.sent(Object.assign(new Error('Not the kernel’s.'), { gadgetRestart: 'yes' }))
-    server.sent('Gadget restarted to test proposed changes.')
-    expect(page.read()).toBe(1)
+  it('stays connected when a call fails any other way', async () => {
+    const { page, connect } = setUp()
+    await expect(page.fail()).rejects.toThrow('The gadget failed.')
+    expect(await page.read()).toBe(1)
     expect(connect).toHaveBeenCalledTimes(1)
   })
 
-  it('waits longer each time the new one is cut off again soon after, and not at all once it has lasted', () => {
-    const { server, page } = setUp()
-    server.sent(restarted())
-    expect(page.read()).toBe(2)
+  it('keeps the new stub when a call still in flight on the old one fails after it was replaced', async () => {
+    const { page, connect, slow, restart } = setUp()
+    const inFlight = page.slow()
+    await restart()
+    expect(await page.read()).toBe(2)
+
+    slow.get(1)!.reject(restarted())
+    await expect(inFlight).rejects.toThrow('Gadget restarted')
+    expect(await page.read()).toBe(2)
+    expect(connect).toHaveBeenCalledTimes(2)
+  })
+
+  it('waits longer each time the new one is cut off again soon after, and not at all once it has lasted', async () => {
+    const { page, restart } = setUp()
+    await restart()
+    expect(await page.read()).toBe(2)
 
     // Cut off again at once: something else is running the gadget, and is left a second, then two.
-    server.sent(restarted())
+    await restart()
     vi.advanceTimersByTime(999)
-    expect(page.read()).toBe(2)
+    await expect(page.read()).rejects.toThrow('Gadget restarted')
     vi.advanceTimersByTime(1)
-    expect(page.read()).toBe(3)
+    expect(await page.read()).toBe(3)
 
-    server.sent(restarted())
+    await restart()
     vi.advanceTimersByTime(1_999)
-    expect(page.read()).toBe(3)
+    await expect(page.read()).rejects.toThrow('Gadget restarted')
     vi.advanceTimersByTime(1)
-    expect(page.read()).toBe(4)
+    expect(await page.read()).toBe(4)
 
     // Ten seconds at the most.
     for (const id of [5, 6, 7]) {
-      server.sent(restarted())
+      await restart()
       vi.advanceTimersByTime(10_000)
-      expect(page.read()).toBe(id)
+      expect(await page.read()).toBe(id)
     }
-    server.sent(restarted())
+    await restart()
     vi.advanceTimersByTime(9_999)
-    expect(page.read()).toBe(7)
+    await expect(page.read()).rejects.toThrow('Gadget restarted')
     vi.advanceTimersByTime(1)
-    expect(page.read()).toBe(8)
+    expect(await page.read()).toBe(8)
 
     vi.advanceTimersByTime(30_000)
-    server.sent(restarted())
-    expect(page.read()).toBe(9)
+    await restart()
+    expect(await page.read()).toBe(9)
   })
 
-  it('connects no new one while it may not', () => {
-    let may = false
-    const { server, page } = setUp(() => may)
-    server.sent(restarted())
-    expect(page.read()).toBe(1)
-    may = true
-    expect(page.read()).toBe(2)
+  it('connects no new one for a page that is to be replaced', async () => {
+    const { server, page, connect, restart } = setUp()
+    await restart()
+    server.retire()
+    await expect(page.read()).rejects.toThrow('Gadget restarted')
+    expect(connect).toHaveBeenCalledTimes(1)
   })
 })

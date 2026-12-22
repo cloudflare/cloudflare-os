@@ -3,15 +3,12 @@ import { ACCESS_CONFIRMATION_ERROR_CODES, createAccessConfirmationError, createO
 import { GadgetConnection, type GadgetHandle, type GadgetOverseer, type GadgetUi } from './GadgetConnection'
 import { pipelined } from '@/chat/mock/pipelined'
 
-// The root each page's session was given, in place of a real session over the port, and what the
-// session would tell of each error it sends the page.
+// The root each page's session was given, in place of a real session over the port.
 const roots: object[] = []
-const sends: Array<(error: Error) => void> = []
 vi.mock('capnweb', async (actual) => ({
   ...(await actual<typeof import('capnweb')>()),
-  newMessagePortRpcSession: (_port: MessagePort, root: object, options: { onSendError: (error: Error) => void }) => {
+  newMessagePortRpcSession: (_port: MessagePort, root: object) => {
     roots.push(root)
-    sends.push(options.onSendError)
     return { [Symbol.dispose]: () => {} }
   },
 }))
@@ -42,12 +39,13 @@ afterEach(() => {
   vi.unstubAllGlobals()
   received = undefined
   roots.length = 0
-  sends.length = 0
 })
 
 const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ jsCode: 'render()' }), waitsOnViewer, viewOnly, branched = [] }: { bundle?: Promise<UiBundle | null>; waitsOnViewer?: () => boolean; viewOnly?: boolean; branched?: number[] } = {}) => {
   const disposed: string[] = []
   const servers: { [Symbol.dispose]: () => void }[] = []
+  // The server sides a restart has cut off, by name: a call on one fails as the kernel fails it.
+  const cutOff = new Set<string>()
   const lease = (name: string) => ({ [Symbol.dispose]: () => disposed.push(name) })
   // Whoever is told when a stub breaks, by the stub's name.
   const onBroken = new Map<string, Array<(error: unknown) => void>>()
@@ -65,7 +63,11 @@ const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ jsCode: 'render()' 
       const server = breakable(name)
       servers.push(server)
       // A method of the gadget's, as its page calls it before the server side is reached.
-      return Object.assign(pipelined(Promise.resolve(server)), { name: () => name })
+      const call = async () => {
+        if (cutOff.has(name)) throw Object.assign(new Error('Gadget restarted to test proposed changes.'), { gadgetRestart: true })
+        return name
+      }
+      return Object.assign(pipelined(Promise.resolve(server)), { name: call })
     }),
     ...breakable('gadget'),
   }
@@ -99,7 +101,7 @@ const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ jsCode: 'render()' 
   connection.showIn(() => frame)
   /** The stub named `name` can no longer reach what it did, as when the workspace restarted. */
   const breaks = (name: string) => onBroken.get(name)?.forEach((callback) => callback(new Error('Durable Object reset')))
-  return { connection, overseer, gadget, frame, disposed, onEscape, onConsoleLog, onPointerAt, links: () => roots, breaks, presence: () => presence!, chats: () => chats!, workpieces: () => workpieces! }
+  return { connection, overseer, gadget, frame, disposed, cutOff, onEscape, onConsoleLog, onPointerAt, links: () => roots, breaks, presence: () => presence!, chats: () => chats!, workpieces: () => workpieces! }
 }
 
 const handshake = (source: unknown, origin = 'null') => {
@@ -243,30 +245,28 @@ describe('GadgetConnection', () => {
     const { connection, gadget, frame, links } = setUp()
     connection.start()
     const pending = deferred<Awaited<ReturnType<GadgetHandle['connectToGadget']>>>()
-    const server = Object.assign(pipelined(pending.promise), { read: () => 'read' })
+    const server = Object.assign(pipelined(pending.promise), { read: async () => 'read' })
     vi.mocked(gadget.connectToGadget).mockReturnValueOnce(server)
     handshake(frame)
     await vi.waitFor(() => expect(links()).toHaveLength(1))
-    expect((links()[0]! as unknown as { gadget: typeof server }).gadget.read).toBe(server.read)
+    expect(await (links()[0]! as unknown as { gadget: typeof server }).gadget.read()).toBe('read')
     connection.stop()
   })
 
   it('connects to its server side again as its page next calls, once a restart has cut that off, the page staying', async () => {
-    const { connection, gadget, frame, disposed, links } = setUp()
+    const { connection, gadget, frame, disposed, cutOff, links } = setUp()
     connection.start()
     await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
     const shown = connection.getSnapshot().ui
     handshake(frame)
-    const page = (links()[0]! as unknown as { gadget: { name(): string } }).gadget
-    expect(page.name()).toBe('server 0')
+    const page = (links()[0]! as unknown as { gadget: { name(): Promise<string> } }).gadget
+    expect(await page.name()).toBe('server 0')
 
-    // Some other error the page is sent leaves it connected as it is.
-    sends[0]!(new Error('The gadget failed.'))
-    expect(page.name()).toBe('server 0')
-
-    sends[0]!(Object.assign(new Error('Gadget restarted to test proposed changes.'), { gadgetRestart: true }))
+    cutOff.add('server 0')
+    // The call that finds it cut off fails, as the page's code is told.
+    await expect(page.name()).rejects.toThrow('Gadget restarted to test proposed changes.')
     expect(gadget.connectToGadget).toHaveBeenCalledTimes(1)
-    expect(page.name()).toBe('server 1')
+    expect(await page.name()).toBe('server 1')
     expect(gadget.connectToGadget).toHaveBeenCalledTimes(2)
     expect(gadget.connectToGadget).toHaveBeenLastCalledWith(undefined)
     await vi.waitFor(() => expect(disposed).toContain('server 0'))
@@ -274,21 +274,36 @@ describe('GadgetConnection', () => {
     connection.stop()
   })
 
-  it('leaves a page a new one is being loaded for as it is, though a restart cut its server side off', async () => {
-    const { connection, gadget, frame, links, chats } = setUp()
-    connection.start()
-    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
-    handshake(frame)
-    const page = (links()[0]! as unknown as { gadget: { name(): string } }).gadget
+  it('leaves a page that is to be replaced as it is, though a restart cut its server side off', async () => {
     // The chat it is shown with comes to have it on its branch, as when its agent calls it, which
     // is what restarted it: the new page connects for that chat, and this one must not for none.
-    const loading = deferred<UiBundle | null>()
-    vi.mocked(gadget.getUiBundle).mockReturnValueOnce(loading.promise)
-    chats().metadata({ ...chat(0), branchGadgets: [41] })
-    sends[0]!(Object.assign(new Error('Gadget restarted to test proposed changes.'), { gadgetRestart: true }))
-    expect(page.name()).toBe('server 0')
-    expect(gadget.connectToGadget).toHaveBeenCalledTimes(1)
-    connection.stop()
+    const branched = setUp()
+    branched.connection.start()
+    await vi.waitFor(() => expect(branched.connection.getSnapshot().ui.status).toBe('ready'))
+    handshake(branched.frame)
+    const beside = (branched.links()[0]! as unknown as { gadget: { name(): Promise<string> } }).gadget
+    vi.mocked(branched.gadget.getUiBundle).mockReturnValueOnce(new Promise(() => {}))
+    branched.chats().metadata({ ...chat(0), branchGadgets: [41] })
+    branched.cutOff.add('server 0')
+    await expect(beside.name()).rejects.toThrow('Gadget restarted')
+    await expect(beside.name()).rejects.toThrow('Gadget restarted')
+    expect(branched.gadget.connectToGadget).toHaveBeenCalledTimes(1)
+    branched.connection.stop()
+
+    // Its code changed, which restarted it: from then on, though the new page's load waits a
+    // moment, as the page shown was written for the code as it was.
+    const changed = setUp()
+    changed.connection.start()
+    await vi.waitFor(() => expect(changed.connection.getSnapshot().ui.status).toBe('ready'))
+    handshake(changed.frame)
+    const old = (changed.links()[roots.length - 1]! as unknown as { gadget: { name(): Promise<string> } }).gadget
+    changed.workpieces().entry(head('a'))
+    changed.workpieces().entry(head('b'))
+    changed.cutOff.add('server 0')
+    await expect(old.name()).rejects.toThrow('Gadget restarted')
+    await expect(old.name()).rejects.toThrow('Gadget restarted')
+    expect(changed.gadget.connectToGadget).toHaveBeenCalledTimes(1)
+    changed.connection.stop()
   })
 
   it('says the gadget could not be connected to, when its server side could not be reached', async () => {

@@ -112,16 +112,24 @@ class TestGadgetTarget extends RpcTarget implements TestGadget {
   }
 }
 
+// As the kernel fails a call when it restarts the gadget.
+const restartError = () =>
+  Object.assign(new Error('Gadget restarted to test proposed changes.'), { gadgetRestart: true })
+
 // A gadget the kernel can restart: from then on, a call on a stub made before fails as the kernel
 // fails it.
 class RestartableGadgetTarget extends TestGadgetTarget {
   restarted = false
+  // Settles a call that was in flight when the gadget restarted.
+  readonly inFlight = deferred<string>()
 
   read() {
-    if (this.restarted) {
-      throw Object.assign(new Error('Gadget restarted to test proposed changes.'), { gadgetRestart: true })
-    }
+    if (this.restarted) throw restartError()
     return super.read()
+  }
+
+  slow() {
+    return this.inFlight.promise
   }
 }
 
@@ -625,20 +633,22 @@ describe('GadgetUI RPC recovery', () => {
     await expect(reloadedChild.read()).resolves.toBe('reloaded')
   })
 
-  // Reaches `target` over a session of its own, as the backend's gadgets are reached, so that what
-  // it throws arrives as Cap'n Web carries it.
-  function overSession(target: TestGadgetTarget) {
-    const { port1, port2 } = new MessageChannel()
-    const served = newMessagePortRpcSession(port1, target)
-    const stub = newMessagePortRpcSession<TestGadget>(port2)
-    childSessions.push(served as unknown as RpcStub<TestFrameRoot>, stub as unknown as RpcStub<TestFrameRoot>)
-    return stub as unknown as RpcStub<TestGadget>
-  }
-
-  // Renders a gadget whose connections are `targets` in turn, returning its frame's `gadget`.
+  // Renders a gadget whose connections are `targets` in turn, all reached over one session as the
+  // backend's gadgets are, so that what they throw arrives as Cap'n Web carries it. Returns its
+  // frame's `gadget`.
   async function connectInTurn(targets: TestGadgetTarget[]) {
-    const connectToGadget = vi.fn<() => Promise<RpcStub<TestGadget>>>()
-    for (const target of targets) connectToGadget.mockResolvedValueOnce(overSession(target))
+    class Backend extends RpcTarget {
+      connect() {
+        return targets.shift()!
+      }
+    }
+    const { port1, port2 } = new MessageChannel()
+    const served = newMessagePortRpcSession(port1, new Backend())
+    const backend = newMessagePortRpcSession<{ connect(): TestGadget }>(port2)
+    childSessions.push(served as unknown as RpcStub<TestFrameRoot>, backend as unknown as RpcStub<TestFrameRoot>)
+    const connectToGadget = vi.fn<() => Promise<RpcStub<TestGadget>>>(
+      async () => await backend.connect() as unknown as RpcStub<TestGadget>,
+    )
     const gadget = fakeGadget('unused', 'document.body.textContent = "restartable"', connectToGadget)
     await act(async () => {
       root.render(<GadgetUI gadget={gadget.stub} height="100px" />)
@@ -682,6 +692,22 @@ describe('GadgetUI RPC recovery', () => {
     vi.setSystemTime(Date.now() + 1_000)
     await expect(child.read()).resolves.toBe('third')
     expect(connectToGadget).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps the replacement when a call still in flight on the old stub fails after it', async () => {
+    const first = new RestartableGadgetTarget('first')
+    const { child, connectToGadget } = await connectInTurn([first, new TestGadgetTarget('second')])
+    const slow = (child as unknown as { slow(): Promise<string> }).slow()
+    await expect(child.read()).resolves.toBe('first')
+
+    first.restarted = true
+    await expect(child.read()).rejects.toMatchObject(RESTARTED)
+    await expect(child.read()).resolves.toBe('second')
+
+    first.inFlight.reject(restartError())
+    await expect(slow).rejects.toMatchObject(RESTARTED)
+    await expect(child.read()).resolves.toBe('second')
+    expect(connectToGadget).toHaveBeenCalledTimes(2)
   })
 
   it('stays connected when a call fails for another reason', async () => {
