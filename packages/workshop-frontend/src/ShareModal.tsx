@@ -1780,9 +1780,9 @@ export default function ShareModal({
 
           {accessRequests.length > 0 && (
             <section aria-labelledby="requests-heading" className="mt-3">
-              <h3 id="requests-heading" className="px-2 text-[12px] leading-4 font-medium text-kumo-subtle">Requests</h3>
+              <h3 id="requests-heading" className="px-2 text-[12px] leading-4 font-medium text-kumo-subtle">Pending requests</h3>
               {accessRequests.map(request => {
-                const { profile, message, requested, access } = request
+                const { profile, message, access } = request
                 const holds = access?.role === 'build' ? 'Member'
                   : access ? `Can use ${access.gadgetIds.length} ${access.gadgetIds.length === 1 ? 'gadget' : 'gadgets'}` : undefined
                 return (
@@ -1790,7 +1790,7 @@ export default function ShareModal({
                     key={profile.id}
                     avatar={<PersonAvatar api={authenticatedApi} userId={profile.id} name={profile.name} size={32} />}
                     title={profile.name}
-                    detail={[holds, formatRelativeTime(requested)].filter(Boolean).join(' · ')}
+                    detail={[holds, 'Requested access'].filter(Boolean).join(' · ')}
                     trailing={!canInvite ? null : deciding === profile.id ? (
                       <span role="status" className={ACCESS_LABEL}>Deciding…</span>
                     ) : (

@@ -114,13 +114,13 @@ export default function WorkspaceOpenErrorPage({ kind, onRetry, onGoToWorkspaces
     : pending
       ? {
           title: 'Access requested',
-          message: `Whoever shares this ${asking.subject} can see your request. Try again once they've let you in.`,
+          message: 'Workspace members can see your request and let you in.',
           Icon: Clock,
           retryable: true,
         }
       : {
           title: `You don't have access to this ${asking.subject}`,
-          message: 'Request access, and whoever shares it can let you in.',
+          message: 'Request access, and any workspace member can let you in.',
           Icon: Lock,
           retryable: true,
         }
@@ -215,14 +215,14 @@ export default function WorkspaceOpenErrorPage({ kind, onRetry, onGoToWorkspaces
             >
               Go to workspaces
             </WorkshopButton>
-            {asking && request !== undefined && (
-              <WorkshopButton tone={pending ? 'secondary' : 'primary'} className="!h-9" onClick={edit}>
-                {pending ? 'Edit message' : 'Request access'}
+            {retryable && (
+              <WorkshopButton tone={asking ? 'secondary' : 'primary'} className={asking ? '!h-9' : ''} onClick={onRetry}>
+                Try again
               </WorkshopButton>
             )}
-            {retryable && (
-              <WorkshopButton tone={asking && !pending ? 'secondary' : 'primary'} className={asking && !pending ? '!h-9' : ''} onClick={onRetry}>
-                Try again
+            {asking && request !== undefined && (
+              <WorkshopButton tone="primary" className="!h-9" onClick={edit}>
+                {pending ? 'Edit message' : 'Request access'}
               </WorkshopButton>
             )}
           </div>

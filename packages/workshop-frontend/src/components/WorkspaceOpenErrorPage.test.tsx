@@ -72,7 +72,7 @@ describe('WorkspaceOpenErrorPage', () => {
     const { container: rendered } = await render('access-denied', { subject: 'gadget', load: async () => null, send })
 
     expect(rendered.querySelector('h1')?.textContent).toBe("You don't have access to this gadget")
-    expect(buttonTexts(rendered)).toEqual(['Go to workspaces', 'Request access', 'Try again'])
+    expect(buttonTexts(rendered)).toEqual(['Go to workspaces', 'Try again', 'Request access'])
     await press(rendered, 'Request access')
     const field = rendered.querySelector('textarea')!
     await act(async () => {
@@ -84,7 +84,7 @@ describe('WorkspaceOpenErrorPage', () => {
     expect(send).toHaveBeenCalledExactlyOnceWith('Can I help?')
     expect(rendered.querySelector('h1')?.textContent).toBe('Access requested')
     expect(rendered.querySelector('blockquote')?.textContent).toBe('Can I help?')
-    expect(buttonTexts(rendered)).toEqual(['Go to workspaces', 'Edit message', 'Try again'])
+    expect(buttonTexts(rendered)).toEqual(['Go to workspaces', 'Try again', 'Edit message'])
   })
 
   it('shows a pending request as it opens, and edits its message in place', async () => {
