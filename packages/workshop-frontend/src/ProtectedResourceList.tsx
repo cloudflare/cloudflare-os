@@ -20,8 +20,8 @@ type Branch =
   | { kind: 'step'; step: ObserverBindingPathStep; children: Branches }
   | { kind: 'resource'; requirement: ObserverBindingNeed }
 
-// Resources first, then workpieces, then hooks, then historical requirements.
-const ORDER = { resource: 0, gadget: 1, agentSpawner: 1, hook: 2, historicalRequirement: 3 }
+// Resources first, then workpieces, then hooks.
+const ORDER = { resource: 0, gadget: 1, agentSpawner: 1, hook: 2 }
 
 // One branch per workpiece, so a spawner or gadget on the way to several connections shows once.
 // A connection with no route (a workspace grant's) or an empty one (bound directly) sits at the top.
@@ -33,7 +33,7 @@ const buildTree = (requirements: ObserverBindingNeed[]): Branches => {
     for (const path of requirement.paths?.length ? requirement.paths : [[]]) {
       let siblings = root
       for (const step of path) {
-        const stepKey = step.type === 'historicalRequirement' ? step.type : `${step.type}:${step.id}`
+        const stepKey = `${step.type}:${step.id}`
         let branch = siblings.get(stepKey)
         if (branch?.kind !== 'step') {
           branch = { kind: 'step', step, children: new Map() }
@@ -56,11 +56,6 @@ const describeStep = (step: ObserverBindingPathStep, owner: string) => {
       return { title: step.title, detail: `Gadget used by ${owner}` }
     case 'hook':
       return { title: step.title, detail: `Enabled hook on ${owner}` }
-    case 'historicalRequirement':
-      return {
-        title: 'Historical requirements',
-        detail: `Data previously read from these resources may still be stored in ${owner}`,
-      }
   }
 }
 

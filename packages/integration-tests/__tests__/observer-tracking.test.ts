@@ -747,7 +747,7 @@ class ValueHook extends RpcTarget {
   }
 }`;
 
-it.concurrent("reported hook deliveries are authorized, check both collaborator roles, and retain history after deletion",
+it.concurrent("reported hook deliveries are authorized, check both collaborator roles, and stay verified only for build after deletion",
     async () => {
   using publicApi = connect(harness.url);
   using ws = await newWorkspace(publicApi);
@@ -824,17 +824,18 @@ it.concurrent("reported hook deliveries are authorized, check both collaborator 
   expect(await ws.overseer.listActions({ filter: "observation" })).toEqual(audit);
 
   // Hook removal does not erase data the callback already brought into the workspace, so build
-  // collaborators are still verified against it. So is whoever holds the gadget the hook woke:
-  // its firings were attributed to that gadget, whose recorded requirements keep the connection
-  // in its verification scope though nothing binds or hooks it any more.
-  for (const [collaborator, held, subresource] of
-      [[builder, undefined, subresources[0]!], [viewer, gadgetId, subresources[1]!]] as const) {
-    await setSubresourceAccess(collaborator.label, url, subresource, false);
-    const refused = await collaboratorOpens(collaborator, ws.gadgetId, held);
-    expect(refused.error?.message).toContain(DENIED);
-    expect(refused.recorder.calls[0]).toContainEqual(expect.objectContaining({
-      gatekeeperId: connectionId,
-      failure: expect.objectContaining({ reason: expect.stringContaining(DENIED) }),
-    }));
-  }
+  // collaborators are still verified against it. Whoever holds only the gadget the hook woke is
+  // not: nothing binds or hooks the connection any more, so it left the gadget's scope.
+  await setSubresourceAccess(builder.label, url, subresources[0]!, false);
+  const refused = await collaboratorOpens(builder, ws.gadgetId);
+  expect(refused.error?.message).toContain(DENIED);
+  expect(refused.recorder.calls[0]).toContainEqual(expect.objectContaining({
+    gatekeeperId: connectionId,
+    failure: expect.objectContaining({ reason: expect.stringContaining(DENIED) }),
+  }));
+  await setSubresourceAccess(viewer.label, url, subresources[1]!, false);
+  const admitted = await collaboratorOpens(viewer, ws.gadgetId, gadgetId);
+  expect(admitted.error).toBeUndefined();
+  expect(admitted.recorder.calls.flat())
+      .not.toContainEqual(expect.objectContaining({ gatekeeperId: connectionId }));
 });

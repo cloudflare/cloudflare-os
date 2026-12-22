@@ -65,11 +65,10 @@ const REQUIREMENTS: ObserverBindingNeed[] = [
 const DIGEST: ObserverBindingPathStep = { type: 'agentSpawner', id: 20, title: 'Weekly digest' }
 const NOTES: ObserverBindingPathStep = { type: 'gadget', id: 21, title: 'Meeting notes' }
 // How the launch checklist reaches each: the budget itself, and again through its agent; the
-// repositories through a gadget the agent uses; the hiring plan only as what it once read.
+// repositories through a gadget the agent uses.
 const REACHED: Record<number, ObserverBindingPathStep[][]> = {
   3: [[], [DIGEST]],
   4: [[DIGEST, NOTES], [{ type: 'hook', id: 2, title: 'New merge request' }]],
-  6: [[{ type: 'historicalRequirement' }]],
 }
 
 // What someone has once `grant` is added to what they had: editing covers everything.
@@ -516,7 +515,6 @@ const RESOURCE_LISTS: { label: string; entries: ProtectedResourceEntry[] }[] = [
         ],
       },
       { kind: 'reason', key: 'hook', title: 'New merge request', detail: 'Automation that runs this gadget', entries: [REPOS] },
-      { kind: 'reason', key: 'past', title: 'Read in the past', detail: 'What this gadget read from these may still be stored in it', entries: [resource('hiring', 'Hiring plan', GOOGLE)] },
     ],
   },
 ]

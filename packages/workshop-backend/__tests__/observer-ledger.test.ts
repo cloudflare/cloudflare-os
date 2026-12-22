@@ -1655,51 +1655,20 @@ describe("admission against recorded requirements", () => {
     ]);
   }));
 
-  it("keeps a recorded producer in its gadget's scope after the binding is gone", () =>
+  it("drops a recorded producer from its gadget's scope once the binding is gone", () =>
       withWorld(async world => {
     let { impl } = world;
     seedConnection(impl);
-    // A read through the connection once, then stopped binding it; its state may still hold
-    // what it read.
+    // A read through the connection once, then stopped binding it.
     seedGadget(impl, GADGET);
     addRows(impl, gadget(GADGET), CONN, ["remembered"]);
     fakeFacets(impl);
     world.roles.set("carol", "use");
     world.verifiers.set("carol", observerVerifier(() => world, "carol", ids => ids));
 
-    expect(impl.listObserverRequirements({ gadgetId: GADGET })
-        .map((need: { gatekeeperId: number }) => need.gatekeeperId)).toEqual([CONN]);
-    await expect(impl.ensureObserver("carol", world.clientUser("carol"), { gadgetId: GADGET },
-        configureAll)).rejects.toThrow(/could not confirm/);
-    // (A denial is re-prompted with the repair channel, so it may be checked more than once.)
-    expect(world.checks.length).toBeGreaterThan(0);
-    expect(world.checks.every(check => check.profileId === "carol" &&
-        check.ids.length === 1 && check.ids[0] === "remembered")).toBe(true);
-  }));
-
-  it("lets a historical producer's new read through, dropping only that registration and " +
-      "denying that choice", () =>
-      withWorld(async world => {
-    let { impl } = world;
-    seedConnection(impl);
-    seedGadget(impl);
-    addRows(impl, gadget(GADGET), CONN, ["remembered"]);
-    world.roles.set("carol", "use");
-    let calls: FacetCall[] = [];
-    fakeFacets(impl, { calls });
+    expect(impl.listObserverRequirements({ gadgetId: GADGET })).toEqual([]);
     await impl.ensureObserver("carol", world.clientUser("carol"), { gadgetId: GADGET }, configureAll);
-    let record = impl.storage.observers.get("carol");
-
-    // History requires admission, but no binding, hook, or spawner delivers this new read to her.
-    let actionId = impl.storage.nextActionId.get();
-    await impl.authorizeObservation(CONN,
-        observation({ excludeObservers: [record.observerId] }), { from: "user" });
-    expect(impl.storage.actions.get(actionId)).toMatchObject({
-      gatekeeperId: CONN, type: "observation", state: "approved",
-    });
-    expect(callsTo(calls, "removeObserver")).toEqual([CONN]);
-    expect(impl.storage.observers.get("carol")).toEqual({ ...record,
-      accountChoices: { [CONN]: { ...record.accountChoices[CONN], denied: true } } });
+    expect(world.checks).toEqual([]);
   }));
 
   // Admission shares the observation path's answer validation (see refusingAnswers); a

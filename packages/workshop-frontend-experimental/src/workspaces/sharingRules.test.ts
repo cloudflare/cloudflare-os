@@ -251,7 +251,6 @@ describe('resourceTree', () => {
   const AGENT: ObserverBindingPathStep = { type: 'agentSpawner', id: 20, title: 'Weekly digest' }
   const NOTES: ObserverBindingPathStep = { type: 'gadget', id: 21, title: 'Notes' }
   const HOOK: ObserverBindingPathStep = { type: 'hook', id: 3, title: 'New mail' }
-  const PAST: ObserverBindingPathStep = { type: 'historicalRequirement' }
   const tree = (needs: ObserverBindingNeed[]) => resourceTree(protectedResources(needs, vendors)!)
 
   it('is the resources as they were listed where none says how it is reached, as a workspace’s', () => {
@@ -261,7 +260,6 @@ describe('resourceTree', () => {
   it('has what the gadget reads itself first, then what each gadget, agent and automation on the way puts in scope', () => {
     expect(shape(tree([
       read(1, 'Inbox', [[HOOK]]),
-      read(2, 'Old budget', [[PAST]]),
       read(3, 'Hiring plan', [[AGENT]]),
       read(4, 'Team directory', [[AGENT, NOTES]]),
       read(5, 'Plan', [[]]),
@@ -272,18 +270,17 @@ describe('resourceTree', () => {
         ['Notes', 'Gadget that Weekly digest uses', ['Team directory']],
       ]],
       ['New mail', 'Automation that runs this gadget', ['Inbox']],
-      ['Read in the past', 'What this gadget read from these may still be stored in it', ['Old budget']],
     ])
   })
 
   it('has a resource reached more than one way under each, whichever of its connections is', () => {
     const doc = { ...read(1, 'Plan', [[]]), resourceUrl: 'https://docs.google.com/d/1' }
-    const entries = tree([doc, { ...doc, gatekeeperId: 2, paths: [[AGENT], [AGENT, PAST]] }])
+    const entries = tree([doc, { ...doc, gatekeeperId: 2, paths: [[AGENT], [AGENT, NOTES]] }])
     expect(shape(entries)).toEqual([
       'Plan',
       ['Weekly digest', 'Agent that this gadget can start', [
         'Plan',
-        ['Read in the past', 'What Weekly digest read from these may still be stored in it', ['Plan']],
+        ['Notes', 'Gadget that Weekly digest uses', ['Plan']],
       ]],
     ])
   })

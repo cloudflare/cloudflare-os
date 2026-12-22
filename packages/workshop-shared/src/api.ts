@@ -725,19 +725,15 @@ export type ObserverBindingNeed = {
 /**
  * A step on a route from a shared gadget to the connection of the `ObserverBindingNeed` holding
  * it. A route lists the workpieces it passes through, and the gadget it ends at (the shared one
- * for an empty route) binds the connection, unless its last step says why else it is in scope:
+ * for an empty route) binds the connection, unless its last step is a hook:
  *
  * - `gadget`, `agentSpawner`: a workpiece the route passes through, bound by the one before it.
  * - `hook`: an enabled hook waking the gadget before it, whose connection writes into that
  *   gadget's state, or one whose gadget can't be resolved, which wakes every gadget.
- * - `historicalRequirement`: the gadget before it once read data through the connection, which
- *   its state may still hold. Listed only when that gadget no longer binds the connection
- *   directly, since a direct binding already lists it.
  */
 export type ObserverBindingPathStep =
   | {type: "gadget" | "agentSpawner", id: WorkpieceId, title: string}
-  | {type: "hook", id: number, title: string}
-  | {type: "historicalRequirement"};
+  | {type: "hook", id: number, title: string};
 
 /**
  * The opening user's chosen account for a single gatekeeper binding. Returned from
