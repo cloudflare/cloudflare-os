@@ -112,6 +112,19 @@ class TestGadgetTarget extends RpcTarget implements TestGadget {
   }
 }
 
+// A gadget the kernel can restart: from then on, a call on a stub made before fails as the kernel
+// fails it.
+class RestartableGadgetTarget extends TestGadgetTarget {
+  restarted = false
+
+  read() {
+    if (this.restarted) {
+      throw Object.assign(new Error('Gadget restarted to test proposed changes.'), { gadgetRestart: true })
+    }
+    return super.read()
+  }
+}
+
 class TestGadgetClientTarget extends RpcTarget {
   constructor(private value: string) {
     super()
@@ -610,6 +623,77 @@ describe('GadgetUI RPC recovery', () => {
 
     const reloadedChild = connectIframe(container.querySelector('iframe')!)
     await expect(reloadedChild.read()).resolves.toBe('reloaded')
+  })
+
+  // Reaches `target` over a session of its own, as the backend's gadgets are reached, so that what
+  // it throws arrives as Cap'n Web carries it.
+  function overSession(target: TestGadgetTarget) {
+    const { port1, port2 } = new MessageChannel()
+    const served = newMessagePortRpcSession(port1, target)
+    const stub = newMessagePortRpcSession<TestGadget>(port2)
+    childSessions.push(served as unknown as RpcStub<TestFrameRoot>, stub as unknown as RpcStub<TestFrameRoot>)
+    return stub as unknown as RpcStub<TestGadget>
+  }
+
+  // Renders a gadget whose connections are `targets` in turn, returning its frame's `gadget`.
+  async function connectInTurn(targets: TestGadgetTarget[]) {
+    const connectToGadget = vi.fn<() => Promise<RpcStub<TestGadget>>>()
+    for (const target of targets) connectToGadget.mockResolvedValueOnce(overSession(target))
+    const gadget = fakeGadget('unused', 'document.body.textContent = "restartable"', connectToGadget)
+    await act(async () => {
+      root.render(<GadgetUI gadget={gadget.stub} height="100px" />)
+    })
+    await vi.waitFor(() => expect(container.querySelector('iframe')).not.toBeNull())
+    const iframe = container.querySelector('iframe')!
+    return { child: connectIframe(iframe), connectToGadget, iframe }
+  }
+
+  const RESTARTED = { message: 'Gadget restarted to test proposed changes.', gadgetRestart: true }
+
+  it('connects again as the frame next calls, once a restart has cut the gadget off', async () => {
+    const first = new RestartableGadgetTarget('first')
+    const { child, connectToGadget, iframe } = await connectInTurn([first, new TestGadgetTarget('second')])
+    await expect(child.read()).resolves.toBe('first')
+
+    first.restarted = true
+    // The call that finds the stub dead fails, as the frame's code is told.
+    await expect(child.read()).rejects.toMatchObject(RESTARTED)
+    expect(connectToGadget).toHaveBeenCalledOnce()
+
+    await expect(child.read()).resolves.toBe('second')
+    expect(connectToGadget).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('iframe')).toBe(iframe)
+  })
+
+  it('waits before connecting again when the replacement is cut off soon after', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const first = new RestartableGadgetTarget('first')
+    const second = new RestartableGadgetTarget('second')
+    const { child, connectToGadget } = await connectInTurn([first, second, new TestGadgetTarget('third')])
+    first.restarted = true
+    await expect(child.read()).rejects.toMatchObject(RESTARTED)
+    await expect(child.read()).resolves.toBe('second')
+
+    second.restarted = true
+    await expect(child.read()).rejects.toMatchObject(RESTARTED)
+    await expect(child.read()).rejects.toMatchObject(RESTARTED)
+    expect(connectToGadget).toHaveBeenCalledTimes(2)
+
+    vi.setSystemTime(Date.now() + 1_000)
+    await expect(child.read()).resolves.toBe('third')
+    expect(connectToGadget).toHaveBeenCalledTimes(3)
+  })
+
+  it('stays connected when a call fails for another reason', async () => {
+    class FailingGadgetTarget extends TestGadgetTarget {
+      read(): string {
+        throw new Error('The gadget failed.')
+      }
+    }
+    const { child, connectToGadget } = await connectInTurn([new FailingGadgetTarget('first')])
+    await expect(child.read()).rejects.toThrow('The gadget failed.')
+    await expect(child.read()).rejects.toThrow('The gadget failed.')
+    expect(connectToGadget).toHaveBeenCalledOnce()
   })
 })
 

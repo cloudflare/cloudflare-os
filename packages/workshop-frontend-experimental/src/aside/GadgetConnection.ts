@@ -20,6 +20,7 @@ import {
 } from '@gadgets/workshop-shared/api'
 import type { CodeChange } from '@gadgets/workshop-shared/code-change'
 import { FocusRelay, type FocusKeeper } from './FocusRelay'
+import { GadgetServer } from './GadgetServer'
 import { GadgetFrameRoot, HANDSHAKE_MESSAGE, WorkshopGadgetHost, gadgetPage, logLocation } from './gadgetSandbox'
 
 /** A gadget's UI, as far as it has got. */
@@ -258,7 +259,7 @@ export class GadgetConnection {
   // `connectToGadget()` was called with (`undefined` for a chat-neutral mainline link), and `load`
   // is the `#loads` counter it belongs to so an already-in-flight reload is not duplicated.
   #handshakes = 0
-  #link: { session: Disposable; server: Disposable; gone: AbortController; chatId: number | undefined; load: number } | undefined
+  #link: { session: Disposable; server: GadgetServer<Disposable>; gone: AbortController; chatId: number | undefined; load: number } | undefined
   // The modules of the page shown, by the data: URL each is loaded from, to name where a log came from.
   #pathsByUrl: ReadonlyMap<string, string> = new Map()
   #frame: () => Window | null | undefined = () => undefined
@@ -688,19 +689,30 @@ export class GadgetConnection {
     // page makes them rather than a round trip later. A page known to be on mainline connects
     // chat-neutrally so server-side errors follow whichever chat shows the retained frame.
     const connectChat = target.branch === null ? undefined : target.chat
-    const server = this.#gadget!.connectToGadget(connectChat)
-    let connected = false
-    server.then(
-      () => {
-        connected = true
-      },
-      (error: unknown) => {
-        if (handshake !== this.#handshakes) return
-        this.#unlink()
-        port.close()
-        this.#publish({ ui: { status: 'failed', message: `Couldn’t connect to the gadget: ${messageOf(error)}` } })
-      },
-    )
+    const gadget = this.#gadget!
+    const connect = () => {
+      const stub = gadget.connectToGadget(connectChat)
+      let connected = false
+      stub.then(
+        () => {
+          connected = true
+        },
+        (error: unknown) => {
+          if (handshake !== this.#handshakes) return
+          this.#unlink()
+          port.close()
+          this.#publish({ ui: { status: 'failed', message: `Couldn’t connect to the gadget: ${messageOf(error)}` } })
+        },
+      )
+      // The page's calls go to the gadget's server side, which can go without the rest. One that
+      // never connected says so instead.
+      stub.onRpcBroken(() => {
+        if (connected && this.#link?.server.stub === stub) this.#lost(run)
+      })
+      return stub
+    }
+    // A page about to be replaced is left as it is: the new one connects as it is to be shown.
+    const server = new GadgetServer(connect, () => handshake === this.#handshakes && !this.#loading)
     const gone = new AbortController()
     const host = new WorkshopGadgetHost({
       ...this.#focus.connect(),
@@ -709,7 +721,7 @@ export class GadgetConnection {
         await this.options.onOpenAgentChat?.(chatToken, gone.signal)
       },
     })
-    const root = new GadgetFrameRoot(server, host, {
+    const root = new GadgetFrameRoot(server.target, host, {
       reportConsole: (level, message, at) => {
         const where = logLocation(at, this.#pathsByUrl)
         this.options.onConsoleLog?.({ timestamp: new Date(), level, message: where ? [...message, `at ${where}`] : message }, this.#chatId)
@@ -717,12 +729,9 @@ export class GadgetConnection {
       escape: () => this.options.onEscape?.(),
       pointerAt: (y) => this.options.onPointerAt?.(y),
     })
-    this.#link = { server, session: newMessagePortRpcSession(port, root), gone, chatId: connectChat, load: target.load }
-    // The page's calls go to the gadget's server side, which can go without the rest. One that
-    // never connected says so instead.
-    server.onRpcBroken(() => {
-      if (connected && this.#link?.server === server) this.#lost(run)
-    })
+    // Every error the page is sent passes here, so a restart is seen whatever its code does with it.
+    const session = newMessagePortRpcSession(port, root, { onSendError: (error) => server.sent(error) })
+    this.#link = { server, session, gone, chatId: connectChat, load: target.load }
   }
 
   #unlink(stopping = false) {

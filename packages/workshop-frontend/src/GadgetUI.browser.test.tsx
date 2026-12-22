@@ -26,6 +26,11 @@ class TestGadget extends RpcTarget {
   async subscribe(callback: RpcStub<{ update(value: string): void }>) {
     await callback.update('called back')
   }
+
+  // Fails as the kernel fails a call when it restarts the gadget.
+  cutShort() {
+    throw Object.assign(new Error('Gadget restarted due to code update.'), { gadgetRestart: true })
+  }
 }
 
 let container: HTMLDivElement
@@ -116,6 +121,27 @@ it('reports a default export with no main()', async () => {
   const logs = await run({ modules: [{ path: 'client.js', code: 'export default {};' }] })
 
   await expect.poll(() => logs.join('\n')).toMatch(/default export has no main\(\) function/)
+})
+
+it('reports an Error the UI logs by its name and message', async () => {
+  const logs = await run({ jsCode: 'console.error("Failed to save:", new TypeError("x is undefined"));' })
+
+  await expect.poll(() => logs).toContain('Failed to save: TypeError: x is undefined')
+})
+
+it("doesn't report a call the gadget's restart cut short, logged or left unhandled", async () => {
+  const logs = await run({
+    jsCode: `gadget.cutShort();
+gadget.cutShort().catch(error => {
+  console.error("Failed to save:", error);
+  console.log("caught:", error.message);
+  // By now an unhandled rejection has been reported, if it is going to be.
+  setTimeout(() => console.log("done"), 100);
+});`,
+  })
+
+  await expect.poll(() => logs).toContain('done')
+  expect(logs).toEqual(['caught: Gadget restarted due to code update.', 'done'])
 })
 
 it('forwards Escape pressed in the frame to the page', async () => {

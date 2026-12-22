@@ -50,14 +50,22 @@ globalThis.RpcTarget = RpcTarget;
 globalThis.RpcStub = RpcStub;
 `}
 
+// A call the gadget's restart cut short fails with an error marked gadgetRestart. It says nothing
+// about the gadget's code, so it isn't reported: the page sees the error on its way here, and
+// connects the gadget again.
+let restarted = value => value instanceof Error && value.gadgetRestart === true;
+
 // Monkey-patch console to forward logs to the page.
 for (let level of ['debug', 'info', 'log', 'warn', 'error']) {
   let original = console[level];
   console[level] = (...args) => {
     original.apply(console, args);
+    if (args.some(restarted)) return;
     try {
       let message = args.map(arg => {
         if (typeof arg === 'string') return arg;
+        // As JSON, an Error is only its own properties, without its message.
+        if (arg instanceof Error) return String(arg);
         try { return JSON.stringify(arg); }
         catch { return String(arg); }
       });
@@ -106,6 +114,7 @@ window.addEventListener('click', (event) => {
 let reportError = (message, at) => notify(root.reportConsole('error', message, at));
 window.addEventListener('error', (event) => {
   if (event instanceof ErrorEvent) {
+    if (restarted(event.error)) return;
     reportError(['Uncaught', event.error?.stack || event.message],
         { url: event.filename, line: event.lineno, column: event.colno });
   } else if (event.target instanceof HTMLScriptElement) {
@@ -114,6 +123,7 @@ window.addEventListener('error', (event) => {
 }, true);
 window.addEventListener('unhandledrejection', (event) => {
   let reason = event.reason;
+  if (restarted(reason)) return;
   reportError(['Unhandled promise rejection:', reason?.stack || String(reason)]);
 });
 ${callsMain ? `
@@ -352,6 +362,16 @@ interface GadgetUIProps {
 // budget: the point at which we conclude the reply is never coming.
 const UI_BUNDLE_LOAD_TIMEOUT_MS = 20_000
 const RECONNECT_TIMEOUT_MS = 5_000
+// A stub a restart cut off is replaced as the frame next calls it: at once the first time, and
+// after these, doubling, when the replacement is cut off again within `quiet` of being made. Cut
+// off that soon, something else is running the gadget another way (an agent in another chat, say)
+// and each connection restarts it for the other, so waiting leaves the other time to finish.
+const RESTART_RETRY_MS = { first: 1000, most: 10_000, quiet: 30_000 }
+
+// Whether `error` is what the kernel fails a gadget's calls with as it restarts the gadget (see
+// gadgetRestartError() in workshop-backend's overseer.ts). The stub they were made on stays dead.
+const isGadgetRestart = (error: unknown) =>
+  error instanceof Error && (error as Error & { gadgetRestart?: unknown }).gadgetRestart === true
 
 export default function GadgetUI(props: GadgetUIProps) {
   return <GadgetUISession key={props.chatId} {...props} />
@@ -383,6 +403,10 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
     resolve: (stub: any) => void
     reject: (reason: unknown) => void
   } | null>(null)
+  // The stub a restart cut off (see isGadgetRestart), when it may be replaced, how long that
+  // waited, and when the last one was replaced.
+  const restartRef = useRef<{ stub: unknown; notBefore: number; wait: number; replacedAt: number }>(
+    { stub: null, notBefore: 0, wait: 0, replacedAt: -Infinity })
   const rpcSessionRef = useRef<any>(null)
   // Aborted when rpcSessionRef's session ends, dropping the host requests it made.
   const rpcSessionAbortRef = useRef<AbortController | null>(null)
@@ -560,18 +584,13 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
     setIframeGeneration(generation => generation + 1)
   }
 
-  useEffect(() => {
-    if (!rpcSessionRef.current) {
-      if (handshakePendingRef.current !== null) {
-        reloadIframe(new Error('Gadget changed during RPC handshake.'))
-      }
-      return
-    }
-
+  // Connects to the gadget again through `client`, holding the frame's calls until the new stub
+  // takes the old one's place. The frame is reloaded if none comes.
+  const replaceGadgetStub = (client: GadgetUiSource) => {
     const generation = ++connectionGenerationRef.current
     const isCurrent = () => generation === connectionGenerationRef.current
     const pendingStub = suspendGadgetCalls()
-    const replacementPromise = Promise.resolve().then(() => gadget.connectToGadget(chatId))
+    const replacementPromise = Promise.resolve().then(() => client.connectToGadget(chatId))
     void replacementPromise.then(stub => {
       if (!isCurrent()) stub[Symbol.dispose]?.()
     }, () => {})
@@ -581,7 +600,7 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
       try {
         // A pipelined client resolves only once the connection is back and the workspace reopened.
         // The budget is for the gadget's own answer, not for the outage before it.
-        await gadget
+        await client
         const replacementStub = await Promise.race([
           replacementPromise,
           new Promise<never>((_, reject) => {
@@ -601,6 +620,42 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
       }
     }
     void reconnect()
+  }
+
+  // A restart error is on its way to the frame: the stub its calls go to is dead. While a
+  // replacement is being made, the error is from the stub being replaced.
+  const noteGadgetRestart = () => {
+    const stub = gadgetStubRef.current
+    const restart = restartRef.current
+    if (!stub || pendingGadgetStubRef.current || restart.stub === stub) return
+    const now = Date.now()
+    const wait = now - restart.replacedAt < RESTART_RETRY_MS.quiet
+      ? Math.min(restart.wait ? restart.wait * 2 : RESTART_RETRY_MS.first, RESTART_RETRY_MS.most)
+      : 0
+    restartRef.current = { ...restart, stub, wait, notBefore: now + wait }
+  }
+
+  // Replaces a stub a restart cut off, as the frame calls it. Only then, since connecting restarts
+  // the gadget for whatever else is running it (see RESTART_RETRY_MS), which a frame nobody is
+  // using has no call to do. Until `notBefore`, its calls go on failing.
+  const replaceRestartedStub = () => {
+    const restart = restartRef.current
+    if (pendingGadgetStubRef.current || !restart.stub || restart.stub !== gadgetStubRef.current ||
+        Date.now() < restart.notBefore) {
+      return
+    }
+    restart.replacedAt = Date.now()
+    replaceGadgetStub(gadgetRef.current)
+  }
+
+  useEffect(() => {
+    if (!rpcSessionRef.current) {
+      if (handshakePendingRef.current !== null) {
+        reloadIframe(new Error('Gadget changed during RPC handshake.'))
+      }
+      return
+    }
+    replaceGadgetStub(gadget)
   }, [gadget, chatId])
 
   // Effect to handle reloadTrigger changes (code changes)
@@ -751,6 +806,7 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
               if (typeof property === 'symbol' || property in target) {
                 return Reflect.get(target, property, receiver)
               }
+              replaceRestartedStub()
               const pending = pendingGadgetStubRef.current
               return pending
                 ? (...args: any[]) => pending.promise.then(stub => stub[property](...args))
@@ -761,7 +817,10 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
           frameFocusRef.current = frame
           const sessionAbort = new AbortController()
           rpcSessionRef.current = newMessagePortRpcSession(
-              port, new GadgetFrameRoot(forwardingTarget, createHost(frame, sessionAbort.signal), frameEvents))
+              port, new GadgetFrameRoot(forwardingTarget, createHost(frame, sessionAbort.signal), frameEvents),
+              // Every error the frame is sent passes here, so a restart is seen whatever the gadget's
+              // code does with it.
+              { onSendError: sent => { if (isGadgetRestart(sent)) noteGadgetRestart() } })
           rpcSessionRef.current.onRpcBroken((reason: unknown) => sessionAbort.abort(reason))
           rpcSessionAbortRef.current = sessionAbort
         } catch (caught) {
