@@ -31,6 +31,7 @@ export const transferConsequences = (transfer: NonNullable<AdminContentRequest['
   'Built-in connections and the admin connection are removed: a gadget bound to one has to be bound again, ' +
   'scheduled tasks and other automations on one have to be created again, and requests waiting on one are rejected. ' +
   'Connections people added keep running on the accounts that created them, the previous owner’s included, until replaced. ' +
+  'While it still has the admin connection, only a deployment admin can take it over: for anyone else it stays where it is. ' +
   'A transfer of it still waiting for another new owner to open it is replaced. ' +
   'Admins’ access to its content follows its owner: the workspace’s own grant ends, the previous owner’s account-wide grant stops covering it and the new owner’s covers it, and a grant an approval gave stays until it runs out. ' +
   (transfer.keepPreviousOwner

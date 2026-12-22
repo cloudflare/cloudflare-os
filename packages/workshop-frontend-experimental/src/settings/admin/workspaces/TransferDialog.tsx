@@ -163,6 +163,10 @@ export const TransferDialog = ({ workspaces, heldFor, ineligible, hold, onRetry,
                 where it is.
               </li>
               <li>
+                A workspace that still has the admin connection can only be taken over by a deployment admin. Anyone else cannot be verified against
+                it, so the workspace stays where it is until that connection is removed.
+              </li>
+              <li>
                 Admins’ access to its content follows its owner: the workspace’s own grant ends, the previous owner’s account-wide grant stops covering
                 it and the new owner’s covers it, and a grant an approval gave stays until it runs out.
               </li>

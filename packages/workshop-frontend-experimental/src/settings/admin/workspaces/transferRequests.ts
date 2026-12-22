@@ -98,10 +98,12 @@ export type TransferOutcomes = {
   settled: number
   /** What came of the last transfer or decision, in a line, as there are no toasts: said above the list, on coming back to the part too. */
   said: { text: string; failed: boolean } | null
+  /** What came of the last decision made in the Audit part, in a line, said above its log: kept here too, so that it is said on coming back to that part. */
+  auditSaid: { text: string; failed: boolean } | null
 }
 
 /** Before any transfer has been asked for. */
-export const NO_TRANSFER_OUTCOMES: TransferOutcomes = { results: null, moved: {}, inFlight: 0, settled: 0, said: null }
+export const NO_TRANSFER_OUTCOMES: TransferOutcomes = { results: null, moved: {}, inFlight: 0, settled: 0, said: null, auditSaid: null }
 
 /**
  * What is remembered once a decision on a request has settled, wherever it was made: the lists

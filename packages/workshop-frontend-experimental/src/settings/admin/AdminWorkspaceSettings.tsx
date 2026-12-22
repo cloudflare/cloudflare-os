@@ -372,6 +372,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
     // Its settling is what lists the workspaces again, here or in whichever part shows by then,
     // where what came of it is said too.
     setOutcomes((held) => ({
+      ...held,
       said: sayResults(came, came.every((result) => result.owned)),
       results: came.map(({ workspace, text, failed: needsAttention }) => ({ workspace, text, failed: needsAttention })),
       inFlight: 0,

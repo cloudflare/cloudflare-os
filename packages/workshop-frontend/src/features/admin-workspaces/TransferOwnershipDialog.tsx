@@ -185,6 +185,11 @@ export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, onRe
                 {ADMIN_TRANSFER_LIFETIME_SECONDS / 3600} hours, it stays where it is.
               </li>
               <li>
+                A workspace that still has the admin connection can only be taken over by a
+                deployment admin. Anyone else cannot be verified against it, so the workspace
+                stays where it is until that connection is removed.
+              </li>
+              <li>
                 Admins&rsquo; access to its content follows its owner: the workspace&rsquo;s own
                 grant ends, the previous owner&rsquo;s account-wide grant stops covering it and the
                 new owner&rsquo;s covers it, and a grant an approval gave stays until it runs out.

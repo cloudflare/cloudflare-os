@@ -137,7 +137,9 @@ const AuditParts = ({ admin, settings, onSettingsChanged, filter, onFilterChange
           contentLevel={access.effective === 'content'}
           superAdmin={settings.superAdmin}
           // The Workspaces part lists requests too, and guards a workspace an approval gave away.
-          onDecided={({ approved }) => setOutcomes((held) => transferDecided(held, approved))}
+          // What came of it is kept for the visit, as this part may be left while it is on its way.
+          onDecided={({ approved, text, failed }) => setOutcomes((held) => ({ ...transferDecided(held, approved), auditSaid: { text, failed } }))}
+          outcome={outcomes.auditSaid ?? undefined}
           filter={filter}
           onFilterChange={onFilterChange}
           admins={stats?.topAdmins.map(({ admin: name }) => name) ?? []}

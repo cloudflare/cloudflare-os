@@ -139,6 +139,8 @@ export type AuditLogProps = {
   superAdmin: boolean | undefined
   /** Called once a decision on a request has settled, with what came of it, to load what it changed again. */
   onDecided: (outcome: DecisionOutcome) => void
+  /** What came of the last decision, said above the log: the caller's to keep, as the log may be left while one is on its way. */
+  outcome?: Pick<DecisionOutcome, 'text' | 'failed'>
   filter: AuditFilter
   onFilterChange: (filter: AuditFilter) => void
   /** Admins to offer to narrow the log to. */
@@ -160,7 +162,7 @@ export type AuditLogProps = {
  * load also lists which of the page's content access requests are pending, and a pending request
  * offers its decision in its record's details; what came of the last decision is said above.
  */
-export const AuditLog = ({ admin, userId, contentLevel, superAdmin, onDecided, filter, onFilterChange, admins, reloads, restarts }: AuditLogProps) => {
+export const AuditLog = ({ admin, userId, contentLevel, superAdmin, onDecided, outcome, filter, onFilterChange, admins, reloads, restarts }: AuditLogProps) => {
   // The cursors of the pages turned to under this filter, the oldest page last. Forgotten once the
   // filter changes, or the log starts again, during that render.
   const under = JSON.stringify([filterKey(filter), restarts])
@@ -171,7 +173,6 @@ export const AuditLog = ({ admin, userId, contentLevel, superAdmin, onDecided, f
   const [retries, setRetries] = useState(0)
   const [answer, setAnswer] = useState<Answer>()
   const [listed, setListed] = useState<Listed>()
-  const [outcome, setOutcome] = useState<DecisionOutcome>()
   // Everything a load depends on, so that the answer to an earlier one is told apart.
   const request = JSON.stringify([under, cursor ?? null, reloads, retries])
 
@@ -230,7 +231,6 @@ export const AuditLog = ({ admin, userId, contentLevel, superAdmin, onDecided, f
   const decided = useRef(false)
   const decide = (said: DecisionOutcome) => {
     decided.current = true
-    setOutcome(said)
     onDecided(said)
   }
   useEffect(() => {
