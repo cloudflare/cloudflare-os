@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { useUnsentWork } from '@/hooks/unsentWork'
 import { MAX_FEEDBACK_REPORT_TEXT_LENGTH, MAX_FEEDBACK_REPORT_THREAD_ENTRIES, type FeedbackReportEntry } from '@gadgets/workshop-shared/api'
@@ -55,6 +55,15 @@ export const ReportComposer = ({ entries, onAdd, draft }: {
     setVisibility(to)
     draft?.onChange({ text: next, visibility: to })
   }
+  // Whether this is still shown: an entry can finish sending after it is gone, when the draft
+  // kept for it may be one another composer has written since, and is not this one's to change.
+  const shown = useRef(true)
+  useEffect(() => {
+    shown.current = true
+    return () => {
+      shown.current = false
+    }
+  }, [])
   const [sending, setSending] = useState(false)
   // A draft, or a reply being sent, is not lost to a reload the page makes by itself.
   useUnsentWork(sending || text.trim() !== '')
@@ -82,7 +91,7 @@ export const ReportComposer = ({ entries, onAdd, draft }: {
     }
     flushSync(() => {
       // What was typed while it was sent is kept.
-      if (sent) write(written.current === text ? '' : written.current, 'admins')
+      if (sent && shown.current) write(written.current === text ? '' : written.current, 'admins')
       setSending(false)
     })
     const focused = document.activeElement

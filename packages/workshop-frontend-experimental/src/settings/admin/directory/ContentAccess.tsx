@@ -23,6 +23,11 @@ export type ContentAccessProps = {
   grant: AdminAccessGrant | undefined
   /** Whether the level in force is Content, below which nothing can be asked for and no grant lets anyone read. Undefined until the settings are read. */
   contentLevel: boolean | undefined
+  /**
+   * Whether whoever asks is a super admin, whose own request is approved as it is made: asking
+   * is then giving every admin access, and is said as that. Undefined where the backend does not say.
+   */
+  superAdmin: boolean | undefined
   /** What came of asking in this visit, which whoever holds the view keeps. */
   asked: string | undefined
   onAsked: (outcome: string) => void
@@ -34,7 +39,7 @@ export type ContentAccessProps = {
  * to ask a super admin for a grant, for a reason. What came of asking takes the button's place,
  * and is announced. This part never reads the content itself, grant or none.
  */
-export const ContentAccess = ({ admin, workspaceId, title, reason, grant, contentLevel, asked, onAsked }: ContentAccessProps) => {
+export const ContentAccess = ({ admin, workspaceId, title, reason, grant, contentLevel, superAdmin, asked, onAsked }: ContentAccessProps) => {
   const notice = useConnectionNotice()
   const { refresh } = useAdminSummary()
   const [asking, setAsking] = useState(false)
@@ -82,7 +87,7 @@ export const ContentAccess = ({ admin, workspaceId, title, reason, grant, conten
       ? `${grantGiver(grant)}, until ${TIME.format(grant.expiresAt)}, but reading a workspace’s content is turned off on this deployment.`
       : `A grant lets admins read them until ${TIME.format(grant.expiresAt)}. ${grantGiver(grant)}.`
     : asked ?? (contentLevel === true
-      ? `A super admin can let admins read them for ${GRANT_HOURS} hours.`
+      ? `${superAdmin ? 'As a super admin, you' : 'A super admin'} can let admins read them for ${GRANT_HOURS} hours.`
       : contentLevel === false ? 'Reading a workspace’s content is turned off on this deployment.' : '')
 
   return (
@@ -93,15 +98,18 @@ export const ContentAccess = ({ admin, workspaceId, title, reason, grant, conten
           {/* Mounted before anything is asked, so that what came of asking is announced as it lands. */}
           <p role="status" className="text-sm wrap-anywhere text-kumo-subtle">{standing}</p>
         </div>
-        {offered && <Button variant="primary" onClick={() => setAsking(true)}>Ask to read content</Button>}
+        {offered && <Button variant="primary" onClick={() => setAsking(true)}>{superAdmin ? 'Let admins read content' : 'Ask to read content'}</Button>}
       </div>
       {asking && (
         <ReasonDialog
-          title={`Ask to read ${title ? `${title}’s` : 'this workspace’s'} content?`}
-          description={`A super admin decides. If they approve, admins can read its chats and files for ${GRANT_HOURS} hours, and every read is recorded.`}
+          title={`${superAdmin ? 'Let admins read' : 'Ask to read'} ${title ? `${title}’s` : 'this workspace’s'} content?`}
+          description={superAdmin
+            // No one else decides: a super admin's own request is approved as it is made.
+            ? `You are a super admin, so this is approved as you ask. Every admin can then read its chats and files for ${GRANT_HOURS} hours, and every read is recorded.`
+            : `A super admin decides. If they approve, admins can read its chats and files for ${GRANT_HOURS} hours, and every read is recorded.`}
           initialReason={reason}
-          confirmLabel="Ask"
-          pendingLabel="Asking…"
+          confirmLabel={superAdmin ? 'Let admins read' : 'Ask'}
+          pendingLabel={superAdmin ? 'Approving…' : 'Asking…'}
           pending={pending}
           problem={problem}
           onConfirm={(why) => void ask(why)}

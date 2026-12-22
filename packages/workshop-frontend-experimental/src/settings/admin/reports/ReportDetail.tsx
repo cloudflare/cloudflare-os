@@ -230,7 +230,18 @@ export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit
         <FeedbackThread forAdmins report={report} entries={report.entries} readImage={(imageId) => admin.readFeedbackReportImage(report.id, imageId)}>
           <ReportComposer
             entries={report.entries}
-            onAdd={(text, visibility) => written(() => admin.addFeedbackReportEntry(report.id, text, visibility))()}
+            onAdd={async (text, visibility) => {
+              // What is being sent is not a draft to come back to, unless it is not sent after all.
+              const settle = drafts?.sending(report.id, { text, visibility })
+              try {
+                const sent = await written(() => admin.addFeedbackReportEntry(report.id, text, visibility))()
+                settle?.(sent)
+                return sent
+              } catch (error) {
+                settle?.(false)
+                throw error
+              }
+            }}
             draft={drafts && { initial: drafts.of(report.id), onChange: (draft) => drafts.keep(report.id, draft) }}
           />
         </FeedbackThread>

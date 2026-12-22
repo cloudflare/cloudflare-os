@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { FEEDBACK_REPORT_STATUSES, type AdminContentRequest, type AdminSettingsView, type DeploymentUpdateStatus, type FeedbackReportStatus } from '@gadgets/workshop-shared/api'
 import { useFeedbackReportsShown } from '@/feedbackReports/FeedbackReportsContext'
 import { useAdmin } from './AdminContext'
@@ -59,6 +59,9 @@ export const AdminSummaryProvider = ({ children }: { children: ReactNode }) => {
   const reportsShown = useFeedbackReportsShown()
   const [summary, setSummary] = useState<AdminSummary>({})
   const [reads, setReads] = useState(0)
+  // How many times a part has told the summary each of what it tells it, for a read that was
+  // asked before the latest telling, and answers after it, to be left out: it is the older.
+  const told = useRef({ settings: 0, update: 0 })
 
   useEffect(() => {
     if (!admin) return
@@ -66,8 +69,13 @@ export const AdminSummaryProvider = ({ children }: { children: ReactNode }) => {
     const keep = (part: AdminSummary) => {
       if (current) setSummary((held) => ({ ...held, ...part }))
     }
-    admin.getSettings().then((settings) => keep({ settings }), () => {})
-    probeRouterTag().then(() => admin.getUpdateStatus()).then((update) => keep({ update }), () => {})
+    const asked = { ...told.current }
+    admin.getSettings().then((settings) => {
+      if (told.current.settings === asked.settings) keep({ settings })
+    }, () => {})
+    probeRouterTag().then(() => admin.getUpdateStatus()).then((update) => {
+      if (told.current.update === asked.update) keep({ update })
+    }, () => {})
     admin.listContentAccessRequests({ pending: true }).then((requests) => keep({ pending: requests.filter(({ state }) => state === 'pending') }), () => {})
     if (reportsShown) {
       Promise.all(OPEN_STATUSES.map((status) => admin.listFeedbackReports({ unassigned: true, status, limit: UNASSIGNED_PAGE }))).then((pages) => {
@@ -88,7 +96,11 @@ export const AdminSummaryProvider = ({ children }: { children: ReactNode }) => {
   }, [admin, reads, reportsShown])
 
   const [refresh] = useState(() => () => setReads((count) => count + 1))
-  const [note] = useState(() => (part: Pick<AdminSummary, 'settings' | 'update'>) => setSummary((held) => ({ ...held, ...part })))
+  const [note] = useState(() => (part: Pick<AdminSummary, 'settings' | 'update'>) => {
+    if ('settings' in part) told.current.settings++
+    if ('update' in part) told.current.update++
+    setSummary((held) => ({ ...held, ...part }))
+  })
   return <AdminSummaryContext value={{ summary, refresh, note }}>{children}</AdminSummaryContext>
 }
 

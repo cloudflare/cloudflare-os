@@ -137,6 +137,30 @@ it('keeps an unsent reply, and who it is for, when the part is left by one of th
   drafts.clear()
 })
 
+it('leaves a reply written since alone when an earlier one finishes sending after the part was left', async () => {
+  const { admin } = fakeAdmin()
+  const drafts = createReportDrafts()
+  // An entry that is sent only once the test says so.
+  let finish!: () => void
+  const slow = { ...admin, addFeedbackReportEntry: () => new Promise<void>((resolve) => { finish = resolve }) } as unknown as AdminCapability
+  const part = <AdminCapabilityProvider admin={slow}><AdminReportSettings reportId="r-1" onOpenReport={() => {}} onInspect={() => {}} drafts={drafts} /></AdminCapabilityProvider>
+  await act(async () => root.render(part))
+  await vi.waitFor(() => expect(container.textContent).toContain('Only admins read this note.'))
+  await type('First reply')
+  await act(async () => buttonNamed('Add admins-only note')!.click())
+
+  // Left while it is on its way, and come back to: what is being sent is not there to send again.
+  await act(async () => root.render(<p>People and workspaces</p>))
+  await act(async () => root.render(part))
+  await vi.waitFor(() => expect(container.querySelector<HTMLTextAreaElement>('form textarea')?.value).toBe(''))
+  await type('A different reply')
+
+  await act(async () => finish())
+  expect(container.querySelector<HTMLTextAreaElement>('form textarea')?.value).toBe('A different reply')
+  expect(drafts.of('r-1')?.text).toBe('A different reply')
+  drafts.clear()
+})
+
 it('keeps focus in the assignee control as Assign to me and Release take each other’s place', async () => {
   await act(async () => root.render(<Harness admin={fakeAdmin().admin} onAudit={() => {}} />))
   await vi.waitFor(() => expect(buttonNamed('The chart is blank')).toBeDefined())

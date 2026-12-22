@@ -27,9 +27,9 @@ const HOUR = 3_600_000
 const RITA = { type: 'user', id: 'rita@example.test', name: 'Rita Reporter' } as const
 
 // The deployment's settings at a level, as a backend with the audit log sends them.
-const settingsAt = (effective: AdminWorkspaceAccess) => ({
+const settingsAt = (effective: AdminWorkspaceAccess, superAdmin?: boolean) => ({
   adminWorkspaceAccess: { effective, chosen: effective, max: 'content' }, adminAuditRetentionDays: { effective: 365, chosen: 365, min: 90 },
-  resourceVendors: [],
+  resourceVendors: [], ...(superAdmin !== undefined && { superAdmin }),
 }) as unknown as AdminSettingsView
 
 const GRANT: AdminAccessGrant = {
@@ -90,4 +90,26 @@ it('says the grant without saying what it lets admins do until the level is know
   expect(container.textContent).toContain('Given by Rita Reporter, until')
   expect(container.textContent).not.toContain('Content until')
   expect(container.textContent).not.toContain('turned off')
+})
+
+const button = (name: string) => [...document.querySelectorAll('button')].find((element) => element.textContent?.trim() === name)
+
+it('tells a super admin that asking gives every admin access at once, and anyone else that a super admin decides', async () => {
+  await show(fakeAdmin([]), settingsAt('content', true))
+  await openTab('Chats')
+  await vi.waitFor(() => expect(button('Let admins read content')).toBeDefined())
+  expect(button('Ask to read content')).toBeUndefined()
+  await act(async () => button('Let admins read content')!.click())
+  await vi.waitFor(() => expect(document.body.textContent).toContain('this is approved as you ask'))
+  expect(button('Let admins read')).toBeDefined()
+  expect(document.body.textContent).not.toContain('A super admin decides')
+})
+
+it('asks, for an admin who is not a super admin', async () => {
+  await show(fakeAdmin([]), settingsAt('content', false))
+  await openTab('Chats')
+  await vi.waitFor(() => expect(button('Ask to read content')).toBeDefined())
+  await act(async () => button('Ask to read content')!.click())
+  await vi.waitFor(() => expect(document.body.textContent).toContain('A super admin decides.'))
+  expect(button('Ask')).toBeDefined()
 })

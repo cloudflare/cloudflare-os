@@ -78,3 +78,25 @@ it('is told the settings a part shows after a change, so that the rest of the ad
   await act(async () => seen.at(-1)!.settings.change((shown) => ({ ...shown, siteName: 'Studio' }), (admin) => admin.setSiteName('Studio')))
   expect(seen.at(-1)!.summary.settings?.siteName).toBe('Studio')
 })
+
+it('leaves out a read of the settings that was asked before a part told it newer ones', async () => {
+  // The summary's own read answers only once the test says so.
+  let answer!: (settings: AdminSettingsView) => void
+  const admin = {
+    getSettings: () => new Promise<AdminSettingsView>((resolve) => { answer = resolve }),
+    getUpdateStatus: async () => null,
+    listContentAccessRequests: async () => [],
+    listFeedbackReports: async () => ({ reports: [] }),
+  } as unknown as AdminCapability
+  const seen: ReturnType<typeof useAdminSummary>[] = []
+  const Probe = () => {
+    seen.push(useAdminSummary())
+    return null
+  }
+  root = createRoot(document.createElement('div'))
+  await act(async () => root!.render(<AdminCapabilityProvider admin={admin}><AdminSummaryProvider><Probe /></AdminSummaryProvider></AdminCapabilityProvider>))
+
+  await act(async () => seen.at(-1)!.note({ settings: { siteName: 'Saved since' } as AdminSettingsView }))
+  await act(async () => answer({ siteName: 'Read before' } as AdminSettingsView))
+  expect(seen.at(-1)!.summary.settings?.siteName).toBe('Saved since')
+})

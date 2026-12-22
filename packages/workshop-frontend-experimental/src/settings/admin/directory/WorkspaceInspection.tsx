@@ -173,6 +173,7 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                     reason={reason}
                     grant={grantOf(description.answer)}
                     contentLevel={contentLevel}
+                    superAdmin={typeof settings?.superAdmin === 'boolean' ? settings.superAdmin : undefined}
                     asked={asked}
                     onAsked={setAsked}
                   />
