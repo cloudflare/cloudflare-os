@@ -2039,7 +2039,10 @@ class OverseerImpl implements AgentHooks {
         await withTimeout(this.#unpublishUrlIds([this.storage.urlId.get(), ...this.#gadgetUrlIds()]),
             2_000, "URL id cleanup timed out.").catch((error: unknown) =>
             this.logger.warn("url id cleanup timed out", {event: "url-ids.delete.timed-out", error}));
-        await this.ctx.storage.deleteAll();
+        // Nothing is awaited between the wipe and what is written after it, so the storage
+        // commits them as one: a wipe that lands never lands without the tombstone, what the
+        // report is owed and the alarm that tells it.
+        let wiped = this.ctx.storage.deleteAll();
         this.#scheduledAlarm = undefined;
         this.#grantEndRetryAt = 0;
         if (owed.length) {
@@ -2053,6 +2056,7 @@ class OverseerImpl implements AgentHooks {
           this.#grantEndRetryAt = Date.now() + 60_000;
           this.#updateAlarm();
         }
+        await wiped;
       }
     });
   }
@@ -15098,10 +15102,14 @@ class OverseerImpl implements AgentHooks {
   async deliverGrantEnd(): Promise<void> {
     if ([...this.storage.owedGrantEnds.list({limit: 1})].length === 0) return;
     // A store that does not answer fails the call rather than hold it, and with it the alarm's
-    // other work, open: what is owed stays owed, and telling the store twice changes nothing.
-    await withTimeout(this.#deliverGrantEnds(), GRANT_END_TIMEOUT_MS,
-        "Feedback report update timed out.");
+    // other work, open: what is owed stays owed. The pass itself goes on, and a later call
+    // waits on it rather than start another, so the store is never asked twice at once.
+    this.#grantEndPass ??= this.#deliverGrantEnds().finally(() => { this.#grantEndPass = undefined; });
+    await withTimeout(this.#grantEndPass, GRANT_END_TIMEOUT_MS, "Feedback report update timed out.");
   }
+
+  // The pass now telling the store what it is owed (see deliverGrantEnd()).
+  #grantEndPass?: Promise<void>;
 
   async #deliverGrantEnds(): Promise<void> {
     // A grant still being linked to its report is linked first: the store takes an end only of

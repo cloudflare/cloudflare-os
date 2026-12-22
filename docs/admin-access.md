@@ -981,8 +981,10 @@ directory is told, and told again from the workspace's alarm if the restart belo
 - the previous owner becomes a `build` collaborator the new owner added, or is left with no
   access, as the request said. Left out, the links they created are revoked, keeping everyone
   who joined by one, and every copy of anyone's link is dropped, since an owner may copy any
-  link and a copy does not say who made it. So no key they still hold lets them back in. Each
-  remaining link's first key, shown only to its creator, still works;
+  link and a copy does not say who made it. So no key to a link of their own, and no copy of any
+  link, lets them back in. A link someone else created keeps its first key, which was shown
+  only to its creator but which the creator may have sent to anyone, the previous owner
+  included: one they were sent still opens what that link grants, until the link is revoked;
 - the connections that act as the owner are removed as a disconnected account's are, with the
   bindings gadgets and chats held to them. Those are the ambient connections, which come from
   the owner's own accounts and are provisioned again from the new owner's when they open the
