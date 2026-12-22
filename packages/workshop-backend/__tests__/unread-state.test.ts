@@ -2343,6 +2343,40 @@ describe("source authorization and removal", () => {
     expect(await env.URL_IDS.get(urlId)).toBeNull();
   });
 
+  it("asks again by its alarm when the owner's account could not be asked as it started, and " +
+      "lists the addresses with what it then keeps", async () => {
+    const {user, workspace, workspaceId} = await setup();
+    await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const urlId = crypto.randomUUID();
+    await withImpl(workspace, async impl => {
+      impl.storage.gadgets.put({type: "gadget", id: 20, title: "Notes", created: new Date(0),
+        bindingName: "NOTES", bindings: {}, urlId});
+      await vi.waitFor(async () => expect(await env.URL_IDS.get(urlId)).toBe(workspaceId));
+      // The next instance cannot reach its owner's account.
+      impl.storage.ownerId.put("unreachable");
+    });
+    await env.URL_IDS.delete(urlId);
+    await expect(runInDurableObject(workspace, (_instance, ctx) => ctx.abort("Restart")))
+      .rejects.toThrow("Restart");
+
+    await withImpl(workspace, async impl => {
+      await vi.waitFor(async () => expect(await impl.ctx.storage.getAlarm()).not.toBeNull());
+      expect(impl.storage.restoredSince.get()).toBeNull();
+      expect(await env.URL_IDS.get(urlId)).toBeNull();
+
+      // Reachable again by the time the alarm asks, half a minute on.
+      impl.storage.ownerId.put(user.id.toString());
+      impl.ownerId = user.id.toString();
+      const later = Date.now() + 31_000;
+      using _clock = vi.spyOn(Date, "now").mockImplementation(() => later);
+      await impl.runAlarmTasks();
+      expect(impl.storage.restoredSince.get()).toMatchObject({since: impl.streamGeneration});
+      await vi.waitFor(async () => expect(await env.URL_IDS.get(urlId)).toBe(workspaceId));
+    });
+  });
+
   it("records a rollback of a workspace the user owns, and of no other", async () => {
     const fixture = await setup(); const {reader} = await addReader(fixture);
     expect(await fixture.user.workspaceRolledBackAt(fixture.workspaceId)).toBeNull();

@@ -554,6 +554,39 @@ describe("decision handoff using the existing execution row", () => {
     });
   });
 
+  // A Retry that was handed held calls is handling them, whatever started it: brought back
+  // unfinished by a later rollback, it is stopped and they are held again.
+  it("holds again the calls a Retry was handed, when a rollback brings that Retry back unfinished", async () => {
+    const s = await scenario(null), gate = Promise.withResolvers<void>();
+    const stalled = inference(gate.promise);
+    const held = (impl: Impl) => [...impl.storage.chats.list()]
+        .flatMap(m => m.type === "agentCallback" && m.held ? [m.methodName] : []);
+    await s.visit(async impl => {
+      const sequence = impl.nextChatSequence(CHAT);
+      impl.storage.agentCallbackArgs.put({chatId: CHAT, sequence, args: []});
+      impl.storage.chats.put({chatId: CHAT, sequence, timestamp: impl.getChatTimestamp(),
+        author: USER, type: "agentCallback", methodName: "sendInvoice", argsSummary: "",
+        bindingName: "sendInvoice_ARGS", held: true});
+      impl.postAgentErrorMessage(CHAT, USER, "Held.", "workspace_restored");
+      using client = await decisionClient(impl);
+      await client.retryAgent(CHAT, MODEL.profile.id);
+      await vi.waitFor(() => expect(stalled()).toBe(1));
+      expect(held(impl)).toEqual([]);
+      await impl.ctx.storage.sync();
+    });
+    // Rolled back to a time at which that Retry was running.
+    await s.user.recordWorkspaceRollback(s.stub.id.toString(), Date.now() + 2_000, 8);
+    await reset(s.stub);
+    gate.resolve();
+    await s.visit(async impl => {
+      await impl.waitForAllAgentsToComplete();
+      expect([...impl.storage.chats.list()].at(-1)).toMatchObject({type: "error",
+        code: "workspace_restored", message: expect.stringContaining("Retry to have it handle")});
+      expect(held(impl)).toEqual(["sendInvoice"]);
+    });
+    expect(stalled()).toBe(1);
+  });
+
   it("does not ask whether the workspace was rolled back for a turn that began in this instance", async () => {
     const s = await scenario(), requests = inference();
     await s.visit(async impl => {

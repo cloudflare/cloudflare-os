@@ -955,8 +955,10 @@ restore:
   entry left in, which the rollback takes out if it is refused. An entry written for a gadget
   that does not come back opens nothing, as any entry left behind does. A deletion from
   before the workspace remembered them is on no list, so the first instance after a restore
-  also writes every gadget's entry again as it starts, through the list of those to write
-  (`unpublishedUrlIds`). An address with no entry never reaches the workspace to start it, so
+  also writes every gadget's entry again: it lists them as ones to write (`unpublishedUrlIds`)
+  in the write that keeps when it started (`restoredSince()`), and while the owner's account
+  cannot be asked, the alarm asks again. An address with no entry never reaches the workspace
+  to start it, so
   the Admin API starts it once the rollback is taken (`OverseerDurableObject.wake()`), again
   if the call reaches the instance being restarted.
 - **It leaves no hook firing that it turns off.** A hook turned on since `to` is off, or gone, in
@@ -1055,10 +1057,13 @@ everything else since `to`.
   it began (`ActiveAgentRecord.startedAt`), and before one is resumed the workspace asks when
   it was last rolled back (`restoredUpTo()`, beside the model lookup the resume makes anyway):
   a turn that began before then is ended instead, with an error its chat shows (code
-  `workspace_restored`), and a member's retry runs it again. Where calls to the agent started
-  it, they are held as below (`holdAgentCalls()`), so that no turn a later call starts is
-  given them, and that retry hands them back. A turn that waited on a decision
+  `workspace_restored`), and a member's retry runs it again. The calls to the agent it was
+  handling are held as below (`holdAgentCalls()`), whether they started it or a Retry handed
+  them to it, so that no turn a later call starts is given them, and that retry hands them
+  back. A turn that waited on a decision
   at `to` ends the same way when the decision is made: making it does not make the turn newer.
+  A call made since ends its wait sooner, and starts a turn that reads the whole chat, so the
+  calls the waiting turn was handling are held before that call is delivered.
   A turn that began since the instance started came back with no rollback, and the account is
   not asked. While the owner's account cannot say, no older turn is resumed.
 - **A call to an agent that waited at `to` is held.** A gadget's or a hook's call to a

@@ -387,6 +387,42 @@ describe("durable agent calls", () => {
     expect(started[0]).toMatchObject([CHAT_ID, { profile: MODEL }, expect.anything(), OWNER_USER_ID, true]);
   }));
 
+  // A turn that waited on a decision at the instant restored is stopped once that decision is
+  // made. A call made since ends its wait sooner, and starts a turn that reads the whole chat.
+  it.each([
+    ["holds the calls of a turn that came back with a rollback and waits on a decision", -60_000, true],
+    ["leaves those of a turn that began since the rollback", -10_000, undefined],
+  ] as const)("a call made since %s, before its own turn starts", (_name, began, held) =>
+      freshImpl(async impl => {
+    seedChat(impl);
+    fakeUsers(impl);
+    let started: unknown[][] = [];
+    impl.startAgent = (...args: unknown[]) => { started.push(args); };
+    vi.spyOn(impl, "rolledBackAt").mockResolvedValue(impl.streamGeneration - 30_000);
+    let put = (message: object) => impl.storage.chats.put({
+      chatId: CHAT_ID, sequence: impl.nextChatSequence(CHAT_ID), timestamp: impl.getChatTimestamp(),
+      ...message,
+    });
+    put({ author: OWNER, type: "agentCallback", methodName: "composeEmail", argsSummary: "",
+          bindingName: "composeEmail_ARGS" });
+    put({ author: MODEL, type: "connectionRequest", requestId: "1:connection", vendorId: "mail",
+          vendorName: "Mail", reason: "To send it", state: "pending" });
+    impl.storage.activeAgents.put({
+      chatId: CHAT_ID, modelId: MODEL.id, initiatorUserId: OWNER_USER_ID, initiator: OWNER,
+      callbackInitiated: true, startedAt: impl.streamGeneration + began,
+    });
+
+    await deliver(impl, "refresh", []);
+    await waitFor(() => started.length > 0);
+
+    let [old, since] = messages(impl).filter(msg => msg.type === "agentCallback");
+    expect(old).toMatchObject({ methodName: "composeEmail" });
+    expect((old as { held?: true }).held).toBe(held);
+    expect(since).toMatchObject({ methodName: "refresh" });
+    expect(since).not.toHaveProperty("held");
+    expect(started).toHaveLength(1);
+  }));
+
   // A member's Retry hands over the held calls that end the log, under the error that offers it.
   it("held calls are released while they end the log, and stay held once anything follows",
       () => freshImpl(async impl => {
