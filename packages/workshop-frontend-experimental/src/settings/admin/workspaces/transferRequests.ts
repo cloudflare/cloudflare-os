@@ -137,16 +137,21 @@ export const movedTo = (moved: TransferOutcomes['moved'], workspace: AdminWorksp
 }
 
 // Whether a transfer approved after `guard`'s own, as `requests` say, was to the owner `row` is
-// listed under, the one the guard says it left: carried out as it was approved, or `held` for them.
-const returnApproved = (guard: TransferOutcomes['moved'][string] | undefined, row: AdminWorkspaceRecord, requests: readonly AdminContentRequest[], held: boolean) =>
+// listed under, the one the guard says it left: carried out as it was approved, or else
+// `unsettled`, which is held for them or one whose answer never came, and may have been carried out.
+const returnApproved = (guard: TransferOutcomes['moved'][string] | undefined, row: AdminWorkspaceRecord, requests: readonly AdminContentRequest[], unsettled: boolean) =>
   guard !== undefined && sameOwner(guard.from, row.owner.id) && requests.some((request) =>
-    request.workspaceId === row.id && request.state === 'approved' && request.transfer?.completed === !held &&
+    request.workspaceId === row.id && request.transfer !== undefined &&
+    (unsettled
+      ? request.state === 'failed' || (request.state === 'approved' && request.transfer.completed === false)
+      : request.state === 'approved' && request.transfer.completed === true) &&
     decidedAt(request) > guard.at && sameOwner(request.transfer.newOwner, row.owner.id))
 
 /**
  * Those of `rows` under a guard that a transfer approved after the guard's own holds for the
- * owner the directory lists: a request stays held once that owner has taken the workspace, so
- * only the directory, read again by id, says whether it is theirs (see retireReturned()).
+ * owner the directory lists, or would have given them had its answer come: a request stays held
+ * once that owner has taken the workspace, and stays failed where it was carried out unheard,
+ * so only the directory, read again by id, says whether it is theirs (see retireReturned()).
  */
 export const heldReturns = (moved: TransferOutcomes['moved'], rows: readonly AdminWorkspaceRecord[], requests: readonly AdminContentRequest[]) =>
   rows.filter((row) => returnApproved(moved[row.id], row, requests, true))
@@ -156,8 +161,8 @@ export const heldReturns = (moved: TransferOutcomes['moved'], rows: readonly Adm
  * guard's own, as `requests` say, gave back to the owner the directory lists it under: it has
  * come back to them, and the directory is right. Taken out for good, so that it does not come
  * back into force once the deployment forgets those requests. `rows` that are `fresh`, read by
- * id after `requests` were, show as much of a transfer only held for that owner: they have
- * since taken it.
+ * id after `requests` were, show as much of a transfer only held for that owner, or one to
+ * them whose answer never came: they have it.
  */
 export const retireReturned = (held: TransferOutcomes, rows: readonly AdminWorkspaceRecord[], requests: readonly AdminContentRequest[], fresh = false): TransferOutcomes => {
   const returned = rows.filter((row) => returnApproved(held.moved[row.id], row, requests, false) ||

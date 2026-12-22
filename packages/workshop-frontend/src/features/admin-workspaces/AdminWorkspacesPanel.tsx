@@ -383,10 +383,15 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
   // approval, is what says they have.
   useEffect(() => {
     if (!requestsReady || !listed || !workspaces) return
-    // Whether a transfer approved after the guard on `row` was to the owner it is listed under.
-    const returnApproved = (guard: TransferOutcomes['moved'][string] | undefined, row: AdminWorkspaceRecord, held: boolean) =>
+    // Whether a transfer approved after the guard on `row` was to the owner it is listed under:
+    // carried out as it was approved, or else `unsettled`, which is held for them or one whose
+    // answer never came, and may have been carried out.
+    const returnApproved = (guard: TransferOutcomes['moved'][string] | undefined, row: AdminWorkspaceRecord, unsettled: boolean) =>
       guard !== undefined && sameOwner(guard.from, row.owner.id) && requests.some((made) =>
-        made.workspaceId === row.id && made.state === 'approved' && made.transfer?.completed === !held &&
+        made.workspaceId === row.id && made.transfer !== undefined &&
+        (unsettled
+          ? made.state === 'failed' || (made.state === 'approved' && made.transfer.completed === false)
+          : made.state === 'approved' && made.transfer.completed === true) &&
         decidedAt(made) > guard.at && sameOwner(made.transfer.newOwner, row.owner.id))
     const retire = (rows: AdminWorkspaceRecord[], fresh: boolean) => onOutcomesChange((held) => {
       const returned = rows.filter((row) => returnApproved(held.moved[row.id], row, false) ||

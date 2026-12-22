@@ -1152,6 +1152,31 @@ describe('AdminWorkspacesPanel', () => {
     expect(buttons('Transfer Launch tracker')).toHaveLength(1)
   })
 
+  it('offers a workspace again once a transfer back to the owner listed went through with its reply lost', async () => {
+    const admin = fakeAdmin([LAUNCH])
+    await render(admin)
+    await click(button('Transfer Launch tracker'))
+    await ask('alice@example.test')
+    expect(container.textContent).toContain('Transferred to alice@example.test')
+
+    // Given back elsewhere, with no answer from the workspace: the request reads as failed, so
+    // the directory, read by id after it, is what says the workspace is its first owner's again.
+    admin.listContentAccessRequests.mockResolvedValue([
+      transferRequest({
+        id: 'request-ws-launch', state: 'approved', resolvedAt: new Date('2026-10-21T12:00:00Z'),
+        transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true, completed: true },
+      }),
+      transferRequest({
+        id: 'request-back', state: 'failed', workspaceOwner: 'alice@example.test', resolvedAt: new Date('2026-10-21T13:00:00Z'),
+        transfer: { newOwner: OWNER.id, keepPreviousOwner: true },
+      }),
+    ])
+    await click(button('Refresh'))
+    expect(admin.listWorkspaces).toHaveBeenLastCalledWith({ owner: OWNER.id, query: LAUNCH.id, limit: 50 })
+    expect(container.textContent).not.toContain('Transferred to alice@example.test')
+    expect(buttons('Transfer Launch tracker')).toHaveLength(1)
+  })
+
   it('sends none of a batch once one of them is gone from the directory, with no request to say so', async () => {
     const admin = fakeAdmin([LAUNCH, STANDUP])
     await render(admin)

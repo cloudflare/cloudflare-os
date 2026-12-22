@@ -134,6 +134,11 @@ describe('a guard the directory has outlived', () => {
     expect(heldReturns(guarded.moved, [LAUNCH], requests)).toEqual([LAUNCH])
     expect(heldReturns(guarded.moved, [LAUNCH], [away])).toEqual([])
     expect(retireReturned(guarded, [LAUNCH], requests, true).moved).toEqual({})
+    // One to them whose answer never came may have been carried out all the same.
+    const lost = [away, request({ id: 'lost', state: 'failed', workspaceOwner: 'bob@example.test', resolvedAt: new Date('2026-10-21T10:00:00Z'), transfer: { newOwner: OWNER.id, keepPreviousOwner: true } })]
+    expect(retireReturned(guarded, [LAUNCH], lost)).toBe(guarded)
+    expect(heldReturns(guarded.moved, [LAUNCH], lost)).toEqual([LAUNCH])
+    expect(retireReturned(guarded, [LAUNCH], lost, true).moved).toEqual({})
     // Not by one held before the guard's own transfer, however fresh the reading.
     expect(retireReturned(guarded, [LAUNCH], [away, held(OWNER.id, { workspaceOwner: 'bob@example.test', resolvedAt: new Date('2026-10-21T08:00:00Z') })], true)).toBe(guarded)
   })
