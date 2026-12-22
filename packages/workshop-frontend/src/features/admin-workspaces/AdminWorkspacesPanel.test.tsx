@@ -691,7 +691,7 @@ describe('AdminWorkspacesPanel', () => {
     admin.listWorkspaces.mockImplementation(async (query) =>
       ({ workspaces: query?.query === LAUNCH.id ? [moved] : [] }))
     await click(button('Refresh'))
-    expect(admin.listWorkspaces).toHaveBeenLastCalledWith({ query: LAUNCH.id, limit: 50 })
+    expect(admin.listWorkspaces).toHaveBeenLastCalledWith({ owner: 'alice@example.test', query: LAUNCH.id, limit: 50 })
 
     // Another admin gives it back: it is its first owner's again, and can be transferred.
     admin.listWorkspaces.mockImplementation(async () => ({ workspaces: [LAUNCH] }))
@@ -713,7 +713,7 @@ describe('AdminWorkspacesPanel', () => {
       ? { workspaces: [] }
       : query.cursor === undefined ? { workspaces: [other], nextCursor: 'next' } : { workspaces: [moved] })
     await click(button('Refresh'))
-    expect(admin.listWorkspaces).toHaveBeenLastCalledWith({ query: LAUNCH.id, cursor: 'next', limit: 50 })
+    expect(admin.listWorkspaces).toHaveBeenLastCalledWith({ owner: 'alice@example.test', query: LAUNCH.id, cursor: 'next', limit: 50 })
 
     admin.listWorkspaces.mockImplementation(async () => ({ workspaces: [LAUNCH] }))
     await click(button('Refresh'))
@@ -1127,6 +1127,31 @@ describe('AdminWorkspacesPanel', () => {
     expect(buttons('Transfer Launch tracker')).toHaveLength(1)
   })
 
+  it('offers a workspace again once the owner listed has taken it back through a held transfer', async () => {
+    const admin = fakeAdmin([LAUNCH])
+    await render(admin)
+    await click(button('Transfer Launch tracker'))
+    await ask('alice@example.test')
+    expect(container.textContent).toContain('Transferred to alice@example.test')
+
+    // Approved back elsewhere and held for its first owner, who has opened it since: the request
+    // stays held, so the directory, read by id after that approval, is what says it is theirs.
+    admin.listContentAccessRequests.mockResolvedValue([
+      transferRequest({
+        id: 'request-ws-launch', state: 'approved', resolvedAt: new Date('2026-10-21T12:00:00Z'),
+        transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true, completed: true },
+      }),
+      transferRequest({
+        id: 'request-back', state: 'approved', workspaceOwner: 'alice@example.test', resolvedAt: new Date('2026-10-21T13:00:00Z'),
+        transfer: { newOwner: OWNER.id, keepPreviousOwner: true, completed: false },
+      }),
+    ])
+    await click(button('Refresh'))
+    expect(admin.listWorkspaces).toHaveBeenLastCalledWith({ owner: OWNER.id, query: LAUNCH.id, limit: 50 })
+    expect(container.textContent).not.toContain('Transferred to alice@example.test')
+    expect(buttons('Transfer Launch tracker')).toHaveLength(1)
+  })
+
   it('sends none of a batch once one of them is gone from the directory, with no request to say so', async () => {
     const admin = fakeAdmin([LAUNCH, STANDUP])
     await render(admin)
@@ -1140,6 +1165,9 @@ describe('AdminWorkspacesPanel', () => {
     expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
     expect(document.body.querySelector('[role="dialog"]')?.textContent)
       .toContain('One of these workspaces can no longer be transferred')
+    // Behind the dialog the list has it no longer, to be chosen from again.
+    expect(buttons('Transfer Standup notes')).toEqual([])
+    expect(buttons('Transfer Launch tracker')).toHaveLength(1)
   })
 
   it('asks the capability whether the admin is a super admin as the tab opens, whatever the page last read', async () => {

@@ -48,16 +48,22 @@ const namesOwner = (request: AdminContentRequest, { owner }: AdminWorkspaceRecor
   request.workspaceOwner === owner.id || owner.id.length > MAX_ADMIN_AUDIT_ARG_LENGTH
 
 // The workspace with this id, as the directory lists it. Its search matches titles and owners as
-// well as ids, in id order, so the pages are followed until the id is found or passed.
-const findWorkspace = async (admin: RpcStub<AdminApi>, id: string): Promise<AdminWorkspaceRecord | undefined> => {
-  let cursor: string | undefined
-  do {
-    const page = await admin.listWorkspaces(queryFor({ owner: '', query: id }, cursor))
-    const found = page.workspaces.find((workspace) => workspace.id === id)
-    if (found || page.workspaces.some((workspace) => workspace.id > id)) return found
-    cursor = page.nextCursor
-  } while (cursor !== undefined)
-  return undefined
+// well as ids, in id order, so the pages are followed until the id is found or passed. It is
+// looked for among `owner`'s first, where the owner it was last listed under is known: the
+// directory reads only that owner's workspaces for those, and every workspace of the deployment
+// for a search with no owner, which is then made only for one that owner no longer has.
+const findWorkspace = async (admin: RpcStub<AdminApi>, id: string, owner?: string): Promise<AdminWorkspaceRecord | undefined> => {
+  const among = async (of: string) => {
+    let cursor: string | undefined
+    do {
+      const page = await admin.listWorkspaces(queryFor({ owner: of, query: id }, cursor))
+      const found = page.workspaces.find((workspace) => workspace.id === id)
+      if (found || page.workspaces.some((workspace) => workspace.id > id)) return found
+      cursor = page.nextCursor
+    } while (cursor !== undefined)
+    return undefined
+  }
+  return (owner ? await among(owner) : undefined) ?? await among('')
 }
 
 // Whether `stored`, an owner id as a request keeps it, is `id`, as the directory lists it: a
@@ -290,9 +296,9 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
         retireMoved(page.workspaces)
         // A workspace the open dialog asks about that this page leaves out is asked for by id:
         // it may only be on a later page, as it was.
-        for (const { id } of asking ?? []) {
+        for (const { id, owner } of asking ?? []) {
           if (page.workspaces.some((workspace) => workspace.id === id)) continue
-          findWorkspace(admin, id).then(
+          findWorkspace(admin, id, owner.id).then(
             (found) => { if (!stale) setLookedUp((held) => ({ ...held, [id]: found ?? null })) },
             (err: unknown) => {
               if (stale) return
@@ -306,7 +312,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
         // listed here, and would keep its guard for a later transfer back to find.
         for (const id of Object.keys(moved)) {
           if (page.workspaces.some((workspace) => workspace.id === id)) continue
-          findWorkspace(admin, id).then(
+          findWorkspace(admin, id, moved[id]?.to).then(
             (found) => { if (!stale && found) retireMoved([found]) },
             (err: unknown) => logRpcFailure('Failed to look up a transferred workspace:', err),
           )
@@ -371,21 +377,39 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
   // Once both lists have answered, a guard on a workspace a transfer carried out after the
   // guard's own gave back to the owner listed is taken out for good: the directory is right,
   // and the guard is not to come back into force once the deployment forgets those requests.
+  // Where that transfer is only held for them, the request does not say whether they have taken
+  // it, so the workspace is read again by id: the directory listing them still, after that
+  // approval, is what says they have.
   useEffect(() => {
     if (!requestsReady || !listed || !workspaces) return
-    onOutcomesChange((held) => {
-      const returned = workspaces.filter((row) => {
-        const guard = held.moved[row.id]
-        return guard && sameOwner(guard.from, row.owner.id) && requests.some((made) =>
-          made.workspaceId === row.id && made.state === 'approved' && made.transfer?.completed === true &&
-          decidedAt(made) > guard.at && sameOwner(made.transfer.newOwner, row.owner.id))
-      })
+    // Whether a transfer approved after the guard on `row` was to the owner it is listed under.
+    const returnApproved = (guard: TransferOutcomes['moved'][string] | undefined, row: AdminWorkspaceRecord, held: boolean) =>
+      guard !== undefined && sameOwner(guard.from, row.owner.id) && requests.some((made) =>
+        made.workspaceId === row.id && made.state === 'approved' && made.transfer?.completed === !held &&
+        decidedAt(made) > guard.at && sameOwner(made.transfer.newOwner, row.owner.id))
+    const retire = (rows: AdminWorkspaceRecord[], fresh: boolean) => onOutcomesChange((held) => {
+      const returned = rows.filter((row) => returnApproved(held.moved[row.id], row, false) ||
+        (fresh && returnApproved(held.moved[row.id], row, true)))
       if (returned.length === 0) return held
       const kept = { ...held.moved }
       for (const row of returned) delete kept[row.id]
       return { ...held, moved: kept }
     })
-  }, [requestsReady, listed, workspaces, requests, onOutcomesChange])
+    retire(workspaces, false)
+    let stale = false
+    for (const row of workspaces.filter((listedRow) => returnApproved(moved[listedRow.id], listedRow, true))) {
+      findWorkspace(admin, row.id, row.owner.id).then(
+        (found) => {
+          if (stale || !found) return
+          retireMoved([found])
+          retire([found], true)
+        },
+        (err: unknown) => logRpcFailure('Failed to look up a transferred workspace:', err),
+      )
+    }
+    return () => { stale = true }
+    // retireMoved only reads what it is given.
+  }, [admin, requestsReady, listed, workspaces, requests, moved, onOutcomesChange])
 
   // A decision's card goes once the requests are listed again, and the focus its button held with
   // it: the next card's place takes it, or the tab's heading when no transfer waits any more.
@@ -426,7 +450,12 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
     }
   }
 
-  const shown = workspaces ?? []
+  // The rows as the directory last had them: one asked for by id since the listing was read is
+  // as that found it, and gone where it found none.
+  const shown = (workspaces ?? []).flatMap((row) => {
+    const newer = lookedUp[row.id]
+    return newer === undefined ? [row] : newer === null ? [] : [newer]
+  })
   // A workspace the server confirmed as transferred, which the directory has yet to list under
   // its new owner: the row says so rather than offer it again from an owner it has left.
   const movedTo = (workspace: AdminWorkspaceRecord) => {
@@ -541,7 +570,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
     // longer has one under the owner shown: the dialog then says which, to be chosen again.
     let found: (AdminWorkspaceRecord | undefined)[]
     try {
-      found = await Promise.all(chosen.map(({ id }) => findWorkspace(admin, id)))
+      found = await Promise.all(chosen.map(({ id, owner }) => findWorkspace(admin, id, owner.id)))
     } catch (err) {
       // Not known, so nothing is sent: the dialog is the admin's to ask from again.
       logRpcFailure('Failed to look up a workspace being transferred:', err)
@@ -557,6 +586,9 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
     if (elsewhere.length > 0) {
       setRequests(latest)
       setLookedUp((held) => ({ ...held, ...Object.fromEntries(elsewhere) }))
+      // The list shows them as found, and they are no longer selected: with the dialog closed to
+      // choose again, a deleted one is gone from it and one that moved is under its new owner.
+      setSelectedIds((ids) => new Set([...ids].filter((id) => !elsewhere.some(([gone]) => gone === id))))
       return undefined
     }
     if (left.length > 0) {

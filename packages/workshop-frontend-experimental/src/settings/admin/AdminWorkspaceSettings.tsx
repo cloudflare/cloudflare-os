@@ -22,7 +22,7 @@ import { useAdminSettings } from './useAdminSettings'
 import { TransferDialog, type TransferAsked } from './workspaces/TransferDialog'
 import { useTransferOutcomes } from './workspaces/TransferOutcomesContext'
 import {
-  completedElsewhere, decidedAt, findWorkspace, handoffLink, ineligibleOf, movedTo, requestsOf, resultOf, retireMoved, retireReturned, sameOwner, transferDecided, workspaceQuery,
+  completedElsewhere, decidedAt, findWorkspace, handoffLink, heldReturns, ineligibleOf, movedTo, requestsOf, resultOf, retireMoved, retireReturned, sameOwner, transferDecided, workspaceQuery,
   type TransferOutcomes, type TransferResult, type WorkspaceFilter,
 } from './workspaces/transferRequests'
 
@@ -132,12 +132,12 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
         setNextCursor(page.nextCursor)
         setListed(true)
         setOutcomes((held) => retireMoved(held, page.workspaces))
-        const lookUp = (id: string) => findWorkspace((query) => admin.listWorkspaces(query), id)
+        const lookUp = (id: string, owner?: string) => findWorkspace((query) => admin.listWorkspaces(query), id, owner)
         // A workspace the open dialog asks about that this page leaves out is asked for by id:
         // it may only be on a later page, as it was.
-        for (const { id } of asking ?? []) {
+        for (const { id, owner } of asking ?? []) {
           if (page.workspaces.some((workspace) => workspace.id === id)) continue
-          lookUp(id).then(
+          lookUp(id, owner.id).then(
             (found) => {
               if (!stale) setLookedUp((held) => ({ ...held, [id]: found ?? null }))
             },
@@ -151,7 +151,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
         // listed here, and would keep its guard for a later transfer back to find.
         for (const id of Object.keys(moved)) {
           if (page.workspaces.some((workspace) => workspace.id === id)) continue
-          lookUp(id).then(
+          lookUp(id, moved[id]?.to).then(
             (found) => {
               if (!stale && found) setOutcomes((held) => retireMoved(held, [found]))
             },
@@ -206,10 +206,25 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
   }, [admin, connected, loads])
 
   // Once both lists have answered, a guard on a workspace a later transfer gave back to the
-  // owner listed is taken out for good.
+  // owner listed is taken out for good. Where that transfer is only held for them, the request
+  // does not say whether they have taken it, so the workspace is read again by id: the
+  // directory listing them still, after that approval, is what says they have.
   useEffect(() => {
-    if (requestsReady && listed && workspaces) setOutcomes((held) => retireReturned(held, workspaces, requests))
-  }, [requestsReady, listed, workspaces, requests, setOutcomes])
+    if (!connected || !requestsReady || !listed || !workspaces) return
+    setOutcomes((held) => retireReturned(held, workspaces, requests))
+    let stale = false
+    for (const row of heldReturns(moved, workspaces, requests)) {
+      findWorkspace((query) => admin.listWorkspaces(query), row.id, row.owner.id).then(
+        (found) => {
+          if (!stale && found) setOutcomes((held) => retireReturned(retireMoved(held, [found]), [found], requests, true))
+        },
+        () => {},
+      )
+    }
+    return () => {
+      stale = true
+    }
+  }, [admin, connected, requestsReady, listed, workspaces, requests, moved, setOutcomes])
 
   // A card that held the focus has gone: the list takes it, rather than the page.
   useEffect(() => {
@@ -246,7 +261,12 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
     }
   }
 
-  const shown = workspaces ?? []
+  // The rows as the directory last had them: one asked for by id since the listing was read is
+  // as that found it, and gone where it found none.
+  const shown = (workspaces ?? []).flatMap((row) => {
+    const newer = lookedUp[row.id]
+    return newer === undefined ? [row] : newer === null ? [] : [newer]
+  })
   const ready = connected && roleKnown && requestsReady && listed && inFlight === 0
   // A workspace with a request waiting can't be put in a transfer; one held for a new owner can.
   const blocked = (workspace: AdminWorkspaceRecord) => !ready ||
@@ -317,7 +337,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
     // longer has one under the owner shown: the dialog then says which, to be chosen again.
     let found: (AdminWorkspaceRecord | undefined)[]
     try {
-      found = await Promise.all(chosen.map(({ id }) => findWorkspace((query) => admin.listWorkspaces(query), id)))
+      found = await Promise.all(chosen.map(({ id, owner }) => findWorkspace((query) => admin.listWorkspaces(query), id, owner.id)))
     } catch {
       // Not known, so nothing is sent: the dialog is the admin's to ask from again.
       if (listing.current === current) setChanged(true)
@@ -332,6 +352,9 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
     if (elsewhere.length > 0) {
       setRequests(latest)
       setLookedUp((held) => ({ ...held, ...Object.fromEntries(elsewhere) }))
+      // The list shows them as found, and they are no longer selected: with the dialog closed to
+      // choose again, a deleted one is gone from it and one that moved is under its new owner.
+      setSelectedIds((ids) => new Set([...ids].filter((id) => !elsewhere.some(([gone]) => gone === id))))
       return undefined
     }
     if (Object.keys(left).length > 0) {

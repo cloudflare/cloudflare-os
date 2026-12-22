@@ -136,19 +136,32 @@ export const movedTo = (moved: TransferOutcomes['moved'], workspace: AdminWorksp
   return guard && sameOwner(guard.from, workspace.owner.id) ? guard.to : undefined
 }
 
+// Whether a transfer approved after `guard`'s own, as `requests` say, was to the owner `row` is
+// listed under, the one the guard says it left: carried out as it was approved, or `held` for them.
+const returnApproved = (guard: TransferOutcomes['moved'][string] | undefined, row: AdminWorkspaceRecord, requests: readonly AdminContentRequest[], held: boolean) =>
+  guard !== undefined && sameOwner(guard.from, row.owner.id) && requests.some((request) =>
+    request.workspaceId === row.id && request.state === 'approved' && request.transfer?.completed === !held &&
+    decidedAt(request) > guard.at && sameOwner(request.transfer.newOwner, row.owner.id))
+
+/**
+ * Those of `rows` under a guard that a transfer approved after the guard's own holds for the
+ * owner the directory lists: a request stays held once that owner has taken the workspace, so
+ * only the directory, read again by id, says whether it is theirs (see retireReturned()).
+ */
+export const heldReturns = (moved: TransferOutcomes['moved'], rows: readonly AdminWorkspaceRecord[], requests: readonly AdminContentRequest[]) =>
+  rows.filter((row) => returnApproved(moved[row.id], row, requests, true))
+
 /**
  * `held` without the guard on each of `rows` that a transfer the server carried out after the
  * guard's own, as `requests` say, gave back to the owner the directory lists it under: it has
  * come back to them, and the directory is right. Taken out for good, so that it does not come
- * back into force once the deployment forgets those requests.
+ * back into force once the deployment forgets those requests. `rows` that are `fresh`, read by
+ * id after `requests` were, show as much of a transfer only held for that owner: they have
+ * since taken it.
  */
-export const retireReturned = (held: TransferOutcomes, rows: readonly AdminWorkspaceRecord[], requests: readonly AdminContentRequest[]): TransferOutcomes => {
-  const returned = rows.filter((row) => {
-    const guard = held.moved[row.id]
-    return guard && sameOwner(guard.from, row.owner.id) && requests.some((request) =>
-      request.workspaceId === row.id && request.state === 'approved' && request.transfer?.completed === true &&
-      decidedAt(request) > guard.at && sameOwner(request.transfer.newOwner, row.owner.id))
-  })
+export const retireReturned = (held: TransferOutcomes, rows: readonly AdminWorkspaceRecord[], requests: readonly AdminContentRequest[], fresh = false): TransferOutcomes => {
+  const returned = rows.filter((row) => returnApproved(held.moved[row.id], row, requests, false) ||
+    (fresh && returnApproved(held.moved[row.id], row, requests, true)))
   if (returned.length === 0) return held
   const moved = { ...held.moved }
   for (const row of returned) delete moved[row.id]
@@ -183,17 +196,23 @@ export const resultOf = (workspace: AdminWorkspaceRecord, request: AdminContentR
 
 /**
  * The workspace with this id, as the directory lists it. Its search matches titles and owners as
- * well as ids, in id order, so the pages are followed until the id is found or passed.
+ * well as ids, in id order, so the pages are followed until the id is found or passed. It is
+ * looked for among `owner`'s first, where the owner it was last listed under is known: the
+ * directory reads only that owner's workspaces for those, and every workspace of the deployment
+ * for a search with no owner, which is then made only for one that owner no longer has.
  */
-export const findWorkspace = async (list: (query: AdminWorkspaceQuery) => PromiseLike<AdminWorkspacePage>, id: string): Promise<AdminWorkspaceRecord | undefined> => {
-  let cursor: string | undefined
-  do {
-    const page = await list(workspaceQuery({ owner: '', query: id }, cursor))
-    const found = page.workspaces.find((workspace) => workspace.id === id)
-    if (found || page.workspaces.some((workspace) => workspace.id > id)) return found
-    cursor = page.nextCursor
-  } while (cursor !== undefined)
-  return undefined
+export const findWorkspace = async (list: (query: AdminWorkspaceQuery) => PromiseLike<AdminWorkspacePage>, id: string, owner?: string): Promise<AdminWorkspaceRecord | undefined> => {
+  const among = async (of: string) => {
+    let cursor: string | undefined
+    do {
+      const page = await list(workspaceQuery({ owner: of, query: id }, cursor))
+      const found = page.workspaces.find((workspace) => workspace.id === id)
+      if (found || page.workspaces.some((workspace) => workspace.id > id)) return found
+      cursor = page.nextCursor
+    } while (cursor !== undefined)
+    return undefined
+  }
+  return (owner ? await among(owner) : undefined) ?? await among('')
 }
 
 /**

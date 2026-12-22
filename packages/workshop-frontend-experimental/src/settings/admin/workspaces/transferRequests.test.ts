@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AdminContentRequest, AdminWorkspaceQuery, AdminWorkspaceRecord } from '@gadgets/workshop-shared/api'
 import {
-  completedElsewhere, findWorkspace, retireReturned, handoffLink, ineligibleOf, movedTo, NO_TRANSFER_OUTCOMES, requestsOf, resultOf, retireMoved, sameOwner, transferDecided,
+  completedElsewhere, findWorkspace, retireReturned, handoffLink, heldReturns, ineligibleOf, movedTo, NO_TRANSFER_OUTCOMES, requestsOf, resultOf, retireMoved, sameOwner, transferDecided,
   transferOutcomeText, workspaceQuery,
 } from './transferRequests'
 
@@ -127,6 +127,16 @@ describe('a guard the directory has outlived', () => {
     expect(retireReturned(guarded, [LAUNCH], [away, back('2026-10-21T08:00:00Z')])).toBe(guarded)
     expect(retireReturned(guarded, [LAUNCH], [away, held(OWNER.id, { workspaceOwner: 'bob@example.test', resolvedAt: new Date('2026-10-21T10:00:00Z') })])).toBe(guarded)
   })
+
+  it('is taken out by a transfer held for the owner listed only once the directory, read again, lists them still', () => {
+    const requests = [away, held(OWNER.id, { workspaceOwner: 'bob@example.test', resolvedAt: new Date('2026-10-21T10:00:00Z') })]
+    // The request stays held once they have taken it, so the workspace is to be read by id.
+    expect(heldReturns(guarded.moved, [LAUNCH], requests)).toEqual([LAUNCH])
+    expect(heldReturns(guarded.moved, [LAUNCH], [away])).toEqual([])
+    expect(retireReturned(guarded, [LAUNCH], requests, true).moved).toEqual({})
+    // Not by one held before the guard's own transfer, however fresh the reading.
+    expect(retireReturned(guarded, [LAUNCH], [away, held(OWNER.id, { workspaceOwner: 'bob@example.test', resolvedAt: new Date('2026-10-21T08:00:00Z') })], true)).toBe(guarded)
+  })
 })
 
 describe('what came of a transfer', () => {
@@ -157,6 +167,25 @@ describe('findWorkspace', () => {
     }, LAUNCH.id)
     expect(found).toBe(LAUNCH)
     expect(asked).toEqual([{ query: LAUNCH.id, limit: 50 }, { query: LAUNCH.id, cursor: 'next', limit: 50 }])
+  })
+
+  it('looks among the owner it was last listed under first, and everywhere only where they no longer have it', async () => {
+    const asked: AdminWorkspaceQuery[] = []
+    const theirs = await findWorkspace(async (query) => {
+      asked.push(query)
+      return { workspaces: [LAUNCH] }
+    }, LAUNCH.id, OWNER.id)
+    expect(theirs).toBe(LAUNCH)
+    expect(asked).toEqual([{ owner: OWNER.id, query: LAUNCH.id, limit: 50 }])
+
+    const moved = workspace(LAUNCH.id, { owner: { id: 'alice@example.test', name: 'Alice' } })
+    asked.length = 0
+    const elsewhere = await findWorkspace(async (query) => {
+      asked.push(query)
+      return { workspaces: query.owner === undefined ? [moved] : [] }
+    }, LAUNCH.id, OWNER.id)
+    expect(elsewhere).toBe(moved)
+    expect(asked).toEqual([{ owner: OWNER.id, query: LAUNCH.id, limit: 50 }, { query: LAUNCH.id, limit: 50 }])
   })
 
   it('stops once the id is passed, or the pages end', async () => {
