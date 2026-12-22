@@ -102,6 +102,21 @@ export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit
     }
   }
 
+  // An entry sent before this was shown, as when one of the report's ways out was taken and come
+  // back from while it was on its way, is in the thread once the report is read after it is added.
+  const onItsWay = drafts?.sendingOf(reportId)
+  const readOnceSent = useEffectEvent(() => void readAfterChange())
+  useEffect(() => {
+    if (!onItsWay) return
+    let current = true
+    void onItsWay.settled.then(({ sent }) => {
+      if (current && sent) readOnceSent()
+    })
+    return () => {
+      current = false
+    }
+  }, [onItsWay])
+
   const firstRead = useEffectEvent(read)
   useEffect(() => {
     let current = true
@@ -235,14 +250,19 @@ export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit
               const settle = drafts?.sending(report.id, { text, visibility })
               try {
                 const sent = await written(() => admin.addFeedbackReportEntry(report.id, text, visibility))()
-                settle?.(sent)
+                settle?.({ sent })
                 return sent
               } catch (error) {
-                settle?.(false)
+                settle?.({ sent: false, problem: messageOf(error) })
                 throw error
               }
             }}
-            draft={drafts && { initial: drafts.of(report.id), onChange: (draft) => drafts.keep(report.id, draft) }}
+            // Come back to while an entry is on its way, the composer shows it being sent.
+            draft={drafts && {
+              initial: drafts.of(report.id) ?? drafts.sendingOf(report.id)?.draft,
+              sending: onItsWay && { text: onItsWay.draft.text, settled: onItsWay.settled },
+              onChange: (draft) => drafts.keep(report.id, draft),
+            }}
           />
         </FeedbackThread>
       </SettingsGroup>

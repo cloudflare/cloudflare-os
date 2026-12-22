@@ -149,15 +149,38 @@ it('leaves a reply written since alone when an earlier one finishes sending afte
   await type('First reply')
   await act(async () => buttonNamed('Add admins-only note')!.click())
 
-  // Left while it is on its way, and come back to: what is being sent is not there to send again.
+  // Left while it is on its way, and come back to: it is shown still being sent, not to send again.
   await act(async () => root.render(<p>People and workspaces</p>))
   await act(async () => root.render(part))
-  await vi.waitFor(() => expect(container.querySelector<HTMLTextAreaElement>('form textarea')?.value).toBe(''))
+  await vi.waitFor(() => expect(container.querySelector<HTMLTextAreaElement>('form textarea')?.value).toBe('First reply'))
+  expect(enabled(buttonNamed('Sending…'))).toBe(false)
   await type('A different reply')
 
   await act(async () => finish())
   expect(container.querySelector<HTMLTextAreaElement>('form textarea')?.value).toBe('A different reply')
   expect(drafts.of('r-1')?.text).toBe('A different reply')
+  await vi.waitFor(() => expect(enabled(buttonNamed('Add admins-only note'))).toBe(true))
+  drafts.clear()
+})
+
+it('shows a reply that fails to send to the composer that is open by then, with what was written', async () => {
+  const { admin } = fakeAdmin()
+  const drafts = createReportDrafts()
+  let fail!: (error: Error) => void
+  const slow = { ...admin, addFeedbackReportEntry: () => new Promise<void>((_resolve, reject) => { fail = reject }) } as unknown as AdminCapability
+  const part = <AdminCapabilityProvider admin={slow}><AdminReportSettings reportId="r-1" onOpenReport={() => {}} onInspect={() => {}} drafts={drafts} /></AdminCapabilityProvider>
+  await act(async () => root.render(part))
+  await vi.waitFor(() => expect(container.textContent).toContain('Only admins read this note.'))
+  await type('First reply')
+  await act(async () => buttonNamed('Add admins-only note')!.click())
+  await act(async () => root.render(<p>People and workspaces</p>))
+  await act(async () => root.render(part))
+  await vi.waitFor(() => expect(container.querySelector<HTMLTextAreaElement>('form textarea')?.value).toBe('First reply'))
+
+  await act(async () => fail(new Error('The thread is full.')))
+  await vi.waitFor(() => expect(container.textContent).toContain('Couldn’t add to the thread: The thread is full.'))
+  expect(container.querySelector<HTMLTextAreaElement>('form textarea')?.value).toBe('First reply')
+  expect(enabled(buttonNamed('Add admins-only note'))).toBe(true)
   drafts.clear()
 })
 

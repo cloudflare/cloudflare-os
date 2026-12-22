@@ -38,16 +38,21 @@ type Held = {
   /** Reads it all again, after a change made here: a report taken, a request decided. */
   refresh: () => void
   /**
-   * Takes what a part has just read or changed of the settings or the update status, so that
-   * the rest of the admin area does not go on with what was read before it.
+   * Says that a read of the settings or of the update status starts now, and gives back the way
+   * to tell the summary what it answers, so that the rest of the admin area does not go on with
+   * what was read before. An answer is taken only where nothing that started later has been
+   * told: a read that answers late, as one a part made before it was left can, never puts back
+   * what a later read, or a change shown since, has said. A change shown as it is made is told
+   * at once, as a read that starts and answers together.
    */
-  note: (part: Pick<AdminSummary, 'settings' | 'update'>) => void
+  reading: <Field extends 'settings' | 'update'>(field: Field) => (value: AdminSummary[Field]) => void
 }
 
 // The same from render to render, as what reads the settings reads them again for another.
 const ignore = () => {}
+const ignoring = () => ignore
 
-const AdminSummaryContext = createContext<Held>({ summary: {}, refresh: ignore, note: ignore })
+const AdminSummaryContext = createContext<Held>({ summary: {}, refresh: ignore, reading: ignoring })
 
 /**
  * Reads the summary over the admin capability above it, once that is there, and again on
@@ -59,9 +64,17 @@ export const AdminSummaryProvider = ({ children }: { children: ReactNode }) => {
   const reportsShown = useFeedbackReportsShown()
   const [summary, setSummary] = useState<AdminSummary>({})
   const [reads, setReads] = useState(0)
-  // How many times a part has told the summary each of what it tells it, for a read that was
-  // asked before the latest telling, and answers after it, to be left out: it is the older.
-  const told = useRef({ settings: 0, update: 0 })
+  // The order the reads of the settings and the update status start in, here and in the parts,
+  // and which of them each was last told by: one that started before that is the older.
+  const order = useRef({ started: 0, settings: 0, update: 0 })
+  const [reading] = useState(() => <Field extends 'settings' | 'update'>(field: Field) => {
+    const started = ++order.current.started
+    return (value: AdminSummary[Field]) => {
+      if (started < order.current[field]) return
+      order.current[field] = started
+      setSummary((held) => ({ ...held, [field]: value }))
+    }
+  })
 
   useEffect(() => {
     if (!admin) return
@@ -69,12 +82,13 @@ export const AdminSummaryProvider = ({ children }: { children: ReactNode }) => {
     const keep = (part: AdminSummary) => {
       if (current) setSummary((held) => ({ ...held, ...part }))
     }
-    const asked = { ...told.current }
+    const settingsRead = reading('settings')
+    const updateRead = reading('update')
     admin.getSettings().then((settings) => {
-      if (told.current.settings === asked.settings) keep({ settings })
+      if (current) settingsRead(settings)
     }, () => {})
     probeRouterTag().then(() => admin.getUpdateStatus()).then((update) => {
-      if (told.current.update === asked.update) keep({ update })
+      if (current) updateRead(update)
     }, () => {})
     admin.listContentAccessRequests({ pending: true }).then((requests) => keep({ pending: requests.filter(({ state }) => state === 'pending') }), () => {})
     if (reportsShown) {
@@ -93,20 +107,15 @@ export const AdminSummaryProvider = ({ children }: { children: ReactNode }) => {
     return () => {
       current = false
     }
-  }, [admin, reads, reportsShown])
+  }, [admin, reads, reportsShown, reading])
 
   const [refresh] = useState(() => () => setReads((count) => count + 1))
-  const [note] = useState(() => (part: Pick<AdminSummary, 'settings' | 'update'>) => {
-    if ('settings' in part) told.current.settings++
-    if ('update' in part) told.current.update++
-    setSummary((held) => ({ ...held, ...part }))
-  })
-  return <AdminSummaryContext value={{ summary, refresh, note }}>{children}</AdminSummaryContext>
+  return <AdminSummaryContext value={{ summary, refresh, reading }}>{children}</AdminSummaryContext>
 }
 
 /** A summary of its own for what is beneath, such as the gallery's, in place of what the server says. */
 export const AdminSummaryPreview = ({ summary, children }: { summary: AdminSummary; children: ReactNode }) =>
-  <AdminSummaryContext value={{ summary, refresh: ignore, note: ignore }}>{children}</AdminSummaryContext>
+  <AdminSummaryContext value={{ summary, refresh: ignore, reading: ignoring }}>{children}</AdminSummaryContext>
 
 /** The admin area's summary and the way to read it again. Empty outside the admin area. */
 export const useAdminSummary = (): Held => useContext(AdminSummaryContext)

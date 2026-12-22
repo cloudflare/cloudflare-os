@@ -79,7 +79,7 @@ it('is told the settings a part shows after a change, so that the rest of the ad
   expect(seen.at(-1)!.summary.settings?.siteName).toBe('Studio')
 })
 
-it('leaves out a read of the settings that was asked before a part told it newer ones', async () => {
+it('leaves out a read of the settings that started before a part told it newer ones', async () => {
   // The summary's own read answers only once the test says so.
   let answer!: (settings: AdminSettingsView) => void
   const admin = {
@@ -96,7 +96,40 @@ it('leaves out a read of the settings that was asked before a part told it newer
   root = createRoot(document.createElement('div'))
   await act(async () => root!.render(<AdminCapabilityProvider admin={admin}><AdminSummaryProvider><Probe /></AdminSummaryProvider></AdminCapabilityProvider>))
 
-  await act(async () => seen.at(-1)!.note({ settings: { siteName: 'Saved since' } as AdminSettingsView }))
+  await act(async () => seen.at(-1)!.reading('settings')({ siteName: 'Saved since' } as AdminSettingsView))
   await act(async () => answer({ siteName: 'Read before' } as AdminSettingsView))
   expect(seen.at(-1)!.summary.settings?.siteName).toBe('Saved since')
+})
+
+it('goes by the read that started later, whichever answers first', async () => {
+  const admin = {
+    getSettings: async () => ({ siteName: 'At first' }) as AdminSettingsView,
+    getUpdateStatus: async () => null,
+    listContentAccessRequests: async () => [],
+    listFeedbackReports: async () => ({ reports: [] }),
+  } as unknown as AdminCapability
+  const seen: ReturnType<typeof useAdminSummary>[] = []
+  const Probe = () => {
+    seen.push(useAdminSummary())
+    return null
+  }
+  root = createRoot(document.createElement('div'))
+  await act(async () => root!.render(<AdminCapabilityProvider admin={admin}><AdminSummaryProvider><Probe /></AdminSummaryProvider></AdminCapabilityProvider>))
+  const { reading } = seen.at(-1)!
+  const named = (siteName: string) => ({ siteName }) as AdminSettingsView
+
+  // One part's read after it saved, which is slow, and then another's after a later save.
+  const older = reading('settings')
+  const newer = reading('settings')
+  await act(async () => newer(named('Saved second')))
+  await act(async () => older(named('Saved first')))
+  expect(seen.at(-1)!.summary.settings?.siteName).toBe('Saved second')
+
+  // Answering in the order they started, each is taken in turn.
+  const first = reading('settings')
+  const second = reading('settings')
+  await act(async () => first(named('Third')))
+  expect(seen.at(-1)!.summary.settings?.siteName).toBe('Third')
+  await act(async () => second(named('Fourth')))
+  expect(seen.at(-1)!.summary.settings?.siteName).toBe('Fourth')
 })

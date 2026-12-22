@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { useUnsentWork } from '@/hooks/unsentWork'
 import { MAX_FEEDBACK_REPORT_TEXT_LENGTH, MAX_FEEDBACK_REPORT_THREAD_ENTRIES, type FeedbackReportEntry } from '@gadgets/workshop-shared/api'
@@ -35,16 +35,28 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  * made public by a slip, and what is chosen says who will read it. The admins' entries of each
  * kind are bounded apart, and it says when those of the chosen kind are full. What is written
  * and not sent can be kept by whoever outlasts it (`draft`), for it to start from when it is
- * shown again.
+ * shown again: with an entry that is still being sent it goes on as though it had sent it, and
+ * says so if that fails.
  */
 export const ReportComposer = ({ entries, onAdd, draft }: {
   /** The thread as last read. */
   entries: FeedbackReportEntry[]
   /** Writes the entry, and settles once the thread shows it. Resolves false where it was not tried. */
   onAdd: (text: string, visibility: Visibility) => Promise<boolean>
-  /** What was written here before and not sent, to start from, and where each change to it is kept. */
-  draft?: { initial?: { text: string; visibility: Visibility }; onChange: (draft: { text: string; visibility: Visibility }) => void }
+  /**
+   * What was written here before and not sent, to start from, with why it was not added where a
+   * send of it failed unseen (`initial`); an entry sent from here before this was shown that is
+   * still on its way, by what was sent and how that ends (`sending`); and where each change to
+   * what is written is kept.
+   */
+  draft?: {
+    initial?: { text: string; visibility: Visibility; problem?: string }
+    sending?: { text: string; settled: Promise<{ sent: boolean; problem?: string }> }
+    onChange: (draft: { text: string; visibility: Visibility }) => void
+  }
 }) => {
+  // The send this was shown during, if there was one: it is waited on as its own would be.
+  const [inherited] = useState(draft?.sending)
   const [visibility, setVisibility] = useState<Visibility>(draft?.initial?.visibility ?? 'admins')
   const [text, setText] = useState(draft?.initial?.text ?? '')
   // What is written now, for what was typed while an entry was sent to be told from it.
@@ -64,11 +76,29 @@ export const ReportComposer = ({ entries, onAdd, draft }: {
       shown.current = false
     }
   }, [])
-  const [sending, setSending] = useState(false)
+  const [sending, setSending] = useState(inherited !== undefined)
   // A draft, or a reply being sent, is not lost to a reload the page makes by itself.
   useUnsentWork(sending || text.trim() !== '')
-  const [problem, setProblem] = useState<string>()
+  const [problem, setProblem] = useState(draft?.initial?.problem === undefined ? undefined : `Couldn’t add to the thread: ${draft.initial.problem}`)
   const form = useRef<HTMLFormElement>(null)
+
+  // How the send it was shown during ended, as its own would: what was sent is cleared unless
+  // more was written over it, and why it was not sent is said, with what was written left.
+  const inheritedSettled = useEffectEvent((outcome: { sent: boolean; problem?: string }, sentText: string) => {
+    if (outcome.sent) write(written.current === sentText ? '' : written.current, 'admins')
+    else if (outcome.problem !== undefined) setProblem(`Couldn’t add to the thread: ${outcome.problem}`)
+    setSending(false)
+  })
+  useEffect(() => {
+    if (!inherited) return
+    let current = true
+    void inherited.settled.then((outcome) => {
+      if (current) inheritedSettled(outcome, inherited.text)
+    })
+    return () => {
+      current = false
+    }
+  }, [inherited])
 
   const kind = KINDS[visibility]
   const trimmed = text.trim()

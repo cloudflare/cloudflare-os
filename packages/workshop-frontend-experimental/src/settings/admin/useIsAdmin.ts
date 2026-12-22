@@ -8,11 +8,14 @@ const answers = new WeakMap<object, boolean>()
 /**
  * Whether the user is one of the deployment's admins, who are shown its settings too, or
  * undefined until the server has said. A new connection asks again, and until it has answered
- * what the last one said stands, so that nothing comes and goes over a reconnect.
+ * what the last one said stands, so that nothing comes and goes over a reconnect: what a
+ * connection said is kept here whoever asked it, as another asker may have had the answer first.
  */
 export const useIsAdmin = (): boolean | undefined => {
   const { api, reconnecting } = useApi()
-  const [last, setLast] = useState<boolean>()
+  const known = answers.get(api)
+  const [last, setLast] = useState(known)
+  if (known !== undefined && known !== last) setLast(known)
 
   useEffect(() => {
     // Over a lost connection it could only fail; the new connection's `api` asks.
@@ -31,5 +34,5 @@ export const useIsAdmin = (): boolean | undefined => {
     }
   }, [api, reconnecting])
 
-  return answers.get(api) ?? last
+  return known ?? last
 }
