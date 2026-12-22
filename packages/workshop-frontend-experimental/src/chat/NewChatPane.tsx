@@ -82,6 +82,8 @@ export type NewChatPaneProps = {
   format?: StartFormat & { onRemove: () => void }
   /** Starred workspaces and library items shown under the composer on the bare start page. */
   shortcuts?: ChatStartProps['shortcuts']
+  /** Optional custom launcher rendered under the composer in place of `shortcuts`. */
+  belowComposer?: ChatStartProps['belowComposer']
   /**
    * Starts the conversation with its first message and the files it carries, each as it is in
    * the workspace it starts in where it was uploaded there already, `formats` saying where the
@@ -128,7 +130,10 @@ export type NewChatPaneProps = {
  * is made for it as its composer is first pointed at or written in, so that its commands are
  * read by the time they are looked for, and never for a page that is only seen.
  */
-export const NewChatPane = ({ header, sendingHeader = header, headerEnd, greeting, workspaceHero, format, shortcuts, start, onStarted, startIn, listCommands, ensureWorkspace, madeWorkspaceId, initialText, draftKey, storageBytes }: NewChatPaneProps) => {
+export const NewChatPane = ({ header, sendingHeader = header, headerEnd, greeting, workspaceHero,   format,
+  shortcuts,
+  belowComposer,
+  start, onStarted, startIn, listCommands, ensureWorkspace, madeWorkspaceId, initialText, draftKey, storageBytes }: NewChatPaneProps) => {
   const model = useDefaultModel()
   // What the viewer is looking at in a gadget beside the page, which the first message can say
   // where it starts in that gadget's workspace.
@@ -254,7 +259,7 @@ export const NewChatPane = ({ header, sendingHeader = header, headerEnd, greetin
   if (greeting !== undefined && !pending) {
     return (
       <StartLayout header={header} headerEnd={headerEnd}>
-        <ChatStart ref={composer} greeting={greeting} workspaceHero={workspaceHero} notice={storage} onSend={send} initialDraft={unsent} draftKey={draftKey} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={composerFormat} viewing={viewing} uploads={uploads?.composer} problem={composerProblem} shortcuts={shortcuts} addActions={addActions} links={links?.draft} endSlot={modelPicker} autoFocus />
+        <ChatStart ref={composer} greeting={greeting} workspaceHero={workspaceHero} notice={storage} onSend={send} initialDraft={unsent} draftKey={draftKey} commands={commands} commandsLoading={commandsLoading} onCommandsWanted={onCommandsWanted} format={composerFormat} viewing={viewing} uploads={uploads?.composer} problem={composerProblem} shortcuts={shortcuts} belowComposer={belowComposer} addActions={addActions} links={links?.draft} endSlot={modelPicker} autoFocus />
         {startIn !== undefined && <AddConnection workspaceId={startIn} open={adding.open} start={adding.start} onOpenChange={changeAdding} to="this chat" onAdded={onAdded} />}
         {linkForm}
       </StartLayout>
