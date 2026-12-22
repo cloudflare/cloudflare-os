@@ -380,6 +380,8 @@ export const Sidebar = ({
         <WorkspaceFolderList
           key={collapsed ? 'folders-rail' : 'folders-list'}
           {...folderList}
+          pinned={pinned}
+          onReorderPinned={onReorderPinned}
           selectedWorkspaceId={selectedWorkspaceId}
           selectedChatId={selectedChatId}
           selectedAppId={selectedAppId}
