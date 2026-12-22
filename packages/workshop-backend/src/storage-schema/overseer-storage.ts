@@ -2120,6 +2120,9 @@ export type PendingTransfer = {
   keepPreviousOwner: boolean;
   /** When the workspace stops holding it: ADMIN_TRANSFER_LIFETIME_SECONDS after the approval. */
   expiresAt: Date;
+  /** When its request was claimed for approval (AdminContentRequest.resolvedAt), which orders
+   * approvals: one claimed earlier that reaches the workspace later does not replace it. */
+  approvedAt: Date;
 };
 
 /** What a user's User DO is still owed of a workspace (see `pendingUserUpdates`). */
