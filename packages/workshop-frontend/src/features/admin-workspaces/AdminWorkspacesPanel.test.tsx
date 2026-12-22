@@ -62,6 +62,8 @@ const transferRequest = (patch: Partial<AdminContentRequest> = {}): AdminContent
 })
 
 const fakeAdmin = (workspaces = [LAUNCH, STANDUP], requests: AdminContentRequest[] = []) => ({
+  // Whether the admin is a super admin, which the tab asks the capability itself.
+  getSettings: vi.fn<() => Promise<{ superAdmin: boolean }>>(async () => ({ superAdmin: true })),
   listWorkspaces: vi.fn<AdminApi['listWorkspaces']>(async () => ({ workspaces })),
   listContentAccessRequests: vi.fn<AdminApi['listContentAccessRequests']>(async () => requests),
   requestOwnershipTransfer: vi.fn<AdminApi['requestOwnershipTransfer']>(
@@ -129,6 +131,7 @@ describe('AdminWorkspacesPanel', () => {
   let root: Root
 
   const render = async (admin = fakeAdmin(), { userId = 'bob@example.test', superAdmin = true } = {}) => {
+    admin.getSettings.mockResolvedValue({ superAdmin })
     await act(async () => {
       root.render(
         <Held admin={admin as unknown as RpcStub<AdminApi>} userId={userId} superAdmin={superAdmin} />,
@@ -172,7 +175,8 @@ describe('AdminWorkspacesPanel', () => {
       [STANDUP.id, 'alice@example.test', true, 'Its owner moved teams', OWNER.id],
     ])
     expect(document.body.querySelector('[role="dialog"]')).toBeNull()
-    expect(admin.listWorkspaces).toHaveBeenCalledTimes(2)
+    // Each was asked for by id before anything was sent, and the list was read again after.
+    expect(admin.listWorkspaces.mock.calls.map(([query]) => query?.query)).toEqual([undefined, LAUNCH.id, STANDUP.id, undefined])
     expect(addToast).toHaveBeenLastCalledWith(expect.objectContaining({
       title: 'Transferred 2 workspaces', variant: 'success',
     }))
@@ -1121,6 +1125,38 @@ describe('AdminWorkspacesPanel', () => {
     await click(button('Refresh'))
     expect(container.textContent).not.toContain('Transferred to alice@example.test')
     expect(buttons('Transfer Launch tracker')).toHaveLength(1)
+  })
+
+  it('sends none of a batch once one of them is gone from the directory, with no request to say so', async () => {
+    const admin = fakeAdmin([LAUNCH, STANDUP])
+    await render(admin)
+    await click(checkbox('Select every workspace shown'))
+    await click(button('Transfer 2 selected'))
+    // Its owner deleted Standup notes meanwhile: only asking for it by id shows that.
+    admin.listWorkspaces.mockImplementation(async (query) =>
+      ({ workspaces: query?.query === STANDUP.id ? [] : [LAUNCH, STANDUP] }))
+    await ask('bob@example.test')
+
+    expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
+    expect(document.body.querySelector('[role="dialog"]')?.textContent)
+      .toContain('One of these workspaces can no longer be transferred')
+  })
+
+  it('asks the capability whether the admin is a super admin as the tab opens, whatever the page last read', async () => {
+    // The page's reading says not; the connection the tab opens on says they are.
+    const admin = fakeAdmin([LAUNCH])
+    let answer!: (view: { superAdmin: boolean }) => void
+    admin.getSettings.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    await act(async () => {
+      root.render(<Held admin={admin as unknown as RpcStub<AdminApi>} userId="bob@example.test" superAdmin={false} />)
+    })
+    // Nothing can be asked for until it has answered.
+    expect(buttons('Transfer Launch tracker')).toEqual([])
+
+    await act(async () => answer({ superAdmin: true }))
+    await click(button('Transfer Launch tracker'))
+    expect(document.body.querySelector('[role="dialog"]')?.textContent)
+      .toContain('You are a super admin, so this is approved as you ask for it.')
   })
 
   it('lets any admin deny a pending transfer', async () => {

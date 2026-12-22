@@ -38,6 +38,7 @@ const transferred: AdminContentRequest = {
 }
 
 const admin = {
+  getSettings: async () => ({ superAdmin: true }),
   listWorkspaces: async () => ({ workspaces: [LAUNCH] }),
   listContentAccessRequests: async () => [],
   requestOwnershipTransfer: async () => transferred,

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AdminContentRequest, AdminWorkspaceQuery, AdminWorkspaceRecord } from '@gadgets/workshop-shared/api'
 import {
-  completedElsewhere, findWorkspace, ownedElsewhere, handoffLink, ineligibleOf, movedTo, NO_TRANSFER_OUTCOMES, requestsOf, resultOf, retireMoved, sameOwner, transferDecided,
+  completedElsewhere, findWorkspace, retireReturned, handoffLink, ineligibleOf, movedTo, NO_TRANSFER_OUTCOMES, requestsOf, resultOf, retireMoved, sameOwner, transferDecided,
   transferOutcomeText, workspaceQuery,
 } from './transferRequests'
 
@@ -90,13 +90,13 @@ describe('the guard on a workspace that changed hands', () => {
   it('is set by an approval that completed, and counts every decision as settled', () => {
     const after = transferDecided(NO_TRANSFER_OUTCOMES, approved)
     expect(after).toMatchObject({ settled: 1, moved: { [LAUNCH.id]: { from: OWNER.id, to: 'alice@example.test' } } })
-    expect(movedTo(after.moved, LAUNCH, [approved])).toBe('alice@example.test')
+    expect(movedTo(after.moved, LAUNCH)).toBe('alice@example.test')
     expect(transferDecided(NO_TRANSFER_OUTCOMES)).toMatchObject({ settled: 1, moved: {} })
     expect(transferDecided(NO_TRANSFER_OUTCOMES, held('alice@example.test'))).toMatchObject({ settled: 1, moved: {} })
   })
 
   it('takes the owner it left from the caller where the directory has their whole id', () => {
-    expect(transferDecided(NO_TRANSFER_OUTCOMES, approved, 'whole-id').moved[LAUNCH.id]).toEqual({ from: 'whole-id', to: 'alice@example.test' })
+    expect(transferDecided(NO_TRANSFER_OUTCOMES, approved, 'whole-id').moved[LAUNCH.id]).toMatchObject({ from: 'whole-id', to: 'alice@example.test' })
   })
 
   it('goes once the directory lists the workspace under another owner, and stays while it does not', () => {
@@ -105,33 +105,27 @@ describe('the guard on a workspace that changed hands', () => {
     const caughtUp = retireMoved(guarded, [workspace(LAUNCH.id, { owner: { id: 'alice@example.test', name: 'Alice' } })])
     expect(caughtUp.moved).toEqual({})
     // Given back to its first owner later, it is not held as if the directory lagged.
-    expect(movedTo(caughtUp.moved, LAUNCH, [])).toBeUndefined()
+    expect(movedTo(caughtUp.moved, LAUNCH)).toBeUndefined()
   })
 })
 
 describe('a guard the directory has outlived', () => {
   const away = request({ state: 'approved', resolvedAt: new Date('2026-10-21T09:00:00Z'), transfer: { newOwner: 'bob@example.test', keepPreviousOwner: true, completed: true } })
   const guarded = transferDecided(NO_TRANSFER_OUTCOMES, away)
+  const back = (resolvedAt: string) =>
+    request({ id: 'back', state: 'approved', workspaceOwner: 'bob@example.test', resolvedAt: new Date(resolvedAt), transfer: { newOwner: OWNER.id, keepPreviousOwner: true, completed: true } })
 
-  it('goes once a later transfer the server carried out gave the workspace back to the owner listed', () => {
-    const back = request({ id: 'back', state: 'approved', workspaceOwner: 'bob@example.test', resolvedAt: new Date('2026-10-21T10:00:00Z'), transfer: { newOwner: OWNER.id, keepPreviousOwner: true, completed: true } })
-    expect(movedTo(guarded.moved, LAUNCH, [away])).toBe('bob@example.test')
-    expect(movedTo(guarded.moved, LAUNCH, [away, back])).toBeUndefined()
+  it('is taken out once a transfer carried out after it gave the workspace back to the owner listed', () => {
+    expect(retireReturned(guarded, [LAUNCH], [away])).toBe(guarded)
+    const retired = retireReturned(guarded, [LAUNCH], [away, back('2026-10-21T10:00:00Z')])
+    expect(retired.moved).toEqual({})
+    // For good: it is not back in force once the deployment forgets those requests.
+    expect(movedTo(retired.moved, LAUNCH)).toBeUndefined()
   })
 
-  it('stays while the latest one carried out took it from them, whatever is held since', () => {
-    expect(movedTo(guarded.moved, LAUNCH, [away, held(OWNER.id, { workspaceOwner: 'bob@example.test', resolvedAt: new Date('2026-10-21T10:00:00Z') })])).toBe('bob@example.test')
-  })
-})
-
-describe('ownedElsewhere', () => {
-  it('guards one the directory has under another owner, or not at all, and none it has as shown', () => {
-    const other = workspace('ws-other')
-    const gone = workspace('ws-gone')
-    expect(ownedElsewhere([LAUNCH, other, gone], [LAUNCH, workspace(other.id, { owner: { id: 'bob@example.test', name: 'Bob' } }), undefined])).toEqual({
-      [other.id]: { from: OWNER.id, to: 'bob@example.test' },
-      [gone.id]: { from: OWNER.id, to: 'someone else' },
-    })
+  it('stays while what gave it to the owner listed was carried out before it, or is only held', () => {
+    expect(retireReturned(guarded, [LAUNCH], [away, back('2026-10-21T08:00:00Z')])).toBe(guarded)
+    expect(retireReturned(guarded, [LAUNCH], [away, held(OWNER.id, { workspaceOwner: 'bob@example.test', resolvedAt: new Date('2026-10-21T10:00:00Z') })])).toBe(guarded)
   })
 })
 
@@ -176,7 +170,7 @@ describe('completedElsewhere', () => {
     request({ id: `done-${newOwner}`, state: 'approved', transfer: { newOwner, keepPreviousOwner: true, completed: true }, ...patch })
 
   it('guards a workspace a completed transfer took from the owner shown, and no other', () => {
-    expect(completedElsewhere([LAUNCH, workspace('ws-other')], [done('erin@example.test')])).toEqual({ [LAUNCH.id]: { from: OWNER.id, to: 'erin@example.test' } })
+    expect(completedElsewhere([LAUNCH, workspace('ws-other')], [done('erin@example.test')])).toMatchObject({ [LAUNCH.id]: { from: OWNER.id, to: 'erin@example.test' } })
     expect(completedElsewhere([LAUNCH], [held('erin@example.test'), request()])).toEqual({})
   })
 
@@ -194,7 +188,16 @@ describe('completedElsewhere', () => {
     expect(completedElsewhere([LAUNCH], [
       done('erin@example.test', { resolvedAt: new Date('2026-10-21T09:00:00Z') }),
       held('dave@example.test', { workspaceOwner: 'erin@example.test', resolvedAt: new Date('2026-10-21T10:00:00Z') }),
-    ])).toEqual({ [LAUNCH.id]: { from: OWNER.id, to: 'erin@example.test' } })
+    ])).toMatchObject({ [LAUNCH.id]: { from: OWNER.id, to: 'erin@example.test' } })
+  })
+
+  it('still guards one a later approval, whose answer never came, was to give to someone else', () => {
+    // Away at approval, then approved on to a third, unheard: whichever of the two has it, the
+    // owner shown does not.
+    expect(completedElsewhere([LAUNCH], [
+      done('erin@example.test', { resolvedAt: new Date('2026-10-21T09:00:00Z') }),
+      request({ id: 'lost', state: 'failed', workspaceOwner: 'erin@example.test', resolvedAt: new Date('2026-10-21T10:00:00Z'), transfer: { newOwner: 'dave@example.test', keepPreviousOwner: true } }),
+    ])).toMatchObject({ [LAUNCH.id]: { from: OWNER.id, to: 'erin@example.test' } })
   })
 
   it('does not guard one a later approval may have moved on unheard', () => {
@@ -231,7 +234,7 @@ describe('ineligibleOf', () => {
 
   it('finds one a request came to wait on, or that changed hands here', () => {
     expect([...ineligibleOf(asking, [request()], {}, listedAsIs)]).toEqual([LAUNCH.id])
-    expect([...ineligibleOf(asking, [], { [STANDUP.id]: { from: OWNER.id, to: 'alice@example.test' } }, listedAsIs)]).toEqual([STANDUP.id])
+    expect([...ineligibleOf(asking, [], { [STANDUP.id]: { from: OWNER.id, to: 'alice@example.test', at: 0 } }, listedAsIs)]).toEqual([STANDUP.id])
   })
 
   it('finds one the directory now has under another owner, or not at all, and none it has not answered for', () => {

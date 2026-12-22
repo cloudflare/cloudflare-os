@@ -43,6 +43,9 @@ export type RequestsUnderWay = {
   unconfirmed?: AdminContentRequest
 }
 
+/** When a request was approved, or made, where it has not been: what orders a workspace's approvals. */
+export const decidedAt = (request: AdminContentRequest) => (request.resolvedAt ?? request.requestedAt).getTime()
+
 /** What is under way for `workspace`, as `requests`, every request the deployment still keeps, say. */
 export const requestsOf = (workspace: AdminWorkspaceRecord, requests: readonly AdminContentRequest[]): RequestsUnderWay => {
   const made = requests.filter((request) => request.workspaceId === workspace.id)
@@ -51,7 +54,6 @@ export const requestsOf = (workspace: AdminWorkspaceRecord, requests: readonly A
   // The latest approval the workspace answered is the one it acted on, unless a later one failed
   // without its answer being known. Latest by when it was approved: a request made earlier can
   // reach the server, and be approved, after one made later.
-  const decidedAt = (request: AdminContentRequest) => (request.resolvedAt ?? request.requestedAt).getTime()
   const decided = made
     .filter((request) => request.transfer !== undefined &&
       (request.state === 'failed' || (request.state === 'approved' && request.transfer.completed !== undefined)))
@@ -86,9 +88,10 @@ export type TransferOutcomes = {
   /**
    * The workspaces the server confirmed as transferred, by id, with the owner each was taken
    * from: one is held out of another transfer for as long as the directory still lists it under
-   * that owner.
+   * that owner. `at` is when the transfer that took it was approved, or was last known of: only
+   * a transfer carried out after it can show the directory right to list that owner again.
    */
-  moved: Record<string, { from: string; to: string }>
+  moved: Record<string, { from: string; to: string; at: number }>
   /** How many workspaces the transfers being asked for now cover, or 0: no others are asked for until they end. */
   inFlight: number
   /** How many transfers and decisions have settled, for the parts that list them to load again. */
@@ -109,7 +112,7 @@ export const NO_TRANSFER_OUTCOMES: TransferOutcomes = { results: null, moved: {}
 export const transferDecided = (held: TransferOutcomes, approved?: AdminContentRequest, from = approved?.workspaceOwner): TransferOutcomes => {
   const settled = { ...held, settled: held.settled + 1 }
   if (!approved?.transfer?.completed || from === undefined) return settled
-  return { ...settled, moved: { ...held.moved, [approved.workspaceId]: { from, to: approved.transfer.newOwner } } }
+  return { ...settled, moved: { ...held.moved, [approved.workspaceId]: { from, to: approved.transfer.newOwner, at: decidedAt(approved) } } }
 }
 
 /**
@@ -125,31 +128,30 @@ export const retireMoved = (held: TransferOutcomes, rows: readonly AdminWorkspac
   return { ...held, moved }
 }
 
-/**
- * Who `workspace` was confirmed as transferred to, while the directory still lists it under the
- * owner it left. Not once the latest transfer of it the server carried out, as `requests` say,
- * gave it to the owner listed: it has come back to them, and the directory is right.
- */
-export const movedTo = (moved: TransferOutcomes['moved'], workspace: AdminWorkspaceRecord, requests: readonly AdminContentRequest[]) => {
+/** Who `workspace` was confirmed as transferred to, while the directory still lists it under the owner it left. */
+export const movedTo = (moved: TransferOutcomes['moved'], workspace: AdminWorkspaceRecord) => {
   const guard = moved[workspace.id]
-  if (!guard || !sameOwner(guard.from, workspace.owner.id)) return undefined
-  const at = (request: AdminContentRequest) => (request.resolvedAt ?? request.requestedAt).getTime()
-  const last = requests
-    .filter((request) => request.workspaceId === workspace.id && request.state === 'approved' && request.transfer?.completed === true)
-    .toSorted((a, b) => at(b) - at(a))[0]
-  return last?.transfer && sameOwner(last.transfer.newOwner, workspace.owner.id) ? undefined : guard.to
+  return guard && sameOwner(guard.from, workspace.owner.id) ? guard.to : undefined
 }
 
 /**
- * The guards for those of `chosen` the directory, asked for each by id (`found`, in their order),
- * no longer has under the owner the dialog shows: one a transfer held for its new owner has
- * given them since, which no request says.
+ * `held` without the guard on each of `rows` that a transfer the server carried out after the
+ * guard's own, as `requests` say, gave back to the owner the directory lists it under: it has
+ * come back to them, and the directory is right. Taken out for good, so that it does not come
+ * back into force once the deployment forgets those requests.
  */
-export const ownedElsewhere = (chosen: readonly AdminWorkspaceRecord[], found: readonly (AdminWorkspaceRecord | undefined)[]): TransferOutcomes['moved'] =>
-  Object.fromEntries(chosen.flatMap((workspace, index) => {
-    const now = found[index]
-    return now?.owner.id === workspace.owner.id ? [] : [[workspace.id, { from: workspace.owner.id, to: now?.owner.id ?? 'someone else' }]]
-  }))
+export const retireReturned = (held: TransferOutcomes, rows: readonly AdminWorkspaceRecord[], requests: readonly AdminContentRequest[]): TransferOutcomes => {
+  const returned = rows.filter((row) => {
+    const guard = held.moved[row.id]
+    return guard && sameOwner(guard.from, row.owner.id) && requests.some((request) =>
+      request.workspaceId === row.id && request.state === 'approved' && request.transfer?.completed === true &&
+      decidedAt(request) > guard.at && sameOwner(request.transfer.newOwner, row.owner.id))
+  })
+  if (returned.length === 0) return held
+  const moved = { ...held.moved }
+  for (const row of returned) delete moved[row.id]
+  return { ...held, moved }
+}
 
 /** What an approved transfer the workspace answered came to, with the way to finish one it holds. */
 export const transferOutcomeText = (request: AdminContentRequest, origin: string): string | undefined => {
@@ -193,27 +195,30 @@ export const findWorkspace = async (list: (query: AdminWorkspaceQuery) => Promis
 }
 
 /**
- * The guards for those of `chosen` that a transfer the server has carried out, as `latest` says,
- * took from the owner the dialog shows, which the directory may not list yet: by id, as
- * `TransferOutcomes.moved` keeps them. The latest transfer the workspace answered is what counts.
- * A completed one leaves the workspace its new owner's. A held one says nothing of whether it
- * has been opened, so the workspace is then either side's: the owner shown may still have it
- * where they are the one it is held from or for, and has left it where they are neither.
+ * The guards for those of `chosen` that the transfers `latest` knows of took from the owner the
+ * dialog shows, which the directory may not list yet: by id, as `TransferOutcomes.moved` keeps
+ * them. They are read from the latest back. A completed one leaves the workspace its new
+ * owner's. A held one says nothing of whether it has been opened, so the workspace is then either
+ * side's. One whose answer never came may or may not have been carried out: it settles the matter
+ * only where it would have given the workspace to the owner shown, who then may have it; where
+ * it was to someone else, what came before it still says whether they had left.
  */
 export const completedElsewhere = (chosen: readonly AdminWorkspaceRecord[], latest: readonly AdminContentRequest[]): TransferOutcomes['moved'] =>
   Object.fromEntries(chosen.flatMap((workspace) => {
-    const at = (request: AdminContentRequest) => (request.resolvedAt ?? request.requestedAt).getTime()
-    // One approved since whose answer never came may have moved it on unheard, to the owner
-    // shown among others: nothing can then be told from the approvals before it.
-    const last = latest
+    const shown = workspace.owner.id
+    const known = latest
       .filter((request) => request.workspaceId === workspace.id && request.transfer !== undefined &&
         (request.state === 'failed' || (request.state === 'approved' && request.transfer.completed !== undefined)))
-      .toSorted((a, b) => at(b) - at(a))[0]
-    if (!last?.transfer || last.state === 'failed') return []
-    const shown = workspace.owner.id
-    const mayOwn = sameOwner(last.transfer.newOwner, shown) || (!last.transfer.completed && sameOwner(last.workspaceOwner, shown))
-    // Whose it is known to be at least: its new owner's, or whoever a held one is taken from.
-    return mayOwn ? [] : [[workspace.id, { from: shown, to: last.transfer.completed ? last.transfer.newOwner : last.workspaceOwner }]]
+      .toSorted((a, b) => decidedAt(b) - decidedAt(a))
+    for (const request of known) {
+      const { newOwner, completed } = request.transfer!
+      if (sameOwner(newOwner, shown)) return []
+      if (request.state === 'failed') continue
+      if (!completed && sameOwner(request.workspaceOwner, shown)) return []
+      // Whose it is known to be at least: its new owner's, or whoever a held one is taken from.
+      return [[workspace.id, { from: shown, to: completed ? newOwner : request.workspaceOwner, at: decidedAt(request) }]]
+    }
+    return []
   }))
 
 /**
@@ -228,6 +233,6 @@ export const ineligibleOf = (
   rowOf: (workspace: AdminWorkspaceRecord) => AdminWorkspaceRecord | null | undefined,
 ): ReadonlySet<string> => new Set(asking.filter((workspace) => {
   const row = rowOf(workspace)
-  return requestsOf(workspace, requests).waiting !== undefined || movedTo(moved, workspace, requests) !== undefined ||
+  return requestsOf(workspace, requests).waiting !== undefined || movedTo(moved, workspace) !== undefined ||
     (row !== undefined && row?.owner.id !== workspace.owner.id)
 }).map((workspace) => workspace.id))

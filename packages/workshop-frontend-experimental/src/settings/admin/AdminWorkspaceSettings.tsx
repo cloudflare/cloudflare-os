@@ -22,7 +22,7 @@ import { useAdminSettings } from './useAdminSettings'
 import { TransferDialog, type TransferAsked } from './workspaces/TransferDialog'
 import { useTransferOutcomes } from './workspaces/TransferOutcomesContext'
 import {
-  completedElsewhere, findWorkspace, handoffLink, ineligibleOf, movedTo, ownedElsewhere, requestsOf, resultOf, retireMoved, sameOwner, transferDecided, workspaceQuery,
+  completedElsewhere, decidedAt, findWorkspace, handoffLink, ineligibleOf, movedTo, requestsOf, resultOf, retireMoved, retireReturned, sameOwner, transferDecided, workspaceQuery,
   type TransferOutcomes, type TransferResult, type WorkspaceFilter,
 } from './workspaces/transferRequests'
 
@@ -58,10 +58,12 @@ type WorkspacePartsProps = {
 }
 
 const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: WorkspacePartsProps) => {
-  // Whether the admin is a super admin, with the capability that said so: a new connection's is
-  // asked again, as the server approves a transfer by the role it has for them now, and nothing
-  // is asked for until it has answered.
-  const [role, setRole] = useState(() => ({ of: admin, superAdmin: firstSuperAdmin }))
+  // Whether the admin is a super admin, with the capability that said so. Each capability is
+  // asked, the first included, as what the settings last read may be an earlier connection's:
+  // the server approves a transfer by the role it has for them now, and nothing is asked for
+  // until it has answered.
+  const [role, setRole] = useState<{ of: AdminCapability | undefined; superAdmin: boolean | undefined }>(
+    () => ({ of: undefined, superAdmin: firstSuperAdmin }))
   const [roleFailed, setRoleFailed] = useState(false)
   const roleKnown = role.of === admin
   const superAdmin = role.superAdmin
@@ -203,6 +205,12 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
     // Asked again with the lists, which is what the dialog's Try again reads again.
   }, [admin, connected, loads])
 
+  // Once both lists have answered, a guard on a workspace a later transfer gave back to the
+  // owner listed is taken out for good.
+  useEffect(() => {
+    if (requestsReady && listed && workspaces) setOutcomes((held) => retireReturned(held, workspaces, requests))
+  }, [requestsReady, listed, workspaces, requests, setOutcomes])
+
   // A card that held the focus has gone: the list takes it, rather than the page.
   useEffect(() => {
     if (refocus.current === undefined || listing.current === refocus.current) return
@@ -242,13 +250,14 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
   const ready = connected && roleKnown && requestsReady && listed && inFlight === 0
   // A workspace with a request waiting can't be put in a transfer; one held for a new owner can.
   const blocked = (workspace: AdminWorkspaceRecord) => !ready ||
-    requestsOf(workspace, requests).waiting !== undefined || movedTo(moved, workspace, requests) !== undefined
+    requestsOf(workspace, requests).waiting !== undefined || movedTo(moved, workspace) !== undefined
   const selectable = shown.filter((workspace) => !blocked(workspace))
   const selected = selectable.filter((workspace) => selectedIds.has(workspace.id))
   const pending = requests.filter((request) => request.transfer !== undefined && request.state === 'pending')
-  // `workspace` as the directory has it now: its row in the listing, or what asking for it by
-  // id found where the listing leaves it out; null where it has none, undefined until it answers.
-  const rowOf = ({ id }: AdminWorkspaceRecord) => shown.find((row) => row.id === id) ?? lookedUp[id]
+  // `workspace` as the directory has it now: what asking for it by id found, which is newer
+  // than the listing, or its row in the listing; null where it has none, undefined until it
+  // answers.
+  const rowOf = ({ id }: AdminWorkspaceRecord) => (lookedUp[id] !== undefined ? lookedUp[id] : shown.find((row) => row.id === id))
 
   const toggle = (id: string, checked: boolean) => {
     setHint(false)
@@ -302,16 +311,13 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
     // A transfer the server has carried out since takes a workspace from the owner the dialog
     // shows, which the directory may not list yet: none of the batch is sent, and the dialog
     // says which can no longer be transferred.
-    let left = completedElsewhere(chosen, latest)
-    // One held for a new owner may have been opened by them since, which makes it theirs with
-    // no request saying so: each such is asked for by id, and none is sent if its owner changed.
-    const heldOnes = chosen.filter((workspace) => {
-      const { held, unconfirmed } = requestsOf(workspace, latest)
-      return held !== undefined || unconfirmed !== undefined
-    })
+    const left = completedElsewhere(chosen, latest)
+    // Each is asked for by id too: one deleted, or taken by a new owner it was held for, since
+    // the dialog opened is in no request. None of the batch is sent where the directory no
+    // longer has one under the owner shown: the dialog then says which, to be chosen again.
+    let found: (AdminWorkspaceRecord | undefined)[]
     try {
-      const found = await Promise.all(heldOnes.map(({ id }) => findWorkspace((query) => admin.listWorkspaces(query), id)))
-      left = { ...left, ...ownedElsewhere(heldOnes, found) }
+      found = await Promise.all(chosen.map(({ id }) => findWorkspace((query) => admin.listWorkspaces(query), id)))
     } catch {
       // Not known, so nothing is sent: the dialog is the admin's to ask from again.
       if (listing.current === current) setChanged(true)
@@ -321,19 +327,26 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
       setChanged(true)
       return undefined
     }
+    const elsewhere = chosen.flatMap((workspace, index): [string, AdminWorkspaceRecord | null][] =>
+      found[index]?.owner.id === workspace.owner.id ? [] : [[workspace.id, found[index] ?? null]])
+    if (elsewhere.length > 0) {
+      setRequests(latest)
+      setLookedUp((held) => ({ ...held, ...Object.fromEntries(elsewhere) }))
+      return undefined
+    }
     if (Object.keys(left).length > 0) {
       setRequests(latest)
       setOutcomes((held) => ({ ...held, moved: { ...held.moved, ...left } }))
       return undefined
     }
     setChanged(false)
-    const came: (TransferResult & { owned: boolean })[] = []
+    const came: (TransferResult & { owned: boolean; at?: number })[] = []
     setOutcomes((held) => ({ ...held, inFlight: chosen.length }))
     for (const workspace of chosen) {
       try {
         // Naming the owner the dialog showed: one that changed hands meanwhile is refused.
         const request = await admin.requestOwnershipTransfer(workspace.id, newOwner, keepPreviousOwner, reason, workspace.owner.id)
-        came.push(resultOf(workspace, request, window.location.origin))
+        came.push({ ...resultOf(workspace, request, window.location.origin), at: decidedAt(request) })
       } catch (error) {
         const code = getAdminGrantErrorCode(error) ?? getAdminAccessErrorCode(error)
         if (code === ADMIN_GRANT_ERROR_CODES.newOwnerNotFound && came.length === 0) {
@@ -365,7 +378,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
       settled: held.settled + 1,
       moved: {
         ...held.moved,
-        ...Object.fromEntries(came.filter((result) => result.owned).map(({ workspace }) => [workspace.id, { from: workspace.owner.id, to: newOwner }])),
+        ...Object.fromEntries(came.filter((result) => result.owned).map(({ workspace, at = Date.now() }) => [workspace.id, { from: workspace.owner.id, to: newOwner, at }])),
       },
     }))
     return undefined
@@ -535,7 +548,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
               <ListGroup label="Workspaces">
                 {shown.map((workspace) => {
                   const { waiting, held, unconfirmed } = requestsOf(workspace, requests)
-                  const gone = movedTo(moved, workspace, requests)
+                  const gone = movedTo(moved, workspace)
                   const unavailable = blocked(workspace)
                   const title = workspace.title || 'Untitled'
                   return (
