@@ -7332,8 +7332,9 @@ export interface Overseer extends RpcTarget {
 
   /**
    * Retry the agent on the given chat. This starts the agent without adding a new user message.
-   * The agent will re-process the existing chat history using the specified model. Calls to the
-   * agent held at the end of that history (an "agentCallback" message's `held`) are handed to it.
+   * The agent will re-process the existing chat history using the specified model. The calls to
+   * the agent held nearest the end of that history (an "agentCallback" message's `held`) are
+   * handed to it.
    *
    * Throws if an agent is already running on the chat.
    */
@@ -8493,10 +8494,11 @@ export type AiChatMessageBody = {
   /**
    * Set on a call made before an admin put the workspace back to an earlier time (see
    * AdminApi.writeWorkspace()), which came back with what was restored though the agent may have
-   * handled it since. It is shown in the chat and kept from the agent, which is given neither the
-   * call nor its arguments, and it activates no agent. The "workspace_restored" error that
-   * follows it offers a Retry: `retryAgent()` then hands the agent the held calls that end the
-   * log, and clears this. A turn started any other way leaves them held.
+   * handled it since: one that was still waiting, or one whose turn was under way. It is shown
+   * in the chat and kept from the agent, which is given neither the call nor its arguments, and
+   * it activates no agent. The "workspace_restored" error that follows it offers a Retry:
+   * `retryAgent()` then hands the agent the held calls nearest the end of the log, and clears
+   * this. Once a prompt or a delivered call has started a turn after them, they stay held.
    */
   held?: true;
 } | {

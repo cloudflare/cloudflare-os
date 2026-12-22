@@ -509,6 +509,51 @@ describe("decision handoff using the existing execution row", () => {
     expect(requests()).toBe(inferences);
   });
 
+  // A call that started the turn came back with it, already in the chat: no turn a later call
+  // starts is given it, and a member's Retry runs the turn again with it.
+  it.each([["the next call's turn is not given", false], ["a Retry is given", true]] as const)(
+      "holds the calls that started a turn stopped for a rollback, which %s", async (_name, retried) => {
+    const s = await scenario(null), gadget = {type: "gadget", id: USER.id, name: "Resume"} as const;
+    const callback = (impl: Impl, methodName: string) => {
+      const sequence = impl.nextChatSequence(CHAT);
+      impl.storage.agentCallbackArgs.put({chatId: CHAT, sequence, args: []});
+      impl.storage.chats.put({chatId: CHAT, sequence, timestamp: impl.getChatTimestamp(),
+        author: gadget, type: "agentCallback", methodName, argsSummary: "",
+        bindingName: `${methodName}_ARGS`});
+    };
+    await s.visit(async impl => {
+      // The call started a turn, which asked for a connection and was waiting when restored.
+      callback(impl, "sendInvoice");
+      request(impl, "connection");
+      impl.storage.activeAgents.put({chatId: CHAT, modelId: MODEL.profile.id,
+        initiatorUserId: s.user.id.toString(), initiator: gadget, callbackInitiated: true,
+        startedAt: impl.streamGeneration - 60_000});
+      vi.spyOn(impl, "rolledBackAt").mockResolvedValue(impl.streamGeneration - 30_000);
+      decide(impl, "connection"); impl.resumeAgentAfterDecision(CHAT);
+      await impl.waitForAllAgentsToComplete();
+      const log = [...impl.storage.chats.list()];
+      expect(log.at(-1)).toMatchObject({type: "error", code: "workspace_restored",
+        message: expect.stringContaining("Retry to have it handle its call(s) again")});
+      expect(log.find(m => m.type === "agentCallback")).toMatchObject({methodName: "sendInvoice", held: true});
+
+      inference();
+      const bodies = modelRequestBodies();
+      if (retried) {
+        using client = await decisionClient(impl);
+        await client.retryAgent(CHAT, MODEL.profile.id);
+      } else {
+        callback(impl, "refresh");
+        impl.storage.chatMeta.put({...impl.storage.chatMeta.get(CHAT)!, activeAgent: MODEL.profile});
+        impl.startAgent(CHAT, MODEL, gadget, s.user.id.toString(), true);
+      }
+      await impl.waitForAllAgentsToComplete();
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0].includes("sendInvoice")).toBe(retried);
+      expect(bodies[0].includes("refresh")).toBe(!retried);
+      expect([...impl.storage.chats.list()].some(m => m.type === "agentCallback" && m.held)).toBe(!retried);
+    });
+  });
+
   it("does not ask whether the workspace was rolled back for a turn that began in this instance", async () => {
     const s = await scenario(), requests = inference();
     await s.visit(async impl => {

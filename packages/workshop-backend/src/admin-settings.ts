@@ -2050,6 +2050,28 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
       });
       throw error;
     }
+    if (adminWriteNeedsSuperAdmin(action)) await this.#wakeRestored(id);
+  }
+
+  // Starts a workspace whose rollback has just been taken. The restore is made by its next
+  // start, which also writes its gadgets' addresses again, and nothing else need bring that
+  // about: an address with no entry never reaches the workspace. A call that reaches the
+  // instance being restarted fails with it, so it is made again. Best-effort: the rollback is
+  // made either way, and whatever next reaches the workspace starts it.
+  async #wakeRestored(id: DurableObjectId): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.overseers.get(id).wake();
+      } catch (error) {
+        if (attempt === 3) {
+          logger.warn("failed to start a workspace after its rollback", {
+            event: "admin.write.wake.failed", error,
+          });
+          return;
+        }
+        await scheduler.wait(250);
+      }
+    }
   }
 
   // --- Content access without the owner ---

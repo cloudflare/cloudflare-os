@@ -956,7 +956,9 @@ restore:
   that does not come back opens nothing, as any entry left behind does. A deletion from
   before the workspace remembered them is on no list, so the first instance after a restore
   also writes every gadget's entry again as it starts, through the list of those to write
-  (`unpublishedUrlIds`).
+  (`unpublishedUrlIds`). An address with no entry never reaches the workspace to start it, so
+  the Admin API starts it once the rollback is taken (`OverseerDurableObject.wake()`), again
+  if the call reaches the instance being restarted.
 - **It leaves no hook firing that it turns off.** A hook turned on since `to` is off, or gone, in
   what is restored, while its service would go on firing it and counting it against its quotas
   (a recurring task keeps its schedule), with nothing left in the workspace to turn it off by.
@@ -1053,7 +1055,9 @@ everything else since `to`.
   it began (`ActiveAgentRecord.startedAt`), and before one is resumed the workspace asks when
   it was last rolled back (`restoredUpTo()`, beside the model lookup the resume makes anyway):
   a turn that began before then is ended instead, with an error its chat shows (code
-  `workspace_restored`), and a member's retry runs it again. A turn that waited on a decision
+  `workspace_restored`), and a member's retry runs it again. Where calls to the agent started
+  it, they are held as below (`holdAgentCalls()`), so that no turn a later call starts is
+  given them, and that retry hands them back. A turn that waited on a decision
   at `to` ends the same way when the decision is made: making it does not make the turn newer.
   A turn that began since the instance started came back with no rollback, and the account is
   not asked. While the owner's account cannot say, no older turn is resumed.
@@ -1068,8 +1072,9 @@ everything else since `to`.
   a decision when one is put in its chat still waits, and goes on when the decision is made
   (`isDecisionBoundary()`). A call made since starts the agent as ever, for itself alone:
   where both wait, those made since are delivered first, under the model of whoever made
-  them, and the others are held once that turn ends. Held calls that a turn has since
-  followed stay held.
+  them, and the others are held once that turn ends. A Retry hands over the held calls
+  nearest the end of the log; once a prompt or a delivered call has started a turn after
+  them, they stay held.
 - **What the owner's account lists of the workspace** (its title, outputs, hooks, what needs
   attention, unpublished changes and last activity) keeps its newer value until that part next
   changes: the owner is sent the whole listing once, the first time they open the workspace, and
@@ -1109,7 +1114,8 @@ everything else since `to`.
   something allocated under this one: it stops restoring once this build runs again. A
   gadget's worker is loaded under a key that names the workspace's instance, which a rollback
   replaces, so no worker loaded for a revision that is gone answers for one that takes its
-  number.
+  number. Its logs name that instance too (`GadgetTailLoopbackProps.instance`), and no other
+  instance takes them: they arrive after the worker has run, and name their chat by an id.
 - **A fetcher made before it is refused.** A gatekeeper may keep the fetcher it is given for
   its requests (`ApprovalQueue.getFetcher()`), and the workspace decides each request by its
   fetch policy as it stands. A rollback puts that back too: a workspace restored to before it
@@ -1979,20 +1985,23 @@ Writes add these, in the same directory:
   instance after a rollback keeping when it started and writing its gadgets' addresses again;
   `durable-decision-resume.test.ts`, a turn stopped rather than resumed when it began before
   the workspace was rolled back, whenever its decision is made, a Retry that hands the agent
-  the held calls that end the log, which no turn is given before, and a turn that goes on
-  when its decision is made after held calls were put under it; `agent-calls.test.ts`, a call
+  the held calls nearest the end of the log, which no turn is given before, a turn that goes
+  on when its decision is made after held calls were put under it, and the calls that started
+  a stopped turn held with it; `agent-calls.test.ts`, a call
   to an agent made before a rollback that is held and starts no turn, alone or beside one
   made since, which runs under its own initiator's model; `fetch-authorization.test.ts`, an
   approved fetch that a held call does not end, and a fetcher minted before a rollback that is
   refused, through `FetchLoopback.fetch()` too, but for a trusted host;
   `overseer-hooks.test.ts`, an initiator
-  refused a hook that has taken its hook's id; `handle-identity.test.ts`, the identity an id is
+  refused a hook that has taken its hook's id; `handle-identity.test.ts`, a gadget's logs
+  dropped by any instance but the one that loaded its worker, the identity an id is
   given, the handles to a gadget, a connection and an agent that are refused once the id is
   given out again, a handle with no identity that reaches only what has none, and a binding
   that opens only on what it was made for; and `worktree-replica.test.ts` the same of a replica
   handle.
 - `admin-api-impl.test.ts` also covers `AdminApiImpl.writeWorkspace()`: the checks before anything
-  is touched, what the workspace is handed, and a missing workspace dropped from the directory.
+  is touched, what the workspace is handed, a missing workspace dropped from the directory, and
+  the workspace started once a rollback is taken.
 - `admin-audit.test.ts` also covers write records in the log's listing, filters and statistics,
   and the rebuild of a table that knows no write records, which keeps every row, kind and
   sequence number.

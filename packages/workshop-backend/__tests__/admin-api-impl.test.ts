@@ -741,6 +741,32 @@ describe("AdminApiImpl.writeWorkspace", () => {
     expect(handed()).toMatchObject([{ action: "rollbackWorkspace", admin: ADMIN }]);
   });
 
+  // The restore is made by the workspace's next start, which also writes its gadgets' addresses
+  // again, and an address with no entry never reaches the workspace to start it.
+  it("starts the workspace once a rollback, or the undoing of one, is taken, and after no " +
+      "other write", async () => {
+    let failing = 0;
+    const { mint, callsTo } = deployment({
+      vars: { ...ON, SUPER_ADMINS: [ADMIN] },
+      handlers: { overseer: { wake: () => {
+        if (failing-- > 0) throw new Error("Gadget restarted.");
+      } } },
+    });
+    await mint().writeWorkspace(workspaceId(), "restartWorkspace", {}, REASON);
+    expect(callsTo("overseer", "wake")).toEqual([]);
+
+    // The first call reached the instance that was being restarted, and failed with it.
+    failing = 1;
+    await mint().writeWorkspace(
+        workspaceId(), "rollbackWorkspace", { to: "2026-01-31T12:00:00Z" }, REASON);
+    expect(callsTo("overseer", "wake")).toHaveLength(2);
+
+    // A workspace that cannot be started fails nothing: the rollback was made.
+    failing = Infinity;
+    await mint().writeWorkspace(workspaceId(), "undoRollback", {}, REASON);
+    expect(callsTo("overseer", "wake")).toHaveLength(3);
+  });
+
   it("refuses a rollback through the admin connection, a super admin's own included",
       async () => {
     // Whoever approved the action made the write as the connection's owner, and need not be a

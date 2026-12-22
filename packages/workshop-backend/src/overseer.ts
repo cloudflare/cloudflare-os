@@ -2903,9 +2903,15 @@ class OverseerImpl implements AgentHooks {
     this.#resumeErrors.delete(record.chatId);
 
     if (restored) {
+      // The calls that started it came back with it, as a call that waited does (see
+      // #drainPendingAgentCalls()): they are held, so that no turn a later call starts is
+      // given them, and a member's Retry of this error runs the turn again with them.
+      if (record.callbackInitiated) this.holdAgentCalls(record.chatId);
       this.postAgentErrorMessage(record.chatId, this.storage.chatMeta.get(record.chatId)!.activeAgent!,
           "The agent was stopped because this workspace was restored to an earlier time, at " +
-          "which it was still working. Send a message to have it go on.", "workspace_restored");
+          "which it was still working. " + (record.callbackInitiated
+              ? "Retry to have it handle its call(s) again." : "Send a message to have it go on."),
+          "workspace_restored");
       finish();
       return;
     }
@@ -7009,6 +7015,7 @@ class OverseerImpl implements AgentHooks {
         chatId,
         gadgetId,
         overseerId: this.ctx.id.toString(),
+        instance: this.streamGeneration,
       };
 
       return {
@@ -11917,21 +11924,37 @@ class OverseerImpl implements AgentHooks {
         {prefix: chatKeyPrefix(chatId), limit: 1})).length > 0;
   }
 
-  // Hand the chat's agent the calls held for it since a rollback (see #drainPendingAgentCalls()):
-  // those that end its log, under the error records that follow them. Called for a member's
-  // Retry there, which is their word to have the agent handle them. Held calls that anything
-  // else has followed stay held: the agent has gone on without them.
-  releaseHeldAgentCalls(chatId: number): void {
-    let released: StoredChatMessage[] = [];
+  // The calls to the chat's agent nearest the end of its log that are held, or that are not:
+  // one batch of them, with no prompt and no call of the other kind after it. What follows it
+  // is then the turn they started, if any, and the error that ended it or stands for it.
+  #lastAgentCalls(chatId: number, held: boolean) {
+    let calls: Extract<StoredChatMessage, {type: "agentCallback"}>[] = [];
     for (let msg of this.storage.chats.list({prefix: chatKeyPrefix(chatId), reverse: true})) {
-      if (msg.type === "agentCallback" && msg.held) {
-        let {held: _, ...call} = msg;
-        released.push(call);
-      } else if (msg.type !== "error") {
+      if (msg.type === "agentCallback" && !msg.held === !held) {
+        calls.push(msg);
+      } else if (calls.length > 0 || msg.type === "agentCallback" || isTurnPrompt(msg)) {
         break;
       }
     }
-    for (let call of released) this.storage.chats.put(call);
+    return calls;
+  }
+
+  // Hold the calls that started the chat's last turn, which came back with a rollback while it
+  // was under way (see #resumeAgent()).
+  holdAgentCalls(chatId: number): void {
+    for (let call of this.#lastAgentCalls(chatId, false)) {
+      this.storage.chats.put({...call, held: true});
+    }
+  }
+
+  // Hand the chat's agent the calls held for it since a rollback (see #drainPendingAgentCalls()
+  // and holdAgentCalls()): those nearest the end of its log. Called for a member's Retry, which
+  // is their word to have the agent handle them. Held calls that a prompt or a call that was
+  // delivered has followed stay held: the agent has gone on without them.
+  releaseHeldAgentCalls(chatId: number): void {
+    for (let {held: _, ...call} of this.#lastAgentCalls(chatId, true)) {
+      this.storage.chats.put(call);
+    }
   }
 
   // Drain every chat that has pending calls and no running turn (a running turn drains its own
@@ -16496,9 +16519,24 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     };
   }
 
-  async deliverGadgetLogs(chatId: number | null, logs: ConsoleLogEvent[]) {
+  /**
+   * Called by GadgetTailLoopback with what a gadget's worker logged. `instance` is the instance
+   * of this object that loaded the worker (GadgetTailLoopbackProps). A tail is delivered after
+   * its worker has run, so one from a worker an earlier instance loaded may be of what a
+   * rollback has discarded since, and name a chat id that is another chat's now: it is dropped.
+   */
+  async deliverGadgetLogs(chatId: number | null, logs: ConsoleLogEvent[], instance?: number) {
+    if (instance !== this.impl.streamGeneration) return;
     return this.impl.deliverGadgetLogs(chatId, logs);
   }
+
+  /**
+   * Starts this object if it is not running, and does nothing else. Called by
+   * AdminApiImpl.writeWorkspace() once a rollback has been taken: the restore is made by the
+   * object's next start, which also writes its gadgets' addresses again (see OverseerImpl's
+   * constructor), and an address with no entry never reaches the object to start it.
+   */
+  async wake(): Promise<void> {}
 
   async deliverCodeModeTrace(executionId: string, trace: TraceItem) {
     return this.impl.deliverCodeModeTrace(executionId, trace);
@@ -16722,6 +16760,10 @@ type GadgetTailLoopbackProps = {
   gadgetId: WorkpieceId;
 
   overseerId: string;
+
+  // The workspace instance that loaded the worker (OverseerImpl.streamGeneration), which is the
+  // only one its logs are delivered to (see OverseerDurableObject.deliverGadgetLogs()).
+  instance: number;
 };
 
 export class GadgetTailLoopback extends WorkerEntrypoint<Cloudflare.Env, GadgetTailLoopbackProps> {
@@ -16729,7 +16771,7 @@ export class GadgetTailLoopback extends WorkerEntrypoint<Cloudflare.Env, GadgetT
     let ns = this.ctx.exports.OverseerDurableObject;
     let stub: DurableObjectStub<OverseerDurableObject> =
         ns.get(ns.idFromString(this.ctx.props.overseerId));
-    await stub.deliverGadgetLogs(this.ctx.props.chatId ?? null, logs);
+    await stub.deliverGadgetLogs(this.ctx.props.chatId ?? null, logs, this.ctx.props.instance);
   }
 
   /**

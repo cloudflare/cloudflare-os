@@ -167,6 +167,25 @@ describe("a persistent handle whose target's id was given out again", () => {
 });
 
 // A gadget's bindings are loopbacks its worker holds, which its code can hand on or store.
+// A gadget's logs reach the workspace after its worker has run, over a stub that finds whichever
+// instance runs by then, and name their chat by its id.
+describe("a gadget's logs", () => {
+  it("are delivered by the instance that loaded its worker, and dropped by any other",
+      () => within(async (impl, instance) => {
+    let delivered = vi.spyOn(impl, "deliverGadgetLogs").mockResolvedValue(undefined);
+    let logs = [{ timestamp: new Date(), level: "log", message: ["Saved."] }];
+
+    // From a worker an earlier instance loaded, perhaps before a rollback, and from one loaded
+    // before tails said which.
+    await instance.deliverGadgetLogs(1, logs, impl.streamGeneration - 1);
+    await instance.deliverGadgetLogs(1, logs);
+    expect(delivered).not.toHaveBeenCalled();
+
+    await instance.deliverGadgetLogs(1, logs, impl.streamGeneration);
+    expect(delivered.mock.calls).toStrictEqual([[1, logs]]);
+  }));
+});
+
 describe("a binding", () => {
   const GONE = "What this binding was made for is no longer in the workspace.";
 
