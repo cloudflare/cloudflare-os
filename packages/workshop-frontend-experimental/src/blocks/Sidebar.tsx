@@ -1,11 +1,10 @@
 import type { ReactNode } from 'react'
 import {
-  AppWindowIcon, ArrowLeftRightIcon, Bug01Icon, GridViewIcon, LibrariesIcon, Folder02Icon, Logout05Icon,
-  PlayIcon, PuzzleIcon, Search01Icon, Settings01Icon,
+  AppWindowIcon, ArrowLeftRightIcon, Bug01Icon, LibrariesIcon, Folder02Icon, Logout05Icon,
+  PuzzleIcon, Search01Icon, Settings01Icon,
 } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
 import { Avatar, Button, DropdownMenu, LinkButton, Markdown, Tooltip, useNarrowScreen } from '@gadgets/ui'
-import { AgentIcon } from '@/components/AgentIcon'
 import { ConnectButton, expiredConnectionsSummary } from '@/components/ConnectButton'
 import { LogoIcon } from '@/components/LogoIcon'
 import { ServiceLogo } from '@/components/ServiceLogo'
@@ -113,36 +112,9 @@ export type SidebarProps = {
    */
   promoteApps?: boolean
   /**
-   * Prototype: quick-switcher submenu in the Account dropdown for toggling all Gadgets IA prototypes live.
-   */
-  gadgetsIaMenu?: {
-    startLayout: 'default' | 'tabs' | 'launcher'
-    onStartLayoutChange: (next: 'default' | 'tabs' | 'launcher') => void
-    sidebarWorkspaceFolders: boolean
-    onSidebarWorkspaceFoldersChange: (next: boolean) => void
-    sidebarAppsDock: boolean
-    onSidebarAppsDockChange: (next: boolean) => void
-    sidebarPromoteApps: boolean
-    onSidebarPromoteAppsChange: (next: boolean) => void
-  }
-  /**
-   * Prototype: live Agents activity pill rendered in the sidebar footer area.
+   * Inline expandable Agents control rendered in the sidebar footer area.
    */
   agentsPill?: ReactNode
-  /**
-   * Prototype: quick-switcher submenu in the Account dropdown for toggling Agents visibility prototypes.
-   */
-  agentsProtoMenu?: {
-    activityPill: boolean
-    onActivityPillChange: (next: boolean) => void
-    gadgetHeaderPill: boolean
-    onGadgetHeaderPillChange: (next: boolean) => void
-    homeStrip: boolean
-    onHomeStripChange: (next: boolean) => void
-    inlineAppBadges: boolean
-    onInlineAppBadgesChange: (next: boolean) => void
-    onSimulateBurst: () => void
-  }
   /**
    * Where the pages' buttons are. `rows`, as the app has them: under the list, each with its name,
    * then the user and connections side by side, which leaves the logo and search over it. `icons`, as it had
@@ -316,9 +288,7 @@ export const Sidebar = ({
   folderList,
   appsDock,
   promoteApps = false,
-  gadgetsIaMenu,
   agentsPill,
-  agentsProtoMenu,
   layout = 'rows',
 }: SidebarProps) => {
   const narrow = useNarrowScreen()
@@ -384,72 +354,6 @@ export const Sidebar = ({
       popupClassName="w-56 max-w-(--available-width)"
     >
       <DropdownMenu.Item icon={Settings01Icon} onSelect={settingsPage?.onOpen}>Settings</DropdownMenu.Item>
-      {gadgetsIaMenu && (
-        <DropdownMenu.Submenu label="Gadgets IA" icon={GridViewIcon}>
-          <DropdownMenu.Label>Home below composer</DropdownMenu.Label>
-          <DropdownMenu.RadioGroup
-            value={gadgetsIaMenu.startLayout}
-            onValueChange={(value) => gadgetsIaMenu.onStartLayoutChange(value as 'default' | 'tabs' | 'launcher')}
-            aria-label="Home below composer"
-          >
-            <DropdownMenu.RadioItem value="default">Default</DropdownMenu.RadioItem>
-            <DropdownMenu.RadioItem value="tabs">Apps &amp; Workspaces tabs</DropdownMenu.RadioItem>
-            <DropdownMenu.RadioItem value="launcher">OS App Launcher</DropdownMenu.RadioItem>
-          </DropdownMenu.RadioGroup>
-          <DropdownMenu.Separator />
-          <DropdownMenu.Label>Sidebar</DropdownMenu.Label>
-          <DropdownMenu.CheckboxItem
-            checked={gadgetsIaMenu.sidebarWorkspaceFolders}
-            onCheckedChange={gadgetsIaMenu.onSidebarWorkspaceFoldersChange}
-          >
-            Workspace folders (with apps)
-          </DropdownMenu.CheckboxItem>
-          <DropdownMenu.CheckboxItem
-            checked={gadgetsIaMenu.sidebarAppsDock}
-            onCheckedChange={gadgetsIaMenu.onSidebarAppsDockChange}
-          >
-            Apps dock
-          </DropdownMenu.CheckboxItem>
-          <DropdownMenu.CheckboxItem
-            checked={gadgetsIaMenu.sidebarPromoteApps}
-            onCheckedChange={gadgetsIaMenu.onSidebarPromoteAppsChange}
-          >
-            Promote Apps to top
-          </DropdownMenu.CheckboxItem>
-        </DropdownMenu.Submenu>
-      )}
-      {agentsProtoMenu && (
-        <DropdownMenu.Submenu label="Agents visibility" icon={AgentIcon}>
-          <DropdownMenu.Item icon={PlayIcon} onSelect={agentsProtoMenu.onSimulateBurst}>
-            Simulate 5 agent runs
-          </DropdownMenu.Item>
-          <DropdownMenu.Separator />
-          <DropdownMenu.CheckboxItem
-            checked={agentsProtoMenu.activityPill}
-            onCheckedChange={agentsProtoMenu.onActivityPillChange}
-          >
-            Sidebar live activity pill
-          </DropdownMenu.CheckboxItem>
-          <DropdownMenu.CheckboxItem
-            checked={agentsProtoMenu.gadgetHeaderPill}
-            onCheckedChange={agentsProtoMenu.onGadgetHeaderPillChange}
-          >
-            Gadget header runs pill
-          </DropdownMenu.CheckboxItem>
-          <DropdownMenu.CheckboxItem
-            checked={agentsProtoMenu.homeStrip}
-            onCheckedChange={agentsProtoMenu.onHomeStripChange}
-          >
-            Home “Running now” strip
-          </DropdownMenu.CheckboxItem>
-          <DropdownMenu.CheckboxItem
-            checked={agentsProtoMenu.inlineAppBadges}
-            onCheckedChange={agentsProtoMenu.onInlineAppBadgesChange}
-          >
-            Inline app run badges
-          </DropdownMenu.CheckboxItem>
-        </DropdownMenu.Submenu>
-      )}
       {feedbackPage && (
         <DropdownMenu.Item icon={Bug01Icon} onSelect={feedbackPage.onOpen} description={unseen > 0 ? `${unseen} with a new reply` : undefined}>
           Feedback
@@ -605,8 +509,8 @@ export const Sidebar = ({
         {promoteApps && pageNavRows}
         {appsDock && <AppsDock {...appsDock} />}
         {nav}
-        {agentsPill && <div className="shrink-0 px-0.5 pt-1">{agentsPill}</div>}
         <footer className="mt-0.5">
+          {agentsPill}
           {!promoteApps && pageNavRows}
           {/* The account is in from the edge as a row's circle is (`p-2`), so that it lines up with them; the connect button ends where the search button does, over it. */}
           <div className="flex items-center justify-between pt-2 pl-2">

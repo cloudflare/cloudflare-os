@@ -5,12 +5,8 @@ import { rememberShown } from '@/aside/lastShown'
 import { ChatLibraryPicker } from '@/aside/ChatLibraryPicker'
 import { carryAside } from '@/aside/useAsideNavigation'
 import { ChatHeader } from '@/blocks/ChatHeader'
-import { RunningAgentsStrip } from '@/blocks/RunningAgentsStrip'
 import { StartLauncher, type LauncherApp, type LauncherWorkspace } from '@/blocks/StartLauncher'
-import { StartShortcuts, shortcutKey, type StartShortcutChoice, type StartShortcutsProps } from '@/blocks/StartShortcuts'
-import { useAgentsProto } from '@/hooks/useAgentsProto'
-import { useGadgetsIa } from '@/hooks/useGadgetsIa'
-import { useSimulatedAgentRuns } from '@/hooks/useSimulatedAgentRuns'
+import { shortcutKey, type StartShortcutChoice, type StartShortcutsProps } from '@/blocks/StartShortcuts'
 import { greeting } from '@/chat/greeting'
 import { NEW_CHAT_TITLE, NewChatPane } from '@/chat/NewChatPane'
 import { promptFromSearch } from '@/chat/promptLink'
@@ -148,9 +144,6 @@ function Home() {
       title={NEW_CHAT_TITLE}
     />
   )
-  const { startLayout } = useGadgetsIa()
-  const { homeStrip } = useAgentsProto()
-  const simulatedRuns = useSimulatedAgentRuns()
   // Starred workspaces and library items as shortcuts under the composer on the bare start page,
   // with remaining slots (up to AUTO_SHORTCUT_SLOTS) filled by backend visit frecency.
   // Left out once a workspace is chosen (`/?workspace=`), which is starting a chat there.
@@ -303,70 +296,47 @@ function Home() {
       },
     }
 
-    if (startLayout !== 'default') {
-      launcherApps = outputs
-        .toSorted((a, b) => {
-          const aApp = a.output === undefined ? 0 : 1
-          const bApp = b.output === undefined ? 0 : 1
-          if (aApp !== bApp) return aApp - bApp
-          const aStar = starredOutputKeys.has(outputKey(a)) ? 0 : 1
-          const bStar = starredOutputKeys.has(outputKey(b)) ? 0 : 1
-          if (aStar !== bStar) return aStar - bStar
-          return b.lastActive.getTime() - a.lastActive.getTime()
-        })
-        .map((output) => ({
-          ...outputEntry(output).shortcut.app,
-          workspaceTitle: output.workspaceTitle,
-        }))
-      launcherWorkspaces = startable
-        .toSorted((a, b) => {
-          const aStar = starredWorkspaceIds.has(a.id) ? 0 : 1
-          const bStar = starredWorkspaceIds.has(b.id) ? 0 : 1
-          if (aStar !== bStar) return aStar - bStar
-          return b.lastActive.getTime() - a.lastActive.getTime()
-        })
-        .map((workspace) => workspaceEntry(workspace).shortcut.workspace)
-    }
+    launcherApps = outputs
+      .toSorted((a, b) => {
+        const aApp = a.output === undefined ? 0 : 1
+        const bApp = b.output === undefined ? 0 : 1
+        if (aApp !== bApp) return aApp - bApp
+        const aStar = starredOutputKeys.has(outputKey(a)) ? 0 : 1
+        const bStar = starredOutputKeys.has(outputKey(b)) ? 0 : 1
+        if (aStar !== bStar) return aStar - bStar
+        return b.lastActive.getTime() - a.lastActive.getTime()
+      })
+      .map((output) => ({
+        ...outputEntry(output).shortcut.app,
+        workspaceTitle: output.workspaceTitle,
+      }))
+    launcherWorkspaces = startable
+      .toSorted((a, b) => {
+        const aStar = starredWorkspaceIds.has(a.id) ? 0 : 1
+        const bStar = starredWorkspaceIds.has(b.id) ? 0 : 1
+        if (aStar !== bStar) return aStar - bStar
+        return b.lastActive.getTime() - a.lastActive.getTime()
+      })
+      .map((workspace) => workspaceEntry(workspace).shortcut.workspace)
   }
 
-  const activeStrip = homeStrip && startsIn === undefined
+  const belowComposer = shortcuts
     ? (
-        <RunningAgentsStrip
-          runs={simulatedRuns.runs}
-          onStopRun={simulatedRuns.stopRun}
-          onApproveRun={simulatedRuns.approveRun}
+        <StartLauncher
+          variant="launcher"
+          apps={launcherApps}
+          workspaces={launcherWorkspaces}
+          shortcuts={shortcuts}
+          onSelectApp={(app) => {
+            const output = outputs.find((each) => appPinKey(each) === app.id)
+            if (output) void navigate(outputPage(output))
+          }}
+          onSelectWorkspace={(workspace) => {
+            void navigate({ to: '/workspace/$workspaceId', params: { workspaceId: workspace.id } })
+          }}
+          onSeeAllApps={() => void navigate({ to: '/library', state: { resetLibrarySearch: Date.now() } })}
+          onSeeAllWorkspaces={() => void navigate({ to: '/workspaces' })}
         />
-      )
-    : null
-
-  const mainLauncher = shortcuts
-    ? startLayout !== 'default'
-      ? (
-          <StartLauncher
-            variant={startLayout}
-            apps={launcherApps}
-            workspaces={launcherWorkspaces}
-            shortcuts={shortcuts}
-            onSelectApp={(app) => {
-              const output = outputs.find((each) => appPinKey(each) === app.id)
-              if (output) void navigate(outputPage(output))
-            }}
-            onSelectWorkspace={(workspace) => {
-              void navigate({ to: '/workspace/$workspaceId', params: { workspaceId: workspace.id } })
-            }}
-            onSeeAllApps={() => void navigate({ to: '/library', state: { resetLibrarySearch: Date.now() } })}
-            onSeeAllWorkspaces={() => void navigate({ to: '/workspaces' })}
-          />
-        )
-      : <StartShortcuts {...shortcuts} />
-    : null
-
-  const belowComposer = (activeStrip || (shortcuts && startLayout !== 'default'))
-    ? (
-        <div className="flex w-full flex-col items-center gap-5">
-          {activeStrip}
-          {mainLauncher}
-        </div>
       )
     : undefined
 

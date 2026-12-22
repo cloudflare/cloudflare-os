@@ -13,7 +13,6 @@ import { appPinSource } from '@/blocks/pinDrag'
 import { AgentsActivityPill } from '@/blocks/AgentsActivityPill'
 import { SidePane, type SidePaneItem } from '@/blocks/SidePane'
 import { WorktreeView } from '@/blocks/WorktreeView'
-import { useAgentsProto } from '@/hooks/useAgentsProto'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { useEscapeBack } from '@/hooks/useEscapeBack'
 import { usePointerNearTop } from '@/hooks/usePointerNearTop'
@@ -167,7 +166,6 @@ export const AsidePane = (props: AsidePaneProps) => {
   })
   useEffect(() => preview?.showIn(() => frame.current?.contentWindow), [preview])
   const fileState = useFilePreview(item.kind === 'file' ? item.file : undefined)
-  const { gadgetHeaderPill } = useAgentsProto()
   const simulatedRuns = useSimulatedAgentRuns()
   // A gadget's, which a worktree, with no settings of its own, is not.
   const gadget = item.kind === 'output' && item.output.type === 'gadget' ? item.output : undefined
@@ -410,7 +408,7 @@ export const AsidePane = (props: AsidePaneProps) => {
     template: canShare ? { stands, copy, onOpen: stands === 'current' && templateId ? () => void copyLink(router.buildLocation({ to: '/library/templates/$templateId', params: { templateId } }).href) : () => setCreating(true) } : undefined,
     narrow,
     agentPill: (() => {
-      if (!gadgetHeaderPill || !gadget) return undefined
+      if (!gadget) return undefined
       const gadgetTitle = item ? paneItem(item, gadgetLook).title : undefined
       const scoped = gadgetTitle
         ? simulatedRuns.runs.filter((run) => run.gadgetTitle === gadgetTitle)
