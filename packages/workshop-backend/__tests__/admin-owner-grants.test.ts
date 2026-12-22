@@ -15,8 +15,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { env, RpcStub as NativeRpcStub } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import {
-  ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, FEEDBACK_REPORT_ERROR_CODES,
-  MAX_ADMIN_AUDIT_ARG_LENGTH, getAdminAccessErrorCode, getFeedbackReportErrorCode,
+  ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS,
+  FEEDBACK_REPORT_ERROR_CODES, MAX_ADMIN_AUDIT_ARG_LENGTH, getAdminAccessErrorCode,
+  getAdminGrantErrorCode, getFeedbackReportErrorCode,
   type AdminAccessGrant, type AdminWorkspaceAccess, type AiChatAuthorInfo,
   type CollaboratorRole, type Overseer,
 } from "@gadgets/workshop-shared/api";
@@ -815,6 +816,26 @@ describe("a workspace that is deleted", () => {
     expect([...ws.impl.storage.gatekeepers.list()]).toStrictEqual([]);
   }));
 
+  it("refuses an approval claimed before the one it holds a transfer from",
+      () => withWorkspace(async ws => {
+    setEnv(ws, { ADMINS: ["ada", "grace"], SUPER_ADMINS: ["ada"], ADMIN_WORKSPACE_WRITES: "on" });
+    let later = {
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: false,
+      approvedAt: new Date("2026-10-21T10:05:00Z"), expiresAt: new Date(Date.now() + 3600_000),
+    };
+    ws.impl.storage.pendingTransfer.put(later);
+    // Claimed first, and only now reaching the workspace.
+    let refusal = await ws.instance.transferOwnership({
+      requestId: crypto.randomUUID(), requestedBy: "grace", reason: "Its owner moved teams",
+      workspaceOwner: OWNER.id, admin: "ada", sessionId: "s1", via: "api",
+      transfer: { newOwner: "carol@example.test", keepPreviousOwner: true },
+      approvedAt: new Date("2026-10-21T10:00:00Z"),
+    }).then(() => undefined, (err: unknown) => err);
+
+    expect(getAdminGrantErrorCode(refusal)).toBe(ADMIN_GRANT_ERROR_CODES.requestNotPending);
+    expect(ws.impl.storage.pendingTransfer.get()).toStrictEqual(later);
+  }));
+
   it("frees the workspace to change hands once its deletion has ended", () => withWorkspace(async ws => {
     await asOwner(ws, client => client.deleteSelf());
     expect(ws.impl.deletionsInProgress).toBe(0);
@@ -838,8 +859,11 @@ describe("a workspace that is deleted", () => {
       using client = await ws.instance.open(userIdOf(BOB.id), BOB.id, notifyClosed);
       await client.deleteSelf();
     }
-    // The workspace is gone to everyone, and what the report is owed is kept.
+    // The workspace's content is wiped, and what the report is owed is kept with its tombstone.
     expect(ws.impl.storage.owedGrantEnds.get(grant.id)).toMatchObject({ owner: OWNER.id });
+    expect(ws.impl.storage.deleting.get()).toBe(true);
+    expect(ws.impl.storage.ownerId.get()).toBeUndefined();
+    expect(ws.impl.storage.ownerAdminGrant.get()).toBeNull();
 
     // The next pass reaches the store, and the storage goes.
     await ws.impl.deliverUserUpdates();

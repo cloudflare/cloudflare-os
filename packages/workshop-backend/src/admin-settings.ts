@@ -2257,7 +2257,8 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
       };
       let { transfer } = request;
       result = transfer
-          ? await this.overseers.get(workspace).transferOwnership({ ...call, transfer })
+          ? await this.overseers.get(workspace).transferOwnership(
+              { ...call, transfer, approvedAt: request.resolvedAt ?? new Date() })
           : await this.overseers.get(workspace).grantAdminContent(call);
     } catch (error) {
       await this.#dropIfMissing(workspace, error);

@@ -2024,17 +2024,12 @@ class OverseerImpl implements AgentHooks {
       if (this.storage.deleting.get() && !this.#userSends.size &&
           ![...this.storage.pendingUserUpdates.list({limit: 1})].length) {
         // A feedback report still owed the end a transfer gave the workspace's grant is told
-        // before the record of what it is owed goes. Where it cannot be told, the wipe waits for
-        // a later pass: until it can, or the grant has run out (see deliverGrantEnd()).
+        // before the record of what it is owed goes (see deliverGrantEnd()).
         await withTimeout(this.deliverGrantEnd(), 2_000, "Feedback report update timed out.")
             .catch((error: unknown) => this.logger.warn(
                 "failed to update a feedback report's copy of its grant",
                 {event: "feedback.report.grant.sync.failed", error}));
-        if ([...this.storage.owedGrantEnds.list({limit: 1})].length) {
-          this.#grantEndRetryAt = Date.now() + 60_000;
-          return;
-        }
-        this.#grantEndRetryAt = 0;
+        let owed = Array.from(this.storage.owedGrantEnds.list());
         // Bounded, so that a write of url ids still under way can't hold the deletion up: an
         // entry the cleanup leaves behind opens nothing.
         await withTimeout(this.#unpublishUrlIds([this.storage.urlId.get(), ...this.#gadgetUrlIds()]),
@@ -2042,6 +2037,18 @@ class OverseerImpl implements AgentHooks {
             this.logger.warn("url id cleanup timed out", {event: "url-ids.delete.timed-out", error}));
         await this.ctx.storage.deleteAll();
         this.#scheduledAlarm = undefined;
+        this.#grantEndRetryAt = 0;
+        if (owed.length) {
+          // Where it could not be told, the workspace's content is wiped all the same: only the
+          // tombstone and what the report is owed are kept, for a pass a minute on to tell it,
+          // until it can be told or the grant has run out, when those go too.
+          this.ctx.storage.transactionSync(() => {
+            this.storage.deleting.put(true);
+            for (let end of owed) this.storage.owedGrantEnds.put(end);
+          });
+          this.#grantEndRetryAt = Date.now() + 60_000;
+          this.#updateAlarm();
+        }
       }
     });
   }
@@ -15927,7 +15934,8 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    *
    * Refuses, writing and recording nothing, what grantAdminContent() refuses, with these
    * differences: the write switch bounds it in place of the level (`writesOff`); the request is
-   * spent once this workspace holds its transfer (`requestNotPending`); and the new owner must
+   * spent once this workspace holds its transfer, or one approved after it (`requestNotPending`);
+   * and the new owner must
    * have an account (`newOwnerNotFound`) and not be the owner already (`alreadyOwner`). The
    * approver may be the new owner: a super admin transfers a workspace alone.
    *
@@ -15958,7 +15966,11 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     if (!adminWorkspaceWritesEnabled(impl.env)) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.writesOff);
     }
-    if (impl.storage.pendingTransfer.get()?.requestId === call.requestId) {
+    // Its own, or one approved after it: an approval can reach the workspace long after its
+    // request was claimed, by when a later one may be held for someone else.
+    let supersededBy = (held: PendingTransfer | null | undefined) => held !== null && held !== undefined &&
+        (held.requestId === call.requestId || held.approvedAt.getTime() > call.approvedAt.getTime());
+    if (supersededBy(impl.storage.pendingTransfer.get())) {
       throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
     }
 
@@ -16012,8 +16024,12 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.workspaceChanged);
     }
     let replaced = impl.liveTransfer();
+    // One approved after this was held while the record was appended.
+    if (supersededBy(replaced)) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
+    }
     impl.storage.pendingTransfer.put({
-      requestId: call.requestId, from, to, keepPreviousOwner,
+      requestId: call.requestId, from, to, keepPreviousOwner, approvedAt: call.approvedAt,
       expiresAt: new Date(Date.now() + ADMIN_TRANSFER_LIFETIME_SECONDS * 1000),
     });
 
