@@ -1,15 +1,13 @@
 import { useState } from 'react'
-import { DeleteChatDialog } from '@/blocks/DeleteChatDialog'
 import { DeveloperIds } from '@/blocks/DeveloperIds'
 import { Button, SettingRow, SettingsCard, Switch } from '@gadgets/ui'
 import { useDevMode } from '@/hooks/useDevMode'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { messageOf } from '@/settings/useAttempt'
-import { useChatDeletionLosses } from './chatDeletion'
 import { notificationsOf } from './ChatNotifications'
+import { DeleteChat } from './DeleteChat'
 import { useChatNotifications } from './useChatNotifications'
 import { useChatSession } from './useChatSession'
-import { useDeleteChat } from './useDeleteChat'
 
 export type ChatOptionsTabProps = {
   workspaceId: string
@@ -29,8 +27,6 @@ export type ChatOptionsTabProps = {
 export const ChatOptionsTab = ({ workspaceId, chatId, title, onDeleted, onOpenChat }: ChatOptionsTabProps) => {
   const { chat } = useChatSession(workspaceId, chatId)
   const notifications = useChatNotifications(workspaceId, true)
-  const deleteChat = useDeleteChat(workspaceId)
-  const loadLosses = useChatDeletionLosses(workspaceId, chatId)
   const [deleting, setDeleting] = useState(false)
   const connection = useConnectionNotice()
   const devMode = useDevMode()
@@ -51,13 +47,6 @@ export const ChatOptionsTab = ({ workspaceId, chatId, title, onDeleted, onOpenCh
     setProblem(undefined)
     if (connection?.blocked()) return
     notifications.setRead(chatId, read).catch((error: unknown) => setProblem(`Couldn’t mark the chat ${read ? 'read' : 'unread'}: ${messageOf(error)}`))
-  }
-  const confirmDelete = async () => {
-    // The connection notice says why; the dialog stays as it was, to try again.
-    if (connection?.blocked()) return
-    await deleteChat(chatId)
-    setDeleting(false)
-    onDeleted()
   }
 
   return (
@@ -88,17 +77,7 @@ export const ChatOptionsTab = ({ workspaceId, chatId, title, onDeleted, onOpenCh
           <Button variant="danger" onClick={() => setDeleting(true)}>Delete chat</Button>
         </SettingRow>
       </SettingsCard>
-      <DeleteChatDialog
-        open={deleting}
-        onOpenChange={setDeleting}
-        title={title}
-        loadLosses={loadLosses}
-        onConfirm={confirmDelete}
-        onOpenChat={() => {
-          setDeleting(false)
-          onOpenChat()
-        }}
-      />
+      <DeleteChat workspaceId={workspaceId} chatId={chatId} title={title} open={deleting} onOpenChange={setDeleting} onDeleted={onDeleted} onOpenChat={onOpenChat} />
       {devMode && <DeveloperIds ids={[{ title: 'Chat ID', value: String(chatId) }, { title: 'Workspace ID', value: workspaceId }]} />}
     </>
   )

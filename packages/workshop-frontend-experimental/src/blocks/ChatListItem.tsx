@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { MessageCircleIcon, StarIcon } from '@/components/icons'
+import { Delete02Icon, MessageCircleIcon, StarIcon } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
 import { Avatar, LinkButton } from '@gadgets/ui'
 import { LogoIcon } from '@/components/LogoIcon'
@@ -37,6 +37,8 @@ export type ChatListItemProps = {
   badge?: ChatBadge
   /** It is starred, and the way to star it or no longer, at the end of its row. */
   favorite?: { on: boolean; onToggle: () => void }
+  /** Asks whether to delete it, from a button after the star. Left out for whoever may not. */
+  onDelete?: () => void
   /** Drawn in place of a chat's picture, for a row that stands for something else, such as the workspace's apps. */
   icon?: ReactNode
   /** What the chat has cost, in dollars, shown after the time where it is given. */
@@ -56,6 +58,11 @@ const BADGES: Record<Exclude<ChatBadge, 'working'>, { colour: string; label: str
 // it is pointed at or focused, which lays a little of the contrast colour over it.
 const CUT = 'ring-kumo-tint group-hover/row:ring-[color-mix(in_srgb,var(--color-kumo-tint)_95%,var(--color-kumo-contrast))] group-has-focus-visible/row:ring-[color-mix(in_srgb,var(--color-kumo-tint)_95%,var(--color-kumo-contrast))]'
 
+// A button at the end of a row, and one that takes no room until the row is pointed at or focused,
+// and then makes its own. A finger cannot point, so has only what is always there.
+const END_BUTTON = 'grid h-8 shrink-0 cursor-pointer place-items-center overflow-hidden rounded-full text-kumo-subtle hover:bg-kumo-contrast/5'
+const UNTIL_POINTED_AT = 'w-0 opacity-0 group-hover/row:me-2 group-hover/row:w-8 group-hover/row:opacity-100 group-has-focus-visible/row:me-2 group-has-focus-visible/row:w-8 group-has-focus-visible/row:opacity-100 pointer-coarse:hidden'
+
 // The mark on a picture, at its corner, cut out of the surface it is on.
 const Badge = ({ badge }: { badge: ChatBadge }) =>
   badge === 'working'
@@ -68,10 +75,11 @@ const Badge = ({ badge }: { badge: ChatBadge }) =>
  * stands or that something is unread; its title over its latest message, after who said it, or
  * that it is at work; and how it stands, as a pill, before when it was last active. Otherwise it is one line, with a chat's icon, a dot
  * while anything is unread and Waiting on you, in the colour of something to look at, where it is.
- * A star at the end stars it, there while it is starred and otherwise while the row is pointed at;
- * what it cost comes last, where asked for.
+ * A star at the end stars it, there while it is starred and otherwise while the row is pointed at,
+ * and after it, while the row is pointed at, the way to delete it, which asks first; what it cost
+ * comes before them, where asked for.
  */
-export const ChatListItem = ({ title, time, shortTime, unread = 0, waiting = false, by, detail, status, badge, favorite, icon, cost, href, onSelect }: ChatListItemProps) => {
+export const ChatListItem = ({ title, time, shortTime, unread = 0, waiting = false, by, detail, status, badge, favorite, onDelete, icon, cost, href, onSelect }: ChatListItemProps) => {
   const twoLines = by !== undefined || detail !== undefined
   const mark = badge ?? (unread > 0 ? 'unread' : undefined)
   const picture = by?.kind === 'person'
@@ -125,15 +133,20 @@ export const ChatListItem = ({ title, time, shortTime, unread = 0, waiting = fal
           aria-label={favorite.on ? `Unstar ${title}` : `Star ${title}`}
           title={favorite.on ? 'Unstar' : 'Star'}
           onClick={favorite.onToggle}
-          // Unstarred, it takes no room until the row is pointed at or focused, and then makes its own.
-          className={cn(
-            'grid h-8 shrink-0 cursor-pointer place-items-center overflow-hidden rounded-full text-kumo-subtle hover:bg-kumo-contrast/5 hover:text-kumo-default',
-            favorite.on
-              ? 'me-2 w-8'
-              : 'w-0 opacity-0 group-hover/row:me-2 group-hover/row:w-8 group-hover/row:opacity-100 group-has-focus-visible/row:me-2 group-has-focus-visible/row:w-8 group-has-focus-visible/row:opacity-100 pointer-coarse:hidden',
-          )}
+          className={cn(END_BUTTON, 'hover:text-kumo-default', favorite.on ? 'me-2 w-8' : UNTIL_POINTED_AT)}
         >
           <StarIcon aria-hidden="true" weight={favorite.on ? 'fill' : 'regular'} className="size-4" />
+        </button>
+      )}
+      {onDelete && (
+        <button
+          type="button"
+          aria-label={`Delete ${title}`}
+          title="Delete"
+          onClick={onDelete}
+          className={cn(END_BUTTON, 'hover:text-kumo-danger', UNTIL_POINTED_AT)}
+        >
+          <Delete02Icon aria-hidden="true" className="size-4" />
         </button>
       )}
     </div>

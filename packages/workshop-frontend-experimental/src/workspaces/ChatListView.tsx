@@ -32,6 +32,8 @@ export type ChatListViewProps = {
   /** The chats waiting on a person besides those `states` says, by id. */
   waiting?: ReadonlySet<number>
   onOpenChat: (chat: { id: number; title: string }) => void
+  /** Asks whether to delete a person's chat, by its title as it is listed. Left out for whoever may not. */
+  onDeleteChat?: (chat: { id: number; title: string }) => void
   chatHref?: (chatId: number) => string
   onMarkRead?: () => Promise<void>
   onNewChat: () => void
@@ -63,11 +65,12 @@ const PILLS: Record<Exclude<ChatState['kind'], 'working'>, Pick<StatusPillProps,
  * by owner, under headings, or not at all; each group in the order chosen, the latest first unless
  * another is. An agent's run is
  * only listed while it needs someone or is starred, unless a search looks for it or the filters
- * ask for all of them (Agent runs: Action needed, All, None). Each row says how it stands, or its latest message. Over
+ * ask for all of them (Agent runs: Action needed, All, None). Each row says how it stands, or its latest message,
+ * and a person's chat has the way to delete it at its end, for whoever may. Over
  * them, a search, the grouping and the order, the filters, marking all read, and a new chat.
  */
 export const ChatListView = (props: ChatListViewProps) => {
-  const { status, chats: all, states, unreadOf: unreadCount, starters, latest: latestOf, asks = new Map(), previews, favorites, viewerId, showsCost = false, waiting, onOpenChat, chatHref, onMarkRead, onNewChat } = props
+  const { status, chats: all, states, unreadOf: unreadCount, starters, latest: latestOf, asks = new Map(), previews, favorites, viewerId, showsCost = false, waiting, onOpenChat, onDeleteChat, chatHref, onMarkRead, onNewChat } = props
   const unreadOf = ({ id }: { id: number }) => unreadCount(id)
   const unreadIds = all.filter((chat) => unreadOf(chat) > 0).map(({ id }) => id)
   // What needs the viewer, the same here as in the first group, the pills and the filter.
@@ -131,6 +134,8 @@ export const ChatListView = (props: ChatListViewProps) => {
         status={state && state.kind !== 'working' ? { words: state.words, ...PILLS[state.kind] } : undefined}
         badge={state ? BADGES[state.kind] : undefined}
         favorite={{ on: favorites.has(chat.id), onToggle: () => favorites.toggle(chat.id) }}
+        // An agent's run is its agent's, and is not deleted from here.
+        onDelete={onDeleteChat && !isAgentRun(chat) ? () => onDeleteChat({ id: chat.id, title: chatTitle(chat) }) : undefined}
         cost={showsCost ? chat.totalCost : undefined}
         href={chatHref?.(chat.id)}
         onSelect={() => onOpenChat({ id: chat.id, title: chat.title })}
