@@ -105,7 +105,9 @@ export const ContentAccess = ({ admin, workspaceId, title, reason, grant, report
     : reportGrantUntil
       ? `Its owner gave admins access with the feedback report this was opened from, until ${TIME.format(reportGrantUntil)}${readable ? '. Each chat read is recorded' : but}.`
     : asked ?? (contentLevel === true
-      ? `${superAdmin ? 'As a super admin, you' : 'A super admin'} can let admins read them for ${GRANT_HOURS} hours.`
+      // Only what the workspace lists is known here: a grant its owner gave for all their
+      // workspaces is not listed, and what is asked for is another, of the admins' own.
+      ? `${superAdmin ? 'As a super admin, you' : 'A super admin'} can give admins a grant of their own to read them for ${GRANT_HOURS} hours. Only grants for this workspace show here: one its owner gave for all their workspaces does not.`
       : contentLevel === false ? 'Reading a workspace’s content is turned off on this deployment.' : '')
 
   return (
@@ -123,8 +125,8 @@ export const ContentAccess = ({ admin, workspaceId, title, reason, grant, report
           title={`${superAdmin ? 'Let admins read' : 'Ask to read'} ${title ? `${title}’s` : 'this workspace’s'} content?`}
           description={superAdmin
             // No one else decides: a super admin's own request is approved as it is made.
-            ? `You are a super admin, so this is approved as you ask. Every admin can then read its chats and files for ${GRANT_HOURS} hours, and every read is recorded.`
-            : `A super admin decides. If they approve, admins can read its chats and files for ${GRANT_HOURS} hours, and every read is recorded.`}
+            ? `You are a super admin, so this is approved as you ask. Every admin then has a grant of the admins’ own for this workspace, apart from any its owner gave: they can read its chats and files for ${GRANT_HOURS} hours, and every read is recorded.`
+            : `A super admin decides. If they approve, admins get a grant of their own for this workspace, apart from any its owner gave: they can read its chats and files for ${GRANT_HOURS} hours, and every read is recorded.`}
           initialReason={reason}
           confirmLabel={superAdmin ? 'Let admins read' : 'Ask'}
           pendingLabel={superAdmin ? 'Approving…' : 'Asking…'}

@@ -1530,7 +1530,8 @@ Updates part reads of the update status, it tells the summary (`reading`), which
 the sidebar and a workspace opened next go by: the summary's is a copy, not the part's own. Each
 read says when it starts, here and in the parts, and what it answers is taken only where nothing
 that started later has been told, so a read that answers late, as one made by a part since left
-can, puts nothing older back. What is written at length is saved or discarded by hand
+can, puts nothing older back. A change a part shows as it makes it is told by the fields it
+changed alone (`changed`), as the rest of what that part shows may be older than the summary's. What is written at length is saved or discarded by hand
 (`SettingText`), as Enter is a new line there. A change that breaks what is in use is asked
 first (`ConfirmChangeDialog`): a model disabled or removed, view-only sharing turned off.
 
@@ -1561,8 +1562,9 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   not sent is kept by the page for each report (`reports/reportDrafts.ts`, plain and tested, held
   as unsent work) and is there on the way back. An entry still on its way then is shown being
   sent, not to send again, and says so if it fails; one that fails with no composer there is the
-  draft again, with why. Leaving the admin area drops them all, and a send that ends after that
-  restores nothing. A read that moves the open report across the filters loads the list again. A backend
+  draft again, with why. What was written while an entry was sent is a note for the admins
+  again once it is, whether or not a composer is there to make it one. Leaving the admin area
+  drops them all, and a send that ends after that restores nothing. A read that moves the open report across the filters loads the list again. A backend
   without the feedback report store says so (`reportRetentionOf`).
 - People and workspaces (`AdminDirectory`): the deployment's accounts and workspaces, found by
   typing (`listUsers`, `listWorkspaces`, a page at a time, which are not audited), and the one
@@ -1576,7 +1578,9 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   counts only for what it is about. Each call on a view is a record in the audit log, so a tab
   reads only what it shows, as it is shown. A workspace is opened for its metadata alone; where
   the deployment allows content, an admin asks for it from the workspace's chats
-  (`requestContentAccess`), which for a super admin is approved as it is made and is said so. A
+  (`requestContentAccess`), which is said as asking for a grant of the admins' own, as only
+  grants for the workspace are listed and one its owner gave for all their workspaces is not,
+  and which for a super admin is approved as it is made and is said so. A
   grant is said to let admins read only while the level in force is Content: below it a grant on
   record lets nobody, and no chat is offered to read. While a grant lets admins read it (one the
   workspace lists, which is read under as any content view reads, or, with none listed, the
