@@ -778,6 +778,10 @@ const AGENT_KEEPALIVE_ALARM_MS = 60_000;
 // minutes; remove once that is fixed. See runAlarmTasks.
 const ALARM_HANDLER_BUDGET_MS = 10 * 60_000;
 
+// The longest one pass of telling the feedback report store what it is owed may take (see
+// OverseerImpl.deliverGrantEnd()).
+const GRANT_END_TIMEOUT_MS = 30_000;
+
 // The platform retries a failed alarm six times. Other durable work must remain scheduled after
 // that budget is exhausted; agent resumes have their own per-execution budget below.
 const ALARM_MAX_RETRIES = 6;
@@ -15049,6 +15053,7 @@ class OverseerImpl implements AgentHooks {
     }
     this.ownerId = userId;
     this.ownerProfileId = to.id;
+    this.completedTransferId = transfer.requestId;
     this.#owner = undefined;
     this.#accountGrant = undefined;
     this.#handedOver = true;
@@ -15091,6 +15096,14 @@ class OverseerImpl implements AgentHooks {
    * the store's copy has too.
    */
   async deliverGrantEnd(): Promise<void> {
+    if ([...this.storage.owedGrantEnds.list({limit: 1})].length === 0) return;
+    // A store that does not answer fails the call rather than hold it, and with it the alarm's
+    // other work, open: what is owed stays owed, and telling the store twice changes nothing.
+    await withTimeout(this.#deliverGrantEnds(), GRANT_END_TIMEOUT_MS,
+        "Feedback report update timed out.");
+  }
+
+  async #deliverGrantEnds(): Promise<void> {
     // A grant still being linked to its report is linked first: the store takes an end only of
     // a grant it already holds.
     await Promise.allSettled(this.grantLinks);
@@ -15105,6 +15118,11 @@ class OverseerImpl implements AgentHooks {
       this.storage.owedGrantEnds.delete(id);
     }
   }
+
+  // The approval whose transfer this instance carried out, which is how transferOwnership() tells
+  // its own from a later one's to the same new owner. Not stored: the restart that follows a
+  // change of hands ends the calls that would ask.
+  completedTransferId?: string;
 
   // The calls now linking the workspace's own grant to a feedback report (see
   // OverseerClientInterface.grantAdminAccess()), which deliverGrantEnd() lets land first.
@@ -16045,7 +16063,9 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
         event: "workspace.ownership.transfer.held",
       });
     }
-    let completed = impl.ownerId === impl.users.idFromName(to.id).toString();
+    // By this approval's own transfer: one that replaced it, for the same new owner on other
+    // terms, may have been the one carried out, and is refused below as replaced.
+    let completed = impl.completedTransferId === call.requestId;
     // An approval that replaced this one while its new owner was being verified holds the
     // workspace now: this one is not waiting, and is not reported as if it were.
     if (!completed && impl.storage.pendingTransfer.get()?.requestId !== call.requestId) {
