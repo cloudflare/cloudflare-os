@@ -515,16 +515,14 @@ export default function ShareModal({
         overseer.listCollaborators(),
         overseer.listShareLinks(),
         // Requests are only shown: failing to read them stops nothing else.
-        overseer.listAccessRequests().catch((err: unknown) => {
+        overseer.listAccessRequests(gadgetId === undefined ? 'workspace' : { gadgetId }).catch((err: unknown) => {
           console.error('Failed to load access requests:', err)
           return []
         }),
       ])
       setCollaborators(collabs)
       setShareLinks(keys)
-      setAccessRequests(requests.filter(({ target: asked }) => gadgetId === undefined
-        ? asked === 'workspace'
-        : asked !== 'workspace' && asked.gadgetId === gadgetId))
+      setAccessRequests(requests)
       setMembershipStatus('ready')
       return { collaborators: collabs, shareLinks: keys }
     } catch (err) {
@@ -601,21 +599,24 @@ export default function ShareModal({
   }, [open, loadData])
 
   // Approving invites the requester as the viewer, with `access` of a gadget; denying ends the
-  // request, which the requester is not told. Either way the lists are read again.
+  // request, which the requester is not told, and does nothing where it was answered meanwhile.
+  // Either way the lists are read again, with any request made since.
   const decideRequest = (request: AccessRequestInfo, access: GadgetAccess | null) => {
     if (deciding !== null) return
     const { profile } = request
     setDeciding(profile.id)
-    const decided = access === null
-      ? overseer.denyAccessRequest(profile.id, gadgetId === undefined ? 'workspace' : { gadgetId })
-      : overseer.approveAccessRequest(profile.id, grantFor(gadgetId, access))
+    const decided: Promise<{ title: string; variant: 'success' | 'info' }> = access === null
+      ? overseer.denyAccessRequest(profile.id, request.id, gadgetId === undefined ? 'workspace' : { gadgetId })
+          .then(denied => denied
+            ? { title: `Denied ${profile.name}’s request`, variant: 'success' }
+            : { title: `${profile.name}’s request was already answered, so nothing was denied`, variant: 'info' })
+      : overseer.approveAccessRequest(profile.id, request.id, grantFor(gadgetId, access)).then(() => ({
+          title: gadgetId === undefined ? `${profile.name} is now a member`
+            : `${profile.name} ${ACCESS_LABELS[access].toLowerCase()} this gadget`,
+          variant: 'success',
+        }))
     decided.then(
-      () => toasts.add({
-        title: access === null ? `Denied ${profile.name}’s request`
-          : gadgetId === undefined ? `${profile.name} is now a member`
-          : `${profile.name} ${ACCESS_LABELS[access].toLowerCase()} this gadget`,
-        variant: 'success',
-      }),
+      toast => toasts.add(toast),
       (err: unknown) => {
         logRpcFailure('Failed to decide on access request', err)
         toasts.add({ title: err instanceof Error ? err.message : 'Couldn’t decide on the request', variant: 'error' })
@@ -1790,7 +1791,8 @@ export default function ShareModal({
                     key={profile.id}
                     avatar={<PersonAvatar api={authenticatedApi} userId={profile.id} name={profile.name} size={32} />}
                     title={profile.name}
-                    detail={[holds, 'Requested access'].filter(Boolean).join(' · ')}
+                    // Their account id tells apart people who share a display name.
+                    detail={[profile.id, holds, 'Requested access'].filter(Boolean).join(' · ')}
                     trailing={!canInvite ? null : deciding === profile.id ? (
                       <span role="status" className={ACCESS_LABEL}>Deciding…</span>
                     ) : (

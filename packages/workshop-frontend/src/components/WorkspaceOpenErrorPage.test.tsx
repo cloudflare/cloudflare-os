@@ -101,6 +101,60 @@ describe('WorkspaceOpenErrorPage', () => {
     expect(buttonTexts(rendered)).toEqual(['Cancel', 'Save message'])
   })
 
+  it('keeps a request lookup that failed apart from none, and reads it again', async () => {
+    const load = vi.fn<WorkspaceAccessRequester['load']>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ message: 'Hi', requested: new Date(0) })
+    const { container: rendered } = await render('access-denied', { subject: 'workspace', load, send: vi.fn<WorkspaceAccessRequester['send']>() })
+    await act(async () => { await Promise.resolve() })
+
+    // Request access over an unread request could send a blank one that erases its message.
+    expect(rendered.textContent).toContain('Couldn’t check whether you already asked.')
+    expect(buttonTexts(rendered)).toEqual(['Go to workspaces', 'Try again', 'Check again'])
+    await press(rendered, 'Check again')
+    await act(async () => { await Promise.resolve() })
+    expect(rendered.querySelector('h1')?.textContent).toBe('Access requested')
+    expect(rendered.querySelector('blockquote')?.textContent).toBe('Hi')
+  })
+
+  it('says a gadget whose request lookup finds nothing is gone, rather than offering to ask', async () => {
+    const load = vi.fn<WorkspaceAccessRequester['load']>()
+      .mockRejectedValue(createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound))
+    const { container: rendered } = await render('access-denied', { subject: 'gadget', load, send: vi.fn<WorkspaceAccessRequester['send']>() })
+    await act(async () => { await Promise.resolve() })
+
+    expect(rendered.querySelector('h1')?.textContent).toBe('Nothing found at this link')
+    expect(buttonTexts(rendered)).toEqual(['Go to workspaces', 'Try again'])
+  })
+
+  it('reads the request again on Try again, as it may have been denied meanwhile', async () => {
+    const load = vi.fn<WorkspaceAccessRequester['load']>()
+      .mockResolvedValueOnce({ message: 'Hi', requested: new Date(0) })
+      .mockResolvedValueOnce(null)
+    const { container: rendered, onRetry } = await render('access-denied', { subject: 'workspace', load, send: vi.fn<WorkspaceAccessRequester['send']>() })
+    await act(async () => { await Promise.resolve() })
+    expect(rendered.querySelector('h1')?.textContent).toBe('Access requested')
+
+    await press(rendered, 'Try again')
+    await act(async () => { await Promise.resolve() })
+    expect(onRetry).toHaveBeenCalledOnce()
+    expect(rendered.querySelector('h1')?.textContent).toBe("You don't have access to this workspace")
+  })
+
+  it('lets someone refused a disabled share link ask the owner, who alone can let them in', async () => {
+    const send = vi.fn<WorkspaceAccessRequester['send']>(async () => ({ requested: new Date(0) }))
+    const { container: rendered } = await render('share-links-disabled', { subject: 'workspace', load: async () => null, send })
+    await act(async () => { await Promise.resolve() })
+
+    expect(rendered.querySelector('h1')?.textContent).toBe('Share links are turned off for this workspace')
+    expect(rendered.textContent).toContain('Request access, and the workspace owner can let you in.')
+    await press(rendered, 'Request access')
+    await press(rendered, 'Send request')
+    expect(send).toHaveBeenCalledExactlyOnceWith(undefined)
+    expect(rendered.querySelector('h1')?.textContent).toBe('Access requested')
+    expect(rendered.textContent).toContain('The workspace owner can see your request and let you in.')
+  })
+
   it('explains how to recover when access is denied without exposing workspace metadata', async () => {
     const { container: renderedContainer, onGoToWorkspaces, onRetry } = await render('access-denied')
 

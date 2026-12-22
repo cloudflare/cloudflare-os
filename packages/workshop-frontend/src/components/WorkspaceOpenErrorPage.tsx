@@ -74,17 +74,24 @@ type Props = {
   kind: WorkspaceOpenFailureKind
   onRetry: () => void
   onGoToWorkspaces: () => void
-  /** For `access-denied`: the way to ask for access, in place of being told to ask the owner. */
+  /**
+   * For `access-denied` and `share-links-disabled`: the way to ask for access, in place of being
+   * told to ask the owner. Refused for a disabled share link, only the owner can let them in.
+   */
   accessRequest?: WorkspaceAccessRequester
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 export default function WorkspaceOpenErrorPage({ kind, onRetry, onGoToWorkspaces, accessRequest }: Props) {
-  const asking = kind === 'access-denied' ? accessRequest : undefined
-  // Their pending request: none (null), or not yet read (undefined). One that can't be read is
-  // taken for none, which asking replaces.
-  const [request, setRequest] = useState<AccessRequest | null>()
+  const offered = kind === 'access-denied' || kind === 'share-links-disabled' ? accessRequest : undefined
+  const ownerOnly = kind === 'share-links-disabled'
+  // Their pending request: none (null), not yet read (undefined), not readable ('failed'), or
+  // nothing at the address ('missing'), as for a gadget deleted since, which is then said as an
+  // open that finds nothing is. One that can't be read is not taken for none: a blank request sent
+  // over it would erase its message.
+  const [request, setRequest] = useState<AccessRequest | null | 'failed' | 'missing'>()
+  const [lookup, setLookup] = useState(0)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
@@ -98,30 +105,47 @@ export default function WorkspaceOpenErrorPage({ kind, onRetry, onGoToWorkspaces
   }, [])
 
   useEffect(() => {
-    if (!asking) return
+    if (!offered) return
     let left = false
-    asking.load().then(
+    setRequest(undefined)
+    offered.load().then(
       pending => { if (!left) setRequest(pending) },
-      () => { if (!left) setRequest(null) },
+      (error: unknown) => {
+        if (left) return
+        setRequest(getOpenWorkspaceErrorCode(error) === OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound ? 'missing' : 'failed')
+      },
     )
     return () => {
       left = true
     }
-  }, [asking])
+  }, [offered, lookup])
 
-  const pending = asking !== undefined && request != null
-  const { title, message, Icon, retryable } = !asking ? CONTENT[kind]
+  const missing = request === 'missing'
+  const asking = missing ? undefined : offered
+  const shownKind = missing ? (offered?.subject === 'gadget' ? 'link-not-found' : 'not-found') : kind
+  const lookupFailed = request === 'failed'
+  const pending = asking !== undefined && request != null && request !== 'failed' && request !== 'missing'
+  // Opening it again reads their request again too: still refused, it may have been denied meanwhile.
+  const retry = () => {
+    onRetry()
+    if (offered) setLookup(n => n + 1)
+  }
+  const { title, message, Icon, retryable } = !asking ? CONTENT[shownKind]
     : pending
       ? {
           title: 'Access requested',
-          message: 'Workspace members can see your request and let you in.',
+          message: ownerOnly
+            ? 'The workspace owner can see your request and let you in.'
+            : 'Workspace members can see your request and let you in.',
           Icon: Clock,
           retryable: true,
         }
       : {
-          title: `You don't have access to this ${asking.subject}`,
-          message: 'Request access, and any workspace member can let you in.',
-          Icon: Lock,
+          title: ownerOnly ? CONTENT[kind].title : `You don't have access to this ${asking.subject}`,
+          message: lookupFailed ? 'Couldn’t check whether you already asked.'
+            : ownerOnly ? 'Request access, and the workspace owner can let you in.'
+            : 'Request access, and any workspace member can let you in.',
+          Icon: ownerOnly ? CONTENT[kind].Icon : Lock,
           retryable: true,
         }
 
@@ -129,7 +153,7 @@ export default function WorkspaceOpenErrorPage({ kind, onRetry, onGoToWorkspaces
   const tooLong = trimmed.length > ACCESS_REQUEST_MESSAGE_MAX_LENGTH
 
   const edit = () => {
-    setDraft(request?.message ?? '')
+    setDraft(pending ? request.message ?? '' : '')
     setProblem(undefined)
     setEditing(true)
   }
@@ -216,11 +240,16 @@ export default function WorkspaceOpenErrorPage({ kind, onRetry, onGoToWorkspaces
               Go to workspaces
             </WorkshopButton>
             {retryable && (
-              <WorkshopButton tone={asking ? 'secondary' : 'primary'} className={asking ? '!h-9' : ''} onClick={onRetry}>
+              <WorkshopButton tone={asking ? 'secondary' : 'primary'} className={asking ? '!h-9' : ''} onClick={retry}>
                 Try again
               </WorkshopButton>
             )}
-            {asking && request !== undefined && (
+            {asking && lookupFailed && (
+              <WorkshopButton tone="primary" className="!h-9" onClick={() => setLookup(n => n + 1)}>
+                Check again
+              </WorkshopButton>
+            )}
+            {asking && request !== undefined && !lookupFailed && (
               <WorkshopButton tone="primary" className="!h-9" onClick={edit}>
                 {pending ? 'Edit message' : 'Request access'}
               </WorkshopButton>

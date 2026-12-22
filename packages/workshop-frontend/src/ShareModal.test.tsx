@@ -210,7 +210,9 @@ function fakeOverseer(overrides: OverseerOverrides = {}): RpcStub<Overseer> {
     updateShareLink: overrides.updateShareLink ?? (async () => {}),
     previewRemoveCollaborator: overrides.previewRemoveCollaborator ?? (async () => []),
     removeCollaborator: overrides.removeCollaborator ?? (async () => []),
-    listAccessRequests: async () => [...overrides.accessRequests ?? []],
+    // Like the server, lists the requests for the target asked about.
+    listAccessRequests: async (target: Parameters<Overseer['listAccessRequests']>[0]) => (overrides.accessRequests ?? []).filter(({ target: asked }) =>
+      target === 'workspace' ? asked === 'workspace' : asked !== 'workspace' && asked.gadgetId === target.gadgetId),
     approveAccessRequest: overrides.approveAccessRequest,
     denyAccessRequest: overrides.denyAccessRequest,
     previewRevokeShareLink: overrides.previewRevokeShareLink ?? (async () => []),
@@ -421,7 +423,7 @@ function collaborator(
 const CREATED = new Date('2026-08-01T00:00:00Z')
 // A request for access from `name`, for `target`, as the server lists it.
 const asking = (id: string, name: string, target: AccessRequestInfo['target'], message?: string): AccessRequestInfo =>
-  ({ profile: { type: 'user', id, name }, target, requested: CREATED, ...(message ? { message } : {}) })
+  ({ id: `request-${id}`, profile: { type: 'user', id, name }, target, requested: CREATED, ...(message ? { message } : {}) })
 const BUILD_MEMBER = collaborator('bea@example.com', 'Bea', { role: 'build' }, [
   { type: 'user', sharer: CURRENT_USER.id, created: CREATED, role: 'build' },
 ])
@@ -2038,17 +2040,19 @@ describe('ShareModal', () => {
       asking('ivy@example.com', 'Ivy', { gadgetId: 99 }),
     ]
 
-    it('lists only the requests for what it shares, with what each wrote', async () => {
+    it('lists only the requests for what it shares, with who asked and what each wrote', async () => {
       const rendered = await render(fakeOverseer({ accessRequests: REQUESTS }))
       const requests = sectionFor(rendered, 'requests-heading')
       expect(personRow(requests, 'Kit')?.textContent).toContain('Can I help plan?')
+      // Their account id tells apart requesters who share a display name.
+      expect(personRow(requests, 'Kit')?.textContent).toContain('kit@example.com')
       expect(personRow(requests, 'Gus')).toBeNull()
       expect(personRow(requests, 'Ivy')).toBeNull()
     })
 
     it('approves a gadget request with the access chosen, then reads the requests again', async () => {
-      let listed = REQUESTS
-      const approveAccessRequest = vi.fn<Overseer['approveAccessRequest']>(async (userId, grant) => {
+      let listed = [REQUESTS[1]]
+      const approveAccessRequest = vi.fn<Overseer['approveAccessRequest']>(async (userId, _requestId, grant) => {
         listed = []
         return profileFor(userId, grant, 'Gus')
       })
@@ -2060,15 +2064,15 @@ describe('ShareModal', () => {
       const viewChoice = [...rendered.querySelectorAll('[role="menuitem"]')].find(item => item.textContent === 'Can view')
       await click(viewChoice!)
       await act(async () => { await Promise.resolve() })
-      expect(approveAccessRequest).toHaveBeenCalledExactlyOnceWith('gus@example.com', { gadgetId: 0, mode: 'view' })
+      expect(approveAccessRequest).toHaveBeenCalledExactlyOnceWith('gus@example.com', 'request-gus@example.com', { gadgetId: 0, mode: 'view' })
       expect(rendered.querySelector('#requests-heading')).toBeNull()
     })
 
     it('denies a workspace request', async () => {
-      const denyAccessRequest = vi.fn<Overseer['denyAccessRequest']>(async () => {})
+      const denyAccessRequest = vi.fn<Overseer['denyAccessRequest']>(async () => true)
       const rendered = await render(fakeOverseer({ accessRequests: REQUESTS, denyAccessRequest }))
       await click(button(sectionFor(rendered, 'requests-heading'), 'Deny'))
-      expect(denyAccessRequest).toHaveBeenCalledExactlyOnceWith('kit@example.com', 'workspace')
+      expect(denyAccessRequest).toHaveBeenCalledExactlyOnceWith('kit@example.com', 'request-kit@example.com', 'workspace')
     })
 
     it('shows requests without Approve or Deny to a member who may not invite', async () => {
