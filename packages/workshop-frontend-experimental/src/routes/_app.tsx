@@ -787,7 +787,7 @@ const AppFrame = () => {
         })),
         chats: folderChats,
         chatsLoading: folderExpanded && (!chatsState || chatsState.status === 'loading'),
-        chatsError: chatsState?.status === 'error' ? chatsState.message : undefined,
+        chatsError: chatsState?.status === 'failed' ? chatsState.message : undefined,
       }
     }),
     newChat: {

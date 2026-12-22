@@ -166,7 +166,6 @@ export const StartLauncher = ({
     return (
       <section aria-label="Apps and workspaces" className="flex w-full max-w-lg flex-col items-center gap-3">
         <Tabs
-          size="sm"
           value={tab}
           onValueChange={(value) => setTab(value as TabKey)}
           aria-label="Start page view"
@@ -175,70 +174,72 @@ export const StartLauncher = ({
             { value: 'workspaces', label: 'Workspaces' },
             { value: 'all', label: 'All' },
           ]}
-        />
-        {tab === 'all'
-          ? <StartShortcuts {...shortcuts} />
-          : tab === 'apps'
-            ? (
-                <div className="flex w-full flex-col gap-1">
-                  {visibleApps.length > 0
-                    ? (
-                        <div className="flex flex-wrap justify-center">
-                          {visibleApps.map((app) => (
-                            <AppTile key={app.id} app={app} onSelect={() => onSelectApp(app)} />
-                          ))}
-                        </div>
-                      )
-                    : <EmptyAppsNote onSeeAll={onSeeAllApps} />}
-                  {apps.length > visibleApps.length && (
-                    <div className="flex justify-center pt-1">
-                      <button
-                        type="button"
-                        onClick={onSeeAllApps}
-                        className={cn(
-                          'inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1 text-xs font-medium text-kumo-subtle transition-colors hover:bg-kumo-fill hover:text-kumo-default',
-                          FOCUS_RING,
+          className="w-full items-center gap-3"
+        >
+          {tab === 'all'
+            ? <StartShortcuts {...shortcuts} />
+            : tab === 'apps'
+              ? (
+                  <div className="flex w-full flex-col gap-1">
+                    {visibleApps.length > 0
+                      ? (
+                          <div className="flex flex-wrap justify-center">
+                            {visibleApps.map((app) => (
+                              <AppTile key={app.id} app={app} onSelect={() => onSelectApp(app)} />
+                            ))}
+                          </div>
+                        )
+                      : <EmptyAppsNote onSeeAll={onSeeAllApps} />}
+                    {apps.length > visibleApps.length && (
+                      <div className="flex justify-center pt-1">
+                        <button
+                          type="button"
+                          onClick={onSeeAllApps}
+                          className={cn(
+                            'inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1 text-xs font-medium text-kumo-subtle transition-colors hover:bg-kumo-fill hover:text-kumo-default',
+                            FOCUS_RING,
+                          )}
+                        >
+                          See all {apps.length} apps
+                          <ArrowRight01Icon aria-hidden="true" className="size-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )
+              : (
+                  <div className="flex w-full flex-col gap-1">
+                    {visibleWorkspaces.length > 0
+                      ? (
+                          <div className="flex flex-wrap justify-center">
+                            {visibleWorkspaces.map((workspace) => (
+                              <WorkspaceTile key={workspace.id} workspace={workspace} onSelect={() => onSelectWorkspace(workspace)} />
+                            ))}
+                          </div>
+                        )
+                      : (
+                          <p className="py-3 text-center text-sm text-kumo-subtle">
+                            Start a conversation above to create your first workspace.
+                          </p>
                         )}
-                      >
-                        See all {apps.length} apps
-                        <ArrowRight01Icon aria-hidden="true" className="size-3.5" />
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )
-            : (
-                <div className="flex w-full flex-col gap-1">
-                  {visibleWorkspaces.length > 0
-                    ? (
-                        <div className="flex flex-wrap justify-center">
-                          {visibleWorkspaces.map((workspace) => (
-                            <WorkspaceTile key={workspace.id} workspace={workspace} onSelect={() => onSelectWorkspace(workspace)} />
-                          ))}
-                        </div>
-                      )
-                    : (
-                        <p className="py-3 text-center text-sm text-kumo-subtle">
-                          Start a conversation above to create your first workspace.
-                        </p>
-                      )}
-                  {workspaces.length > visibleWorkspaces.length && (
-                    <div className="flex justify-center pt-1">
-                      <button
-                        type="button"
-                        onClick={onSeeAllWorkspaces}
-                        className={cn(
-                          'inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1 text-xs font-medium text-kumo-subtle transition-colors hover:bg-kumo-fill hover:text-kumo-default',
-                          FOCUS_RING,
-                        )}
-                      >
-                        See all {workspaces.length} workspaces
-                        <ArrowRight01Icon aria-hidden="true" className="size-3.5" />
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
+                    {workspaces.length > visibleWorkspaces.length && (
+                      <div className="flex justify-center pt-1">
+                        <button
+                          type="button"
+                          onClick={onSeeAllWorkspaces}
+                          className={cn(
+                            'inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1 text-xs font-medium text-kumo-subtle transition-colors hover:bg-kumo-fill hover:text-kumo-default',
+                            FOCUS_RING,
+                          )}
+                        >
+                          See all {workspaces.length} workspaces
+                          <ArrowRight01Icon aria-hidden="true" className="size-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+        </Tabs>
       </section>
     )
   }

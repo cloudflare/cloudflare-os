@@ -102,7 +102,7 @@ export type SidebarProps = {
    * Prototype: dedicated Apps dock at the top of the sidebar, separating gadgets from chats.
    */
   appsDock?: {
-    apps: PinnedApp[]
+    apps: (PinnedApp & { waiting?: number })[]
     selectedAppId?: string
     onSelectApp: (id: string) => void
     onSeeAll?: () => void

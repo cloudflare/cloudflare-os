@@ -24,6 +24,7 @@ import type { SidebarPin } from './WorkspaceNav'
 
 /** An app/gadget inside a workspace folder, optionally carrying live agent runs. */
 export type FolderApp = PinnedApp & {
+  waiting?: number
   activeRuns?: LiveAgentRun[]
 }
 
@@ -247,14 +248,13 @@ const WorkspaceFolderListInner = ({
     : undefined
   const menuOnTile = menu?.kind === 'workspace' && menuOn ? workspacePinKey(menuOn) : menuOn
 
+  const selectedTileKey = selectedAppId ?? (selectedWorkspaceId ? workspacePinKey(selectedWorkspaceId) : undefined)
   const pinnedArea = !rail && (
     <PinnedWorkspaces
-      pins={pinned}
-      selectedWorkspaceId={selectedWorkspaceId}
-      selectedAppId={selectedAppId}
-      menuOn={menuOnTile}
-      onSelectWorkspace={onOpenWorkspace}
-      onSelectApp={(id) => onSelectApp?.(id)}
+      tiles={pinned}
+      selectedKey={selectedTileKey}
+      menuOpenKey={menuOnTile}
+      onSelect={(tile) => (tile.kind === 'workspace' ? onOpenWorkspace(tile.workspace.id) : onSelectApp?.(tile.app.id))}
       onReorder={onReorderPinned}
       drag={sidebarDrag}
       dropRef={dropRef}
@@ -447,8 +447,7 @@ const WorkspaceFolderListInner = ({
       aria-label="Workspaces, apps, and chats"
       onContextMenuCapture={press}
       onTouchStartCapture={press}
-      onPointerDownCapture={pinTrigger.onPointerDownCapture}
-      onClickCapture={pinTrigger.onClickCapture}
+      {...pinTrigger}
       className={cn(
         'flex min-h-0 min-w-0 flex-1 flex-col',
         actions && 'select-none [-webkit-touch-callout:none]',
