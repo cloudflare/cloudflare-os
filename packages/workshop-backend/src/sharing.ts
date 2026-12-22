@@ -385,18 +385,20 @@ export class SharingManager {
       let held = existing.addedBy;
       let missing = edges.filter(edge => !held.some(
           e => e.type === "shareKey" && e.keyId === linkId && e.gadgetId === edge.gadgetId));
-      if (missing.length > 0) {
-        held.push(...missing);
-        this.storage.collaborators.put(existing);
-      }
+      if (missing.length === 0) return undefined;
+      let before = this.#accessBeforeGrant();
+      held.push(...missing);
+      this.storage.collaborators.put(existing);
+      this.#endAnsweredRequests(before);
     } else {
       // New collaborator -- need full profile from their user DO. The RPC may race an observation
       // setting ownerInvitesOnly, so check again right before the write.
       let profile = await opts.fetchProfile();
       this.#requireShareLinksAllowed({ redeeming: true });
+      let before = this.#accessBeforeGrant();
       this.storage.collaborators.put({ profile, addedBy: edges });
+      this.#endAnsweredRequests(before);
     }
-    this.#endAnsweredRequests(opts.profileId);
   }
 
   // ---------------------------------------------------------------------------------------
@@ -440,16 +442,17 @@ export class SharingManager {
     }
 
     let fields = this.sharedGrantFields(opts.caller, opts.grant);
-
+    let before = this.#accessBeforeGrant();
     let record = this.storage.collaborators.get(opts.profile.id) ??
         {profile: opts.profile, addedBy: []};
     this.#grantEdge(record, opts.caller.profileId, fields, opts.note);
     this.storage.collaborators.put(record);
-    this.#endAnsweredRequests(record.profile.id);
+    let after = this.computeEffectiveAccess();
+    this.#endAnsweredRequests(before, after);
     return {
       profile: record.profile,
       addedBy: record.addedBy,
-      access: this.computeEffectiveAccess().get(record.profile.id) ?? ceilingOf(fields),
+      access: after.get(record.profile.id) ?? ceilingOf(fields),
     };
   }
 
@@ -825,6 +828,7 @@ export class SharingManager {
       }
     }
     let record: AccessRequestRecord = {
+      id: existing?.id ?? crypto.randomUUID(),
       target: opts.target,
       profile: opts.profile,
       requested: existing?.requested ?? new Date(),
@@ -841,11 +845,11 @@ export class SharingManager {
         ? requestOf(record) : undefined;
   }
 
-  /** The pending requests, oldest first (see Overseer.listAccessRequests()). */
-  listAccessRequests(): AccessRequestInfo[] {
+  /** The pending requests for `target`, oldest first (see Overseer.listAccessRequests()). */
+  listAccessRequests(target: ShareTarget): AccessRequestInfo[] {
     let accesses = this.computeEffectiveAccess();
-    return Array.from(this.storage.accessRequests.list())
-        .filter(({target, profile}) => this.#requestable(target, accesses.get(profile.id)))
+    return Array.from(this.storage.accessRequests.list({prefix: accessRequestKeyPrefix(target)}))
+        .filter(({profile}) => this.#requestable(target, accesses.get(profile.id)))
         .toSorted((a, b) => a.requested.getTime() - b.requested.getTime())
         .map(record => {
           let access = accesses.get(record.profile.id);
@@ -854,44 +858,67 @@ export class SharingManager {
   }
 
   /**
-   * Approve the pending request of `profileId` for what `grant` names by granting it, as
-   * addCollaborator() does, with the same requirements of the caller, to the profile the request
-   * recorded. That grant ends the request (see #endAnsweredRequests).
+   * Approve the pending request `requestId` of `profileId` for what `grant` names by granting it,
+   * as addCollaborator() does, with the same requirements of the caller, to the profile the
+   * request recorded. That grant ends the request (see #endAnsweredRequests).
    */
   approveAccessRequest(opts: {
     caller: SharingCaller;
     profileId: string;
+    requestId: string;
     grant: CollaboratorGrant;
   }): CollaboratorInfo {
     let target: ShareTarget =
         opts.grant === "workspace" ? "workspace" : {gadgetId: opts.grant.gadgetId};
     let request = this.storage.accessRequests.get(accessRequestKey(target, opts.profileId));
-    if (!request || !this.#requestable(target, this.getEffectiveAccess(opts.profileId))) {
+    if (request?.id !== opts.requestId ||
+        !this.#requestable(target, this.getEffectiveAccess(opts.profileId))) {
       throw new Error("This request is no longer pending.");
     }
     return this.addCollaborator({caller: opts.caller, profile: request.profile, grant: opts.grant});
   }
 
   /**
-   * Deny the request of `profileId` for `target` by deleting it, if there is one. The caller must
-   * be someone whose approval would grant it.
+   * Deny the request `requestId` of `profileId` for `target` by deleting it, if it is still the
+   * one there, and say whether it was. The caller must be someone whose approval would grant it.
    */
-  denyAccessRequest(opts: {caller: SharingCaller; profileId: string; target: ShareTarget}): void {
+  denyAccessRequest(opts: {
+    caller: SharingCaller;
+    profileId: string;
+    requestId: string;
+    target: ShareTarget;
+  }): boolean {
     this.#requireMayInvite(opts.caller);
     this.#requireCanShare(opts.caller);
-    this.storage.accessRequests.delete(accessRequestKey(opts.target, opts.profileId));
+    let key = accessRequestKey(opts.target, opts.profileId);
+    if (this.storage.accessRequests.get(key)?.id !== opts.requestId) return false;
+    this.storage.accessRequests.delete(key);
+    return true;
   }
 
-  // Delete the requests of `profileId` that are no longer pending: they hold what they asked for,
-  // or it can't be shared anymore. Called wherever they are granted something, so that a request
-  // doesn't come back if they later lose it.
-  #endAnsweredRequests(profileId: string): void {
-    let requests = Array.from(this.storage.accessRequests.byProfile.get(profileId));
-    if (requests.length === 0) return;
-    let access = this.getEffectiveAccess(profileId);
-    for (let {target} of requests) {
-      if (!this.#requestable(target, access)) {
-        this.storage.accessRequests.delete(accessRequestKey(target, profileId));
+  // What everyone holds before a grant, for #endAnsweredRequests() to tell whose access it widens:
+  // nothing where no request is pending, as then there is nothing to end.
+  #accessBeforeGrant(): Map<string, CollaboratorAccess> | undefined {
+    let anyPending = Array.from(this.storage.accessRequests.list({limit: 1})).length > 0;
+    return anyPending ? this.computeEffectiveAccess() : undefined;
+  }
+
+  // Delete the requests a grant answered: those of everyone whose access it widened -- the
+  // grantee, and anyone it restored through them -- that their access `after` (computed here
+  // if not given) now includes, so that a request doesn't come back if its requester later loses
+  // it, and a covered request doesn't hold one of its target's places. `before` is from
+  // #accessBeforeGrant().
+  #endAnsweredRequests(before: Map<string, CollaboratorAccess> | undefined,
+                       after?: Map<string, CollaboratorAccess>): void {
+    if (!before) return;
+    after ??= this.computeEffectiveAccess();
+    for (let [profileId, access] of after) {
+      let held = before.get(profileId);
+      if (held && accessCovers(held, access)) continue;
+      for (let {target} of Array.from(this.storage.accessRequests.byProfile.get(profileId))) {
+        if (!this.#requestable(target, access)) {
+          this.storage.accessRequests.delete(accessRequestKey(target, profileId));
+        }
       }
     }
   }

@@ -1266,17 +1266,26 @@ describe("access requests", () => {
   function ask(mgr: SharingManager, id: string, target: ShareTarget, message?: string) {
     return mgr.requestAccess({ target, profile: profile(id), message });
   }
+  // The id of `id`'s request for `target` as the list shows it, as a sharer deciding has it.
+  function shownId(mgr: SharingManager, id: string, target: ShareTarget): string {
+    return mgr.listAccessRequests(target).find(request => request.profile.id === id)?.id ?? "none";
+  }
   function approve(mgr: SharingManager, by: { profileId: string; isOwner: boolean }, id: string,
                    grant: CollaboratorGrant) {
-    return mgr.approveAccessRequest({ caller: by, profileId: id, grant });
+    let requestId = shownId(mgr, id, grant === "workspace" ? "workspace" : { gadgetId: grant.gadgetId });
+    return mgr.approveAccessRequest({ caller: by, profileId: id, requestId, grant });
   }
   function deny(mgr: SharingManager, by: { profileId: string; isOwner: boolean }, id: string,
                 target: ShareTarget) {
-    return mgr.denyAccessRequest({ caller: by, profileId: id, target });
+    let requestId = shownId(mgr, id, target);
+    return mgr.denyAccessRequest({ caller: by, profileId: id, requestId, target });
   }
-  // Who is waiting for what, in the order listed.
+  // Who is waiting for what, in the order listed: gadget by gadget, then the workspace.
   function pending(mgr: SharingManager): [string, ShareTarget][] {
-    return mgr.listAccessRequests().map(request => [request.profile.id, request.target]);
+    let targets: ShareTarget[] = [{ gadgetId: 1 }, { gadgetId: 2 }, { gadgetId: 3 }, "workspace"];
+    return targets.flatMap(target =>
+        mgr.listAccessRequests(target).map((request): [string, ShareTarget] =>
+            [request.profile.id, request.target]));
   }
   function invite(mgr: SharingManager, id: string, grant: CollaboratorGrant, by = owner) {
     return mgr.addCollaborator({ caller: by, profile: profile(id), grant });
@@ -1311,10 +1320,10 @@ describe("access requests", () => {
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
     ask(mgr, "user", "workspace", "let me build");
 
-    expect(mgr.listAccessRequests()).toEqual([
-      { profile: profile("user"), target: "workspace", message: "let me build",
-        requested: new Date("2026-01-01T00:00:00Z"), access: only(2) },
-      { profile: profile("late"), target: "workspace",
+    expect(mgr.listAccessRequests("workspace")).toEqual([
+      { id: expect.any(String), profile: profile("user"), target: "workspace",
+        message: "let me build", requested: new Date("2026-01-01T00:00:00Z"), access: only(2) },
+      { id: expect.any(String), profile: profile("late"), target: "workspace",
         requested: new Date("2026-01-02T00:00:00Z") },
     ]);
   });
@@ -1360,7 +1369,10 @@ describe("access requests", () => {
     // Someone already waiting can still change their message, and other targets have room.
     expect(ask(mgr, "a", "workspace", "still here").message).toBe("still here");
     ask(mgr, "one-more", { gadgetId: 1 });
-    expect(mgr.listAccessRequests()).toHaveLength(201);
+    // Each target lists its own.
+    expect(mgr.listAccessRequests("workspace")).toHaveLength(200);
+    expect(mgr.listAccessRequests({ gadgetId: 1 }).map(request => request.profile.id))
+        .toEqual(["one-more"]);
   });
 
   it("approval invites the requester as the approver's, and ends the request", () => {
@@ -1487,8 +1499,8 @@ describe("access requests", () => {
     expect(pending(mgr)).toEqual([]);
   });
 
-  it("does not list a request whose requester came to hold it, or whose gadget is gone", () => {
-    let { gadgets, mgr } = makeManager();
+  it("ends a request whose requester came to hold it through someone else's grant", () => {
+    let { storage, gadgets, mgr } = makeManager();
     // An invitation from someone removed confers nothing, so its holder may ask...
     invite(mgr, "builder", "workspace");
     invite(mgr, "a", "workspace", collab("builder"));
@@ -1497,15 +1509,39 @@ describe("access requests", () => {
     ask(mgr, "b", { gadgetId: 1 });
     expect(pending(mgr)).toEqual([["b", { gadgetId: 1 }], ["a", "workspace"]]);
 
-    // ...and is no longer waiting once it confers again.
+    // ...and once it confers again, the request is gone, holding none of the workspace's places.
     invite(mgr, "builder", "workspace");
     expect(mgr.getEffectiveAccess("a")).toEqual(BUILD);
+    expect(Array.from(storage.accessRequests.list(), request => request.profile.id)).toEqual(["b"]);
+    expect(() => approve(mgr, owner, "a", "workspace")).toThrow("no longer pending");
+
+    // A request for a gadget that can no longer be shared is not listed.
     gadgets.delete(1);
     expect(pending(mgr)).toEqual([]);
-    expect(mgr.getAccessRequest("workspace", "a")).toBeUndefined();
     expect(mgr.getAccessRequest({ gadgetId: 1 }, "b")).toBeUndefined();
-    expect(() => approve(mgr, owner, "a", "workspace")).toThrow("no longer pending");
     expect(() => approve(mgr, owner, "b", { gadgetId: 1 })).toThrow("no longer pending");
+  });
+
+  it("decides only the request the sharer was shown, not one made since", () => {
+    let { storage, mgr } = makeManager();
+    ask(mgr, "a", "workspace", "first");
+    let shown = shownId(mgr, "a", "workspace");
+    // Editing the message keeps the request.
+    ask(mgr, "a", "workspace", "edited");
+    expect(shownId(mgr, "a", "workspace")).toBe(shown);
+
+    // Another sharer denies it, and they ask again: a new request.
+    expect(deny(mgr, owner, "a", "workspace")).toBe(true);
+    ask(mgr, "a", "workspace", "second");
+    expect(shownId(mgr, "a", "workspace")).not.toBe(shown);
+
+    expect(() => mgr.approveAccessRequest(
+        { caller: owner, profileId: "a", requestId: shown, grant: "workspace" }))
+        .toThrow("no longer pending");
+    expect(mgr.denyAccessRequest(
+        { caller: owner, profileId: "a", requestId: shown, target: "workspace" })).toBe(false);
+    expect(mgr.getAccessRequest("workspace", "a")?.message).toBe("second");
+    expect(storage.collaborators.get("a")).toBeUndefined();
   });
 
   it("deleting a gadget deletes the requests for it alone", () => {

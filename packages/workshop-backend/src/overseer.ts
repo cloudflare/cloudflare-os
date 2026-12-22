@@ -15083,40 +15083,47 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     return this.impl.outputsSnapshot();
   }
 
-  // What an access request names: the workspace, by its own id (no `urlId`) or its url id, or
-  // the gadget `urlId` names here. Throws, as an open does, where that is nothing.
-  #accessRequestTarget(urlId?: string): ShareTarget {
+  // What an access request names: the workspace, by its own id (no `named`) or its url id, or
+  // the gadget a gadget url id names here. Throws, as an open does, where that is nothing.
+  #accessRequestTarget(named?: {workspace: string} | {gadget: string}): ShareTarget {
     if (!this.impl.ownerId || this.impl.storage.deleting.get()) {
       throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
     }
-    if (urlId === undefined || urlId === this.impl.storage.urlId.get()) return "workspace";
-    let gadget = this.impl.storage.gadgets.byUrlId.get(urlId);
+    if (named === undefined) return "workspace";
+    if ("workspace" in named) {
+      if (named.workspace !== this.impl.storage.urlId.get()) {
+        throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
+      }
+      return "workspace";
+    }
+    let gadget = this.impl.storage.gadgets.byUrlId.get(named.gadget);
     if (!gadget) throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
     return {gadgetId: gadget.id};
   }
 
   /**
    * Make or replace the request of user `userId` for access (see
-   * AuthenticatedApi.requestAccess()). `urlId` is the url id the address named, where URL_IDS led
-   * here for one: the workspace's own, or a gadget's. Without it the address named the workspace
-   * by its own id.
+   * AuthenticatedApi.requestAccess()). `named` is what the address named by a url id, as for
+   * open(): the workspace, or one gadget. Without it the address named the workspace by its id.
    */
-  async requestAccess(userId: string, urlId?: string, message?: string): Promise<AccessRequest> {
-    this.#accessRequestTarget(urlId);
+  async requestAccess(userId: string, named?: {workspace: string} | {gadget: string},
+                      message?: string): Promise<AccessRequest> {
+    this.#accessRequestTarget(named);
     let profile = await this.impl.users.get(this.impl.users.idFromString(userId)).whoami();
     let sharing = await this.impl.getSharingManager();
     // Resolved after the last await: the gadget or the workspace may have been deleted since.
-    return sharing.requestAccess({target: this.#accessRequestTarget(urlId), profile, message});
+    return sharing.requestAccess({target: this.#accessRequestTarget(named), profile, message});
   }
 
   /**
-   * The pending request of `profileId` for what `urlId` names, as for requestAccess() (see
+   * The pending request of `profileId` for what `named` names, as for requestAccess() (see
    * AuthenticatedApi.getMyAccessRequest()).
    */
-  async getAccessRequest(profileId: string, urlId?: string): Promise<AccessRequest | null> {
-    this.#accessRequestTarget(urlId);
+  async getAccessRequest(profileId: string, named?: {workspace: string} | {gadget: string})
+      : Promise<AccessRequest | null> {
+    this.#accessRequestTarget(named);
     let sharing = await this.impl.getSharingManager();
-    return sharing.getAccessRequest(this.#accessRequestTarget(urlId), profileId) ?? null;
+    return sharing.getAccessRequest(this.#accessRequestTarget(named), profileId) ?? null;
   }
 
   /**
@@ -18112,20 +18119,21 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     return affected;
   }
 
-  async listAccessRequests(): Promise<AccessRequestInfo[]> {
-    return (await this.impl.getSharingManager()).listAccessRequests();
+  async listAccessRequests(target: ShareTarget): Promise<AccessRequestInfo[]> {
+    return (await this.impl.getSharingManager()).listAccessRequests(target);
   }
 
-  async approveAccessRequest(profileId: string, grant: CollaboratorGrant)
+  async approveAccessRequest(profileId: string, requestId: string, grant: CollaboratorGrant)
       : Promise<CollaboratorInfo> {
     if (grant !== "workspace" && grant.mode === "view") await this.impl.requireSnapshotSharing();
     return (await this.impl.getSharingManager())
-        .approveAccessRequest({caller: this.#sharingCaller(), profileId, grant});
+        .approveAccessRequest({caller: this.#sharingCaller(), profileId, requestId, grant});
   }
 
-  async denyAccessRequest(profileId: string, target: ShareTarget): Promise<void> {
-    (await this.impl.getSharingManager())
-        .denyAccessRequest({caller: this.#sharingCaller(), profileId, target});
+  async denyAccessRequest(profileId: string, requestId: string, target: ShareTarget)
+      : Promise<boolean> {
+    return (await this.impl.getSharingManager())
+        .denyAccessRequest({caller: this.#sharingCaller(), profileId, requestId, target});
   }
 
   async changeDefaultShareLink(linkId: string, grant: CollaboratorGrant, keepUsers: string[])
@@ -18610,10 +18618,11 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
     this.#deny();
   }
   async previewRevokeShareLink(_linkId: string): Promise<AffectedCollaborator[]> { this.#deny(); }
-  async listAccessRequests(): Promise<AccessRequestInfo[]> { this.#deny(); }
-  async approveAccessRequest(_profileId: string, _grant: CollaboratorGrant)
+  async listAccessRequests(_target: ShareTarget): Promise<AccessRequestInfo[]> { this.#deny(); }
+  async approveAccessRequest(_profileId: string, _requestId: string, _grant: CollaboratorGrant)
       : Promise<CollaboratorInfo> { this.#deny(); }
-  async denyAccessRequest(_profileId: string, _target: ShareTarget): Promise<void> {
+  async denyAccessRequest(_profileId: string, _requestId: string, _target: ShareTarget)
+      : Promise<boolean> {
     this.#deny();
   }
 }

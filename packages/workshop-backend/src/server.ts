@@ -370,6 +370,12 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     }
   }
 
+  // What `id` names by a url id, as Overseer.open() is told it: with `gadget`, one gadget (see
+  // openGadget()), else the workspace where `id` is a url id rather than its id.
+  #namedBy(id: string, gadget: boolean) {
+    return gadget ? {gadget: id} : isUrlId(id) ? {workspace: id} : undefined;
+  }
+
   // `id` names a workspace by its id or its url id, or, with `gadget`, one gadget by its url id
   // (see openGadget()).
   async #openWorkspaceInternal(id: string, shareKey?: string,
@@ -378,7 +384,7 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
       : Promise<NativeRpcStub<Overseer>> {
     let userId = this.#userId.toString();
     let profileId = this.#userId.name!;
-    let named = gadget ? {gadget: id} : isUrlId(id) ? {workspace: id} : undefined;
+    let named = this.#namedBy(id, gadget);
     let overseer;
     ({id, overseer} = await this.#findOverseer(id, named !== undefined));
 
@@ -436,16 +442,18 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     return this.#openWorkspaceInternal(gadgetUrlId, shareKey, undefined, true);
   }
 
-  async requestAccess(id: string, message?: string): Promise<AccessRequest> {
-    let urlId = isUrlId(id) ? id : undefined;
-    let {overseer} = await this.#findOverseer(id, urlId !== undefined);
-    return overseer.requestAccess(this.#userId.toString(), urlId, message);
+  async requestAccess(kind: "workspace" | "gadget", id: string, message?: string)
+      : Promise<AccessRequest> {
+    let named = this.#namedBy(id, kind === "gadget");
+    let {overseer} = await this.#findOverseer(id, named !== undefined);
+    return overseer.requestAccess(this.#userId.toString(), named, message);
   }
 
-  async getMyAccessRequest(id: string): Promise<AccessRequest | null> {
-    let urlId = isUrlId(id) ? id : undefined;
-    let {overseer} = await this.#findOverseer(id, urlId !== undefined);
-    return overseer.getAccessRequest(this.#userId.name!, urlId);
+  async getMyAccessRequest(kind: "workspace" | "gadget", id: string)
+      : Promise<AccessRequest | null> {
+    let named = this.#namedBy(id, kind === "gadget");
+    let {overseer} = await this.#findOverseer(id, named !== undefined);
+    return overseer.getAccessRequest(this.#userId.name!, named);
   }
 
   async newWorkspace(): Promise<RpcStub<Overseer>> {
