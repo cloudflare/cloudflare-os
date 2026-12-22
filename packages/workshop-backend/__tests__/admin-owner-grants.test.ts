@@ -936,8 +936,12 @@ describe("a workspace that is deleted", () => {
       let pass = ws.impl.deliverGrantEnd().then(() => undefined, (err: unknown) => err);
       await vi.advanceTimersByTimeAsync(30_000);
       expect(await pass).toStrictEqual(new Error("Feedback report update timed out."));
-      // Owed still, for the next pass.
+      // Owed still, for the next pass, which waits on the call still out rather than make another.
       expect(ws.impl.storage.owedGrantEnds.get(grant.id)).toBeDefined();
+      let next = ws.impl.deliverGrantEnd().then(() => undefined, (err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await next).toStrictEqual(new Error("Feedback report update timed out."));
+      expect(noted).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
@@ -1214,6 +1218,8 @@ describe("a grant given with a feedback report", () => {
     store.fail.noteGrant = 1;
     expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
     await vi.waitFor(() => expect(store.calls.filter(call => call === "noteGrant")).toHaveLength(2));
+    // The pass the handoff began has failed by now: a call made during it would wait on it.
+    await scheduler.wait(10);
 
     // The store's copy has run out as the grant has, so there is nothing left to tell it.
     vi.useFakeTimers({ toFake: ["Date"], now: grant.expiresAt.getTime() + 1 });
