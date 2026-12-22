@@ -189,3 +189,58 @@ it.concurrent("a call cut short by a code update is not logged, but the gadget's
     expect(recorder.logs.filter(log => log.level === "error")).toEqual([failed]);
   });
 });
+
+it.concurrent("a stub reaches the gadget again once a code update has restarted it", async () => {
+  await withLoggingGadget(async ({ ws, gadget, gadgetId, head }) => {
+    const recorder = new LogRecorder();
+    using recorderStub = stubFor(recorder);
+    using _logs = await ws.subscribeToConsoleLogs(recorderStub);
+    type Methods = { greet(name: string): string; hang(): void };
+    using facet = await gadget.connectToGadget() as RpcStub<Methods>;
+    const hung = facet.hang();
+    await facet.greet("ready");
+
+    const update = await ws.newChat("Update", null, "auto");
+    await ws.submitCodeChange(update, {
+      generation: 0, revision: 0, clientId: "update", seq: 1, pins: [{ gadgetId, baseCommit: head }],
+      change: diffFiles(files(gadgetId, MAINLINE), files(gadgetId, server("updated", "log"))),
+    });
+    expect(await ws.mergeChanges(update)).toEqual({ outcome: "merged" });
+    await expect(hung).rejects.toMatchObject(
+        { message: "Gadget restarted due to code update.", gadgetRestart: true });
+
+    // The stub made before the restart, with no new connection.
+    expect(await facet.greet("after")).toBe("after");
+    expect(await recorder.logged("after"))
+        .toEqual({ chatId: null, level: "log", message: ["updated", "after"] });
+  });
+});
+
+it.concurrent("a stub fails while the gadget runs on another chat's branch, without taking it back",
+    async () => {
+  await withLoggingGadget(async ({ ws, gadget }) => {
+    type Methods = { greet(name: string): string; hang(): void };
+    using outside = await gadget.connectToGadget() as RpcStub<Methods>;
+    await outside.greet("ready");
+
+    // A chat in Fork runs every gadget opened in it on its branch, which restarts this one.
+    const fork = await ws.newChat("Fork", null, "fork");
+    using inChat = await gadget.connectToGadget(fork) as RpcStub<Methods>;
+    let cutShort: unknown;
+    inChat.hang().catch((error: unknown) => { cutShort = error; });
+    await inChat.greet("on the branch");
+
+    await expect(outside.greet("cut off")).rejects.toMatchObject(
+        { message: "Gadget restarted to test proposed changes.", gadgetRestart: true });
+    // Replies arrive in order, so a restart of the chat's variant would have failed hang() by now.
+    await inChat.greet("still on the branch");
+    expect(cutShort).toBeUndefined();
+
+    // Connecting outside the chat moves the gadget back, for the stub made before as well.
+    using again = await gadget.connectToGadget() as RpcStub<Methods>;
+    expect(await again.greet("back")).toBe("back");
+    expect(await outside.greet("back too")).toBe("back too");
+    await expect(inChat.greet("cut off")).rejects.toMatchObject(
+        { message: "Gadget restarted to switch back to main version.", gadgetRestart: true });
+  });
+});
