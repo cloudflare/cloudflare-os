@@ -23,6 +23,8 @@ export type WorkspaceContentProps = {
    * reporter gave, which may be one for all their workspaces that the workspace does not list.
    */
   forReport?: string
+  /** Between connections: nothing is opened or read until the next is up, and what was read stays shown. */
+  paused?: boolean
   /** Puts the chat away. */
   onClose: () => void
 }
@@ -34,14 +36,14 @@ export type WorkspaceContentProps = {
  * read after the first; every page read is a record in the audit log with the grant it ran
  * under. A read the workspace refuses, as when the grant has ended, says why in its place.
  */
-export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, onClose }: WorkspaceContentProps) => {
+export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, paused, onClose }: WorkspaceContentProps) => {
   const notice = useConnectionNotice()
   // Opened for content, which a view reads only where it was asked for: the view the workspace's
   // page holds was not, so that looking at how it is set up never reads a chat. The same from
   // render to render, as a view is opened anew when how it is opened changes.
   const openForContent = useCallback((capability: AdminCapability, id: string, why: string) =>
     capability.inspectWorkspace(id, why, { access: 'content', ...(forReport !== undefined && { forFeedbackReport: forReport }) }), [forReport])
-  const { view, ended, reopen } = useInspection(admin, openForContent, workspaceId, reason)
+  const { view, ended, reopen } = useInspection(admin, openForContent, workspaceId, reason, paused)
   const [read, setRead] = useState<Read>()
   const [failure, setFailure] = useState<ViewFailure>()
   const [earlier, setEarlier] = useState(false)

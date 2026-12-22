@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { useUnsentWork } from '@/hooks/unsentWork'
 import { MAX_FEEDBACK_REPORT_TEXT_LENGTH, MAX_FEEDBACK_REPORT_THREAD_ENTRIES, type FeedbackReportEntry } from '@gadgets/workshop-shared/api'
@@ -33,16 +33,37 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  * Where an admin writes in a feedback report's thread: a note for the admins alone, or a reply the
  * reporter reads. It starts as a note, and is one again after each entry sent, so that nothing is
  * made public by a slip, and what is chosen says who will read it. The admins' entries of each
- * kind are bounded apart, and it says when those of the chosen kind are full.
+ * kind are bounded apart, and it says when those of the chosen kind are full. What is written
+ * and not sent can be kept by whoever outlasts it (`draft`), for it to start from when it is
+ * shown again.
  */
-export const ReportComposer = ({ entries, onAdd }: {
+export const ReportComposer = ({ entries, onAdd, draft }: {
   /** The thread as last read. */
   entries: FeedbackReportEntry[]
   /** Writes the entry, and settles once the thread shows it. Resolves false where it was not tried. */
   onAdd: (text: string, visibility: Visibility) => Promise<boolean>
+  /** What was written here before and not sent, to start from, and where each change to it is kept. */
+  draft?: { initial?: { text: string; visibility: Visibility }; onChange: (draft: { text: string; visibility: Visibility }) => void }
 }) => {
-  const [visibility, setVisibility] = useState<Visibility>('admins')
-  const [text, setText] = useState('')
+  const [visibility, setVisibility] = useState<Visibility>(draft?.initial?.visibility ?? 'admins')
+  const [text, setText] = useState(draft?.initial?.text ?? '')
+  // What is written now, for what was typed while an entry was sent to be told from it.
+  const written = useRef(text)
+  const write = (next: string, to: Visibility = visibility) => {
+    written.current = next
+    setText(next)
+    setVisibility(to)
+    draft?.onChange({ text: next, visibility: to })
+  }
+  // Whether this is still shown: an entry can finish sending after it is gone, when the draft
+  // kept for it may be one another composer has written since, and is not this one's to change.
+  const shown = useRef(true)
+  useEffect(() => {
+    shown.current = true
+    return () => {
+      shown.current = false
+    }
+  }, [])
   const [sending, setSending] = useState(false)
   // A draft, or a reply being sent, is not lost to a reload the page makes by itself.
   useUnsentWork(sending || text.trim() !== '')
@@ -54,8 +75,8 @@ export const ReportComposer = ({ entries, onAdd }: {
   const over = trimmed.length > MAX_FEEDBACK_REPORT_TEXT_LENGTH
   // An admin's entry says how their call reached the deployment; a bare change of status has no text and is not counted, nor
   // is one the admin connection wrote, which is bounded apart.
-  const written = entries.filter((entry) => entry.via !== undefined && entry.via !== 'gatekeeper' && entry.text !== '' && entry.visibility === visibility).length
-  const full = written >= MAX_FEEDBACK_REPORT_THREAD_ENTRIES
+  const added = entries.filter((entry) => entry.via !== undefined && entry.via !== 'gatekeeper' && entry.text !== '' && entry.visibility === visibility).length
+  const full = added >= MAX_FEEDBACK_REPORT_THREAD_ENTRIES
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -69,11 +90,8 @@ export const ReportComposer = ({ entries, onAdd }: {
       setProblem(`Couldn’t add to the thread: ${messageOf(error)}`)
     }
     flushSync(() => {
-      if (sent) {
-        // What was typed while it was sent is kept.
-        setText((current) => (current === text ? '' : current))
-        setVisibility('admins')
-      }
+      // What was typed while it was sent is kept.
+      if (sent && shown.current) write(written.current === text ? '' : written.current, 'admins')
       setSending(false)
     })
     const focused = document.activeElement
@@ -87,11 +105,11 @@ export const ReportComposer = ({ entries, onAdd }: {
         {/* Who reads what is being sent cannot change under it: a retry goes to the same readers. */}
         {sending
           ? <span className="text-sm text-kumo-default">{KINDS[visibility].name}</span>
-          : <Select aria-label="Who reads this" value={visibility} onValueChange={setVisibility}
+          : <Select aria-label="Who reads this" value={visibility} onValueChange={(to) => write(text, to)}
               options={(['admins', 'public'] as const).map((id) => ({ id, label: KINDS[id].name }))} />}
       </div>
       <p role="status" className="text-sm text-kumo-subtle">{kind.consequence}</p>
-      <TextField label={kind.field} rows={3} value={text} onValueChange={setText} invalid={over} />
+      <TextField label={kind.field} rows={3} value={text} onValueChange={(next) => write(next)} invalid={over} />
       {trimmed.length >= COUNTER_FROM && (
         <p role="status" className={over ? 'text-sm text-kumo-danger' : 'text-sm text-kumo-subtle'}>
           {trimmed.length} of {MAX_FEEDBACK_REPORT_TEXT_LENGTH} characters{over && ': shorten it to send it'}

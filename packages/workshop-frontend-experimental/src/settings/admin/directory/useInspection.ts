@@ -19,14 +19,20 @@ type Held = Disposable & { onRpcBroken(callback: (error: unknown) => void): void
  * made again and as another is opened in its place (`reopen`), each of which opens anew and is
  * one more record in the audit log. `ended` says why the view no longer answers, where it does
  * not. `shown` is for the element the view's tabs are in, where focus goes after `reopen`.
+ *
+ * While `paused`, which is between connections, nothing is opened and there is no view to ask,
+ * nor is one said to have ended: what was read stays shown, and the next connection's
+ * capability opens it again.
  */
-export const useInspection = <View extends Held>(admin: AdminCapability, open: (admin: AdminCapability, id: string, reason: string) => View, id: string, reason: string) => {
+export const useInspection = <View extends Held>(admin: AdminCapability, open: (admin: AdminCapability, id: string, reason: string) => View, id: string, reason: string, paused = false) => {
   const notice = useConnectionNotice()
   const [opens, setOpens] = useState(0)
   // Wrapped, as a stub looks callable to whatever might call a function it is given.
   const [held, setHeld] = useState<{ view: View; ended?: ViewFailure }>()
 
   useEffect(() => {
+    // Over a lost connection it could only fail.
+    if (paused) return
     let current = true
     const view = open(admin, id, reason)
     setHeld({ view })
@@ -40,15 +46,15 @@ export const useInspection = <View extends Held>(admin: AdminCapability, open: (
       // Disposing the promise disposes what it resolves to.
       view[Symbol.dispose]()
     }
-  }, [admin, open, id, reason, opens])
+  }, [admin, open, id, reason, opens, paused])
 
   // The tabs go as a view ends, and what says it ended goes as another is opened, each of which
   // can leave focus on nothing: the way to open another takes it, and then the tab that shows,
   // unless focus has gone elsewhere.
   const shown = useRef<HTMLDivElement>(null)
   const reopened = useRef(false)
-  const view = held?.view
-  const ended = held?.ended
+  const view = paused ? undefined : held?.view
+  const ended = paused ? undefined : held?.ended
   useEffect(() => {
     const lost = document.activeElement === null || document.activeElement === document.body
     if (ended) {

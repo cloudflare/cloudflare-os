@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AdminFeedbackReport, AdminUserRecord, AdminWorkspaceRecord } from '@gadgets/workshop-shared/api'
-import { firstLine } from '@/blocks/FeedbackReportRow'
 import { ArrowLeft01Icon } from '@/components/icons'
 import { Button, SettingsCard } from '@gadgets/ui'
-import { useAdmin, type AdminCapability } from './AdminContext'
+import { useHeldAdmin, type AdminCapability } from './AdminContext'
 import { useAdminSummary } from './AdminSummary'
 import { DirectoryListing, type DirectoryList } from './directory/DirectoryListing'
 import { targetLabel } from './directory/directoryText'
@@ -31,7 +30,7 @@ export type AdminDirectoryProps = {
   onReason: (target: InspectTarget, reason: string) => void
   /**
    * The feedback report the target was opened from, by its id, from the address: its reason
-   * starts from the report, and the report's grant lets its workspace's chats be read.
+   * starts from the report's id, and the report's grant lets its workspace's chats be read.
    */
   reportId?: string
   /** That report, where whoever renders this has it, so that it is not read again. */
@@ -51,8 +50,8 @@ const readWorkspaces: ReadDirectoryPage<AdminWorkspaceRecord> = (admin, options)
   admin.listWorkspaces(options).then(({ workspaces, nextCursor }) => ({ rows: workspaces, nextCursor }))
 
 const DirectoryParts = ({
-  admin, list, onListChange, target, onOpen, targetHref, reasons, onReason, reportId, knownReport, onShowWorkspaceAudit, workspaceAuditHref,
-}: AdminDirectoryProps & { admin: AdminCapability }) => {
+  admin, paused, list, onListChange, target, onOpen, targetHref, reasons, onReason, reportId, knownReport, onShowWorkspaceAudit, workspaceAuditHref,
+}: AdminDirectoryProps & { admin: AdminCapability; paused: boolean }) => {
   const { settings } = useAdminSummary().summary
   const [search, setSearch] = useState('')
   // What the listings are narrowed to: what is typed, once it has stood for a moment.
@@ -65,8 +64,9 @@ const DirectoryParts = ({
   // Read here rather than by what draws them, so that a listing is as it was left on the way
   // back from an account or a workspace.
   const listed = target === undefined
-  const people = useDirectoryPages(admin, readPeople, query, listed && list === 'people')
-  const workspaces = useDirectoryPages(admin, readWorkspaces, query, listed && list === 'workspaces')
+  // Nothing is searched for between connections: the next one's capability reads what shows again.
+  const people = useDirectoryPages(admin, readPeople, query, listed && list === 'people' && !paused)
+  const workspaces = useDirectoryPages(admin, readWorkspaces, query, listed && list === 'workspaces' && !paused)
 
   // What each account and workspace opened from here was called where it was opened, by
   // `targetKey()`: what its reason is asked by, and what heads it until it says its own name.
@@ -79,7 +79,7 @@ const DirectoryParts = ({
   const reason = key === undefined ? undefined : reasons.get(key)
   const opened = reason !== undefined
   // A report is a way into what it is about alone, whatever else an address puts it beside.
-  const openedFrom = useOpenedFromReport(admin, target && reportId, knownReport)
+  const openedFrom = useOpenedFromReport(admin, target && reportId, knownReport, paused)
   const report = target && openedFrom.report && reportIsAbout(openedFrom.report, target) ? openedFrom.report : undefined
 
   const open = (next: InspectTarget, name?: string) => {
@@ -153,7 +153,9 @@ const DirectoryParts = ({
               {id !== label && <span className="mt-1 block font-mono break-all">{id}</span>}
             </>
           )}
-          initialReason={report ? `Feedback report: ${firstLine(report.text)}` : carried?.key === key ? carried.reason : undefined}
+          // By the report's id, and not its reporter's words: a reason is kept in the audit log
+          // with every record made under it, for as long as the log keeps them.
+          initialReason={report ? `Feedback report ${report.id}` : carried?.key === key ? carried.reason : undefined}
           confirmLabel="Open"
           onConfirm={(given) => onReason(target, given)}
           onCancel={() => onOpen(undefined)}
@@ -161,7 +163,7 @@ const DirectoryParts = ({
       )}
       {/* Keyed by what is open, so that nothing read of one is ever shown of another. */}
       {reason !== undefined && 'user' in target && (
-        <UserInspection key={key} admin={admin} userId={target.user} reason={reason} knownName={name} settings={settings} onOpen={open} targetHref={targetHref} />
+        <UserInspection key={key} admin={admin} userId={target.user} reason={reason} knownName={name} settings={settings} paused={paused} onOpen={open} targetHref={targetHref} />
       )}
       {reason !== undefined && 'workspace' in target && (
         <WorkspaceInspection
@@ -171,6 +173,7 @@ const DirectoryParts = ({
           reason={reason}
           knownTitle={name}
           settings={settings}
+          paused={paused}
           report={report && { id: report.id, grant: report.grant }}
           onOpen={open}
           targetHref={targetHref}
@@ -193,8 +196,9 @@ const DirectoryParts = ({
  * other: a workspace to its owner, an account to its workspaces.
  */
 export const AdminDirectory = (props: AdminDirectoryProps) => {
-  const admin = useAdmin()
-  // Between connections, until the new one's capability is there.
-  if (!admin) return <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading…</p>
-  return <DirectoryParts admin={admin} {...props} />
+  // The last capability stays in hand between connections, so that what was searched for, what
+  // was found and what is open stay as they were, to be read again over the next.
+  const held = useHeldAdmin()
+  if (!held) return <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading…</p>
+  return <DirectoryParts admin={held.admin} paused={!held.live} {...props} />
 }

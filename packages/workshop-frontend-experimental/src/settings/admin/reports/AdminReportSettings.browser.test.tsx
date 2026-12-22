@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { AdminFeedbackReport, AdminFeedbackReportQuery, AdminSettingsView, FeedbackReportEntry, FeedbackReportPriority } from '@gadgets/workshop-shared/api'
 import { AdminCapabilityProvider, type AdminCapability } from '../AdminContext'
 import { AdminReportSettings } from '../AdminReportSettings'
+import { createReportDrafts } from './reportDrafts'
 
 // Feedback reports shown, as the deployment and the user's flag say (see useFeedbackReportsShown()).
 vi.mock('@/feedbackReports/FeedbackReportsContext', async (original) => ({
@@ -116,6 +117,48 @@ it('writes a note for the admins alone unless Public is chosen', async () => {
   await act(async () => buttonNamed('Add admins-only note')!.click())
   await vi.waitFor(() => expect(addFeedbackReportEntry).toHaveBeenCalledWith('r-1', 'Looking into it.', 'admins'))
   await vi.waitFor(() => expect(container.textContent).toContain('Looking into it.'))
+})
+
+it('keeps an unsent reply, and who it is for, when the part is left by one of the report’s ways out and come back to', async () => {
+  const { admin } = fakeAdmin()
+  const drafts = createReportDrafts()
+  // The Reports part with the report open, as the admin area shows it and takes it away again.
+  const part = <AdminCapabilityProvider admin={admin}><AdminReportSettings reportId="r-1" onOpenReport={() => {}} onInspect={() => {}} drafts={drafts} /></AdminCapabilityProvider>
+  await act(async () => root.render(part))
+  await vi.waitFor(() => expect(container.textContent).toContain('Only admins read this note.'))
+  await type('Which sheet did you connect?')
+
+  // Inspect workspace goes to another part, which takes this one with its composer away.
+  await act(async () => root.render(<p>People and workspaces</p>))
+  expect(container.querySelector('form textarea')).toBeNull()
+
+  await act(async () => root.render(part))
+  await vi.waitFor(() => expect(container.querySelector<HTMLTextAreaElement>('form textarea')?.value).toBe('Which sheet did you connect?'))
+  drafts.clear()
+})
+
+it('leaves a reply written since alone when an earlier one finishes sending after the part was left', async () => {
+  const { admin } = fakeAdmin()
+  const drafts = createReportDrafts()
+  // An entry that is sent only once the test says so.
+  let finish!: () => void
+  const slow = { ...admin, addFeedbackReportEntry: () => new Promise<void>((resolve) => { finish = resolve }) } as unknown as AdminCapability
+  const part = <AdminCapabilityProvider admin={slow}><AdminReportSettings reportId="r-1" onOpenReport={() => {}} onInspect={() => {}} drafts={drafts} /></AdminCapabilityProvider>
+  await act(async () => root.render(part))
+  await vi.waitFor(() => expect(container.textContent).toContain('Only admins read this note.'))
+  await type('First reply')
+  await act(async () => buttonNamed('Add admins-only note')!.click())
+
+  // Left while it is on its way, and come back to: what is being sent is not there to send again.
+  await act(async () => root.render(<p>People and workspaces</p>))
+  await act(async () => root.render(part))
+  await vi.waitFor(() => expect(container.querySelector<HTMLTextAreaElement>('form textarea')?.value).toBe(''))
+  await type('A different reply')
+
+  await act(async () => finish())
+  expect(container.querySelector<HTMLTextAreaElement>('form textarea')?.value).toBe('A different reply')
+  expect(drafts.of('r-1')?.text).toBe('A different reply')
+  drafts.clear()
 })
 
 it('keeps focus in the assignee control as Assign to me and Release take each other’s place', async () => {

@@ -145,8 +145,8 @@ describe('recordSaid', () => {
   })
 
   it('says a write to a workspace', () => {
-    expect(recordSaid({ ...write, method: 'stopAgent', args: { chatId: 4 } })).toBe('ada@example.com stopped a chat’s agent in Roadmap')
-    expect(recordSaid({ ...write, method: 'restartWorkspace' })).toBe('ada@example.com restarted Roadmap')
+    expect(recordSaid({ ...write, method: 'stopAgent', args: { chatId: 4 } })).toBe('ada@example.com asked a chat’s agent to stop in Roadmap')
+    expect(recordSaid({ ...write, method: 'restartWorkspace' })).toBe('ada@example.com asked for a restart of Roadmap')
   })
 
   it('says each step of a content request, and whose request a decision is on', () => {
@@ -170,7 +170,7 @@ describe('recordSaid', () => {
 
   it('says a call through the admin connection of an agent of the admin’s', () => {
     expect(recordSaid({ ...write, via: 'gatekeeper', method: 'stopAgent', args: { chatId: 4 }, agent: { workspaceId: 'ws-triage' } }))
-      .toBe('An agent of ada@example.com’s stopped a chat’s agent in Roadmap')
+      .toBe('An agent of ada@example.com’s asked a chat’s agent to stop in Roadmap')
     expect(recordSaid({ ...account, via: 'gatekeeper', method: 'describe' }))
       .toBe('An agent of grace@example.com’s read margaret@example.com’s account details')
   })

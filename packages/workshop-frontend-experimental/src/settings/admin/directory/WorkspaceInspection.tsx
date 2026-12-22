@@ -4,6 +4,7 @@ import { cn } from '@cloudflare/kumo/utils'
 import { Button, LinkButton, ListGroup, MemberListItem, SettingRow, SettingsCard, Tabs, Tag, formatActivity, type TabsTab } from '@gadgets/ui'
 import { useNow } from '@/hooks/useNow'
 import type { AdminCapability } from '../AdminContext'
+import { auditSettingsOf } from '../audit/auditSettings'
 import { ContentAccess } from './ContentAccess'
 import { accessName, chatMarks, connectionFacts, connectionTitle, grantGiver, liveGrant, vendorName, workspaceFigures, CHAT_MARK_NAMES, type ChatMark } from './directoryText'
 import { Facts } from './Facts'
@@ -107,6 +108,8 @@ export type WorkspaceInspectionProps = {
   settings: AdminSettingsView | undefined
   /** The feedback report it was opened from, whose grant lets its chats be read while it lasts. */
   report?: InspectionReport
+  /** Between connections: nothing is opened or asked until the next is up, and what was read stays shown. */
+  paused?: boolean
   /** Opens an account, by the name it is known by here. */
   onOpen: (target: InspectTarget, name?: string) => void
   targetHref?: (target: InspectTarget) => string
@@ -130,9 +133,9 @@ export type WorkspaceInspectionProps = {
  * restarted from the summary (`WorkspaceChanges`), each for a reason. Whoever renders this keys
  * it by the workspace.
  */
-export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, settings, report, onOpen, targetHref, onShowWorkspaceAudit, workspaceAuditHref }: WorkspaceInspectionProps) => {
+export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, settings, report, paused, onOpen, targetHref, onShowWorkspaceAudit, workspaceAuditHref }: WorkspaceInspectionProps) => {
   const now = useNow()
-  const { view, ended, shown, reopen } = useInspection(admin, openWorkspace, workspaceId, reason)
+  const { view, ended, shown, reopen } = useInspection(admin, openWorkspace, workspaceId, reason, paused)
   const [tab, setTab] = useState<Tab>('summary')
   // What came of asking to read its content, which outlasts the tab that asks.
   const [asked, setAsked] = useState<string>()
@@ -151,6 +154,10 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
   const grantOf = (workspace: AdminWorkspaceDescription) => liveGrant(workspace.grants, now)
   // A reporter may give admins all their workspaces, which no one workspace lists: the report says so.
   const reportGrant = report?.grant && report.grant.endedAt === undefined && report.grant.expiresAt.getTime() > now ? report.grant : undefined
+  // Whether the deployment lets admins read content at all, below which a grant on record lets
+  // nobody. Undefined until the settings are read, and not so on a backend that says nothing of it.
+  const contentLevel = settings && auditSettingsOf(settings)?.adminWorkspaceAccess.effective === 'content'
+  const off = contentLevel === false
 
   return (
     <div ref={shown} className="contents">
@@ -178,12 +185,17 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                         <SettingRow
                           title="What admins can see"
                           description={grant
-                            ? `${grantGiver(grant)}. Its chats can be read from the Chats tab, and each read is recorded.${outlasting && approved ? ` Admins also approved a grant of their own, until ${TIME.format(approved.expiresAt)}.` : ''}`
+                            ? contentLevel === true
+                              ? `${grantGiver(grant)}. Its chats can be read from the Chats tab, and each read is recorded.${outlasting && approved ? ` Admins also approved a grant of their own, until ${TIME.format(approved.expiresAt)}.` : ''}`
+                              // A grant the workspace still lists lets nobody read while the level is lower.
+                              : `${grantGiver(grant)}, until ${TIME.format(grant.expiresAt)}${off ? ', but reading a workspace’s content is turned off on this deployment' : ''}.`
                             : reportGrant
-                              ? 'Its owner gave admins access with the feedback report this was opened from. Its chats can be read from the Chats tab, and each read is recorded.'
+                              ? `Its owner gave admins access with the feedback report this was opened from${contentLevel === true
+                                ? '. Its chats can be read from the Chats tab, and each read is recorded'
+                                : `, until ${TIME.format(reportGrant.expiresAt)}${off ? ', but reading a workspace’s content is turned off on this deployment' : ''}`}.`
                               : 'How it is set up, and none of what is in it.'}
                         >
-                          <Tag>{grant ?? reportGrant ? `Content until ${TIME.format((grant ?? reportGrant)!.expiresAt)}` : 'Metadata'}</Tag>
+                          <Tag>{(grant ?? reportGrant) && contentLevel === true ? `Content until ${TIME.format((grant ?? reportGrant)!.expiresAt)}` : 'Metadata'}</Tag>
                           {approved && (
                             <ReasonedAction
                               label={outlasting ? 'End admins’ grant' : 'End now'}
@@ -243,7 +255,8 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                                 key={chat.id}
                                 chat={chat}
                                 reading={reading === chat.id}
-                                onRead={description.answer && (grantOf(description.answer) ?? reportGrant) ? () => setReading((current) => (current === chat.id ? undefined : chat.id)) : undefined}
+                                // Under a grant, while the deployment lets admins read content at all.
+                                onRead={description.answer && (grantOf(description.answer) ?? reportGrant) && !off ? () => setReading((current) => (current === chat.id ? undefined : chat.id)) : undefined}
                                 stop={chat.activeAgent && settings?.adminWorkspaceWrites === true && (
                                   <ReasonedAction
                                     label="Stop agent"
@@ -272,6 +285,7 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                     chat={{ id: reading, title: chats.answer.find(({ id }) => id === reading)!.title }}
                     // Under the report's own grant, unless the admins approved one for themselves.
                     forReport={report && description.answer && grantOf(description.answer)?.source !== 'admins' ? report.id : undefined}
+                    paused={paused}
                     onClose={() => setReading(undefined)}
                   />
                 )}
@@ -283,7 +297,8 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                     reason={reason}
                     grant={grantOf(description.answer)}
                     reportGrantUntil={reportGrant?.expiresAt}
-                    contentLevel={settings && settings.adminWorkspaceAccess.effective === 'content'}
+                    contentLevel={contentLevel}
+                    superAdmin={typeof settings?.superAdmin === 'boolean' ? settings.superAdmin : undefined}
                     asked={asked}
                     onAsked={setAsked}
                     // Read again for the grant it gave, which is what lets a chat be read.

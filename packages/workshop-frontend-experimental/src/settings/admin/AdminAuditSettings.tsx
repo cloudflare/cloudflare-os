@@ -66,7 +66,7 @@ const AuditParts = ({ admin, settings, filter, onFilterChange }: AuditPartsProps
     <>
       <SettingsGroup
         title="Admin activity"
-        description={`Every setting an admin changed, everything an admin opened in a workspace or an account, every change an admin made to a workspace, and every step of a request to read a workspace’s content, kept for ${NUMBER.format(retention.effective)} days. A grant a workspace’s owner gives is the owner’s own record, not kept here.`}
+        description={`Every setting an admin changed, everything an admin opened in a workspace or an account, every change an admin made to a workspace, and every step of a request to read a workspace’s content, kept for ${NUMBER.format(retention.effective)} days. A change is recorded before it is made, so one that then failed is listed too. A grant a workspace’s owner gives is the owner’s own record, not kept here.`}
         action={<Button icon={RefreshCwIcon} disabled={refreshing} onClick={reload}>Refresh</Button>}
         plain
       >

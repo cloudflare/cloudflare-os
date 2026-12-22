@@ -87,6 +87,8 @@ export type UserInspectionProps = {
   knownName?: string
   /** The deployment's settings, once read: how its services are named. */
   settings: AdminSettingsView | undefined
+  /** Between connections: nothing is opened or asked until the next is up, and what was read stays shown. */
+  paused?: boolean
   /** Opens a workspace, by the title it is known by here. */
   onOpen: (target: InspectTarget, name?: string) => void
   targetHref?: (target: InspectTarget) => string
@@ -99,9 +101,9 @@ export type UserInspectionProps = {
  * view is a record in the audit log. A view that ended says why in the tabs' place, with the way
  * to open another. Whoever renders this keys it by the user.
  */
-export const UserInspection = ({ admin, userId, reason, knownName, settings, onOpen, targetHref }: UserInspectionProps) => {
+export const UserInspection = ({ admin, userId, reason, knownName, settings, paused, onOpen, targetHref }: UserInspectionProps) => {
   const now = useNow()
-  const { view, ended, shown, reopen } = useInspection(admin, openUser, userId, reason)
+  const { view, ended, shown, reopen } = useInspection(admin, openUser, userId, reason, paused)
   const [tab, setTab] = useState<Tab>('summary')
   // Heads the page, so it is read as the view opens.
   const description = useViewRead(view, (opened) => opened.describe(), true)

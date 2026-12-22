@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { ArrowLeft01Icon, SecurityCheckIcon } from '@/components/icons'
 import type { AdminFeedbackReport } from '@gadgets/workshop-shared/api'
 import { SettingsMenu } from '@/blocks/SettingsMenu'
@@ -19,6 +19,7 @@ import { AdminSignUpSettings } from './AdminSignUpSettings'
 import { adminNavState, useAdminSummary } from './AdminSummary'
 import { AdminUpdateSettings } from './AdminUpdateSettings'
 import { targetKey, type InspectTarget } from './directory/inspectTarget'
+import { createReportDrafts } from './reports/reportDrafts'
 import { useIsAdmin } from './useIsAdmin'
 
 export type AdminPaneProps = {
@@ -79,6 +80,10 @@ export const AdminPane = ({
   const [reasons, setReasons] = useState<ReadonlyMap<string, string>>(new Map())
   // The reports the Reports part starts on, when it is come to for those nobody holds.
   const [reportsStart, setReportsStart] = useState<'unassigned'>()
+  // What is written and not sent in each report's thread, kept here as the Reports part is left
+  // by a report's ways to an account, a workspace and the Audit log, and let go of with the page.
+  const [reportDrafts] = useState(createReportDrafts)
+  useEffect(() => reportDrafts.clear, [reportDrafts])
   // The report an account or a workspace was last opened from here, which the address names
   // too: kept so that it is not read again for what is opened in this tab.
   const [inspectedFrom, setInspectedFrom] = useState<AdminFeedbackReport>()
@@ -107,7 +112,8 @@ export const AdminPane = ({
         reportId={report}
         onOpenReport={onOpenReport}
         reportHref={reportHref}
-        initialFilter={reportsStart === 'unassigned' ? { unassigned: true } : undefined}
+        // Narrowed to the status they share where they share one, as the list holds closed reports too.
+        initialFilter={reportsStart === 'unassigned' ? { unassigned: true, ...(summary.unassigned?.status && { status: summary.unassigned.status }) } : undefined}
         onShowWorkspaceAudit={onShowWorkspaceAudit}
         workspaceAuditHref={workspaceAuditHref}
         onInspect={(target, from) => {
@@ -115,6 +121,7 @@ export const AdminPane = ({
           onInspect(target, from.id)
         }}
         inspectHref={inspectHref && ((target, from) => inspectHref(target, from.id))}
+        drafts={reportDrafts}
       />
     ),
     directory: () => (

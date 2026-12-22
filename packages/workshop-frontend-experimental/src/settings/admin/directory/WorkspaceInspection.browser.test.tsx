@@ -1,13 +1,14 @@
 /* eslint-disable react/react-in-jsx-scope */
-// A workspace as an admin looks into it, in Chromium: what its grants let them do, what a
-// request approved at once changes, how a refusal names a connection, and how a chat pages back.
+// A workspace as an admin looks into it, in Chromium: what its grants let them do, which
+// depends on the level the deployment is at, what a request approved at once changes, how a
+// refusal names a connection, and how a chat pages back.
 
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type {
-  AdminAccessGrant, AdminContentRequest, AdminGatekeeperInfo, AdminObserver, AdminSettingsView, AdminWorkspaceDescription, AiChatHistoryPage,
-  AiChatMessage, AiChatMetadata,
+  AdminAccessGrant, AdminContentRequest, AdminGatekeeperInfo, AdminObserver, AdminSettingsView, AdminWorkspaceAccess, AdminWorkspaceDescription,
+  AiChatHistoryPage, AiChatMessage, AiChatMetadata,
 } from '@gadgets/workshop-shared/api'
 import type { AdminCapability } from '../AdminContext'
 import { WorkspaceInspection } from './WorkspaceInspection'
@@ -30,10 +31,12 @@ const HOUR = 3_600_000
 const RITA = { type: 'user', id: 'rita@example.test', name: 'Rita Reporter' } as const
 const TOMAS = { type: 'user', id: 'tomas@example.test', name: 'Tomás Rivera' } as const
 
-const SETTINGS = {
-  adminWorkspaceAccess: { effective: 'content' }, adminWorkspaceWrites: false,
-  resourceVendors: [{ vendorId: 'google', displayName: 'Google' }],
-} as unknown as AdminSettingsView
+// The deployment's settings at a level, as a backend with the audit log sends them, for a
+// super admin or not where it says which.
+const settingsAt = (effective: AdminWorkspaceAccess, superAdmin?: boolean) => ({
+  adminWorkspaceAccess: { effective, chosen: effective, max: 'content' }, adminAuditRetentionDays: { effective: 365, chosen: 365, min: 90 },
+  adminWorkspaceWrites: false, resourceVendors: [{ vendorId: 'google', displayName: 'Google' }], ...(superAdmin !== undefined && { superAdmin }),
+}) as unknown as AdminSettingsView
 
 const grant = (id: string, source: AdminAccessGrant['source'], hoursLeft: number): AdminAccessGrant => ({
   id, level: 'content', source, scope: 'workspace', grantedBy: { id: source === 'owner' ? RITA.id : 'ada', name: source === 'owner' ? RITA.name : 'Ada' },
@@ -86,10 +89,12 @@ const fakeAdmin = ({ grants = [], observers = [], connections = async () => [], 
   return { admin, endWorkspaceGrant, getChat: read }
 }
 
-const show = async (admin: AdminCapability) => {
+// Shown at Content unless another level's settings are given, or none (null), as before they are read.
+const show = async (admin: AdminCapability, settings: AdminSettingsView | null = settingsAt('content')) => {
   await act(async () => root.render(
-    <WorkspaceInspection admin={admin} workspaceId="ws-1" reason="Feedback report: the chart is blank" settings={SETTINGS} onOpen={() => {}} />,
+    <WorkspaceInspection admin={admin} workspaceId="ws-1" reason="Feedback report r-1" settings={settings ?? undefined} onOpen={() => {}} />,
   ))
+  await vi.waitFor(() => expect(container.textContent).toContain('What admins can see'))
 }
 
 // Dialogs are drawn outside the page, so what is clicked is looked for in the whole document.
@@ -110,7 +115,7 @@ it('ends the grant the admins approved while one from the workspace’s side out
   await click('button', 'End admins’ grant')
   await vi.waitFor(() => expect(document.body.textContent).toContain('Admins can still read its content until'))
   await click('button', 'End grant')
-  await vi.waitFor(() => expect(endWorkspaceGrant).toHaveBeenCalledWith('ws-1', 'admins-1', 'Feedback report: the chart is blank'))
+  await vi.waitFor(() => expect(endWorkspaceGrant).toHaveBeenCalledWith('ws-1', 'admins-1', 'Feedback report r-1'))
   // Read again, it lists the owner's alone, which is not theirs to end.
   await vi.waitFor(() => expect(container.textContent).not.toContain('Admins also approved a grant of their own'))
   expect(named('button', 'End admins’ grant')).toBeUndefined()
@@ -124,15 +129,63 @@ it('offers to end the admins’ grant as the only one, in the words for stopping
   await vi.waitFor(() => expect(document.body.textContent).toContain('The grant ends now, for every admin.'))
 })
 
-it('lets a chat be read as soon as a request for content is approved as it is made', async () => {
+it('says a live grant lets admins read content while the deployment is at Content', async () => {
+  await show(fakeAdmin({ grants: [grant('owner-1', 'owner', 40)] }).admin)
+  expect(container.textContent).toContain('Content until')
+  await click('tab', 'Chats')
+  await vi.waitFor(() => expect(container.textContent).toContain('A grant lets admins read them until'))
+  expect(named('button', 'Read')).toBeDefined()
+})
+
+it('does not say a grant on record makes content readable while the deployment is below Content', async () => {
+  await show(fakeAdmin({ grants: [grant('owner-1', 'owner', 40)] }).admin, settingsAt('metadata'))
+  // The grant is said, with why it lets nobody read.
+  expect(container.textContent).toContain('Given by Rita Reporter, until')
+  expect(container.textContent).toContain('reading a workspace’s content is turned off on this deployment')
+  expect(container.textContent).not.toContain('Content until')
+
+  await click('tab', 'Chats')
+  await vi.waitFor(() => expect(container.textContent).toContain('Messages, files and attachments are withheld.'))
+  expect(container.textContent).not.toContain('A grant lets admins read them')
+  // No chat is offered to read, and nothing can be asked for either, below Content.
+  expect(named('button', 'Read')).toBeUndefined()
+  expect(named('button', 'Ask to read content')).toBeUndefined()
+})
+
+it('says the grant without saying what it lets admins do until the level is known', async () => {
+  await show(fakeAdmin({ grants: [grant('owner-1', 'owner', 40)] }).admin, null)
+  expect(container.textContent).toContain('Given by Rita Reporter, until')
+  expect(container.textContent).not.toContain('Content until')
+  expect(container.textContent).not.toContain('turned off')
+})
+
+it('tells a super admin that asking gives every admin access at once, and anyone else that a super admin decides', async () => {
+  await show(fakeAdmin().admin, settingsAt('content', true))
+  await click('tab', 'Chats')
+  await click('button', 'Let admins read content')
+  expect(named('button', 'Ask to read content')).toBeUndefined()
+  await vi.waitFor(() => expect(document.body.textContent).toContain('this is approved as you ask'))
+  expect(named('button', 'Let admins read')).toBeDefined()
+  expect(document.body.textContent).not.toContain('A super admin decides')
+})
+
+it('asks, for an admin who is not a super admin', async () => {
+  await show(fakeAdmin().admin, settingsAt('content', false))
+  await click('tab', 'Chats')
+  await click('button', 'Ask to read content')
+  await vi.waitFor(() => expect(document.body.textContent).toContain('A super admin decides.'))
+  expect(named('button', 'Ask')).toBeDefined()
+})
+
+it('lets a chat be read as soon as a super admin’s request for content is approved as it is made', async () => {
   const { admin } = fakeAdmin({ approves: grant('admins-1', 'admins', 24) })
-  await show(admin)
+  await show(admin, settingsAt('content', true))
   await click('tab', 'Chats')
   await vi.waitFor(() => expect(container.textContent).toContain('Chart from the Q3 sheet'))
   expect(named('button', 'Read')).toBeUndefined()
 
-  await click('button', 'Ask to read content')
-  await click('button', 'Ask')
+  await click('button', 'Let admins read content')
+  await click('button', 'Let admins read')
   // The grant it gave is read without the workspace being opened again.
   await vi.waitFor(() => expect(named('button', 'Read')).toBeDefined())
   expect(container.textContent).toContain('A grant lets admins read them until')
