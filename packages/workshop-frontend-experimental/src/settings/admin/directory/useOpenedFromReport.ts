@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import type { AdminFeedbackReport } from '@gadgets/workshop-shared/api'
+import { FEEDBACK_REPORT_ERROR_CODES, getFeedbackReportErrorCode, type AdminFeedbackReport } from '@gadgets/workshop-shared/api'
+import { messageOf } from '../../useAttempt'
 import type { AdminCapability } from '../AdminContext'
 import type { InspectTarget } from './inspectTarget'
 
@@ -11,13 +12,20 @@ export const reportIsAbout = (report: AdminFeedbackReport, target: InspectTarget
  * The feedback report an account or a workspace was opened from, by the id its address keeps
  * (`reportId`): the one in hand (`known`) where the way from it was taken in this tab, and else
  * read from the server, as in another tab or after a reload, where only the address is left.
- * `settled` once there is no more to wait for. A report that cannot be read, as one deleted
- * since, is none. While `paused`, which is between connections, nothing is read: what was read
- * stays, and the next connection's capability reads it again.
+ * `settled` once there is no more to wait for. A report the deployment says is not there, as
+ * one deleted since, is none. One that could not be read for another reason is none either, so
+ * that what it was opened from can still be looked into, but says why (`failure`) with the way
+ * to read it again (`retry`): it may hold the only grant to read under. While `paused`, which is
+ * between connections, nothing is read: what was read stays, and the next connection's
+ * capability reads it again.
  */
-export const useOpenedFromReport = (admin: AdminCapability, reportId: string | undefined, known: AdminFeedbackReport | undefined, paused = false): { report?: AdminFeedbackReport; settled: boolean } => {
+export const useOpenedFromReport = (
+  admin: AdminCapability, reportId: string | undefined, known: AdminFeedbackReport | undefined, paused = false,
+): { report?: AdminFeedbackReport; settled: boolean; failure?: string; retry: () => void } => {
   const held = known?.id === reportId ? known : undefined
-  const [read, setRead] = useState<{ id: string; report?: AdminFeedbackReport }>()
+  const [read, setRead] = useState<{ id: string; report?: AdminFeedbackReport; failure?: string }>()
+  const [attempts, setAttempts] = useState(0)
+  const retry = () => setAttempts((count) => count + 1)
 
   useEffect(() => {
     if (reportId === undefined || held || paused) return
@@ -26,16 +34,19 @@ export const useOpenedFromReport = (admin: AdminCapability, reportId: string | u
       (report) => {
         if (current) setRead({ id: reportId, report })
       },
-      () => {
-        if (current) setRead({ id: reportId })
+      (error: unknown) => {
+        if (!current) return
+        const code = getFeedbackReportErrorCode(error)
+        const gone = code === FEEDBACK_REPORT_ERROR_CODES.notFound || code === FEEDBACK_REPORT_ERROR_CODES.off
+        setRead({ id: reportId, ...(!gone && { failure: messageOf(error) }) })
       },
     )
     return () => {
       current = false
     }
-  }, [admin, reportId, held, paused])
+  }, [admin, reportId, held, paused, attempts])
 
-  if (reportId === undefined) return { settled: true }
-  if (held) return { report: held, settled: true }
-  return read?.id === reportId ? { report: read.report, settled: true } : { settled: false }
+  if (reportId === undefined) return { settled: true, retry }
+  if (held) return { report: held, settled: true, retry }
+  return read?.id === reportId ? { report: read.report, settled: true, failure: read.failure, retry } : { settled: false, retry }
 }

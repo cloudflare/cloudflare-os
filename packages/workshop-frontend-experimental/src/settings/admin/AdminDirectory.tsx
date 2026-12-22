@@ -6,7 +6,7 @@ import { useHeldAdmin, type AdminCapability } from './AdminContext'
 import { useAdminSummary } from './AdminSummary'
 import { DirectoryListing, type DirectoryList } from './directory/DirectoryListing'
 import { targetLabel } from './directory/directoryText'
-import { targetKey, type InspectTarget } from './directory/inspectTarget'
+import { reasonKey, targetKey, type InspectTarget } from './directory/inspectTarget'
 import { ReasonDialog } from './directory/ReasonDialog'
 import { useDirectoryPages, type ReadDirectoryPage } from './directory/useDirectoryPages'
 import { reportIsAbout, useOpenedFromReport } from './directory/useOpenedFromReport'
@@ -25,7 +25,7 @@ export type AdminDirectoryProps = {
   onOpen: (target: InspectTarget | undefined) => void
   /** A target's address, so that it can be opened in another tab. */
   targetHref?: (target: InspectTarget) => string
-  /** The reason given for each target already opened in this visit, by `targetKey()`. The caller keeps them. */
+  /** The reason given for each target already opened in this visit, by `reasonKey()`, which the report it was opened from is part of. The caller keeps them. */
   reasons: ReadonlyMap<string, string>
   onReason: (target: InspectTarget, reason: string) => void
   /**
@@ -76,7 +76,7 @@ const DirectoryParts = ({
   const [carried, setCarried] = useState<{ key: string; reason: string }>()
 
   const key = target && targetKey(target)
-  const reason = key === undefined ? undefined : reasons.get(key)
+  const reason = target === undefined ? undefined : reasons.get(reasonKey(target, reportId))
   const opened = reason !== undefined
   // A report is a way into what it is about alone, whatever else an address puts it beside.
   const openedFrom = useOpenedFromReport(admin, target && reportId, knownReport, paused)
@@ -133,6 +133,13 @@ const DirectoryParts = ({
       <div ref={wayBack} className="px-3">
         <Button variant="ghost" icon={ArrowLeft01Icon} onClick={() => onOpen(undefined)}>{'user' in target ? 'People' : 'Workspaces'}</Button>
       </div>
+      {openedFrom.failure !== undefined && (
+        // It can still be looked into, but not yet for the report, whose grant may be the only one to read under.
+        <p role="alert" className="flex flex-wrap items-center gap-3 px-5 text-sm text-kumo-subtle">
+          Couldn’t read the feedback report this was opened from: {openedFrom.failure}
+          <Button variant="ghost" onClick={openedFrom.retry}>Try again</Button>
+        </p>
+      )}
       {reason === undefined && (
         <SettingsCard>
           <p className="py-4 wrap-anywhere text-kumo-subtle">Opening {label} takes a reason, which the audit log keeps.</p>

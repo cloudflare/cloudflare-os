@@ -9,3 +9,10 @@ export type InspectionReport = { id: string; grant?: { scope: 'workspace' | 'acc
 
 /** What a target is known by among the reasons given for looking: its kind and its id. */
 export const targetKey = (target: InspectTarget) => ('user' in target ? `user:${target.user}` : `workspace:${target.workspace}`)
+
+/**
+ * What the reason given for looking into a target is kept by: the target, and the feedback
+ * report it was opened from where there is one. Opened from a report it is looked into for that
+ * report, which is what its records should say, whatever reason it was opened for before.
+ */
+export const reasonKey = (target: InspectTarget, reportId?: string) => (reportId === undefined ? targetKey(target) : `${targetKey(target)} report:${reportId}`)

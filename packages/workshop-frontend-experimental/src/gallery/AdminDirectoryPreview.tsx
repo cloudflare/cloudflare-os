@@ -20,7 +20,7 @@ import { Button } from '@gadgets/ui'
 import { AdminCapabilityProvider } from '@/settings/admin/AdminContext'
 import { AdminDirectory, type DirectoryList } from '@/settings/admin/AdminDirectory'
 import { AdminSummaryPreview } from '@/settings/admin/AdminSummary'
-import { targetKey, type InspectTarget } from '@/settings/admin/directory/inspectTarget'
+import { reasonKey, type InspectTarget } from '@/settings/admin/directory/inspectTarget'
 import { never, PREVIEW_ADMIN_SETTINGS, previewAdmin, previewDelay } from './adminPreview'
 import { Section } from './Section'
 
@@ -349,7 +349,7 @@ export const AdminDirectoryPreview = () => {
                 target={target}
                 onOpen={setTarget}
                 reasons={reasons}
-                onReason={(opened, reason) => setReasons((given) => new Map(given).set(targetKey(opened), reason))}
+                onReason={(opened, reason) => setReasons((given) => new Map(given).set(reasonKey(opened, RESTRICTED_REPORT.id), reason))}
                 reportId={RESTRICTED_REPORT.id}
                 knownReport={RESTRICTED_REPORT}
                 onShowWorkspaceAudit={() => {}}

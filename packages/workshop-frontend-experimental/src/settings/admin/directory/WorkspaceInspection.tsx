@@ -103,6 +103,13 @@ const Unread = ({ what, read, onReopen }: { what: string; read: ViewRead<unknown
   </p>
 )
 
+// Reads again what a tab shows, which is asked for: each read of a view is a record in the audit log.
+const Refresh = ({ busy, onRefresh }: { busy: boolean; onRefresh: () => void }) => (
+  <div className="flex justify-end px-3">
+    <Button variant="ghost" icon={RefreshCwIcon} disabled={busy} onClick={onRefresh}>{busy ? 'Refreshing…' : 'Refresh'}</Button>
+  </div>
+)
+
 const ConnectionRow = ({ connection, vendors }: { connection: AdminGatekeeperInfo; vendors: AdminSettingsView['resourceVendors'] | undefined }) => (
   <li className={ROW}>
     <span className="truncate font-medium text-kumo-default">{connectionTitle(connection, vendors)}</span>
@@ -189,7 +196,15 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
     <div ref={shown} className="contents">
       <InspectionHeader title={title === undefined ? 'Workspace' : title || 'Untitled workspace'} id={workspaceId} reason={reason} />
       {ended
-        ? <ViewEnded of="workspace" failure={ended} onReopen={reopen} />
+        ? (
+            <>
+              <ViewEnded of="workspace" failure={ended} onReopen={reopen} />
+              {/* A change takes the workspace's id and a reason, and no view: how far admins may look does not bound it. */}
+              {settings?.adminWorkspaceWrites === true && (
+                <WorkspaceChanges admin={admin} workspaceId={workspaceId} title={title ?? ''} reason={reason} enabled onChanged={reopen} />
+              )}
+            </>
+          )
         : (
             // In from the edge by what brings the tabs' words to where the titles under them start.
             <Tabs value={tab} onValueChange={setTab} tabs={TABS} aria-label="Workspace" align="start" className="gap-6 px-1">
@@ -230,7 +245,8 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                               // Said as ending theirs, never as stopping every read: another grant may go on.
                               label="End admins’ grant"
                               title={`End the grant admins approved for ${workspace.title || 'this workspace'}?`}
-                              description={`The grant the admins approved ends now, for every admin.${remains ? ` Admins can still read its content until ${TIME.format(remains)}, under the one from the workspace’s side.` : ''} It is recorded in the audit log with your reason.`}
+                              // Another grant goes on letting admins read only where the deployment lets them at all.
+                              description={`The grant the admins approved ends now, for every admin.${remains && contentLevel === true ? ` Admins can still read its content until ${TIME.format(remains)}, under the one from the workspace’s side.` : ''} It is recorded in the audit log with your reason.`}
                               initialReason={reason}
                               confirmLabel="End grant"
                               pendingLabel="Ending…"
@@ -274,21 +290,17 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
               <Tabs.Panel value="chats" className="-mx-1 flex flex-col gap-3">
                 {chats.answer && (
                   // A turn that started or ended since the chats were listed shows once they are
-                  // listed again, which is asked for, as it is one more record in the audit log.
-                  <div className="flex justify-end px-3">
-                    {/* The description too, for a grant given since: a request another admin approved, say. */}
-                    <Button
-                      variant="ghost"
-                      icon={RefreshCwIcon}
-                      disabled={chats.busy || description.busy}
-                      onClick={() => {
-                        chats.retry()
-                        description.retry()
-                      }}
-                    >
-                      {chats.busy || description.busy ? 'Refreshing…' : 'Refresh'}
-                    </Button>
-                  </div>
+                  // listed again. The description too, for a grant given since, as by a request
+                  // another admin approved, and the report's grant is gone by again: a read under
+                  // it can be refused while the owner's account could not be asked, which passes.
+                  <Refresh
+                    busy={chats.busy || description.busy}
+                    onRefresh={() => {
+                      chats.retry()
+                      description.retry()
+                      setReportGrantRefused(false)
+                    }}
+                  />
                 )}
                 <ViewAnswer read={chats} what="the chats" onReopen={reopen}>
                   {(listed) => listed.length === 0
@@ -369,6 +381,17 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                 </ViewAnswer>
               </Tabs.Panel>
               <Tabs.Panel value="sharing" className="-mx-1 flex flex-col gap-3">
+                {description.answer && observers.answer && (
+                  // How someone stands changes as they try again, which shows once it is read again.
+                  <Refresh
+                    busy={description.busy || observers.busy || connections.busy}
+                    onRefresh={() => {
+                      description.retry()
+                      observers.retry()
+                      connections.retry()
+                    }}
+                  />
+                )}
                 <ViewAnswer read={description} what="who it is shared with" onReopen={reopen}>
                   {(workspace) => (
                     <>

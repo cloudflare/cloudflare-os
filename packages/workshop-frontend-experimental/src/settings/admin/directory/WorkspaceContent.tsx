@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { AiChatMessage } from '@gadgets/workshop-shared/api'
 import { Banner, Button, SettingsCard, Tag } from '@gadgets/ui'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
@@ -85,6 +85,11 @@ export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, 
 
   const asked = shown !== undefined && older?.after === shown && older.view === view ? older : undefined
   const earlier = asked !== undefined && asked.failure === undefined
+  // What is being read now, for an earlier page that fails to tell whether it is still its own.
+  const reading = useRef<{ read?: Read; view?: WorkspaceView }>({})
+  useEffect(() => {
+    reading.current = { read: shown, view }
+  })
 
   const readEarlier = async () => {
     if (!view || !shown || shown.before === undefined || earlier || notice?.blocked()) return
@@ -94,6 +99,9 @@ export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, 
       const page = await view.getChat(after.chatId, after.before)
       setRead((held) => held === after ? { chatId: after.chatId, messages: [...page.messages, ...after.messages], before: earlierPageFrom(page) } : held)
     } catch (error) {
+      // One that fails after another chat is being read, or this one read afresh, changes
+      // nothing: not what is shown, and not what the page goes by to offer the chats.
+      if (reading.current.read !== after || reading.current.view !== view) return
       const failure = failed(error)
       setOlder((current) => current?.after === after && current.view === view ? { after, view, failure } : current)
     }

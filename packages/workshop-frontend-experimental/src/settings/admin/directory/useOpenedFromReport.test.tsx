@@ -3,8 +3,9 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AdminFeedbackReport } from '@gadgets/workshop-shared/api'
+import { createFeedbackReportError, FEEDBACK_REPORT_ERROR_CODES, type AdminFeedbackReport } from '@gadgets/workshop-shared/api'
 import type { AdminCapability } from '../AdminContext'
+import { reasonKey } from './inspectTarget'
 import { reportIsAbout, useOpenedFromReport } from './useOpenedFromReport'
 
 const testGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -23,6 +24,14 @@ describe('reportIsAbout', () => {
     expect(reportIsAbout(report('r-1'), { workspace: 'ws-roadmap' })).toBe(false)
     // One filed outside a workspace names none.
     expect(reportIsAbout({ ...report('r-1'), context: {} }, { workspace: 'ws-quarterly' })).toBe(false)
+  })
+})
+
+describe('reasonKey', () => {
+  it('keeps the reason for a target opened from a report apart from the one it was opened for before', () => {
+    expect(reasonKey({ workspace: 'ws-1' })).toBe('workspace:ws-1')
+    expect(reasonKey({ workspace: 'ws-1' }, 'r-1')).not.toBe(reasonKey({ workspace: 'ws-1' }))
+    expect(reasonKey({ workspace: 'ws-1' }, 'r-1')).not.toBe(reasonKey({ workspace: 'ws-1' }, 'r-2'))
   })
 })
 
@@ -50,27 +59,46 @@ describe('useOpenedFromReport', () => {
 
   it('has nothing to wait for where the address names no report', async () => {
     const { admin, getFeedbackReport } = adminReading(async (id) => report(id))
-    expect((await render(admin, undefined)).at(-1)).toEqual({ settled: true })
+    expect((await render(admin, undefined)).at(-1)).toMatchObject({ settled: true })
     expect(getFeedbackReport).not.toHaveBeenCalled()
   })
 
   it('uses the report in hand where it is the one the address names, without reading it again', async () => {
     const { admin, getFeedbackReport } = adminReading(async (id) => report(id))
     const known = report('r-1')
-    expect((await render(admin, 'r-1', known)).at(-1)).toEqual({ report: known, settled: true })
+    expect((await render(admin, 'r-1', known)).at(-1)).toMatchObject({ report: known, settled: true })
     expect(getFeedbackReport).not.toHaveBeenCalled()
   })
 
   it('reads the report the address names where it has none, as in another tab, waiting until it has', async () => {
     const { admin, getFeedbackReport } = adminReading(async (id) => report(id))
     const seen = await render(admin, 'r-2', report('r-1'))
-    expect(seen[0]).toEqual({ settled: false })
-    expect(seen.at(-1)).toEqual({ report: report('r-2'), settled: true })
+    expect(seen[0]).toMatchObject({ settled: false })
+    expect(seen.at(-1)).toMatchObject({ report: report('r-2'), settled: true })
     expect(getFeedbackReport).toHaveBeenCalledExactlyOnceWith('r-2')
   })
 
-  it('goes on with no report where the one named cannot be read', async () => {
-    const { admin } = adminReading(async () => { throw new Error('No such report') })
-    expect((await render(admin, 'r-gone')).at(-1)).toEqual({ settled: true })
+  it('goes on with no report where the deployment says the one named is not there', async () => {
+    const { admin } = adminReading(async () => { throw createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.notFound) })
+    const last = (await render(admin, 'r-gone')).at(-1)
+    expect(last).toMatchObject({ settled: true, failure: undefined })
+    expect(last?.report).toBeUndefined()
+  })
+
+  it('says why a report could not be read, which is not its being gone, and reads it again when asked', async () => {
+    let fails = true
+    const { admin, getFeedbackReport } = adminReading(async (id) => {
+      if (fails) throw new Error('The connection was lost.')
+      return report(id)
+    })
+    const seen = await render(admin, 'r-1')
+    // What it was opened from can be looked into meanwhile.
+    expect(seen.at(-1)).toMatchObject({ settled: true, failure: 'The connection was lost.' })
+    expect(seen.at(-1)?.report).toBeUndefined()
+
+    fails = false
+    await act(async () => seen.at(-1)!.retry())
+    expect(seen.at(-1)).toMatchObject({ report: report('r-1'), settled: true, failure: undefined })
+    expect(getFeedbackReport).toHaveBeenCalledTimes(2)
   })
 })

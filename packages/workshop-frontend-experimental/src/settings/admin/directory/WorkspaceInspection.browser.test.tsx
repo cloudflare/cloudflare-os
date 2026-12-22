@@ -52,10 +52,12 @@ const said = (sequence: number, message: string) => ({ chatId: 4, sequence, time
 const chatOf = (id: number, title: string, more: Partial<AiChatMetadata> = {}) =>
   ({ id, title, started: new Date(), lastActive: new Date(), mode: 'review', ...more }) as unknown as AiChatMetadata
 
-const fakeAdmin = ({ grants = [], observers = async () => [], connections = async () => [], chats = async () => [chatOf(4, 'Chart from the Q3 sheet')], getChat = async () => ({ messages: [] }), approves, contentBreaks }: {
+const fakeAdmin = ({ grants = [], observers = async () => [], connections = async () => [], chats = async () => [chatOf(4, 'Chart from the Q3 sheet')], getChat = async () => ({ messages: [] }), approves, contentBreaks, refuses }: {
   grants?: AdminAccessGrant[]
   /** Why a view opened for content breaks as it opens, while it says there is a reason. */
   contentBreaks?: () => Error | undefined
+  /** Why the view of how it is set up is refused as it opens, as where inspection is off. */
+  refuses?: Error
   observers?: () => Promise<AdminObserver[]>
   chats?: () => Promise<AiChatMetadata[]>
   connections?: () => Promise<AdminGatekeeperInfo[]>
@@ -84,11 +86,13 @@ const fakeAdmin = ({ grants = [], observers = async () => [], connections = asyn
   }
   // A view of its own for each open, as the deployment gives one.
   const inspectWorkspace = vi.fn<(id: string, reason: string, options?: { access?: string; forFeedbackReport?: string }) => object>((_id, _reason, options) => {
-    const broken = options?.access === 'content' ? contentBreaks?.() : undefined
+    const broken = options?.access === 'content' ? contentBreaks?.() : refuses
     return { ...view, ...(broken && { onRpcBroken: (told: (error: unknown) => void) => told(broken) }) }
   })
+  const writeWorkspace = vi.fn<(id: string, action: string, args: object, reason: string) => Promise<void>>(async () => {})
   const admin = {
     inspectWorkspace,
+    writeWorkspace,
     endWorkspaceGrant,
     requestContentAccess: async (workspaceId: string, reason: string): Promise<AdminContentRequest> => {
       if (approves) listed = [...listed, approves]
@@ -100,17 +104,18 @@ const fakeAdmin = ({ grants = [], observers = async () => [], connections = asyn
     },
   } as unknown as AdminCapability
   return {
-    admin, endWorkspaceGrant, getChat: read, inspectWorkspace,
+    admin, endWorkspaceGrant, getChat: read, inspectWorkspace, writeWorkspace,
     /** What the workspace lists from now on, as when a grant is given or ended elsewhere. */
     lists: (next: AdminAccessGrant[]) => { listed = next },
   }
 }
 
 // Shown at Content unless another level's settings are given, or none (null), as before they are read.
+const render = (admin: AdminCapability, settings: AdminSettingsView | null, report?: InspectionReport) => act(async () => root.render(
+  <WorkspaceInspection admin={admin} workspaceId="ws-1" reason="Feedback report r-1" settings={settings ?? undefined} report={report} onOpen={() => {}} />,
+))
 const show = async (admin: AdminCapability, settings: AdminSettingsView | null = settingsAt('content'), report?: InspectionReport) => {
-  await act(async () => root.render(
-    <WorkspaceInspection admin={admin} workspaceId="ws-1" reason="Feedback report r-1" settings={settings ?? undefined} report={report} onOpen={() => {}} />,
-  ))
+  await render(admin, settings, report)
   await vi.waitFor(() => expect(container.textContent).toContain('What admins can see'))
 }
 
@@ -466,5 +471,96 @@ it('reads for the report where its account-wide grant is all there is, and offer
   await vi.waitFor(() => expect(named('button', 'Ask to read content')).toBeDefined())
   expect(named('button', 'Read')).toBeUndefined()
   expect(container.textContent).not.toContain('Content until')
+})
+
+it('does not say admins can go on reading under another grant while the deployment is below Content', async () => {
+  const { admin } = fakeAdmin({ grants: [grant('owner-1', 'owner', 40), grant('admins-1', 'admins', 5)] })
+  await show(admin, settingsAt('metadata'))
+  await click('button', 'End admins’ grant')
+  await vi.waitFor(() => expect(document.body.textContent).toContain('The grant the admins approved ends now, for every admin.'))
+  expect(document.body.textContent).not.toContain('can still read')
+})
+
+it('offers to restart a workspace that cannot be looked into, where the deployment lets admins change one', async () => {
+  const { admin, writeWorkspace } = fakeAdmin({ refuses: createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.accessOff) })
+  await render(admin, settingsAt('metadata', undefined, true))
+  await vi.waitFor(() => expect(container.textContent).toContain('Inspection is turned off on this deployment.'))
+  await click('button', 'Restart')
+  // The dialog's own button, which is named as the one that opened it.
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"] button[type="submit"]')).not.toBeNull())
+  await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]')!.click())
+  await vi.waitFor(() => expect(writeWorkspace).toHaveBeenCalledWith('ws-1', 'restartWorkspace', expect.anything(), 'Feedback report r-1'))
+})
+
+it('offers no restart for one that cannot be looked into where the deployment lets admins change none', async () => {
+  const { admin } = fakeAdmin({ refuses: createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.accessOff) })
+  await render(admin, settingsAt('metadata'))
+  await vi.waitFor(() => expect(container.textContent).toContain('Inspection is turned off on this deployment.'))
+  expect(named('button', 'Restart')).toBeUndefined()
+})
+
+it('reads who it is shared with again when asked, so that someone who has got in since is no longer said to be refused', async () => {
+  let refused = true
+  const { admin } = fakeAdmin({
+    observers: async () => refused
+      ? [{ profile: TOMAS, accountChoices: [], lastRefusal: { at: new Date(), connections: [{ gatekeeperId: 4, vendorId: 'google', cause: 'requirements_denied' }] } }]
+      : [{ profile: TOMAS, accountChoices: [{ gatekeeperId: 4, accountId: 3, vendorId: 'google' }] }],
+  })
+  await show(admin)
+  await click('tab', 'Sharing')
+  await vi.waitFor(() => expect(container.textContent).toContain('Refused'))
+
+  refused = false
+  await click('button', 'Refresh')
+  await vi.waitFor(() => expect(container.textContent).toContain('Has got in before'))
+  expect(container.textContent).not.toContain('Refused')
+})
+
+it('goes by the report’s grant again on Refresh, after a read under it was refused for want of one', async () => {
+  const until = new Date(Date.now() + 40 * HOUR)
+  // The owner's account could not be asked, so the read was refused though the grant stands.
+  let refused = true
+  const { admin } = fakeAdmin({
+    getChat: async () => {
+      if (refused) throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.grantRequired)
+      return { messages: [said(1, 'Connect the Q3 numbers sheet.')] }
+    },
+  })
+  await show(admin, settingsAt('content'), { id: 'r-1', grant: { scope: 'account', expiresAt: until } })
+  await click('tab', 'Chats')
+  await click('button', 'Read')
+  await vi.waitFor(() => expect(named('button', 'Ask to read content')).toBeDefined())
+
+  refused = false
+  await click('button', 'Refresh')
+  await click('button', 'Read')
+  await vi.waitFor(() => expect(container.textContent).toContain('Connect the Q3 numbers sheet.'))
+})
+
+it('goes on reading under the report’s grant when an earlier page of a chat read before is refused for want of one', async () => {
+  const until = new Date(Date.now() + 40 * HOUR)
+  let fail!: (error: Error) => void
+  const { admin } = fakeAdmin({
+    chats: async () => [chatOf(4, 'Chart from the Q3 sheet'), chatOf(5, 'Weekly summary')],
+    getChat: (chatId, beforeSequence) => chatId === 5
+      ? Promise.resolve({ messages: [said(1, 'Summarize the week.')] })
+      : beforeSequence === undefined
+        ? Promise.resolve({ messages: [said(3, 'Can it follow the data wherever it starts?')], compacted: { to: 3, summary: 'Rita connected the Q3 sheet.' } })
+        : new Promise((_resolve, reject) => { fail = reject }),
+  })
+  await show(admin, settingsAt('content'), { id: 'r-1', grant: { scope: 'account', expiresAt: until } })
+  await click('tab', 'Chats')
+  const read = (index: number) => [...container.querySelectorAll('button')].filter((button) => ['Read', 'Reading'].includes(button.textContent?.trim() ?? ''))[index]
+  await vi.waitFor(() => expect(read(1)).toBeDefined())
+  await act(async () => read(0)!.click())
+  await click('button', 'Earlier messages')
+  await act(async () => read(1)!.click())
+  await vi.waitFor(() => expect(container.textContent).toContain('Summarize the week.'))
+
+  await act(async () => fail(createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.grantRequired)))
+  // The chat being read is still open, and still offered: that refusal was not of it.
+  expect(container.textContent).toContain('Summarize the week.')
+  expect(read(1)).toBeDefined()
+  expect(named('button', 'Ask to read content')).toBeUndefined()
 })
 

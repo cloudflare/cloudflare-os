@@ -1569,13 +1569,15 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
 - People and workspaces (`AdminDirectory`): the deployment's accounts and workspaces, found by
   typing (`listUsers`, `listWorkspaces`, a page at a time, which are not audited), and the one
   open, `?user=` or `?workspace=`, looked into (`directory/`: `inspectUser`, `inspectWorkspace`).
-  Opening one asks why first, once a visit for each (the page keeps the reasons, and starts one
-  from the id of the report it was opened from, never the reporter's words, as a reason is kept
-  in the audit log for as long as its records are), as the reason is recorded with every call
-  made on the view. A report's ways to its reporter's account and its workspace keep the report
+  Opening one asks why first, once a visit for each, and again for one opened from a feedback
+  report (`reasonKey`: the page keeps the reasons, and starts one from the id of the report it
+  was opened from, never the reporter's words, as a reason is kept in the audit log for as long
+  as its records are), as the reason is recorded with every call made on the view. A report's ways to its reporter's account and its workspace keep the report
   in the address (`?report=` beside the target), so that another tab or a reload opens it for
   the report too: `useOpenedFromReport` reads the report where the page has not got it, and it
-  counts only for what it is about. Each call on a view is a record in the audit log, so a tab
+  counts only for what it is about. One the deployment says is gone is none; one that could not
+  be read says why, with the way to read it again, and what it was opened from can be looked
+  into meanwhile. Each call on a view is a record in the audit log, so a tab
   reads only what it shows, as it is shown. A workspace is opened for its metadata alone; where
   the deployment allows content, an admin asks for it from the workspace's chats
   (`requestContentAccess`), which is said as asking for a grant of the admins' own, as only
@@ -1596,14 +1598,16 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   the read and the view it was asked after, so one that answers or fails after another chat is
   being read changes nothing, and one that fails is asked for again from where it failed, with
   what was read left up. A content view that ended is opened again, whatever ended it, and the
-  chat being read is put away once no grant lets admins read it. The transcript says an action
-  as asked for until its record says it was applied, and a turn someone stopped as stopped. The
-  chats are listed again when asked (Refresh, which reads the description again too, for a grant
-  given since: two more records in the audit log), which is how a turn that started since
-  shows, to be stopped. A grant the admins
+  chat being read is put away once no grant lets admins read it. The transcript says an entry
+  of the action log by what its record says it was and whose (a read as made, an action as
+  asked for until it was applied), a turn someone stopped as stopped, and a command as its
+  sender typed it, leaving out what it was made into for the agent. The chats are listed again
+  when asked (Refresh, which reads the description again too, for a grant given since, and goes
+  by the report's grant again: two more records in the audit log), which is how a turn that
+  started since shows, to be stopped. A grant the admins
   approved is ended from the summary, whether or not one from the workspace's side outlasts it:
   it is said as ending theirs, never as stopping every read, with how long another grant goes on
-  letting admins read where one is known. A request approved as it is made has the description
+  letting admins read where one is known and the deployment is at Content. A request approved as it is made has the description
   read again for the grant it gave. Who a
   workspace is shared with says how each stands with its connections (`sharingStanding.ts`,
   plain and tested, from `listObservers()`): refused when they last tried to open it, by which
@@ -1611,11 +1615,13 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   given up on before anything was checked leaves no record either way. A connection is said to be since removed only once the
   connections are read: until then it is named by its service and id. A read of the sharing
   that the deployment refuses, as of a view that has run out, opens the view again, as
-  `ViewAnswer` does. Where the deployment lets
+  `ViewAnswer` does, and Sharing is read again when asked, for how someone stands once they
+  have tried again. Where the deployment lets
   admins change a workspace (`AdminSettingsView.adminWorkspaceWrites`), an agent's turn is
   stopped from its chat, one that waits on a decision as one that is at work, and the workspace
   restarted from its summary (`ReasonedAction`, which asks why first, as each is recorded with a
-  reason). Across a reconnect the part keeps what was
+  reason), or from under what says the view ended where it cannot be looked into: a change
+  takes no view, and how far admins may look does not bound it. Across a reconnect the part keeps what was
   searched for, what was found and the tab that is open (`useHeldAdmin`: the last capability
   stays in hand, and nothing is asked of it until the next connection's takes its place), and
   reads what shows again over the new connection.

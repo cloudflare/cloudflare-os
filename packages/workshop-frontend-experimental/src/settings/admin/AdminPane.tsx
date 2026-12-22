@@ -18,7 +18,7 @@ import { AdminServiceSettings } from './AdminServiceSettings'
 import { AdminSignUpSettings } from './AdminSignUpSettings'
 import { adminNavState, useAdminSummary } from './AdminSummary'
 import { AdminUpdateSettings } from './AdminUpdateSettings'
-import { targetKey, type InspectTarget } from './directory/inspectTarget'
+import { reasonKey, type InspectTarget } from './directory/inspectTarget'
 import { createReportDrafts } from './reports/reportDrafts'
 import { useIsAdmin } from './useIsAdmin'
 
@@ -76,7 +76,8 @@ export const AdminPane = ({
   const admin = useIsAdmin()
   const reportsShown = useFeedbackReportsShown()
   const { summary } = useAdminSummary()
-  // Why each account or workspace was opened in this visit, by `targetKey()`: asked once for each.
+  // Why each account or workspace was opened in this visit, by `reasonKey()`: asked once for
+  // each, and again for one opened from a feedback report.
   const [reasons, setReasons] = useState<ReadonlyMap<string, string>>(new Map())
   // The reports the Reports part starts on, when it is come to for those nobody holds.
   const [reportsStart, setReportsStart] = useState<'unassigned'>()
@@ -132,7 +133,7 @@ export const AdminPane = ({
         onOpen={onInspect}
         targetHref={inspectHref}
         reasons={reasons}
-        onReason={(target, reason) => setReasons((given) => new Map(given).set(targetKey(target), reason))}
+        onReason={(target, reason) => setReasons((given) => new Map(given).set(reasonKey(target, directory.report), reason))}
         reportId={directory.report}
         knownReport={inspectedFrom}
         onShowWorkspaceAudit={onShowWorkspaceAudit}

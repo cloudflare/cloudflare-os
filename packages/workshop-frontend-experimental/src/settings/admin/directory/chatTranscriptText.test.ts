@@ -41,19 +41,51 @@ describe('transcriptLines', () => {
 describe('what a transcript says of an action and of a stop', () => {
   const said = (body: object) => transcriptLines([entry(1, body)]).map((line) => line.text)
 
-  it('says an action as asked for until its record says it was applied, and as rejected where it was', () => {
-    expect(said({ type: 'action', actionId: 7, actionLog: { state: 'pending' } })).toEqual(['The agent asked to do something through a connection'])
+  it('says an action as asked for until its record says it was applied, and as refused where it was', () => {
+    const action = (log: object) => said({ type: 'action', actionId: 7, actionLog: { type: 'action', from: 'agent', ...log } })
+    expect(action({ state: 'pending' })).toEqual(['The agent asked to act through a connection'])
     // Approved, and waiting to be applied with the chat's changes.
-    expect(said({ type: 'action', actionId: 7, actionLog: { state: 'approved' } })).toEqual(['The agent asked to do something through a connection'])
-    expect(said({ type: 'action', actionId: 7, actionLog: { state: 'approved', appliedAt: at } })).toEqual(['The agent acted through a connection'])
-    expect(said({ type: 'action', actionId: 7, actionLog: { state: 'rejected' } })).toEqual(['What the agent asked to do through a connection was rejected'])
-    // Its record gone, nothing is known of how it went.
-    expect(said({ type: 'action', actionId: 7 })).toEqual(['The agent asked to do something through a connection'])
+    expect(action({ state: 'approved' })).toEqual(['The agent asked to act through a connection'])
+    expect(action({ state: 'approved', appliedAt: at })).toEqual(['The agent acted through a connection'])
+    expect(action({ state: 'rejected' })).toEqual(['The agent was refused an action through a connection'])
+  })
+
+  it('says a read as made once it is recorded, and whose it was', () => {
+    const read = (log: object) => said({ type: 'action', actionId: 7, actionLog: { type: 'observation', ...log } })
+    // A read is recorded as approved, with nothing to apply.
+    expect(read({ from: 'gadget', state: 'approved' })).toEqual(['A gadget read through a connection'])
+    expect(read({ from: 'agent', state: 'approved' })).toEqual(['The agent read through a connection'])
+    expect(read({ from: 'agent', state: 'pending' })).toEqual(['The agent asked to read through a connection'])
+    expect(read({ from: 'hook', state: 'rejected' })).toEqual(['An automation was refused a read through a connection'])
+  })
+
+  it('says no more than it knows of an entry whose record is gone, or of a kind it does not know', () => {
+    expect(said({ type: 'action', actionId: 7 })).toEqual(['Something was asked of a connection'])
+    expect(said({ type: 'action', actionId: 7, actionLog: { type: 'bindHook', from: 'user', state: 'approved' } })).toEqual(['Someone asked something of a connection'])
   })
 
   it('says a turn someone stopped as stopped, not as one that ended with an error', () => {
     expect(said({ type: 'error', message: 'Stopped.', code: 'stopped' })).toEqual(['The agent’s turn was stopped'])
     expect(said({ type: 'error', message: 'The model did not answer.' })).toEqual(['The agent’s turn ended with an error'])
+  })
+})
+
+describe('what a transcript says of a command', () => {
+  const command = (request: object, more: object = {}) => entry(1, { type: 'slashCommand', author: rita, request, ...more })
+
+  it('gives the command as its sender typed it, its name back where it was among their words', () => {
+    expect(transcriptLines([command({ id: { gatekeeperId: 3, commandId: 'c-1' }, args: 'the Q3 numbers', commandPosition: 0 }, { skillName: 'chart' })]))
+      .toEqual([{ kind: 'words', sequence: 1, author: 'Rita', agent: false, at, text: '/chart the Q3 numbers', also: [] }])
+    expect(transcriptLines([command({ id: { gatekeeperId: 3, commandId: 'c-1' }, args: 'Please the Q3 numbers', commandPosition: 6 }, { skillName: 'chart' })])[0])
+      .toMatchObject({ text: 'Please /chart the Q3 numbers' })
+    expect(transcriptLines([command({ id: { builtin: true, commandId: 'compact' }, args: '' })])[0]).toMatchObject({ text: '/compact' })
+  })
+
+  it('leaves out what a command was made into for the agent, whichever page the command is on', () => {
+    expect(transcriptLines([
+      entry(2, { type: 'message', author: rita, message: 'Draw a chart of the attached sheet, with…', generatedBySlashCommandSequence: 1 }),
+      entry(3, { type: 'message', message: 'Here is the chart.' }),
+    ]).map((line) => line.sequence)).toEqual([3])
   })
 })
 
