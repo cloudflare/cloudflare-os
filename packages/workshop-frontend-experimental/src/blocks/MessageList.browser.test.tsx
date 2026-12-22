@@ -243,6 +243,32 @@ it('follows a card that joins no further than it opens, while the reply above it
   expect(scroller().scrollTop - top).toBeLessThanOrEqual(80 + 8 + 1)
 })
 
+// A reply as it streams in the live output, and a card that joins under it.
+const streaming = (reply: number, joined: boolean) => (
+  <>
+    <div style={{ height: reply }}>reply</div>
+    <LiveRows>{joined && <LiveRows.Row key="output">{card}</LiveRows.Row>}</LiveRows>
+  </>
+)
+
+it('stops following what joined the end once the reader moves the view up, with no event but the scroll, as a scrollbar dragged', async () => {
+  act(() => root.render(<MessageList messages={long}>{streaming(100, false)}</MessageList>))
+  await vi.waitFor(() => expect(fromEnd()).toBeLessThanOrEqual(1))
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  // A card joins, which is followed in for a moment.
+  act(() => root.render(<MessageList messages={long}>{streaming(100, true)}</MessageList>))
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  scroller().scrollTop -= 200
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  const top = scroller().scrollTop
+  // The reply goes on streaming meanwhile.
+  for (let height = 150; height <= 600; height += 50) {
+    act(() => root.render(<MessageList messages={long}>{streaming(height, true)}</MessageList>))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  }
+  expect(Math.abs(scroller().scrollTop - top)).toBeLessThanOrEqual(1)
+})
+
 it('takes a reader at the end down with a message someone else sends, and leaves one further up', async () => {
   act(() => root.render(<MessageList messages={long} />))
   await vi.waitFor(() => expect(fromEnd()).toBeLessThanOrEqual(1))

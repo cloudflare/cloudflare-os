@@ -20,7 +20,7 @@ export type LibraryRailProps = {
   hint?: boolean
   /** It came out, or went back in, for whoever places it to make room for it. */
   onReach?: (out: boolean) => void
-  /** How far past its box's far side the window's edge is, in pixels, which the pointer reaching counts as near. */
+  /** How far past its box's far side the window's edge is, in pixels: the room past the page, which a pointer in brings it out. */
   edgeInset?: number
   /**
    * How much of its box, in pixels from its near side, the page is over, as the page moves in and
@@ -29,8 +29,6 @@ export type LibraryRailProps = {
   covered?: MotionValue<number>
 }
 
-// How near the page's far edge, in pixels, a pointer brings the rail out.
-const NEAR = 24
 // Once out, how far into the page it stays out for the pointer, past its own box, and how far
 // above and below it.
 const STAYS = { inward: 40, vertical: 24 }
@@ -214,7 +212,7 @@ const Entry = ({ index, dockWidth, layout, covered, item, tabbable, onSelect, on
 /**
  * What can be shown beside the page, along its far edge while the pane is away, as a contents
  * page's margin has its headings: an icon for each, all of them, as close together as the room
- * needs, in room the page makes for them. It comes out for a pointer near the edge, or the
+ * needs, in room the page makes for them. It comes out for a pointer past the page's edge, or the
  * keyboard's focus. The icons magnify towards the pointer, or the focus, as a dock's do, each with
  * its name beside it over the page, smaller and cut shorter with distance, until it is the icon
  * alone. Clicking one shows it. Up and down move the focus along them.
@@ -269,7 +267,9 @@ export const LibraryRail = ({ items, onSelect, hint = false, onReach, edgeInset 
     const pageEdge = rect.right - edgeInset
     const within = event.clientY >= rect.top && event.clientY <= rect.bottom
     const stays = near && event.clientX >= rect.left - STAYS.inward && event.clientY >= rect.top - STAYS.vertical && event.clientY <= rect.bottom + STAYS.vertical
-    const isNear = stays || (within && event.clientX >= pageEdge - NEAR)
+    // Only past the page's edge, not near it within the page: the last of the page is its scrollbar's,
+    // which a pointer after it would otherwise move away from under it.
+    const isNear = stays || (within && event.clientX >= pageEdge)
     setNear(isNear)
     if (isNear || over) pointTo(event.clientY - rect.top)
   })
