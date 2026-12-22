@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { ACCESS_REQUEST_MESSAGE_MAX_LENGTH, type AccessRequest } from '@gadgets/workshop-shared/api'
 import { Button, EmptyState, TextField, type EmptyStateAction } from '@gadgets/ui'
-import { Clock01Icon, SquareLock01Icon } from '@/components/icons'
+import { AlertCircleIcon, Clock01Icon, SquareLock01Icon } from '@/components/icons'
 
 // How close to the bound a message gets before its length is shown.
 const COUNTER_FROM = ACCESS_REQUEST_MESSAGE_MAX_LENGTH - 100
@@ -13,9 +13,12 @@ export type AccessRequestNoticeProps = {
   what: string
   /** Their pending request: none (`null`), or not yet known (`undefined`). */
   request: AccessRequest | null | undefined
-  /** Sends the request, or a new message for the one pending. Rejects with why it could not be. */
-  onSend: (message: string) => Promise<void>
-  /** Opens it again, as they may have been let in since. */
+  /**
+   * Sends the request, or a new message for the one pending. Resolves whether it was sent: not, as
+   * while the connection is down, leaves the draft as it is, saying nothing. Rejects with why it could not be.
+   */
+  onSend: (message: string) => Promise<boolean>
+  /** Opens it again, as they may have been let in since, asked or not. */
   onTryAgain?: () => void
   /** On a tinted surface, such as the side pane's. */
   onTint?: boolean
@@ -25,6 +28,11 @@ export type AccessRequestNoticeProps = {
   askLabel?: string
   /** Shown first, but for while they write: the page's own, such as opening what they do hold. Asking is then not primary. */
   actions?: EmptyStateAction[]
+  /**
+   * Their request could not be read, and why, with the way to read it again: said in place of
+   * asking, which would replace what they wrote, but for while they write, whose draft stays.
+   */
+  unread?: { message: string; onRetry: () => void }
 }
 
 /**
@@ -33,11 +41,26 @@ export type AccessRequestNoticeProps = {
  * way to change what they said. Nothing tells them of an answer: a denied request is simply gone,
  * and they are asked to ask again; an approved one lets them in the next time they open it.
  */
-export const AccessRequestNotice = ({ what, request, onSend, onTryAgain, onTint = false, unrequested, askLabel = 'Ask for access', actions: own = [] }: AccessRequestNoticeProps) => {
+export const AccessRequestNotice = ({ what, request, onSend, onTryAgain, onTint = false, unrequested, askLabel = 'Ask for access', actions: own = [], unread }: AccessRequestNoticeProps) => {
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [problem, setProblem] = useState<string>()
+
+  if (unread && !editing) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center p-2">
+        <EmptyState
+          size="section"
+          onTint={onTint}
+          icon={AlertCircleIcon}
+          title="Couldn’t check for your request"
+          description={unread.message}
+          actions={[...own, { label: 'Try again', variant: own.length > 0 ? 'secondary' : 'primary', onClick: unread.onRetry }]}
+        />
+      </div>
+    )
+  }
 
   if (request === undefined) {
     return <p role="status" className="appears-late p-6 text-center text-base font-medium text-kumo-default">Loading…</p>
@@ -59,8 +82,7 @@ export const AccessRequestNotice = ({ what, request, onSend, onTryAgain, onTint 
     setSending(true)
     setProblem(undefined)
     try {
-      await onSend(trimmed)
-      setEditing(false)
+      if (await onSend(trimmed)) setEditing(false)
     } catch (error) {
       setProblem(messageOf(error))
     } finally {
@@ -68,11 +90,13 @@ export const AccessRequestNotice = ({ what, request, onSend, onTryAgain, onTint 
     }
   }
 
+  // Try again whether or not they asked: they may have been let in meanwhile, when asking is refused.
   const actions: EmptyStateAction[] = editing ? [] : [
     ...own,
-    ...(pending
-      ? [{ label: 'Edit message', onClick: edit }, ...(onTryAgain ? [{ label: 'Try again', onClick: onTryAgain }] : [])]
-      : [{ label: askLabel, variant: own.length > 0 ? 'secondary' : 'primary', onClick: edit } as const]),
+    ...(onTryAgain ? [{ label: 'Try again', onClick: onTryAgain }] : []),
+    pending
+      ? { label: 'Edit message', onClick: edit }
+      : { label: askLabel, variant: own.length > 0 ? 'secondary' : 'primary', onClick: edit } as const,
   ]
 
   return (

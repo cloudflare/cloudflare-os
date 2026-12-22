@@ -190,10 +190,9 @@ export const AsidePane = (props: AsidePaneProps) => {
   const listed = item.kind === 'output' && !linked && workspaces.status === 'ready'
     ? workspaces.workspaces.find(({ id }) => id === item.output.workspaceId)
     : undefined
-  // What a refused viewer asks for: the gadget its link names, or else the workspace it is in.
-  const asked = item.kind !== 'output' ? undefined : item.output.urlId !== undefined
-    ? { id: item.output.urlId, what: 'gadget' }
-    : { id: item.output.workspaceId, what: 'workspace' }
+  // What a refused viewer may ask for: the gadget its link names. Opened as one app of its
+  // workspace without one, nothing is offered, as asking for the workspace would give them all of it.
+  const askedUrlId = item.kind === 'output' ? item.output.urlId : undefined
   const readsCode = gadget !== undefined && listed !== undefined && listed.role !== 'use'
   const title = snapshot.title ?? (fileState.status === 'ready' ? fileState.file.name : item.title)
   // Exported by whoever can use it, as the backend lets them, with the chat's changes where it is
@@ -320,8 +319,9 @@ export const AsidePane = (props: AsidePaneProps) => {
             question={question}
             offer={blocked && templateId ? () => void navigate({ to: '/library/templates/$templateId', params: { templateId } }) : undefined}
             onReload={connection?.reload}
+            onReopen={connection && (() => connection.reconnect())}
             onAskAccess={connection && (() => { askAccessAgain(); connection.reconnect() })}
-            refused={asked && <AskForAccess id={asked.id} what={asked.what} onTryAgain={connection?.reload} onTint />}
+            refused={askedUrlId !== undefined && <AskForAccess id={askedUrlId} what="gadget" onTryAgain={connection && (() => connection.reconnect())} onTint />}
           />
         )}
       </div>
@@ -487,7 +487,7 @@ const COPY_SHOWN_FOR = 1500
 const NEAR_TOP = 100
 
 
-const GadgetView = ({ title, ui, frame, question, offer, onReload, onAskAccess, refused }: {
+const GadgetView = ({ title, ui, frame, question, offer, onReload, onReopen, onAskAccess, refused }: {
   title: string
   ui: GadgetUi
   frame: RefObject<HTMLIFrameElement | null>
@@ -496,12 +496,14 @@ const GadgetView = ({ title, ui, frame, question, offer, onReload, onAskAccess, 
   /** Goes to the template made from it, offered at the top where it can't be opened. */
   offer?: () => void
   onReload?: () => void
+  /** Opens it afresh, as access given since it was refused may let the viewer in. */
+  onReopen?: () => void
   /** Opens it again, asking the user to confirm their access, which they did not. */
   onAskAccess?: () => void
   /** In its place where its workspace does not let the viewer in: the way to ask for access. */
   refused?: ReactNode
 }) => {
-  const body = gadgetBody({ title, ui, frame, question, onReload, onAskAccess, refused })
+  const body = gadgetBody({ title, ui, frame, question, onReload, onReopen, onAskAccess, refused })
   if (!offer) return body
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -511,7 +513,7 @@ const GadgetView = ({ title, ui, frame, question, offer, onReload, onAskAccess, 
   )
 }
 
-const gadgetBody = ({ title, ui, frame, question, onReload, onAskAccess, refused }: Omit<Parameters<typeof GadgetView>[0], 'offer'>) => {
+const gadgetBody = ({ title, ui, frame, question, onReload, onReopen, onAskAccess, refused }: Omit<Parameters<typeof GadgetView>[0], 'offer'>) => {
   switch (ui.status) {
     case 'loading':
       return question || <PaneNotice title="Loading…" />
@@ -528,17 +530,20 @@ const gadgetBody = ({ title, ui, frame, question, onReload, onAskAccess, refused
           action={onAskAccess && { label: 'Confirm access', onClick: onAskAccess }}
         />
       )
-    case 'failed':
+    case 'failed': {
       if (ui.reason === 'refused' && refused) return refused
+      // Refused, the gadget it had is no use: Try again opens it afresh.
+      const retry = ui.reason === 'refused' ? onReopen : onReload
       return (
         <PaneNotice
           onTint
           icon={AlertCircleIcon}
           title={`Couldn’t show ${title}`}
           description={ui.message}
-          action={onReload && { label: 'Try again', onClick: onReload }}
+          action={retry && { label: 'Try again', onClick: retry }}
         />
       )
+    }
     case 'ready':
       // Keyed by the load, so that a reload starts the page over.
       return <GadgetFrame key={ui.load} ref={frame} page={ui.page} title={title} />

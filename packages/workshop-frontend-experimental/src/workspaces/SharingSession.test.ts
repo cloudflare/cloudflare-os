@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { AccessRequestInfo, AiChatAuthorInfo, CollaboratorInfo, Overseer, WorkpiecesSubscriber, WorkspaceMetadata } from '@gadgets/workshop-shared/api'
+import { createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, type AccessRequestInfo, type AiChatAuthorInfo, type CollaboratorInfo, type Overseer, type WorkpiecesSubscriber, type WorkspaceMetadata } from '@gadgets/workshop-shared/api'
 import { SharingSession, type SharingGatekeeper, type SharingOverseer, type SharingSource } from './SharingSession'
 import type { ShareTarget } from './sharingRules'
 
@@ -8,7 +8,8 @@ const grace: CollaboratorInfo = { profile: { type: 'user', id: 'grace', name: 'G
 const lost = [{ profile: grace.profile, addedBy: [], oldAccess: grace.access, newAccess: null }]
 // Uses the budget.
 const alan: CollaboratorInfo = { profile: { type: 'user', id: 'alan', name: 'Alan' }, addedBy: [], access: { role: 'use', gadgetIds: [3] } }
-const asking = (profile: AiChatAuthorInfo, target: AccessRequestInfo['target']): AccessRequestInfo => ({ profile, target, requested: new Date(0) })
+const asking = (id: string, profile: AiChatAuthorInfo, target: AccessRequestInfo['target']): AccessRequestInfo => ({ id, profile, target, requested: new Date(0) })
+const sameTarget = (a: AccessRequestInfo['target'], b: AccessRequestInfo['target']) => JSON.stringify(a) === JSON.stringify(b)
 
 const fakeGatekeeper = (id: number, overrides: Partial<SharingGatekeeper> = {}): SharingGatekeeper => ({
   getId: async () => id,
@@ -21,9 +22,11 @@ const fakeGatekeeper = (id: number, overrides: Partial<SharingGatekeeper> = {}):
 const fakeOverseer = ({ collaborators = [] as CollaboratorInfo[], own = undefined as string | undefined, metadata = {} as Partial<WorkspaceMetadata>, requests = [] as AccessRequestInfo[] } = {}) => {
   let people = collaborators
   let asked = requests
-  // Ends the request of `profileId` for `target`, as approving or denying it does.
-  const answer = (profileId: string, target: AccessRequestInfo['target']) => {
-    asked = asked.filter((each) => each.profile.id !== profileId || JSON.stringify(each.target) !== JSON.stringify(target))
+  // Ends `profileId`'s request `requestId` for `target`, as approving or denying it does: whether it was pending.
+  const answer = (profileId: string, requestId: string, target: AccessRequestInfo['target']) => {
+    const pending = asked.some((each) => each.id === requestId && each.profile.id === profileId && sameTarget(each.target, target))
+    asked = asked.filter((each) => !(each.id === requestId && each.profile.id === profileId && sameTarget(each.target, target)))
+    return pending
   }
   let broken: ((error: unknown) => void) | undefined
   const overseer = {
@@ -62,13 +65,13 @@ const fakeOverseer = ({ collaborators = [] as CollaboratorInfo[], own = undefine
       listener.ready()
       return { [Symbol.dispose]: () => {} }
     }),
-    listAccessRequests: vi.fn<Overseer['listAccessRequests']>(async () => asked),
-    approveAccessRequest: vi.fn<Overseer['approveAccessRequest']>(async (profileId, grant) => {
-      answer(profileId, grant === 'workspace' ? grant : { gadgetId: grant.gadgetId })
+    listAccessRequests: vi.fn<Overseer['listAccessRequests']>(async (target) => asked.filter((each) => sameTarget(each.target, target))),
+    approveAccessRequest: vi.fn<Overseer['approveAccessRequest']>(async (profileId, requestId, grant) => {
+      if (!answer(profileId, requestId, grant === 'workspace' ? grant : { gadgetId: grant.gadgetId })) throw new Error('This request is no longer pending.')
       people = [...people, alan]
       return alan
     }),
-    denyAccessRequest: vi.fn<Overseer['denyAccessRequest']>(async (profileId, target) => answer(profileId, target)),
+    denyAccessRequest: vi.fn<Overseer['denyAccessRequest']>(async (profileId, requestId, target) => answer(profileId, requestId, target)),
     onRpcBroken: (callback: (error: unknown) => void) => { broken = callback },
     [Symbol.dispose]: vi.fn<() => void>(),
   } satisfies SharingOverseer
@@ -314,18 +317,20 @@ describe('SharingSession', () => {
   describe('access requests', () => {
     // Alan, who uses the budget, asks to join; Hedy asks for the budget, and Margaret for another gadget.
     const requests = [
-      asking(alan.profile, 'workspace'),
-      asking({ type: 'user', id: 'hedy', name: 'Hedy' }, { gadgetId: 3 }),
-      asking({ type: 'user', id: 'margaret', name: 'Margaret' }, { gadgetId: 4 }),
+      asking('r1', alan.profile, 'workspace'),
+      asking('r2', { type: 'user', id: 'hedy', name: 'Hedy' }, { gadgetId: 3 }),
+      asking('r3', { type: 'user', id: 'margaret', name: 'Margaret' }, { gadgetId: 4 }),
     ]
 
-    it('lists only the requests for what is shared', async () => {
-      const whole = new SharingSession(sharing(fakeOverseer({ requests }).overseer))
-      whole.start()
-      await vi.waitFor(() => expect(whole.getSnapshot()).toMatchObject({ requests: [requests[0]] }))
-      const budget = new SharingSession(sharing(fakeOverseer({ requests }).overseer, BUDGET))
+    it('reads the requests for what is shared', async () => {
+      const whole = fakeOverseer({ requests }).overseer
+      new SharingSession(sharing(whole)).start()
+      await vi.waitFor(() => expect(whole.listAccessRequests).toHaveBeenCalledWith('workspace'))
+      const { overseer } = fakeOverseer({ requests })
+      const budget = new SharingSession(sharing(overseer, BUDGET))
       budget.start()
       await vi.waitFor(() => expect(budget.getSnapshot()).toMatchObject({ requests: [requests[1]] }))
+      expect(overseer.listAccessRequests).toHaveBeenCalledWith({ gadgetId: 3 })
     })
 
     it('asks nothing of who asked for someone who can only use it', async () => {
@@ -336,14 +341,36 @@ describe('SharingSession', () => {
       expect(overseer.listAccessRequests).not.toHaveBeenCalled()
     })
 
+    it('stops showing who asked once the viewer, reopening it, can only use it', async () => {
+      const { overseer } = fakeOverseer({ requests })
+      const session = new SharingSession(sharing(overseer))
+      session.start()
+      await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ requests: [requests[0]] }))
+      overseer.getMetadata.mockResolvedValueOnce({ id: 'ws', title: 'Engineering', owner: ada, role: 'use' })
+      session.start()
+      await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ metadata: { role: 'use' } }))
+      expect(session.getSnapshot()).toMatchObject({ requests: undefined })
+    })
+
     it('approves a request for a gadget with what was chosen, and lists the person in place of their request before resolving', async () => {
       const { overseer } = fakeOverseer({ requests })
       const session = new SharingSession(sharing(overseer, BUDGET))
       session.start()
       await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ requests: [requests[1]] }))
-      await session.approve('hedy', 'view')
-      expect(overseer.approveAccessRequest).toHaveBeenCalledExactlyOnceWith('hedy', { gadgetId: 3, mode: 'view' })
+      await session.approve('hedy', 'r2', 'view')
+      expect(overseer.approveAccessRequest).toHaveBeenCalledExactlyOnceWith('hedy', 'r2', { gadgetId: 3, mode: 'view' })
       expect(session.getSnapshot()).toMatchObject({ requests: [], collaborators: [alan] })
+    })
+
+    it('reads who asked again when an approval is refused, and says why', async () => {
+      const { overseer } = fakeOverseer({ requests })
+      const session = new SharingSession(sharing(overseer))
+      session.start()
+      await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ requests: [requests[0]] }))
+      overseer.approveAccessRequest.mockRejectedValueOnce(new Error('This request is no longer pending.'))
+      overseer.listAccessRequests.mockClear()
+      await expect(session.approve('alan', 'r1')).rejects.toThrow('This request is no longer pending.')
+      expect(overseer.listAccessRequests).toHaveBeenCalledExactlyOnceWith('workspace')
     })
 
     it('denies a request for the workspace, which is then no longer listed', async () => {
@@ -351,8 +378,8 @@ describe('SharingSession', () => {
       const session = new SharingSession(sharing(overseer))
       session.start()
       await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ requests: [requests[0]] }))
-      await session.deny('alan')
-      expect(overseer.denyAccessRequest).toHaveBeenCalledExactlyOnceWith('alan', 'workspace')
+      await session.deny('alan', 'r1')
+      expect(overseer.denyAccessRequest).toHaveBeenCalledExactlyOnceWith('alan', 'r1', 'workspace')
       expect(session.getSnapshot()).toMatchObject({ requests: [] })
     })
   })
@@ -380,6 +407,29 @@ describe('SharingSession', () => {
       expect(session.getSnapshot().status).toBe('ready')
       await vi.advanceTimersByTimeAsync(1000)
       expect(open).toHaveBeenCalledTimes(2)
+      session.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops what is shown for the way to ask once a reopen is refused, but not for a failure that may pass', async () => {
+    vi.useFakeTimers()
+    try {
+      const { overseer, breakIt } = fakeOverseer({ collaborators: [grace], requests: [asking('r1', alan.profile, 'workspace')] })
+      const session = new SharingSession(sharing(overseer))
+      session.start()
+      await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ status: 'ready', requests: [expect.anything()] }))
+
+      overseer.getMetadata.mockRejectedValueOnce(new Error('The workspace couldn’t be reached.'))
+      breakIt()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(session.getSnapshot()).toMatchObject({ status: 'ready', collaborators: [grace] })
+
+      overseer.getMetadata.mockRejectedValueOnce(createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied))
+      breakIt()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(session.getSnapshot()).toMatchObject({ status: 'failed', refused: true })
       session.stop()
     } finally {
       vi.useRealTimers()

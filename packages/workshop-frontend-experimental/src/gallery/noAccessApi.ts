@@ -313,7 +313,7 @@ export const createNoAccessApi = (which: NoAccessCase, { template = true }: { te
     },
     // Given at once, with nothing to sign in to.
     ensureAccountResources: async () => null,
-    requestAccess: async (_id: string, message?: string) => {
+    requestAccess: async (_kind: 'workspace' | 'gadget', _id: string, message?: string) => {
       request = { ...(message ? { message } : {}), requested: request?.requested ?? new Date() }
       return request
     },

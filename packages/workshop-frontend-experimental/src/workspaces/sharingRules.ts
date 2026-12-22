@@ -63,10 +63,6 @@ export const grantOf = (target: ShareTarget, access: GadgetAccess = 'use'): Coll
 export const serverTargetOf = (target: ShareTarget): ServerTarget =>
   target.kind === 'gadget' ? { gadgetId: target.gadgetId } : 'workspace'
 
-/** Whether what the server names (an access request's target) is `target`. */
-export const appliesTo = (what: ServerTarget, target: ShareTarget) =>
-  target.kind === 'gadget' ? what !== 'workspace' && what.gadgetId === target.gadgetId : what === 'workspace'
-
 /** Whether someone may only view the gadget, as a snapshot. Not whoever edits, who has every gadget in full. */
 export const holdsOnlyView = (access: CollaboratorAccess, gadgetId: number) =>
   access.role === 'use' && access.viewOnly?.includes(gadgetId) === true

@@ -12,8 +12,9 @@ import type {
   WorkpieceId,
   WorkspaceMetadata,
 } from '@gadgets/workshop-shared/api'
+import { getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES } from '@gadgets/workshop-shared/api'
 import { findGadget, type ListingOverseer } from '@/aside/gadgetLink'
-import { appliesTo, grantOf, holdsOnlyView, removalOutcome, serverTargetOf, withShareKey, type GadgetAccess, type RemovalOutcome, type ShareTarget } from './sharingRules'
+import { grantOf, holdsOnlyView, removalOutcome, serverTargetOf, withShareKey, type GadgetAccess, type RemovalOutcome, type ShareTarget } from './sharingRules'
 
 type Calls =
   | 'getMetadata'
@@ -60,7 +61,8 @@ export type LinkState =
 
 export type SharingSnapshot =
   | { status: 'loading' }
-  | { status: 'failed'; message: string }
+  /** `refused` where the workspace does not let the viewer in (`workspaceAccessDenied`), who may ask for access. */
+  | { status: 'failed'; message: string; refused?: true }
   | {
       status: 'ready'
       metadata: WorkspaceMetadata
@@ -179,8 +181,11 @@ export class SharingSession {
       collaborators = metadata.role === 'use' ? [] : await overseer.listCollaborators()
     } catch (error) {
       if (run !== this.#run) return
-      if (this.#snapshot.status === 'ready') this.#update({ requirementsSettled: true })
-      else this.#publish({ status: 'failed', message: messageOf(error) })
+      const refused = getOpenWorkspaceErrorCode(error) === OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied
+      // What is shown stays up through a failure that may pass, but not once the viewer is refused,
+      // as when they were removed: what they were shown is no longer theirs to see.
+      if (this.#snapshot.status === 'ready' && !refused) this.#update({ requirementsSettled: true })
+      else this.#publish({ status: 'failed', message: messageOf(error), ...(refused ? { refused: true as const } : {}) })
       return
     }
     if (run !== this.#run) return
@@ -196,7 +201,8 @@ export class SharingSession {
       vendors: before?.vendors,
       link: shares ? before?.link ?? { status: 'loading' } : undefined,
       urlId: before?.urlId,
-      requests: before?.requests,
+      // Someone who can only use it is not told who asked, as they are not told who has it.
+      requests: metadata.role === 'use' ? undefined : before?.requests,
     })
     if (before?.urlId?.status !== 'ready') this.#loadUrlId(run, overseer)
     if (metadata.role !== 'use') void this.#loadRequests(run, overseer)
@@ -269,11 +275,22 @@ export class SharingSession {
   // Who asked for access to what is shared. Failing, they are not shown, and nothing else stops.
   async #loadRequests(run: number, overseer: SharingOverseer) {
     try {
-      const requests = await overseer.listAccessRequests()
-      if (run === this.#run) this.#update({ requests: requests.filter((each) => appliesTo(each.target, this.#target())) })
+      const requests = await overseer.listAccessRequests(serverTargetOf(this.#target()))
+      if (run === this.#run) this.#update({ requests })
     } catch {
       if (run === this.#run) this.#update({ requests: undefined })
     }
+  }
+
+  /**
+   * Reads who asked for access again, as a page coming back to them does, keeping what is shown up
+   * meanwhile. Nothing until it has been read once, which reads them anyway, nor for someone who
+   * can only use it.
+   */
+  refreshRequests() {
+    const snapshot = this.#snapshot
+    if (!this.#overseer || snapshot.status !== 'ready' || snapshot.metadata.role === 'use') return
+    void this.#loadRequests(this.#run, this.#overseer)
   }
 
   /**
@@ -365,21 +382,35 @@ export class SharingSession {
 
   /**
    * Lets in whoever asked for access to what is shared: invites them as the viewer, to edit the
-   * workspace, or to use the gadget or, for `access` "view", only to view it. Resolves to who they
-   * are now; the people, and who asked, are read again before it does.
+   * workspace, or to use the gadget or, for `access` "view", only to view it. `requestId` is the
+   * request as it was listed, which is refused once it is no longer pending. Resolves to who they
+   * are now; the people, and who asked, are read again before it does, and who asked even when it
+   * is refused, as the request it names may have changed or gone.
    */
-  async approve(profileId: string, access: GadgetAccess = 'use'): Promise<CollaboratorInfo> {
-    const person = await this.#require().approveAccessRequest(profileId, grantOf(this.#target(), access))
+  async approve(profileId: string, requestId: string, access: GadgetAccess = 'use'): Promise<CollaboratorInfo> {
+    const overseer = this.#require()
+    const run = this.#run
+    let person: CollaboratorInfo
+    try {
+      person = await overseer.approveAccessRequest(profileId, requestId, grantOf(this.#target(), access))
+    } catch (error) {
+      await this.#loadRequests(run, overseer)
+      throw error
+    }
     await this.#reloadPeople()
     return person
   }
 
-  /** Turns down someone's request for access to what is shared, which they are not told: they may ask again. */
-  async deny(profileId: string): Promise<void> {
+  /**
+   * Turns down someone's request for access to what is shared (`requestId`, as it was listed), which
+   * they are not told: they may ask again. Resolves whether it was: not where that request is no
+   * longer pending, as when it was answered and they asked again, and nothing comes of it.
+   */
+  async deny(profileId: string, requestId: string): Promise<boolean> {
     const overseer = this.#require()
     const run = this.#run
     try {
-      await overseer.denyAccessRequest(profileId, serverTargetOf(this.#target()))
+      return await overseer.denyAccessRequest(profileId, requestId, serverTargetOf(this.#target()))
     } finally {
       await this.#loadRequests(run, overseer)
     }

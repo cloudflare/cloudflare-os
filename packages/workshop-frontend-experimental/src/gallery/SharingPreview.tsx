@@ -110,13 +110,15 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
     ({ linkId: 'link', created: new Date(), createdBy: viewer, default: true, ...(grant === 'workspace' ? {} : { role: 'use' as const, gadgetId: grant.gadgetId, mode: grant.mode }) })
   // Who asked: Katherine for the checklist, and Alan, who uses it, for the whole workspace.
   let requests: Omit<AccessRequestInfo, 'access'>[] = [
-    { profile: ALAN, target: 'workspace', message: 'I’d like to help with the rest of the launch, not just the checklist.', requested: new Date(Date.now() - 3 * 60 * 60 * 1000) },
-    { profile: person('katherine', 'Katherine Johnson'), target: { gadgetId: CHECKLIST.id }, requested: new Date(Date.now() - 20 * 60 * 1000) },
+    { id: 'alan-1', profile: ALAN, target: 'workspace', message: 'I’d like to help with the rest of the launch, not just the checklist.', requested: new Date(Date.now() - 3 * 60 * 60 * 1000) },
+    { id: 'katherine-1', profile: person('katherine', 'Katherine Johnson'), target: { gadgetId: CHECKLIST.id }, requested: new Date(Date.now() - 20 * 60 * 1000) },
   ]
-  const answer = (id: string, target: ShareTarget) => {
-    // The same request: for the workspace, or for the one gadget.
-    const found = requests.find((each) => each.profile.id === id && (each.target === 'workspace' ? target === 'workspace' : target !== 'workspace' && each.target.gadgetId === target.gadgetId))
-    if (!found) throw new Error('That request is no longer pending.')
+  // Whether `each` is for `target`: the workspace, or the one gadget.
+  const isFor = (each: Omit<AccessRequestInfo, 'access'>, target: ShareTarget) =>
+    each.target === 'workspace' ? target === 'workspace' : target !== 'workspace' && each.target.gadgetId === target.gadgetId
+  // Ends the request `requestId` of `id` for `target`, if it is still pending.
+  const answer = (id: string, requestId: string, target: ShareTarget) => {
+    const found = requests.find((each) => each.id === requestId && each.profile.id === id && isFor(each, target))
     requests = requests.filter((each) => each !== found)
     return found
   }
@@ -164,16 +166,19 @@ const fakeSession = ({ viewer = ADA, metadata, failing }: Setup): ApiSession => 
       own = linkFor(grant)
       return { key: 'preview-key', linkId: 'link', affected: [] }
     }),
-    listAccessRequests: () => later(() => requests.map((each) => ({ ...structuredClone(each), access: people.find(({ profile }) => profile.id === each.profile.id)?.access }))),
+    listAccessRequests: (target: ShareTarget) => later(() => requests
+      .filter((each) => isFor(each, target))
+      .map((each) => ({ ...structuredClone(each), access: people.find(({ profile }) => profile.id === each.profile.id)?.access }))),
     // Approved, the request is an invitation from the viewer.
-    approveAccessRequest: (id: string, grant: CollaboratorGrant) => later(() => {
-      const { profile } = answer(id, grant === 'workspace' ? grant : { gadgetId: grant.gadgetId })
+    approveAccessRequest: (id: string, requestId: string, grant: CollaboratorGrant) => later(() => {
+      const found = answer(id, requestId, grant === 'workspace' ? grant : { gadgetId: grant.gadgetId })
+      if (!found) throw new Error('This request is no longer pending.')
       const had = people.find((each) => each.profile.id === id)
-      const added: CollaboratorInfo = { profile, addedBy: [...(had?.addedBy ?? []), by(viewer.id)], access: granted(had?.access, grant) }
+      const added: CollaboratorInfo = { profile: found.profile, addedBy: [...(had?.addedBy ?? []), by(viewer.id)], access: granted(had?.access, grant) }
       people = [...people.filter((each) => each.profile.id !== id), added]
       return added
     }),
-    denyAccessRequest: (id: string, target: ShareTarget) => later(() => void answer(id, target)),
+    denyAccessRequest: (id: string, requestId: string, target: ShareTarget) => later(() => answer(id, requestId, target) !== undefined),
     // Lists the checklist, whose link id its link names it by.
     subscribeToWorkpieces: (subscriber: WorkpiecesSubscriber) => later(() => {
       void subscriber.entry({ ...CHECKLIST, urlId: '7c0ffee07C0FFEE07c0ffe', type: 'gadget' })
@@ -476,6 +481,7 @@ const AccessRequestsPreview = () => {
           onSend={(message) => later(() => {
             setRequest({ ...(message ? { message } : {}), requested: request?.requested ?? new Date() })
             say(message ? `asked, saying “${message}”` : 'asked, saying nothing')
+            return true
           })}
           onTryAgain={() => setRequest(null)}
         />

@@ -8,6 +8,9 @@ import type { SharingSession } from './SharingSession'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+// What came of a decision: done, or nothing done and why.
+type Outcome = { tone: 'success' | 'info'; message: string }
+
 // What someone who asked holds already, beside what they asked for.
 const holdsOf = (access: CollaboratorAccess | undefined): string | undefined => {
   if (!access) return undefined
@@ -36,7 +39,7 @@ export type AccessRequestsProps = {
 export const AccessRequests = ({ requests, session, target, canDecide, choices, onTint }: AccessRequestsProps) => {
   const connection = useConnectionNotice()
   const [deciding, setDeciding] = useState<string>()
-  const [outcome, setOutcome] = useState<{ tone: 'success' | 'error'; message: string }>()
+  const [outcome, setOutcome] = useState<Outcome | { tone: 'error'; message: string }>()
 
   const rows: AccessRequestRow[] = requests.map(({ profile, message, requested, access }) => ({
     id: profile.id,
@@ -45,28 +48,32 @@ export const AccessRequests = ({ requests, session, target, canDecide, choices, 
     requested,
     holds: holdsOf(access),
   }))
-  const nameOf = (id: string) => requests.find(({ profile }) => profile.id === id)?.profile.name ?? id
 
-  const decide = (id: string, run: () => Promise<string>) => {
-    if (deciding !== undefined || connection?.blocked()) return
+  const decide = (id: string, run: (asked: AccessRequestInfo) => Promise<Outcome>) => {
+    // Their request as listed, which the server answers only while it is still pending.
+    const asked = requests.find(({ profile }) => profile.id === id)
+    if (deciding !== undefined || !asked || connection?.blocked()) return
     setDeciding(id)
     setOutcome(undefined)
-    run().then(
-      (message) => setOutcome({ tone: 'success', message }),
+    run(asked).then(
+      setOutcome,
       (error: unknown) => setOutcome({ tone: 'error', message: messageOf(error) || 'Couldn’t decide on the request.' }),
     ).finally(() => setDeciding(undefined))
   }
 
-  const approve = (id: string, access: GadgetAccess = 'use') => decide(id, async () => {
-    await session.approve(id, access)
-    return target.kind === 'gadget'
-      ? `${nameOf(id)} ${ACCESS_LABELS[access].toLowerCase()} this gadget.`
-      : `${nameOf(id)} is now a member.`
+  const approve = (id: string, access: GadgetAccess = 'use') => decide(id, async ({ id: requestId, profile }) => {
+    await session.approve(id, requestId, access)
+    return {
+      tone: 'success',
+      message: target.kind === 'gadget'
+        ? `${profile.name} ${ACCESS_LABELS[access].toLowerCase()} this gadget.`
+        : `${profile.name} is now a member.`,
+    }
   })
-  const deny = (id: string) => decide(id, async () => {
-    await session.deny(id)
-    return `Denied ${nameOf(id)}’s request.`
-  })
+  // Nothing is denied where the request was answered meanwhile: any they made since is listed as it is now.
+  const deny = (id: string) => decide(id, async ({ id: requestId, profile }) => (await session.deny(id, requestId))
+    ? { tone: 'success', message: `Denied ${profile.name}’s request.` }
+    : { tone: 'info', message: `${profile.name}’s request was already answered, so nothing was denied.` })
 
   return (
     <>
@@ -78,7 +85,7 @@ export const AccessRequests = ({ requests, session, target, canDecide, choices, 
         choices={target.kind === 'gadget' ? choices : undefined}
         onTint={onTint}
       />
-      {outcome && (outcome.tone === 'error' ? <Banner title={outcome.message} /> : <ShareNote tone="success">{outcome.message}</ShareNote>)}
+      {outcome && (outcome.tone === 'error' ? <Banner title={outcome.message} /> : <ShareNote tone={outcome.tone}>{outcome.message}</ShareNote>)}
     </>
   )
 }

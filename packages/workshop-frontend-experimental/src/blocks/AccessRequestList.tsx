@@ -2,7 +2,7 @@ import { Button, DropdownMenu, formatActivity, ListGroup, MemberListItem } from 
 
 /** Someone who asked for access, as the list shows them. */
 export type AccessRequestRow = {
-  /** Their account, which deciding names them by. */
+  /** Their account (`profile.id`), which deciding names them by, and which tells apart two of one name. */
   id: string
   name: string
   /** What they wrote, if anything. */
@@ -29,8 +29,8 @@ export type AccessRequestListProps<Access extends string> = {
 }
 
 /**
- * Whoever asked for access, first asked first: each with when, what they hold already, what they
- * wrote, and, for whoever may let people in, Approve and Deny. Nothing where nobody asked.
+ * Whoever asked for access, first asked first: each with their account, when, what they hold
+ * already, what they wrote, and, for whoever may let people in, Approve and Deny. Nothing where nobody asked.
  */
 export const AccessRequestList = <Access extends string>({ requests, deciding, onApprove, onDeny, choices, onTint }: AccessRequestListProps<Access>) => {
   if (requests.length === 0) return null
@@ -44,7 +44,7 @@ export const AccessRequestList = <Access extends string>({ requests, deciding, o
             <MemberListItem
               name={name}
               role={when}
-              detail={onApprove ? [holds, when].filter(Boolean).join(' · ') : holds}
+              detail={[id, holds, onApprove && when].filter(Boolean).join(' · ')}
               access={onApprove && onDeny && (
                 <span className="flex shrink-0 items-center gap-1">
                   {deciding === id ? <span role="status" className="px-3 text-kumo-subtle">Deciding…</span> : (
