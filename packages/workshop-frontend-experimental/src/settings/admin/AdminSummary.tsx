@@ -46,13 +46,21 @@ type Held = {
    * at once, as a read that starts and answers together.
    */
   reading: <Field extends 'settings' | 'update'>(field: Field) => (value: AdminSummary[Field]) => void
+  /**
+   * Lays a change a part made to the settings over what the summary holds of them, by the
+   * fields it changed alone: the rest of what that part shows may be older than what the summary
+   * has, and is not told. It counts as told now, so a read that started before it puts nothing
+   * back. Where the summary holds no settings yet there is nothing to lay it over, and the read
+   * on its way brings them.
+   */
+  changed: (fields: Partial<AdminSettingsView>) => void
 }
 
 // The same from render to render, as what reads the settings reads them again for another.
 const ignore = () => {}
 const ignoring = () => ignore
 
-const AdminSummaryContext = createContext<Held>({ summary: {}, refresh: ignore, reading: ignoring })
+const AdminSummaryContext = createContext<Held>({ summary: {}, refresh: ignore, reading: ignoring, changed: ignore })
 
 /**
  * Reads the summary over the admin capability above it, once that is there, and again on
@@ -67,13 +75,21 @@ export const AdminSummaryProvider = ({ children }: { children: ReactNode }) => {
   // The order the reads of the settings and the update status start in, here and in the parts,
   // and which of them each was last told by: one that started before that is the older.
   const order = useRef({ started: 0, settings: 0, update: 0 })
+  // Whether the summary holds the settings yet, for a change to be laid over.
+  const settingsHeld = useRef(false)
   const [reading] = useState(() => <Field extends 'settings' | 'update'>(field: Field) => {
     const started = ++order.current.started
     return (value: AdminSummary[Field]) => {
       if (started < order.current[field]) return
       order.current[field] = started
+      if (field === 'settings') settingsHeld.current = true
       setSummary((held) => ({ ...held, [field]: value }))
     }
+  })
+  const [changed] = useState(() => (fields: Partial<AdminSettingsView>) => {
+    if (!settingsHeld.current) return
+    order.current.settings = ++order.current.started
+    setSummary((held) => (held.settings ? { ...held, settings: { ...held.settings, ...fields } } : held))
   })
 
   useEffect(() => {
@@ -110,12 +126,12 @@ export const AdminSummaryProvider = ({ children }: { children: ReactNode }) => {
   }, [admin, reads, reportsShown, reading])
 
   const [refresh] = useState(() => () => setReads((count) => count + 1))
-  return <AdminSummaryContext value={{ summary, refresh, reading }}>{children}</AdminSummaryContext>
+  return <AdminSummaryContext value={{ summary, refresh, reading, changed }}>{children}</AdminSummaryContext>
 }
 
 /** A summary of its own for what is beneath, such as the gallery's, in place of what the server says. */
 export const AdminSummaryPreview = ({ summary, children }: { summary: AdminSummary; children: ReactNode }) =>
-  <AdminSummaryContext value={{ summary, refresh: ignore, reading: ignoring }}>{children}</AdminSummaryContext>
+  <AdminSummaryContext value={{ summary, refresh: ignore, reading: ignoring, changed: ignore }}>{children}</AdminSummaryContext>
 
 /** The admin area's summary and the way to read it again. Empty outside the admin area. */
 export const useAdminSummary = (): Held => useContext(AdminSummaryContext)

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { unsentWork } from '@/hooks/unsentWork'
+import { onceNoUnsentWork, unsentWork } from '@/hooks/unsentWork'
 import { createReportDrafts } from './reportDrafts'
 
 describe('createReportDrafts', () => {
@@ -72,5 +72,26 @@ describe('createReportDrafts', () => {
     settle({ sent: false, problem: 'The connection was lost.' })
     expect(drafts.of('r-1')).toBeUndefined()
     expect(unsentWork.has()).toBe(false)
+  })
+
+  it('is never without a hold from a draft being written to its send failing, so that nothing waiting for none goes meanwhile', () => {
+    drafts.keep('r-1', { text: 'First reply', visibility: 'public' })
+    let reloaded = false
+    const stop = onceNoUnsentWork(() => { reloaded = true })
+    const settle = drafts.sending('r-1', { text: 'First reply', visibility: 'public' })
+    expect(reloaded).toBe(false)
+    settle({ sent: false, problem: 'The thread is full.' })
+    expect(reloaded).toBe(false)
+    expect(drafts.of('r-1')?.text).toBe('First reply')
+    stop()
+  })
+
+  it('makes what was written while a public reply was sent a note for the admins again once it is sent', () => {
+    drafts.keep('r-1', { text: 'First reply', visibility: 'public' })
+    const settle = drafts.sending('r-1', { text: 'First reply', visibility: 'public' })
+    // A follow-up typed meanwhile, in a composer that is gone by the time the reply is added.
+    drafts.keep('r-1', { text: 'One more thing', visibility: 'public' })
+    settle({ sent: true })
+    expect(drafts.of('r-1')).toEqual({ text: 'One more thing', visibility: 'admins' })
   })
 })

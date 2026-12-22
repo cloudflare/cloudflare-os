@@ -42,10 +42,15 @@ const fakeAdmin = (reports: AdminFeedbackReport[], settings: Partial<AdminSettin
   return { admin, listFeedbackReports }
 }
 
+// The summary's own ways in, as the probe last saw them.
+let told: ReturnType<typeof useAdminSummary> | undefined
+const seenSummary = () => told!
+
 const render = async (admin: AdminCapability) => {
   const seen: { summary: ReturnType<typeof useAdminSummary>['summary']; settings: ReturnType<typeof useAdminSettings> }[] = []
   const Probe = () => {
-    seen.push({ summary: useAdminSummary().summary, settings: useAdminSettings() })
+    told = useAdminSummary()
+    seen.push({ summary: told.summary, settings: useAdminSettings() })
     return null
   }
   root = createRoot(document.createElement('div'))
@@ -133,3 +138,14 @@ it('goes by the read that started later, whichever answers first', async () => {
   await act(async () => second(named('Fourth')))
   expect(seen.at(-1)!.summary.settings?.siteName).toBe('Fourth')
 })
+
+it('takes a change a part shows by the fields it changed, leaving what another part told since', async () => {
+  const seen = await render(fakeAdmin([], { siteName: 'Workshop', signupsEnabled: false }).admin)
+  // Another part saved since this one read the settings, which this one's own copy does not have.
+  await act(async () => seenSummary().reading('settings')({ siteName: 'Workshop', signupsEnabled: true } as AdminSettingsView))
+  expect(seen.at(-1)!.summary.settings?.signupsEnabled).toBe(true)
+
+  await act(async () => seen.at(-1)!.settings.change((shown) => ({ ...shown, siteName: 'Studio' }), (admin) => admin.setSiteName('Studio')))
+  expect(seen.at(-1)!.summary.settings).toMatchObject({ siteName: 'Studio', signupsEnabled: true })
+})
+

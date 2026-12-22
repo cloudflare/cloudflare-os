@@ -17,10 +17,12 @@ export type AdminSettingsState =
  * to the rest of the admin area (`AdminSummary.reading`), which holds a copy of its own: the level
  * admins may look at, set here, is what a workspace opened next goes by. Each read says when it
  * starts, so that one that answers after this is gone, or after a later one, tells nothing older.
+ * A change shown here is told by the fields it changed alone (`AdminSummary.changed`): the rest
+ * of what this shows may be older than what another part has told since.
  */
 export const useAdminSettings = () => {
   const admin = useAdmin()
-  const { reading } = useAdminSummary()
+  const { reading, changed } = useAdminSummary()
   const [state, setState] = useState<AdminSettingsState>({ status: 'loading' })
   const [attempts, setAttempts] = useState(0)
   const reads = useRef(0)
@@ -66,7 +68,12 @@ export const useAdminSettings = () => {
 
   /** Shows the settings as they are now known to be, such as written as the server keeps them. */
   const show = (shown: (view: AdminSettingsView) => AdminSettingsView) => {
-    if (latest.current) ready(shown(latest.current))
+    const before = latest.current
+    if (!before) return
+    const view = shown(before)
+    latest.current = view
+    setState({ status: 'ready', view })
+    changed(Object.fromEntries(Object.entries(view).filter(([field, value]) => value !== (before as Record<string, unknown>)[field])))
   }
 
   /**

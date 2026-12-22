@@ -53,19 +53,28 @@ export const createReportDrafts = (): ReportDrafts => {
     },
     sendingOf: (reportId) => onTheirWay.get(reportId),
     sending: (reportId, draft) => {
-      if (kept.get(reportId)?.draft.text.trim() === draft.text.trim()) drop(reportId)
-      // Unsent until it settles, whether or not what sent it is still there.
+      // Unsent until it settles, whether or not what sent it is still there. Held before the
+      // draft's own hold is let go of, and let go of only after one is held again, so that there
+      // is no moment with none: what waits for no unsent work, to reload the page, goes at once.
       const release = unsentWork.hold()
+      if (kept.get(reportId)?.draft.text.trim() === draft.text.trim()) drop(reportId)
       const since = cleared
       let settle!: (outcome: ReportSendOutcome) => void
       const sent = { draft, settled: new Promise<ReportSendOutcome>((resolve) => { settle = resolve }) }
       onTheirWay.set(reportId, sent)
       return (outcome) => {
-        release()
         if (onTheirWay.get(reportId) === sent) onTheirWay.delete(reportId)
-        if (!outcome.sent && since === cleared && !kept.has(reportId)) {
+        const written = since === cleared ? kept.get(reportId) : undefined
+        if (!outcome.sent && since === cleared && !written) {
           kept.set(reportId, { draft, ...(outcome.problem !== undefined && { problem: outcome.problem }), release: unsentWork.hold() })
         }
+        // What was written while it was sent is its own entry, which starts as a note for the
+        // admins alone, as the composer makes it where it is there to: not as public for the
+        // entry before it having been.
+        if (outcome.sent && written && written.draft.visibility !== 'admins') {
+          kept.set(reportId, { ...written, draft: { ...written.draft, visibility: 'admins' } })
+        }
+        release()
         settle(outcome)
       }
     },
