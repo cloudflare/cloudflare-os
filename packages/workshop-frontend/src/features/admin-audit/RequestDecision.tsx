@@ -30,6 +30,7 @@ export const transferConsequences = (transfer: NonNullable<AdminContentRequest['
   `${transfer.newOwner} becomes the owner at once, or once they open it and confirm their accounts. ` +
   'Built-in connections and the admin connection are removed: a gadget bound to one has to be bound again, ' +
   'scheduled tasks and other automations on one have to be created again, and requests waiting on one are rejected. ' +
+  'What a removed connection read stays in its history, where people with access who could not be verified against it can now see it. ' +
   'Connections people added keep running on the accounts that created them, the previous owner’s included, until replaced. ' +
   'While it still has the admin connection, only a deployment admin can take it over: for anyone else it stays where it is. ' +
   'A transfer of it still waiting for another new owner to open it is replaced. ' +

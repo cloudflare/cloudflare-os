@@ -147,8 +147,8 @@ export const TransferDialog = ({ workspaces, heldFor, ineligible, hold, onRetry,
               <li>{newOwner || 'The new owner'} can open, share and delete each workspace.</li>
               <li>
                 {previousOwner === KEEP
-                  ? `Everyone keeps their access. ${from === 'their owners' ? 'Their owners stay' : `${from} stays`} as a collaborator who can edit, and may have to confirm their accounts when they next open it.`
-                  : `Everyone but ${from} keeps their access.`}
+                  ? `Everyone keeps the access they were given. ${from === 'their owners' ? 'Their owners stay' : `${from} stays`} as a collaborator who can edit, and may have to confirm their accounts when they next open it.`
+                  : `Everyone but ${from} keeps the access they were given.`}
               </li>
               {previousOwner === REMOVE && (
                 <li>Share links {from} made stop working, and so does every copy of anyone else’s link. Invitations not yet used have to be sent again.</li>
@@ -157,7 +157,8 @@ export const TransferDialog = ({ workspaces, heldFor, ineligible, hold, onRetry,
                 Connections people added keep running on the accounts that created them until replaced. Built-in ones are removed and set up again from
                 the new owner’s accounts when they open the workspace. The admin connection is removed too, and only a new owner who is an admin can add
                 it again. A gadget bound to either has to be bound again, scheduled tasks and other automations that ran through either have to be
-                created again, and requests still waiting on either are rejected.
+                created again, and requests still waiting on either are rejected. What a removed connection read stays in the workspace’s history,
+                where people with access who could not be verified against it can now see it.
               </li>
               <li>
                 A workspace whose connections ask the new owner to choose an account changes hands once they open it and confirm their accounts. It is

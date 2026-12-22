@@ -164,8 +164,8 @@ export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, onRe
               <li>{recipient} can open, share and delete each workspace.</li>
               <li>
                 {previousOwner === 'keep'
-                  ? `Everyone keeps their access. ${from === 'their owners' ? 'Their owners stay' : `${from} stays`} as a collaborator who can edit, and may have to confirm their accounts when they next open it.`
-                  : `Everyone but ${from} keeps their access.`}
+                  ? `Everyone keeps the access they were given. ${from === 'their owners' ? 'Their owners stay' : `${from} stays`} as a collaborator who can edit, and may have to confirm their accounts when they next open it.`
+                  : `Everyone but ${from} keeps the access they were given.`}
               </li>
               {previousOwner === 'remove' && (
                 <li>
@@ -179,7 +179,9 @@ export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, onRe
                 accounts when they open the workspace. The admin connection is removed too, and
                 only a new owner who is an admin can add it again. A gadget bound to either has to
                 be bound again, scheduled tasks and other automations that ran through either have
-                to be created again, and requests still waiting on either are rejected.
+                to be created again, and requests still waiting on either are rejected. What a
+                removed connection read stays in the workspace&rsquo;s history, where people with
+                access who could not be verified against it can now see it.
               </li>
               <li>
                 A workspace whose connections ask the new owner to choose an account changes hands

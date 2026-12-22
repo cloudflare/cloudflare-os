@@ -216,7 +216,11 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
     for (const row of heldReturns(moved, workspaces, requests)) {
       findWorkspace((query) => admin.listWorkspaces(query), row.id, row.owner.id).then(
         (found) => {
-          if (!stale && found) setOutcomes((held) => retireReturned(retireMoved(held, [found]), [found], requests, true))
+          if (stale || !found) return
+          // The list shows it as found: under another owner still, a row left under the owner
+          // the guard held would offer a transfer from someone who no longer has it.
+          setLookedUp((held) => ({ ...held, [found.id]: found }))
+          setOutcomes((held) => retireReturned(retireMoved(held, [found]), [found], requests, true))
         },
         () => {},
       )

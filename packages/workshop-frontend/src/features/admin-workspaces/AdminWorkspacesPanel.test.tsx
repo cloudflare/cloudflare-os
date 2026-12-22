@@ -1152,6 +1152,29 @@ describe('AdminWorkspacesPanel', () => {
     expect(buttons('Transfer Launch tracker')).toHaveLength(1)
   })
 
+  it('lists a workspace under the owner the directory has by id where a transfer back to the owner listed is only held', async () => {
+    const admin = fakeAdmin([LAUNCH])
+    await render(admin)
+    await click(button('Transfer Launch tracker'))
+    await ask('alice@example.test')
+
+    // The listing still says its first owner, who a transfer back is held for and has not
+    // opened it: asked for by id, it is Alice's.
+    const held = transferRequest({
+      id: 'request-back', state: 'approved', workspaceOwner: 'alice@example.test', resolvedAt: new Date('2026-10-21T13:00:00Z'),
+      transfer: { newOwner: OWNER.id, keepPreviousOwner: true, completed: false },
+    })
+    admin.listContentAccessRequests.mockResolvedValue([held])
+    const moved = workspace(LAUNCH.id, LAUNCH.title, { owner: { id: 'alice@example.test', name: 'Alice' } })
+    admin.listWorkspaces.mockImplementation(async (query) =>
+      ({ workspaces: query?.query !== LAUNCH.id ? [LAUNCH] : query.owner === undefined ? [moved] : [] }))
+    await click(button('Refresh'))
+
+    const row = container.querySelector(`[data-workspace-id="${LAUNCH.id}"]`) ?? container
+    expect(row.textContent).toContain('Alice')
+    expect(container.textContent).not.toContain('Transferred to alice@example.test')
+  })
+
   it('offers a workspace again once a transfer back to the owner listed went through with its reply lost', async () => {
     const admin = fakeAdmin([LAUNCH])
     await render(admin)
