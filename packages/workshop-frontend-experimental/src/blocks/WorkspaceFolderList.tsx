@@ -1,5 +1,5 @@
 import { useRef, useState, type SyntheticEvent } from 'react'
-import { ArrowRight01Icon, PencilEdit02Icon, PlusSignIcon } from '@/components/icons'
+import { ArrowRight01Icon, CheckmarkCircle02Icon, PencilEdit02Icon, PlusSignIcon, StopIcon } from '@/components/icons'
 import { cn } from '@cloudflare/kumo/utils'
 import { LinkButton, Tooltip, useScrollFadeFallback } from '@gadgets/ui'
 import { ContextMenu } from '@/components/ContextMenu'
@@ -8,13 +8,20 @@ import { GadgetIcon } from '@/components/GadgetIcon'
 import { gadgetLookOf } from '@/components/gadgetLook'
 import { ShimmerText } from '@/components/ShimmerText'
 import { WorkspaceIcon } from '@/components/WorkspaceIcon'
+import type { LiveAgentRun } from '@/hooks/useSimulatedAgentRuns'
 import type { WorkspaceLook } from '@/prefs/preferenceFields'
 import { ChatsPausedMark } from './ChatsPausedMark'
 import type { PinnedApp } from './PinnedWorkspaces'
 import { SidebarChatItem, type SidebarChat } from './SidebarChatItem'
 import { ChatMenuItems, WorkspaceMenuItems, type MenuWorkspace, type SidebarActions } from './SidebarMenus'
+import { TypingDots } from './TypingDots'
 import { UnreadDot } from './UnreadDot'
 import { WorkspaceRailItem } from './WorkspaceRailItem'
+
+/** An app/gadget inside a workspace folder, optionally carrying live agent runs. */
+export type FolderApp = PinnedApp & {
+  activeRuns?: LiveAgentRun[]
+}
 
 /** One workspace rendered as a collapsible folder in the sidebar, with its apps and chats. */
 export type WorkspaceFolder = {
@@ -29,7 +36,7 @@ export type WorkspaceFolder = {
   href?: string
   expanded: boolean
   /** Apps/gadgets belonging to this workspace, visually distinct from its chats. */
-  apps?: PinnedApp[]
+  apps?: FolderApp[]
   chats?: SidebarChat[]
   chatsLoading?: boolean
   chatsError?: string
@@ -46,6 +53,8 @@ export type WorkspaceFolderListProps = {
   onOpenWorkspace: (id: string) => void
   onSelectChat: (chat: SidebarChat) => void
   onSelectApp?: (appId: string) => void
+  onStopAgentRun?: (id: string) => void
+  onApproveAgentRun?: (id: string) => void
   onNewChat?: (workspaceId: string) => void
   onNewWorkspace?: () => void
   actions?: SidebarActions
@@ -72,6 +81,8 @@ export const WorkspaceFolderList = ({
   onOpenWorkspace,
   onSelectChat,
   onSelectApp,
+  onStopAgentRun,
+  onApproveAgentRun,
   onNewChat,
   onNewWorkspace,
   actions,
@@ -261,29 +272,93 @@ export const WorkspaceFolderList = ({
                             <div className="mt-0.5 mb-1.5 ml-[1.125rem] flex flex-col gap-0.5 border-l border-kumo-line pl-2">
                               {apps.length > 0 && (
                                 <div className="flex flex-col gap-0.5">
-                                  {apps.map((app) => (
-                                    <LinkButton
-                                      key={app.id}
-                                      href={app.href}
-                                      aria-current={app.id === selectedAppId ? 'page' : undefined}
-                                      onClick={() => onSelectApp?.(app.id)}
-                                      className={cn(
-                                        'flex min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-sm font-medium text-kumo-default transition-colors hover:bg-kumo-fill aria-[current=page]:bg-kumo-fill',
-                                        FOCUS_RING,
-                                      )}
-                                    >
-                                      <span className="relative grid size-6 shrink-0 place-items-center rounded-[7px] bg-kumo-base ring-1 ring-kumo-line">
-                                        <GadgetIcon {...gadgetLookOf(app.look, app.icon)} className="size-3.5" />
-                                        {(app.waiting ?? 0) > 0 && (
-                                          <span
-                                            aria-hidden="true"
-                                            className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-kumo-warning ring-2 ring-kumo-base"
-                                          />
+                                  {apps.map((app) => {
+                                    const activeRuns = app.activeRuns ?? []
+                                    const workingCount = activeRuns.filter((run) => run.status === 'working').length
+                                    const waitingCount = activeRuns.filter((run) => run.status === 'waiting').length
+                                    return (
+                                      <div key={app.id} className="flex flex-col">
+                                        <LinkButton
+                                          href={app.href}
+                                          aria-current={app.id === selectedAppId ? 'page' : undefined}
+                                          onClick={() => onSelectApp?.(app.id)}
+                                          className={cn(
+                                            'flex min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-sm font-medium text-kumo-default transition-colors hover:bg-kumo-fill aria-[current=page]:bg-kumo-fill',
+                                            FOCUS_RING,
+                                          )}
+                                        >
+                                          <span className="relative grid size-6 shrink-0 place-items-center rounded-[7px] bg-kumo-base ring-1 ring-kumo-line">
+                                            <GadgetIcon {...gadgetLookOf(app.look, app.icon)} className="size-3.5" />
+                                            {((app.waiting ?? 0) > 0 || waitingCount > 0) && (
+                                              <span
+                                                aria-hidden="true"
+                                                className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-kumo-warning ring-2 ring-kumo-base"
+                                              />
+                                            )}
+                                          </span>
+                                          <span className="min-w-0 flex-1 truncate">{app.title}</span>
+                                          {workingCount > 0 && (
+                                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-kumo-base px-1.5 py-0.5 text-[11px] font-medium text-kumo-subtle ring-1 ring-kumo-line tabular-nums">
+                                              <TypingDots className="text-kumo-subtle" />
+                                              {activeRuns.length}
+                                            </span>
+                                          )}
+                                          {workingCount === 0 && waitingCount > 0 && (
+                                            <span className="inline-flex shrink-0 items-center rounded-full bg-kumo-warning-tint px-1.5 py-0.5 text-[11px] font-medium text-kumo-default tabular-nums">
+                                              {waitingCount}
+                                            </span>
+                                          )}
+                                        </LinkButton>
+                                        {activeRuns.length > 0 && (
+                                          <div className="mb-0.5 ml-5 flex flex-col gap-0.5 pl-2">
+                                            {activeRuns.map((run) => (
+                                              <div
+                                                key={run.id}
+                                                className="group/aprun flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs transition-colors hover:bg-kumo-fill/70"
+                                              >
+                                                <span
+                                                  aria-hidden="true"
+                                                  className={cn(
+                                                    'size-1.5 shrink-0 rounded-full',
+                                                    run.status === 'waiting' ? 'bg-kumo-warning' : 'bg-kumo-brand',
+                                                  )}
+                                                />
+                                                {run.status === 'working'
+                                                  ? <ShimmerText className="min-w-0 flex-1 truncate text-kumo-subtle">{run.agentName}</ShimmerText>
+                                                  : <span className="min-w-0 flex-1 truncate font-medium text-kumo-default">{run.agentName}</span>}
+                                                {run.status === 'waiting' && onApproveAgentRun && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => onApproveAgentRun(run.id)}
+                                                    className={cn(
+                                                      'inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-full bg-kumo-warning-tint px-1.5 py-0.5 text-[10px] font-medium text-kumo-default hover:bg-kumo-warning/30',
+                                                      FOCUS_RING,
+                                                    )}
+                                                  >
+                                                    <CheckmarkCircle02Icon aria-hidden="true" className="size-2.5" />
+                                                    Approve
+                                                  </button>
+                                                )}
+                                                {run.status === 'working' && onStopAgentRun && (
+                                                  <button
+                                                    type="button"
+                                                    aria-label={`Stop ${run.agentName}`}
+                                                    onClick={() => onStopAgentRun(run.id)}
+                                                    className={cn(
+                                                      'grid size-5 shrink-0 cursor-pointer place-items-center rounded-full text-kumo-subtle opacity-0 transition-opacity hover:bg-kumo-tint hover:text-kumo-default group-hover/aprun:opacity-100 focus-visible:opacity-100',
+                                                      FOCUS_RING,
+                                                    )}
+                                                  >
+                                                    <StopIcon aria-hidden="true" className="size-2.5" />
+                                                  </button>
+                                                )}
+                                              </div>
+                                            ))}
+                                          </div>
                                         )}
-                                      </span>
-                                      <span className="min-w-0 flex-1 truncate">{app.title}</span>
-                                    </LinkButton>
-                                  ))}
+                                      </div>
+                                    )
+                                  })}
                                 </div>
                               )}
 

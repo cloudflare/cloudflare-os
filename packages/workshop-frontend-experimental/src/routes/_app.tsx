@@ -14,7 +14,10 @@ import { ConnectionIsland, type ConnectionIslandState } from '@/blocks/Connectio
 import { SettingsSidebar } from '@/blocks/SettingsSidebar'
 import type { PinnedApp } from '@/blocks/PinnedWorkspaces'
 import { PinDragProvider } from '@/blocks/pinDrag'
+import { AgentsActivityPill } from '@/blocks/AgentsActivityPill'
 import { Sidebar, type SidebarActions, type SidebarChat, type SidebarPin, type SidebarWorkspace, type WorkspaceFolder } from '@/blocks/Sidebar'
+import { useAgentsProto } from '@/hooks/useAgentsProto'
+import { useSimulatedAgentRuns } from '@/hooks/useSimulatedAgentRuns'
 import { useMultiWorkspaceChats } from '@/workspaces/useMultiWorkspaceChats'
 import { ChatSessionsProvider } from '@/chat/ChatSessionsProvider'
 import { gadgetAsks, totalGadgetAsks } from '@/workspaces/WorkspaceSummaries'
@@ -704,6 +707,8 @@ const AppFrame = () => {
     sidebarPromoteApps,
     setSidebarPromoteApps,
   } = useGadgetsIa()
+  const agentsProto = useAgentsProto()
+  const simulatedRuns = useSimulatedAgentRuns()
   const [expandedFolders, setExpandedFolders] = useState<string[]>()
   const effectiveExpanded = useMemo(() => {
     if (!sidebarWorkspaceFolders) return []
@@ -787,7 +792,16 @@ const AppFrame = () => {
             chatsPaused: chatsPaused(workspace),
             href: wsHref,
             expanded: folderExpanded,
-            apps: outputsByWorkspace.get(workspace.id)?.map(({ app }) => app),
+            apps: outputsByWorkspace.get(workspace.id)?.map(({ app }) => ({
+              ...app,
+              activeRuns: agentsProto.inlineAppBadges
+                ? simulatedRuns.runs.filter(
+                    (run) =>
+                      run.gadgetTitle === app.title &&
+                      (run.status === 'working' || run.status === 'waiting'),
+                  )
+                : undefined,
+            })),
             chats: folderChats,
             chatsLoading: folderExpanded && (!chatsState || chatsState.status === 'loading'),
             chatsError: chatsState?.status === 'error' ? chatsState.message : undefined,
@@ -803,6 +817,8 @@ const AppFrame = () => {
         onToggleFolder: toggleFolder,
         onOpenWorkspace: openWorkspace,
         onSelectApp: openAnyApp,
+        onStopAgentRun: simulatedRuns.stopRun,
+        onApproveAgentRun: simulatedRuns.approveRun,
         onNewChat: (inWorkspace: string) => {
           leaveSidebar()
           void navigate({ to: '/', search: { workspace: inWorkspace } })
@@ -875,6 +891,28 @@ const AppFrame = () => {
         onSidebarAppsDockChange: setSidebarAppsDock,
         sidebarPromoteApps,
         onSidebarPromoteAppsChange: setSidebarPromoteApps,
+      }}
+      agentsPill={agentsProto.activityPill ? (
+        <AgentsActivityPill
+          placement="sidebar"
+          runs={simulatedRuns.runs}
+          onStopRun={simulatedRuns.stopRun}
+          onApproveRun={simulatedRuns.approveRun}
+          onStopAll={simulatedRuns.stopAll}
+          onClearFinished={simulatedRuns.clearFinished}
+          onSimulateBurst={simulatedRuns.simulateBurst}
+        />
+      ) : undefined}
+      agentsProtoMenu={{
+        activityPill: agentsProto.activityPill,
+        onActivityPillChange: agentsProto.setActivityPill,
+        gadgetHeaderPill: agentsProto.gadgetHeaderPill,
+        onGadgetHeaderPillChange: agentsProto.setGadgetHeaderPill,
+        homeStrip: agentsProto.homeStrip,
+        onHomeStripChange: agentsProto.setHomeStrip,
+        inlineAppBadges: agentsProto.inlineAppBadges,
+        onInlineAppBadgesChange: agentsProto.setInlineAppBadges,
+        onSimulateBurst: simulatedRuns.simulateBurst,
       }}
       workspaces={workspaces}
       // The chat open is marked where it is listed, and its workspace only on the rail, or where it is not.

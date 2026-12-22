@@ -18,6 +18,10 @@ export const PreferenceSettings = () => {
     sidebarAppsDock,
     sidebarPromoteApps,
     sidebarWorkspaceFolders,
+    agentsActivityPill,
+    agentsGadgetHeaderPill,
+    agentsHomeStrip,
+    agentsInlineAppBadges,
   } = usePreferenceSettings()
   return (
     <>
@@ -36,6 +40,12 @@ export const PreferenceSettings = () => {
         <SettingDefinitionRow setting={sidebarWorkspaceFolders} />
         <SettingDefinitionRow setting={sidebarAppsDock} />
         <SettingDefinitionRow setting={sidebarPromoteApps} />
+      </SettingsGroup>
+      <SettingsGroup title="Agents visibility prototypes">
+        <SettingDefinitionRow setting={agentsActivityPill} />
+        <SettingDefinitionRow setting={agentsGadgetHeaderPill} />
+        <SettingDefinitionRow setting={agentsHomeStrip} />
+        <SettingDefinitionRow setting={agentsInlineAppBadges} />
       </SettingsGroup>
       <SettingsGroup title="Advanced">
         <SettingDefinitionRow setting={developerMode} />

@@ -3,6 +3,8 @@ import {
   AiMagicIcon, AppWindowIcon, Brain03Icon, CodeIcon, ComputerIcon, Folder02Icon, GridViewIcon,
   LibrariesIcon, Moon02Icon, PaintBoardIcon, PanelLeftIcon, Sun03Icon,
 } from '@/components/icons'
+import { AgentIcon } from '@/components/AgentIcon'
+import { useAgentsProto } from '@/hooks/useAgentsProto'
 import { useDevMode } from '@/hooks/useDevMode'
 import { useGadgetsIa } from '@/hooks/useGadgetsIa'
 import { useThinkingDisplay } from '@/hooks/useThinkingDisplay'
@@ -24,6 +26,7 @@ export const usePreferenceSettings = () => {
   const devMode = useDevMode()
   const [thinkingDisplay, writeThinkingDisplay] = useThinkingDisplay()
   const gadgetsIa = useGadgetsIa()
+  const agentsProto = useAgentsProto()
   const theme = readTheme()
   const opensNewOutputs = readLayoutPrefs().opensNewOutputs !== false
 
@@ -124,6 +127,46 @@ export const usePreferenceSettings = () => {
     checked: gadgetsIa.sidebarWorkspaceFolders,
     set: gadgetsIa.setSidebarWorkspaceFolders,
   }
+  const agentsActivityPill: ToggleSetting = {
+    kind: 'toggle',
+    section: 'preferences',
+    title: 'Sidebar live agents pill',
+    description: 'Show a live background agents pill and control-center popover in the sidebar. Saved in this browser.',
+    keywords: ['prototype', 'agents', 'running', 'pill', 'sidebar', 'activity'],
+    icon: AgentIcon,
+    checked: agentsProto.activityPill,
+    set: agentsProto.setActivityPill,
+  }
+  const agentsGadgetHeaderPill: ToggleSetting = {
+    kind: 'toggle',
+    section: 'preferences',
+    title: 'Gadget header runs pill',
+    description: 'Show a live runs pill beside Chat in an open gadget’s header so you can see agents it spawned. Saved in this browser.',
+    keywords: ['prototype', 'agents', 'running', 'gadget', 'header', 'pill'],
+    icon: AgentIcon,
+    checked: agentsProto.gadgetHeaderPill,
+    set: agentsProto.setGadgetHeaderPill,
+  }
+  const agentsHomeStrip: ToggleSetting = {
+    kind: 'toggle',
+    section: 'preferences',
+    title: 'Home “Running now” strip',
+    description: 'Show a live strip of active background agents on the start page whenever agents are working. Saved in this browser.',
+    keywords: ['prototype', 'agents', 'running', 'home', 'strip'],
+    icon: AgentIcon,
+    checked: agentsProto.homeStrip,
+    set: agentsProto.setHomeStrip,
+  }
+  const agentsInlineAppBadges: ToggleSetting = {
+    kind: 'toggle',
+    section: 'preferences',
+    title: 'Inline app run badges',
+    description: 'Show live agent badges and active runs directly under apps inside workspace folders. Saved in this browser.',
+    keywords: ['prototype', 'agents', 'running', 'apps', 'folders', 'badges'],
+    icon: AgentIcon,
+    checked: agentsProto.inlineAppBadges,
+    set: agentsProto.setInlineAppBadges,
+  }
   const developerMode: ToggleSetting = {
     kind: 'toggle',
     section: 'preferences',
@@ -143,6 +186,10 @@ export const usePreferenceSettings = () => {
     sidebarAppsDock,
     sidebarPromoteApps,
     sidebarWorkspaceFolders,
+    agentsActivityPill,
+    agentsGadgetHeaderPill,
+    agentsHomeStrip,
+    agentsInlineAppBadges,
     developerMode,
   }
 }
