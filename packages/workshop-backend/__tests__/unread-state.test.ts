@@ -2301,6 +2301,32 @@ describe("source authorization and removal", () => {
     expect(await cursor(fixture)).toMatchObject({notificationsEnabled: false});
   });
 
+  // A write that waited in the admin connection is held to when the first instance after the
+  // restore started (OverseerImpl.restoredSince()). Each instance asks as it starts: one that
+  // asked only when such a write came would take a write asked of an earlier instance for one
+  // from before the restore.
+  it("has the first instance to start after a rollback keep when it started", async () => {
+    const {user, workspace, workspaceId} = await setup();
+    await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
+    const rolledBackAt = (await user.workspaceRolledBackAt(workspaceId))!.getTime();
+    const restart = () => expect(runInDurableObject(workspace, (_instance, ctx) => ctx.abort("Restart")))
+      .rejects.toThrow("Restart");
+
+    await restart();
+    const since = await withImpl(workspace, async impl => {
+      await vi.waitFor(() => expect(impl.storage.restoredSince.get())
+        .toEqual({rolledBackAt, since: impl.streamGeneration}));
+      return impl.streamGeneration;
+    });
+
+    // A later instance keeps it.
+    await restart();
+    await withImpl(workspace, async impl => {
+      expect(await impl.restoredSince()).toBe(since);
+      expect(impl.storage.restoredSince.get()).toEqual({rolledBackAt, since});
+    });
+  });
+
   it("records a rollback of a workspace the user owns, and of no other", async () => {
     const fixture = await setup(); const {reader} = await addReader(fixture);
     expect(await fixture.user.workspaceRolledBackAt(fixture.workspaceId)).toBeNull();

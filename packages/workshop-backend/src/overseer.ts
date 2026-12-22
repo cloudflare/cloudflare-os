@@ -1843,16 +1843,24 @@ class OverseerImpl implements AgentHooks {
     return urlId === "" || unpublished.includes(urlId) ? undefined : urlId;
   }
 
+  // The takings-out of url ids under way (see #unpublishUrlIds()). A rollback waits for them
+  // before it writes any entry again, since one that landed after that would undo it.
+  #urlIdsUnpublishing = new Set<Promise<void>>();
+
   // Takes `urlIds` out of URL_IDS, once what they named is deleted, and after any write of url
   // ids under way, which could put one back. Best-effort: an entry left behind opens nothing
   // (see url-ids-kv.ts).
-  async #unpublishUrlIds(urlIds: string[]): Promise<void> {
-    try {
-      await this.#urlIdsPublishing;
-      await Promise.all(urlIds.map(urlId => this.env.URL_IDS.delete(urlId)));
-    } catch (error) {
-      this.logger.warn("failed to delete url ids", {event: "url-ids.delete.failed", error});
-    }
+  #unpublishUrlIds(urlIds: string[]): Promise<void> {
+    let taking = (async () => {
+      try {
+        await this.#urlIdsPublishing;
+        await Promise.all(urlIds.map(urlId => this.env.URL_IDS.delete(urlId)));
+      } catch (error) {
+        this.logger.warn("failed to delete url ids", {event: "url-ids.delete.failed", error});
+      }
+    })().finally(() => this.#urlIdsUnpublishing.delete(taking));
+    this.#urlIdsUnpublishing.add(taking);
+    return taking;
   }
 
   #gadgetUrlIds(): string[] {
@@ -3008,7 +3016,9 @@ class OverseerImpl implements AgentHooks {
         this.storage.retiredUrlIds.put([
           ...this.storage.retiredUrlIds.get().filter(({at}) => at > now - ROLLBACK_RETENTION_MS),
           {urlId: record.urlId, at: now}]);
-        this.ctx.waitUntil(this.#unpublishUrlIds([record.urlId]));
+        // Left in while a rollback is under way, which writes it again for the gadget it may
+        // bring back: taken out now, it could go after that. Refused, the rollback takes it out.
+        if (!this.#rollingBack) this.ctx.waitUntil(this.#unpublishUrlIds([record.urlId]));
       },
     });
 
@@ -3092,6 +3102,10 @@ class OverseerImpl implements AgentHooks {
         this.ctx.waitUntil(this.deliverUserUpdates());
       }
       if (this.#urlIdsPending()) this.ctx.waitUntil(this.publishUrlIds());
+      // The first instance after a restore keeps when it started, which a write that waited in
+      // the admin connection is held to (see restoredSince()). Asked for by each instance as it
+      // starts, so that one asked of this instance is not refused by a later one.
+      this.ctx.waitUntil(this.restoredSince());
     }, () => {});
   }
 
@@ -9479,8 +9493,10 @@ class OverseerImpl implements AgentHooks {
    * while that cannot be told (see rolledBackAt()). The rollback is recorded before its restore,
    * which takes the platform as long as it takes, and what was asked in between was asked of
    * what the restore then discarded. Only an instance started after the restore knows it is
-   * over, so this is when the first such instance to ask started, kept in storage: a restore
-   * puts back an older record or none, by which the next instance knows to write its own.
+   * over, so this is when the first such instance started, kept in storage: a restore puts back
+   * an older record or none, by which the next instance knows to write its own. Each instance
+   * asks as it starts (see the constructor), so the first is the one that keeps it unless the
+   * owner's account could not be asked for as long as it ran. It does not throw.
    */
   async restoredSince(): Promise<number> {
     let rolledBackAt = await this.rolledBackAt() ?? Infinity;
@@ -10278,6 +10294,7 @@ class OverseerImpl implements AgentHooks {
     // From here no hook is recorded as on (see enableHookRecord()): one turned on while the
     // others are being turned off would be missed, and left on at its service alone.
     this.#rollingBack = true;
+    let began = Date.now();
     // The url ids it has written entries for again, to take out should it be refused.
     let readdressed: string[] = [];
     try {
@@ -10318,7 +10335,9 @@ class OverseerImpl implements AgentHooks {
       // holds the gadget without listing its url id as one to write (see publishUrlIds()): its
       // address would open nothing, and nothing would write it again. So each is written again
       // first, and the rollback is refused while one cannot be. An entry for a gadget that does
-      // not come back opens nothing.
+      // not come back opens nothing. After every taking-out under way, which would undo it
+      // by landing later: none is started from here (see the gadgets' remove subscriber).
+      await Promise.all(this.#urlIdsUnpublishing);
       readdressed = this.storage.retiredUrlIds.get()
           .filter(({at}) => at > instant - ROLLBACK_MARGIN_MS).map(({urlId}) => urlId);
       await Promise.all(readdressed.map(urlId => this.env.URL_IDS.put(urlId, id)));
@@ -10346,8 +10365,11 @@ class OverseerImpl implements AgentHooks {
           readdressed.push(...late);
           await Promise.all(late.map(urlId => this.env.URL_IDS.put(urlId, id)));
           let sharing = await this.getSharingManager();
+          // Every collaborator's account, one that only uses the workspace too: it tracks no
+          // chats to drop, but an open it was sent before this may still be on its way, and
+          // would put back the role it names over a newer one (see forgetWorkspaceUnread()).
           let accounts = new Set([ownerId,
-            ...sharing.listCollaborators().filter(reader => reader.access.role === "build")
+            ...sharing.listCollaborators()
                 .map(reader => this.users.idFromName(reader.profile.id).toString()),
             ...Array.from(this.storage.pendingUserUpdates.list(), update => update.userId)]);
           // Bounded, as fan-out's handoffs are: an account that does not answer must not hold the
@@ -10415,11 +10437,16 @@ class OverseerImpl implements AgentHooks {
       await scheduled.promise;
     } catch (err) {
       // No restore was asked for, and the workspace goes on: the addresses written again for it
-      // are taken out. The hooks turned off for it stay off, as they show: turning one on
-      // starts it afresh at its service (a task scheduled for so many runs counts them from
-      // none again), which is a member's to choose.
+      // are taken out, with those of the gadgets deleted meanwhile, which were left for it. The
+      // hooks turned off for it stay off, as they show: turning one on starts it afresh at its
+      // service (a task scheduled for so many runs counts them from none again), which is a
+      // member's to choose.
       this.#rollingBack = false;
-      if (readdressed.length > 0) this.ctx.waitUntil(this.#unpublishUrlIds(readdressed));
+      let left = this.storage.retiredUrlIds.get().filter(({at}) => at >= began)
+          .map(({urlId}) => urlId).filter(urlId => !readdressed.includes(urlId));
+      if (readdressed.length + left.length > 0) {
+        this.ctx.waitUntil(this.#unpublishUrlIds([...readdressed, ...left]));
+      }
       throw err;
     }
   }
@@ -11986,6 +12013,9 @@ class OverseerImpl implements AgentHooks {
       let pending = Array.from(this.storage.pendingAgentCalls.list({prefix}));
       // Those made since the workspace was last rolled back; with none, those that came back.
       let held = !pending.some(madeSince);
+      // One made since arrived while the model of a call that came back was looked up: it runs
+      // under its own initiator's, so the drain starts over for it.
+      if (!held && !madeSince(first)) return await this.#drainPendingAgentCalls(chatId);
       if (!held) pending = pending.filter(madeSince);
       if (pending.length === 0) return;  // cleared while awaiting getChatContext (e.g. stop())
       // If stop() dropped `first` meanwhile and another call arrived, the batch is still charged

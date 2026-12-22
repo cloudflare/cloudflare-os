@@ -108,41 +108,45 @@ through logs and errors, then everything else.
   `ActiveAgentRecord.startedAt` and `PendingAgentCallRecord.at`, which nothing done since moves. A
   call that came back is held: appended with `held` on its `agentCallback` message, which gives the
   agent neither a model message nor a binding for its arguments (`agent.ts`, `agent-compaction.ts`),
-  by a drain that finds no call made since, until a member's Retry releases the held calls that end
-  the log (`releaseHeldAgentCalls()`, called by `retryAgent()` alone). For an instant before the
-  last rollback a hook's times are not trusted, and every hook that is on is turned off; an undo
-  leaves on only the hooks kept with its bookmark. No hook a rollback turned off is turned on again
-  but by a member: enabling one starts it afresh at its service. Each account's reset carries the
-  time the rollback waits until, which the account checks, and every reset is waited for before a
-  refusal; the record carries it too, with the attempt's generation, and the account refuses one
-  that is late or superseded. The workspace stamps the chat state, and the changes of role and
-  removals, it hands an account with its generation (`chatGeneration`), and an account takes none
-  from before the one a reset names, for ten minutes more once it lists the workspace no longer
-  (`UNLISTED_FLOOR_MS`). A fetcher says when it was minted, and `authorizeFetch()` refuses one
-  minted before the workspace was last rolled back: the fetch policy goes back with everything else.
-  A gatekeeper's request to a trusted host is not asked about (`trustedHostAuthorizer()`), since
-  that policy never governed it. An undo is refused before anything changes when its bookmark is
-  older than the platform keeps. A rollback writes again the `URL_IDS` entries of gadgets deleted
-  since the instant (`retiredUrlIds`) before it changes anything else. Every persistent handle
-  carries the identity its target's id was allocated with (`identityOf()`), a gadget's stub minted
-  on a chat's branch that chat's too, a hook's initiator the one its hook was bound with, and a
-  binding loopback its target's and its caller's chat's and gadget's; `restore()`,
-  `deliverAgentCallback()`, `startHook()` and `startGatekeeperSession()` refuse one whose target's
-  id has been given out again (`madeFor()`), a handle that carries no identity reaches only a target
-  that has none, and a gadget's worker is loaded under a key that names the instance. A write that
-  waited for its approval in the admin connection says when it was asked for, and is refused, before
-  the record, when that was before the workspace was last restored: before the first instance to
-  learn of the rollback started (`restoredSince()`, kept in the workspace's storage, which a restore
-  puts back), since the rollback is recorded before a restore of no known length. Flag a second
-  caller; a rollback any admin or the admin connection can make; a restore asked for before those
-  steps or outside the critical section; a content path that takes a stored grant from
-  `liveAdminGrants()`; an undo bookmark kept in the workspace, logged or returned to a caller; a new
-  handoff of chat state or of sharing to an account that carries no generation; a turn given a held
-  call that no member retried for; a queued write held to when the rollback was recorded; a request
-  authorized for a fetcher minted before the last rollback; a path that resumes an agent's turn, or
-  starts one for a recorded call, without that check, or that judges a turn's age by anything a
-  decision refreshes; a new persistent handle that names its target by an id alone; a handle with no
-  identity accepted for a target that has one; and a loader key a rollback can repeat.
+  by a drain that finds no call made since (those are delivered first, under their own initiator's
+  model), until a member's Retry releases the held calls that end the log
+  (`releaseHeldAgentCalls()`, called by `retryAgent()` alone). For an instant before the last
+  rollback a hook's times are not trusted, and every hook that is on is turned off; an undo leaves
+  on only the hooks kept with its bookmark. No hook a rollback turned off is turned on again but by
+  a member: enabling one starts it afresh at its service. Every collaborator's account is reset, one
+  that only uses a gadget too, since an open sent before the rollback may still reach it. Each
+  account's reset carries the time the rollback waits until, which the account checks, and every
+  reset is waited for before a refusal; the record carries it too, with the attempt's generation,
+  and the account refuses one that is late or superseded. The workspace stamps the chat state, and
+  the changes of role and removals, it hands an account with its generation (`chatGeneration`), and
+  an account takes none from before the one a reset names, for ten minutes more once it lists the
+  workspace no longer (`UNLISTED_FLOOR_MS`). A fetcher says when it was minted, and
+  `authorizeFetch()` refuses one minted before the workspace was last rolled back: the fetch policy
+  goes back with everything else. A gatekeeper's request to a trusted host is not asked about
+  (`trustedHostAuthorizer()`), since that policy never governed it. An undo is refused before
+  anything changes when its bookmark is older than the platform keeps. A rollback writes again the
+  `URL_IDS` entries of gadgets deleted since the instant (`retiredUrlIds`) before it changes
+  anything else, after every taking-out under way (`#urlIdsUnpublishing`), and none is started while
+  it runs. Every persistent handle carries the identity its target's id was allocated with
+  (`identityOf()`), a gadget's stub minted on a chat's branch that chat's too, a hook's initiator
+  the one its hook was bound with, and a binding loopback its target's and its caller's chat's and
+  gadget's; `restore()`, `deliverAgentCallback()`, `startHook()` and `startGatekeeperSession()`
+  refuse one whose target's id has been given out again (`madeFor()`), a handle that carries no
+  identity reaches only a target that has none, and a gadget's worker is loaded under a key that
+  names the instance. A write that waited for its approval in the admin connection says when it was
+  asked for, and is refused, before the record, when that was before the workspace was last
+  restored: before the first instance after the restore started (`restoredSince()`, kept in the
+  workspace's storage, which a restore puts back, and asked for by each instance as it starts),
+  since the rollback is recorded before a restore of no known length. Flag a second caller; a
+  rollback any admin or the admin connection can make; a restore asked for before those steps or
+  outside the critical section; a content path that takes a stored grant from `liveAdminGrants()`;
+  an undo bookmark kept in the workspace, logged or returned to a caller; a new handoff of chat
+  state or of sharing to an account that carries no generation; a turn given a held call that no
+  member retried for; a queued write held to when the rollback was recorded; a request authorized
+  for a fetcher minted before the last rollback; a path that resumes an agent's turn, or starts one
+  for a recorded call, without that check, or that judges a turn's age by anything a decision
+  refreshes; a new persistent handle that names its target by an id alone; a handle with no identity
+  accepted for a target that has one; and a loader key a rollback can repeat.
 - `OverseerDurableObject.grantAdminContent()` stays reachable only over the Durable Object binding
   and is called only by `AdminApiImpl.approveContentAccess()`, after `AdminSettings` has claimed a
   pending content access request for a super admin (`isSuperAdmin()`). It checks again, in its own

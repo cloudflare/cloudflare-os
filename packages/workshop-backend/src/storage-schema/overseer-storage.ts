@@ -1616,9 +1616,9 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // platform keeps what a rollback restores from.
       retiredUrlIds: [] as {urlId: string; at: number}[],
 
-      // When the first instance of this workspace to learn of its last rollback started, with
-      // when that rollback was recorded, both in milliseconds (see OverseerImpl.restoredSince()).
-      // A restore puts back an older one or none, by which the next instance knows to write its
+      // When the first instance of this workspace after its last rollback started, with when
+      // that rollback was recorded, both in milliseconds (see OverseerImpl.restoredSince()). A
+      // restore puts back an older one or none, by which the next instance knows to write its
       // own.
       restoredSince: <{rolledBackAt: number; since: number} | null>null,
 

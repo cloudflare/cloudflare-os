@@ -698,13 +698,15 @@ describe("a rollback", () => {
   let minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60 * 1000);
   let methods = async (ws: Workspace) => (await deploymentRecords(ws)).map(record => record.method);
 
-  it("resolves the instant, has the owner's account record it and every account chat state " +
-      "reaches forget the workspace's chats, asks for the restore, and only then restarts",
+  it("resolves the instant, has the owner's account record it and every account the workspace " +
+      "hands anything forget its chats, asks for the restore, and only then restarts",
       () => withWorkspace(async ws => {
     madeHoursAgo(ws, 48);
     addCollaborator(ws, BOB);
     addCollaborator(ws, UMA);
-    // Chat state never reaches someone who can only use a gadget, so their account holds none.
+    // Chat state never reaches someone who can only use a gadget, but their opens do: one sent
+    // before the rollback would put back the role it names over what the restored workspace
+    // says since.
     addCollaborator(ws, VIC, "use");
     expect((await ws.impl.getSharingManager()).listCollaborators()).toHaveLength(3);
     // Someone removed whose account has yet to be told: what is restored may list them again.
@@ -716,7 +718,7 @@ describe("a rollback", () => {
     expect(events).toStrictEqual([
       ["bookmark", new Date(ROLLBACK_TO)],
       ["recorded", [OWNER_USER_ID]],
-      ["forgot", [OWNER_USER_ID, userIdOf(BOB.id), userIdOf(UMA.id),
+      ["forgot", [OWNER_USER_ID, userIdOf(BOB.id), userIdOf(UMA.id), userIdOf(VIC.id),
           userIdOf("zed@example.test")].toSorted()],
       ["restore", "bookmark-then"],
       // The reason any restart gives: a member's call it ends does not say why.
@@ -725,7 +727,7 @@ describe("a rollback", () => {
     // Recorded once every account has forgotten: nothing else the accounts are asked can fail
     // once it is. The bookmark the platform returns for the restore, which undoes it exactly, is
     // kept after it, on the record the account made.
-    expect(ws.told).toHaveLength(6);
+    expect(ws.told).toHaveLength(7);
     expect(ws.told.slice(-2)).toStrictEqual([`recorded ${OWNER_USER_ID}`, `kept ${OWNER_USER_ID}`]);
     expect(ws.kept).toStrictEqual([[OWNER_USER_ID, ws.impl.chatGeneration, "bookmark-undo", []]]);
     expect(ws.withdrew).toStrictEqual([]);
@@ -881,6 +883,77 @@ describe("a rollback", () => {
       await rollback(ws);
 
       expect(await entries(late)).toStrictEqual([ws.id]);
+    }));
+
+    // A stand-in for URL_IDS that says in what order it was written to, with each taking-out
+    // held until `release` is called.
+    function addressStore(ws: Workspace) {
+      let store = new Map<string, string>(), order: string[] = [];
+      let gate = Promise.withResolvers<void>();
+      ws.impl.env = { ...ws.impl.env, URL_IDS: {
+        put: async (urlId: string, id: string) => { order.push(`put ${urlId}`); store.set(urlId, id); },
+        delete: async (urlId: string) => {
+          await gate.promise;
+          order.push(`delete ${urlId}`);
+          store.delete(urlId);
+        },
+      } };
+      // A gadget with an address, once that is written.
+      let gadget = async (id: number) => {
+        let urlId = crypto.randomUUID();
+        ws.impl.storage.gadgets.put({
+          type: "gadget", id, title: "Notes", created: new Date(0), bindingName: `NOTES_${id}`,
+          bindings: {}, urlId,
+        });
+        await vi.waitFor(() => expect(store.get(urlId)).toBe(ws.id));
+        order.length = 0;
+        return urlId;
+      };
+      return { store, order, gadget, release: () => gate.resolve() };
+    }
+
+    // A taking-out that landed after the entry was written again would leave the gadget the
+    // rollback brings back with no address, and nothing would write it again.
+    it("are written again only after a taking-out under way, and none is started meanwhile",
+        () => withWorkspace(async ws => {
+      madeHoursAgo(ws, 48);
+      let { store, order, gadget, release } = addressStore(ws);
+      // Deleted just before the rollback, and its address is still being taken out.
+      let before = await gadget(20), during = await gadget(21);
+      ws.impl.storage.gadgets.delete(20);
+      // Deleted while the hooks are being turned off.
+      putHook(ws, 1, true, 30);
+      vi.spyOn(ws.impl, "disableHook").mockImplementation(async () => {
+        ws.impl.storage.gadgets.delete(21);
+      });
+      recordRollback(ws);
+
+      let rolling = rollback(ws);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(order).toStrictEqual([]);
+      release();
+      await rolling;
+
+      expect(order).toStrictEqual([`delete ${before}`, `put ${before}`, `put ${during}`]);
+      expect([...store]).toStrictEqual([[during, ws.id], [before, ws.id]]);
+    }));
+
+    it("take out the address of a gadget deleted meanwhile when the rollback is refused",
+        () => withWorkspace(async ws => {
+      madeHoursAgo(ws, 48);
+      let { store, gadget, release } = addressStore(ws);
+      release();
+      let during = await gadget(21);
+      putHook(ws, 1, true, 30);
+      vi.spyOn(ws.impl, "disableHook").mockImplementation(async () => {
+        ws.impl.storage.gadgets.delete(21);
+        throw new Error("The hook's service is down");
+      });
+      recordRollback(ws);
+
+      await expect(rollback(ws)).rejects.toThrow("The hook's service is down");
+
+      await vi.waitFor(() => expect(store.has(during)).toBe(false));
     }));
 
     it("are taken out again when the rollback is refused", () => withWorkspace(async ws => {

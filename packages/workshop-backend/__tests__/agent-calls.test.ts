@@ -351,6 +351,42 @@ describe("durable agent calls", () => {
     expect(started).toHaveLength(1);
   }));
 
+  // The turn is charged to the initiator of the calls it handles, and runs their model.
+  it("a call made since that arrives while a held call's model is looked up runs under its " +
+      "own initiator's", () => freshImpl(async impl => {
+    seedChat(impl);
+    fakeUsers(impl);
+    let started: unknown[][] = [];
+    impl.startAgent = (...args: unknown[]) => { started.push(args); };
+    let made = impl.streamGeneration - 60_000;
+    vi.spyOn(impl, "rolledBackAt").mockResolvedValue(made + 30_000);
+    // The model of whoever made the call that came back is gone, which is found out slowly.
+    let user = impl.users.get(), looked = Promise.withResolvers<void>(), asked: string[] = [];
+    impl.users.get = (id: string) => ({ ...user, getChatContext: async (modelId: string | null) => {
+      asked.push(id);
+      if (id !== "gone-user-do" || modelId === null) return user.getChatContext(modelId);
+      await looked.promise;
+      throw new Error(`No such model: ${modelId}`);
+    } });
+    impl.storage.pendingAgentCalls.put({
+      chatId: CHAT_ID, callId: 0, methodName: "composeEmail", args: [], argsSummary: "",
+      initiatorUserId: "gone-user-do", initiatorModelId: "gone", at: made,
+    });
+    impl.storage.nextAgentCallId.put(1);
+
+    let drain = impl.drainPendingAgentCalls(CHAT_ID);
+    await waitFor(() => asked.length === 1);
+    await deliver(impl, "refresh", []);
+    looked.resolve();
+    await drain;
+
+    // Handled alone, under its own initiator's model, and with no word of the other's.
+    expect(messages(impl)).toMatchObject([{ type: "agentCallback", methodName: "refresh" }]);
+    expect(pendingCalls(impl).map(call => call.methodName)).toEqual(["composeEmail"]);
+    expect(started).toHaveLength(1);
+    expect(started[0]).toMatchObject([CHAT_ID, { profile: MODEL }, expect.anything(), OWNER_USER_ID, true]);
+  }));
+
   // A member's Retry hands over the held calls that end the log, under the error that offers it.
   it("held calls are released while they end the log, and stay held once anything follows",
       () => freshImpl(async impl => {

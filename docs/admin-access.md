@@ -950,7 +950,10 @@ restore:
   first of all, each one taken out later than ten minutes before `to`. It is refused, with
   nothing else changed, while one cannot be written. It writes those of gadgets deleted
   meanwhile, while the hooks were being turned off, inside the critical section. An entry
-  written for a gadget that does not come back opens nothing, as any entry left behind does.
+  being taken out could land after it was written again, and undo that: so the rollback
+  first waits for every taking-out under way, and a gadget deleted while it runs has its
+  entry left in, which the rollback takes out if it is refused. An entry written for a gadget
+  that does not come back opens nothing, as any entry left behind does.
 - **It leaves no hook firing that it turns off.** A hook turned on since `to` is off, or gone, in
   what is restored, while its service would go on firing it and counting it against its quotas
   (a recurring task keeps its schedule), with nothing left in the workspace to turn it off by.
@@ -993,10 +996,12 @@ restore:
   once, and takes the last rollback's place when the bookmark that undoes it is kept
   (`keepWorkspaceRollbackUndo()`).
 - **Accounts drop what they hold of the workspace's chats**
-  (`UserDurableObject.forgetWorkspaceUnread()`), for everyone chat state reaches or is still
-  owed a change: the owner, every collaborator who can edit, and anyone a removal or a narrowing
-  has yet to reach (`pendingUserUpdates`), whom what is restored may list again while the
-  restore erases what they were owed. An account follows each chat by its id and by sequence
+  (`UserDurableObject.forgetWorkspaceUnread()`), for everyone the workspace hands anything
+  to or still owes a change: the owner, every collaborator, and anyone a removal or a
+  narrowing has yet to reach (`pendingUserUpdates`), whom what is restored may list again
+  while the restore erases what they were owed. A collaborator who only uses a gadget tracks
+  no chats, but an open sent before the rollback may still be on its way to their account,
+  and would put back the role it names over a newer one. An account follows each chat by its id and by sequence
   numbers that are about to go back, and it fences a deleted chat for good, so a chat the
   rollback brings back would never be tracked again. What is dropped is each chat's read
   positions, its place among the account's recent chats, the user's mute of it and the fence of
@@ -1057,8 +1062,9 @@ everything else since `to`.
   neither a held call nor its arguments. An error under them says why no agent was started
   (code `workspace_restored`), and a member's Retry there hands them to the agent
   (`releaseHeldAgentCalls()`). A call made since starts the agent as ever, for itself alone:
-  where both wait, those made since are delivered first, and the others are held once that
-  turn ends. Held calls that a turn has since followed stay held.
+  where both wait, those made since are delivered first, under the model of whoever made
+  them, and the others are held once that turn ends. Held calls that a turn has since
+  followed stay held.
 - **What the owner's account lists of the workspace** (its title, outputs, hooks, what needs
   attention, unpublished changes and last activity) keeps its newer value until that part next
   changes: the owner is sent the whole listing once, the first time they open the workspace, and
@@ -1074,9 +1080,11 @@ everything else since `to`.
   last restored (`rolledBackSince`, with nothing recorded), or while its owner's account
   cannot say when that was. The account says when the rollback was recorded, which is before
   its restore, and the platform takes as long over that as it takes. So the time a write is
-  held to is when the first instance to learn of the rollback started (`restoredSince()`),
-  which the workspace keeps in its own storage: a restore puts back an older one or none, by
-  which the next instance knows to keep its own. A handle that
+  held to is when the first instance after the restore started (`restoredSince()`), which the
+  workspace keeps in its own storage: a restore puts back an older one or none, by which the
+  next instance knows to keep its own. Each instance asks the owner's account as it starts,
+  so that a write asked of the first one is not taken by a later one for a write from before
+  the restore. A handle that
   reaches into the workspace is another matter: it is kept outside, by a service or by another
   object, and outlives whatever the workspace stores. So every workpiece and chat is given a
   random identity with its id (`identityOf()`), every persistent handle carries its target's (a
@@ -1945,7 +1953,8 @@ Writes add these, in the same directory:
   restart), its bounds with the ten minutes' margin, one rollback at a time, every account
   waited for before a refusal, the generation its reset and its record carry, an undo by the
   kept bookmark and none by one the platform no longer keeps, the addresses of gadgets
-  deleted since the instant written again, every hook turned off for an instant before the
+  deleted since the instant written again, after any taking-out under way, every hook
+  turned off for an instant before the
   last rollback, the hooks an undo's bookmark holds on left on, a restart whatever fails
   once the restore is taken, a hook left on when its times
   show it on at the instant, the hooks left off and the record withdrawn when it is
@@ -1961,12 +1970,13 @@ Writes add these, in the same directory:
   state sent before the reset and takes no open sent before it once it has dropped the
   listing, and one that records a rollback of a workspace it owns alone,
   refuses a record that is late or of an earlier attempt, holds the record as pending until
-  its restore is taken, and drops it when the rollback is refused;
+  its restore is taken, and drops it when the rollback is refused, and a workspace's first
+  instance after a rollback keeping when it started;
   `durable-decision-resume.test.ts`, a turn stopped rather than resumed when it began before
   the workspace was rolled back, whenever its decision is made, and a Retry that hands the
   agent the held calls that end the log, which no turn is given before; `agent-calls.test.ts`,
   a call to an agent made before a rollback that is held and starts no turn, alone or beside
-  one made since; `fetch-authorization.test.ts`, a fetcher minted before a rollback that is
+  one made since, which runs under its own initiator's model; `fetch-authorization.test.ts`, a fetcher minted before a rollback that is
   refused, through `FetchLoopback.fetch()` too, but for a trusted host;
   `overseer-hooks.test.ts`, an initiator
   refused a hook that has taken its hook's id; `handle-identity.test.ts`, the identity an id is
