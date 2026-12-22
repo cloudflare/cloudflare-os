@@ -12,6 +12,7 @@ import {
   type AdminWorkspaceDescription, type AiChatHistoryPage, type AiChatMessage, type AiChatMetadata,
 } from '@gadgets/workshop-shared/api'
 import type { AdminCapability } from '../AdminContext'
+import type { InspectionReport } from './inspectTarget'
 import { WorkspaceInspection } from './WorkspaceInspection'
 import '@/styles.css'
 
@@ -97,9 +98,9 @@ const fakeAdmin = ({ grants = [], observers = async () => [], connections = asyn
 }
 
 // Shown at Content unless another level's settings are given, or none (null), as before they are read.
-const show = async (admin: AdminCapability, settings: AdminSettingsView | null = settingsAt('content')) => {
+const show = async (admin: AdminCapability, settings: AdminSettingsView | null = settingsAt('content'), report?: InspectionReport) => {
   await act(async () => root.render(
-    <WorkspaceInspection admin={admin} workspaceId="ws-1" reason="Feedback report r-1" settings={settings ?? undefined} onOpen={() => {}} />,
+    <WorkspaceInspection admin={admin} workspaceId="ws-1" reason="Feedback report r-1" settings={settings ?? undefined} report={report} onOpen={() => {}} />,
   ))
   await vi.waitFor(() => expect(container.textContent).toContain('What admins can see'))
 }
@@ -323,4 +324,62 @@ it('opens the view again from Sharing where it has run out, rather than asking t
   await click('button', 'Open again')
   await vi.waitFor(() => expect(inspectWorkspace).toHaveBeenCalledTimes(2))
   await vi.waitFor(() => expect(container.textContent).toContain('Got in when they last opened it.'))
+})
+
+it('goes by what the workspace lists for a grant of its own, and by the report only for one that covers the account', async () => {
+  const until = new Date(Date.now() + 40 * HOUR)
+  // The report still shows a grant for this workspace, which has been ended since and is no longer listed.
+  await show(fakeAdmin().admin, settingsAt('content'), { id: 'r-1', grant: { scope: 'workspace', expiresAt: until } })
+  expect(container.textContent).not.toContain('Content until')
+  await click('tab', 'Chats')
+  await vi.waitFor(() => expect(named('button', 'Ask to read content')).toBeDefined())
+  expect(named('button', 'Read')).toBeUndefined()
+})
+
+it('reads under the grant its reporter gave for all their workspaces, which the workspace does not list', async () => {
+  const until = new Date(Date.now() + 40 * HOUR)
+  await show(fakeAdmin().admin, settingsAt('content'), { id: 'r-1', grant: { scope: 'account', expiresAt: until } })
+  expect(container.textContent).toContain('Content until')
+  await click('tab', 'Chats')
+  await vi.waitFor(() => expect(named('button', 'Read')).toBeDefined())
+  expect(named('button', 'Ask to read content')).toBeUndefined()
+})
+
+it('offers to stop a turn that waits on a decision, as one that is at work', async () => {
+  const { admin } = fakeAdmin({ chats: async () => [chatOf(4, 'Chart from the Q3 sheet', { awaitingDecision: true })] })
+  await show(admin, settingsAt('content', undefined, true))
+  await click('tab', 'Chats')
+  await vi.waitFor(() => expect(named('button', 'Stop agent')).toBeDefined())
+})
+
+it('tries an earlier page that failed again from where it failed, with what was read left up', async () => {
+  let fails = true
+  const { admin, getChat } = fakeAdmin({
+    grants: [grant('owner-1', 'owner', 40)],
+    getChat: async (_chatId, beforeSequence) => {
+      if (beforeSequence === undefined) return { messages: [said(5, 'Latest.')], compacted: { to: 5, summary: 'Earlier.' } }
+      if (beforeSequence === 5) return { messages: [said(3, 'Middle.')], compacted: { to: 3, summary: 'Earlier still.' } }
+      if (fails) throw new Error('The workspace did not answer.')
+      return { messages: [said(1, 'First.')] }
+    },
+  })
+  await show(admin)
+  await click('tab', 'Chats')
+  await click('button', 'Read')
+  await vi.waitFor(() => expect(container.textContent).toContain('Latest.'))
+  await click('button', 'Earlier messages')
+  await vi.waitFor(() => expect(container.textContent).toContain('Middle.'))
+
+  await click('button', 'Earlier messages')
+  await vi.waitFor(() => expect(container.textContent).toContain('Couldn’t read the earlier messages: The workspace did not answer.'))
+  // Both pages read so far are still there.
+  expect(container.textContent).toContain('Middle.')
+  expect(container.textContent).toContain('Latest.')
+
+  fails = false
+  await click('button', 'Try again')
+  await vi.waitFor(() => expect(container.textContent).toContain('First.'))
+  expect(getChat).toHaveBeenLastCalledWith(4, 3)
+  expect(container.textContent).toContain('Middle.')
+  expect(container.textContent).not.toContain('Couldn’t read the earlier messages')
 })

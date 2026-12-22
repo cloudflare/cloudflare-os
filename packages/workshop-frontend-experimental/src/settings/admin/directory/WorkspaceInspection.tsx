@@ -163,8 +163,12 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
   const title = description.answer?.title ?? knownTitle
   const vendors = settings?.resourceVendors
   const grantOf = (workspace: AdminWorkspaceDescription) => liveGrant(workspace.grants, now)
-  // A reporter may give admins all their workspaces, which no one workspace lists: the report says so.
-  const reportGrant = report?.grant && report.grant.endedAt === undefined && report.grant.expiresAt.getTime() > now ? report.grant : undefined
+  // A reporter may give admins all their workspaces, which no one workspace lists: the report
+  // says so. A grant for this workspace alone is the workspace's to list, and the report's copy
+  // of one is as it was when the report was read, so only what the workspace lists counts.
+  const reportGrant = report?.grant && report.grant.scope === 'account' && report.grant.endedAt === undefined && report.grant.expiresAt.getTime() > now
+    ? report.grant
+    : undefined
   // Whether the deployment lets admins read content at all, below which a grant on record lets
   // nobody. Undefined until the settings are read, and not so on a backend that says nothing of it.
   const contentLevel = settings && auditSettingsOf(settings)?.adminWorkspaceAccess.effective === 'content'
@@ -277,7 +281,8 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                                 reading={reading === chat.id}
                                 // Under a grant, once the deployment is known to let admins read content at all.
                                 onRead={description.answer && (grantOf(description.answer) ?? reportGrant) && contentLevel === true ? () => setReading((current) => (current === chat.id ? undefined : chat.id)) : undefined}
-                                stop={chat.activeAgent && settings?.adminWorkspaceWrites === true && (
+                                // A turn waiting on a decision is stopped too: stopped, it does not go on once the decision is made.
+                                stop={(chat.activeAgent || chat.awaitingDecision) && settings?.adminWorkspaceWrites === true && (
                                   <ReasonedAction
                                     label="Stop agent"
                                     title={`Stop the agent in ${chat.title || 'this chat'}?`}

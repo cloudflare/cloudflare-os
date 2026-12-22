@@ -88,7 +88,10 @@ export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, 
     }
   }
 
-  const problem = ended ?? failure ?? asked?.failure
+  // What ends the view, or stops the chat's latest messages being read, takes the transcript's
+  // place. An earlier page that could not be read is said over what has been read, which stays.
+  const problem = ended ?? failure
+  const unread = asked?.failure
   return (
     <SettingsCard>
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-kumo-line py-3">
@@ -112,12 +115,20 @@ export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, 
           ? <p role="status" className="appears-late py-4 text-kumo-subtle">Reading the chat…</p>
           : (
               <>
-                {shown.before !== undefined && (
-                  // Its words in line with the messages under it.
-                  <div className="-ml-4 py-2">
-                    <Button variant="ghost" disabled={earlier} onClick={() => void readEarlier()}>{earlier ? 'Reading…' : 'Earlier messages'}</Button>
-                  </div>
-                )}
+                {unread
+                  ? (
+                      // Asked for again from where it failed, with the pages already read left up.
+                      <p role="alert" className="flex flex-wrap items-center gap-3 py-2 text-sm text-kumo-subtle">
+                        Couldn’t read the earlier messages: {unread.message}
+                        <Button variant="ghost" onClick={unread.refused ? reopen : () => void readEarlier()}>{unread.refused ? 'Open again' : 'Try again'}</Button>
+                      </p>
+                    )
+                  : shown.before !== undefined && (
+                      // Its words in line with the messages under it.
+                      <div className="-ml-4 py-2">
+                        <Button variant="ghost" disabled={earlier} onClick={() => void readEarlier()}>{earlier ? 'Reading…' : 'Earlier messages'}</Button>
+                      </div>
+                    )}
                 <ChatTranscript messages={shown.messages} />
               </>
             )}

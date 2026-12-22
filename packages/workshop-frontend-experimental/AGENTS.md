@@ -1572,14 +1572,17 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   (`requestContentAccess`), which for a super admin is approved as it is made and is said so. A
   grant is said to let admins read only while the level in force is Content: below it a grant on
   record lets nobody, and no chat is offered to read. While a grant lets admins read it (one the
-  workspace lists, or the one given with the feedback report it was opened from, which is read
-  under with `forFeedbackReport`), a chat is read from its line, on a view of its own opened for
+  workspace lists, or the account-wide one given with the feedback report it was opened from,
+  which the workspace cannot list and is read under with `forFeedbackReport`; the report's copy
+  of a grant for the workspace alone is not gone by, as the workspace lists its own), a chat is
+  read from its line, on a view of its own opened for
   content (`WorkspaceContent`), as a plain transcript (`chatTranscriptText.ts`, plain and
   tested: what was written, with what else a message held counted and not shown), paged back
   from where its context was compacted (`compacted.to`, which is how
   `AdminWorkspaceView.getChat()` pages, never `nextBeforeSequence`); an earlier page belongs to
   the read and the view it was asked after, so one that answers or fails after another chat is
-  being read changes nothing. The chats are listed again when asked (Refresh, one more record in
+  being read changes nothing, and one that fails is asked for again from where it failed, with
+  what was read left up. The chats are listed again when asked (Refresh, one more record in
   the audit log), which is how a turn that started since shows, to be stopped. A grant the admins
   approved is ended from the summary, whether or not one from the workspace's side outlasts it:
   it is said as ending theirs, never as stopping every read, with how long another grant goes on
@@ -1592,8 +1595,9 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   that the deployment refuses, as of a view that has run out, opens the view again, as
   `ViewAnswer` does. Where the deployment lets
   admins change a workspace (`AdminSettingsView.adminWorkspaceWrites`), an agent's turn is
-  stopped from its chat and the workspace restarted from its summary (`ReasonedAction`, which
-  asks why first, as each is recorded with a reason). Across a reconnect the part keeps what was
+  stopped from its chat, one that waits on a decision as one that is at work, and the workspace
+  restarted from its summary (`ReasonedAction`, which asks why first, as each is recorded with a
+  reason). Across a reconnect the part keeps what was
   searched for, what was found and the tab that is open (`useHeldAdmin`: the last capability
   stays in hand, and nothing is asked of it until the next connection's takes its place), and
   reads what shows again over the new connection.
