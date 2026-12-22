@@ -283,14 +283,10 @@ describe("restarting sessions when verification scope widens", () => {
     let before = impl.storage.nextActionId.get();
 
     // A session opened before the binding outlives it until the reset lands; nothing it reads,
-    // whether or not the read reports subresources, may commit meanwhile.
-    for (let description of [
-      { title: "Read", description: "A read" },
-      { title: "Read", description: "A read", subresources: [] },
-    ]) {
-      await expect(impl.authorizeObservation(1, description, { from: "user" }))
-          .rejects.toThrow(/restarting/);
-    }
+    // one reporting no subresources included, may commit meanwhile.
+    let description = { title: "Read", description: "A read", subresources: [] };
+    await expect(impl.authorizeObservation(1, description, { from: "user" }))
+        .rejects.toThrow(/restarting/);
     expect(impl.storage.nextActionId.get()).toBe(before);
   }));
 
@@ -469,11 +465,13 @@ describe("restarting sessions when verification scope widens", () => {
       () => withImpl(async (impl, restarts) => {
     joinSession(impl);
     seedGatekeeper(impl, 1);
+    seedGadget(impl, 100);
+    seedGadgetHistory(impl, 100, 1);
     impl.storage.observers.put(
         { profileId: "alice", observerId: "obs-1", accountChoices: { 1: { accountId: 10 } } });
+    // Her account can no longer read what was read through the connection.
     impl.getGatekeeperFacet = () => ({
-      addObserver: async () => { throw new Error("access revoked upstream"); },
-      removeObserver: async () => {},
+      verifyObserverAccess: async () => ({ allowedObserverIds: [] }),
     });
     let fakeClientUser =
         { getVerifier: async () => ({}), describeConnectedAccount: async () => null } as any;
@@ -1465,7 +1463,7 @@ describe("gadget facet stubs count as sessions", () => {
 
 // Revoking access must sever the revoked collaborator's live sessions promptly: the restart is
 // scheduled in the same synchronous step as the sharing mutation, never behind the best-effort
-// cross-DO cleanup, which can stall or hang.
+// cross-DO listing cleanup, which can stall or hang.
 describe("revocation restart ordering", () => {
   let affected = [{
     profile: { type: "user", id: "carol", name: "Carol" }, addedBy: [],
@@ -1485,8 +1483,8 @@ describe("revocation restart ordering", () => {
     let client = await openFakeOverseer({}, { impl: {
       getSharingManager: async () => ({[method]: () => result}),
       ctx: {waitUntil: (work: Promise<unknown>) => { background.push(work); }},
-      // Neither gatekeeper teardown nor User DO delivery can hold up the response.
-      tearDownLostObservers: () => cleanup.promise,
+      tearDownLostObservers: () => {},
+      // User DO delivery cannot hold up the response.
       refreshAffectedCollaboratorListings: () => cleanup.promise,
       scheduleAccessRestart: (reason: string) => {
         restarts.push(reason);

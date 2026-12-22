@@ -20,7 +20,7 @@ export default {
         ],
       },
       /**
-       * gatekeeper-google as the release before the hook delivery queue moved, for the suite that
+       * gatekeeper-google as an earlier release had it (see UPGRADE_BASE), for the suite that
        * upgrades it in place (`scripts/build-upgrade-base.ts`). Uncached: the script reads git and
        * the pnpm store, which no fingerprint covers, and returns at once when its output is current.
        */

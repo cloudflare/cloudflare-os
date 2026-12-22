@@ -9,7 +9,8 @@
 //
 // Collaborators are verified as themselves (observerVerifierSource() is "kernel"): the ledger
 // hands verifyObserverAccess() a KernelObserverVerifier for each, and only a deployment admin may
-// see what the binding read.
+// see what the binding read, or be admitted to what reaches it before it has read anything (see
+// ObserverLedger.observerScope).
 
 import {
   DurableObject, RpcStub as NativeRpcStub, type RpcTarget as NativeRpcTarget, WorkerEntrypoint,
@@ -159,7 +160,10 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
   /**
    * Allows the observers who are deployment admins now, each named by the verifier the Workshop
    * minted for them. Every observation of this binding reports GLOBAL_SUBRESOURCE_ID and nothing
-   * else, so any other ID is refused.
+   * else, so any other ID is refused. Every admission asks about that ID, whether or not this
+   * connection has read anything yet, so no one else is admitted to anything that reaches the
+   * connection: what relies on that admission later, such as unread previews or a spawned
+   * agent's call back into a gadget, never reaches them.
    */
   async verifyObserverAccess(
       observers: {id: string, verifier: Fetcher<GatekeeperUserVerifier>}[],
@@ -176,26 +180,6 @@ export class AdminGatekeeper extends DurableObject<Cloudflare.Env, AdminGatekeep
     return isDeploymentAdmin(
         this.env, await (verifier as Fetcher<KernelObserverVerifier>).userId());
   }
-
-  /** Reports no requirement recorded before observations carried their subresources. */
-  async getHistoricalSubresources(): Promise<string[]> {
-    return [];
-  }
-
-  /**
-   * Refuses an observer who is no deployment admin, whether or not this connection has read
-   * anything yet. Every admission runs it, so no one else is admitted to anything that reaches
-   * the connection: what relies on that admission later, such as unread previews or a spawned
-   * agent's call back into a gadget, never reaches them.
-   */
-  async addObserver(_id: string, verifier: Fetcher<GatekeeperUserVerifier>): Promise<void> {
-    if (!await this.#isAdmin(verifier)) {
-      throw new Error("Only a deployment admin can see what this connection reads.");
-    }
-  }
-
-  /** There is no observer state to remove. */
-  async removeObserver(_id: string): Promise<void> {}
 
   /**
    * Makes the approved actions' calls, in order (see ADMIN_ACTIONS), and stops at the first that

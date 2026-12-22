@@ -31,17 +31,6 @@ export function isDoResetError(e: unknown): boolean {
 }
 
 /**
- * True for a rejection the runtime raised for the call itself, rather than an answer from the
- * object: a reset, a lost connection, or an object shedding load. Wider than `isDoResetError` by a
- * bare `overloaded`, and independent of the retry policy: a caller that takes a throw as the
- * callee's refusal must not take one of these for an answer, whether or not it was retried.
- */
-export function isUnansweredDoCall(e: unknown): boolean {
-  if (typeof e !== "object" || e === null) return false;
-  return isDoResetError(e) || ("overloaded" in e && e.overloaded === true);
-}
-
-/**
  * True for the runtime's loop-limit rejection ("Subrequest depth limit exceeded. This request
  * looped back into the Workers runtime too many times."). The runtime spends a loop counter on
  * Durable Object calls and refuses a call once it is exhausted. An object's outgoing channels can
