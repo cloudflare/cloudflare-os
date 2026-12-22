@@ -488,6 +488,51 @@ describe("what a refused open leaves on the collaborator's record", () => {
     });
   });
 
+  it("leaves what another admission of hers published while it names the accounts refused",
+      async () => {
+    let stub = env.TEST_OVERSEER.getByName("observer-verify-last-refusal-mixed");
+    await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
+      let impl = instance["impl"];
+      seedOwner(impl);
+      seedGatekeepers(impl, [1]);
+      impl.storage.gatekeepers.put({
+        id: 2, resourceTitle: "Deployment admin", class: fakeGatekeeperClass,
+        creationSpec: { type: "admin" },
+      });
+      impl.storage.observers.put(
+          { profileId: "alice", observerId: "obs-1", accountChoices: { 1: { accountId: 10 } } });
+      // Both refuse her: the vendor's account, and the admin connection, which no account repairs.
+      setObserverFacets(impl, {
+        addObserver: async () => { throw new Error("Not permitted."); },
+      });
+      // Naming the account refused waits on her User DO, as long as the test holds it.
+      let release!: () => void;
+      let parked = new Promise<void>(resolve => { release = resolve; });
+      let asked!: () => void;
+      let describing = new Promise<void>(resolve => { asked = resolve; });
+      let slowUser = {
+        getVerifier: async () => ({}),
+        describeConnectedAccount: async () => {
+          asked();
+          await parked;
+          return null;
+        },
+      } as unknown as ObserverClientUser;
+
+      let admission = impl.ensureObserver("alice", slowUser, "workspace");
+      await describing;
+      // What refused her is kept already, before the wait.
+      expect(impl.storage.observers.get("alice")?.lastRefusal?.connections).toHaveLength(2);
+      // Meanwhile another tab of hers gets in, which clears it.
+      let { lastRefusal: _, ...admitted } = impl.storage.observers.get("alice")!;
+      impl.storage.observers.put(admitted);
+      release();
+
+      await expect(admission).rejects.toThrow(/could not confirm/);
+      expect(impl.storage.observers.get("alice")?.lastRefusal).toBeUndefined();
+    });
+  });
+
   it("keeps it when she declines the prompt to repair the account, though not the first prompt",
       async () => {
     let stub = env.TEST_OVERSEER.getByName("observer-verify-last-refusal-declined");

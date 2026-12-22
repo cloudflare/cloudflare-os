@@ -14510,13 +14510,15 @@ class OverseerImpl implements AgentHooks {
         if (refused.size > 0) {
           // Terminal at once, naming no account: there is none to choose again.
           endBackgroundReads();
+          // Kept before anything more is awaited, as the account refusals below are: another
+          // admission of theirs may publish while the labels are read, and must not be written over.
+          this.#recordObserverRefusal(
+              profileId, observerId, grant, new Map([...failures, ...refused]));
           let lines = inScope.filter(gk => refused.has(gk.id)).map(gk =>
               `${observerBindingTitle(gk)} — ${oneLineReason(refused.get(gk.id)!.reason)}`);
           if (failures.size > 0) {
             lines.push(await this.#describeObserverFailures(liveUser(), inScope, failures));
           }
-          this.#recordObserverRefusal(
-              profileId, observerId, grant, new Map([...failures, ...refused]));
           open?.refuse("verify_failed");
           throw new Error(
               "This workspace could not confirm that you are permitted to observe all of the data it " +
