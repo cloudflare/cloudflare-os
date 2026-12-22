@@ -1492,7 +1492,8 @@ chat alone, as it is for anyone.
 ## The admin area
 
 `/admin` (Admin in the user's own menu, for one of the deployment's admins: `useIsAdmin`,
-`amIAdmin()` asked once a connection) is the deployment's own page, apart from the settings: what
+`amIAdmin()` asked once a connection, what the last one said standing until the next has
+answered) is the deployment's own page, apart from the settings: what
 it holds is everyone's, and some of it is work that waits rather than settings. It is one route,
 with `?section=` naming the part that is showing (`settings/admin/adminSections.ts` has them, by
 what an admin comes to do). The Overview is first, with no heading; then Support (Reports, People
@@ -1525,8 +1526,11 @@ status and a page of closed reports would otherwise hide an open one. A part rea
 as it opens (`useAdminSettings`, `AdminSettingsStatus` for while they load or could not be read):
 a change is shown at once and made (`change`), and on a refusal they are read again, why being
 said over the part (`useAttempt`). What a part reads or changes of the settings, and what the
-Updates part reads of the update status, it tells the summary (`note`), which the Overview, the
-sidebar and a workspace opened next go by: the summary's is a copy, not the part's own. What is written at length is saved or discarded by hand
+Updates part reads of the update status, it tells the summary (`reading`), which the Overview,
+the sidebar and a workspace opened next go by: the summary's is a copy, not the part's own. Each
+read says when it starts, here and in the parts, and what it answers is taken only where nothing
+that started later has been told, so a read that answers late, as one made by a part since left
+can, puts nothing older back. What is written at length is saved or discarded by hand
 (`SettingText`), as Enter is a new line there. A change that breaks what is in use is asked
 first (`ConfirmChangeDialog`): a model disabled or removed, view-only sharing turned off.
 
@@ -1555,7 +1559,10 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   account, Inspect workspace) and to the Audit log narrowed to the workspace (`?workspace=`), and
   its links. Those ways leave the part, which takes the composer with it, so what is written and
   not sent is kept by the page for each report (`reports/reportDrafts.ts`, plain and tested, held
-  as unsent work) and is there on the way back. A read that moves the open report across the filters loads the list again. A backend
+  as unsent work) and is there on the way back. An entry still on its way then is shown being
+  sent, not to send again, and says so if it fails; one that fails with no composer there is the
+  draft again, with why. Leaving the admin area drops them all, and a send that ends after that
+  restores nothing. A read that moves the open report across the filters loads the list again. A backend
   without the feedback report store says so (`reportRetentionOf`).
 - People and workspaces (`AdminDirectory`): the deployment's accounts and workspaces, found by
   typing (`listUsers`, `listWorkspaces`, a page at a time, which are not audited), and the one

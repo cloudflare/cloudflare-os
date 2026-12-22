@@ -14,21 +14,22 @@ export type AdminSettingsState =
  * that shows them opens, with the ways to show a change at once and to read them again. Only the
  * latest read is shown, so one that answers late cannot put back what a later one showed. What was
  * read stays up over a lost connection, and is read again over the new one. What is shown is told
- * to the rest of the admin area (`AdminSummary.note`), which holds a copy of its own: the level
- * admins may look at, set here, is what a workspace opened next goes by.
+ * to the rest of the admin area (`AdminSummary.reading`), which holds a copy of its own: the level
+ * admins may look at, set here, is what a workspace opened next goes by. Each read says when it
+ * starts, so that one that answers after this is gone, or after a later one, tells nothing older.
  */
 export const useAdminSettings = () => {
   const admin = useAdmin()
-  const { note } = useAdminSummary()
+  const { reading } = useAdminSummary()
   const [state, setState] = useState<AdminSettingsState>({ status: 'loading' })
   const [attempts, setAttempts] = useState(0)
   const reads = useRef(0)
   // The settings as last shown, which a change is shown over.
   const latest = useRef<AdminSettingsView>(undefined)
-  const ready = (view: AdminSettingsView) => {
+  const ready = (view: AdminSettingsView, tell = reading('settings')) => {
     latest.current = view
     setState({ status: 'ready', view })
-    note({ settings: view })
+    tell(view)
   }
   const read = useEffectEvent(ready)
 
@@ -36,9 +37,10 @@ export const useAdminSettings = () => {
     if (!admin) return
     let cancelled = false
     const asked = ++reads.current
+    const tell = reading('settings')
     admin.getSettings().then(
       (view) => {
-        if (!cancelled && asked === reads.current) read(view)
+        if (!cancelled && asked === reads.current) read(view, tell)
       },
       (error) => {
         if (cancelled || asked !== reads.current) return
@@ -49,14 +51,17 @@ export const useAdminSettings = () => {
     return () => {
       cancelled = true
     }
-  }, [admin, attempts])
+  }, [admin, attempts, reading])
 
   /** Reads the settings again, resolving once what was read is shown. Rejects where it could not be read. */
   const reload = async () => {
     if (!admin) return
     const read = ++reads.current
+    const tell = reading('settings')
     const view = await admin.getSettings()
-    if (read === reads.current) ready(view)
+    // Told whether or not it is still the latest here: the summary keeps the order of its own.
+    if (read === reads.current) ready(view, tell)
+    else tell(view)
   }
 
   /** Shows the settings as they are now known to be, such as written as the server keeps them. */
