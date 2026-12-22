@@ -765,6 +765,20 @@ describe("a workspace that is deleted", () => {
       id: 7, resourceTitle: "Library", class: {},
       creationSpec: { type: "ambient", vendorId: "library", accountId: 3 },
     });
+    // A request an agent left waiting on it, which the removal rejects.
+    ws.impl.storage.actions.put({
+      id: 0, gatekeeperId: 7, caller: { from: "agent", chatId: 1 }, resourceTitle: "Library",
+      createdAt: new Date(), state: "pending", type: "action", action: 0,
+      description: { title: "Save", description: "Save a page", implementsRevert: true,
+        actionKind: { tag: "edit", label: "Edits" }, autoApprovable: true },
+    });
+    let told: string[] = [];
+    ws.impl.storage.actions.subscribe({
+      add: () => {}, remove: () => {},
+      update: (_old: unknown, record: { state: string }) => ws.impl.effect(() => { told.push(record.state); }),
+    });
+    let resumed = vi.spyOn(ws.impl, "resumeAgentAfterDecision").mockImplementation(() => {});
+    let traced = vi.spyOn(ws.impl, "traceAgentActionApproval").mockImplementation(() => {});
     let ended = vi.spyOn(ws.impl.sessionWatchers, "end");
     let sharing = await ws.impl.getSharingManager();
     // Read in the handoff's transaction, after the sharing graph has taken its new root.
@@ -780,6 +794,11 @@ describe("a workspace that is deleted", () => {
     // The connection is the owner's still, with nothing of it torn down.
     expect(ws.impl.storage.gatekeepers.get(7)).toBeDefined();
     expect(ended).not.toHaveBeenCalledWith("gatekeeper:7");
+    // Its request waits still, and nobody was told otherwise.
+    expect(ws.impl.storage.actions.get(0).state).toBe("pending");
+    expect(told).toStrictEqual([]);
+    expect(resumed).not.toHaveBeenCalled();
+    expect(traced).not.toHaveBeenCalled();
 
     // Once the handoff is stored, it goes. Cleanup that fails then leaves the workspace its new
     // owner's all the same.
@@ -789,6 +808,8 @@ describe("a workspace that is deleted", () => {
     expect(ws.impl.storage.gatekeepers.get(7)).toBeUndefined();
     expect(ended).toHaveBeenCalledWith("gatekeeper:7");
     expect(ws.impl.ownerId).toBe(userIdOf(BOB.id));
+    expect(told).toStrictEqual(["rejected"]);
+    expect(resumed).toHaveBeenCalledWith(1, 0);
     // Until the restart that follows, no connection is published: the sessions opened under the
     // previous owner are still live.
     await expect(ws.impl.addGatekeeperRecord({}, { type: "admin" }))
@@ -825,6 +846,36 @@ describe("a workspace that is deleted", () => {
     };
     ws.impl.storage.pendingTransfer.put(later);
     // Claimed first, and only now reaching the workspace.
+    let refusal = await ws.instance.transferOwnership({
+      requestId: crypto.randomUUID(), requestedBy: "grace", reason: "Its owner moved teams",
+      workspaceOwner: OWNER.id, admin: "ada", sessionId: "s1", via: "api",
+      transfer: { newOwner: "carol@example.test", keepPreviousOwner: true },
+      approvedAt: new Date("2026-10-21T10:00:00Z"),
+    }).then(() => undefined, (err: unknown) => err);
+
+    expect(getAdminGrantErrorCode(refusal)).toBe(ADMIN_GRANT_ERROR_CODES.requestNotPending);
+    expect(ws.impl.storage.pendingTransfer.get()).toStrictEqual(later);
+  }));
+
+  it("refuses an approval replaced while its new owner was being verified",
+      () => withWorkspace(async ws => {
+    setEnv(ws, { ADMINS: ["ada", "grace"], SUPER_ADMINS: ["ada"], ADMIN_WORKSPACE_WRITES: "on" });
+    let later = {
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: false,
+      approvedAt: new Date("2026-10-21T10:05:00Z"), expiresAt: new Date(Date.now() + 3600_000),
+    };
+    // Both accounts answer for themselves; the new owner's is one that exists.
+    let users = ws.impl.users;
+    ws.impl.users = {
+      idFromName: (name: string) => users.idFromName(name),
+      get: () => ({ whoami: async () => OWNER, whoamiIfExists: async () => ({ type: "user", id: "carol@example.test", name: "Carol" }) }),
+    };
+    vi.spyOn(ws.impl, "ownerUserDo").mockReturnValue({ whoami: async () => OWNER });
+    // A later approval lands while this one's new owner is verified, which then fails.
+    vi.spyOn(ws.impl, "authorizeCollaborator").mockImplementation(async () => {
+      ws.impl.storage.pendingTransfer.put(later);
+      throw new Error("Could not be verified.");
+    });
     let refusal = await ws.instance.transferOwnership({
       requestId: crypto.randomUUID(), requestedBy: "grace", reason: "Its owner moved teams",
       workspaceOwner: OWNER.id, admin: "ada", sessionId: "s1", via: "api",

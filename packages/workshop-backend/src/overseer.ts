@@ -8100,11 +8100,14 @@ class OverseerImpl implements AgentHooks {
       this.gitCache.clearPushMarks(id);
       this.storage.actions.put(record);
     });
-    this.#branchChanged(record);
-    this.traceAgentActionApproval(record, "denied");
-    if (record.caller.from === "agent") {
-      this.resumeAgentAfterDecision(record.caller.chatId, id);
-    }
+    // Nobody is told of a rejection that a rollback may yet undo (see effect()).
+    this.effect(() => {
+      this.#branchChanged(record);
+      this.traceAgentActionApproval(record, "denied");
+      if (record.caller.from === "agent") {
+        this.resumeAgentAfterDecision(record.caller.chatId, id);
+      }
+    });
   }
 
   // Leaves a pending action pending after an apply, clearing its reconciliation mark
@@ -8408,7 +8411,7 @@ class OverseerImpl implements AgentHooks {
   // claimDecision).
   //
   // What storage cannot roll back (a hook's disable at its gatekeeper, the connection's facet,
-  // what sessions are told) goes through #effect().
+  // what sessions are told) goes through effect().
   removeGatekeeper(id: number, resolvedBy?: AiChatAuthorInfo) {
     let queued = Array.from(this.storage.actions.pendingByGatekeeper.get(id));
     if (resolvedBy && queued.some(action => this.#deciding.has(action.id))) {
@@ -8442,7 +8445,7 @@ class OverseerImpl implements AgentHooks {
       if (hook.gatekeeperId !== id) continue;
       this.storage.boundHooks.delete(hook.id);
       stampBindHookAction(this.storage, hook.actionId, false, {clearHookId: true});
-      this.#effect(() => {
+      this.effect(() => {
         this.sessionWatchers.end(`hook:${hook.id}`);
         if (!hook.enabled) return;
         this.ctx.waitUntil(hook.controller.disable().catch(error => {
@@ -8454,7 +8457,7 @@ class OverseerImpl implements AgentHooks {
     }
 
     this.storage.gatekeepers.delete(id);
-    this.#effect(() => {
+    this.effect(() => {
       this.ctx.facets.delete(`gatekeeper${id}`);
       this.sessionWatchers.end(`gatekeeper:${id}`);
       this.#rebroadcastChatMeta(affectedChats);
@@ -9993,7 +9996,7 @@ class OverseerImpl implements AgentHooks {
         .filter(record => record.type === "gadget")  // worktrees have no facet to restart
         .map(gadget => gadget.id);
     for (let id of ids) {
-      this.#effect(() => this.ctx.facets.abort(this.gadgetFacetName(id),
+      this.effect(() => this.ctx.facets.abort(this.gadgetFacetName(id),
           gadgetRestartError("Gadget restarted due to code update.")));
     }
     this.bumpLastActive();
@@ -10002,7 +10005,7 @@ class OverseerImpl implements AgentHooks {
 
   // Runs something storage cannot roll back: at once, unless a transaction that may yet be
   // rolled back holds such things until it has committed (see completeTransfer()).
-  #effect(run: () => void): void {
+  effect(run: () => void): void {
     if (this.#heldEffects) this.#heldEffects.push(run);
     else run();
   }
@@ -16043,6 +16046,11 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       });
     }
     let completed = impl.ownerId === impl.users.idFromName(to.id).toString();
+    // An approval that replaced this one while its new owner was being verified holds the
+    // workspace now: this one is not waiting, and is not reported as if it were.
+    if (!completed && impl.storage.pendingTransfer.get()?.requestId !== call.requestId) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
+    }
     // Someone else the workspace was held for may be part-way through being verified, which
     // names its connections to them: every session is ended, theirs to be with it. (Changing
     // hands ends them already.)
@@ -17871,12 +17879,19 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let disposed = false;
     subscriber.onRpcBroken(_ => unsubscribe());
 
+    // A change made in a transaction that may yet be rolled back is told only once it has
+    // committed (see effect()).
+    let impl = this.impl;
+    function tell(record: ActionRecord) {
+      let entry = actionRecordToLog(record);
+      impl.effect(() => {
+        if (!disposed) subscriber.entry(entry).catch(unsubscribe);
+      });
+    }
     let dbSubscriber = {
-      add(record: ActionRecord) {
-        subscriber.entry(actionRecordToLog(record)).catch(unsubscribe);
-      },
+      add: tell,
       update(_oldRecord: ActionRecord, newRecord: ActionRecord): void {
-        subscriber.entry(actionRecordToLog(newRecord)).catch(unsubscribe);
+        tell(newRecord);
       },
       remove(_record: ActionRecord): void {
         // Required by typed-storage's Subscriber interface; actions are append-only today.
