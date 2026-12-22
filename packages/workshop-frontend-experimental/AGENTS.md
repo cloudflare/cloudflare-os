@@ -1828,6 +1828,13 @@ shimmering; a listed chat's line comes with it. What waits on the
 viewer is not said on it. With nothing pinned
 and no recent chats, it lists the latest workspaces as rows, as it did before.
 
+Which workspace is which, and which one is open, is not left to be worked out. The tiles are under
+a quiet heading, Pinned, which names them as a group and is there only while something is pinned
+or dragged there. The workspace that is open has its tile marked (`aria-current`, and the tiles'
+selection), whether or not the chat open in it is marked among the rows too. A name cut short (a
+tile's title after two lines, a row's workspace or title at its end) is said in full in a tooltip
+while it is pointed at or focused, and one shown whole has none (`hooks/useCutShortTooltip`).
+
 What is pinned or added to the start page is dragged with a mouse from wherever it is in the app,
 one multi-zone drag for all of it (`PinDragProvider`, in `_app` around the sidebar and the pages,
 with named drop zones `'sidebar'` and `'start'` plus `usePinHover` on the sidebar Home button to
@@ -1884,7 +1891,9 @@ tab, New chat here, Mark all as read, Unpin and Mute workspace, a menu of the sa
 in its place. A row keeps its hover while its menu is open (`data-menu-open`). On the rail each workspace is its icon, the pinned first and
 apart, among the pinned apps in the tiles' order, then those the chats are in (`railWorkspacesOf`). Clicking one goes to it; pointing at one with
 chats opens a small card of them beside it (`HoverCard`), each going to its chat, and one with none
-has a tooltip at once. A card opens as soon as its icon is pointed at, only one at a time,
+has a tooltip at once. A card is under its workspace's name, which the icon alone does not say. The
+rail's own buttons (Home, Search, Workspaces, Library, Connections) each say what they are in a
+tooltip beside them, at once too, Search with its keys. A card opens as soon as its icon is pointed at, only one at a time,
 and with one open, the next takes its place with no animation. While one is open the dividers' pills (`ResizeHandle`) do not come out, as the card is over the gap.
 
 ## A gadget's own page
