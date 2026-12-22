@@ -244,8 +244,9 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
   // The workspaces the open dialog asks about: those selected, or the one whose row asked.
   const [asking, setAsking] = useState<AdminWorkspaceRecord[] | null>(null)
   const [hint, setHint] = useState(false)
-  // What waits on the workspaces the open dialog asks about changed as it was submitted.
-  const [changed, setChanged] = useState(false)
+  // Why the open dialog's last submission sent nothing: what waits on its workspaces was found
+  // `changed`, or who owns them now could not be read (`unchecked`).
+  const [changed, setChanged] = useState<false | 'changed' | 'unchecked'>(false)
   // The workspaces the open dialog asks about that the listing in force leaves out, as a reload
   // to its first page does one from a later page, each as the directory has it by id: null where
   // it has none, and absent until it has answered.
@@ -452,9 +453,12 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
 
   // The rows as the directory last had them: one asked for by id since the listing was read is
   // as that found it, and gone where it found none.
+  // One found under another owner no longer answers a listing narrowed by owner or by words,
+  // which match owners too, so it is left out of that.
   const shown = (workspaces ?? []).flatMap((row) => {
     const newer = lookedUp[row.id]
-    return newer === undefined ? [row] : newer === null ? [] : [newer]
+    if (newer === undefined) return [row]
+    return newer === null || (newer.owner.id !== row.owner.id && (filter.owner !== '' || filter.query !== '')) ? [] : [newer]
   })
   // A workspace the server confirmed as transferred, which the directory has yet to list under
   // its new owner: the row says so rather than offer it again from an owner it has left.
@@ -519,8 +523,26 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
       const { waiting, held, unconfirmed } = requestsOf(workspace, from)
       return [waiting?.id, held?.id, unconfirmed?.id]
     }))
-    let latest: AdminContentRequest[]
     const current = listing.current
+    // Each is asked for by id too: one deleted, or taken by a new owner it was held for, since
+    // the dialog opened is in no request. None of the batch is sent where the directory no
+    // longer has one under the owner shown: the dialog then says which, to be chosen again.
+    let found: (AdminWorkspaceRecord | undefined)[]
+    try {
+      found = await Promise.all(chosen.map(({ id, owner }) => findWorkspace(admin, id, owner.id)))
+    } catch (err) {
+      // Not known, so nothing is sent: the dialog says so, and keeps what is written to ask again.
+      logRpcFailure('Failed to look up a workspace being transferred:', err)
+      if (listing.current === current) setChanged('unchecked')
+      return undefined
+    }
+    if (listing.current !== current) {
+      setChanged('changed')
+      return undefined
+    }
+    // Read after the owners are, with nothing awaited between comparing it and asking: an
+    // approval made while they were read is then seen before anything is sent.
+    let latest: AdminContentRequest[]
     try {
       latest = await admin.listContentAccessRequests()
     } catch (err) {
@@ -534,12 +556,12 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
     // The tab listed again while this was read, or was left: what the dialog shows now is newer
     // than what this compared, so nothing is sent, and the dialog is the admin's to read again.
     if (listing.current !== current) {
-      setChanged(true)
+      setChanged('changed')
       return undefined
     }
     if (waits(latest) !== waits(requests)) {
       setRequests(latest)
-      setChanged(true)
+      setChanged('changed')
       return undefined
     }
     // A transfer the server has carried out since takes a workspace from the owner the dialog
@@ -565,22 +587,6 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
       }
       return []
     })
-    // Each is asked for by id too: one deleted, or taken by a new owner it was held for, since
-    // the dialog opened is in no request. None of the batch is sent where the directory no
-    // longer has one under the owner shown: the dialog then says which, to be chosen again.
-    let found: (AdminWorkspaceRecord | undefined)[]
-    try {
-      found = await Promise.all(chosen.map(({ id, owner }) => findWorkspace(admin, id, owner.id)))
-    } catch (err) {
-      // Not known, so nothing is sent: the dialog is the admin's to ask from again.
-      logRpcFailure('Failed to look up a workspace being transferred:', err)
-      if (listing.current === current) setChanged(true)
-      return undefined
-    }
-    if (listing.current !== current) {
-      setChanged(true)
-      return undefined
-    }
     const elsewhere = chosen.flatMap((workspace, index): [string, AdminWorkspaceRecord | null][] =>
       found[index]?.owner.id === workspace.owner.id ? [] : [[workspace.id, found[index] ?? null]])
     if (elsewhere.length > 0) {
@@ -704,6 +710,27 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
         </section>
       )}
 
+      {roleFailed && (
+        <section className={CARD}>
+          <p role="alert" className="text-sm text-kumo-danger">
+            Couldn’t check whether you are a super admin, so no transfer can be asked for here
+            until that loads.
+          </p>
+          <Button
+            variant="secondary"
+            size="sm"
+            className="mt-3"
+            onClick={() => {
+              // The card goes once it loads, and the focus its button held with it.
+              heading.current?.focus()
+              reload()
+            }}
+          >
+            Try again
+          </Button>
+        </section>
+      )}
+
       {requestsFailed && (
         <section className={CARD}>
           <p role="alert" className="text-sm text-kumo-danger">
@@ -819,7 +846,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
               variant="primary"
               size="sm"
               icon={ArrowsLeftRight}
-              disabled={!requestsReady || !listed || inFlight > 0}
+              disabled={!roleKnown || !requestsReady || !listed || inFlight > 0}
               onClick={() => {
                 if (selected.length === 0) setHint(true)
                 else setAsking(selected)
@@ -974,7 +1001,8 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
             requestsOf(workspace, requests).waiting !== undefined || movedTo(workspace) !== undefined ||
             (listed && rowOf(workspace) !== undefined && rowOf(workspace)?.owner.id !== workspace.owner.id))
             .map((workspace) => workspace.id))}
-          changed={changed}
+          changed={changed === 'changed'}
+          unchecked={changed === 'unchecked'}
           superAdmin={superAdmin}
           onCancel={() => {
             setAsking(null)

@@ -19,7 +19,7 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
  * `onRequest` makes the requests and resolves once they are made, with what is wrong with the new
  * owner when that is why none could be: the dialog then stays open and says so beside the field.
  */
-export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, onRetry, ineligible, changed, superAdmin, onCancel, onRequest }: {
+export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, onRetry, ineligible, changed, unchecked, superAdmin, onCancel, onRequest }: {
   workspaces: AdminWorkspaceRecord[]
   /** What waits on these workspaces is not known now, as while it is read again or after that
    * failed: nothing is asked for until it is, since `heldFor` may be missing someone. */
@@ -33,6 +33,9 @@ export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, onRe
   /** What waits on these workspaces was found changed as this was last asked for, which was not
    * carried out: the list above shows it as it is now, to be asked for again. */
   changed: boolean
+  /** Who owns these workspaces now could not be read as this was last asked for, which was not
+   * carried out: asking again reads it again. */
+  unchecked: boolean
   /** By workspace id, who an approved transfer already waits for, which this one's approval
    * replaces; null where the last approval was not confirmed, so one may wait for someone. */
   heldFor: Record<string, string | null>
@@ -212,6 +215,12 @@ export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, onRe
             <p role="alert" className="text-sm text-kumo-danger">
               What is waiting on these workspaces changed since this opened, so nothing was asked
               for. Check the list above, then ask again.
+            </p>
+          )}
+          {unchecked && ineligible.size === 0 && !unconfirmed && !busy && (
+            <p role="alert" className="text-sm text-kumo-danger">
+              Couldn&rsquo;t check who owns these workspaces now, so nothing was asked for. What
+              you wrote is kept: ask again to check once more.
             </p>
           )}
           {unconfirmed && !busy && (

@@ -100,7 +100,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
   const [asking, setAsking] = useState<AdminWorkspaceRecord[]>()
   const [hint, setHint] = useState(false)
   // What waits on the workspaces the open dialog asks about changed as it was submitted.
-  const [changed, setChanged] = useState(false)
+  const [changed, setChanged] = useState<false | 'changed' | 'unchecked'>(false)
   const list = useRef<HTMLDivElement>(null)
   // The listing in force, which a page asked for under an earlier one must not be added to.
   const listing = useRef(0)
@@ -263,9 +263,12 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
 
   // The rows as the directory last had them: one asked for by id since the listing was read is
   // as that found it, and gone where it found none.
+  // One found under another owner no longer answers a listing narrowed by owner or by words,
+  // which match owners too, so it is left out of that.
   const shown = (workspaces ?? []).flatMap((row) => {
     const newer = lookedUp[row.id]
-    return newer === undefined ? [row] : newer === null ? [] : [newer]
+    if (newer === undefined) return [row]
+    return newer === null || (newer.owner.id !== row.owner.id && (filter.owner !== '' || filter.query !== '')) ? [] : [newer]
   })
   const ready = connected && roleKnown && requestsReady && listed && inFlight === 0
   // A workspace with a request waiting can't be put in a transfer; one held for a new owner can.
@@ -311,6 +314,23 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
       return [waiting?.id, held?.id, unconfirmed?.id]
     }))
     const current = listing.current
+    // Each is asked for by id too: one deleted, or taken by a new owner it was held for, since
+    // the dialog opened is in no request. None of the batch is sent where the directory no
+    // longer has one under the owner shown: the dialog then says which, to be chosen again.
+    let found: (AdminWorkspaceRecord | undefined)[]
+    try {
+      found = await Promise.all(chosen.map(({ id, owner }) => findWorkspace((query) => admin.listWorkspaces(query), id, owner.id)))
+    } catch {
+      // Not known, so nothing is sent: the dialog says so, and keeps what is written to ask again.
+      if (listing.current === current) setChanged('unchecked')
+      return undefined
+    }
+    if (listing.current !== current) {
+      setChanged('changed')
+      return undefined
+    }
+    // Read after the owners are, with nothing awaited between comparing it and asking: an
+    // approval made while they were read is then seen before anything is sent.
     let latest: AdminContentRequest[]
     try {
       latest = await admin.listContentAccessRequests()
@@ -325,28 +345,13 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
     // than what this compared, so nothing is sent, and the dialog is the admin's to read again.
     if (listing.current !== current || waits(latest) !== waits(requests)) {
       if (listing.current === current) setRequests(latest)
-      setChanged(true)
+      setChanged('changed')
       return undefined
     }
     // A transfer the server has carried out since takes a workspace from the owner the dialog
     // shows, which the directory may not list yet: none of the batch is sent, and the dialog
     // says which can no longer be transferred.
     const left = completedElsewhere(chosen, latest)
-    // Each is asked for by id too: one deleted, or taken by a new owner it was held for, since
-    // the dialog opened is in no request. None of the batch is sent where the directory no
-    // longer has one under the owner shown: the dialog then says which, to be chosen again.
-    let found: (AdminWorkspaceRecord | undefined)[]
-    try {
-      found = await Promise.all(chosen.map(({ id, owner }) => findWorkspace((query) => admin.listWorkspaces(query), id, owner.id)))
-    } catch {
-      // Not known, so nothing is sent: the dialog is the admin's to ask from again.
-      if (listing.current === current) setChanged(true)
-      return undefined
-    }
-    if (listing.current !== current) {
-      setChanged(true)
-      return undefined
-    }
     const elsewhere = chosen.flatMap((workspace, index): [string, AdminWorkspaceRecord | null][] =>
       found[index]?.owner.id === workspace.owner.id ? [] : [[workspace.id, found[index] ?? null]])
     if (elsewhere.length > 0) {
@@ -462,6 +467,21 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
         <p role="status" className="px-5 text-base text-kumo-subtle">
           Asking to transfer {inFlight} {inFlight === 1 ? 'workspace' : 'workspaces'}. No other can be asked for until each has answered; what came of them
           shows here then.
+        </p>
+      )}
+
+      {roleFailed && connected && (
+        <p role="alert" className="flex flex-wrap items-center gap-3 px-5 text-base text-kumo-danger">
+          Couldn’t check whether you are a super admin, so no transfer can be asked for here until that loads.
+          <Button
+            variant="ghost"
+            onClick={() => {
+              refocus.current = listing.current
+              if (!notice?.blocked()) reload()
+            }}
+          >
+            Try again
+          </Button>
         </p>
       )}
 
@@ -635,7 +655,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
           }))}
           ineligible={listed ? ineligibleOf(asking, requests, moved, rowOf) : ineligibleOf(asking, requests, moved, () => undefined)}
           // Not known either while one the listing leaves out is being asked for by id.
-          hold={!connected || !roleKnown || !requestsReady || !listed || asking.some((workspace) => rowOf(workspace) === undefined) ? 'unknown' : changed ? 'changed' : undefined}
+          hold={!connected || !roleKnown || !requestsReady || !listed || asking.some((workspace) => rowOf(workspace) === undefined) ? 'unknown' : changed || undefined}
           // Offered once a read has failed, not while one is on its way.
           onRetry={connected && (requestsFailed !== undefined || failed !== undefined || lookupFailed || roleFailed) ? () => { if (!notice?.blocked()) setLoads((count) => count + 1) } : undefined}
           superAdmin={superAdmin}

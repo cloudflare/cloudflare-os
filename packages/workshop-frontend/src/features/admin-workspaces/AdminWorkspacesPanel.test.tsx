@@ -1170,6 +1170,81 @@ describe('AdminWorkspacesPanel', () => {
     expect(buttons('Transfer Launch tracker')).toHaveLength(1)
   })
 
+  it('says so when whether the admin is a super admin cannot be read, and offers transfers on a retry', async () => {
+    const admin = fakeAdmin([LAUNCH])
+    admin.getSettings.mockRejectedValueOnce(new Error('unreachable'))
+    await act(async () => {
+      root.render(<Held admin={admin as unknown as RpcStub<AdminApi>} userId="bob@example.test" superAdmin />)
+    })
+    expect(container.textContent).toContain('Couldn’t check whether you are a super admin')
+    expect(buttons('Transfer Launch tracker')).toEqual([])
+    expect(button('Transfer ownership').disabled).toBe(true)
+
+    await click(button('Try again'))
+    expect(container.textContent).not.toContain('Couldn’t check whether you are a super admin')
+    expect(buttons('Transfer Launch tracker')).toHaveLength(1)
+    expect(button('Transfer ownership').disabled).toBe(false)
+  })
+
+  it('says so when who owns the workspaces cannot be checked as it is asked for, and checks again on asking again', async () => {
+    const admin = fakeAdmin([LAUNCH])
+    await render(admin)
+    await click(button('Transfer Launch tracker'))
+    admin.listWorkspaces.mockRejectedValueOnce(new Error('unreachable'))
+    await ask('alice@example.test')
+
+    expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
+    const dialog = document.body.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain('Couldn’t check who owns these workspaces now')
+    expect(dialog?.textContent).not.toContain('What is waiting on these workspaces changed')
+    // What was written is kept, and asked for as it stands.
+    await click(button('Transfer'))
+    expect(admin.requestOwnershipTransfer).toHaveBeenCalledExactlyOnceWith(LAUNCH.id, 'alice@example.test', true, 'Its owner moved teams', OWNER.id)
+  })
+
+  it('sends nothing where an approval replaced who a workspace is held for while its owner was checked', async () => {
+    const heldFor = (newOwner: string) => transferRequest({
+      id: `held-${newOwner}`, state: 'approved', transfer: { newOwner, keepPreviousOwner: true, completed: false },
+    })
+    const admin = fakeAdmin([LAUNCH], [heldFor('alice@example.test')])
+    await render(admin)
+    await click(button('Transfer Launch tracker'))
+    // Approved elsewhere as the directory is asked who owns it, which it answers as before.
+    admin.listWorkspaces.mockImplementation(async () => {
+      admin.listContentAccessRequests.mockResolvedValue([heldFor('dave@example.test')])
+      return { workspaces: [LAUNCH] }
+    })
+    await ask('bob@example.test')
+
+    expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
+    const dialog = document.body.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain('What is waiting on these workspaces changed')
+    expect(dialog?.textContent).toContain('dave@example.test')
+  })
+
+  it('leaves a workspace found under another owner out of a list narrowed to the owner it left', async () => {
+    const admin = fakeAdmin([LAUNCH, STANDUP])
+    await render(admin)
+    await type(field('Owner'), OWNER.id)
+    await click(button('Search'))
+    await click(checkbox('Select every workspace shown'))
+    await click(button('Transfer 2 selected'))
+    const moved = workspace(STANDUP.id, STANDUP.title, { owner: { id: 'erin@example.test', name: 'Erin' } })
+    admin.listWorkspaces.mockImplementation(async (query) => query?.query !== STANDUP.id
+      ? { workspaces: [LAUNCH, STANDUP] }
+      : { workspaces: query.owner === undefined ? [moved] : [] })
+    await ask('bob@example.test')
+    expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
+
+    await click(button('Cancel'))
+    expect(container.textContent).not.toContain('Standup notes')
+    // Only the one still its owner's is selected, and is all there is to select.
+    expect(button('Transfer 1 selected')).toBeDefined()
+    await click(checkbox('Select every workspace shown'))
+    await click(checkbox('Select every workspace shown'))
+    expect(button('Transfer 1 selected')).toBeDefined()
+  })
+
   it('asks the capability whether the admin is a super admin as the tab opens, whatever the page last read', async () => {
     // The page's reading says not; the connection the tab opens on says they are.
     const admin = fakeAdmin([LAUNCH])

@@ -12,6 +12,8 @@ export type TransferHold =
   | 'unknown'
   /** It was found changed as this was last asked for, which was not carried out. */
   | 'changed'
+  /** Who owns the workspaces now could not be read as this was last asked for, which was not carried out: asking again reads it again. */
+  | 'unchecked'
 
 export type TransferDialogProps = {
   /** The workspaces to transfer. Not empty. */
@@ -185,6 +187,11 @@ export const TransferDialog = ({ workspaces, heldFor, ineligible, hold, onRetry,
           {!pending && hold === 'changed' && ineligible.size === 0 && (
             <p role="alert" className="text-sm text-kumo-danger">
               What is waiting on these workspaces changed since this opened, so nothing was asked for. Check the list above, then ask again.
+            </p>
+          )}
+          {!pending && hold === 'unchecked' && ineligible.size === 0 && (
+            <p role="alert" className="text-sm text-kumo-danger">
+              Couldn’t check who owns these workspaces now, so nothing was asked for. What you wrote is kept: ask again to check once more.
             </p>
           )}
           {!pending && hold === 'unknown' && (
