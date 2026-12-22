@@ -92,17 +92,18 @@ export const ContentAccess = ({ admin, workspaceId, title, reason, grant, report
     }
   }
 
-  // A grant on record, the report's included, lets nobody read while the deployment's level is below Content.
-  const off = contentLevel === false
+  // A grant on record, the report's included, lets nobody read while the deployment's level is
+  // below Content, so what one lets admins do is said only once the level is known to be that.
   const granted = grant !== undefined || reportGrantUntil !== undefined
-  const readable = granted && !off
+  const readable = granted && contentLevel === true
   const offered = !granted && asked === undefined && contentLevel === true
+  const but = contentLevel === false ? ', but reading a workspace’s content is turned off on this deployment' : ''
   const standing = grant
-    ? off
-      ? `${grantGiver(grant)}, until ${TIME.format(grant.expiresAt)}, but reading a workspace’s content is turned off on this deployment.`
-      : `A grant lets admins read them until ${TIME.format(grant.expiresAt)}. ${grantGiver(grant)}. Each chat read is recorded.`
+    ? readable
+      ? `A grant lets admins read them until ${TIME.format(grant.expiresAt)}. ${grantGiver(grant)}. Each chat read is recorded.`
+      : `${grantGiver(grant)}, until ${TIME.format(grant.expiresAt)}${but}.`
     : reportGrantUntil
-      ? `Its owner gave admins access with the feedback report this was opened from, until ${TIME.format(reportGrantUntil)}${off ? ', but reading a workspace’s content is turned off on this deployment' : '. Each chat read is recorded'}.`
+      ? `Its owner gave admins access with the feedback report this was opened from, until ${TIME.format(reportGrantUntil)}${readable ? '. Each chat read is recorded' : but}.`
     : asked ?? (contentLevel === true
       ? `${superAdmin ? 'As a super admin, you' : 'A super admin'} can let admins read them for ${GRANT_HOURS} hours.`
       : contentLevel === false ? 'Reading a workspace’s content is turned off on this deployment.' : '')

@@ -6,9 +6,10 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type {
-  AdminAccessGrant, AdminContentRequest, AdminGatekeeperInfo, AdminObserver, AdminSettingsView, AdminWorkspaceAccess, AdminWorkspaceDescription,
-  AiChatHistoryPage, AiChatMessage, AiChatMetadata,
+import {
+  ADMIN_ACCESS_ERROR_CODES, createAdminAccessError,
+  type AdminAccessGrant, type AdminContentRequest, type AdminGatekeeperInfo, type AdminObserver, type AdminSettingsView, type AdminWorkspaceAccess,
+  type AdminWorkspaceDescription, type AiChatHistoryPage, type AiChatMessage, type AiChatMetadata,
 } from '@gadgets/workshop-shared/api'
 import type { AdminCapability } from '../AdminContext'
 import { WorkspaceInspection } from './WorkspaceInspection'
@@ -33,9 +34,9 @@ const TOMAS = { type: 'user', id: 'tomas@example.test', name: 'Tomás Rivera' } 
 
 // The deployment's settings at a level, as a backend with the audit log sends them, for a
 // super admin or not where it says which.
-const settingsAt = (effective: AdminWorkspaceAccess, superAdmin?: boolean) => ({
+const settingsAt = (effective: AdminWorkspaceAccess, superAdmin?: boolean, adminWorkspaceWrites = false) => ({
   adminWorkspaceAccess: { effective, chosen: effective, max: 'content' }, adminAuditRetentionDays: { effective: 365, chosen: 365, min: 90 },
-  adminWorkspaceWrites: false, resourceVendors: [{ vendorId: 'google', displayName: 'Google' }], ...(superAdmin !== undefined && { superAdmin }),
+  adminWorkspaceWrites, resourceVendors: [{ vendorId: 'google', displayName: 'Google' }], ...(superAdmin !== undefined && { superAdmin }),
 }) as unknown as AdminSettingsView
 
 const grant = (id: string, source: AdminAccessGrant['source'], hoursLeft: number): AdminAccessGrant => ({
@@ -47,9 +48,13 @@ const said = (sequence: number, message: string) => ({ chatId: 4, sequence, time
 
 // A deployment with one workspace, whose view answers what the page asks of it. What each test
 // changes of it is given, and the rest is as a workspace with nothing shared and no grant.
-const fakeAdmin = ({ grants = [], observers = [], connections = async () => [], getChat = async () => ({ messages: [] }), approves }: {
+const chatOf = (id: number, title: string, more: Partial<AiChatMetadata> = {}) =>
+  ({ id, title, started: new Date(), lastActive: new Date(), mode: 'review', ...more }) as unknown as AiChatMetadata
+
+const fakeAdmin = ({ grants = [], observers = async () => [], connections = async () => [], chats = async () => [chatOf(4, 'Chart from the Q3 sheet')], getChat = async () => ({ messages: [] }), approves }: {
   grants?: AdminAccessGrant[]
-  observers?: AdminObserver[]
+  observers?: () => Promise<AdminObserver[]>
+  chats?: () => Promise<AiChatMetadata[]>
   connections?: () => Promise<AdminGatekeeperInfo[]>
   getChat?: (chatId: number, beforeSequence?: number) => Promise<AiChatHistoryPage>
   /** The grant a request for content is approved with as it is made, as a super admin's own is. */
@@ -67,15 +72,17 @@ const fakeAdmin = ({ grants = [], observers = [], connections = async () => [], 
       expiresAt: new Date(Date.now() + HOUR),
     }) as unknown as AdminWorkspaceDescription,
     getDiagnostics: () => new Promise<never>(() => {}),
-    listChats: async () => [{ id: 4, title: 'Chart from the Q3 sheet', started: new Date(), lastActive: new Date(), mode: 'review' }] as unknown as AiChatMetadata[],
+    listChats: chats,
     listGatekeepers: connections,
-    listObservers: async () => observers,
+    listObservers: observers,
     getChat: read,
     onRpcBroken: () => {},
     [Symbol.dispose]: () => {},
   }
+  // A view of its own for each open, as the deployment gives one.
+  const inspectWorkspace = vi.fn<() => object>(() => ({ ...view }))
   const admin = {
-    inspectWorkspace: () => view,
+    inspectWorkspace,
     endWorkspaceGrant,
     requestContentAccess: async (workspaceId: string, reason: string): Promise<AdminContentRequest> => {
       if (approves) listed = [...listed, approves]
@@ -86,7 +93,7 @@ const fakeAdmin = ({ grants = [], observers = [], connections = async () => [], 
       }
     },
   } as unknown as AdminCapability
-  return { admin, endWorkspaceGrant, getChat: read }
+  return { admin, endWorkspaceGrant, getChat: read, inspectWorkspace }
 }
 
 // Shown at Content unless another level's settings are given, or none (null), as before they are read.
@@ -122,11 +129,22 @@ it('ends the grant the admins approved while one from the workspace’s side out
   expect(named('button', 'End now')).toBeUndefined()
 })
 
-it('offers to end the admins’ grant as the only one, in the words for stopping every read', async () => {
+it('says ending the admins’ grant leaves the owner’s to read under, though theirs is the one that lasts longer', async () => {
+  const { admin } = fakeAdmin({ grants: [grant('owner-1', 'owner', 5), grant('admins-1', 'admins', 40)] })
+  await show(admin)
+  await click('button', 'End admins’ grant')
+  await vi.waitFor(() => expect(document.body.textContent).toContain('The grant the admins approved ends now, for every admin.'))
+  expect(document.body.textContent).toContain('Admins can still read its content until')
+  expect(document.body.textContent).not.toContain('Stop admins reading')
+})
+
+it('ends the admins’ grant as theirs where no other is known, without saying every read stops', async () => {
   const { admin } = fakeAdmin({ grants: [grant('admins-1', 'admins', 5)] })
   await show(admin)
-  await click('button', 'End now')
-  await vi.waitFor(() => expect(document.body.textContent).toContain('The grant ends now, for every admin.'))
+  await click('button', 'End admins’ grant')
+  await vi.waitFor(() => expect(document.body.textContent).toContain('The grant the admins approved ends now, for every admin.'))
+  expect(document.body.textContent).not.toContain('can still read')
+  expect(document.body.textContent).not.toContain('Stop admins reading')
 })
 
 it('says a live grant lets admins read content while the deployment is at Content', async () => {
@@ -157,6 +175,11 @@ it('says the grant without saying what it lets admins do until the level is know
   expect(container.textContent).toContain('Given by Rita Reporter, until')
   expect(container.textContent).not.toContain('Content until')
   expect(container.textContent).not.toContain('turned off')
+  // Nor is a chat offered to read before it is known that one can be.
+  await click('tab', 'Chats')
+  await vi.waitFor(() => expect(container.textContent).toContain('Chart from the Q3 sheet'))
+  expect(named('button', 'Read')).toBeUndefined()
+  expect(container.textContent).not.toContain('A grant lets admins read them')
 })
 
 it('tells a super admin that asking gives every admin access at once, and anyone else that a super admin decides', async () => {
@@ -204,7 +227,7 @@ it('leaves a request that waits for a decision with nothing to read', async () =
 it('names a refusing connection by its service and id until the connections are read, and reads them again when asked', async () => {
   let fails = true
   const { admin } = fakeAdmin({
-    observers: [{ profile: TOMAS, accountChoices: [], lastRefusal: { at: new Date(), connections: [{ gatekeeperId: 4, vendorId: 'google', cause: 'requirements_denied' }] } }],
+    observers: async () => [{ profile: TOMAS, accountChoices: [], lastRefusal: { at: new Date(), connections: [{ gatekeeperId: 4, vendorId: 'google', cause: 'requirements_denied' }] } }],
     connections: async () => {
       if (fails) throw new Error('The workspace did not answer.')
       return [{ id: 4, vendorId: 'google', resourceTitle: 'RCA drafts' }] as unknown as AdminGatekeeperInfo[]
@@ -241,4 +264,63 @@ it('pages a chat back from where its context was compacted', async () => {
   expect(getChat).toHaveBeenLastCalledWith(4, 3)
   // The page before reaches the chat's start, so there is no way further back.
   expect(named('button', 'Earlier messages')).toBeUndefined()
+})
+
+it('leaves the chat being read as it is when an earlier page of the one read before fails', async () => {
+  // The first chat's earlier page fails only once the test says so.
+  let fail!: (error: Error) => void
+  const { admin } = fakeAdmin({
+    grants: [grant('owner-1', 'owner', 40)],
+    chats: async () => [chatOf(4, 'Chart from the Q3 sheet'), chatOf(5, 'Weekly summary')],
+    getChat: (chatId, beforeSequence) => chatId === 5
+      ? Promise.resolve({ messages: [said(1, 'Summarize the week.')] })
+      : beforeSequence === undefined
+        ? Promise.resolve({ messages: [said(3, 'Can it follow the data wherever it starts?')], compacted: { to: 3, summary: 'Rita connected the Q3 sheet.' } })
+        : new Promise((_resolve, reject) => { fail = reject }),
+  })
+  await show(admin)
+  await click('tab', 'Chats')
+  const read = (index: number) => [...container.querySelectorAll('button')].filter((button) => ['Read', 'Reading'].includes(button.textContent?.trim() ?? ''))[index]
+  await vi.waitFor(() => expect(read(1)).toBeDefined())
+  await act(async () => read(0)!.click())
+  await click('button', 'Earlier messages')
+
+  // On to the other chat while the first one's earlier page is still on its way.
+  await act(async () => read(1)!.click())
+  await vi.waitFor(() => expect(container.textContent).toContain('Summarize the week.'))
+  await act(async () => fail(new Error('The workspace did not answer.')))
+  expect(container.textContent).toContain('Summarize the week.')
+  expect(container.textContent).not.toContain('The workspace did not answer.')
+})
+
+it('lists the chats again when asked, so that a turn started since can be stopped', async () => {
+  let working = false
+  const { admin } = fakeAdmin({ chats: async () => [chatOf(4, 'Chart from the Q3 sheet', working ? { activeAgent: RITA } : {})] })
+  await show(admin, settingsAt('content', undefined, true))
+  await click('tab', 'Chats')
+  await vi.waitFor(() => expect(container.textContent).toContain('Chart from the Q3 sheet'))
+  expect(named('button', 'Stop agent')).toBeUndefined()
+
+  working = true
+  await click('button', 'Refresh')
+  await vi.waitFor(() => expect(named('button', 'Stop agent')).toBeDefined())
+})
+
+it('opens the view again from Sharing where it has run out, rather than asking the one that ended', async () => {
+  let expired = true
+  const { admin, inspectWorkspace } = fakeAdmin({
+    observers: async () => {
+      if (expired) throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.viewExpired)
+      return [{ profile: TOMAS, accountChoices: [{ gatekeeperId: 4, accountId: 3, vendorId: 'google' }] }]
+    },
+  })
+  await show(admin)
+  await click('tab', 'Sharing')
+  await vi.waitFor(() => expect(container.textContent).toContain('This view has run out. Open it again to go on.'))
+  expect(named('button', 'Try again')).toBeUndefined()
+
+  expired = false
+  await click('button', 'Open again')
+  await vi.waitFor(() => expect(inspectWorkspace).toHaveBeenCalledTimes(2))
+  await vi.waitFor(() => expect(container.textContent).toContain('Got in when they last opened it.'))
 })

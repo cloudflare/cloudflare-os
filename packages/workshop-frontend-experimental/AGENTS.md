@@ -1577,13 +1577,20 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   content (`WorkspaceContent`), as a plain transcript (`chatTranscriptText.ts`, plain and
   tested: what was written, with what else a message held counted and not shown), paged back
   from where its context was compacted (`compacted.to`, which is how
-  `AdminWorkspaceView.getChat()` pages, never `nextBeforeSequence`). A grant the admins approved
-  is ended from the summary, whether or not one from the workspace's side outlasts it, and a
-  request approved as it is made has the description read again for the grant it gave. Who a
+  `AdminWorkspaceView.getChat()` pages, never `nextBeforeSequence`); an earlier page belongs to
+  the read and the view it was asked after, so one that answers or fails after another chat is
+  being read changes nothing. The chats are listed again when asked (Refresh, one more record in
+  the audit log), which is how a turn that started since shows, to be stopped. A grant the admins
+  approved is ended from the summary, whether or not one from the workspace's side outlasts it:
+  it is said as ending theirs, never as stopping every read, with how long another grant goes on
+  letting admins read where one is known. A request approved as it is made has the description
+  read again for the grant it gave. Who a
   workspace is shared with says how each stands with its connections (`sharingStanding.ts`,
   plain and tested, from `listObservers()`): refused when they last tried to open it, by which
   connection and why, or got in. A connection is said to be since removed only once the
-  connections are read: until then it is named by its service and id. Where the deployment lets
+  connections are read: until then it is named by its service and id. A read of the sharing
+  that the deployment refuses, as of a view that has run out, opens the view again, as
+  `ViewAnswer` does. Where the deployment lets
   admins change a workspace (`AdminSettingsView.adminWorkspaceWrites`), an agent's turn is
   stopped from its chat and the workspace restarted from its summary (`ReasonedAction`, which
   asks why first, as each is recorded with a reason). Across a reconnect the part keeps what was

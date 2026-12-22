@@ -1,6 +1,7 @@
 import { Fragment, useState, type ReactNode } from 'react'
 import type { AdminGatekeeperInfo, AdminSettingsView, AdminWorkspaceDescription, AiChatMetadata } from '@gadgets/workshop-shared/api'
 import { cn } from '@cloudflare/kumo/utils'
+import { RefreshCwIcon } from '@/components/icons'
 import { Button, LinkButton, ListGroup, MemberListItem, SettingRow, SettingsCard, Tabs, Tag, formatActivity, type TabsTab } from '@gadgets/ui'
 import { useNow } from '@/hooks/useNow'
 import type { AdminCapability } from '../AdminContext'
@@ -15,7 +16,7 @@ import { ReasonedAction } from './ReasonedAction'
 import { sharingStanding, type SharingStanding } from './sharingStanding'
 import { useActivityPages } from './useActivityPages'
 import { useInspection } from './useInspection'
-import { useViewRead } from './useViewRead'
+import { useViewRead, type ViewRead } from './useViewRead'
 import { ViewAnswer } from './ViewAnswer'
 import { ViewEnded } from './ViewEnded'
 import { WorkspaceActivity } from './WorkspaceActivity'
@@ -89,6 +90,16 @@ const Standing = ({ standing }: { standing: SharingStanding }) => {
     </div>
   )
 }
+
+// Why something more of the sharing could not be read, under what it leaves unsaid, with the way
+// on that any read of a view has (`ViewAnswer`): the view opened again where it was refused, as
+// one that has run out is, and the same read tried again otherwise.
+const Unread = ({ what, read, onReopen }: { what: string; read: ViewRead<unknown>; onReopen: () => void }) => read.failure === undefined ? null : (
+  <p role="alert" className="flex flex-wrap items-center gap-3 px-5 text-sm text-kumo-subtle">
+    {what}: {read.failure.message}
+    <Button variant="ghost" onClick={read.failure.refused ? onReopen : read.retry}>{read.failure.refused ? 'Open again' : 'Try again'}</Button>
+  </p>
+)
 
 const ConnectionRow = ({ connection, vendors }: { connection: AdminGatekeeperInfo; vendors: AdminSettingsView['resourceVendors'] | undefined }) => (
   <li className={ROW}>
@@ -172,9 +183,12 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                   {(workspace) => {
                     const grant = grantOf(workspace)
                     // The one the admins approved is theirs to end. One from the workspace's side
-                    // is its owner's, and may go on letting admins read once theirs has ended.
+                    // is its owner's, and goes on letting admins read once theirs has ended, as the
+                    // one given with the report it was opened from does: whichever lasts longer.
                     const approved = liveGrant(workspace.grants, now, 'admins')
                     const outlasting = grant && approved && grant.id !== approved.id ? grant : undefined
+                    const remains = [liveGrant(workspace.grants, now, 'owner')?.expiresAt, reportGrant?.expiresAt]
+                      .reduce<Date | undefined>((latest, until) => (until && (!latest || until > latest) ? until : latest), undefined)
                     return (
                       <SettingsCard>
                         <SettingRow title="Owner" description={<span className="font-mono break-all">{workspace.owner.id}</span>}>
@@ -198,11 +212,10 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                           <Tag>{(grant ?? reportGrant) && contentLevel === true ? `Content until ${TIME.format((grant ?? reportGrant)!.expiresAt)}` : 'Metadata'}</Tag>
                           {approved && (
                             <ReasonedAction
-                              label={outlasting ? 'End admins’ grant' : 'End now'}
-                              title={outlasting ? `End the grant admins approved for ${workspace.title || 'this workspace'}?` : `Stop admins reading ${workspace.title || 'this workspace'}’s content?`}
-                              description={outlasting
-                                ? `The grant the admins approved ends now. Admins can still read its content until ${TIME.format(outlasting.expiresAt)}, under the one from the workspace’s side. It is recorded in the audit log with your reason.`
-                                : 'The grant ends now, for every admin. It is recorded in the audit log with your reason.'}
+                              // Said as ending theirs, never as stopping every read: another grant may go on.
+                              label="End admins’ grant"
+                              title={`End the grant admins approved for ${workspace.title || 'this workspace'}?`}
+                              description={`The grant the admins approved ends now, for every admin.${remains ? ` Admins can still read its content until ${TIME.format(remains)}, under the one from the workspace’s side.` : ''} It is recorded in the audit log with your reason.`}
                               initialReason={reason}
                               confirmLabel="End grant"
                               pendingLabel="Ending…"
@@ -244,6 +257,13 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                 )}
               </Tabs.Panel>
               <Tabs.Panel value="chats" className="-mx-1 flex flex-col gap-3">
+                {chats.answer && (
+                  // A turn that started or ended since the chats were listed shows once they are
+                  // listed again, which is asked for, as it is one more record in the audit log.
+                  <div className="flex justify-end px-3">
+                    <Button variant="ghost" icon={RefreshCwIcon} disabled={chats.busy} onClick={chats.retry}>{chats.busy ? 'Refreshing…' : 'Refresh'}</Button>
+                  </div>
+                )}
                 <ViewAnswer read={chats} what="the chats" onReopen={reopen}>
                   {(listed) => listed.length === 0
                     ? <p className="px-5 text-base text-kumo-subtle">This workspace has no chats.</p>
@@ -255,8 +275,8 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                                 key={chat.id}
                                 chat={chat}
                                 reading={reading === chat.id}
-                                // Under a grant, while the deployment lets admins read content at all.
-                                onRead={description.answer && (grantOf(description.answer) ?? reportGrant) && !off ? () => setReading((current) => (current === chat.id ? undefined : chat.id)) : undefined}
+                                // Under a grant, once the deployment is known to let admins read content at all.
+                                onRead={description.answer && (grantOf(description.answer) ?? reportGrant) && contentLevel === true ? () => setReading((current) => (current === chat.id ? undefined : chat.id)) : undefined}
                                 stop={chat.activeAgent && settings?.adminWorkspaceWrites === true && (
                                   <ReasonedAction
                                     label="Stop agent"
@@ -332,19 +352,9 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                           </Fragment>
                         ))}
                       </ListGroup>
-                      {observers.failure && (
-                        <p role="alert" className="flex flex-wrap items-center gap-3 px-5 text-sm text-kumo-subtle">
-                          Couldn’t read how each of them stands with its connections: {observers.failure.message}
-                          <Button variant="ghost" onClick={observers.retry}>Try again</Button>
-                        </p>
-                      )}
+                      <Unread what="Couldn’t read how each of them stands with its connections" read={observers} onReopen={reopen} />
                       {/* What names the connections a refusal counts, which are told by their ids until it is read. */}
-                      {observers.answer && connections.failure && (
-                        <p role="alert" className="flex flex-wrap items-center gap-3 px-5 text-sm text-kumo-subtle">
-                          Couldn’t read what its connections are called: {connections.failure.message}
-                          <Button variant="ghost" onClick={connections.retry}>Try again</Button>
-                        </p>
-                      )}
+                      {observers.answer && <Unread what="Couldn’t read what its connections are called" read={connections} onReopen={reopen} />}
                       <p className="px-5 text-sm text-kumo-subtle">
                         {workspace.ownerInvitesOnly ? 'Only its owner can invite people to it.' : 'Its owner and anyone who can edit it can invite people to it.'}
                         {' '}A refusal is what a connection found when that person last tried, which may have changed since.

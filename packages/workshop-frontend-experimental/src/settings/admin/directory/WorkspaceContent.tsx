@@ -6,7 +6,7 @@ import type { AdminCapability } from '../AdminContext'
 import { ChatTranscript } from './ChatTranscript'
 import { earlierPageFrom } from './chatTranscriptText'
 import { viewFailureOf, type ViewFailure } from './directoryText'
-import { useInspection } from './useInspection'
+import { useInspection, type WorkspaceView } from './useInspection'
 
 // What has been read of one chat: its messages, oldest first, and where the page before them starts.
 type Read = { chatId: number; messages: AiChatMessage[]; before?: number }
@@ -46,7 +46,10 @@ export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, 
   const { view, ended, reopen } = useInspection(admin, openForContent, workspaceId, reason, paused)
   const [read, setRead] = useState<Read>()
   const [failure, setFailure] = useState<ViewFailure>()
-  const [earlier, setEarlier] = useState(false)
+  // Where reading the page before stands, for the read and the view it was asked after: one
+  // asked of another chat, of an earlier read of this one or of a view since replaced is not
+  // this read's to wait for, to show the failure of or to add to.
+  const [older, setOlder] = useState<{ after: Read; view: WorkspaceView; failure?: ViewFailure }>()
   // Each asking for the latest page again is one of these.
   const [attempts, setAttempts] = useState(0)
 
@@ -70,20 +73,22 @@ export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, 
   // What was read of another chat is not shown as this one's.
   const shown = read?.chatId === chat.id ? read : undefined
 
+  const asked = shown !== undefined && older?.after === shown && older.view === view ? older : undefined
+  const earlier = asked !== undefined && asked.failure === undefined
+
   const readEarlier = async () => {
     if (!view || !shown || shown.before === undefined || earlier || notice?.blocked()) return
-    setEarlier(true)
+    const after = shown
+    setOlder({ after, view })
     try {
-      const page = await view.getChat(chat.id, shown.before)
-      setRead((held) => held?.chatId === chat.id ? { chatId: chat.id, messages: [...page.messages, ...held.messages], before: earlierPageFrom(page) } : held)
+      const page = await view.getChat(after.chatId, after.before)
+      setRead((held) => held === after ? { chatId: after.chatId, messages: [...page.messages, ...after.messages], before: earlierPageFrom(page) } : held)
     } catch (error) {
-      setFailure(viewFailureOf(error))
-    } finally {
-      setEarlier(false)
+      setOlder((current) => current?.after === after && current.view === view ? { after, view, failure: viewFailureOf(error) } : current)
     }
   }
 
-  const problem = ended ?? failure
+  const problem = ended ?? failure ?? asked?.failure
   return (
     <SettingsCard>
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-kumo-line py-3">
