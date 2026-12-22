@@ -772,49 +772,55 @@ describe("a workspace that is deleted", () => {
       description: { title: "Save", description: "Save a page", implementsRevert: true,
         actionKind: { tag: "edit", label: "Edits" }, autoApprovable: true },
     });
+    // What a session subscribed to the workspace's actions is told of them.
     let told: string[] = [];
-    ws.impl.storage.actions.subscribe({
-      add: () => {}, remove: () => {},
-      update: (_old: unknown, record: { state: string }) => ws.impl.effect(() => { told.push(record.state); }),
-    });
-    let resumed = vi.spyOn(ws.impl, "resumeAgentAfterDecision").mockImplementation(() => {});
-    let traced = vi.spyOn(ws.impl, "traceAgentActionApproval").mockImplementation(() => {});
-    let ended = vi.spyOn(ws.impl.sessionWatchers, "end");
-    let sharing = await ws.impl.getSharingManager();
-    // Read in the handoff's transaction, after the sharing graph has taken its new root.
-    let failing = vi.spyOn(sharing, "listCollaborators").mockImplementation(() => {
-      throw new Error("The write failed.");
-    });
+    await asOwner(ws, async client => {
+      using onAction = new NativeRpcStub({
+        ready: async () => {}, onRpcBroken: () => {},
+        entry: async (entry: { state: string }) => { told.push(entry.state); },
+      } as any);
+      using _subscription = await client.subscribeToActions(onAction as any);
+      let resumed = vi.spyOn(ws.impl, "resumeAgentAfterDecision").mockImplementation(() => {});
+      let traced = vi.spyOn(ws.impl, "traceAgentActionApproval").mockImplementation(() => {});
+      let ended = vi.spyOn(ws.impl.sessionWatchers, "end");
+      let sharing = await ws.impl.getSharingManager();
+      // Read in the handoff's transaction, after the sharing graph has taken its new root.
+      let failing = vi.spyOn(sharing, "listCollaborators").mockImplementation(() => {
+        throw new Error("The write failed.");
+      });
 
-    await expect(ws.impl.completeTransfer(BOB.id)).rejects.toThrow("The write failed.");
-    expect(ws.impl.storage.ownerId.get()).toBe(OWNER_USER_ID);
-    expect(ws.impl.storage.pendingTransfer.get()).not.toBeNull();
-    expect(sharing.getEffectiveAccess(OWNER.id)).toStrictEqual({ role: "build" });
-    expect(sharing.getEffectiveAccess(BOB.id)).toBeUndefined();
-    // The connection is the owner's still, with nothing of it torn down.
-    expect(ws.impl.storage.gatekeepers.get(7)).toBeDefined();
-    expect(ended).not.toHaveBeenCalledWith("gatekeeper:7");
-    // Its request waits still, and nobody was told otherwise.
-    expect(ws.impl.storage.actions.get(0).state).toBe("pending");
-    expect(told).toStrictEqual([]);
-    expect(resumed).not.toHaveBeenCalled();
-    expect(traced).not.toHaveBeenCalled();
+      await expect(ws.impl.completeTransfer(BOB.id)).rejects.toThrow("The write failed.");
+      expect(ws.impl.storage.ownerId.get()).toBe(OWNER_USER_ID);
+      expect(ws.impl.storage.pendingTransfer.get()).not.toBeNull();
+      expect(sharing.getEffectiveAccess(OWNER.id)).toStrictEqual({ role: "build" });
+      expect(sharing.getEffectiveAccess(BOB.id)).toBeUndefined();
+      // The connection is the owner's still, with nothing of it torn down.
+      expect(ws.impl.storage.gatekeepers.get(7)).toBeDefined();
+      expect(ended).not.toHaveBeenCalledWith("gatekeeper:7");
+      // Its request waits still, and nobody was told otherwise.
+      expect(ws.impl.storage.actions.get(0).state).toBe("pending");
+      await scheduler.wait(50);
+      expect(told).toStrictEqual([]);
+      expect(resumed).not.toHaveBeenCalled();
+      expect(traced).not.toHaveBeenCalled();
 
-    // Once the handoff is stored, it goes. Cleanup that fails then leaves the workspace its new
-    // owner's all the same.
-    failing.mockRestore();
-    ended.mockImplementationOnce(() => { throw new Error("The cleanup failed."); });
-    expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
-    expect(ws.impl.storage.gatekeepers.get(7)).toBeUndefined();
-    expect(ended).toHaveBeenCalledWith("gatekeeper:7");
-    expect(ws.impl.ownerId).toBe(userIdOf(BOB.id));
-    expect(told).toStrictEqual(["rejected"]);
-    expect(resumed).toHaveBeenCalledWith(1, 0);
-    // Until the restart that follows, no connection is published: the sessions opened under the
-    // previous owner are still live.
-    await expect(ws.impl.addGatekeeperRecord({}, { type: "admin" }))
-        .rejects.toThrow("has just changed owner and is restarting");
-    expect([...ws.impl.storage.gatekeepers.list()]).toStrictEqual([]);
+      // Once the handoff is stored, it goes. Cleanup that fails then leaves the workspace its new
+      // owner's all the same.
+      failing.mockRestore();
+      ended.mockImplementationOnce(() => { throw new Error("The cleanup failed."); });
+      expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
+      expect(ws.impl.storage.gatekeepers.get(7)).toBeUndefined();
+      expect(ended).toHaveBeenCalledWith("gatekeeper:7");
+      expect(ws.impl.ownerId).toBe(userIdOf(BOB.id));
+      await scheduler.wait(50);
+      expect(told).toStrictEqual(["rejected"]);
+      expect(resumed).toHaveBeenCalledWith(1, 0);
+      // Until the restart that follows, no connection is published: the sessions opened under the
+      // previous owner are still live.
+      await expect(ws.impl.addGatekeeperRecord({}, { type: "admin" }))
+          .rejects.toThrow("has just changed owner and is restarting");
+      expect([...ws.impl.storage.gatekeepers.list()]).toStrictEqual([]);
+    });
   }));
 
   it("publishes no connection that was being described as the workspace changed hands",
@@ -885,6 +891,56 @@ describe("a workspace that is deleted", () => {
 
     expect(getAdminGrantErrorCode(refusal)).toBe(ADMIN_GRANT_ERROR_CODES.requestNotPending);
     expect(ws.impl.storage.pendingTransfer.get()).toStrictEqual(later);
+  }));
+
+  it("answers an approval as completed only where its own transfer was carried out",
+      () => withWorkspace(async ws => {
+    setEnv(ws, { ADMINS: ["ada", "grace"], SUPER_ADMINS: ["ada"], ADMIN_WORKSPACE_WRITES: "on" });
+    let carol = { type: "user", id: "carol@example.test", name: "Carol" };
+    let users = ws.impl.users;
+    ws.impl.users = {
+      idFromName: (name: string) => users.idFromName(name),
+      get: () => ({ whoami: async () => OWNER, whoamiIfExists: async () => carol }),
+    };
+    vi.spyOn(ws.impl, "ownerUserDo").mockReturnValue({ whoami: async () => OWNER });
+    // While this one's new owner is verified, a later approval for them on other terms replaces
+    // it and is the one carried out.
+    vi.spyOn(ws.impl, "authorizeCollaborator").mockImplementation(async () => {
+      ws.impl.storage.pendingTransfer.put(null);
+      ws.impl.ownerId = userIdOf(carol.id);
+      ws.impl.completedTransferId = "the later approval";
+      return { role: "build" };
+    });
+    let refusal = await ws.instance.transferOwnership({
+      requestId: crypto.randomUUID(), requestedBy: "grace", reason: "Its owner moved teams",
+      workspaceOwner: OWNER.id, admin: "ada", sessionId: "s1", via: "api",
+      transfer: { newOwner: carol.id, keepPreviousOwner: true },
+      approvedAt: new Date("2026-10-21T10:00:00Z"),
+    }).then(() => undefined, (err: unknown) => err);
+
+    expect(getAdminGrantErrorCode(refusal)).toBe(ADMIN_GRANT_ERROR_CODES.requestNotPending);
+  }));
+
+  it("holds nothing open for a feedback report store that does not answer", () => withWorkspace(async ws => {
+    vi.useFakeTimers();
+    try {
+      let noted = vi.fn(() => new Promise<void>(() => {}));
+      ws.impl.feedbackReports = { getByName: () => ({ noteGrant: noted }) };
+      // Nothing owed: nothing is waited for, not even a grant being linked.
+      ws.impl.grantLinks.add(new Promise<void>(() => {}));
+      await ws.impl.deliverGrantEnd();
+      ws.impl.grantLinks.clear();
+
+      let grant = grantOf({ reportId: "report-1", revokedAt: new Date() });
+      ws.impl.storage.owedGrantEnds.put({ id: grant.id, owner: OWNER.id, grant });
+      let pass = ws.impl.deliverGrantEnd().then(() => undefined, (err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await pass).toStrictEqual(new Error("Feedback report update timed out."));
+      // Owed still, for the next pass.
+      expect(ws.impl.storage.owedGrantEnds.get(grant.id)).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
   }));
 
   it("frees the workspace to change hands once its deletion has ended", () => withWorkspace(async ws => {
