@@ -266,6 +266,31 @@ describe("awaitingDecision on a chat's metadata", () => {
     expect(requests()).toBe(1);
   });
 
+  // A call held since a rollback is put in the chat without a turn being started for it (see
+  // #drainPendingAgentCalls in overseer.ts), which may be while a turn waits on a decision.
+  it("resumes a turn whose decision is made after held calls were put under its request", async () => {
+    const requests = inference(), bodies = modelRequestBodies(), s = await scenario("action");
+    await s.visit(impl => {
+      fakeGatekeeper(impl);
+      const sequence = impl.nextChatSequence(CHAT);
+      impl.storage.agentCallbackArgs.put({chatId: CHAT, sequence, args: []});
+      impl.storage.chats.put({chatId: CHAT, sequence, timestamp: impl.getChatTimestamp(),
+        author: USER, type: "agentCallback", methodName: "sendInvoice", argsSummary: "",
+        bindingName: "sendInvoice_ARGS", held: true});
+      impl.postAgentErrorMessage(CHAT, USER, "Held.", "workspace_restored");
+      expect(delivered(impl).awaitingDecision).toBe(true);
+    });
+    using client = await openClient(s);
+    await client.approveAction(7);
+    await s.visit(async impl => {
+      await impl.waitForAllAgentsToComplete();
+      expect(impl.storage.activeAgents.get(CHAT)).toBeUndefined();
+    });
+    expect(requests()).toBe(1);
+    expect(bodies[0]).toContain("have been approved and applied");
+    expect(bodies[0]).not.toContain("sendInvoice");
+  });
+
   it("is cleared when the action's connection is deleted, which rejects the action once", async () => {
     const s = await scenario("action");
     let analytics: {event_name: string}[] = [];

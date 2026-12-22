@@ -95,10 +95,11 @@ export function isTurnPrompt(message: AiChatMessage): boolean {
 
 /**
  * A message that ends the search back through a chat's log for decisions the current turn has
- * not consumed: a prompt, a callback, a nudge or a built-in /compact.
+ * not consumed: a prompt, a callback, a nudge or a built-in /compact. A callback held since a
+ * rollback is none: it starts no turn, so one that waits on a decision still does.
  */
 export function isDecisionBoundary(msg: AiChatMessage): boolean {
-  return msg.type === "agentCallback" || msg.type === "agentNudge" ||
+  return (msg.type === "agentCallback" && !msg.held) || msg.type === "agentNudge" ||
       (msg.type === "slashCommand" && msg.request.id.builtin === true &&
        msg.request.id.commandId === "compact") || isTurnPrompt(msg);
 }

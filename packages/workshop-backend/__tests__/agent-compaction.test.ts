@@ -3,7 +3,7 @@ import {type AiChatAuthorInfo, type AiChatMessage, type AiChatMessageBody}
   from "@gadgets/workshop-shared/api";
 import {
   buildCompactionState, buildSummaryPrompt, findCompactionBoundary, findProtectedFromSequence,
-  foldProposedChanges, getModelTokenLimits, isCompactionTurn,
+  foldProposedChanges, getModelTokenLimits, isCompactionTurn, isDecisionBoundary,
   shouldCompactChat, startsAgentTurn,
 } from "../src/agent-compaction";
 import {applyCodeChange, type CodeChange} from "@gadgets/workshop-shared/code-change";
@@ -218,10 +218,14 @@ describe("compaction trigger", () => {
     expect(startsAgentTurn(record(0, agent, {
       type: "agentCallback", methodName: "run", argsSummary: "", initiatorModelId: "m",
     }))).toBe(true);
-    // One held since a rollback is not given to the agent, so it produces none.
-    expect(startsAgentTurn(record(0, agent, {
+    // One held since a rollback is not given to the agent, so it produces none, and it ends
+    // no wait for a decision.
+    let held = record(0, agent, {
       type: "agentCallback", methodName: "run", argsSummary: "", held: true,
-    }))).toBe(false);
+    });
+    expect(startsAgentTurn(held)).toBe(false);
+    expect(isDecisionBoundary(held)).toBe(false);
+    expect(isDecisionBoundary({...held, held: undefined})).toBe(true);
     expect(startsAgentTurn(record(0, agent, {type: "agentNudge", text: "continue"}))).toBe(true);
     // A textless nudge (Stop, or a plain Retry) produces no model message, so the turn starts earlier.
     expect(startsAgentTurn(record(0, user, {type: "agentNudge"}))).toBe(false);

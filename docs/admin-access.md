@@ -953,7 +953,10 @@ restore:
   being taken out could land after it was written again, and undo that: so the rollback
   first waits for every taking-out under way, and a gadget deleted while it runs has its
   entry left in, which the rollback takes out if it is refused. An entry written for a gadget
-  that does not come back opens nothing, as any entry left behind does.
+  that does not come back opens nothing, as any entry left behind does. A deletion from
+  before the workspace remembered them is on no list, so the first instance after a restore
+  also writes every gadget's entry again as it starts, through the list of those to write
+  (`unpublishedUrlIds`).
 - **It leaves no hook firing that it turns off.** A hook turned on since `to` is off, or gone, in
   what is restored, while its service would go on firing it and counting it against its quotas
   (a recurring task keeps its schedule), with nothing left in the workspace to turn it off by.
@@ -1061,7 +1064,9 @@ everything else since `to`.
   as held (an `agentCallback` message's `held`): the chat shows them, and the agent is given
   neither a held call nor its arguments. An error under them says why no agent was started
   (code `workspace_restored`), and a member's Retry there hands them to the agent
-  (`releaseHeldAgentCalls()`). A call made since starts the agent as ever, for itself alone:
+  (`releaseHeldAgentCalls()`). A held call starts no turn and ends none: a turn that waits on
+  a decision when one is put in its chat still waits, and goes on when the decision is made
+  (`isDecisionBoundary()`). A call made since starts the agent as ever, for itself alone:
   where both wait, those made since are delivered first, under the model of whoever made
   them, and the others are held once that turn ends. Held calls that a turn has since
   followed stay held.
@@ -1971,12 +1976,14 @@ Writes add these, in the same directory:
   listing, and one that records a rollback of a workspace it owns alone,
   refuses a record that is late or of an earlier attempt, holds the record as pending until
   its restore is taken, and drops it when the rollback is refused, and a workspace's first
-  instance after a rollback keeping when it started;
+  instance after a rollback keeping when it started and writing its gadgets' addresses again;
   `durable-decision-resume.test.ts`, a turn stopped rather than resumed when it began before
-  the workspace was rolled back, whenever its decision is made, and a Retry that hands the
-  agent the held calls that end the log, which no turn is given before; `agent-calls.test.ts`,
-  a call to an agent made before a rollback that is held and starts no turn, alone or beside
-  one made since, which runs under its own initiator's model; `fetch-authorization.test.ts`, a fetcher minted before a rollback that is
+  the workspace was rolled back, whenever its decision is made, a Retry that hands the agent
+  the held calls that end the log, which no turn is given before, and a turn that goes on
+  when its decision is made after held calls were put under it; `agent-calls.test.ts`, a call
+  to an agent made before a rollback that is held and starts no turn, alone or beside one
+  made since, which runs under its own initiator's model; `fetch-authorization.test.ts`, an
+  approved fetch that a held call does not end, and a fetcher minted before a rollback that is
   refused, through `FetchLoopback.fetch()` too, but for a trusted host;
   `overseer-hooks.test.ts`, an initiator
   refused a hook that has taken its hook's id; `handle-identity.test.ts`, the identity an id is

@@ -1854,7 +1854,10 @@ class OverseerImpl implements AgentHooks {
     let taking = (async () => {
       try {
         await this.#urlIdsPublishing;
-        await Promise.all(urlIds.map(urlId => this.env.URL_IDS.delete(urlId)));
+        // Every one is waited for, whichever fails: one still on its way is still under way.
+        let taken = await Promise.allSettled(urlIds.map(urlId => this.env.URL_IDS.delete(urlId)));
+        let failed = taken.find(result => result.status === "rejected");
+        if (failed) throw (failed as PromiseRejectedResult).reason;
       } catch (error) {
         this.logger.warn("failed to delete url ids", {event: "url-ids.delete.failed", error});
       }
@@ -3104,8 +3107,19 @@ class OverseerImpl implements AgentHooks {
       if (this.#urlIdsPending()) this.ctx.waitUntil(this.publishUrlIds());
       // The first instance after a restore keeps when it started, which a write that waited in
       // the admin connection is held to (see restoredSince()). Asked for by each instance as it
-      // starts, so that one asked of this instance is not refused by a later one.
-      this.ctx.waitUntil(this.restoredSince());
+      // starts, so that one asked of this instance is not refused by a later one. That
+      // instance also writes every gadget's url id again: what was restored may hold a gadget
+      // whose entry was taken out since without listing it as one to write, where its
+      // deletion was not remembered (see `retiredUrlIds`) or its entry went after the
+      // rollback wrote it.
+      this.ctx.waitUntil(this.restoredSince().then(since => {
+        if (since !== this.streamGeneration) return;
+        let unpublished = this.storage.unpublishedUrlIds.get();
+        let missing = this.#gadgetUrlIds().filter(urlId => !unpublished.includes(urlId));
+        if (missing.length === 0) return;
+        this.storage.unpublishedUrlIds.put([...unpublished, ...missing]);
+        return this.publishUrlIds();
+      }));
     }, () => {});
   }
 
@@ -9388,10 +9402,11 @@ class OverseerImpl implements AgentHooks {
   }
 
   // Whether the user approved fetching `href` since the current turn began. A decision's nudge
-  // resumes the same turn, so only a new prompt or callback ends the approval.
+  // resumes the same turn, so only a new prompt or callback ends the approval, and not a
+  // callback held since a rollback, which starts no turn.
   #webFetchApproved(chatId: number, href: string): boolean {
     for (let msg of this.storage.chats.list({prefix: chatKeyPrefix(chatId), reverse: true})) {
-      if (isTurnPrompt(msg) || msg.type === "agentCallback") return false;
+      if (isTurnPrompt(msg) || (msg.type === "agentCallback" && !msg.held)) return false;
       if (msg.type === "webFetchRequest" && msg.state === "approved" && msg.url === href) {
         return true;
       }
@@ -12049,6 +12064,16 @@ class OverseerImpl implements AgentHooks {
         this.storage.pendingAgentCalls.deleteRecord(call);
       }
 
+      if (held) {
+        // A member has the agent handle them, whatever model made them. No turn is started for
+        // them, so one that waits on a decision still does, and goes on if it was made
+        // meanwhile, as when no call waited (see #finishAgentTurn()).
+        this.postAgentErrorMessage(chatId, author,
+            "The agent was not started for its call(s): they were made before this workspace " +
+            "was restored to an earlier time. Retry to have it handle them.", "workspace_restored");
+        this.resumeAgentAfterDecision(chatId);
+        return;
+      }
       if (modelError !== undefined) {
         this.logger.error("model unavailable for pending agent calls", {
           event: "agent.callback.start.failed", error: modelError, chatId,
@@ -12059,13 +12084,6 @@ class OverseerImpl implements AgentHooks {
       }
       if (!userMeta.aiModel) {
         // The spawner has no model: the calls sit in the chat for a human to pick up.
-        return;
-      }
-      if (held) {
-        // A member has the agent handle them.
-        this.postAgentErrorMessage(chatId, author,
-            "The agent was not started for its call(s): they were made before this workspace " +
-            "was restored to an earlier time. Retry to have it handle them.", "workspace_restored");
         return;
       }
 

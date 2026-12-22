@@ -167,6 +167,29 @@ describe("OverseerImpl.authorizeFetch", () => {
     });
   });
 
+  it("holds an approval through its turn, which a held callback does not end", async () => {
+    await inOverseer({ restrictedWebFetchApprovals: true }, true, async impl => {
+      let author = { type: "agent", id: "model", name: "Model" };
+      let append = (message: object) => impl.storage.chats.put({
+        chatId: 1, sequence: impl.nextChatSequence(1), timestamp: impl.getChatTimestamp(), author,
+        ...message,
+      });
+      let fetch = () => impl.authorizeFetch(AGENT, undefined, "GET", "https://example.com/");
+      let callback = { type: "agentCallback", methodName: "run", argsSummary: "" };
+      expect(await fetch()).toMatchObject({ allowed: false, approvalRequested: true });
+      let [request] = impl.consumeCapturedDecisionRequests(1);
+      append({ ...request, state: "approved" });
+      expect(await fetch()).toEqual({ allowed: true, restricted: true, approved: true });
+
+      // A call held since a rollback is shown and starts no turn: the one under way goes on.
+      append({ ...callback, held: true });
+      expect(await fetch()).toEqual({ allowed: true, restricted: true, approved: true });
+      // One that is delivered starts the next, which the approval does not cover.
+      append(callback);
+      expect(await fetch()).toMatchObject({ allowed: false, approvalRequested: true });
+    });
+  });
+
   it("refuses once the workspace is deleted, recording nothing", async () => {
     // A deleted workspace's storage is wiped, so it reads as unrestricted.
     await inOverseer({}, false, async impl => {

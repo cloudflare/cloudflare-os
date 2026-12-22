@@ -2305,26 +2305,42 @@ describe("source authorization and removal", () => {
   // restore started (OverseerImpl.restoredSince()). Each instance asks as it starts: one that
   // asked only when such a write came would take a write asked of an earlier instance for one
   // from before the restore.
-  it("has the first instance to start after a rollback keep when it started", async () => {
+  it("has the first instance to start after a rollback keep when it started, and write its " +
+      "gadgets' addresses again", async () => {
     const {user, workspace, workspaceId} = await setup();
     await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
     const rolledBackAt = (await user.workspaceRolledBackAt(workspaceId))!.getTime();
     const restart = () => expect(runInDurableObject(workspace, (_instance, ctx) => ctx.abort("Restart")))
       .rejects.toThrow("Restart");
 
+    // What is restored may hold a gadget whose address was taken out since, without listing it
+    // as one to write: that instance writes every gadget's again.
+    const urlId = crypto.randomUUID();
+    await withImpl(workspace, async impl => {
+      impl.storage.gadgets.put({type: "gadget", id: 20, title: "Notes", created: new Date(0),
+        bindingName: "NOTES", bindings: {}, urlId});
+      await vi.waitFor(async () => expect(await env.URL_IDS.get(urlId)).toBe(workspaceId));
+      expect(impl.storage.unpublishedUrlIds.get()).toEqual([]);
+    });
+    await env.URL_IDS.delete(urlId);
+
     await restart();
     const since = await withImpl(workspace, async impl => {
       await vi.waitFor(() => expect(impl.storage.restoredSince.get())
         .toEqual({rolledBackAt, since: impl.streamGeneration}));
+      await vi.waitFor(async () => expect(await env.URL_IDS.get(urlId)).toBe(workspaceId));
       return impl.streamGeneration;
     });
 
-    // A later instance keeps it.
+    // A later instance keeps it, and writes no address again.
+    await env.URL_IDS.delete(urlId);
     await restart();
     await withImpl(workspace, async impl => {
       expect(await impl.restoredSince()).toBe(since);
       expect(impl.storage.restoredSince.get()).toEqual({rolledBackAt, since});
+      expect(impl.storage.unpublishedUrlIds.get()).toEqual([]);
     });
+    expect(await env.URL_IDS.get(urlId)).toBeNull();
   });
 
   it("records a rollback of a workspace the user owns, and of no other", async () => {

@@ -887,12 +887,13 @@ describe("a rollback", () => {
 
     // A stand-in for URL_IDS that says in what order it was written to, with each taking-out
     // held until `release` is called.
-    function addressStore(ws: Workspace) {
+    function addressStore(ws: Workspace, down = new Set<string>()) {
       let store = new Map<string, string>(), order: string[] = [];
       let gate = Promise.withResolvers<void>();
       ws.impl.env = { ...ws.impl.env, URL_IDS: {
         put: async (urlId: string, id: string) => { order.push(`put ${urlId}`); store.set(urlId, id); },
         delete: async (urlId: string) => {
+          if (down.has(urlId)) throw new Error("The address store is down");
           await gate.promise;
           order.push(`delete ${urlId}`);
           store.delete(urlId);
@@ -936,6 +937,33 @@ describe("a rollback", () => {
 
       expect(order).toStrictEqual([`delete ${before}`, `put ${before}`, `put ${during}`]);
       expect([...store]).toStrictEqual([[during, ws.id], [before, ws.id]]);
+    }));
+
+    // A refused rollback takes out what it wrote in one batch, and the next one must wait
+    // for all of it: a delete still on its way when another has failed is still under way.
+    it("wait for every taking-out of a batch, one that failed beside it or not",
+        () => withWorkspace(async ws => {
+      madeHoursAgo(ws, 48);
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      let down = new Set<string>();
+      let { store, order, release } = addressStore(ws, down);
+      let failing = retire(ws, 30), slow = retire(ws, 30);
+      down.add(failing);
+      recordRollback(ws);
+      vi.mocked(ws.impl.ctx.storage.onNextSessionRestoreBookmark).mockImplementationOnce(async () => {
+        throw new Error("The platform refused the restore.");
+      });
+      await expect(rollback(ws)).rejects.toThrow("The platform refused the restore.");
+      order.length = 0;
+
+      let rolling = rollback(ws);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(order).toStrictEqual([]);
+      release();
+      await rolling;
+
+      expect(order).toStrictEqual([`delete ${slow}`, `put ${failing}`, `put ${slow}`]);
+      expect(store.get(slow)).toBe(ws.id);
     }));
 
     it("take out the address of a gadget deleted meanwhile when the rollback is refused",
