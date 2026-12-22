@@ -77,7 +77,9 @@ const ChatRow = ({ chat, reading, onRead, stop }: { chat: AiChatMetadata; readin
 // refused them when they last tried to open it, or that an open of theirs passed.
 const Standing = ({ standing }: { standing: SharingStanding }) => {
   if (standing.kind === 'unknown') return null
-  if (standing.kind === 'verified') return <p className="px-4 pb-3 text-sm text-kumo-subtle">Got in when they last opened it.</p>
+  // What was verified says an open of theirs was admitted, not that their latest was: one they
+  // gave up on before anything was checked leaves no record either way.
+  if (standing.kind === 'verified') return <p className="px-4 pb-3 text-sm text-kumo-subtle">Has got in before: an earlier open of theirs was admitted.</p>
   return (
     <div className="flex flex-col gap-1 px-4 pb-3 text-sm">
       <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-kumo-subtle">
@@ -165,14 +167,23 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
   const grantOf = (workspace: AdminWorkspaceDescription) => liveGrant(workspace.grants, now)
   // A reporter may give admins all their workspaces, which no one workspace lists: the report
   // says so. A grant for this workspace alone is the workspace's to list, and the report's copy
-  // of one is as it was when the report was read, so only what the workspace lists counts.
-  const reportGrant = report?.grant && report.grant.scope === 'account' && report.grant.endedAt === undefined && report.grant.expiresAt.getTime() > now
+  // of one is as it was when the report was read, so only what the workspace lists counts. The
+  // report's copy of an account-wide one is gone by until a read under it is refused for want of
+  // a grant, as one ended since is: from then on it is not one.
+  const [reportGrantRefused, setReportGrantRefused] = useState(false)
+  const reportGrant = !reportGrantRefused && report?.grant && report.grant.scope === 'account' && report.grant.endedAt === undefined && report.grant.expiresAt.getTime() > now
     ? report.grant
     : undefined
   // Whether the deployment lets admins read content at all, below which a grant on record lets
   // nobody. Undefined until the settings are read, and not so on a backend that says nothing of it.
   const contentLevel = settings && auditSettingsOf(settings)?.adminWorkspaceAccess.effective === 'content'
   const off = contentLevel === false
+  // The grant the workspace lists, which is enough to read under by itself, and whether a chat
+  // can be read at all: under it or the report's, once the deployment is known to be at Content.
+  const listed = description.answer && grantOf(description.answer)
+  const readable = (listed ?? reportGrant) !== undefined && contentLevel === true
+  // A chat being read is put away as that ends, as when the last grant runs out while it is open.
+  if (!readable && reading !== undefined) setReading(undefined)
 
   return (
     <div ref={shown} className="contents">
@@ -265,7 +276,18 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                   // A turn that started or ended since the chats were listed shows once they are
                   // listed again, which is asked for, as it is one more record in the audit log.
                   <div className="flex justify-end px-3">
-                    <Button variant="ghost" icon={RefreshCwIcon} disabled={chats.busy} onClick={chats.retry}>{chats.busy ? 'Refreshing…' : 'Refresh'}</Button>
+                    {/* The description too, for a grant given since: a request another admin approved, say. */}
+                    <Button
+                      variant="ghost"
+                      icon={RefreshCwIcon}
+                      disabled={chats.busy || description.busy}
+                      onClick={() => {
+                        chats.retry()
+                        description.retry()
+                      }}
+                    >
+                      {chats.busy || description.busy ? 'Refreshing…' : 'Refresh'}
+                    </Button>
                   </div>
                 )}
                 <ViewAnswer read={chats} what="the chats" onReopen={reopen}>
@@ -279,8 +301,7 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                                 key={chat.id}
                                 chat={chat}
                                 reading={reading === chat.id}
-                                // Under a grant, once the deployment is known to let admins read content at all.
-                                onRead={description.answer && (grantOf(description.answer) ?? reportGrant) && contentLevel === true ? () => setReading((current) => (current === chat.id ? undefined : chat.id)) : undefined}
+                                onRead={readable ? () => setReading((current) => (current === chat.id ? undefined : chat.id)) : undefined}
                                 // A turn waiting on a decision is stopped too: stopped, it does not go on once the decision is made.
                                 stop={(chat.activeAgent || chat.awaitingDecision) && settings?.adminWorkspaceWrites === true && (
                                   <ReasonedAction
@@ -302,15 +323,20 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                         </ListGroup>
                       )}
                 </ViewAnswer>
-                {reading !== undefined && chats.answer?.some(({ id }) => id === reading) && (
+                {readable && reading !== undefined && chats.answer?.some(({ id }) => id === reading) && (
                   <WorkspaceContent
                     admin={admin}
                     workspaceId={workspaceId}
                     reason={reason}
                     chat={{ id: reading, title: chats.answer.find(({ id }) => id === reading)!.title }}
-                    // Under the report's own grant, unless the admins approved one for themselves.
-                    forReport={report && description.answer && grantOf(description.answer)?.source !== 'admins' ? report.id : undefined}
+                    // Under a grant the workspace lists where it lists one, which needs no report
+                    // to still be there. For the report only where its account-wide grant is all
+                    // there is, which the workspace cannot list.
+                    forReport={report && !listed && reportGrant ? report.id : undefined}
                     paused={paused}
+                    // The grant gone by has ended since it was read: the report's is no longer
+                    // one, and what the workspace lists is read again.
+                    onGrantRequired={() => (listed ? description.retry() : setReportGrantRefused(true))}
                     onClose={() => setReading(undefined)}
                   />
                 )}

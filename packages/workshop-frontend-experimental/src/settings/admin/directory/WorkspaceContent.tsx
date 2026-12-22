@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useState } from 'react'
 import type { AiChatMessage } from '@gadgets/workshop-shared/api'
 import { Banner, Button, SettingsCard, Tag } from '@gadgets/ui'
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
@@ -25,6 +25,8 @@ export type WorkspaceContentProps = {
   forReport?: string
   /** Between connections: nothing is opened or read until the next is up, and what was read stays shown. */
   paused?: boolean
+  /** A read was refused for want of a grant: the one the page went by to offer the chat is no longer one. */
+  onGrantRequired?: () => void
   /** Puts the chat away. */
   onClose: () => void
 }
@@ -36,7 +38,7 @@ export type WorkspaceContentProps = {
  * read after the first; every page read is a record in the audit log with the grant it ran
  * under. A read the workspace refuses, as when the grant has ended, says why in its place.
  */
-export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, paused, onClose }: WorkspaceContentProps) => {
+export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, paused, onGrantRequired, onClose }: WorkspaceContentProps) => {
   const notice = useConnectionNotice()
   // Opened for content, which a view reads only where it was asked for: the view the workspace's
   // page holds was not, so that looking at how it is set up never reads a chat. The same from
@@ -53,6 +55,14 @@ export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, 
   // Each asking for the latest page again is one of these.
   const [attempts, setAttempts] = useState(0)
 
+  // Why a read failed, with whoever offered the chat told where it was for want of a grant.
+  const failed = (error: unknown) => {
+    const failure = viewFailureOf(error)
+    if (failure.needsGrant) onGrantRequired?.()
+    return failure
+  }
+  const firstFailed = useEffectEvent(failed)
+
   useEffect(() => {
     if (!view) return
     let current = true
@@ -62,7 +72,7 @@ export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, 
         if (current) setRead({ chatId: chat.id, messages: page.messages, before: earlierPageFrom(page) })
       },
       (error: unknown) => {
-        if (current) setFailure(viewFailureOf(error))
+        if (current) setFailure(firstFailed(error))
       },
     )
     return () => {
@@ -84,7 +94,8 @@ export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, 
       const page = await view.getChat(after.chatId, after.before)
       setRead((held) => held === after ? { chatId: after.chatId, messages: [...page.messages, ...after.messages], before: earlierPageFrom(page) } : held)
     } catch (error) {
-      setOlder((current) => current?.after === after && current.view === view ? { after, view, failure: viewFailureOf(error) } : current)
+      const failure = failed(error)
+      setOlder((current) => current?.after === after && current.view === view ? { after, view, failure } : current)
     }
   }
 
@@ -107,7 +118,9 @@ export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, 
               <Banner
                 tone="warning"
                 title={problem.message}
-                action={problem.refused ? { label: 'Open again', onSelect: reopen } : { label: 'Try again', onSelect: () => setAttempts((count) => count + 1) }}
+                // A view that ended is opened again whatever ended it, as its stub answers nothing
+                // more: only a read that failed on a view that still works is tried again on it.
+                action={ended || problem.refused ? { label: 'Open again', onSelect: reopen } : { label: 'Try again', onSelect: () => setAttempts((count) => count + 1) }}
               />
             </div>
           )

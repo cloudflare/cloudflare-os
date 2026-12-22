@@ -52,8 +52,10 @@ const said = (sequence: number, message: string) => ({ chatId: 4, sequence, time
 const chatOf = (id: number, title: string, more: Partial<AiChatMetadata> = {}) =>
   ({ id, title, started: new Date(), lastActive: new Date(), mode: 'review', ...more }) as unknown as AiChatMetadata
 
-const fakeAdmin = ({ grants = [], observers = async () => [], connections = async () => [], chats = async () => [chatOf(4, 'Chart from the Q3 sheet')], getChat = async () => ({ messages: [] }), approves }: {
+const fakeAdmin = ({ grants = [], observers = async () => [], connections = async () => [], chats = async () => [chatOf(4, 'Chart from the Q3 sheet')], getChat = async () => ({ messages: [] }), approves, contentBreaks }: {
   grants?: AdminAccessGrant[]
+  /** Why a view opened for content breaks as it opens, while it says there is a reason. */
+  contentBreaks?: () => Error | undefined
   observers?: () => Promise<AdminObserver[]>
   chats?: () => Promise<AiChatMetadata[]>
   connections?: () => Promise<AdminGatekeeperInfo[]>
@@ -81,7 +83,10 @@ const fakeAdmin = ({ grants = [], observers = async () => [], connections = asyn
     [Symbol.dispose]: () => {},
   }
   // A view of its own for each open, as the deployment gives one.
-  const inspectWorkspace = vi.fn<() => object>(() => ({ ...view }))
+  const inspectWorkspace = vi.fn<(id: string, reason: string, options?: { access?: string; forFeedbackReport?: string }) => object>((_id, _reason, options) => {
+    const broken = options?.access === 'content' ? contentBreaks?.() : undefined
+    return { ...view, ...(broken && { onRpcBroken: (told: (error: unknown) => void) => told(broken) }) }
+  })
   const admin = {
     inspectWorkspace,
     endWorkspaceGrant,
@@ -94,7 +99,11 @@ const fakeAdmin = ({ grants = [], observers = async () => [], connections = asyn
       }
     },
   } as unknown as AdminCapability
-  return { admin, endWorkspaceGrant, getChat: read, inspectWorkspace }
+  return {
+    admin, endWorkspaceGrant, getChat: read, inspectWorkspace,
+    /** What the workspace lists from now on, as when a grant is given or ended elsewhere. */
+    lists: (next: AdminAccessGrant[]) => { listed = next },
+  }
 }
 
 // Shown at Content unless another level's settings are given, or none (null), as before they are read.
@@ -323,7 +332,7 @@ it('opens the view again from Sharing where it has run out, rather than asking t
   expired = false
   await click('button', 'Open again')
   await vi.waitFor(() => expect(inspectWorkspace).toHaveBeenCalledTimes(2))
-  await vi.waitFor(() => expect(container.textContent).toContain('Got in when they last opened it.'))
+  await vi.waitFor(() => expect(container.textContent).toContain('Has got in before'))
 })
 
 it('goes by what the workspace lists for a grant of its own, and by the report only for one that covers the account', async () => {
@@ -383,3 +392,79 @@ it('tries an earlier page that failed again from where it failed, with what was 
   expect(container.textContent).toContain('Middle.')
   expect(container.textContent).not.toContain('Couldn’t read the earlier messages')
 })
+
+it('reads the grants again with the chats, so that a grant another admin approved meanwhile lets a chat be read', async () => {
+  const { admin, lists } = fakeAdmin()
+  await show(admin)
+  await click('tab', 'Chats')
+  await vi.waitFor(() => expect(named('button', 'Ask to read content')).toBeDefined())
+  expect(named('button', 'Read')).toBeUndefined()
+
+  lists([grant('admins-1', 'admins', 24)])
+  await click('button', 'Refresh')
+  await vi.waitFor(() => expect(named('button', 'Read')).toBeDefined())
+})
+
+it('puts the chat being read away once no grant lets admins read it', async () => {
+  const { admin, lists } = fakeAdmin({
+    grants: [grant('owner-1', 'owner', 40)],
+    getChat: async () => ({ messages: [said(3, 'Can it follow the data wherever it starts?')], compacted: { to: 3, summary: 'Rita connected the Q3 sheet.' } }),
+  })
+  await show(admin)
+  await click('tab', 'Chats')
+  await click('button', 'Read')
+  await vi.waitFor(() => expect(container.textContent).toContain('Can it follow the data wherever it starts?'))
+
+  // The grant is ended from the workspace's side, which the page learns as it reads the grants again.
+  lists([])
+  await click('button', 'Refresh')
+  await vi.waitFor(() => expect(container.textContent).not.toContain('Can it follow the data wherever it starts?'))
+  expect(named('button', 'Earlier messages')).toBeUndefined()
+  expect(named('button', 'Read')).toBeUndefined()
+  expect(named('button', 'Reading')).toBeUndefined()
+})
+
+it('opens a content view that broke again, rather than asking the one that ended', async () => {
+  let breaks = true
+  const { admin, inspectWorkspace } = fakeAdmin({
+    grants: [grant('owner-1', 'owner', 40)],
+    getChat: async () => ({ messages: [said(1, 'Connect the Q3 numbers sheet.')] }),
+    contentBreaks: () => (breaks ? new Error('The workspace did not answer.') : undefined),
+  })
+  await show(admin)
+  await click('tab', 'Chats')
+  await click('button', 'Read')
+  await vi.waitFor(() => expect(container.textContent).toContain('The workspace did not answer.'))
+  // Not a refusal the deployment names, and still the view is what failed.
+  expect(named('button', 'Try again')).toBeUndefined()
+
+  breaks = false
+  const opens = inspectWorkspace.mock.calls.length
+  await click('button', 'Open again')
+  await vi.waitFor(() => expect(container.textContent).toContain('Connect the Q3 numbers sheet.'))
+  expect(inspectWorkspace.mock.calls.length).toBe(opens + 1)
+})
+
+it('reads under the grant the workspace lists without naming the report it was opened from', async () => {
+  const withListed = fakeAdmin({ grants: [grant('owner-1', 'owner', 40)] })
+  await show(withListed.admin, settingsAt('content'), { id: 'r-1' })
+  await click('tab', 'Chats')
+  await click('button', 'Read')
+  await vi.waitFor(() => expect(withListed.inspectWorkspace).toHaveBeenLastCalledWith('ws-1', 'Feedback report r-1', { access: 'content' }))
+})
+
+it('reads for the report where its account-wide grant is all there is, and offers to ask once that is refused', async () => {
+  const until = new Date(Date.now() + 40 * HOUR)
+  const { admin, inspectWorkspace } = fakeAdmin({
+    // The reporter ended the grant after the report was read, which only the read can tell.
+    getChat: async () => { throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.grantRequired) },
+  })
+  await show(admin, settingsAt('content'), { id: 'r-1', grant: { scope: 'account', expiresAt: until } })
+  await click('tab', 'Chats')
+  await click('button', 'Read')
+  await vi.waitFor(() => expect(inspectWorkspace).toHaveBeenLastCalledWith('ws-1', 'Feedback report r-1', { access: 'content', forFeedbackReport: 'r-1' }))
+  await vi.waitFor(() => expect(named('button', 'Ask to read content')).toBeDefined())
+  expect(named('button', 'Read')).toBeUndefined()
+  expect(container.textContent).not.toContain('Content until')
+})
+

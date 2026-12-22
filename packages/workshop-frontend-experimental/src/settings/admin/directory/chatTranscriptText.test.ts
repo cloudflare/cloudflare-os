@@ -38,6 +38,25 @@ describe('transcriptLines', () => {
   })
 })
 
+describe('what a transcript says of an action and of a stop', () => {
+  const said = (body: object) => transcriptLines([entry(1, body)]).map((line) => line.text)
+
+  it('says an action as asked for until its record says it was applied, and as rejected where it was', () => {
+    expect(said({ type: 'action', actionId: 7, actionLog: { state: 'pending' } })).toEqual(['The agent asked to do something through a connection'])
+    // Approved, and waiting to be applied with the chat's changes.
+    expect(said({ type: 'action', actionId: 7, actionLog: { state: 'approved' } })).toEqual(['The agent asked to do something through a connection'])
+    expect(said({ type: 'action', actionId: 7, actionLog: { state: 'approved', appliedAt: at } })).toEqual(['The agent acted through a connection'])
+    expect(said({ type: 'action', actionId: 7, actionLog: { state: 'rejected' } })).toEqual(['What the agent asked to do through a connection was rejected'])
+    // Its record gone, nothing is known of how it went.
+    expect(said({ type: 'action', actionId: 7 })).toEqual(['The agent asked to do something through a connection'])
+  })
+
+  it('says a turn someone stopped as stopped, not as one that ended with an error', () => {
+    expect(said({ type: 'error', message: 'Stopped.', code: 'stopped' })).toEqual(['The agent’s turn was stopped'])
+    expect(said({ type: 'error', message: 'The model did not answer.' })).toEqual(['The agent’s turn ended with an error'])
+  })
+})
+
 describe('earlierPageFrom', () => {
   it('pages back from where the chat was compacted, as an admin’s read is paged', () => {
     expect(earlierPageFrom({ messages: [entry(7, { type: 'message', message: 'Later.' })], compacted: { to: 7, summary: 'Earlier…' } })).toBe(7)

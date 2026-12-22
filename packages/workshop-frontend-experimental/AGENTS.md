@@ -1579,25 +1579,32 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   (`requestContentAccess`), which for a super admin is approved as it is made and is said so. A
   grant is said to let admins read only while the level in force is Content: below it a grant on
   record lets nobody, and no chat is offered to read. While a grant lets admins read it (one the
-  workspace lists, or the account-wide one given with the feedback report it was opened from,
-  which the workspace cannot list and is read under with `forFeedbackReport`; the report's copy
-  of a grant for the workspace alone is not gone by, as the workspace lists its own), a chat is
-  read from its line, on a view of its own opened for
+  workspace lists, which is read under as any content view reads, or, with none listed, the
+  account-wide one given with the feedback report it was opened from, which the workspace cannot
+  list and is read under with `forFeedbackReport`; the report's copy of a grant for the
+  workspace alone is not gone by, as the workspace lists its own, and its copy of an
+  account-wide one only until a read under it is refused for want of a grant), a chat is read
+  from its line, on a view of its own opened for
   content (`WorkspaceContent`), as a plain transcript (`chatTranscriptText.ts`, plain and
   tested: what was written, with what else a message held counted and not shown), paged back
   from where its context was compacted (`compacted.to`, which is how
   `AdminWorkspaceView.getChat()` pages, never `nextBeforeSequence`); an earlier page belongs to
   the read and the view it was asked after, so one that answers or fails after another chat is
   being read changes nothing, and one that fails is asked for again from where it failed, with
-  what was read left up. The chats are listed again when asked (Refresh, one more record in
-  the audit log), which is how a turn that started since shows, to be stopped. A grant the admins
+  what was read left up. A content view that ended is opened again, whatever ended it, and the
+  chat being read is put away once no grant lets admins read it. The transcript says an action
+  as asked for until its record says it was applied, and a turn someone stopped as stopped. The
+  chats are listed again when asked (Refresh, which reads the description again too, for a grant
+  given since: two more records in the audit log), which is how a turn that started since
+  shows, to be stopped. A grant the admins
   approved is ended from the summary, whether or not one from the workspace's side outlasts it:
   it is said as ending theirs, never as stopping every read, with how long another grant goes on
   letting admins read where one is known. A request approved as it is made has the description
   read again for the grant it gave. Who a
   workspace is shared with says how each stands with its connections (`sharingStanding.ts`,
   plain and tested, from `listObservers()`): refused when they last tried to open it, by which
-  connection and why, or got in. A connection is said to be since removed only once the
+  connection and why, or admitted before, which is all that what was verified says: an open
+  given up on before anything was checked leaves no record either way. A connection is said to be since removed only once the
   connections are read: until then it is named by its service and id. A read of the sharing
   that the deployment refuses, as of a view that has run out, opens the view again, as
   `ViewAnswer` does. Where the deployment lets

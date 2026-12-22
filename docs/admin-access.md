@@ -347,9 +347,13 @@ What a view was opened for is fixed for its life and is on every record it makes
 An investigation therefore starts on a metadata view and moves to content deliberately, in a
 second `inspectWorkspace()` call with a reason of its own, and the log shows when it did.
 
-The Workshop never opens a view for content, and has no page for one workspace: content is read,
-a workspace's live grants listed (`describe().grants`), content access requested and a grant ended
-through the API and `cf-os api`:
+The classic Workshop never opens a view for content, and has no page for one workspace. Workshop
+Next's admin area has one, under People and workspaces: it holds a metadata view for the page,
+and opens a second view, for content, when an admin selects Read on a chat while a live grant
+lets admins read it and the level in force is Content. That view's calls are recorded as any
+content view's are. Content access is requested, and a grant the admins approved ended, from the
+same page. All of it can be done through the API and `cf-os api` too, where content is read, a
+workspace's live grants listed (`describe().grants`), content access requested and a grant ended:
 
 ```sh
 pnpm cf-os api get-admin-api inspect-workspace <workspaceId> "<reason>" \
