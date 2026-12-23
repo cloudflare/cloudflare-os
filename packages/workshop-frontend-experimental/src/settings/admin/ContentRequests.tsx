@@ -13,9 +13,12 @@ const TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
 // The answer to one load of the requests, for the load it answered.
 type Answer = { loads: number } & ({ requests: AdminContentRequest[] } | { failed: string })
 
-// How long after an approval its grant is still looked for, and how often, in milliseconds.
-const CONFIRMING_FOR = 60_000
-const CONFIRMING_EVERY = 3_000
+// How long after an approval its grant is still looked for, in milliseconds: past when the
+// deployment gives up on a workspace that never answered, which it does as the requests are read
+// (a quarter of an hour). Often at first, as most settle within moments, and then seldom.
+const CONFIRMING_FOR = 16 * 60_000
+const CONFIRMING_SOON = 60_000
+const CONFIRMING_EVERY = { soon: 3_000, later: 30_000 }
 
 export type ContentRequestsProps = {
   admin: AdminCapability
@@ -45,7 +48,7 @@ const Workspace = ({ request, onOpenWorkspace, workspaceHref }: Pick<ContentRequ
  * came of the last decision made here is said above them, and announced.
  */
 export const ContentRequests = ({ admin, contentLevel, superAdmin, onOpenWorkspace, workspaceHref }: ContentRequestsProps) => {
-  const { user } = useApi()
+  const { user, reconnecting } = useApi()
   const { refresh } = useAdminSummary()
   const [loads, setLoads] = useState(0)
   const [answer, setAnswer] = useState<Answer>()
@@ -66,16 +69,19 @@ export const ContentRequests = ({ admin, contentLevel, superAdmin, onOpenWorkspa
     }
   }, [admin, loads])
 
-  // An approval whose grant the workspace has not confirmed settles within moments, one way or
-  // the other, so the requests are read again shortly while one approved in the last minute is so.
+  // An approval whose grant the workspace has not confirmed settles one way or the other, so the
+  // requests are read again while one is so, for as long as the deployment may yet settle it. Not
+  // over a lost connection, which could only fail: the next one's capability reads them again.
   useEffect(() => {
-    if (!answer || !('requests' in answer)) return
-    const settling = answer.requests.some((request) =>
-      requestOutcome(request).confirming && request.resolvedAt !== undefined && Date.now() - request.resolvedAt.getTime() < CONFIRMING_FOR)
-    if (!settling) return
-    const again = setTimeout(() => setLoads((count) => count + 1), CONFIRMING_EVERY)
+    if (reconnecting || !answer || !('requests' in answer)) return
+    const ages = answer.requests
+      .filter((request) => requestOutcome(request).confirming && request.resolvedAt !== undefined)
+      .map((request) => Date.now() - request.resolvedAt!.getTime())
+      .filter((age) => age < CONFIRMING_FOR)
+    if (ages.length === 0) return
+    const again = setTimeout(() => setLoads((count) => count + 1), Math.min(...ages) < CONFIRMING_SOON ? CONFIRMING_EVERY.soon : CONFIRMING_EVERY.later)
     return () => clearTimeout(again)
-  }, [answer])
+  }, [answer, reconnecting])
 
   // What is shown stays until the load that replaces it answers.
   const requests = answer && 'requests' in answer ? answer.requests : undefined
