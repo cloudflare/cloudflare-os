@@ -47,25 +47,33 @@ const Workspace = ({ request, onOpenWorkspace, workspaceHref }: Pick<ContentRequ
  */
 export const ContentRequests = ({ admin, contentLevel, superAdmin, onOpenWorkspace, workspaceHref }: ContentRequestsProps) => {
   const { user, reconnecting } = useApi()
-  const { refresh } = useAdminSummary()
+  const { reading } = useAdminSummary()
   const [loads, setLoads] = useState(0)
   const [answer, setAnswer] = useState<Answer>()
   const [outcome, setOutcome] = useState<DecisionOutcome>()
 
   useEffect(() => {
     let current = true
+    // The ways to this part count those that wait from the summary, which is told what each
+    // read here finds: another admin may have decided one since the summary read them, and the
+    // queue is read again as it is decided in and while a grant is being confirmed.
+    const waiting = reading('pending')
     admin.listContentAccessRequests().then(
       (requests) => {
-        if (current) setAnswer({ loads, requests })
+        if (!current) return
+        setAnswer({ loads, requests })
+        waiting(requests.filter(({ state }) => state === 'pending'))
       },
       (error) => {
-        if (current) setAnswer({ loads, failed: messageOf(error) })
+        if (!current) return
+        setAnswer({ loads, failed: messageOf(error) })
+        waiting.failed()
       },
     )
     return () => {
       current = false
     }
-  }, [admin, loads])
+  }, [admin, loads, reading])
 
   // An approval whose grant the workspace has not confirmed settles one way or the other, so the
   // requests are read again for as long as the deployment says one is so: it gives up on a
@@ -92,11 +100,10 @@ export const ContentRequests = ({ admin, contentLevel, superAdmin, onOpenWorkspa
   const pending = requests?.filter(({ state }) => state === 'pending') ?? []
   const decided = requests?.filter(({ state }) => state !== 'pending') ?? []
 
+  // Read again, which tells the ways to the parts how many wait now.
   const decide = (said: DecisionOutcome) => {
     setOutcome(said)
     setLoads((count) => count + 1)
-    // The ways to the parts say how many wait.
-    refresh()
   }
 
   return (

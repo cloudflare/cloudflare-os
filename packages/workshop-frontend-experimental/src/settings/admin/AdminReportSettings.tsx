@@ -71,11 +71,16 @@ type ReportPartsProps = {
   onInspect?: (target: InspectTarget, report: AdminFeedbackReport) => void
   /** Where that is, for that report, so that it can be opened in another tab. */
   inspectHref?: (target: InspectTarget, report: AdminFeedbackReport) => string
+  /** Goes to the people, where a reporter whose id a report could not keep whole is looked for, and that address. */
+  onFindAccount?: () => void
+  findAccountHref?: string
   /** Where a report's unsent reply or note is kept by whatever outlasts this part, for it to be there on the way back. */
   drafts?: ReportDrafts
 }
 
-const ReportParts = ({ admin, retention, reportId, onOpenReport, reportHref, initialFilter = {}, onFilterChange, onShowWorkspaceAudit, workspaceAuditHref, onInspect, inspectHref, drafts }: ReportPartsProps) => {
+const ReportParts = ({
+  admin, retention, reportId, onOpenReport, reportHref, initialFilter = {}, onFilterChange, onShowWorkspaceAudit, workspaceAuditHref, onInspect, inspectHref, onFindAccount, findAccountHref, drafts,
+}: ReportPartsProps) => {
   const notice = useConnectionNotice()
   const { refresh } = useAdminSummary()
   const [me, setMe] = useState<NamedUser>()
@@ -203,7 +208,7 @@ const ReportParts = ({ admin, retention, reportId, onOpenReport, reportHref, ini
       <>
         <div ref={opened} className="px-3"><Button variant="ghost" icon={ArrowLeft01Icon} onClick={() => onOpenReport(undefined)}>All reports</Button></div>
         {/* Keyed by the report, so that nothing drafted for one is ever written to another. */}
-        <ReportDetail key={reportId} admin={admin} reportId={reportId} me={me} onRead={noteRead} onShowWorkspaceAudit={onShowWorkspaceAudit} workspaceAuditHref={workspaceAuditHref} onInspect={onInspect} inspectHref={inspectHref} drafts={drafts} />
+        <ReportDetail key={reportId} admin={admin} reportId={reportId} me={me} onRead={noteRead} onShowWorkspaceAudit={onShowWorkspaceAudit} workspaceAuditHref={workspaceAuditHref} onInspect={onInspect} inspectHref={inspectHref} onFindAccount={onFindAccount} findAccountHref={findAccountHref} drafts={drafts} />
       </>
     )
   }

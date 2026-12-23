@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'rea
 import {
   getFeedbackReportErrorCode,
   FEEDBACK_REPORT_ERROR_CODES,
+  MAX_ADMIN_AUDIT_ARG_LENGTH,
   FEEDBACK_REPORT_PRIORITIES,
   FEEDBACK_REPORT_STATUSES,
   type AdminFeedbackReport,
@@ -33,16 +34,21 @@ const NO_PRIORITY = 'none'
 
 const Mono = ({ children }: { children: ReactNode }) => <span className="font-mono text-sm break-all">{children}</span>
 
+// Whether a reporter's id is not the whole of it: a report keeps one too long for it as its
+// start, a mark and a digest of the whole (`NamedUser`), which is the id of no account.
+const cutShort = (id: string) => id.length === MAX_ADMIN_AUDIT_ARG_LENGTH && /…#[0-9a-f]{20}$/.test(id)
+
 /**
  * One feedback report as the admins work it: its whole thread, admins-only entries included, where
  * an admin writes a note or a reply; its status, saying what the reporter reads where that is not
  * what the admins read; its priority, which only admins set and see; who holds it; its links; its images, read through the admin capability;
  * the grant given with it; where its reporter was, with the ways to their account and to the
  * workspace among the people and workspaces (`onInspect`), and to the workspace's records in the
- * Audit log (`onShowWorkspaceAudit`). It is read again after each change, so what is shown is what
+ * Audit log (`onShowWorkspaceAudit`). A reporter whose id the report could not keep whole is
+ * looked for among the people instead (`onFindAccount`), as that id opens no account. It is read again after each change, so what is shown is what
  * the server holds, and `onRead` is told each time. Whoever renders it keys it by the report.
  */
-export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit, workspaceAuditHref, onInspect, inspectHref, drafts }: {
+export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit, workspaceAuditHref, onInspect, inspectHref, onFindAccount, findAccountHref, drafts }: {
   admin: AdminCapability
   reportId: string
   /** The admin reading it, once known. */
@@ -55,6 +61,10 @@ export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit
   onInspect?: (target: InspectTarget, report: AdminFeedbackReport) => void
   /** Where that is, for this report, so that it opens in another tab and a draft here stays. */
   inspectHref?: (target: InspectTarget, report: AdminFeedbackReport) => string
+  /** Goes to the people, where a reporter whose id the report could not keep whole is looked for. */
+  onFindAccount?: () => void
+  /** Where that is. */
+  findAccountHref?: string
   /**
    * Where what is written in the thread and not sent is kept, so that it is still there after
    * one of the ways out of the report is taken in place, which leaves the part.
@@ -275,12 +285,21 @@ export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit
       </SettingsGroup>
       <SettingsGroup title="Where the reporter was">
         <>
-          <SettingRow title={report.reporter.name} description={<Mono>{report.reporter.id}</Mono>}>
-            {onInspect && (
+          <SettingRow
+            title={report.reporter.name}
+            description={(
+              <>
+                <Mono>{report.reporter.id}</Mono>
+                {cutShort(report.reporter.id) && <span className="mt-1 block">Their id is too long for a report to keep whole, so this one opens no account. Find theirs among the people, by name.</span>}
+              </>
+            )}
+          >
+            {onInspect && !cutShort(report.reporter.id) && (
               <LinkButton href={inspectHref?.({ user: report.reporter.id }, report)} onClick={() => onInspect({ user: report.reporter.id }, report)} className={WAY_OUT}>
                 Open account
               </LinkButton>
             )}
+            {onFindAccount && cutShort(report.reporter.id) && <LinkButton href={findAccountHref} onClick={onFindAccount} className={WAY_OUT}>Find account</LinkButton>}
           </SettingRow>
           <SettingRow title="Workspace" description={workspaceId === undefined ? 'None: filed outside a workspace' : <Mono>{workspaceId}</Mono>}>
             {workspaceId !== undefined && onInspect && (

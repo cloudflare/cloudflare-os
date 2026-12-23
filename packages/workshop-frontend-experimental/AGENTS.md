@@ -1564,7 +1564,9 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   is one again after each entry (`ReportComposer`), the grant given with it, where its reporter was,
   with the ways to their account and to the workspace among the people and workspaces (Open
   account, Inspect workspace) and to the Audit log narrowed to the workspace (`?workspace=`), and
-  its links. Those ways leave the part, which takes the composer with it, so what is written and
+  its links. A report keeps an id too long for it as its start and a digest (`NamedUser`),
+  which is no account's: such a reporter is looked for among the people instead (Find account),
+  with why. Those ways leave the part, which takes the composer with it, so what is written and
   not sent is kept by the page for each report (`reports/reportDrafts.ts`, plain and tested, held
   as unsent work) and is there on the way back. An entry still on its way then is shown being
   sent, not to send again, and says so if it fails; one that fails with no composer there is the
@@ -1683,7 +1685,8 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   `RequestDecision`, then those decided in the last day, `contentRequestText.ts`; an approval
   the workspace has not confirmed with a grant is said as being confirmed, and read again, often
   at first and then seldom, until the deployment settles it, which only its own clock decides,
-  but never over a lost connection); how far an
+  but never over a lost connection; each read tells the summary those that wait, by
+  `reading('pending')`, so that the ways to the part count what the queue shows); how far an
   admin may look, a line to the setting and what each level shows opened from under it; and how
   long audit records and feedback reports are kept.
 - Updates: the release, Check now and the way to the deploy flow, after the backend is told the
