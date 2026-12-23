@@ -1599,8 +1599,11 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   `AdminWorkspaceView.getChat()` pages, never `nextBeforeSequence`); an earlier page belongs to
   the read and the view it was asked after, so one that answers or fails after another chat is
   being read changes nothing, and one that fails is asked for again from where it failed, with
-  what was read left up. A content view that ended is opened again, whatever ended it, and the
-  chat being read is put away once no grant lets admins read it. The transcript says an entry
+  what was read left up. The reader is under the list its chat was chosen from, so its heading
+  takes focus as a chat is read, and its Close gives focus back to that chat's Read. A content
+  view that ended is opened again, whatever ended it, and the chat being read is put away once
+  no grant lets admins read it, or once a read is refused because the deployment no longer lets
+  admins read content, when the settings are read again too. The transcript says an entry
   of the action log by what its record says it was and whose (a read as made, an action as
   asked for until it was applied), a turn someone stopped as stopped, and a command as its
   sender typed it, leaving out what it was made into for the agent. The chats are listed again

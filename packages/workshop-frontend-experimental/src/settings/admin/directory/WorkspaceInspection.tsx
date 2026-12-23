@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { AdminGatekeeperInfo, AdminSettingsView, AdminWorkspaceDescription, AiChatMetadata } from '@gadgets/workshop-shared/api'
 import { cn } from '@cloudflare/kumo/utils'
 import { RefreshCwIcon } from '@/components/icons'
@@ -56,7 +56,7 @@ const MARK_LOOKS: Record<ChatMark, string | undefined> = {
 // A chat by its name and how it stands, with what an admin may do to it at its end: read it,
 // while a grant lets admins, and stop its agent's turn, where the deployment lets admins.
 const ChatRow = ({ chat, reading, onRead, stop }: { chat: AiChatMetadata; reading: boolean; onRead?: () => void; stop?: ReactNode }) => (
-  <li className={cn(ROW, 'flex-row flex-wrap items-center justify-between gap-x-4')}>
+  <li data-chat={chat.id} className={cn(ROW, 'flex-row flex-wrap items-center justify-between gap-x-4')}>
     <div className="flex min-w-0 flex-1 flex-col gap-1">
       <span className="truncate font-medium text-kumo-default">{chat.title || 'Untitled chat'}</span>
       <Facts>
@@ -130,6 +130,8 @@ export type WorkspaceInspectionProps = {
   report?: InspectionReport
   /** Between connections: nothing is opened or asked until the next is up, and what was read stays shown. */
   paused?: boolean
+  /** The deployment turned out not to be at the level `settings` say, as when another admin lowered it since: they should be read again. */
+  onSettingsStale?: () => void
   /** Opens an account, by the name it is known by here. */
   onOpen: (target: InspectTarget, name?: string) => void
   targetHref?: (target: InspectTarget) => string
@@ -153,7 +155,7 @@ export type WorkspaceInspectionProps = {
  * restarted from the summary (`WorkspaceChanges`), each for a reason. Whoever renders this keys
  * it by the workspace.
  */
-export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, settings, report, paused, onOpen, targetHref, onShowWorkspaceAudit, workspaceAuditHref }: WorkspaceInspectionProps) => {
+export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, settings, report, paused, onSettingsStale, onOpen, targetHref, onShowWorkspaceAudit, workspaceAuditHref }: WorkspaceInspectionProps) => {
   const now = useNow()
   const { view, ended, shown, reopen } = useInspection(admin, openWorkspace, workspaceId, reason, paused)
   const [tab, setTab] = useState<Tab>('summary')
@@ -191,6 +193,15 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
   const readable = (listed ?? reportGrant) !== undefined && contentLevel === true
   // A chat being read is put away as that ends, as when the last grant runs out while it is open.
   if (!readable && reading !== undefined) setReading(undefined)
+  // The chat its reader's Close last put away, whose line's Read takes focus back: the reader,
+  // which had it, is gone.
+  const chatLines = useRef<HTMLUListElement>(null)
+  const closed = useRef<number>(undefined)
+  useEffect(() => {
+    if (reading !== undefined || closed.current === undefined) return
+    chatLines.current?.querySelector<HTMLElement>(`[data-chat="${closed.current}"] button:last-of-type`)?.focus()
+    closed.current = undefined
+  }, [reading])
 
   return (
     <div ref={shown} className="contents">
@@ -307,7 +318,7 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                     ? <p className="px-5 text-base text-kumo-subtle">This workspace has no chats.</p>
                     : (
                         <ListGroup label="Chats">
-                          <ul className="flex flex-col">
+                          <ul ref={chatLines} className="flex flex-col">
                             {listed.map((chat) => (
                               <ChatRow
                                 key={chat.id}
@@ -349,7 +360,16 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                     // The grant gone by has ended since it was read: the report's is no longer
                     // one, and what the workspace lists is read again.
                     onGrantRequired={() => (listed ? description.retry() : setReportGrantRefused(true))}
-                    onClose={() => setReading(undefined)}
+                    // Content has been turned off since the settings were read: the chat is put
+                    // away, and the settings read again, which is what stops chats being offered.
+                    onLevelOff={() => {
+                      setReading(undefined)
+                      onSettingsStale?.()
+                    }}
+                    onClose={() => {
+                      closed.current = reading
+                      setReading(undefined)
+                    }}
                   />
                 )}
                 {description.answer && (

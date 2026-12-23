@@ -27,6 +27,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
+  vi.clearAllMocks()
 })
 
 const HOUR = 3_600_000
@@ -111,8 +112,10 @@ const fakeAdmin = ({ grants = [], observers = async () => [], connections = asyn
 }
 
 // Shown at Content unless another level's settings are given, or none (null), as before they are read.
+// Told when the page finds the settings it was given are no longer how the deployment is.
+const settingsStale = vi.fn<() => void>()
 const render = (admin: AdminCapability, settings: AdminSettingsView | null, report?: InspectionReport) => act(async () => root.render(
-  <WorkspaceInspection admin={admin} workspaceId="ws-1" reason="Feedback report r-1" settings={settings ?? undefined} report={report} onOpen={() => {}} />,
+  <WorkspaceInspection admin={admin} workspaceId="ws-1" reason="Feedback report r-1" settings={settings ?? undefined} report={report} onSettingsStale={settingsStale} onOpen={() => {}} />,
 ))
 const show = async (admin: AdminCapability, settings: AdminSettingsView | null = settingsAt('content'), report?: InspectionReport) => {
   await render(admin, settings, report)
@@ -562,5 +565,44 @@ it('goes on reading under the report’s grant when an earlier page of a chat re
   expect(container.textContent).toContain('Summarize the week.')
   expect(read(1)).toBeDefined()
   expect(named('button', 'Ask to read content')).toBeUndefined()
+})
+
+it('takes focus to the chat being read as it opens, and back to its line’s Read when it is closed', async () => {
+  const { admin } = fakeAdmin({
+    grants: [grant('owner-1', 'owner', 40)],
+    chats: async () => [chatOf(4, 'Chart from the Q3 sheet'), chatOf(5, 'Weekly summary')],
+    getChat: async () => ({ messages: [said(1, 'Summarize the week.')] }),
+  })
+  await show(admin)
+  await click('tab', 'Chats')
+  const read = (index: number) => [...container.querySelectorAll('button')].filter((button) => ['Read', 'Reading'].includes(button.textContent?.trim() ?? ''))[index]
+  await vi.waitFor(() => expect(read(1)).toBeDefined())
+  await act(async () => read(1)!.click())
+  // The reader is under the whole list: its heading has focus, which brings it into view.
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Weekly summary'))
+  expect(document.activeElement?.tagName).toBe('H3')
+
+  await click('button', 'Close')
+  await vi.waitFor(() => expect(document.activeElement).toBe(read(1)))
+})
+
+it('puts the chat away and has the settings read again when a read is refused because content was turned off', async () => {
+  const { admin } = fakeAdmin({
+    grants: [grant('owner-1', 'owner', 40)],
+    // Another admin lowered the level after the settings were read.
+    getChat: async (_chatId, beforeSequence) => {
+      if (beforeSequence !== undefined) throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff)
+      return { messages: [said(3, 'Can it follow the data wherever it starts?')], compacted: { to: 3, summary: 'Rita connected the Q3 sheet.' } }
+    },
+  })
+  await show(admin)
+  await click('tab', 'Chats')
+  await click('button', 'Read')
+  await vi.waitFor(() => expect(container.textContent).toContain('Can it follow the data wherever it starts?'))
+
+  await click('button', 'Earlier messages')
+  await vi.waitFor(() => expect(settingsStale).toHaveBeenCalledTimes(1))
+  expect(container.textContent).not.toContain('Can it follow the data wherever it starts?')
+  expect(named('button', 'Open again')).toBeUndefined()
 })
 

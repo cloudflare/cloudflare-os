@@ -52,7 +52,7 @@ const readWorkspaces: ReadDirectoryPage<AdminWorkspaceRecord> = (admin, options)
 const DirectoryParts = ({
   admin, paused, list, onListChange, target, onOpen, targetHref, reasons, onReason, reportId, knownReport, onShowWorkspaceAudit, workspaceAuditHref,
 }: AdminDirectoryProps & { admin: AdminCapability; paused: boolean }) => {
-  const { settings } = useAdminSummary().summary
+  const { summary: { settings }, refresh } = useAdminSummary()
   const [search, setSearch] = useState('')
   // What the listings are narrowed to: what is typed, once it has stood for a moment.
   const [query, setQuery] = useState('')
@@ -181,6 +181,7 @@ const DirectoryParts = ({
           knownTitle={name}
           settings={settings}
           paused={paused}
+          onSettingsStale={refresh}
           report={report && { id: report.id, grant: report.grant }}
           onOpen={open}
           targetHref={targetHref}

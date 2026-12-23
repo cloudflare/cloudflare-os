@@ -250,10 +250,11 @@ export const activityFacts = (entry: ActionLogEntry, title: string, chatTitle: s
 /**
  * Why a view, or a call made on one, failed: in words, whether the deployment refused it
  * (`ADMIN_ACCESS_ERROR_CODES`), which asking the same view again does not get past, and whether
- * it was refused for want of a grant (`needsGrant`), which opening the view again does not get
- * past either: the grant the page went by is no longer one.
+ * it was refused for want of a grant (`needsGrant`), or because the deployment does not let
+ * admins look that far (`levelOff`), neither of which opening the view again gets past: the
+ * grant, or the level, that the page went by is no longer what it was.
  */
-export type ViewFailure = { message: string; refused: boolean; needsGrant: boolean }
+export type ViewFailure = { message: string; refused: boolean; needsGrant: boolean; levelOff: boolean }
 
 // The refusals said in this part's own words, which say what to do here: any other is said in the deployment's.
 const REFUSALS: Partial<Record<AdminAccessErrorCode, string>> = {
@@ -267,5 +268,6 @@ export const viewFailureOf = (error: unknown): ViewFailure => {
     message: (code && REFUSALS[code]) ?? (error instanceof Error ? error.message : String(error)),
     refused: code !== undefined,
     needsGrant: code === ADMIN_ACCESS_ERROR_CODES.grantRequired,
+    levelOff: code === ADMIN_ACCESS_ERROR_CODES.contentOff || code === ADMIN_ACCESS_ERROR_CODES.accessOff,
   }
 }

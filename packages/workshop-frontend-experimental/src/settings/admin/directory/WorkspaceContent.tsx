@@ -27,6 +27,8 @@ export type WorkspaceContentProps = {
   paused?: boolean
   /** A read was refused for want of a grant: the one the page went by to offer the chat is no longer one. */
   onGrantRequired?: () => void
+  /** A read was refused because the deployment no longer lets admins read content: the level the page went by has been lowered since. */
+  onLevelOff?: () => void
   /** Puts the chat away. */
   onClose: () => void
 }
@@ -38,7 +40,7 @@ export type WorkspaceContentProps = {
  * read after the first; every page read is a record in the audit log with the grant it ran
  * under. A read the workspace refuses, as when the grant has ended, says why in its place.
  */
-export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, paused, onGrantRequired, onClose }: WorkspaceContentProps) => {
+export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, paused, onGrantRequired, onLevelOff, onClose }: WorkspaceContentProps) => {
   const notice = useConnectionNotice()
   // Opened for content, which a view reads only where it was asked for: the view the workspace's
   // page holds was not, so that looking at how it is set up never reads a chat. The same from
@@ -55,12 +57,20 @@ export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, 
   // Each asking for the latest page again is one of these.
   const [attempts, setAttempts] = useState(0)
 
-  // Why a read failed, with whoever offered the chat told where it was for want of a grant.
+  // Why a read failed, with whoever offered the chat told where it was for want of a grant, or
+  // of the level that lets a chat be read at all.
   const failed = (error: unknown) => {
     const failure = viewFailureOf(error)
     if (failure.needsGrant) onGrantRequired?.()
+    if (failure.levelOff) onLevelOff?.()
     return failure
   }
+  // The reader opens under the list its chat was chosen from, which can be far from the line
+  // that opened it: its heading takes focus as each chat is read, which brings it into view.
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    heading.current?.focus()
+  }, [chat.id])
   const firstFailed = useEffectEvent(failed)
 
   useEffect(() => {
@@ -114,10 +124,10 @@ export const WorkspaceContent = ({ admin, workspaceId, reason, chat, forReport, 
   return (
     <SettingsCard>
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-kumo-line py-3">
-        <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="truncate font-medium text-kumo-default">{chat.title || 'Untitled chat'}</span>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <h3 ref={heading} tabIndex={-1} className="truncate font-medium text-kumo-default outline-none">{chat.title || 'Untitled chat'}</h3>
           <Tag className="border-kumo-warning text-kumo-warning">Content, recorded</Tag>
-        </p>
+        </div>
         <Button variant="ghost" onClick={onClose}>Close</Button>
       </div>
       {problem

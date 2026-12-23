@@ -236,20 +236,26 @@ describe('viewFailureOf', () => {
       message: 'Inspection is turned off on this deployment. It is turned on under Admin access.',
       refused: true,
       needsGrant: false,
+      levelOff: true,
     })
   })
 
   it('says a view that ran out is opened again', () => {
-    expect(viewFailureOf(createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.viewExpired))).toEqual({ message: 'This view has run out. Open it again to go on.', refused: true, needsGrant: false })
+    expect(viewFailureOf(createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.viewExpired))).toEqual({ message: 'This view has run out. Open it again to go on.', refused: true, needsGrant: false, levelOff: false })
   })
 
   it('gives any other refusal in the deployment’s words, and tells it from a failure that is not one', () => {
-    expect(viewFailureOf(createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.userNotFound))).toEqual({ message: 'User not found.', refused: true, needsGrant: false })
-    expect(viewFailureOf(new Error('The connection was lost.'))).toEqual({ message: 'The connection was lost.', refused: false, needsGrant: false })
-    expect(viewFailureOf('gone')).toEqual({ message: 'gone', refused: false, needsGrant: false })
+    expect(viewFailureOf(createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.userNotFound))).toEqual({ message: 'User not found.', refused: true, needsGrant: false, levelOff: false })
+    expect(viewFailureOf(new Error('The connection was lost.'))).toEqual({ message: 'The connection was lost.', refused: false, needsGrant: false, levelOff: false })
+    expect(viewFailureOf('gone')).toEqual({ message: 'gone', refused: false, needsGrant: false, levelOff: false })
   })
 
   it('says a read refused for want of a grant is one, which opening the view again does not get past', () => {
     expect(viewFailureOf(createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.grantRequired))).toMatchObject({ refused: true, needsGrant: true })
+  })
+
+  it('says a read refused because the deployment does not let admins look that far is one, which the settings should be read again for', () => {
+    expect(viewFailureOf(createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff))).toMatchObject({ refused: true, levelOff: true, needsGrant: false })
+    expect(viewFailureOf(createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.accessOff))).toMatchObject({ refused: true, levelOff: true })
   })
 })
