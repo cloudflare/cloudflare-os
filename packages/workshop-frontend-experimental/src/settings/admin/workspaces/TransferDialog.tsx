@@ -143,7 +143,7 @@ export const TransferDialog = ({ workspaces, heldFor, ineligible, hold, onRetry,
           </div>
           <section aria-label="What a transfer does" className="rounded-(--surface-radius) bg-kumo-tint p-4">
             <h3 className="text-sm font-medium text-kumo-default">Once approved</h3>
-            <ul className="mt-2 flex list-disc flex-col gap-1.5 pl-5 text-sm text-kumo-subtle">
+            <ul className="mt-2 flex list-disc flex-col gap-1.5 pl-5 text-sm text-kumo-subtle wrap-anywhere">
               <li>{newOwner || 'The new owner'} can open, share and delete each workspace.</li>
               <li>
                 {previousOwner === KEEP

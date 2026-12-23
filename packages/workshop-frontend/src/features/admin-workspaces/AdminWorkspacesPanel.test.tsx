@@ -1397,6 +1397,30 @@ describe('AdminWorkspacesPanel', () => {
     expect(buttons('Transfer Launch tracker')).toHaveLength(1)
   })
 
+  it('sends nothing the first time where a listing read under the open dialog changed who a transfer displaces', async () => {
+    const heldFor = (newOwner: string) => transferRequest({
+      id: `held-${newOwner}`, state: 'approved', resolvedAt: new Date('2026-10-21T12:00:00Z'),
+      transfer: { newOwner, keepPreviousOwner: true, completed: false },
+    })
+    const admin = fakeAdmin([LAUNCH], [heldFor('alice@example.test')])
+    await render(admin)
+    await click(button('Transfer Launch tracker'))
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('alice@example.test')
+
+    // Read again behind the dialog, as a decision settling does: it is held for Dave now.
+    admin.listContentAccessRequests.mockResolvedValue([heldFor('dave@example.test')])
+    await click(button('Refresh'))
+    await ask('bob@example.test')
+    expect(admin.requestOwnershipTransfer).not.toHaveBeenCalled()
+    const dialog = document.body.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain('What is waiting on these workspaces changed')
+    expect(dialog?.textContent).toContain('dave@example.test')
+
+    // Asked again, having been told, it goes.
+    await click(button('Transfer'))
+    expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(1)
+  })
+
   it('leaves a workspace found under another owner out of a list narrowed to the owner it left', async () => {
     const admin = fakeAdmin([LAUNCH, STANDUP])
     await render(admin)

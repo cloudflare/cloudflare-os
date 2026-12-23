@@ -1,4 +1,4 @@
-import { useId, type ElementType, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import { useId, useState, type ElementType, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { Menu } from '@cloudflare/kumo/primitives/menu'
 import { cn } from '@cloudflare/kumo/utils'
 import { Button, type ButtonProps } from '../Button'
@@ -31,12 +31,13 @@ export type ConfirmMenuProps = TriggerContent & {
  * A menu's items take no Tab, which would close it, so the question could not be answered from
  * the keyboard other than by the arrow keys. Tab and Shift+Tab go between its two buttons instead,
  * round and round, as in a dialog, and so do the left and right arrows, in the order they are seen
- * in. Focusing an item is what makes it the menu's highlighted one.
+ * in. Focusing an item is what makes it the menu's highlighted one. What it will do takes Tab
+ * after them where it is too long to show whole, for the keys that scroll it to reach it.
  */
 const moveBetween = (event: KeyboardEvent<HTMLElement>, reversed: boolean) => {
   const horizontal = event.key === 'ArrowLeft' || event.key === 'ArrowRight'
   if (event.key !== 'Tab' && !horizontal) return
-  const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+  const items = [...event.currentTarget.querySelectorAll<HTMLElement>(horizontal ? '[role="menuitem"]' : '[role="menuitem"], [data-scrolls]')]
   const at = items.indexOf(event.target as HTMLElement)
   if (at === -1) return
   event.preventDefault()
@@ -55,6 +56,8 @@ const moveBetween = (event: KeyboardEvent<HTMLElement>, reversed: boolean) => {
 export const ConfirmMenu = ({ title, description, confirmLabel, onConfirm, triggerVariant = 'danger', triggerClassName, side = 'top', align = 'end', disabled = false, ...trigger }: ConfirmMenuProps) => {
   const titleId = useId()
   const descriptionId = useId()
+  // Whether what it will do is taller than the room it is given, and so scrolls within itself.
+  const [scrolls, setScrolls] = useState(false)
   return (
     <DropdownMenu
       {...trigger}
@@ -66,14 +69,30 @@ export const ConfirmMenu = ({ title, description, confirmLabel, onConfirm, trigg
       inPlace
       raised
     >
-      <div className="flex w-80 max-w-full flex-col p-3 pt-2.5">
+      <div className="flex w-80 max-w-full flex-col p-3 pt-2.5" onKeyDown={(event) => moveBetween(event, align === 'end')}>
         <p id={titleId} className="px-1.5 font-medium wrap-anywhere text-kumo-default">{title}</p>
         {/* A long one scrolls within itself, so that the question and the buttons stay in view on a short screen. */}
-        {description && <p id={descriptionId} className="mt-1 max-h-[40dvh] overflow-y-auto overscroll-contain px-1.5 text-sm leading-normal wrap-anywhere text-kumo-subtle">{description}</p>}
+        {description && (
+          <p
+            id={descriptionId}
+            ref={(element) => setScrolls(element !== null && element.scrollHeight > element.clientHeight)}
+            // Focused, it scrolls by the keys that scroll, which the menu would otherwise take for
+            // its items. Tab takes the focus to it (see moveBetween()), and nothing else: the
+            // question still opens on Cancel.
+            tabIndex={scrolls ? -1 : undefined}
+            data-scrolls={scrolls ? '' : undefined}
+            onKeyDown={(event) => {
+              if (event.key !== 'Tab' && event.key !== 'Escape') event.stopPropagation()
+            }}
+            className="mt-1 max-h-[40dvh] overflow-y-auto overscroll-contain rounded-sm px-1.5 text-sm leading-normal wrap-anywhere text-kumo-subtle"
+          >
+            {description}
+          </p>
+        )}
         {/* At the side the question keeps the trigger's corner at, with Cancel nearest it, where the
             trigger was: a second click where the first was asks nothing. Cancel stays first all the
             same, for the keyboard, which starts at the first. */}
-        <div role="group" aria-labelledby={titleId} className={cn('mt-5 flex gap-2', align === 'end' ? 'flex-row-reverse justify-start' : 'justify-start')} onKeyDown={(event) => moveBetween(event, align === 'end')}>
+        <div role="group" aria-labelledby={titleId} className={cn('mt-5 flex gap-2', align === 'end' ? 'flex-row-reverse justify-start' : 'justify-start')}>
           {/* Items of the menu, so that the arrow keys go between them, and either closes it. */}
           <Menu.Item render={(props) => <Button {...props}>Cancel</Button>} />
           <Menu.Item

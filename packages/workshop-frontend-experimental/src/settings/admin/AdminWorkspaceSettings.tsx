@@ -30,6 +30,9 @@ const TIME = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'sh
 
 const OWNER_CHANGED = 'Not attempted: what is waiting on these workspaces, or who owns them, changed while the others were asked for. Check them, then ask again.'
 
+// For a tag that names someone, whose id can be longer than a phone is wide: it wraps within its row.
+const WRAPS = 'h-auto max-w-full whitespace-normal wrap-anywhere'
+
 const UNCONFIRMED_BEFORE = 'Not attempted: the transfer asked for before these was not confirmed. Check it, then ask again.'
 
 const LOST_REPLY = 'Not confirmed: the reply never came, so it may have gone through. Check this workspace here or in the Audit part before trying again.'
@@ -102,6 +105,10 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set())
   // The workspaces the open dialog asks about: those selected, or the one whose row asked.
   const [asking, setAsking] = useState<AdminWorkspaceRecord[]>()
+  // What waited on the workspaces the open dialog asks about when the admin last asked from it,
+  // or opened it: a listing read since may have changed what the dialog says a transfer
+  // replaces, which is then to be read before anything is sent.
+  const confirmed = useRef('')
   const [hint, setHint] = useState(false)
   // What waits on the workspaces the open dialog asks about changed as it was submitted.
   const [changed, setChanged] = useState<false | 'changed' | 'unchecked'>(false)
@@ -336,6 +343,17 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
     setFilter({ owner: draft.owner.trim(), query: draft.query.trim() })
   }
 
+  // What waits on `of`, as `from` say: what the dialog tells the admin a transfer of them replaces.
+  const waitsOf = (of: readonly AdminWorkspaceRecord[], from: readonly AdminContentRequest[]) => JSON.stringify(of.map((workspace) => {
+    const { waiting, held, unconfirmed } = requestsOf(workspace, [...from])
+    return [waiting?.id, held?.id, unconfirmed?.id]
+  }))
+  // Opens the dialog for `workspaces`, keeping what waits on them as it then says.
+  const ask = (workspaces: AdminWorkspaceRecord[]) => {
+    confirmed.current = waitsOf(workspaces, requests)
+    setAsking(workspaces)
+  }
+
   // Asks for each workspace's transfer, one request apiece, and keeps what came of each. Resolves
   // with what is wrong with the new owner when that stopped the first, and so every one of them.
   const requestTransfers = async (chosen: AdminWorkspaceRecord[], { newOwner, keepPreviousOwner, reason }: TransferAsked): Promise<string | undefined> => {
@@ -343,10 +361,14 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
     // What waits on the chosen workspaces is read again first: an approval made elsewhere since
     // the list loaded may hold one for someone this would replace, unseen. Where it differs from
     // what the dialog showed, the dialog shows it as it is now, to be asked for again.
-    const waits = (from: AdminContentRequest[]) => JSON.stringify(chosen.map((workspace) => {
-      const { waiting, held, unconfirmed } = requestsOf(workspace, from)
-      return [waiting?.id, held?.id, unconfirmed?.id]
-    }))
+    const waits = (from: AdminContentRequest[]) => waitsOf(chosen, from)
+    // What the dialog says waits on them changed under it, as a listing was read again: the
+    // admin has not asked knowing it, so nothing is sent until they ask again.
+    if (waits(requests) !== confirmed.current) {
+      confirmed.current = waits(requests)
+      setChanged('changed')
+      return undefined
+    }
     const current = listing.current
     // Each is asked for by id too: one deleted, or taken by a new owner it was held for, since
     // the dialog opened is in no request. None of the batch is sent where the directory no
@@ -378,7 +400,10 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
     // The part listed again while this was read, or was left: what the dialog shows now is newer
     // than what this compared, so nothing is sent, and the dialog is the admin's to read again.
     if (listing.current !== current || waits(latest) !== waits(requests)) {
-      if (listing.current === current) setRequests(latest)
+      if (listing.current === current) {
+        setRequests(latest)
+        confirmed.current = waits(latest)
+      }
       setChanged('changed')
       return undefined
     }
@@ -625,7 +650,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
               onClick={() => {
                 if (notice?.blocked()) return
                 if (selected.length === 0) setHint(true)
-                else setAsking(selected)
+                else ask(selected)
               }}
             >
               {selected.length === 0 ? 'Transfer ownership' : `Transfer ${selected.length} selected`}
@@ -665,11 +690,11 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
                         <span className="flex flex-wrap items-center gap-1.5">
                           <span className="text-base text-kumo-default wrap-anywhere">{title}</span>
                           {waiting && <Tag>{waiting.transfer ? 'Transfer pending' : 'Content request pending'}</Tag>}
-                          {held && <Tag>Waiting for {held.transfer?.newOwner} to open it</Tag>}
+                          {held && <Tag className={WRAPS}>Waiting for {held.transfer?.newOwner} to open it</Tag>}
                           {/* Beside the tag, which does not wrap, so that a phone's width holds both. */}
                           {held && <span className="text-sm text-kumo-subtle">by <time dateTime={new Date(heldUntil(held)).toISOString()}>{TIME.format(heldUntil(held))}</time></span>}
                           {unconfirmed && <Tag>Last transfer not confirmed</Tag>}
-                          {gone !== undefined && <Tag>Transferred to {gone}</Tag>}
+                          {gone !== undefined && <Tag className={WRAPS}>Transferred to {gone}</Tag>}
                         </span>
                         <span className="font-mono text-xs text-kumo-subtle wrap-anywhere">{workspace.id}</span>
                         <span className="text-sm text-kumo-subtle wrap-anywhere">
@@ -692,7 +717,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
                             label={held ? 'Copy handoff link' : 'Copy workspace link'}
                           />
                         )}
-                        {!unavailable && <Button aria-label={`Transfer ${title}`} onClick={() => { if (!notice?.blocked()) setAsking([workspace]) }}>Transfer</Button>}
+                        {!unavailable && <Button aria-label={`Transfer ${title}`} onClick={() => { if (!notice?.blocked()) ask([workspace]) }}>Transfer</Button>}
                       </div>
                     </div>
                   )

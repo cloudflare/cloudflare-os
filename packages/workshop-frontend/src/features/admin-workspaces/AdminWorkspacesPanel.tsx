@@ -254,6 +254,10 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set())
   // The workspaces the open dialog asks about: those selected, or the one whose row asked.
   const [asking, setAsking] = useState<AdminWorkspaceRecord[] | null>(null)
+  // What waited on the workspaces the open dialog asks about when the admin last asked from it,
+  // or opened it: a listing read since may have changed what the dialog says a transfer
+  // replaces, which is then to be read before anything is sent.
+  const confirmed = useRef('')
   const [hint, setHint] = useState(false)
   // Why the open dialog's last submission sent nothing: what waits on its workspaces was found
   // `changed`, or who owns them now could not be read (`unchecked`).
@@ -555,6 +559,17 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
       : { title: 'Couldn’t copy the link', description: link, variant: 'error' })
   }
 
+  // What waits on `of`, as `from` say: what the dialog tells the admin a transfer of them replaces.
+  const waitsOf = (of: readonly AdminWorkspaceRecord[], from: readonly AdminContentRequest[]) => JSON.stringify(of.map((workspace) => {
+    const { waiting, held, unconfirmed } = requestsOf(workspace, [...from])
+    return [waiting?.id, held?.id, unconfirmed?.id]
+  }))
+  // Opens the dialog for `workspaces`, keeping what waits on them as it then says.
+  const ask = (workspaces: AdminWorkspaceRecord[]) => {
+    confirmed.current = waitsOf(workspaces, requests)
+    setAsking(workspaces)
+  }
+
   // Asks for each workspace's transfer, one request apiece, and keeps what came of each. Resolves
   // with what is wrong with the new owner when that stopped the first, and so every one of them.
   const requestTransfers = async (
@@ -563,10 +578,14 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
     // What waits on the chosen workspaces is read again first: an approval made elsewhere since
     // the list loaded may hold one for someone this would replace, unseen. Where it differs from
     // what the dialog showed, the dialog shows it as it is now, to be asked for again.
-    const waits = (from: AdminContentRequest[]) => JSON.stringify(chosen.map((workspace) => {
-      const { waiting, held, unconfirmed } = requestsOf(workspace, from)
-      return [waiting?.id, held?.id, unconfirmed?.id]
-    }))
+    const waits = (from: AdminContentRequest[]) => waitsOf(chosen, from)
+    // What the dialog says waits on them changed under it, as a listing was read again: the
+    // admin has not asked knowing it, so nothing is sent until they ask again.
+    if (waits(requests) !== confirmed.current) {
+      confirmed.current = waits(requests)
+      setChanged('changed')
+      return undefined
+    }
     const current = listing.current
     // Each is asked for by id too: one deleted, or taken by a new owner it was held for, since
     // the dialog opened is in no request. None of the batch is sent where the directory no
@@ -605,6 +624,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
     }
     if (waits(latest) !== waits(requests)) {
       setRequests(latest)
+      confirmed.current = waits(latest)
       setChanged('changed')
       return undefined
     }
@@ -923,7 +943,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
               disabled={!roleKnown || !requestsReady || !listed || inFlight > 0}
               onClick={() => {
                 if (selected.length === 0) setHint(true)
-                else setAsking(selected)
+                else ask(selected)
               }}
             >
               {selected.length === 0 ? 'Transfer ownership' : `Transfer ${selected.length} selected`}
@@ -1035,7 +1055,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
                             variant="secondary"
                             size="sm"
                             aria-label={`Transfer ${title}`}
-                            onClick={() => setAsking([workspace])}
+                            onClick={() => ask([workspace])}
                           >
                             Transfer
                           </Button>

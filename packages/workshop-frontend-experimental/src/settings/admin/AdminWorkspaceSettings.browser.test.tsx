@@ -118,7 +118,8 @@ it('keeps a held workspace’s row, and the question an approval asks, within a 
     // An id as long as a real one, held for its new owner, with a replacement waiting.
     const long = { ...LAUNCH, id: 'a'.repeat(64) }
     const admin = fakeAdmin([
-      request({ id: 'request-0', workspaceId: long.id, state: 'approved', resolvedAt: new Date(), transfer: { newOwner: 'erin@example.test', keepPreviousOwner: true, completed: false } }),
+      // For someone whose id is longer than the phone is wide, which wraps within the row.
+      request({ id: 'request-0', workspaceId: long.id, state: 'approved', resolvedAt: new Date(), transfer: { newOwner: `${'e'.repeat(55)}@example.test`, keepPreviousOwner: true, completed: false } }),
       request({ workspaceId: long.id }),
     ])
     admin.listWorkspaces.mockResolvedValue({ workspaces: [long, STANDUP] })
@@ -134,6 +135,17 @@ it('keeps a held workspace’s row, and the question an approval asks, within a 
     const question = [...document.querySelectorAll('[role="menu"] p')].find((p) => p.textContent?.startsWith('Give Launch tracker'))!
     await expect.poll(() => question.getBoundingClientRect().top).toBeGreaterThanOrEqual(0)
     expect(page.getByRole('menuitem', { name: 'Approve' }).element().getBoundingClientRect().bottom).toBeLessThanOrEqual(640)
+
+    // What approving does is too long to show whole: Tab reaches it after the buttons, and the keys that scroll then scroll it.
+    const consequences = document.querySelector<HTMLElement>('[role="menu"] [data-scrolls]')!
+    expect(consequences.scrollHeight).toBeGreaterThan(consequences.clientHeight)
+    expect(document.activeElement?.textContent).toBe('Cancel')
+    await userEvent.keyboard('{Tab}{Tab}')
+    expect(document.activeElement).toBe(consequences)
+    await userEvent.keyboard('{End}')
+    await expect.poll(() => consequences.scrollTop).toBeGreaterThan(0)
+    await userEvent.keyboard('{Tab}')
+    expect(document.activeElement?.textContent).toBe('Cancel')
   } finally {
     await page.viewport(1280, 800)
   }
