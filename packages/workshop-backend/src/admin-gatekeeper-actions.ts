@@ -96,8 +96,9 @@ const NOT_RUN_AGAIN = "This action will not run again: reject it, and ask for a 
  * What an action's handler throws for `error`, the rejection of its one call on the Admin API:
  *   - a coded refusal in TERMINAL_REFUSALS: an ActionApplyError with the refusal's message and
  *     NOT_RUN_AGAIN. Nothing was done and nothing will be.
- *   - the refusal of an owner who is no longer a deployment admin: `error` itself. Nothing was
- *     done, and the action is pending again, to be approved once they are an admin.
+ *   - the refusal of an owner who is no longer a deployment admin, or of a workspace that
+ *     cannot tell yet whether it has been rolled back: `error` itself. Nothing was done, and
+ *     the action is pending again, to be approved once they are an admin, or once it can.
  *   - anything else (a broken call, an error with no code, a code this list does not know): the
  *     call may have been carried out, so an ActionOutcomeUnknownError with `unknown`, which says
  *     where to look, and which is never run again.
@@ -108,7 +109,10 @@ export function classifyApplyFailure(error: unknown, unknown = OUTCOME_UNKNOWN):
     return new ActionApplyError(`${error instanceof Error ? error.message : code} ${NOT_RUN_AGAIN}`,
         { cause: error });
   }
-  if (code === ADMIN_ACCESS_ERROR_CODES.notAdmin) return error;
+  if (code === ADMIN_ACCESS_ERROR_CODES.notAdmin ||
+      code === ADMIN_ACCESS_ERROR_CODES.rollbackUnknown) {
+    return error;
+  }
   return new ActionOutcomeUnknownError(unknown, { cause: error });
 }
 

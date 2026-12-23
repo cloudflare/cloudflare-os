@@ -912,7 +912,13 @@ one. What it can give:
 - **Whoever had access at `to` has it again**: a collaborator removed since, a share link revoked
   since, under the owner-invites-only rule as it stood then. An admin who had access then is
   among them, as a member, with no grant. Every session ends with the restart and is admitted
-  again against the restored records, observer verification included. A collaborator added
+  again against the restored records, observer verification included. What those records say
+  was already verified counts for nothing, though: a choice of account comes back with the
+  mark of its last verification, where a check since may have refused the account, and the
+  restore erased that. The first instance after the restore takes each choice back to
+  unverified (`#unverifyRestoredObservers()`), so chat state reaches a collaborator in the
+  background only after their next open has verified them again, and none is handed over
+  while the instance does not yet know whether there was a restore. A collaborator added
   since has no access, and keeps the workspace in their list until they remove it.
 
 **What goes back.** The platform restores a Durable Object's storage to any instant in the last
@@ -964,7 +970,7 @@ restore:
   the Admin API starts it once the rollback is taken (`OverseerDurableObject.wake()`), again
   if the call reaches the instance being restarted. That call sets the alarm before it
   returns (`armRestoreCheck()`), so that a workspace that stops before the owner's account
-  has answered is started again to ask.
+  has answered is started again to ask, and the alarm that starts it waits for that answer.
 - **It leaves no hook firing that it turns off.** A hook turned on since `to` is off, or gone, in
   what is restored, while its service would go on firing it and counting it against its quotas
   (a recurring task keeps its schedule), with nothing left in the workspace to turn it off by.
@@ -1123,8 +1129,10 @@ everything else since `to`.
   it: a stop names its chat by an id, which a rollback may give to another chat and the
   undoing of one give back to the chat that had it before. So a queued write says when it was
   asked for (`AdminWriteCall.askedAt`), and the workspace refuses one asked for before it was
-  last restored (`rolledBackSince`, with nothing recorded), or while its owner's account
-  cannot say when that was. The account says when the rollback was recorded, which is before
+  last restored (`rolledBackSince`, with nothing recorded): its action fails for good, and
+  is asked for again. While its owner's account cannot say when that was, the write is
+  refused for now (`rollbackUnknown`, with nothing recorded either), and its action stays
+  to be approved again. The account says when the rollback was recorded, which is before
   its restore, and the platform takes as long over that as it takes. So the time a write is
   held to is when the first instance after the restore started (`restoredSince()`), which the
   workspace keeps in its own storage: a restore puts back an older one or none, by which the

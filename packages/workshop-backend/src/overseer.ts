@@ -1738,7 +1738,8 @@ class OverseerImpl implements AgentHooks {
           this.deliverDirtyChats(),
           this.deliverUserUpdates(),
           this.publishUrlIds(),
-          this.#restoreCheckRetryAt && this.#restoreCheckRetryAt <= Date.now()
+          // The check this instance began as it started, or the next once that is due.
+          !this.#restoreKnown && !(this.#restoreCheckRetryAt > Date.now())
               ? this.#noteRestore() : undefined,
         ]);
         for (let result of results) {
@@ -1801,13 +1802,19 @@ class OverseerImpl implements AgentHooks {
   // refused by a later one, and so that those url ids are written whoever next reaches the
   // workspace. While the owner's account cannot be asked, the alarm asks again, less and less
   // often.
-  async #noteRestore(): Promise<void> {
-    let unknown = !await this.restoreSettled();
-    this.#restoreCheckDelay = unknown
-        ? Math.min(this.#restoreCheckDelay * 2 || 30_000, 60 * 60_000) : 0;
-    this.#restoreCheckRetryAt = unknown ? Date.now() + this.#restoreCheckDelay : 0;
-    this.#updateAlarm();
+  // One at a time: the alarm joins the one under way (see runAlarmTasks()), so that it does not
+  // end, and leave nothing to start the workspace again, before the answer is in.
+  #noteRestore(): Promise<void> {
+    return this.#restoreNoting ??= (async () => {
+      let unknown = !await this.restoreSettled();
+      this.#restoreCheckDelay = unknown
+          ? Math.min(this.#restoreCheckDelay * 2 || 30_000, 60 * 60_000) : 0;
+      this.#restoreCheckRetryAt = unknown ? Date.now() + this.#restoreCheckDelay : 0;
+      this.#updateAlarm();
+    })().finally(() => { this.#restoreNoting = undefined; });
   }
+
+  #restoreNoting?: Promise<void>;
 
   // Whether this instance knows that what a restore may have brought back has been put right
   // (see restoredSince()): the owner's account has answered it, or it started with no owner,
@@ -2633,6 +2640,12 @@ class OverseerImpl implements AgentHooks {
   async mayReadChatState(userId: string, profileId: string, readers: ChatStateReaders): Promise<boolean> {
     if (!this.ownerId) return false;
     if (userId === this.ownerId) return true;
+    // Not while a restore may have brought the choices below back as verified, which the first
+    // instance after it takes back (see #unverifyRestoredObservers()): the handoff fails, as
+    // when a check does, and is tried again.
+    if (!await this.restoreSettled()) {
+      throw new Error("The workspace cannot tell whether it has been rolled back.");
+    }
     let gatekeepers = readers.gatekeepers();
     for (;;) {
       if (readers.sharing.getEffectiveAccess(profileId)?.role !== "build") return false;
@@ -9633,8 +9646,25 @@ class OverseerImpl implements AgentHooks {
       }
       this.#retireRestoredFanout(rolledBackAt);
       this.#holdRestoredCalls(rolledBackAt);
+      this.#unverifyRestoredObservers();
     }
     return seen.since;
+  }
+
+  // Takes back what the observers' account choices say was verified, in the write that keeps
+  // the restore (see restoredSince()). A restore brings each choice back as it stood: with a
+  // watermark that covers the restored actions, though a check since may have refused the
+  // account, which the restore erased with the `denied` it recorded. mayReadChatState() would
+  // then hand a collaborator chat state on the word of a verification that no longer holds.
+  // Each choice goes back to naming its account alone, as the version-8 conversion left them
+  // (see migrateToChatIndexes()): background reads are withheld until a workspace admission
+  // verifies it again, and each collaborator is told that an open is required, as any change
+  // to what a record requires tells them (the listing's `chatAccess` part).
+  #unverifyRestoredObservers(): void {
+    for (let record of Array.from(this.storage.observers.list())) {
+      this.storage.observers.put({...record, accountChoices: Object.fromEntries(
+          Object.entries(record.accountChoices).map(([id, {accountId}]) => [id, {accountId}]))});
+    }
   }
 
   // Holds, in every chat, the calls to its agent that had no answer at the instant restored
@@ -16254,8 +16284,9 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    *     (`writesOff`), and a rollback by an admin who is no super admin or through the admin
    *     connection (`superAdminRequired`), all read from this workspace's own environment;
    *   - a write that waited in the admin connection since before this workspace was last
-   *     restored, by a rollback or by the undoing of one, or whose owner's account cannot say
-   *     when that was (`rolledBackSince`, see restoredSince()).
+   *     restored, by a rollback or by the undoing of one (`rolledBackSince`, see
+   *     restoredSince()), and one whose owner's account cannot say when that was
+   *     (`rollbackUnknown`, which the connection takes as leave to try again).
    *
    * Then, in this order:
    *   1. The AdminWriteRecord is appended to the deployment-wide log. A write whose record cannot
@@ -16300,11 +16331,18 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     // A write made through the admin connection waited there for its approval, naming what it
     // acts on by an id (a chat's). A rollback gives ids out again, and undoing one brings back
     // what had an id before, so a write asked for before this workspace was last restored may
-    // name something else now: it is refused, and so is one whose workspace cannot say when
-    // that was. The restore, and not its record, is what it must have been asked after (see
-    // restoredSince()). One that carries no time was queued before writes carried one.
-    if (call.via === "gatekeeper" && !((call.askedAt ?? 0) >= await impl.restoredSince())) {
-      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.rolledBackSince);
+    // name something else now: it is refused for good. One whose workspace cannot say when
+    // that was is refused for now, and may be right to make once it can. The restore, and not
+    // its record, is what it must have been asked after (see restoredSince()). One that
+    // carries no time was queued before writes carried one.
+    if (call.via === "gatekeeper") {
+      let restoredSince = await impl.restoredSince();
+      if (restoredSince === Infinity) {
+        throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.rollbackUnknown);
+      }
+      if (!((call.askedAt ?? 0) >= restoredSince)) {
+        throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.rolledBackSince);
+      }
     }
 
     // Resolved before the record, so that nothing but its append is awaited between the record

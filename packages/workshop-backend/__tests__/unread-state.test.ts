@@ -2612,6 +2612,25 @@ describe("source authorization and removal", () => {
     });
   });
 
+  // What says a collaborator's accounts were verified may have come back with a restore, which
+  // the first instance after it takes back once it knows.
+  it("hands a collaborator no chat state while it cannot tell whether a restore brought it back", async () => {
+    const fixture = await setup(); const {workspace} = fixture;
+    const {profile, reader} = await addReader(fixture);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await withImpl(workspace, async impl => {
+      impl.storage.ownerId.put("unreachable");
+      await impl.ctx.storage.sync();
+    });
+    await abortAllDurableObjects();
+    await withImpl(workspace, async impl => {
+      const readers = impl.chatStateReaders(await impl.getSharingManager().catch(() => undefined as never));
+      await expect(impl.mayReadChatState(reader.id.toString(), profile.id, readers))
+        .rejects.toThrow(/cannot tell whether/);
+    });
+  });
+
   // A card decided since is still a record from before: only its time moved.
   it("takes a card decided since the restore for one from before it", async () => {
     await restoredWith(impl => {

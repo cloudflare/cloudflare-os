@@ -270,6 +270,20 @@ describe("the action set", () => {
     expect(state(id)).toBe("pending");
   }));
 
+  // Refused before anything was written, and for a reason that passes: the owner's account
+  // could not say when the workspace was rolled back.
+  it("leaves an action pending when its workspace cannot tell yet whether it was rolled back",
+      () => withActions(async ({submit, apply, state, host}) => {
+    let id = await submit("workspaceWriteRequest", WRITE);
+    host.failWith = createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.rollbackUnknown);
+    expect(await apply(id)).toMatchObject(
+        {applied: [], failed: {action: id, retryable: true}});
+    expect(state(id)).toBe("pending");
+
+    host.failWith = undefined;
+    expect(await apply(id)).toEqual({applied: [id]});
+  }));
+
   it("counts as final the refusals the Admin API makes before it writes anything", () => {
     expect([...TERMINAL_REFUSALS].toSorted()).toEqual([
       ADMIN_ACCESS_ERROR_CODES.writesOff, ADMIN_ACCESS_ERROR_CODES.workspaceNotFound,

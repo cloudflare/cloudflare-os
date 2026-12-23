@@ -448,13 +448,16 @@ describe("each action runs its one operation", () => {
       expect(spies.cancelAgent.mock.calls).toStrictEqual([[CHAT_ID], [CHAT_ID]]);
     }));
 
-    it("is refused while the owner's account cannot say when the workspace was rolled back",
-        () => withWorkspace(async ws => {
+    // Not for good: it may be right to make, and nothing says otherwise yet.
+    it("is refused for now, recording nothing, while the owner's account cannot say when the " +
+        "workspace was rolled back", () => withWorkspace(async ws => {
       let spies = spyOnOperations(ws);
       ws.rolledBackAt = new Error("The account is down");
 
-      expect(await codeOf(stop(ws, { askedAt: Date.now() }))).toBe(rolledBackSince);
+      expect(await codeOf(stop(ws, { askedAt: Date.now() })))
+          .toBe(ADMIN_ACCESS_ERROR_CODES.rollbackUnknown);
 
+      expect(await methods(ws)).toStrictEqual([]);
       expect(spies.cancelAgent.mock.calls).toStrictEqual([]);
       // Asked again the next time, and then it is made.
       ws.rolledBackAt = undefined;
@@ -865,6 +868,35 @@ describe("a rollback", () => {
 
     answers = true;
     expect(await ws.impl.rolledBackAt()).toBe(0);
+  }));
+
+  // A restore brings each observer's choice back as it stood, verified through an action, though
+  // a check since may have refused the account: the restore erased what recorded that.
+  it("takes back what the observers' choices say was verified, once the restore is learned of",
+      () => withWorkspace(async ws => {
+    let impl = ws.impl;
+    impl.storage.observers.put({ profileId: BOB.id, observerId: "obs-bob", accountChoices: {
+      1: { accountId: 3, verifiedThroughActionId: 12, admissionId: "admission" },
+      2: { accountId: null, verifiedThroughActionId: 5, denied: true },
+    } });
+    let told: string[] = [];
+    impl.markListingDirty = (part: string) => { told.push(part); };
+    vi.spyOn(impl, "rolledBackAt").mockResolvedValue(Date.now() - 60_000);
+    // (The second choice was denied, so an open was required already: the first is what changes.)
+
+    await impl.restoredSince();
+
+    // As a choice no workspace admission has verified: withheld from background reads until
+    // one does, which the collaborator is told takes an open.
+    expect(impl.storage.observers.get(BOB.id).accountChoices)
+        .toStrictEqual({ 1: { accountId: 3 }, 2: { accountId: null } });
+    expect(told).toStrictEqual(["chatAccess"]);
+
+    // Once: what an admission verifies since stands.
+    impl.storage.observers.put({ profileId: BOB.id, observerId: "obs-bob", accountChoices: {
+      1: { accountId: 3, verifiedThroughActionId: 20, admissionId: "later" } } });
+    await impl.restoredSince();
+    expect(impl.storage.observers.get(BOB.id).accountChoices[1]).toMatchObject({ verifiedThroughActionId: 20 });
   }));
 
   // A member can delete a hook while the others are being turned off: deleting it turns it off

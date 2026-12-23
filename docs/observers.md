@@ -1218,7 +1218,12 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   `WorkspaceMetadata.chatAccessRequired` and marks the listing to seed, on the next admitted open,
   the chats begun meanwhile. Every later handoff withholds, calling nothing, until a workspace
   admission re-verifies the choice and clears the mark, or an admission replaces the account;
-  either write sends the part again, now empty. An admission refused by
+  either write sends the part again, now empty. An admin's rollback of the workspace puts the
+  choices back as they stood at an earlier time, a denial recorded since erased: the first
+  instance after it leaves every choice without a watermark, so each is withheld the same
+  way until an admission verifies it again, and no handoff is made while that instance
+  cannot tell whether it was rolled back (see [admin access](admin-access.md#rolling-back)).
+  An admission refused by
   a definitive denial (the account gone, or `addObserver()` or `verifyObserverAccess()` refusing
   it; any `addObserver()` throw counts, since gatekeepers don't tell a refusal from an outage,
   except one the runtime raised for the call itself: a reset or lost connection that its one retry

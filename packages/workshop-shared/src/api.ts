@@ -938,7 +938,7 @@ export const getSnapshotSharingErrorCode = snapshotSharingErrors.getCode;
  * Stable error codes attached to expected refusals of AdminApi.inspectWorkspace() and
  * AdminApi.inspectUser(), and of AdminWorkspaceView and AdminUserView calls, and of
  * AdminApi.writeWorkspace(). `contentOff` is also what the grant methods and a request for content
- * access are refused with while the level in force is below "content". The last three come
+ * access are refused with while the level in force is below "content". The last four come
  * of rollbacks (see AdminApi.writeWorkspace() and AdminBinding.writeWorkspace()).
  */
 export const ADMIN_ACCESS_ERROR_CODES = {
@@ -954,6 +954,7 @@ export const ADMIN_ACCESS_ERROR_CODES = {
   superAdminRequired: "ADMIN_SUPER_ADMIN_REQUIRED",
   rollbackOutOfRange: "ADMIN_ROLLBACK_OUT_OF_RANGE",
   rolledBackSince: "ADMIN_WORKSPACE_ROLLED_BACK_SINCE",
+  rollbackUnknown: "ADMIN_WORKSPACE_ROLLBACK_UNKNOWN",
 } as const;
 
 /** An expected refusal code from ADMIN_ACCESS_ERROR_CODES. */
@@ -987,9 +988,11 @@ const adminAccessErrors = codedErrorFamily<AdminAccessErrorCode>({
       "at least ten minutes ago. One that does not record when it was made yet cannot be " +
       "rolled back until it is next used.",
   [ADMIN_ACCESS_ERROR_CODES.rolledBackSince]:
-      "This write was asked for before the workspace was last rolled back, or the workspace " +
-      "cannot say when that was. What the write names may be something else now: ask for it " +
-      "again.",
+      "This write was asked for before the workspace was last rolled back. What the write " +
+      "names may be something else now: ask for it again.",
+  [ADMIN_ACCESS_ERROR_CODES.rollbackUnknown]:
+      "The workspace cannot tell yet whether it has been rolled back since this write was " +
+      "asked for. Nothing was done: try it again in a moment.",
 });
 
 /** Creates an expected admin-access refusal with a machine-readable code. */
@@ -4210,7 +4213,8 @@ export interface AdminBinding extends Pick<AdminApi,
    * waits for its approval naming what it acts on by an id (a chat's), which a rollback of that
    * workspace, or the undoing of one, may give to something else meanwhile: one asked for
    * before the workspace was last restored is refused `rolledBackSince`, with nothing recorded,
-   * and so is one whose workspace cannot say when that was.
+   * and is not made. While the workspace cannot say when that was, the write is refused
+   * `rollbackUnknown` instead, with nothing recorded, and can be approved again.
    */
   writeWorkspace(workspaceId: string, action: AdminWriteAction, args: AdminWriteArgs,
                  reason: string): Promise<void>;
