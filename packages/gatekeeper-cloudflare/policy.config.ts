@@ -13,6 +13,7 @@
 
 import {
   defineGatekeeperPolicy,
+  type GatekeeperResponseShapeSpec,
   type ResourceUrlParamSpec,
 } from "@gadgets/gatekeeper-kit/policy";
 
@@ -54,6 +55,68 @@ const WORKERS_OBSERVABILITY_ERROR_CODES = {
     ],
   },
 } as const;
+const VERSION_UUID_PATTERN =
+  "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
+const WORKER_ID_PATTERN = "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$";
+
+const OPTIONAL_COLLECTION_SHAPE: GatekeeperResponseShapeSpec = {
+  resultPresence: "optional",
+  resultShape: { kind: "array" },
+  invalidEvent: "cloudflare.api.invalid_collection_result",
+  invalidLogMessage: "Cloudflare API collection response returned non-array result",
+};
+
+const OPTIONAL_IDENTITY_OBJECT_SHAPE: GatekeeperResponseShapeSpec = {
+  resultPresence: "optional",
+  resultShape: {
+    kind: "object",
+    requiredFields: ["id"],
+    fieldTypes: { id: "non-empty-string" },
+  },
+  invalidEvent: "cloudflare.api.invalid_identity_result",
+  invalidLogMessage: "Cloudflare identity response missing valid object id",
+};
+
+
+const REQUIRED_COLLECTION_SHAPE: GatekeeperResponseShapeSpec = {
+  resultPresence: "required",
+  resultShape: { kind: "array" },
+  invalidEvent: "cloudflare.api.invalid_collection_result",
+  invalidLogMessage: "Cloudflare API collection response returned non-array result",
+};
+
+const SUBDOMAIN_RESPONSE_SHAPE: GatekeeperResponseShapeSpec = {
+  resultPresence: "required",
+  resultShape: {
+    kind: "object",
+    requiredFields: ["enabled", "previews_enabled"],
+    fieldTypes: { enabled: "boolean", previews_enabled: "boolean" },
+  },
+  invalidEvent: "cloudflare.api.invalid_subdomain_result",
+  invalidLogMessage: "Cloudflare Worker subdomain response missing required boolean flags",
+};
+
+const WORKER_ID_RESPONSE_SHAPE: GatekeeperResponseShapeSpec = {
+  resultPresence: "required",
+  resultShape: {
+    kind: "object",
+    requiredFields: ["id"],
+    fieldPatterns: { id: WORKER_ID_PATTERN },
+  },
+  invalidEvent: "cloudflare.api.invalid_worker_result",
+  invalidLogMessage: "Cloudflare Worker response missing valid Worker ID",
+};
+
+const VERSION_UPLOAD_RESPONSE_SHAPE: GatekeeperResponseShapeSpec = {
+  resultPresence: "required",
+  resultShape: {
+    kind: "object",
+    requiredFields: ["id"],
+    fieldPatterns: { id: VERSION_UUID_PATTERN },
+  },
+  invalidEvent: "cloudflare.api.invalid_upload_result",
+  invalidLogMessage: "Cloudflare version upload response missing valid version UUID",
+};
 
 export default defineGatekeeperPolicy({
   overlay: "1.0.0",
@@ -61,8 +124,18 @@ export default defineGatekeeperPolicy({
   // keyed by binding name, but upstream `workers_env_binding_item` declares only `type`
   // with `additionalProperties: true` and omits `x-sensitive` annotations.
   sensitiveSchemas: ["workers_env"],
-  // Cloudflare's direct-upload docs define `metadata.assets.jwt` on multipart version uploads,
-  // but the pinned upstream OpenAPI spec omits `assets` from `workers_version-post.content['multipart/form-data'].schema.properties.metadata`.
+  // Read-only account/identity/picker endpoints needed by the typed OpenAPI client and
+  // compiled L1 response validator (never exposed as agent-callable Gatekeeper actions).
+  platformClientOperations: [
+    { key: "GET /accounts", responseShape: OPTIONAL_COLLECTION_SHAPE },
+    { key: "GET /accounts/{account_id}", responseShape: OPTIONAL_IDENTITY_OBJECT_SHAPE },
+    { key: "GET /user", responseShape: OPTIONAL_IDENTITY_OBJECT_SHAPE },
+    { key: "GET /accounts/{account_id}/workers/scripts", responseShape: REQUIRED_COLLECTION_SHAPE },
+    { key: "GET /accounts/{account_id}/workers/workers", responseShape: REQUIRED_COLLECTION_SHAPE },
+  ],
+
+  // Composable OpenAPI schema transforms compiled into an OpenAPI Overlay 1.0.0 document
+  // before `gatekeeper-openapi-schema` generates `src/openapi/index.d.ts`.
   schemaTransforms: [
     {
       kind: "patchSchema",
@@ -93,6 +166,268 @@ export default defineGatekeeperPolicy({
       parameterIn: "query",
       description:
         "Remove cross-resource force query parameter from single-Worker deleteWorker so single-Worker deletion cannot break referencing Workers or delete referenced Durable Object namespaces.",
+    },
+    {
+      kind: "patchSchema",
+      target:
+        "$.paths['/accounts/{account_id}/workers/workers'].post.requestBody.content['application/json'].schema.allOf",
+      description:
+        "Cloudflare's create-Worker endpoint reuses the full workers_Worker response schema via allOf, which spuriously marks optional response fields (logpush, observability, previews_base_config, subdomain, tags, tail_consumers) as required.",
+      remove: true,
+    },
+    {
+      kind: "patchSchema",
+      target:
+        "$.paths['/accounts/{account_id}/workers/workers'].post.requestBody.content['application/json'].schema",
+      description:
+        "Require only Worker name on POST /accounts/{account_id}/workers/workers while preserving optional Worker configuration fields.",
+      update: {
+        type: "object",
+        required: ["name"],
+        properties: {
+          name: {
+            type: "string",
+            description: "Name of the Worker.",
+          },
+          logpush: {
+            type: "boolean",
+            description: "Whether Logpush is enabled for the Worker.",
+          },
+          observability: {
+            $ref: "#/components/schemas/workers_observability",
+          },
+          previews_base_config: {
+            $ref: "#/components/schemas/workers_PreviewsBaseConfig",
+          },
+          subdomain: {
+            type: "object",
+            description: "Subdomain settings for the Worker.",
+            properties: {
+              enabled: {
+                type: "boolean",
+                description: "Whether the *.workers.dev subdomain is enabled for the Worker.",
+              },
+              previews_enabled: {
+                type: "boolean",
+                description: "Whether preview URLs are enabled for the Worker.",
+              },
+            },
+          },
+          tags: {
+            type: "array",
+            description: "Tags associated with the Worker.",
+            items: { type: "string" },
+          },
+          tail_consumers: {
+            type: "array",
+            description: "Other Workers that should consume logs from the Worker.",
+            items: {
+              type: "object",
+              required: ["name"],
+              properties: {
+                name: {
+                  type: "string",
+                  description: "Name of the consumer Worker.",
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    {
+      kind: "defineSchema",
+      name: "workers_secret_metadata",
+      description:
+        "Add a metadata-only secret schema for secret list and PUT responses, which Cloudflare returns as name and type without the write-only secret text or key material.",
+      schema: {
+        type: "object",
+        description:
+          "Secret metadata returned by Cloudflare's secret list and PUT responses without secret values.",
+        required: ["name", "type"],
+        properties: {
+          name: {
+            $ref: "#/components/schemas/workers_binding_name",
+          },
+          type: {
+            type: "string",
+            enum: ["secret_text", "secret_key"],
+            description: "The kind of secret binding.",
+          },
+        },
+      },
+    },
+    {
+      kind: "retargetRef",
+      target:
+        "$.paths['/accounts/{account_id}/workers/scripts/{script_name}/secrets'].get.responses['200'].content['application/json'].schema.allOf[1].properties.result.items",
+      schemaName: "workers_secret_metadata",
+      description:
+        "Cloudflare's GET /workers/scripts/{script_name}/secrets returns secret metadata (name and type) without write-only secret values.",
+    },
+    {
+      kind: "retargetRef",
+      target:
+        "$.paths['/accounts/{account_id}/workers/scripts/{script_name}/secrets'].put.responses['200'].content['application/json'].schema.allOf[1].properties.result",
+      schemaName: "workers_secret_metadata",
+      description:
+        "Cloudflare's PUT /workers/scripts/{script_name}/secrets returns secret metadata (name and type) without echoing back the write-only secret value.",
+    },
+    {
+      kind: "omitSchemaFields",
+      sourceSchema: "workers_binding_kind_secret_text",
+      targetSchema: "workers_binding_kind_secret_text_read",
+      omitFields: ["text"],
+      description:
+        "Derive read-side secret_text binding schema without write-only secret text.",
+      schemaDescription:
+        "A secret_text binding as returned by read endpoints (omits the write-only secret text).",
+    },
+    {
+      kind: "omitSchemaFields",
+      sourceSchema: "workers_binding_kind_secret_key",
+      targetSchema: "workers_binding_kind_secret_key_read",
+      omitFields: ["key_base64", "key_jwk"],
+      description:
+        "Derive read-side secret_key binding schema without write-only key_base64 and key_jwk material.",
+      schemaDescription:
+        "A secret_key binding as returned by read endpoints (omits write-only key_base64 and key_jwk material).",
+    },
+    {
+      kind: "rewriteDiscriminatedUnion",
+      sourceSchema: "workers_binding_item",
+      targetSchema: "workers_binding_read_item",
+      replaceVariants: {
+        workers_binding_kind_secret_text: "workers_binding_kind_secret_text_read",
+        workers_binding_kind_secret_key: "workers_binding_kind_secret_key_read",
+      },
+      arrayWrapper: "workers_bindings_read",
+      description:
+        "Derive read-side workers_binding_read_item union and workers_bindings_read array so read endpoints omit write-only secret fields.",
+      schemaDescription:
+        "A binding attached to a Worker as returned by read endpoints (omits write-only secret values).",
+      arrayDescription:
+        "List of bindings attached to a Worker as returned by read endpoints (omits write-only secret values).",
+    },
+    {
+      kind: "deriveWriteInputSchema",
+      sourceSchema: "workers_Version",
+      targetSchema: "workers_Version_input",
+      omitFields: [
+        "author_email",
+        "author_id",
+        "created_on",
+        "exports_reconciliation",
+        "id",
+        "migration_tag",
+        "number",
+        "source",
+        "startup_time_ms",
+        "urls",
+      ],
+      stripReadOnlyOnSource: true,
+      clearReadOnlyNestedFields: [["annotations", "workers/triggered_by"]],
+      description:
+        "Derive write-side workers_Version_input schema (retaining write-only secret bindings while omitting server-managed read-only fields) and clear readOnly on response-only workers_Version so Forge does not emit a duplicate WorkersVersionInput2.",
+      schemaDescription:
+        "Request payload for creating a Worker version (omits server-managed read-only fields while retaining write-only secret binding fields).",
+    },
+    {
+      kind: "patchSchema",
+      target:
+        "$.components.schemas['workers_Version_input'].properties.annotations.properties['workers/triggered_by']",
+      remove: true,
+      description:
+        "Omit server-managed workers/triggered_by annotation from write-side workers_Version_input.",
+    },
+    {
+      kind: "retargetRef",
+      target:
+        "$.paths['/accounts/{account_id}/workers/workers/{worker_id}/versions'].post.requestBody.content['application/json'].schema",
+      schemaName: "workers_Version_input",
+      description:
+        "Use write-side workers_Version_input on POST /accounts/{account_id}/workers/workers/{worker_id}/versions requestBody so callers can still upload write-only secret binding fields.",
+    },
+    {
+      kind: "retargetRef",
+      target: "$.components.schemas.workers_Version.properties.bindings.allOf[0]",
+      schemaName: "workers_bindings_read",
+      description:
+        "Use read-side workers_bindings_read on workers_Version.bindings because Cloudflare read replies omit secret values from both bindings and env.",
+    },
+    {
+      kind: "patchSchema",
+      target: "$.components.schemas.workers_exports_reconciliation_result.readOnly",
+      description:
+        "Clear readOnly on response-only workers_exports_reconciliation_result so response-only workers_Version does not emit a duplicate workers_VersionInput2.",
+      remove: true,
+    },
+    {
+      kind: "retargetRef",
+      target:
+        "$.components.schemas['workers_version-item-full'].allOf[1].properties.resources.properties.bindings.allOf[0]",
+      schemaName: "workers_bindings_read",
+      description:
+        "Use read-side workers_bindings_read on workers_version-item-full.resources.bindings.",
+    },
+    {
+      kind: "retargetRef",
+      target:
+        "$.components.schemas['workers_version-item-full'].allOf[1].properties.resources.properties.bindings.items",
+      schemaName: "workers_binding_read_item",
+      description:
+        "Use read-side workers_binding_read_item on workers_version-item-full.resources.bindings.items to match workers_bindings_read.",
+    },
+    {
+      kind: "retargetRef",
+      target:
+        "$.components.schemas['workers_version-item-full'].allOf[1].properties.resources.properties.bindings.allOf[1].items",
+      schemaName: "workers_binding_read_item",
+      description:
+        "Use read-side workers_binding_read_item on workers_version-item-full.resources.bindings.allOf[1].items to match workers_bindings_read.",
+    },
+    {
+      kind: "retargetRef",
+      target:
+        "$.components.schemas['workers_script-and-version-settings-item'].properties.bindings.allOf[1].items",
+      schemaName: "workers_binding_read_item",
+      description:
+        "Use read-side workers_binding_read_item on workers_script-and-version-settings-item.bindings.allOf[1].items to match workers_bindings_read.",
+    },
+    {
+      kind: "retargetRef",
+      target:
+        "$.components.schemas['workers_script-and-version-settings-item'].properties.bindings.allOf[0]",
+      schemaName: "workers_bindings_read",
+      description:
+        "Use read-side workers_bindings_read on workers_script-and-version-settings-item.bindings.",
+    },
+    {
+      kind: "patchSchema",
+      target: "$.components.schemas['workers_version-item-short'].properties",
+      description:
+        "Expose optional version annotations (workers/message, workers/tag, workers/triggered_by) returned by legacy script version list and detail endpoints on workers_version-item-short (inherited by workers_version-item-full).",
+      update: {
+        annotations: {
+          description: "Metadata annotations associated with the version.",
+          type: "object",
+          readOnly: true,
+          properties: {
+            "workers/message": {
+              description: "Human-readable message about the version.",
+              type: "string",
+            },
+            "workers/tag": {
+              description: "User-provided identifier for the version.",
+              type: "string",
+            },
+            "workers/triggered_by": {
+              description: "Operation that triggered the creation of the version.",
+              type: "string",
+            },
+          },
+        },
+      },
     },
   ],
   slices: {
@@ -280,6 +615,30 @@ export default defineGatekeeperPolicy({
             steps: ["Call listVersions to retrieve valid immutable version UUIDs for this Worker script."],
             dashboardPath: "/{account_id}/workers-and-pages",
           },
+          "10071": {
+            kind: "resource_not_found",
+            action: "check_input",
+            summary: "The target Worker version ID does not exist for this Worker (code 10071).",
+            steps: ["Call listVersions to retrieve valid immutable version UUIDs for this Worker."],
+            dashboardPath: "/{account_id}/workers-and-pages",
+          },
+          "10222": {
+            kind: "resource_not_found",
+            action: "check_input",
+            summary: "This Worker has no versions yet (code 10222).",
+            steps: ["Upload a first version with uploadVersion, then retry."],
+            dashboardPath: "/{account_id}/workers-and-pages",
+          },
+          "10220": {
+            kind: "invalid_request",
+            action: "check_input",
+            summary: "Cloudflare refused this version because the Worker's secrets have changed since it was deployed (code 10220).",
+            steps: [
+              "Do not retry: the same request will be refused again.",
+              "Ask the user to review the changed secrets and confirm the rollback in the Cloudflare dashboard, or upload the older code as a new version.",
+            ],
+            dashboardPath: "/{account_id}/workers-and-pages",
+          },
           "10214": {
             kind: "invalid_request",
             action: "check_input",
@@ -375,6 +734,7 @@ export default defineGatekeeperPolicy({
       family: "Workers Observability",
       slice: "account-observability",
       methodName: "queryTelemetry",
+      openapiClient: false,
       // Dynamic: read-only when dry: true; without dry: true, runs the query and persists telemetry results.
       semantics: { access: "dynamic", dataExposure: "content", requestCodec: "json" },
       actionKind: {
@@ -402,6 +762,7 @@ export default defineGatekeeperPolicy({
       family: "Workers Observability",
       slice: "account-observability",
       methodName: "listTelemetryKeys",
+      openapiClient: false,
       semantics: { access: "read", dataExposure: "metadata", requestCodec: "json" },
       quirks: {
         readOnlyPostReason:
@@ -412,6 +773,7 @@ export default defineGatekeeperPolicy({
       family: "Workers Observability",
       slice: "account-observability",
       methodName: "listTelemetryValues",
+      openapiClient: false,
       semantics: { access: "read", dataExposure: "content", requestCodec: "json" },
       quirks: {
         readOnlyPostReason:
@@ -426,11 +788,13 @@ export default defineGatekeeperPolicy({
       family: "Workers Deploy",
       slice: "worker-script",
       methodName: "getScriptContent",
+      openapiClient: false,
       semantics: {
         access: "read",
         dataExposure: "content",
         responseCodecs: ["multipart", "text", "none"],
       },
+      responseShape: { bodyKind: "raw" },
     },
 
     "GET /accounts/{account_id}/workers/scripts/{script_name}/settings": {
@@ -445,6 +809,7 @@ export default defineGatekeeperPolicy({
       slice: "worker-script",
       methodName: "getSubdomain",
       semantics: { access: "read", dataExposure: "metadata" },
+      responseShape: SUBDOMAIN_RESPONSE_SHAPE,
     },
 
     "POST /accounts/{account_id}/workers/scripts/{script_name}/subdomain": {
@@ -464,6 +829,7 @@ export default defineGatekeeperPolicy({
       },
       // Exposes or hides a public *.workers.dev endpoint -> always requires approval.
       autoApprovable: false,
+      responseShape: SUBDOMAIN_RESPONSE_SHAPE,
     },
 
     "GET /accounts/{account_id}/workers/scripts/{script_name}/versions": {
@@ -471,6 +837,15 @@ export default defineGatekeeperPolicy({
       slice: "worker-script",
       methodName: "listVersions",
       semantics: { access: "read", dataExposure: "metadata" },
+      responseShape: {
+        resultPresence: "required",
+        resultShape: {
+          kind: "object",
+          fieldTypes: { items: "array" },
+        },
+        invalidEvent: "cloudflare.api.invalid_versions_collection",
+        invalidLogMessage: "Cloudflare Worker version list response returned non-array items",
+      },
     },
 
     "GET /accounts/{account_id}/workers/scripts/{script_name}/versions/{version_id}": {
@@ -484,6 +859,7 @@ export default defineGatekeeperPolicy({
       family: "Workers Deploy",
       slice: "worker-script",
       methodName: "uploadVersion",
+      openapiClient: false,
       semantics: { access: "write", dataExposure: "content", requestCodec: "multipart" },
       actionKind: { tag: "worker.version.upload", label: "Upload Worker version" },
       delivery: "continue-with-simulation",
@@ -500,6 +876,7 @@ export default defineGatekeeperPolicy({
       // before auto-approving so omitted/non-strict inheritance fails closed.
       autoApprovable: true,
       quirks: { dynamicEvaluator: "worker-version-upload" },
+      responseShape: VERSION_UPLOAD_RESPONSE_SHAPE,
     },
 
     "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments": {
@@ -507,6 +884,16 @@ export default defineGatekeeperPolicy({
       slice: "worker-script",
       methodName: "listDeployments",
       semantics: { access: "read", dataExposure: "metadata" },
+      responseShape: {
+        resultPresence: "required",
+        resultShape: {
+          kind: "object",
+          requiredFields: ["deployments"],
+          fieldTypes: { deployments: "array" },
+        },
+        invalidEvent: "cloudflare.api.invalid_deployments_collection",
+        invalidLogMessage: "Cloudflare Worker deployments response returned non-array deployments",
+      },
     },
 
     "POST /accounts/{account_id}/workers/scripts/{script_name}/deployments": {
@@ -526,6 +913,16 @@ export default defineGatekeeperPolicy({
       },
       // Production traffic shift -> always requires human approval.
       autoApprovable: false,
+      responseShape: {
+        resultPresence: "required",
+        resultShape: {
+          kind: "object",
+          requiredFields: ["id"],
+          fieldPatterns: { id: VERSION_UUID_PATTERN },
+        },
+        invalidEvent: "cloudflare.api.invalid_deployment_result",
+        invalidLogMessage: "Cloudflare deployment creation response missing valid deployment UUID",
+      },
     },
 
     "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets": {
@@ -533,6 +930,7 @@ export default defineGatekeeperPolicy({
       slice: "worker-script",
       methodName: "listSecrets",
       semantics: { access: "read", dataExposure: "metadata" },
+      responseShape: OPTIONAL_COLLECTION_SHAPE,
     },
 
     "PUT /accounts/{account_id}/workers/scripts/{script_name}/secrets": {
@@ -552,6 +950,16 @@ export default defineGatekeeperPolicy({
       },
       autoApprovable: false,
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
+      responseShape: {
+        resultPresence: "optional",
+        resultShape: {
+          kind: "object",
+          requiredFields: ["name", "type"],
+          fieldTypes: { name: "non-empty-string", type: "non-empty-string" },
+        },
+        invalidEvent: "cloudflare.api.invalid_secret_result",
+        invalidLogMessage: "Cloudflare Worker secret response missing required name/type metadata",
+      },
     },
 
     "DELETE /accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}": {
@@ -571,6 +979,7 @@ export default defineGatekeeperPolicy({
       },
       autoApprovable: false,
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
+      responseShape: { resultPresence: "null-or-absent" },
     },
 
     "POST /accounts/{account_id}/workers/workers": {
@@ -590,6 +999,7 @@ export default defineGatekeeperPolicy({
       },
       autoApprovable: false,
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
+      responseShape: WORKER_ID_RESPONSE_SHAPE,
     },
 
     "GET /accounts/{account_id}/workers/workers/{worker_id}": {
@@ -597,6 +1007,7 @@ export default defineGatekeeperPolicy({
       slice: "worker-script",
       methodName: "getWorker",
       semantics: { access: "read", dataExposure: "content" },
+      responseShape: WORKER_ID_RESPONSE_SHAPE,
     },
 
     "GET /accounts/{account_id}/workers/workers/{worker_id}/versions": {
@@ -604,6 +1015,7 @@ export default defineGatekeeperPolicy({
       slice: "worker-script",
       methodName: "listWorkerVersions",
       semantics: { access: "read", dataExposure: "content" },
+      responseShape: REQUIRED_COLLECTION_SHAPE,
     },
 
     "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}": {
@@ -632,6 +1044,7 @@ export default defineGatekeeperPolicy({
       // binding inheritance, and runtime-control settings) before auto-approval.
       autoApprovable: true,
       quirks: { dynamicEvaluator: "worker-version-upload" },
+      responseShape: VERSION_UPLOAD_RESPONSE_SHAPE,
     },
 
     "DELETE /accounts/{account_id}/workers/scripts/{script_name}": {
@@ -651,6 +1064,11 @@ export default defineGatekeeperPolicy({
       },
       autoApprovable: false,
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
+      responseShape: {
+        bodyKind: "envelope",
+        allowEmptyBody: true,
+        resultPresence: "null-or-absent",
+      },
     },
 
     "DELETE /accounts/{account_id}/workers/workers/{worker_id}": {
@@ -670,6 +1088,7 @@ export default defineGatekeeperPolicy({
       },
       autoApprovable: false,
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
+      responseShape: { resultPresence: "null-or-absent" },
     },
   },
 });

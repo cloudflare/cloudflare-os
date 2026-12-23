@@ -34,6 +34,7 @@
     "./oauth-client": "./src/oauth-client.ts",
     "./observers": "./src/observers.ts",
     "./policy": "./src/policy.ts",
+    "./policy-l1": "./src/policy-l1.ts",
     "./policy-compiler": "./forge/policy-compiler.ts",
     "./preview-oauth": "./src/preview-oauth.ts",
     "./resource-lifecycle": "./src/resource-lifecycle.ts",

@@ -188,13 +188,18 @@ export type GatekeeperResponseResultShape =
       readonly kind: "object";
       readonly requiredFields?: readonly string[];
       readonly fieldTypes?: Readonly<Record<string, GatekeeperResponseFieldType>>;
+      readonly fieldPatterns?: Readonly<Record<string, string>>;
     }
   | { readonly kind: "string" | "boolean" | "number" | "any" };
 
 /** Declarative 2xx response validation specification compiled into `CompiledOperationMetadata.responseShape`. */
 export interface GatekeeperResponseShapeSpec {
   readonly bodyKind?: "envelope" | "raw" | "no-body";
-  readonly resultPresence?: "required" | "optional" | "nullable";
+  /** When true on an `"envelope"` route, HTTP 204 or an empty 2xx body is accepted without JSON parsing (e.g. Cloudflare DELETE script). */
+  readonly allowEmptyBody?: boolean;
+  /** Whether envelope `result` must be present (`"required"`, default), may be omitted (`"optional"`), may be null/omitted (`"nullable"`), or must be null/omitted (`"null-or-absent"`). */
+  readonly resultPresence?: "required" | "optional" | "nullable" | "null-or-absent";
+  /** Structural invariant validated on non-null `result` payloads. */
   readonly resultShape?: GatekeeperResponseResultShape;
   readonly invalidLogMessage?: string;
   readonly invalidEvent?: string;
@@ -291,6 +296,29 @@ export interface GatekeeperOperationExtension {
   readonly quirks?: GatekeeperOperationQuirks;
   readonly responseShape?: GatekeeperResponseShapeSpec;
   readonly requiredOAuthScopes?: readonly string[];
+  /** Whether OpenAPI client type generation includes this operation in its client allowlist. Defaults to `true`. */
+  readonly openapiClient?: boolean;
+}
+
+/**
+ * Read-only internal OpenAPI endpoint (e.g. account/user identity and picker listings)
+ * included in generated OpenAPI client types and L1 response-shape validation, but never
+ * exposed as an agent-callable Gatekeeper action.
+ */
+export interface PlatformClientOperationSpec {
+  readonly key: string;
+  readonly responseShape?: GatekeeperResponseShapeSpec;
+}
+
+/** Entry in `GatekeeperOverlayDocument.platformClientOperations`. */
+export type PlatformClientOperationEntry = string | PlatformClientOperationSpec;
+
+/** Compiled platform/picker operation metadata emitted into a Gatekeeper catalog. */
+export interface CompiledPlatformClientOperation {
+  readonly key: string;
+  readonly httpMethod: string;
+  readonly path: string;
+  readonly responseShape?: GatekeeperResponseShapeSpec;
 }
 
 /** Root schema of a Gatekeeper policy config (`policy.config.ts`). */
@@ -298,6 +326,16 @@ export interface GatekeeperOverlayDocument {
   readonly overlay: string;
   readonly slices: Readonly<Record<string, SliceMetadataInput>>;
   readonly operations: Readonly<Record<string, GatekeeperOperationExtension>>;
+  /**
+   * Read-only internal OpenAPI endpoints (e.g. account/user identity and picker listings)
+   * included in generated OpenAPI client types (never exposed as agent-callable actions).
+   */
+  readonly platformClientOperations?: readonly PlatformClientOperationEntry[];
+  /**
+   * Names of upstream `components.schemas` entries to mark with
+   * `x-forge-sensitive: true` before Forge parsing (e.g. open/untyped map
+   * schemas that accept secret material without upstream `x-sensitive` tags).
+   */
   readonly sensitiveSchemas?: readonly string[];
   readonly schemaTransforms?: readonly OpenApiSchemaTransform[];
 }
@@ -380,6 +418,7 @@ export interface CompiledForgeCatalog {
   readonly slices: Readonly<Record<string, SliceMetadataSpec>>;
   readonly operations: Readonly<Record<string, CompiledOperationMetadata>>;
   readonly actions: Readonly<Record<string, CompiledActionPolicy>>;
+  readonly platformOperations?: Readonly<Record<string, CompiledPlatformClientOperation>>;
 }
 
 /** Maximum-severity fail-closed policy floor applied to unknown or uncompiled actions. */

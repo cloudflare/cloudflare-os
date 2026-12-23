@@ -5,15 +5,16 @@
 
 import { createRequire } from "node:module";
 import { parse, type Forge } from "@cloudflare/forge";
-import {
-  type CompiledActionPolicy,
-  type CompiledForgeCatalog,
-  type CompiledOperationMetadata,
-  type GatekeeperOperationExtension,
-  type GatekeeperOverlayDocument,
-  type PayloadCodecKind,
-  type SliceMetadataInput,
-  type SliceMetadataSpec,
+import type {
+  CompiledActionPolicy,
+  CompiledForgeCatalog,
+  CompiledOperationMetadata,
+  CompiledPlatformClientOperation,
+  GatekeeperOperationExtension,
+  GatekeeperOverlayDocument,
+  PayloadCodecKind,
+  SliceMetadataInput,
+  SliceMetadataSpec,
 } from "../src/policy.ts";
 import { sanitizeCompiledCatalog } from "./catalog-codegen.ts";
 import {
@@ -31,6 +32,7 @@ import {
   injectGatekeeperExtensions,
   isPlainRecord,
   normalizeMethodKey,
+  validatePlatformClientOperations,
   type CompileWithForgeOptions,
   type RawOpenApiDocument,
 } from "./openapi-prep.ts";
@@ -58,11 +60,14 @@ export {
 export { scaffoldPolicyBlanks, type ScaffoldedOperationBlank } from "./forge-introspection.ts";
 export {
   assertGatekeeperAudience,
+  deriveOpenApiClientOperations,
   injectGatekeeperExtensions,
   isOperationAllowedForGatekeeperAudience,
   prepareOpenApiForForge,
   resolveOpenApiJsonPointerValue,
+  validatePlatformClientOperations,
   type CompileWithForgeOptions,
+  type DerivedOpenApiClientOperation,
   type RawOpenApiDocument,
 } from "./openapi-prep.ts";
 export {
@@ -117,6 +122,7 @@ export function compileWithForge(
   options?: CompileWithForgeOptions,
 ): CompiledForgeCatalog {
   assertPurePolicyData(overlay);
+  validatePlatformClientOperations(openApiDoc, overlay, options);
   const resolvedSlices = resolvePolicySlices(overlay.slices);
   for (const [sliceId, sliceSpec] of Object.entries(resolvedSlices)) {
     validateSliceBoundParams(sliceId, sliceSpec);
@@ -356,7 +362,34 @@ export function compileWithForge(
   }
   validateCatalogGrantPatterns(sortedSlices);
 
-  return sanitizeCompiledCatalog({
+  let sortedPlatformOperations: Record<string, CompiledPlatformClientOperation> | undefined;
+  if (overlay.platformClientOperations && overlay.platformClientOperations.length > 0) {
+    const platformEntries: CompiledPlatformClientOperation[] = [];
+    for (const entry of overlay.platformClientOperations) {
+      const rawKey = typeof entry === "string" ? entry : entry.key;
+      const spaceIdx = rawKey.indexOf(" ");
+      const httpMethod = rawKey.slice(0, spaceIdx).toUpperCase();
+      const path = rawKey.slice(spaceIdx + 1);
+      const key = `${httpMethod} ${path}`;
+      const responseShape = typeof entry === "string" ? undefined : entry.responseShape;
+      if (responseShape !== undefined) {
+        validateOperationResponseShape(key, responseShape);
+      }
+      platformEntries.push({
+        key,
+        httpMethod,
+        path,
+        ...(responseShape ? { responseShape } : {}),
+      });
+    }
+    platformEntries.sort((a, b) => a.key.localeCompare(b.key));
+    sortedPlatformOperations = {};
+    for (const op of platformEntries) {
+      sortedPlatformOperations[op.key] = op;
+    }
+  }
+
+  const catalog: CompiledForgeCatalog = {
     provenance: {
       forgePackage: `@cloudflare/forge@${options?.forgePackageVersion ?? INSTALLED_FORGE_VERSION}`,
       overlayVersion: overlay.overlay,
@@ -376,5 +409,7 @@ export function compileWithForge(
     slices: sortedSlices,
     operations: sortedOperations,
     actions: sortedActions,
-  });
+    ...(sortedPlatformOperations ? { platformOperations: sortedPlatformOperations } : {}),
+  };
+  return sanitizeCompiledCatalog(catalog);
 }

@@ -11,6 +11,12 @@ import {
   deriveSupportedResources,
   resolveLifecycleUrlPattern,
 } from "../../src/resource-lifecycle";
+import {
+  buildOperationRouteMatchers,
+  matchOperationRoute,
+  sanitizeOperationPath,
+  validateCompiledResponseResult,
+} from "../../src/policy-l1";
 
 describe("gatekeeper-kit policy runtime in workerd", () => {
   const slice: SliceMetadataSpec = {
@@ -107,5 +113,20 @@ describe("gatekeeper-kit policy runtime in workerd", () => {
         "https://dash.example.com/0123456789abcdef0123456789abcdef/workersv2/v11beta",
       ),
     ).toBe(false);
+
+    const matchers = buildOperationRouteMatchers({
+      operations: { [operation.key]: operation },
+    });
+    expect(
+      matchOperationRoute(matchers, "GET", "/accounts/acct-1/widgets/w-1")?.key,
+    ).toBe(operation.key);
+    expect(
+      sanitizeOperationPath(matchers, "https://api.example.com/accounts/secret-acct/widgets/secret-id"),
+    ).toBe("/accounts/{account_id}/widgets/{widget_id}");
+    expect(
+      validateCompiledResponseResult({ resultPresence: "required", resultShape: { kind: "object" } }, true, {
+        id: "w-1",
+      }),
+    ).toEqual({ ok: true });
   });
 });

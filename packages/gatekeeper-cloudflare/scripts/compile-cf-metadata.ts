@@ -228,11 +228,11 @@ function normalizeLineEndings(text: string): string {
   return text.replace(/\r\n/g, "\n");
 }
 
-function isHttpOpenApiUrl(openApiSource: string): boolean {
+export function isHttpOpenApiUrl(openApiSource: string): boolean {
   return /^https?:\/\//i.test(openApiSource.trim());
 }
 
-function isUrlLikeOpenApiSource(openApiSource: string): boolean {
+export function isUrlLikeOpenApiSource(openApiSource: string): boolean {
   const trimmed = openApiSource.trim();
   if (/^https?:\/\//i.test(trimmed)) return true;
   if (trimmed.startsWith("//")) return true;
@@ -350,6 +350,7 @@ export function compileMetadataFromDocument(options: {
       slicesExportName: "CF_SLICES",
       operationsExportName: "CF_OPERATIONS",
       actionsExportName: "CF_ACTIONS",
+      platformOperationsExportName: "CF_PLATFORM_OPERATIONS",
     });
     for (let i = 0; i < source.length; i++) {
       const code = source.charCodeAt(i);

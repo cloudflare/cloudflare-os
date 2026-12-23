@@ -209,7 +209,15 @@ export interface ClassifyUpstreamHttpErrorInput {
    * `retryable: false`) instead of blind retries.
    */
   readonly mayHaveMutated?: boolean;
+  /**
+   * True when the response body is a structured provider rejection envelope
+   * (e.g. Cloudflare `{ success: false, errors: [...] }`). Distinguishes an
+   * explicit HTTP 2xx provider rejection from an unreadable or malformed 2xx
+   * mutation acknowledgement whose upstream outcome is unknown.
+   */
+  readonly explicitEnvelopeFailure?: boolean;
   readonly retryAfterHeader?: string | null;
+
   readonly rateLimitResetHeader?: string | null;
   readonly slice?: SliceMetadataSpec;
   readonly remediation?: SliceRemediationMetadata;
@@ -519,6 +527,18 @@ function classifyUpstreamHttpErrorCore(
         return ruleToResult(code, rule, true);
       }
     }
+    // 2b-permission. Permission refusals take precedence over absence/validation codes (e.g. 404 with 10007 + 9109/10023).
+    for (const code of codes) {
+      const codeKey = String(code);
+      if (!Object.hasOwn(remediation.errorCodes, codeKey)) continue;
+      const rule = remediation.errorCodes[codeKey];
+      if (rule?.kind === "missing_permission") return ruleToResult(code, rule, false);
+    }
+  }
+  if (customPlatformVerdict?.kind === "missing_permission") {
+    return status === 402
+      ? { ...customPlatformVerdict, observerIndeterminate: true }
+      : customPlatformVerdict;
   }
 
   // 1. Slice-specific exact numeric code rules.
@@ -625,6 +645,26 @@ function classifyUpstreamHttpErrorCore(
     });
   }
 
+  if (
+    status >= 200 &&
+    status < 400 &&
+    input.mayHaveMutated === true &&
+    input.explicitEnvelopeFailure !== true
+  ) {
+    return makeClassification(base, {
+      kind: "unknown",
+      action: "verify_state",
+      confidence: "status-fallback",
+      retryable: false,
+      observerIndeterminate: true,
+      summary: `${providerName} API returned an unreadable or unexpected response (HTTP ${status}); the write may have been applied.`,
+      steps: [
+        `Inspect the live ${slice ? slice.title : providerName} state before retrying; do not automatically retry to avoid duplicate mutations.`,
+        ...(baseDashboardUrl ? [`Check current state in ${baseDashboardUrl}.`] : []),
+      ],
+    });
+  }
+
   return makeClassification(base, {
     kind: "unknown",
     action: "check_input",
@@ -634,6 +674,7 @@ function classifyUpstreamHttpErrorCore(
     summary: `${providerName} API returned an unexpected failure (HTTP ${status}).`,
     steps: ["Check the numeric error code and retry."],
   });
+
 }
 
 /** Formats a concise, secret-free remediation message using only `c.routeTemplate` (never concrete URLs). */

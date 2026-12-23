@@ -1,9 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import type { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
 import {
   INSTALLED_FORGE_VERSION,
   assertPurePolicyData,
   compileWithForge,
+  deriveOpenApiClientOperations,
   isOperationAllowedForGatekeeperAudience,
   prepareOpenApiForForge,
   renderCompiledCatalogModule,
@@ -11,6 +16,10 @@ import {
   scaffoldPolicyBlanks,
   type RawOpenApiDocument,
 } from "@gadgets/gatekeeper-kit/policy-compiler";
+import {
+  OPENAPI_SCHEMA_BIN,
+  runOpenApiGeneration,
+} from "../scripts/generate-openapi.js";
 import {
   CLOUDFLARE_ALLOWED_FERN_AUDIENCES,
   PINNED_OPENAPI_SHA256,
@@ -25,6 +34,7 @@ import {
   loadPolicyConfig,
   parseOpenApiDocument,
   resolveOpenApiSource,
+  sha256Hex,
   resolveProvenanceOpenApiUrl,
 } from "../scripts/compile-cf-metadata.js";
 import {
@@ -2199,6 +2209,341 @@ describe("forge metadata compiler & runtime safety policy", () => {
       expect(classified.kind).toBe("rate_limited");
       expect(classified.retryAfterSeconds).toBeGreaterThanOrEqual(58);
       expect(classified.retryAfterSeconds).toBeLessThanOrEqual(61);
+    });
+
+    it("derives OpenAPI client allowlist and validates platformClientOperations with Cloudflare audiences", () => {
+      const doc: RawOpenApiDocument = {
+        openapi: "3.0.3",
+        info: { title: "Allowlist Test", version: "1.0.0" },
+        paths: {
+          "/accounts": {
+            get: {
+              operationId: "accounts-list",
+              "x-forge-group-name": "Accounts",
+              "x-fern-audiences": ["sdk"],
+              responses: { "200": { description: "ok" } },
+            },
+          },
+          "/accounts/{account_id}/items": {
+            get: {
+              operationId: "items-list",
+              "x-forge-group-name": "Items",
+              "x-fern-audiences": ["sdk"],
+              parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }],
+              responses: { "200": { description: "ok" } },
+            },
+            post: {
+              operationId: "items-create",
+              "x-forge-group-name": "Items",
+              "x-fern-audiences": ["sdk"],
+              parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }],
+              responses: { "200": { description: "ok" } },
+            },
+          },
+          "/accounts/{account_id}/terraform-only": {
+            get: {
+              operationId: "items-terraform",
+              "x-forge-group-name": "Items",
+              "x-fern-audiences": ["terraform"],
+              parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }],
+              responses: { "200": { description: "ok" } },
+            },
+          },
+        },
+      };
+
+      const overlay: GatekeeperOverlayDocument = {
+        overlay: "1.0.0",
+        platformClientOperations: ["GET /accounts"],
+        slices: { items: makeTestSlice("items") },
+        operations: {
+          "GET /accounts/{account_id}/items": makeTestReadOp({
+            slice: "items",
+            methodName: "listItems",
+          }),
+          "POST /accounts/{account_id}/items": {
+            ...makeTestWriteOp({ slice: "items", methodName: "createItem" }),
+            openapiClient: false,
+          },
+        },
+      };
+
+      expect(
+        deriveOpenApiClientOperations(doc, overlay, {
+          allowedFernAudiences: CLOUDFLARE_ALLOWED_FERN_AUDIENCES,
+        }),
+      ).toEqual([
+        { operationId: "accounts-list", method: "GET", path: "/accounts" },
+        { operationId: "items-list", method: "GET", path: "/accounts/{account_id}/items" },
+      ]);
+
+      expect(() =>
+        deriveOpenApiClientOperations(
+          doc,
+          { ...overlay, platformClientOperations: ["GET /accounts/{account_id}/terraform-only"] },
+          { allowedFernAudiences: CLOUDFLARE_ALLOWED_FERN_AUDIENCES },
+        ),
+      ).toThrow(/disallowed x-fern-audiences/);
+    });
+
+    it("runs generate-openapi via Node, compiles schemaTransforms into an overlay, supports --check, and redacts remote diagnostics", () => {
+      const dupOpId = "UNTRUSTED_DUP_OP_ID_CANARY";
+      const dupDoc: RawOpenApiDocument = {
+        openapi: "3.0.3",
+        info: { title: "Dup", version: "1.0.0" },
+        paths: {
+          "/accounts/{account_id}/a": {
+            get: { operationId: dupOpId, responses: { "200": { description: "ok" } } },
+          },
+          "/accounts/{account_id}/b": {
+            get: { operationId: dupOpId, responses: { "200": { description: "ok" } } },
+          },
+        },
+      };
+      const dupRaw = Buffer.from(JSON.stringify(dupDoc), "utf8");
+      const overlayDoc: GatekeeperOverlayDocument = {
+        overlay: "1.0.0",
+        slices: { items: makeTestSlice("items") },
+        operations: {
+          "GET /accounts/{account_id}/a": makeTestReadOp({ slice: "items", methodName: "getA" }),
+          "GET /accounts/{account_id}/b": makeTestReadOp({ slice: "items", methodName: "getB" }),
+        },
+      };
+
+      let remoteDeriveErr = "";
+      try {
+        runOpenApiGeneration({
+          openApiSource: "https://internal.example.com/openapi.json?token=secret-tok",
+          raw: dupRaw,
+          actualSha: "a".repeat(64),
+          overlayDoc,
+        });
+      } catch (err) {
+        remoteDeriveErr = err instanceof Error ? err.message : String(err);
+      }
+      expect(remoteDeriveErr).toContain("configured OpenAPI URL");
+      expect(remoteDeriveErr).not.toContain(dupOpId);
+      expect(remoteDeriveErr).not.toContain("secret-tok");
+
+      let paddedRemoteDeriveErr = "";
+      try {
+        runOpenApiGeneration({
+          openApiSource: "  https://internal.example.com/openapi.json?token=secret-tok  ",
+          raw: dupRaw,
+          actualSha: "a".repeat(64),
+          overlayDoc,
+        });
+      } catch (err) {
+        paddedRemoteDeriveErr = err instanceof Error ? err.message : String(err);
+      }
+      expect(paddedRemoteDeriveErr).toContain("configured OpenAPI URL");
+      expect(paddedRemoteDeriveErr).not.toContain(dupOpId);
+      expect(paddedRemoteDeriveErr).not.toContain("secret-tok");
+
+      let localDeriveErr = "";
+      try {
+        runOpenApiGeneration({
+          openApiSource: "/tmp/local-openapi.json",
+          raw: dupRaw,
+          actualSha: "a".repeat(64),
+          overlayDoc,
+        });
+      } catch (err) {
+        localDeriveErr = err instanceof Error ? err.message : String(err);
+      }
+      expect(localDeriveErr).toContain(dupOpId);
+
+      // Valid spec invokes process.execPath with OPENAPI_SCHEMA_BIN, compiles schemaTransforms overlay,
+      // passes --overlay to the generator, and verifies --check mode.
+      const validDoc: RawOpenApiDocument = {
+        openapi: "3.0.3",
+        info: { title: "Ok", version: "1.0.0" },
+        components: {
+          schemas: {
+            secret_full: {
+              type: "object",
+              properties: { name: { type: "string" }, text: { type: "string" } },
+            },
+          },
+        },
+        paths: {
+          "/accounts/{account_id}/a": {
+            get: { operationId: "opA", responses: { "200": { description: "ok" } } },
+          },
+        },
+      };
+      const validRaw = Buffer.from(JSON.stringify(validDoc), "utf8");
+      const validOverlayDoc: GatekeeperOverlayDocument = {
+        overlay: "1.0.0",
+        schemaTransforms: [
+          {
+            kind: "omitSchemaFields",
+            sourceSchema: "secret_full",
+            targetSchema: "secret_read",
+            omitFields: ["text"],
+            description: "Omit secret text",
+          },
+        ],
+        slices: { items: makeTestSlice("items") },
+        operations: {
+          "GET /accounts/{account_id}/a": makeTestReadOp({ slice: "items", methodName: "getA" }),
+        },
+      };
+
+      const outDir = mkdtempSync(join(tmpdir(), "cf-openapi-test-"));
+      try {
+        const calls: Array<{ file: string; args: readonly string[]; opts?: { stdio?: unknown } }> = [];
+        const fakeExec = vi.fn((file: string, args: readonly string[], opts?: { stdio?: unknown }) => {
+          calls.push({ file, args, opts });
+          const outIdx = args.indexOf("--out");
+          if (outIdx !== -1 && args[outIdx + 1]) {
+            mkdirSync(args[outIdx + 1]!, { recursive: true });
+            writeFileSync(join(args[outIdx + 1]!, "index.d.ts"), "// generated\n", "utf8");
+          }
+          return Buffer.alloc(0);
+        }) as unknown as typeof import("node:child_process").execFileSync;
+
+        const genResult = runOpenApiGeneration({
+          openApiSource: "/tmp/local-openapi.json",
+          raw: validRaw,
+          actualSha: "b".repeat(64),
+          overlayDoc: validOverlayDoc,
+          outDir,
+          execFile: fakeExec,
+        });
+        expect(genResult.operationCount).toBe(1);
+        expect(genResult.transformActionCount).toBe(1);
+        expect(calls).toHaveLength(1);
+        expect(calls[0]!.file).toBe(process.execPath);
+        expect(calls[0]!.args[0]).toBe(OPENAPI_SCHEMA_BIN);
+        expect(calls[0]!.args).toContain("--overlay");
+        expect(calls[0]!.opts?.stdio).toBe("inherit");
+
+        // --check succeeds when committed files match generated output
+        const checkResult = runOpenApiGeneration({
+          openApiSource: "/tmp/local-openapi.json",
+          raw: validRaw,
+          actualSha: "b".repeat(64),
+          overlayDoc: validOverlayDoc,
+          outDir,
+          checkOnly: true,
+          execFile: fakeExec,
+        });
+        expect(checkResult.operationCount).toBe(1);
+
+        // --check fails when committed output drifts
+        writeFileSync(join(outDir, "index.d.ts"), "// drifted\n", "utf8");
+        expect(() =>
+          runOpenApiGeneration({
+            openApiSource: "/tmp/local-openapi.json",
+            raw: validRaw,
+            actualSha: "b".repeat(64),
+            overlayDoc: validOverlayDoc,
+            outDir,
+            checkOnly: true,
+            execFile: fakeExec,
+          }),
+        ).toThrow(/out of sync/);
+
+        // Remote failure redacts child stderr
+        const failingRemoteExec = vi.fn((file: string, args: readonly string[], opts?: { stdio?: unknown }) => {
+          calls.push({ file, args, opts });
+          throw new Error("CHILD_STDERR_UNTRUSTED_CANARY");
+        }) as unknown as typeof import("node:child_process").execFileSync;
+
+        let remoteChildErr = "";
+        try {
+          runOpenApiGeneration({
+            openApiSource: "https://internal.example.com/openapi.json?token=secret-tok",
+            raw: validRaw,
+            actualSha: "b".repeat(64),
+            overlayDoc: validOverlayDoc,
+            outDir,
+            execFile: failingRemoteExec,
+          });
+        } catch (err) {
+          remoteChildErr = err instanceof Error ? err.message : String(err);
+        }
+        expect(calls.at(-1)!.opts?.stdio).toBe("pipe");
+        expect(remoteChildErr).toContain("configured OpenAPI URL");
+        expect(remoteChildErr).not.toContain("CHILD_STDERR_UNTRUSTED_CANARY");
+        expect(remoteChildErr).not.toContain("secret-tok");
+      } finally {
+        rmSync(outDir, { recursive: true, force: true });
+      }
+    });
+
+    it("passes the repaired OpenAPI document and its matching sha256 when dual-scope routes are repaired", () => {
+      const dualScopeDoc: RawOpenApiDocument = {
+        openapi: "3.0.3",
+        info: { title: "Dual Scope", version: "1.0.0" },
+        paths: {
+          "/{account_or_zone}/{account_or_zone_id}/access/apps": {
+            parameters: [
+              { name: "account_or_zone", in: "path", required: true, schema: { type: "string" } },
+              { name: "account_or_zone_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            get: {
+              "x-forge-group-name": "Access",
+              "x-fern-audiences": ["sdk"],
+              responses: { "200": { description: "ok" } },
+            },
+          },
+        },
+      };
+      const dualRaw = Buffer.from(JSON.stringify(dualScopeDoc), "utf8");
+      const dualOverlay: GatekeeperOverlayDocument = {
+        overlay: "1.0.0",
+        slices: { items: makeTestSlice("items") },
+        operations: {
+          "GET /{account_or_zone}/{account_or_zone_id}/access/apps": makeTestReadOp({
+            slice: "items",
+            methodName: "listApps",
+          }),
+        },
+      };
+      const outDir = mkdtempSync(join(tmpdir(), "cf-openapi-repaired-test-"));
+      try {
+        let capturedSpecPath = "";
+        let capturedSha = "";
+        let capturedSpecJson = "";
+        let capturedOpsJsonl = "";
+        const capturingExec = vi.fn((_file: string, args: readonly string[]) => {
+          capturedSpecPath = args[1]!;
+          capturedSpecJson = readFileSync(capturedSpecPath, "utf8");
+          const shaIdx = args.indexOf("--sha256");
+          capturedSha = args[shaIdx + 1]!;
+          const opsIdx = args.indexOf("--operations");
+          capturedOpsJsonl = readFileSync(args[opsIdx + 1]!, "utf8");
+          const outIdx = args.indexOf("--out");
+          mkdirSync(args[outIdx + 1]!, { recursive: true });
+          writeFileSync(join(args[outIdx + 1]!, "index.d.ts"), "// generated\n", "utf8");
+          return Buffer.alloc(0);
+        }) as unknown as typeof import("node:child_process").execFileSync;
+
+        runOpenApiGeneration({
+          openApiSource: "/tmp/local-dual-scope.json",
+          raw: dualRaw,
+          actualSha: sha256Hex(dualRaw),
+          overlayDoc: dualOverlay,
+          outDir,
+          execFile: capturingExec,
+        });
+
+        expect(capturedSpecPath).not.toBe("/tmp/local-dual-scope.json");
+        expect(capturedSha).toBe(sha256Hex(Buffer.from(capturedSpecJson, "utf8")));
+        const passedDoc = JSON.parse(capturedSpecJson) as {
+          paths: Record<string, { get: { operationId?: string } }>;
+        };
+        const synthesizedId =
+          passedDoc.paths["/{account_or_zone}/{account_or_zone_id}/access/apps"]?.get.operationId;
+        expect(synthesizedId).toBe("get:/{account_or_zone}/{account_or_zone_id}/access/apps");
+        expect(JSON.parse(capturedOpsJsonl.trim())).toMatchObject({
+          operationId: synthesizedId,
+        });
+      } finally {
+        rmSync(outDir, { recursive: true, force: true });
+      }
     });
   });
 

@@ -346,6 +346,11 @@ export function validateOperationResponseShape(
   responseCodecs?: readonly PayloadCodecKind[],
 ): void {
   const bodyKind = spec.bodyKind ?? "envelope";
+  if (bodyKind === "raw" && spec.allowEmptyBody === true) {
+    throw new Error(
+      `Operation "${opKey}" responseShape.allowEmptyBody cannot be combined with bodyKind="raw".`,
+    );
+  }
   if (responseCodecs !== undefined) {
     if (bodyKind === "envelope" && (responseCodecs.length !== 1 || responseCodecs[0] !== "json")) {
       throw new Error(`Operation "${opKey}" responseShape.bodyKind="envelope" requires responseCodecs ["json"] (got [${responseCodecs.join(", ")}]).`);
@@ -357,12 +362,29 @@ export function validateOperationResponseShape(
   if ((bodyKind === "raw" || bodyKind === "no-body") && (spec.resultShape !== undefined || spec.resultPresence !== undefined)) {
     throw new Error(`Operation "${opKey}" responseShape.resultShape/resultPresence cannot be combined with bodyKind="${bodyKind}".`);
   }
+  if (spec.resultPresence === "null-or-absent" && spec.resultShape !== undefined) {
+    throw new Error(
+      `Operation "${opKey}" responseShape.resultShape cannot be combined with resultPresence="null-or-absent".`,
+    );
+  }
   if (spec.resultShape?.kind === "object") {
     for (const field of spec.resultShape.requiredFields ?? []) {
       if (!field.trim()) throw new Error(`Operation "${opKey}" responseShape.resultShape.requiredFields must contain non-empty strings.`);
     }
     for (const field of Object.keys(spec.resultShape.fieldTypes ?? {})) {
       if (!field.trim()) throw new Error(`Operation "${opKey}" responseShape.resultShape.fieldTypes contains an empty field name.`);
+    }
+    for (const [field, pattern] of Object.entries(spec.resultShape.fieldPatterns ?? {})) {
+      if (!field.trim()) throw new Error(`Operation "${opKey}" responseShape.resultShape.fieldPatterns contains an empty field name.`);
+      try {
+        const compiled = new RegExp(pattern);
+        void compiled;
+      } catch (err) {
+        throw new Error(
+          `Operation "${opKey}" responseShape.resultShape.fieldPatterns["${field}"] has invalid regex "${pattern}": ${err instanceof Error ? err.message : String(err)}`,
+          { cause: err },
+        );
+      }
     }
   }
 }

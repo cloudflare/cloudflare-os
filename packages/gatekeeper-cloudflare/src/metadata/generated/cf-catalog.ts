@@ -4,6 +4,7 @@
 import type {
   CompiledActionPolicy,
   CompiledOperationMetadata,
+  CompiledPlatformClientOperation,
   ForgeCatalogProvenance,
   SliceMetadataSpec,
 } from "@gadgets/gatekeeper-kit/policy";
@@ -15,8 +16,8 @@ export const FORGE_PROVENANCE: ForgeCatalogProvenance = {
   "openApiVersion": "4.0.0",
   "openApiUrl": "https://raw.githubusercontent.com/cloudflare/api-schemas/53f3f8467d4b2ee87fd90479a478735f4d287459/openapi.json",
   "openApiSha256": "016897ec570c50ceca9368032d581f16aa2284ecf43b0ea1bd6aa598ff3232cc",
-  "overlaySha256": "fa43e19e28b7720248d6962110b5932503794ffc563daa5a49fa464136813fa8",
-  "compilerSha256": "32753dd22d0367f1927afcf9a0e9962dceb1d585747ceee43d8eb4d88898e5df",
+  "overlaySha256": "4a7f6a1866b260fc6d4c2622487e5ec8cd45d0055797c61d13d6c416f5cf45b0",
+  "compilerSha256": "9b9eb4a151752030245316ba23d2ff0cba32ce37e0d566d9091264ce86ad93dd",
   "totalForgeGroups": 1277,
   "totalForgeMethods": 3205,
   "totalHiddenMethods": 1,
@@ -298,6 +299,15 @@ export const CF_SLICES: Readonly<Record<string, SliceMetadataSpec>> = {
           ],
           "dashboardPath": "/{account_id}/workers-and-pages"
         },
+        "10071": {
+          "kind": "resource_not_found",
+          "action": "check_input",
+          "summary": "The target Worker version ID does not exist for this Worker (code 10071).",
+          "steps": [
+            "Call listVersions to retrieve valid immutable version UUIDs for this Worker."
+          ],
+          "dashboardPath": "/{account_id}/workers-and-pages"
+        },
         "10210": {
           "kind": "invalid_request",
           "action": "check_input",
@@ -325,6 +335,25 @@ export const CF_SLICES: Readonly<Record<string, SliceMetadataSpec>> = {
           "steps": [
             "Deploy the latest uploaded Worker version to 100% traffic with deployVersion before using putSecret or deleteSecret, or upload a new version with secret_text bindings via uploadVersion to avoid promoting an unrelated staged version.",
             "Reject any failed secret action and propose a fresh putSecret or deleteSecret after 100% rollout."
+          ],
+          "dashboardPath": "/{account_id}/workers-and-pages"
+        },
+        "10220": {
+          "kind": "invalid_request",
+          "action": "check_input",
+          "summary": "Cloudflare refused this version because the Worker's secrets have changed since it was deployed (code 10220).",
+          "steps": [
+            "Do not retry: the same request will be refused again.",
+            "Ask the user to review the changed secrets and confirm the rollback in the Cloudflare dashboard, or upload the older code as a new version."
+          ],
+          "dashboardPath": "/{account_id}/workers-and-pages"
+        },
+        "10222": {
+          "kind": "resource_not_found",
+          "action": "check_input",
+          "summary": "This Worker has no versions yet (code 10222).",
+          "steps": [
+            "Upload a first version with uploadVersion, then retry."
           ],
           "dashboardPath": "/{account_id}/workers-and-pages"
         },
@@ -458,6 +487,11 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.script.delete"
     ],
+    "responseShape": {
+      "bodyKind": "envelope",
+      "allowEmptyBody": true,
+      "resultPresence": "null-or-absent"
+    },
     "requiredOAuthScopes": [
       "workers-scripts.admin"
     ]
@@ -491,6 +525,9 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.secret.delete"
     ],
+    "responseShape": {
+      "resultPresence": "null-or-absent"
+    },
     "requiredOAuthScopes": [
       "workers-scripts.admin"
     ]
@@ -522,6 +559,9 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.resource.delete"
     ],
+    "responseShape": {
+      "resultPresence": "null-or-absent"
+    },
     "requiredOAuthScopes": [
       "workers-scripts.admin"
     ]
@@ -560,7 +600,10 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
       "text",
       "none"
     ],
-    "actionTags": []
+    "actionTags": [],
+    "responseShape": {
+      "bodyKind": "raw"
+    }
   },
   "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments": {
     "key": "GET /accounts/{account_id}/workers/scripts/{script_name}/deployments",
@@ -593,7 +636,21 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "methodName": "listDeployments",
     "access": "read",
     "dataExposure": "metadata",
-    "actionTags": []
+    "actionTags": [],
+    "responseShape": {
+      "resultPresence": "required",
+      "resultShape": {
+        "kind": "object",
+        "requiredFields": [
+          "deployments"
+        ],
+        "fieldTypes": {
+          "deployments": "array"
+        }
+      },
+      "invalidEvent": "cloudflare.api.invalid_deployments_collection",
+      "invalidLogMessage": "Cloudflare Worker deployments response returned non-array deployments"
+    }
   },
   "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets": {
     "key": "GET /accounts/{account_id}/workers/scripts/{script_name}/secrets",
@@ -630,7 +687,15 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "methodName": "listSecrets",
     "access": "read",
     "dataExposure": "metadata",
-    "actionTags": []
+    "actionTags": [],
+    "responseShape": {
+      "resultPresence": "optional",
+      "resultShape": {
+        "kind": "array"
+      },
+      "invalidEvent": "cloudflare.api.invalid_collection_result",
+      "invalidLogMessage": "Cloudflare API collection response returned non-array result"
+    }
   },
   "GET /accounts/{account_id}/workers/scripts/{script_name}/settings": {
     "key": "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
@@ -700,7 +765,23 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "methodName": "getSubdomain",
     "access": "read",
     "dataExposure": "metadata",
-    "actionTags": []
+    "actionTags": [],
+    "responseShape": {
+      "resultPresence": "required",
+      "resultShape": {
+        "kind": "object",
+        "requiredFields": [
+          "enabled",
+          "previews_enabled"
+        ],
+        "fieldTypes": {
+          "enabled": "boolean",
+          "previews_enabled": "boolean"
+        }
+      },
+      "invalidEvent": "cloudflare.api.invalid_subdomain_result",
+      "invalidLogMessage": "Cloudflare Worker subdomain response missing required boolean flags"
+    }
   },
   "GET /accounts/{account_id}/workers/scripts/{script_name}/versions": {
     "key": "GET /accounts/{account_id}/workers/scripts/{script_name}/versions",
@@ -733,7 +814,18 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "methodName": "listVersions",
     "access": "read",
     "dataExposure": "metadata",
-    "actionTags": []
+    "actionTags": [],
+    "responseShape": {
+      "resultPresence": "required",
+      "resultShape": {
+        "kind": "object",
+        "fieldTypes": {
+          "items": "array"
+        }
+      },
+      "invalidEvent": "cloudflare.api.invalid_versions_collection",
+      "invalidLogMessage": "Cloudflare Worker version list response returned non-array items"
+    }
   },
   "GET /accounts/{account_id}/workers/scripts/{script_name}/versions/{version_id}": {
     "key": "GET /accounts/{account_id}/workers/scripts/{script_name}/versions/{version_id}",
@@ -803,7 +895,21 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "methodName": "getWorker",
     "access": "read",
     "dataExposure": "content",
-    "actionTags": []
+    "actionTags": [],
+    "responseShape": {
+      "resultPresence": "required",
+      "resultShape": {
+        "kind": "object",
+        "requiredFields": [
+          "id"
+        ],
+        "fieldPatterns": {
+          "id": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+        }
+      },
+      "invalidEvent": "cloudflare.api.invalid_worker_result",
+      "invalidLogMessage": "Cloudflare Worker response missing valid Worker ID"
+    }
   },
   "GET /accounts/{account_id}/workers/workers/{worker_id}/versions": {
     "key": "GET /accounts/{account_id}/workers/workers/{worker_id}/versions",
@@ -842,7 +948,15 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "methodName": "listWorkerVersions",
     "access": "read",
     "dataExposure": "content",
-    "actionTags": []
+    "actionTags": [],
+    "responseShape": {
+      "resultPresence": "required",
+      "resultShape": {
+        "kind": "array"
+      },
+      "invalidEvent": "cloudflare.api.invalid_collection_result",
+      "invalidLogMessage": "Cloudflare API collection response returned non-array result"
+    }
   },
   "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}": {
     "key": "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}",
@@ -1013,7 +1127,21 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "requestCodec": "json",
     "actionTags": [
       "worker.deployment.deploy"
-    ]
+    ],
+    "responseShape": {
+      "resultPresence": "required",
+      "resultShape": {
+        "kind": "object",
+        "requiredFields": [
+          "id"
+        ],
+        "fieldPatterns": {
+          "id": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        }
+      },
+      "invalidEvent": "cloudflare.api.invalid_deployment_result",
+      "invalidLogMessage": "Cloudflare deployment creation response missing valid deployment UUID"
+    }
   },
   "POST /accounts/{account_id}/workers/scripts/{script_name}/subdomain": {
     "key": "POST /accounts/{account_id}/workers/scripts/{script_name}/subdomain",
@@ -1045,7 +1173,23 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "requestCodec": "json",
     "actionTags": [
       "worker.subdomain.update"
-    ]
+    ],
+    "responseShape": {
+      "resultPresence": "required",
+      "resultShape": {
+        "kind": "object",
+        "requiredFields": [
+          "enabled",
+          "previews_enabled"
+        ],
+        "fieldTypes": {
+          "enabled": "boolean",
+          "previews_enabled": "boolean"
+        }
+      },
+      "invalidEvent": "cloudflare.api.invalid_subdomain_result",
+      "invalidLogMessage": "Cloudflare Worker subdomain response missing required boolean flags"
+    }
   },
   "POST /accounts/{account_id}/workers/scripts/{script_name}/versions": {
     "key": "POST /accounts/{account_id}/workers/scripts/{script_name}/versions",
@@ -1088,6 +1232,20 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     ],
     "quirks": {
       "dynamicEvaluator": "worker-version-upload"
+    },
+    "responseShape": {
+      "resultPresence": "required",
+      "resultShape": {
+        "kind": "object",
+        "requiredFields": [
+          "id"
+        ],
+        "fieldPatterns": {
+          "id": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        }
+      },
+      "invalidEvent": "cloudflare.api.invalid_upload_result",
+      "invalidLogMessage": "Cloudflare version upload response missing valid version UUID"
     }
   },
   "POST /accounts/{account_id}/workers/workers": {
@@ -1121,6 +1279,20 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.script.create"
     ],
+    "responseShape": {
+      "resultPresence": "required",
+      "resultShape": {
+        "kind": "object",
+        "requiredFields": [
+          "id"
+        ],
+        "fieldPatterns": {
+          "id": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+        }
+      },
+      "invalidEvent": "cloudflare.api.invalid_worker_result",
+      "invalidLogMessage": "Cloudflare Worker response missing valid Worker ID"
+    },
     "requiredOAuthScopes": [
       "workers-scripts.admin"
     ]
@@ -1169,6 +1341,20 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     ],
     "quirks": {
       "dynamicEvaluator": "worker-version-upload"
+    },
+    "responseShape": {
+      "resultPresence": "required",
+      "resultShape": {
+        "kind": "object",
+        "requiredFields": [
+          "id"
+        ],
+        "fieldPatterns": {
+          "id": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        }
+      },
+      "invalidEvent": "cloudflare.api.invalid_upload_result",
+      "invalidLogMessage": "Cloudflare version upload response missing valid version UUID"
     }
   },
   "PUT /accounts/{account_id}/workers/scripts/{script_name}/secrets": {
@@ -1209,6 +1395,22 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.secret.put"
     ],
+    "responseShape": {
+      "resultPresence": "optional",
+      "resultShape": {
+        "kind": "object",
+        "requiredFields": [
+          "name",
+          "type"
+        ],
+        "fieldTypes": {
+          "name": "non-empty-string",
+          "type": "non-empty-string"
+        }
+      },
+      "invalidEvent": "cloudflare.api.invalid_secret_result",
+      "invalidLogMessage": "Cloudflare Worker secret response missing required name/type metadata"
+    },
     "requiredOAuthScopes": [
       "workers-scripts.admin"
     ]
@@ -1402,5 +1604,86 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
     "forgeRequiresConfirmation": false,
     "clampedByForgeConfirmation": false,
     "dynamicEvaluator": "worker-version-upload"
+  }
+};
+
+/** Compiled read-only platform/picker operations indexed by "METHOD /path". */
+export const CF_PLATFORM_OPERATIONS: Readonly<Record<string, CompiledPlatformClientOperation>> = {
+  "GET /accounts": {
+    "key": "GET /accounts",
+    "httpMethod": "GET",
+    "path": "/accounts",
+    "responseShape": {
+      "resultPresence": "optional",
+      "resultShape": {
+        "kind": "array"
+      },
+      "invalidEvent": "cloudflare.api.invalid_collection_result",
+      "invalidLogMessage": "Cloudflare API collection response returned non-array result"
+    }
+  },
+  "GET /accounts/{account_id}": {
+    "key": "GET /accounts/{account_id}",
+    "httpMethod": "GET",
+    "path": "/accounts/{account_id}",
+    "responseShape": {
+      "resultPresence": "optional",
+      "resultShape": {
+        "kind": "object",
+        "requiredFields": [
+          "id"
+        ],
+        "fieldTypes": {
+          "id": "non-empty-string"
+        }
+      },
+      "invalidEvent": "cloudflare.api.invalid_identity_result",
+      "invalidLogMessage": "Cloudflare identity response missing valid object id"
+    }
+  },
+  "GET /accounts/{account_id}/workers/scripts": {
+    "key": "GET /accounts/{account_id}/workers/scripts",
+    "httpMethod": "GET",
+    "path": "/accounts/{account_id}/workers/scripts",
+    "responseShape": {
+      "resultPresence": "required",
+      "resultShape": {
+        "kind": "array"
+      },
+      "invalidEvent": "cloudflare.api.invalid_collection_result",
+      "invalidLogMessage": "Cloudflare API collection response returned non-array result"
+    }
+  },
+  "GET /accounts/{account_id}/workers/workers": {
+    "key": "GET /accounts/{account_id}/workers/workers",
+    "httpMethod": "GET",
+    "path": "/accounts/{account_id}/workers/workers",
+    "responseShape": {
+      "resultPresence": "required",
+      "resultShape": {
+        "kind": "array"
+      },
+      "invalidEvent": "cloudflare.api.invalid_collection_result",
+      "invalidLogMessage": "Cloudflare API collection response returned non-array result"
+    }
+  },
+  "GET /user": {
+    "key": "GET /user",
+    "httpMethod": "GET",
+    "path": "/user",
+    "responseShape": {
+      "resultPresence": "optional",
+      "resultShape": {
+        "kind": "object",
+        "requiredFields": [
+          "id"
+        ],
+        "fieldTypes": {
+          "id": "non-empty-string"
+        }
+      },
+      "invalidEvent": "cloudflare.api.invalid_identity_result",
+      "invalidLogMessage": "Cloudflare identity response missing valid object id"
+    }
   }
 };
