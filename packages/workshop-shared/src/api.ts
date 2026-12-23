@@ -5519,9 +5519,10 @@ const SUGGESTED_MODEL_CATALOG = {
     "@cf/zai-org/glm-5.3": {
       name: "GLM 5.3 (Workers AI)", contextWindow: 1048576, outputLimit: WORKERS_AI_OUTPUT_LIMIT,
     },
+    "@cf/cloudflare/clef-2": {name: "Clef 2 (Workers AI)", contextWindow: 65536, kind: "decision"},
     "@cf/cloudflare/clef": {name: "Clef (Workers AI)", contextWindow: 65536, kind: "decision"},
     "@cf/cloudflare/clef-flash": {
-      name: "Clef Flash (Workers AI)", contextWindow: 65536, kind: "decision",
+      name: "Clef Flash (Workers AI)", contextWindow: 24576, kind: "decision",
     },
   },
   "anthropic": {

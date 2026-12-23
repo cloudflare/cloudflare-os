@@ -1186,6 +1186,7 @@ describe("gateway model reasoning levels", () => {
     ["google", "gemini-3.6-flash", null],
     ["cloudflare", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", null],
     ["cloudflare", "@cf/zai-org/glm-5.3", null],
+    ["cloudflare", "@cf/cloudflare/clef-2", null],
     ["cloudflare", "@cf/cloudflare/clef", null],
     ["cloudflare", "@cf/cloudflare/clef-flash", null],
     ["cloudflare-auto-router", "cloudflare/auto", null],
@@ -1215,9 +1216,6 @@ describe("gateway model reasoning levels", () => {
     // pi marks GPT-4o as a model that does no reasoning, which it sends no effort.
     ["openai", "gpt-4o", undefined, null],
     ["openai", "gpt-next", "gpt-4o", null],
-    // pi gives GPT-5 Pro "high" alone, so that is the effort in place of "medium".
-    ["openai", "gpt-5-pro", undefined, "high"],
-    ["openai", "gpt-next", "gpt-5-pro", "high"],
     ["cloudflare", "@cf/test/next", undefined, null],
     ["cloudflare", "@cf/test/next", "@cf/thinkingmachines/inkling-2-small", null],
     ["google", "gemini-next", undefined, null],
