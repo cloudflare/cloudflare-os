@@ -823,6 +823,23 @@ describe("a workspace that is deleted", () => {
     });
   }));
 
+  it("opens no gadget for a session admitted before the workspace changed hands",
+      () => withWorkspace(async ws => {
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    let carol = { type: "user", id: "carol@example.test", name: "Carol" };
+    ws.impl.storage.pendingTransfer.put({
+      requestId: crypto.randomUUID(), from: OWNER, to: carol, keepPreviousOwner: false,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    expect(await ws.impl.completeTransfer(carol.id)).toBe(true);
+    // Until the restart that follows ends it, a session that only uses gadgets gets none.
+    let authorized = vi.spyOn(ws.impl, "authorizeGadget");
+    await asCollaborator(ws, "use", async client => {
+      await expect(client.getGadget(1)).rejects.toThrow("has just changed owner and is restarting");
+    });
+    expect(authorized).not.toHaveBeenCalled();
+  }));
+
   it("publishes no connection that was being described as the workspace changed hands",
       () => withWorkspace(async ws => {
     setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
@@ -926,10 +943,10 @@ describe("a workspace that is deleted", () => {
     try {
       let noted = vi.fn(() => new Promise<void>(() => {}));
       ws.impl.feedbackReports = { getByName: () => ({ noteGrant: noted }) };
-      // Nothing owed: nothing is waited for, not even a grant being linked.
-      ws.impl.grantLinks.add(new Promise<void>(() => {}));
+      // Nothing owed: nothing is waited for. Nor is another grant's link, which never lands here,
+      // waited for by the ends owed below.
+      ws.impl.linkGrant("another grant", new Promise<void>(() => {}));
       await ws.impl.deliverGrantEnd();
-      ws.impl.grantLinks.clear();
 
       let grant = grantOf({ reportId: "report-1", revokedAt: new Date() });
       ws.impl.storage.owedGrantEnds.put({ id: grant.id, owner: OWNER.id, grant });
@@ -1140,14 +1157,14 @@ describe("a grant given with a feedback report", () => {
       () => withWorkspace(async ws => {
     let store = reportStore(ws);
     let reportId = await store.file();
-    await asOwner(ws, client => client.grantAdminAccess({ reportId }));
+    let grant = await asOwner(ws, client => client.grantAdminAccess({ reportId }));
     setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
     ws.impl.storage.pendingTransfer.put({
       requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: true,
       expiresAt: new Date(Date.now() + 3600_000),
     });
     let link = Promise.withResolvers<void>();
-    ws.impl.grantLinks.add(link.promise);
+    ws.impl.linkGrant(grant.id, link.promise);
     expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(store.calls.filter(call => call === "noteGrant")).toHaveLength(1);
