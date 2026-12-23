@@ -131,9 +131,10 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
         {mayApprove && transfer && (
           <ConfirmMenu
             label={deciding === 'approve' ? 'Approving…' : 'Approve…'}
-            title={`Give ${title} to ${transfer.newOwner}?`}
-            // With its id, which tells apart two workspaces of one title, owner and recipient.
-            description={`Workspace ${request.workspaceId}. ${transferConsequences(transfer)}${replaces === undefined ? '' : ` It replaces the transfer waiting for ${replaces} to open it.`}`}
+            // With its id, which tells apart two workspaces of one title, owner and recipient: in
+            // the question, which stays in view beside the buttons however long what follows is.
+            title={`Give ${title} (${request.workspaceId}) to ${transfer.newOwner}?`}
+            description={`${transferConsequences(transfer)}${replaces === undefined ? '' : ` It replaces the transfer waiting for ${replaces} to open it.`}`}
             confirmLabel="Approve"
             triggerVariant="primary"
             side="bottom"

@@ -106,10 +106,37 @@ it('approves a waiting transfer after asking, and holds the workspace out of ano
 
   await userEvent.click(page.getByRole('button', { name: 'Approve…' }))
   // The question names the workspace by its id, which two of one title would share nothing else to tell apart.
-  await expect.poll(() => document.querySelector('[role="menu"]')?.textContent).toContain('Workspace ws-launch.')
+  await expect.poll(() => document.querySelector('[role="menu"]')?.textContent).toContain('Give Launch tracker (ws-launch) to alice@example.test?')
   await userEvent.click(page.getByRole('menuitem', { name: 'Approve' }))
   await expect.element(page.getByText('Transferred to alice@example.test')).toBeVisible()
   expect(admin.approveOwnershipTransfer).toHaveBeenCalledExactlyOnceWith('request-1')
+})
+
+it('keeps a held workspace’s row, and the question an approval asks, within a phone’s width and height', async () => {
+  await page.viewport(360, 640)
+  try {
+    // An id as long as a real one, held for its new owner, with a replacement waiting.
+    const long = { ...LAUNCH, id: 'a'.repeat(64) }
+    const admin = fakeAdmin([
+      request({ id: 'request-0', workspaceId: long.id, state: 'approved', resolvedAt: new Date(), transfer: { newOwner: 'erin@example.test', keepPreviousOwner: true, completed: false } }),
+      request({ workspaceId: long.id }),
+    ])
+    admin.listWorkspaces.mockResolvedValue({ workspaces: [long, STANDUP] })
+    await show(admin)
+    await expect.element(page.getByRole('button', { name: 'Copy the handoff link for Launch tracker' })).toBeVisible()
+    expect(page.getByRole('button', { name: 'Copy the handoff link for Launch tracker' }).element().textContent).toBe('Copy handoff link')
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(360)
+
+    // Opened from the keyboard, the question and the buttons are both in view.
+    page.getByRole('button', { name: 'Approve…' }).element().focus()
+    await userEvent.keyboard('{Enter}')
+    await expect.element(page.getByRole('menuitem', { name: 'Approve' })).toBeVisible()
+    const question = [...document.querySelectorAll('[role="menu"] p')].find((p) => p.textContent?.startsWith('Give Launch tracker'))!
+    await expect.poll(() => question.getBoundingClientRect().top).toBeGreaterThanOrEqual(0)
+    expect(page.getByRole('menuitem', { name: 'Approve' }).element().getBoundingClientRect().bottom).toBeLessThanOrEqual(640)
+  } finally {
+    await page.viewport(1280, 800)
+  }
 })
 
 it('asks for nothing once a transfer came to be held for the workspace since the list loaded', async () => {

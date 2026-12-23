@@ -68,7 +68,8 @@ export const ConfirmMenu = ({ title, description, confirmLabel, onConfirm, trigg
     >
       <div className="flex w-80 max-w-full flex-col p-3 pt-2.5">
         <p id={titleId} className="px-1.5 font-medium wrap-anywhere text-kumo-default">{title}</p>
-        {description && <p id={descriptionId} className="mt-1 px-1.5 text-sm leading-normal wrap-anywhere text-kumo-subtle">{description}</p>}
+        {/* A long one scrolls within itself, so that the question and the buttons stay in view on a short screen. */}
+        {description && <p id={descriptionId} className="mt-1 max-h-[40dvh] overflow-y-auto overscroll-contain px-1.5 text-sm leading-normal wrap-anywhere text-kumo-subtle">{description}</p>}
         {/* At the side the question keeps the trigger's corner at, with Cancel nearest it, where the
             trigger was: a second click where the first was asks nothing. Cancel stays first all the
             same, for the keyboard, which starts at the first. */}

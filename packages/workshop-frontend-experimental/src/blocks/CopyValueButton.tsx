@@ -7,6 +7,8 @@ export type CopyValueButtonProps = {
   value: string
   /** What copying it is, for the button's name: "Copy the chat ID". */
   name: string
+  /** What is shown in place of the value, where that is too long to read, as an address is. */
+  label?: string
 }
 
 // How long the button shows how the copying went.
@@ -19,7 +21,7 @@ const STATES = {
 }
 
 /** A value, that copies itself when pressed and says for a moment that it did: an ID, for a settings row. */
-export const CopyValueButton = ({ value, name }: CopyValueButtonProps) => {
+export const CopyValueButton = ({ value, name, label }: CopyValueButtonProps) => {
   const [state, setState] = useState<keyof typeof STATES>('ready')
   useEffect(() => {
     if (state === 'ready') return
@@ -38,7 +40,7 @@ export const CopyValueButton = ({ value, name }: CopyValueButtonProps) => {
   const { icon, text } = STATES[state]
   return (
     <Button icon={icon} aria-label={name} title={name} onClick={() => void copy()} className="max-w-full min-w-0">
-      <span className="min-w-0 truncate">{text ?? value}</span>
+      <span className="min-w-0 truncate">{text ?? label ?? value}</span>
     </Button>
   )
 }

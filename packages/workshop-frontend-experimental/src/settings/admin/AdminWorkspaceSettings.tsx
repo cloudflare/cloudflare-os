@@ -665,7 +665,9 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
                         <span className="flex flex-wrap items-center gap-1.5">
                           <span className="text-base text-kumo-default wrap-anywhere">{title}</span>
                           {waiting && <Tag>{waiting.transfer ? 'Transfer pending' : 'Content request pending'}</Tag>}
-                          {held && <Tag>Waiting for {held.transfer?.newOwner} to open it by {TIME.format(heldUntil(held))}</Tag>}
+                          {held && <Tag>Waiting for {held.transfer?.newOwner} to open it</Tag>}
+                          {/* Beside the tag, which does not wrap, so that a phone's width holds both. */}
+                          {held && <span className="text-sm text-kumo-subtle">by <time dateTime={new Date(heldUntil(held)).toISOString()}>{TIME.format(heldUntil(held))}</time></span>}
                           {unconfirmed && <Tag>Last transfer not confirmed</Tag>}
                           {gone !== undefined && <Tag>Transferred to {gone}</Tag>}
                         </span>
@@ -676,7 +678,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
                           {workspace.lastActive ? <>Last active <time dateTime={workspace.lastActive.toISOString()}>{TIME.format(workspace.lastActive)}</time></> : 'Not active yet'}
                         </span>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
                         {/* Its new owner does not list it until it is theirs, and the admin may not
                             either: its address, with no share key, is the way to it. Offered too
                             where the last approval is not confirmed: a transfer may be held all the
@@ -686,6 +688,8 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
                             value={handoffLink(workspace.id, window.location.origin)}
                             // A handoff only where a transfer is known to wait for its new owner.
                             name={`${held ? 'Copy the handoff link' : 'Copy the workspace link'} for ${title}`}
+                            // The address is too long for a row, on a phone above all.
+                            label={held ? 'Copy handoff link' : 'Copy workspace link'}
                           />
                         )}
                         {!unavailable && <Button aria-label={`Transfer ${title}`} onClick={() => { if (!notice?.blocked()) setAsking([workspace]) }}>Transfer</Button>}
