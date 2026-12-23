@@ -891,6 +891,18 @@ describe("a workspace that is deleted", () => {
     expect(ws.impl.deletionsInProgress).toBe(0);
   }));
 
+  it("admits nobody whom the workspace changed hands under while they were opening it",
+      () => withWorkspace(async ws => {
+    // As a handoff landing between the caller's admission and their session being made.
+    let landed = vi.spyOn(ws.impl, "recordGadgetAnalytics").mockImplementationOnce(() => { ws.impl.handoffs++; });
+    using notifyClosed = new NativeRpcStub<() => void>(() => {});
+    await expect(ws.instance.open(OWNER_USER_ID, OWNER.id, notifyClosed))
+        .rejects.toThrow("has just changed owner and is restarting");
+    expect(landed).toHaveBeenCalled();
+    // Opened again, they are admitted as whoever they now are.
+    await asOwner(ws, async client => { expect(await client.getAdminGrant()).toBeNull(); });
+  }));
+
   it("opens no gadget for a session admitted before the workspace changed hands",
       () => withWorkspace(async ws => {
     let authorized = vi.spyOn(ws.impl, "authorizeGadget");
