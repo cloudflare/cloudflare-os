@@ -171,8 +171,8 @@ describe("GatewayModels", () => {
 
   it("offers each catalog model in its default mode, on enabled providers only", () => {
     const models = gatewayModels();
-    expect(models.get("claude-opus-5-6")).toStrictEqual({
-      provider: "anthropic", id: "claude-opus-5-6", name: "Claude Opus 5.6",
+    expect(models.get("claude-opus-5-5")).toStrictEqual({
+      provider: "anthropic", id: "claude-opus-5-5", name: "Claude Opus 5.5",
       contextWindow: 1000000, mode: "enabled", defaultMode: "enabled", added: false,
     });
     expect(models.get("gpt-6-sol")).toMatchObject(
@@ -190,7 +190,7 @@ describe("GatewayModels", () => {
     expect(ids(models.list("decision"))).toEqual([
       "@cf/cloudflare/clef-2", "@cf/cloudflare/clef", "@cf/cloudflare/clef-flash",
     ]);
-    expect(ids(models.list("language"))).toContain("claude-opus-5-6");
+    expect(ids(models.list("language"))).toContain("claude-opus-5-5");
     expect(ids(models.list("language"))).not.toContain("gpt-6-sol");
   });
 
@@ -421,14 +421,14 @@ describe("GatewayModels", () => {
     });
 
     it("gives a model the reasoning level set for it, and no other model", () => {
-      const models = gatewayModels({ modelSettings: { "claude-opus-5-6": { reasoning: "low" } } });
-      expect(models.get("claude-opus-5-6")).toStrictEqual({
-        provider: "anthropic", id: "claude-opus-5-6", name: "Claude Opus 5.6",
+      const models = gatewayModels({ modelSettings: { "claude-opus-5-5": { reasoning: "low" } } });
+      expect(models.get("claude-opus-5-5")).toStrictEqual({
+        provider: "anthropic", id: "claude-opus-5-5", name: "Claude Opus 5.5",
         contextWindow: 1000000, mode: "enabled", defaultMode: "enabled", added: false,
         settings: { reasoning: "low" },
       });
-      expect(models.resolve("claude-opus-5-6")?.config)
-          .toStrictEqual({ ...OPUS, model: "claude-opus-5-6", reasoning: "low" });
+      expect(models.resolve("claude-opus-5-5")?.config)
+          .toStrictEqual({ ...OPUS, reasoning: "low" });
 
       expect(models.get("claude-fable-5-2")).not.toHaveProperty("settings");
       expect(models.resolve("claude-fable-5-2")?.config).toStrictEqual(FABLE);
@@ -706,15 +706,15 @@ describe("GatewayModels", () => {
         provider: "google", enabledBy: "admin",
       });
       expect(ids(models.list("language"))).toContain(GEMINI);
-      expect(ids(models.list("language"))).toContain("claude-opus-5-6");
+      expect(ids(models.list("language"))).toContain("claude-opus-5-5");
       const read = await getGatewayModels({
         ...tokenless(),
         BLUEPRINTS: adminConfigKv({ addedProviders: ["google"] }) as unknown as KVNamespace,
       });
       expect(read!.providers.has("google")).toBe(true);
       expect(getModel(tokenless(), read!.resolve(GEMINI)!.config, USER).model.id).toBe(GEMINI);
-      expect(getModel(tokenless(), read!.resolve("claude-opus-5-6")!.config, USER).model.id)
-          .toBe("claude-opus-5-6");
+      expect(getModel(tokenless(), read!.resolve("claude-opus-5-5")!.config, USER).model.id)
+          .toBe("claude-opus-5-5");
     });
   });
 

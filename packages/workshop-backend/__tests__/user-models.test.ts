@@ -165,10 +165,10 @@ const storedModel = (user: UserDurableObject, id: string) =>
         .storage.aiModels.get(id);
 
 describe("UserDurableObject gateway model modes", () => {
-  const ENABLED_ID = "claude-opus-5-6";
+  const ENABLED_ID = "claude-opus-5-5";
   const HIDDEN_ID = "claude-opus-5";
   const DISABLED_MESSAGE =
-      'The "Claude Opus 5.6" model is disabled on this deployment by an administrator.';
+      'The "Claude Opus 5.5" model is disabled on this deployment by an administrator.';
   const DISABLED: Partial<AdminConfig> = { modelModes: { [ENABLED_ID]: "disabled" } };
 
   // Every call runs in one invocation, since the gateway env is only overridden on this instance.
@@ -347,7 +347,7 @@ describe("UserDurableObject gateway model modes", () => {
     await expect(user.deleteModel("claude-test"))
         .rejects.toThrow(new Error('Cannot delete built-in model "Claude Test".'));
     await expect(user.deleteModel(ENABLED_ID))
-        .rejects.toThrow(new Error('Cannot delete built-in model "Claude Opus 5.6".'));
+        .rejects.toThrow(new Error('Cannot delete built-in model "Claude Opus 5.5".'));
     const stored = (user as unknown as { storage: { aiModels: { get(id: string): unknown } } })
         .storage.aiModels.get("claude-test");
     expect(stored).toMatchObject({ profile: { name: "Stale" } });
@@ -417,7 +417,7 @@ describe("UserDurableObject gateway model modes", () => {
       expect(storedModel(user, MINE.id)).toEqual({ profile: MINE, config: MINE_CONFIG });
       expect((await user.getModelConfig(MINE.id)).profile).toEqual(MINE);
       await expect(user.deleteModel(ENABLED_ID))
-          .rejects.toThrow(new Error('Cannot delete built-in model "Claude Opus 5.6".'));
+          .rejects.toThrow(new Error('Cannot delete built-in model "Claude Opus 5.5".'));
 
       await user.deleteModel(MINE.id);
       expect(storedModel(user, MINE.id)).toBeUndefined();
