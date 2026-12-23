@@ -5762,20 +5762,16 @@ describe("queued changes", () => {
       hasChanges: true,
     });
   });
-  it("resolves only reference positions when identical strings appear in content", async () => {
+  it("resolves reference positions and refuses a provisional ID inside content", async () => {
     const { session, queue, actions, send } = setup();
     const posts = await session({ kind: "Collection", id: "posts" });
     const first = await posts.write("createDraft", { input: { fields: { title: "Draft" } } });
     const literal = "pending:" + crypto.randomUUID();
-    const fields = {
-      title: first,
-      nested: { id: first, references: [{ referenceId: literal }] },
-      plain: ["revision:" + first, literal],
-    };
+    // Text that only mentions a provisional ID is content like any other, as is a credit's label.
+    const fields = { title: "See " + first, note: "revision: " + first };
     const input = {
       fields,
       references: { related: [first] },
-      seo: { title: first },
       bylines: [{ bylineId: "author", roleLabel: first }],
     };
     const next = await posts.write("createDraft", { input });
@@ -5788,23 +5784,57 @@ describe("queued changes", () => {
     expect(send.mock.calls.at(-1)?.[2]).toMatchObject({
       data: fields,
       references: { related: [story.id] },
-      seo: input.seo,
       bylines: input.bylines,
     });
+    // Content is never rewritten, so a value that is exactly a provisional ID would be
+    // saved as written and name something that does not exist.
+    for (const content of [
+      { fields: { hero: first } },
+      { fields: { nested: { id: first, list: [{ referenceId: literal }] } } },
+      { fields: { plain: ["revision:" + first] } },
+      { fields: { title: "Next" }, seo: { image: first } },
+    ])
+      await expect(posts.write("createDraft", { input: content })).rejects.toThrow("saved ID");
+    const saved = posts.child("Entry", story.id);
     await expect(
-      posts.write("createDraft", { input: { fields, references: { related: [literal] } } }),
+      saved.write("update", { revision: "1", changes: { fields: { hero: { id: literal } } } }),
+    ).rejects.toThrow("saved ID");
+    expect(queue.submitAction).toHaveBeenCalledTimes(2);
+    await expect(
+      posts.write("createDraft", {
+        input: { fields: { title: "Next" }, references: { related: [literal] } },
+      }),
     ).rejects.toThrow("depends on");
   });
-  it("does not withdraw a literal text or JSON value with a rejected draft", async () => {
-    const { session, queue, actions, send } = setup();
-    const posts = await session({ kind: "Collection", id: "posts" });
-    const first = await posts.write("createDraft", { input: { fields: { title: "Draft" } } });
-    const fields = { title: first, nested: { data: [{ id: first }] } };
-    await posts.write("createDraft", { input: { fields } });
-    const [create, literal] = queue.submitAction.mock.calls;
-    await actions.reject(create[0]);
-    await actions.apply(literal[0]);
-    expect(send.mock.calls.at(-1)?.[2]).toMatchObject({ data: fields });
+  it("refuses a queued change whose content holds a provisional ID when it is sent", async () => {
+    const { api, send, tool } = setup();
+    const id = "pending:" + crypto.randomUUID();
+    // A change queued before content was checked at submission.
+    const queued = (ref: Ref, method: string, args: Data): Change => ({
+      ref,
+      method,
+      args,
+      key: "old",
+      createdAt: "",
+      epoch: "first",
+      auto: false,
+    });
+    for (const change of [
+      queued({ kind: "Collection", id: "posts" }, "createDraft", {
+        input: { fields: { hero: { id } } },
+      }),
+      queued(collectionEntry, "update", { revision: "1", changes: { fields: { hero: id } } }),
+      queued({ kind: "Layout" }, "createSection", {
+        input: { slug: "promo", title: "Promo", content: [{ image: id }] },
+      }),
+      queued({ kind: "Section", id: "promo" }, "update", { patch: { content: [{ image: id }] } }),
+      queued({ kind: "WidgetArea", id: "sidebar" }, "addWidget", {
+        widget: { type: "content", content: [{ image: id }] },
+      }),
+    ])
+      await expect(sendChange(api, grant, change)).rejects.toThrow("saved ID");
+    expect(send).not.toHaveBeenCalled();
+    expect(tool).not.toHaveBeenCalled();
   });
   it("resolves pending IDs and revisions in order", async () => {
     const { session, actions, queue, send } = setup();

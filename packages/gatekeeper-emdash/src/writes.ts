@@ -103,6 +103,7 @@ import {
   supportsResourceKey,
   str,
   temporary,
+  pendingReference,
   type Data,
   type Source,
 } from "./wire";
@@ -516,9 +517,33 @@ function requireWriteAccess(ref: Ref, method: string, args: Data) {
   }
 }
 
+// A provisional ID is replaced by its saved ID only where a method takes an ID
+// (`referencePaths` in session.ts). Free-form content is never rewritten, so one
+// placed there would reach the site as written: an entry would name an asset that
+// does not exist. Refuse it instead, when the change is submitted and again when
+// a change queued earlier is sent.
+function holdsProvisionalId(value: unknown, depth = 0): boolean {
+  if (typeof value === "string") return pendingReference(value);
+  if (!value || typeof value !== "object" || ArrayBuffer.isView(value) || depth > 64) return false;
+  return Object.values(value).some((child) => holdsProvisionalId(child, depth + 1));
+}
+const savedIdsOnly =
+  "Wait for the pending upload or other new item to be saved, then use its saved ID in this content.";
+
 // EmDash reserves top-level underscore keys for revision state. Nested
 // Portable Text and block values legitimately contain _key and _type.
 function checkContentKeys(ref: Ref, method: string, args: Data) {
+  const layoutContent =
+    ref.kind === "Layout" && method === "createSection"
+      ? obj(args.input ?? {}).content
+      : ref.kind === "Section" && method === "update"
+        ? obj(args.patch ?? {}).content
+        : ref.kind === "WidgetArea" && method === "addWidget"
+          ? args.widget
+          : ref.kind === "WidgetArea" && method === "updateWidget"
+            ? args.patch
+            : undefined;
+  if (holdsProvisionalId(layoutContent)) throw new ActionApplyError(savedIdsOnly);
   const input =
     ref.kind === "Entry" && method === "update"
       ? args.changes
@@ -535,6 +560,8 @@ function checkContentKeys(ref: Ref, method: string, args: Data) {
     credits(lists.expected);
     credits(lists.replacement);
   } else credits(bylines);
+  if (holdsProvisionalId(fields) || holdsProvisionalId(meta))
+    throw new ActionApplyError(savedIdsOnly);
   // Creation replaces shared lists without accepting an expected selection.
   // Reject old queued translations here too, before either transport sends them.
   if (method === "createTranslation" && (selections !== undefined || taxonomies !== undefined))

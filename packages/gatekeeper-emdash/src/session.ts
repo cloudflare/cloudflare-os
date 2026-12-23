@@ -290,6 +290,8 @@ const handleKeys = ["id", "folder", "entry", "collection"] as const;
 // Map the projected argument shape, never arbitrary values from fields,
 // JSON, plugin inputs, URL strings or other user-authored text. A wildcard
 // traverses one array or dictionary level, including user-named selections.
+// Entry, section and widget content that holds a provisional ID is refused
+// (`checkContentKeys` in writes.ts), since nothing here would replace it.
 const referencePaths: Record<string, string[]> = {
   "Collection.listEntries": ["options.bylines.*"],
   "Collection.createDraft": ["input.bylines.*.bylineId", "input.references.*.*"],
