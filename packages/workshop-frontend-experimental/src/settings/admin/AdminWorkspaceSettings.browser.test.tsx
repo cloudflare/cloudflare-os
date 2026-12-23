@@ -155,7 +155,7 @@ it('keeps a held workspace’s row, and the question an approval asks, within a 
     expect(page.getByRole('menuitem', { name: 'Approve' }).element().getBoundingClientRect().bottom).toBeLessThanOrEqual(640)
 
     // What approving does is too long to show whole: Tab reaches it after the buttons, and the keys that scroll then scroll it.
-    const consequences = document.querySelector<HTMLElement>('[role="menu"] [data-scrolls]')!
+    const consequences = document.querySelector<HTMLElement>('[role="menu"] [data-description]')!
     expect(consequences.scrollHeight).toBeGreaterThan(consequences.clientHeight)
     expect(document.activeElement?.textContent).toBe('Cancel')
     await userEvent.keyboard('{Tab}{Tab}')

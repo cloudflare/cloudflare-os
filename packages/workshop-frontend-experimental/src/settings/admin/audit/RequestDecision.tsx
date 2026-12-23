@@ -91,7 +91,7 @@ export const RequestDecision = ({ admin, request, userId, approvable, superAdmin
           ? `admins can read its content for ${ADMIN_GRANT_LIFETIME_SECONDS / 3600} hours.`
           : approved.transfer.completed
             ? `${approved.transfer.newOwner} now owns it.`
-            : `it becomes ${approved.transfer.newOwner}’s once they open it and confirm their accounts, within ${ADMIN_TRANSFER_LIFETIME_SECONDS / 3600} hours. A decision under way in it holds the change up, so if it is still not theirs after that, they open it again. It is not in their list until then, so send them its link: ${window.location.origin}/workspace/${approved.workspaceId}`
+            : `as it was approved it was held for ${approved.transfer.newOwner}: theirs once they open it and confirm their accounts, within ${ADMIN_TRANSFER_LIFETIME_SECONDS / 3600} hours. A decision under way in it holds the change up, so if it is still not theirs after that, they open it again. A later approval replaces this one, so see who its row in Workspaces waits for before sending the link. It is not in their list until then, so send them its link: ${window.location.origin}/workspace/${approved.workspaceId}`
         // "failed" also covers a reply lost after the workspace may have given the grant, so this
         // rules nothing out, and the server's error says which it was.
         outcome = approved.state === 'failed'

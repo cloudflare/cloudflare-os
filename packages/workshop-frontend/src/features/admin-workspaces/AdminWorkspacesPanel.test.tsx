@@ -513,9 +513,10 @@ describe('AdminWorkspacesPanel', () => {
     expect(admin.approveOwnershipTransfer).toHaveBeenCalledWith('request-1')
     expect(addToast).toHaveBeenLastCalledWith(expect.objectContaining({
       title: 'Approved: Launch tracker',
-      description: 'It becomes alice@example.test’s once they open it and confirm their accounts, within ' +
+      description: 'As it was approved it was held for alice@example.test: theirs once they open it and confirm their accounts, within ' +
         '24 hours. A decision under way in it holds the change up, so if it is still not theirs after that, ' +
-        `they open it again. It is not in their list until then, so send them its link: ${window.location.origin}/workspace/ws-launch`,
+        'they open it again. A later approval replaces this one, so see who its row in Workspaces waits for before sending the link. ' +
+        `It is not in their list until then, so send them its link: ${window.location.origin}/workspace/ws-launch`,
     }))
   })
 

@@ -197,8 +197,10 @@ export const transferOutcomeText = (request: AdminContentRequest, origin: string
   if (state !== 'approved' || transfer?.completed === undefined) return undefined
   return transfer.completed
     ? `${transfer.newOwner} now owns it.`
-    : `It becomes ${transfer.newOwner}’s once they open it and confirm their accounts, within ${ADMIN_TRANSFER_LIFETIME_SECONDS / 3600} hours. ` +
+    // Said of the approval, not of now: what it held the workspace for can be replaced.
+    : `As it was approved it was held for ${transfer.newOwner}: theirs once they open it and confirm their accounts, within ${ADMIN_TRANSFER_LIFETIME_SECONDS / 3600} hours. ` +
       'A decision under way in it holds the change up, so if it is still not theirs after that, they open it again. ' +
+      'A later approval replaces this one, so see who its row in Workspaces waits for before sending the link. ' +
       `It is not in their list until then, so send them its link: ${handoffLink(workspaceId, origin)}`
 }
 

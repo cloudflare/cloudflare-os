@@ -1,4 +1,4 @@
-import { useId, useState, type ElementType, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import { useId, type ElementType, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { Menu } from '@cloudflare/kumo/primitives/menu'
 import { cn } from '@cloudflare/kumo/utils'
 import { Button, type ButtonProps } from '../Button'
@@ -32,12 +32,15 @@ export type ConfirmMenuProps = TriggerContent & {
  * the keyboard other than by the arrow keys. Tab and Shift+Tab go between its two buttons instead,
  * round and round, as in a dialog, and so do the left and right arrows, in the order they are seen
  * in. Focusing an item is what makes it the menu's highlighted one. What it will do takes Tab
- * after them where it is too long to show whole, for the keys that scroll it to reach it.
+ * after them where it is too long to show whole, for the keys that scroll it to reach it: asked
+ * as Tab is pressed, since a window made smaller can cut it short without anything being drawn again.
  */
 const moveBetween = (event: KeyboardEvent<HTMLElement>, reversed: boolean) => {
   const horizontal = event.key === 'ArrowLeft' || event.key === 'ArrowRight'
   if (event.key !== 'Tab' && !horizontal) return
-  const items = [...event.currentTarget.querySelectorAll<HTMLElement>(horizontal ? '[role="menuitem"]' : '[role="menuitem"], [data-scrolls]')]
+  const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+  const description = horizontal ? null : event.currentTarget.querySelector<HTMLElement>('[data-description]')
+  if (description && description.scrollHeight > description.clientHeight) items.push(description)
   const at = items.indexOf(event.target as HTMLElement)
   if (at === -1) return
   event.preventDefault()
@@ -56,8 +59,6 @@ const moveBetween = (event: KeyboardEvent<HTMLElement>, reversed: boolean) => {
 export const ConfirmMenu = ({ title, description, confirmLabel, onConfirm, triggerVariant = 'danger', triggerClassName, side = 'top', align = 'end', disabled = false, ...trigger }: ConfirmMenuProps) => {
   const titleId = useId()
   const descriptionId = useId()
-  // Whether what it will do is taller than the room it is given, and so scrolls within itself.
-  const [scrolls, setScrolls] = useState(false)
   return (
     <DropdownMenu
       {...trigger}
@@ -75,12 +76,11 @@ export const ConfirmMenu = ({ title, description, confirmLabel, onConfirm, trigg
         {description && (
           <p
             id={descriptionId}
-            ref={(element) => setScrolls(element !== null && element.scrollHeight > element.clientHeight)}
             // Focused, it scrolls by the keys that scroll, which the menu would otherwise take for
             // its items. Tab takes the focus to it (see moveBetween()), and nothing else: the
             // question still opens on Cancel.
-            tabIndex={scrolls ? -1 : undefined}
-            data-scrolls={scrolls ? '' : undefined}
+            tabIndex={-1}
+            data-description=""
             onKeyDown={(event) => {
               if (event.key !== 'Tab' && event.key !== 'Escape') event.stopPropagation()
             }}
