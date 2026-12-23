@@ -7008,9 +7008,12 @@ class OverseerImpl implements AgentHooks {
   // no network, and no tail (what it logs is a viewer's, not the gadget's). Unlike a gadget's
   // worker, it lacks allow_irrevocable_stub_storage, so a stub the gadget stored -- a binding, or
   // a persistent stub from ctx.restore() -- fails to load from the copied storage instead of
-  // reaching what the gadget can. Keyed by facet, so no two snapshots share module state.
+  // reaching what the gadget can. The snapshots of one gadget at one commit share it, and so
+  // its module state, though not storage: the runtime limits the distinct dynamic workers a
+  // Durable Object may have requests in flight to, so snapshots must not each cost one.
   #loadSnapshotWorker(snapshot: GadgetSnapshot): WorkerStub {
-    return this.env.LOADER.get(`${this.ctx.id}.${snapshot.facetName}`, () => ({
+    return this.env.LOADER.get(
+        `${this.ctx.id}.snapshot.${snapshot.gadgetId}.${snapshot.commitId}`, () => ({
       compatibilityDate: GADGET_COMPATIBILITY_DATE,
       mainModule: "server.js",
       modules: gadgetModules(this.gitCache.readCommitFiles(snapshot.commitId)),
