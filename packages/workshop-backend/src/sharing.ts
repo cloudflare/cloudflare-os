@@ -282,10 +282,12 @@ export class SharingManager {
   /**
    * The effective access of `profileId` -- everything reachable from the owner through valid
    * permission edges -- or undefined if the user has no access. The owner always has "build".
+   * A caller that asks of many profiles at once passes one computeEffectiveAccess() as `accesses`.
    */
-  getEffectiveAccess(profileId: string): CollaboratorAccess | undefined {
+  getEffectiveAccess(profileId: string,
+      accesses?: Map<string, CollaboratorAccess>): CollaboratorAccess | undefined {
     if (profileId === this.ownerProfileId) return BUILD;
-    return this.computeEffectiveAccess().get(profileId);
+    return (accesses ?? this.computeEffectiveAccess()).get(profileId);
   }
 
   /**

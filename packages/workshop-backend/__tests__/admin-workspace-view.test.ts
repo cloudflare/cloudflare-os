@@ -1966,18 +1966,23 @@ describe("sharing reads", () => {
       },
     ];
 
-    let view = await open(ws);
-    expect(await view.listObservers()).toStrictEqual(observers);
-
     // Erin was given two gadgets to use, and was refused when she opened each. One is hers to
     // view only now, which she opens as a snapshot that nothing verifies, and the other is still
     // hers to use: what refused her is given for the one an open of hers could still clear.
     let erin = "erin@example.test";
     let sharing = await ws.impl.getSharingManager();
-    let effective = sharing.getEffectiveAccess.bind(sharing);
-    sharing.getEffectiveAccess = (id: string) =>
-        id === erin ? { role: "use", gadgetIds: [5, 6], viewOnly: [6] } : effective(id);
+    let compute = sharing.computeEffectiveAccess.bind(sharing);
+    let computed = 0;
+    sharing.computeEffectiveAccess = change => {
+      computed++;
+      return new Map([...compute(change), [erin, { role: "use", gadgetIds: [5, 6], viewOnly: [6] }]]);
+    };
     ws.impl.getSharingManager = async () => sharing;
+
+    // Who holds what is worked out once for the listing, however many it lists.
+    let view = await open(ws);
+    expect(await view.listObservers()).toStrictEqual(observers);
+    expect(computed).toBe(1);
     let refusedOf = (gadgetId: number) => ({
       profileId: erin, observerId: "observer-erin", accountChoices: {},
       lastRefusal: { at: refusedAt, gadgetId, connections: [

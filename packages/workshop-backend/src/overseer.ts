@@ -1233,13 +1233,14 @@ class OverseerImpl implements AgentHooks {
   // budget lives on that row, since another concern can reschedule the shared alarm.
   #resumeErrors = new Map<number, unknown>();
 
-  // The opens of each grant by each profile that are being verified now, by grant and profile,
-  // with how many opens of it have been admitted since the first of them began. An open keeps
-  // nothing of what refused it once a later open of the same thing has been admitted (see
-  // ensureObserver): that one is the newer, and an admission to a gadget can leave every account
-  // choice as it was, which is all the open would otherwise notice by. Kept only while one is
-  // being verified, as only then is there a refusal still to come.
-  #observerOpens = new Map<string, {verifying: number, admitted: number}>();
+  // The opens of each grant by each profile that are being verified now, by grant and profile:
+  // how many, how many have begun (`begun`, which numbers each as it begins), and the number of
+  // the newest whose outcome the record's refusal has been set by (`settled`), whether it got in
+  // or was refused. Opens end in any order, and one that began before that one leaves the
+  // refusal as it is (see ensureObserver): an admission to a gadget can leave every account
+  // choice as it was, which is all the older open would otherwise notice by. Kept only while one
+  // is being verified, as only then is there an older open still to end.
+  #observerOpens = new Map<string, {verifying: number, begun: number, settled: number}>();
 
   // Ambient connections whose getAgentCatalog() answered null, which the contract makes permanent
   // for the connection. Held in memory only: a gatekeeper that gains a catalog in a later version
@@ -14246,9 +14247,9 @@ class OverseerImpl implements AgentHooks {
       let kept = open && this.storage.observers.get(profileId);
       let admitted = kept && withoutRefusalOf(kept, grant);
       if (admitted && admitted !== kept) this.storage.observers.put(admitted);
-      // Admitted, which an open of it that is still being verified is told (see #observerOpens).
+      // The newest open of it, which those still being verified are told (see #observerOpens).
       let verifying = open && this.#observerOpens.get(opensKey);
-      if (verifying) verifying.admitted++;
+      if (verifying) verifying.settled = ++verifying.begun;
       return;
     }
 
@@ -14303,12 +14304,18 @@ class OverseerImpl implements AgentHooks {
     };
     let choicesSeen = readChoices(scope);
 
-    // Counted as being verified until it settles, with how many opens of the same thing had been
-    // admitted when it began: once, so that a pass run again counts as this open's too.
-    let opens = this.#observerOpens.get(opensKey) ?? {verifying: 0, admitted: 0};
+    // Counted as being verified until it ends, and numbered once, so that a pass run again is
+    // this open's too. `settles()` says whether an open's outcome may set the record's refusal,
+    // which it may unless a newer open's already has (see #observerOpens), and notes that it does.
+    let opens = this.#observerOpens.get(opensKey) ?? {verifying: 0, begun: 0, settled: 0};
     this.#observerOpens.set(opensKey, opens);
     opens.verifying++;
-    let admittedBefore = opens.admitted;
+    let began = ++opens.begun;
+    let settles = () => {
+      if (!open || began < opens.settled) return false;
+      opens.settled = began;
+      return true;
+    };
 
     try {
       while (true) {
@@ -14541,7 +14548,7 @@ class OverseerImpl implements AgentHooks {
           endBackgroundReads();
           // Kept before anything more is awaited, as the account refusals below are: another
           // admission of theirs may publish while the labels are read, and must not be written over.
-          if (open && opens.admitted === admittedBefore) {
+          if (settles()) {
             this.#recordObserverRefusal(
                 profileId, observerId, grant, new Map([...failures, ...refused]));
           }
@@ -14570,10 +14577,8 @@ class OverseerImpl implements AgentHooks {
 
           // Kept before the user is asked to repair it, so that it stands however the open then
           // ends, a prompt nobody answers included. An admitted repair clears it (step 7). Not
-          // kept where another open of the same thing got in since this one began: that is the newer.
-          if (open && opens.admitted === admittedBefore) {
-            this.#recordObserverRefusal(profileId, observerId, grant, failures);
-          }
+          // kept once a newer open of the same thing has got in or been refused: that one stands.
+          if (settles()) this.#recordObserverRefusal(profileId, observerId, grant, failures);
 
           // Offer the user a chance to repair (typically re-authenticate the expired account),
           // unless we have no way to prompt or have already spent the budget.
@@ -14624,8 +14629,7 @@ class OverseerImpl implements AgentHooks {
             : previous?.accountId === accountId ? previous : {accountId};
       }
       this.storage.observers.put(
-          {...(open ? withoutRefusalOf(latest, grant) : latest), accountChoices: published});
-      if (open) opens.admitted++;
+          {...(settles() ? withoutRefusalOf(latest, grant) : latest), accountChoices: published});
     } catch (err) {
       // An admission whose record was deleted or replaced while it awaited, whether refused in
       // step 7 or failed before it, de-registers its id as tearDownLostObservers does:
@@ -19077,14 +19081,15 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
   // no vendor, as does a refusal's connection. A connection whose verifier the Workshop mints has
   // no account chosen, so its null entry is left out. What refused an open is left out once its
   // holder can no longer open that live, as when the gadget is taken from them or made view-only:
-  // no open of theirs would clear it then. The listing is read to its end before the connections
-  // are read.
+  // no open of theirs would clear it then, which one reading of who holds what answers for them
+  // all. The listing is read to its end before the connections are read.
   async listObservers(): Promise<AdminObserver[]> {
     return this.#call("listObservers", {}, async () => {
       let storage = this.#impl.storage;
       let sharing = await this.#impl.getSharingManager();
+      let accesses = sharing.computeEffectiveAccess();
       return [...storage.observers.list()].map((record): AdminObserver => {
-        let access = sharing.getEffectiveAccess(record.profileId);
+        let access = sharing.getEffectiveAccess(record.profileId, accesses);
         let refusal = access && record.lastRefusal &&
             opensLive(access, record.lastRefusal.gadgetId) ? record.lastRefusal : undefined;
         return {

@@ -1318,11 +1318,12 @@ export type ObserverRecord = {
    * stands whether the open ends refused there or on a prompt to repair an account that nobody
    * answers. The next open of the same thing (the workspace, or that gadget) that is admitted
    * clears it, a repair within the same open and one with nothing left to verify included: an
-   * open of another gadget they hold does not, as each is verified apart. Only an open keeps or
-   * clears it: a turn of theirs that is resumed is verified the same way, and leaves it as it
-   * is. An admin is not told it once they can no longer open what was refused live, as when that
-   * gadget is taken from them or made view-only (AdminWorkspaceView.listObservers()). It says
-   * what that open found, not what the next will.
+   * open of another gadget they hold does not, as each is verified apart. Of opens of the same
+   * thing verified at once, the one that began last decides it. Only an open keeps or clears it:
+   * a turn of theirs that is resumed is verified the same way, and leaves it as it is. An admin
+   * is not told it once they can no longer open what was refused live, as when that gadget is
+   * taken from them or made view-only (AdminWorkspaceView.listObservers()). It says what that
+   * open found, not what the next will.
    */
   lastRefusal?: ObserverRefusal;
 };
