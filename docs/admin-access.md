@@ -1017,9 +1017,11 @@ restore:
   send (`dirtyChats`) comes back with it, as it stood at `to`: an update there is of messages
   from before the rollback, which an account that has dropped everything would count unread
   and alert for a second time. The first instance after the restore cuts the messages each
-  names down to those it has appended to the chat since it started, by their sequence (a
-  card's time moves when it is decided), and counts from the first of them that is a message
-  (`#retireRestoredFanout()`). What else an update says is kept,
+  names down to those appended to the chat since the restore, by their sequence (a card's
+  time moves when it is decided), and counts from the first of them that is a message
+  (`#retireRestoredFanout()`). Each update says from which sequence, since an instance first
+  found it waiting without knowing whether a restore brought it back (`appendedFrom`), so
+  that this survives a restart before the owner's account has answered. What else an update says is kept,
   since it may have been said since: that the chat is gone, or renamed. An update that
   waited as an instance started is not sent
   until the owner's account has said whether the workspace was rolled back. A notification
@@ -1084,7 +1086,8 @@ everything else since `to`.
   not asked. A turn found paused or finished, with its record still in place, tells its
   initiator of that as its own end would have, unless it came back with a rollback: they
   were told before it, and their account would alert again. While the owner's account
-  cannot say, no older turn is resumed, and the calls
+  cannot say which, the outcome stays to be told and the alarm asks again. While it
+  cannot say, no older turn is resumed either, and the calls
   of one that then ends are held as if it had come back. The account is asked apart from the
   model lookup, so a turn whose model is gone is still told from one that came back.
 - **A call to an agent that waited at `to` is held.** A gadget's or a hook's call to a

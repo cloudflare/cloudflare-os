@@ -127,18 +127,19 @@ through logs and errors, then everything else.
   with the attempt's generation, and the account refuses one that is late or superseded. The
   workspace stamps the chat state, and the changes of role and removals, it hands an account with
   its generation (`chatGeneration`), the first instance after a restore cuts the messages named by
-  the updates that waited to be sent (`dirtyChats`) down to those it has appended to each chat since
-  it started, by sequence and not by time, keeping what else they say (`#retireRestoredFanout()`),
-  tells no initiator again of a turn that came back paused or finished, and sends none that waited
-  at its start before it knows, and an account takes none from before the one a reset names, for ten
-  minutes more once it lists the workspace no longer (`UNLISTED_FLOOR_MS`). A fetcher says when it
-  was minted, and `authorizeFetch()` refuses one minted before the workspace was last rolled back:
-  the fetch policy goes back with everything else. A gatekeeper's request to a trusted host is not
-  asked about (`trustedHostAuthorizer()`), since that policy never governed it. An undo is refused
-  before anything changes when its bookmark is older than the platform keeps. A rollback writes
-  again the `URL_IDS` entries of gadgets deleted since the instant (`retiredUrlIds`) before it
-  changes anything else, after every taking-out under way (`#urlIdsUnpublishing`, which holds a
-  batch until each of its deletes has settled), and none is started while it runs; the first
+  the updates that waited to be sent (`dirtyChats`) down to those appended to each chat since the
+  restore, by the sequence each row has kept since it was first found waiting (`appendedFrom`) and
+  not by time, keeping what else they say (`#retireRestoredFanout()`), tells no initiator again of a
+  turn that came back paused or finished and leaves that to be told while it cannot say, and sends
+  none that waited at its start before it knows, and an account takes none from before the one a
+  reset names, for ten minutes more once it lists the workspace no longer (`UNLISTED_FLOOR_MS`). A
+  fetcher says when it was minted, and `authorizeFetch()` refuses one minted before the workspace
+  was last rolled back: the fetch policy goes back with everything else. A gatekeeper's request to a
+  trusted host is not asked about (`trustedHostAuthorizer()`), since that policy never governed it.
+  An undo is refused before anything changes when its bookmark is older than the platform keeps. A
+  rollback writes again the `URL_IDS` entries of gadgets deleted since the instant (`retiredUrlIds`)
+  before it changes anything else, after every taking-out under way (`#urlIdsUnpublishing`, which
+  holds a batch until each of its deletes has settled), and none is started while it runs; the first
   instance after a restore lists every gadget's entry to be written again (`unpublishedUrlIds`) in
   the write that keeps when it started, asked again by the alarm while the owner's account cannot
   be, and `AdminApiImpl.writeWorkspace()` starts the workspace once a rollback is taken (`wake()`,

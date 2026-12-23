@@ -2444,7 +2444,7 @@ describe("source authorization and removal", () => {
       meanwhile(impl);
       impl.storage.ownerId.put(user.id.toString());
       impl.ownerId = user.id.toString();
-      await impl.restoredSince();
+      expect(await impl.restoreSettled()).toBe(true);
       then(impl);
     });
   };
@@ -2477,6 +2477,53 @@ describe("source authorization and removal", () => {
       expect(reply.visibleThroughSequence).toBe(3);
       expect(impl.storage.dirtyChats.get(1)).toEqual({chatId: 1, headState: true, ...cut,
         failedRecipients: [{userId: "owed-both", ...cut}, {userId: "owed-a-title"}]});
+    });
+  });
+
+  // The first instance after a restore may not get to learn of it. What it appended is still
+  // not what the restore brought back, to the instance that does.
+  it("keeps what was appended across a restart before the rollback is learned of", async () => {
+    const {user, workspace, workspaceId} = await setup();
+    await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const restart = () => expect(runInDurableObject(workspace, (_instance, ctx) => ctx.abort("Restart")))
+      .rejects.toThrow("Restart");
+    const held = (impl: Impl) => vi.spyOn(impl, "deliverDirtyChats").mockResolvedValue(undefined);
+    await withImpl(workspace, async impl => {
+      held(impl);
+      write(impl, 3);
+      impl.storage.ownerId.put("unreachable");
+      await impl.ctx.storage.sync();
+    });
+
+    await restart();
+    await withImpl(workspace, async impl => {
+      held(impl);
+      // The update that waited says from where the chat's records are new.
+      expect(impl.storage.dirtyChats.get(1)).toMatchObject({firstMessageSequence: 3, appendedFrom: 4});
+      impl.storage.chats.put({chatId: 1, sequence: impl.nextChatSequence(1),
+        timestamp: impl.getChatTimestamp(), author: {type: "agent", id: "test", name: "Test"},
+        type: "message", message: "Since"});
+      // An update made meanwhile is all of it new.
+      impl.storage.chatMeta.put({id: 2, title: "New", mode: "auto", started: new Date(), lastActive: new Date()});
+      expect(impl.storage.dirtyChats.get(2)).toMatchObject({appendedFrom: 0});
+      await impl.ctx.storage.sync();
+    });
+
+    await restart();
+    await withImpl(workspace, async impl => {
+      held(impl);
+      // As the first instance said, though the chat's counter has moved on since.
+      expect(impl.nextChatSequencePeek(1)).toBe(5);
+      expect(impl.storage.dirtyChats.get(1)?.appendedFrom).toBe(4);
+      impl.storage.ownerId.put(user.id.toString());
+      impl.ownerId = user.id.toString();
+      expect(await impl.restoreSettled()).toBe(true);
+
+      expect(impl.storage.dirtyChats.get(1)).toMatchObject({firstMessageSequence: 4});
+      // Known now: no row says it any more.
+      for (const row of impl.storage.dirtyChats.list()) expect(row).not.toHaveProperty("appendedFrom");
     });
   });
 

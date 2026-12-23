@@ -663,6 +663,34 @@ describe("decision handoff using the existing execution row", () => {
     });
   });
 
+  // An ordinary restart, with the owner's account out of reach for a moment: the pause is not
+  // taken for one a rollback brought back, which would never be told of.
+  it("keeps a recovered pause to be told of while it cannot tell whether a rollback brought it back", async () => {
+    const s = await scenario("connection", true);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await s.visit(async impl => {
+      impl.storage.ownerId.put("unreachable");
+      await impl.ctx.storage.sync();
+    });
+    await reset(s.stub);
+    await s.visit(async impl => {
+      await impl.waitForAllAgentsToComplete();
+      expect([...impl.storage.chatNotifications.list()]).toEqual([]);
+      expect(impl.storage.activeAgents.get(CHAT)).toBeDefined();
+      expect(impl.storage.chatMeta.get(CHAT)?.activeAgent).toBeDefined();
+
+      // The account answers by the time the alarm asks again.
+      impl.storage.ownerId.put(s.user.id.toString());
+      impl.ownerId = s.user.id.toString();
+      await (impl as any).runAlarmTasks();
+      await impl.waitForAllAgentsToComplete();
+      expect([...impl.storage.chatNotifications.list()].map(event => event.kind))
+          .toEqual(["permissionRequested"]);
+      expect(impl.storage.chatMeta.get(CHAT)?.activeAgent).toBeUndefined();
+    });
+  });
+
   // A Retry that was handed held calls is handling them, whatever started it: brought back
   // unfinished by a later rollback, it is stopped and they are held again.
   it("holds again the calls a Retry was handed, when a rollback brings that Retry back unfinished", async () => {

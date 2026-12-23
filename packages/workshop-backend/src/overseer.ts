@@ -1807,7 +1807,14 @@ class OverseerImpl implements AgentHooks {
   #restoreKnown = false;
 
   async restoreSettled(): Promise<boolean> {
-    this.#restoreKnown ||= this.ownerId === undefined || await this.restoredSince() !== Infinity;
+    if (!this.#restoreKnown &&
+        (this.ownerId === undefined || await this.restoredSince() !== Infinity)) {
+      this.#restoreKnown = true;
+      // What waits to be sent is no longer in question (see `appendedFrom`).
+      for (let {appendedFrom, ...row} of Array.from(this.storage.dirtyChats.list())) {
+        if (appendedFrom !== undefined) this.storage.dirtyChats.put(row);
+      }
+    }
     return this.#restoreKnown;
   }
 
@@ -2270,7 +2277,7 @@ class OverseerImpl implements AgentHooks {
     let pending = this.storage.dirtyChats.get(chatId);
     let start = mergeChatFanoutStarts(pending?.retryOnly ? undefined : pending, incoming);
     if (!pending || pending.retryOnly || !sameChatFanoutStart(start, pending)) {
-      let updated = {...pending, chatId, ...start};
+      let updated = {...pending, ...!pending && this.#newFanout(), chatId, ...start};
       delete updated.retryOnly;
       this.storage.dirtyChats.put(updated);
     }
@@ -2305,15 +2312,11 @@ class OverseerImpl implements AgentHooks {
       let delivery = (async () => {
         let ownerId = this.ownerId;
         if (!ownerId) return;
-        // An update that waited as this instance started may be one a restore brought back,
-        // which the first instance after it retires once the owner's account has said so (see
-        // restoredSince()). Until it has, such an update is not sent, and the alarm tries
-        // again. One this instance made needs no asking.
-        if (this.#fanoutAtStart.has(chatId)) {
-          if (await this.restoredSince() === Infinity) {
-            throw new Error("The workspace cannot tell whether it has been rolled back.");
-          }
-          this.#fanoutAtStart.delete(chatId);
+        // An update may be one a restore brought back, which the first instance after it
+        // cuts down once the owner's account has said so (see #retireRestoredFanout()).
+        // Until this instance knows, none is sent, and the alarm tries again.
+        if (!this.#restoreKnown && !await this.restoreSettled()) {
+          throw new Error("The workspace cannot tell whether it has been rolled back.");
         }
         let sharing = await this.getSharingManager();
         // "build" only prunes: mayReadChatState() decides who is sent chat state.
@@ -2461,7 +2464,7 @@ class OverseerImpl implements AgentHooks {
   queueChatRecipient(chatId: number, userId: string, start: ChatFanoutStart): void {
     let pending = this.storage.dirtyChats.get(chatId);
     let previous = pending?.failedRecipients?.find(recipient => recipient.userId === userId);
-    this.storage.dirtyChats.put({...pending, chatId, failedRecipients: [
+    this.storage.dirtyChats.put({...pending, ...!pending && this.#newFanout(), chatId, failedRecipients: [
       ...pending?.failedRecipients?.filter(recipient => recipient.userId !== userId) ?? [],
       {userId, ...mergeChatFanoutStarts(previous, start)},
     ]});
@@ -2834,20 +2837,27 @@ class OverseerImpl implements AgentHooks {
       update: (_old, event) => this.markChatDirty(event.chatId, event.sequence),
       remove: () => {},
     });
-    for (let {chatId} of Array.from(this.storage.dirtyChats.list())) {
-      this.#fanoutAtStart.set(chatId, this.nextChatSequencePeek(chatId));
+    // An update that waits as this instance starts may be one a restore brought back. What is
+    // appended to its chat from here on is not, whatever is rewritten of the records before:
+    // the row says from which sequence, unless an instance before this one already has (see
+    // `appendedFrom` and #retireRestoredFanout()).
+    let waiting = Array.from(this.storage.dirtyChats.list());
+    for (let row of this.ownerId ? waiting : []) {
+      if (row.appendedFrom === undefined) {
+        this.storage.dirtyChats.put({...row, appendedFrom: this.nextChatSequencePeek(row.chatId)});
+      }
     }
-    if (this.#fanoutAtStart.size) {
+    if (waiting.length) {
       this.#unreadRetryAt = this.#scheduledAlarm ?? Date.now() + 1_000;
       this.#updateAlarm();
     }
   }
 
-  // The chats with an update waiting to be sent as this instance started (`dirtyChats`), until
-  // it is known not to be one a restore brought back (see deliverDirtyChats()), each with the
-  // sequence its next record was to take: what this instance has appended to it starts
-  // there, whatever it has rewritten of the records before. In memory only.
-  #fanoutAtStart = new Map<number, number>();
+  // What a row of `dirtyChats` made now starts with: all of it appended since any restore,
+  // which it says while that is not yet known (see `appendedFrom`).
+  #newFanout(): {appendedFrom?: number} {
+    return this.#restoreKnown ? {} : {appendedFrom: 0};
+  }
 
   // Resolves once no agents are running. Used by `alarm()` to keep the DO alive until all running
   // agents complete.
@@ -2880,13 +2890,20 @@ class OverseerImpl implements AgentHooks {
     // Its outcome is told of once. A turn that came back with a rollback had paused or
     // finished before it, and its initiator was told then: told again, they would be alerted
     // for it a second time, their account having dropped what it held (see restoredUpTo()).
-    // One that cannot be said of is not told of either. Asked before the outcome is honored,
-    // which is read again after.
+    // While it cannot be said of, its outcome stays to be told and the alarm asks again, as
+    // for a model that could not be looked up. Asked before the outcome is honored, which is
+    // read again after.
     let told = false;
     if (wait !== undefined && !(wait === null && meta?.queuedSteers)) {
       let restoredUpTo = await this.restoredUpTo(record.startedAt);
       if (!owns()) return;
-      told = restoredUpTo === undefined || cameBack(record.startedAt, restoredUpTo);
+      if (restoredUpTo === undefined) {
+        this.#resumeErrors.set(record.chatId,
+            new Error("The workspace cannot tell whether it has been rolled back."));
+        this.#unregisterRunningAgent(record.chatId, true);
+        return;
+      }
+      told = cameBack(record.startedAt, restoredUpTo);
       wait = this.#decisionWait(record.chatId);
       meta = this.storage.chatMeta.get(record.chatId);
     }
@@ -9624,22 +9641,23 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  // Cuts what waited to be sent to the accounts as this instance started (`dirtyChats`) down
-  // to what it has put in each chat since, in the write that keeps the restore (see
-  // restoredSince()). A restore brings back the updates that waited at the instant restored,
-  // of messages from before it. Each account has dropped what it held of the workspace's
-  // chats since (see scheduleRollback()), and would take such an update as new: count its
-  // messages unread, and alert for them a second time. What this instance appended is told
-  // by sequence (`#fanoutAtStart`), not by time: a card's time moves when it is decided.
+  // Cuts what waits to be sent to the accounts (`dirtyChats`) down to what was put in each
+  // chat since the restore, in the write that keeps the restore (see restoredSince()). A
+  // restore brings back the updates that waited at the instant restored, of messages from
+  // before it. Each account has dropped what it held of the workspace's chats since (see
+  // scheduleRollback()), and would take such an update as new: count its messages unread,
+  // and alert for them a second time. What was appended since is told by sequence, which
+  // each row has said since an instance first found it waiting (`appendedFrom`), and not by
+  // time: a card's time moves when it is decided.
   //
   // Only the range of messages an update names is cut. What else it says is kept, since it
   // may have been said since: that the chat is gone, that its title or what it waits on
   // changed, who took part. Sent of a chat an account does not follow, those change nothing.
   #retireRestoredFanout(): void {
-    for (let [chatId, appended] of this.#fanoutAtStart) {
-      let row = this.storage.dirtyChats.get(chatId);
+    for (let row of Array.from(this.storage.dirtyChats.list())) {
+      let {chatId, appendedFrom: appended} = row;
       // A deleted chat's row says only that it is gone.
-      if (!row || !this.storage.chatMeta.get(chatId)) continue;
+      if (appended === undefined || !this.storage.chatMeta.get(chatId)) continue;
       let since = <Start extends ChatFanoutStart>(start: Start): Start => {
         let {firstMessageSequence: from, firstVisibleSequence: _, ...rest} = start;
         // It names no message, or none from before this instance.
