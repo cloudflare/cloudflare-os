@@ -104,6 +104,20 @@ describe('useAccessSignIn', () => {
     expect(signIn).toHaveBeenCalledOnce()
   })
 
+  it('leaves a tab hidden before Access answered where it is, until it is shown', async () => {
+    const answer = Promise.withResolvers<boolean>()
+    expired.mockReturnValueOnce(answer.promise).mockResolvedValue(true)
+    await render()
+    await becomes(DOWN)
+    visibility = 'hidden'
+    await act(async () => { answer.resolve(true) })
+    expect(signIn).not.toHaveBeenCalled()
+
+    visibility = 'visible'
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(signIn).toHaveBeenCalledOnce()
+  })
+
   it('stays once the connection is back before Access answered', async () => {
     const answer = Promise.withResolvers<boolean>()
     expired.mockReturnValue(answer.promise)

@@ -89,6 +89,20 @@ describe('useAccessSignIn', () => {
     expect(signIn).toHaveBeenCalledOnce()
   })
 
+  it('leaves a tab hidden before Access answered where it is, until it is shown', async () => {
+    const answer = Promise.withResolvers<boolean>()
+    // Each of StrictMode's two runs of the effect asks; the one let go is not waited for.
+    expired.mockReturnValueOnce(Promise.resolve(true)).mockReturnValueOnce(answer.promise).mockResolvedValue(true)
+    await render(true)
+    visibility = 'hidden'
+    await act(async () => { answer.resolve(true) })
+    expect(signIn).not.toHaveBeenCalled()
+
+    visibility = 'visible'
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(signIn).toHaveBeenCalledOnce()
+  })
+
   it('stays once the connection is back before Access answered', async () => {
     const answer = Promise.withResolvers<boolean>()
     expired.mockReturnValue(answer.promise)

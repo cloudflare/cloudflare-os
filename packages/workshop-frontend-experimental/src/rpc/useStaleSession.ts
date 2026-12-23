@@ -72,7 +72,8 @@ export const useAccessSignIn = (connection: Connection, access: boolean) => {
       checking = true
       void accessSessionExpired().then((expired) => {
         checking = false
-        if (!cancelled && expired) signInAgain()
+        // Not a tab hidden meanwhile, which asks again once it is shown.
+        if (!cancelled && expired && document.visibilityState === 'visible') signInAgain()
       })
     }
     check()
