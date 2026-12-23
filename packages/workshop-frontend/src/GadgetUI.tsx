@@ -53,16 +53,23 @@ globalThis.RpcStub = RpcStub;
 // A call the gadget's restart cut short fails with an error marked gadgetRestart (see
 // gadgetRestartError() in workshop-backend's overseer.ts). It says nothing about the gadget's
 // code, so it isn't reported.
-let restarted = value => value instanceof Error && value.gadgetRestart === true;
+// Looking at a value can throw, as it does for a revoked proxy.
+let restarted = value => {
+  try { return value instanceof Error && value.gadgetRestart === true; }
+  catch { return false; }
+};
 
 // Monkey-patch console to forward logs to the page.
 for (let level of ['debug', 'info', 'log', 'warn', 'error']) {
   let original = console[level];
   console[level] = (...args) => {
     original.apply(console, args);
-    if (args.some(restarted)) return;
     try {
-      let message = args.map(arg => {
+      // What the call says besides a restart. With no other error among it, the call is the
+      // restart's own report.
+      let rest = args.filter(arg => !restarted(arg));
+      if (rest.length < args.length && !rest.some(arg => arg instanceof Error)) return;
+      let message = rest.map(arg => {
         if (typeof arg === 'string') return arg;
         // As JSON, an Error is only its own properties, without its message.
         if (arg instanceof Error) return String(arg);

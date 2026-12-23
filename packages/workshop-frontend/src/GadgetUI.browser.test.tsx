@@ -131,17 +131,33 @@ it('reports an Error the UI logs by its name and message', async () => {
 
 it("doesn't report a call the gadget's restart cut short, logged or left unhandled", async () => {
   const logs = await run({
-    jsCode: `gadget.cutShort();
+    jsCode: `// Waited for, so that its failing is a rejection nothing handles.
+void (async () => { await gadget.cutShort(); })();
 gadget.cutShort().catch(error => {
   console.error("Failed to save:", error);
   console.log("caught:", error.message);
-  // By now an unhandled rejection has been reported, if it is going to be.
+  // By now the unhandled rejection has been reported, if it is going to be.
   setTimeout(() => console.log("done"), 100);
 });`,
   })
 
   await expect.poll(() => logs).toContain('done')
   expect(logs).toEqual(['caught: Gadget restarted due to code update.', 'done'])
+})
+
+it('still reports another error a UI logs along with a restart, and a log of what it cannot look at fails nothing', async () => {
+  const logs = await run({
+    jsCode: `const revoked = Proxy.revocable({}, {});
+revoked.revoke();
+console.log(revoked.proxy);
+gadget.cutShort().catch(error => {
+  console.error(error, new TypeError("x is undefined"));
+  console.log("done");
+});`,
+  })
+
+  await expect.poll(() => logs).toContain('done')
+  expect(logs).toEqual(['TypeError: x is undefined', 'done'])
 })
 
 it('forwards Escape pressed in the frame to the page', async () => {
