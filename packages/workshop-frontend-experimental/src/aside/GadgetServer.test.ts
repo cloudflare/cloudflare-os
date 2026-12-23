@@ -1,40 +1,69 @@
+import { RpcStub, RpcTarget } from 'capnweb'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GadgetServer } from './GadgetServer'
 
 // As the kernel fails a call when it restarts the gadget.
 const restarted = () => Object.assign(new Error('Gadget restarted to test proposed changes.'), { gadgetRestart: true })
 
-/** A call's result, as Cap'n Web gives it: a promise that says when it fails, without being awaited. */
-const result = <T,>(promise: Promise<T>) => Object.assign(promise, { onRpcBroken: (callback: (error: unknown) => void) => void promise.catch(callback) })
+/** The gadget's server side, as one connection to it reaches it: numbered from 1, in the order connected. */
+class Server extends RpcTarget {
+  /** A restart has cut this connection off: its calls fail as the kernel fails them. */
+  cut = false
+  /** Lets slow() go on. */
+  readonly go = Promise.withResolvers<void>()
 
-type Stub = Disposable & { read(): Promise<number>; slow(): Promise<number>; fail(): Promise<never> }
+  constructor(
+    private readonly id: number,
+    private readonly disposed: number[],
+  ) {
+    super()
+  }
+
+  read() {
+    if (this.cut) throw restarted()
+    return this.id
+  }
+
+  about() {
+    return { id: this.read() }
+  }
+
+  async slow() {
+    await this.go.promise
+    return { id: this.read() }
+  }
+
+  fail() {
+    throw new Error('The gadget failed.')
+  }
+
+  [Symbol.dispose]() {
+    this.disposed.push(this.id)
+  }
+}
+
+/** The gadget, as its page calls it: each call's result is Cap'n Web's, which can be read a field at a time. */
+type Page = { read(): PromiseLike<number>; about(): { id: PromiseLike<number> }; slow(): { id: PromiseLike<number> }; fail(): PromiseLike<never> }
+
+// A call waited for as a page waits for it. Cap'n Web's promise is callable, and `rejects` calls
+// what is callable, which would be a call on the result rather than a wait for it.
+const settled = <T,>(call: PromiseLike<T>) => Promise.resolve(call)
 
 const setUp = () => {
   const disposed: number[] = []
-  // The stubs a restart has cut off, each by its number: numbered from 1, in the order connected.
-  const cut = new Set<number>()
-  // What settles each stub's slow(), a call still in flight.
-  const slow = new Map<number, PromiseWithResolvers<number>>()
-  let connected = 0
-  const connect = vi.fn<() => Stub>(() => {
-    const id = ++connected
-    slow.set(id, Promise.withResolvers<number>())
-    return {
-      read: () => result(cut.has(id) ? Promise.reject(restarted()) : Promise.resolve(id)),
-      slow: () => result(slow.get(id)!.promise),
-      fail: () => result(Promise.reject(new Error('The gadget failed.'))),
-      [Symbol.dispose]: () => void disposed.push(id),
-    }
+  const servers: Server[] = []
+  const connect = vi.fn<() => Disposable>(() => {
+    servers.push(new Server(servers.length + 1, disposed))
+    return new RpcStub(servers.at(-1)!)
   })
   const server = new GadgetServer(connect)
-  // The gadget, as the page calls it.
-  const page = server.target as unknown as Stub
-  /** A restart cuts off the stub connected, which the page's next call finds. */
+  const page = server.target as unknown as Page
+  /** A restart cuts off the connection made last, which the page's next call finds. */
   const restart = async () => {
-    cut.add(connected)
-    await expect(page.read()).rejects.toThrow('Gadget restarted')
+    servers.at(-1)!.cut = true
+    await expect(settled(page.read())).rejects.toThrow('Gadget restarted')
   }
-  return { server, page, connect, disposed, slow, restart }
+  return { server, page, connect, disposed, servers, restart }
 }
 
 beforeEach(() => {
@@ -56,21 +85,27 @@ describe('GadgetServer', () => {
     expect(await page.read()).toBe(2)
     expect(await page.read()).toBe(2)
     expect(connect).toHaveBeenCalledTimes(2)
-    expect(disposed).toEqual([1])
 
     server[Symbol.dispose]()
-    expect(disposed).toEqual([1, 2])
+    await vi.waitFor(() => expect(disposed.toSorted()).toEqual([1, 2]))
   })
 
-  it('gives the page each call’s result as the stub gave it, to pipeline on', () => {
-    const { page, slow } = setUp()
-    expect(page.slow()).toBe(slow.get(1)!.promise)
+  it('gives the page each call’s result as it came, so that it can read one field of it', async () => {
+    const { server, page, connect, servers } = setUp()
+    server.used()
+    expect(await page.about().id).toBe(1)
+
+    // The read of the field fails, though the call itself is never waited for.
+    servers[0]!.cut = true
+    await expect(settled(page.about().id)).rejects.toThrow('Gadget restarted')
+    expect(await page.about().id).toBe(2)
+    expect(connect).toHaveBeenCalledTimes(2)
   })
 
   it('connects no new one for a page nobody is using, which may call on its own', async () => {
     const { server, page, connect, restart } = setUp()
     await restart()
-    await expect(page.read()).rejects.toThrow('Gadget restarted')
+    await expect(settled(page.read())).rejects.toThrow('Gadget restarted')
     expect(connect).toHaveBeenCalledTimes(1)
 
     // A press of the pointer or a key, and its calls for a while after.
@@ -80,58 +115,30 @@ describe('GadgetServer', () => {
 
     await restart()
     vi.advanceTimersByTime(10_000)
-    await expect(page.read()).rejects.toThrow('Gadget restarted')
+    await expect(settled(page.read())).rejects.toThrow('Gadget restarted')
     expect(connect).toHaveBeenCalledTimes(2)
   })
 
   it('stays connected when a call fails any other way', async () => {
     const { server, page, connect } = setUp()
     server.used()
-    await expect(page.fail()).rejects.toThrow('The gadget failed.')
+    await expect(settled(page.fail())).rejects.toThrow('The gadget failed.')
     expect(await page.read()).toBe(1)
     expect(connect).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps the new stub when a call still in flight on the old one fails after it was replaced', async () => {
-    const { server, page, connect, slow, restart } = setUp()
+  it('keeps the new stub when a read still in flight on the old one fails after the page has called it', async () => {
+    const { server, page, connect, servers, restart } = setUp()
     server.used()
-    const inFlight = page.slow()
+    const inFlight = settled(page.slow().id)
     await restart()
     expect(await page.read()).toBe(2)
 
-    slow.get(1)!.reject(restarted())
+    servers[0]!.go.resolve()
     await expect(inFlight).rejects.toThrow('Gadget restarted')
-    expect(await page.read()).toBe(2)
-    expect(connect).toHaveBeenCalledTimes(2)
-  })
-
-  it('takes a restart from what the page does with a call’s result too, which the call never hears of', async () => {
-    const { server, page, connect } = setUp()
+    // However long after, with someone using the page: the new stub was never cut off.
+    vi.advanceTimersByTime(10_000)
     server.used()
-    // As a read of one field of the result: the call itself is never waited for.
-    void page.slow()
-    server.sent(restarted())
-    expect(await page.read()).toBe(2)
-
-    // Sent before the page has called the new stub, it came of one already replaced.
-    server.sent(restarted())
-    expect(await page.read()).toBe(2)
-    expect(connect).toHaveBeenCalledTimes(2)
-  })
-
-  it('takes a restart once, though the call that failed heard it and the page is sent it', async () => {
-    const { server, page, connect, slow, restart } = setUp()
-    server.used()
-    const inFlight = page.slow()
-    await restart()
-    expect(await page.read()).toBe(2)
-
-    // The old stub's call fails late: heard as its own, the error is not taken for the new stub's
-    // as it goes on to the page.
-    const late = restarted()
-    slow.get(1)!.reject(late)
-    await expect(inFlight).rejects.toThrow('Gadget restarted')
-    server.sent(late)
     expect(await page.read()).toBe(2)
     expect(connect).toHaveBeenCalledTimes(2)
   })
@@ -150,13 +157,13 @@ describe('GadgetServer', () => {
     // Cut off again at once: something else is running the gadget, and is left a second, then two.
     await restart()
     wait(999)
-    await expect(page.read()).rejects.toThrow('Gadget restarted')
+    await expect(settled(page.read())).rejects.toThrow('Gadget restarted')
     wait(1)
     expect(await page.read()).toBe(3)
 
     await restart()
     wait(1_999)
-    await expect(page.read()).rejects.toThrow('Gadget restarted')
+    await expect(settled(page.read())).rejects.toThrow('Gadget restarted')
     wait(1)
     expect(await page.read()).toBe(4)
 
@@ -168,7 +175,7 @@ describe('GadgetServer', () => {
     }
     await restart()
     wait(9_999)
-    await expect(page.read()).rejects.toThrow('Gadget restarted')
+    await expect(settled(page.read())).rejects.toThrow('Gadget restarted')
     wait(1)
     expect(await page.read()).toBe(8)
 
@@ -177,12 +184,27 @@ describe('GadgetServer', () => {
     expect(await page.read()).toBe(9)
   })
 
+  it('lets a stub go once the one after it has been replaced too', async () => {
+    const { server, page, disposed, restart } = setUp()
+    server.used()
+    await restart()
+    expect(await page.read()).toBe(2)
+    // Kept, for what it may still have in flight.
+    expect(disposed).toEqual([])
+
+    vi.advanceTimersByTime(30_000)
+    server.used()
+    await restart()
+    expect(await page.read()).toBe(3)
+    await vi.waitFor(() => expect(disposed).toEqual([1]))
+  })
+
   it('connects no new one for a page that is to be replaced', async () => {
     const { server, page, connect, restart } = setUp()
     server.used()
     await restart()
     server.retire()
-    await expect(page.read()).rejects.toThrow('Gadget restarted')
+    await expect(settled(page.read())).rejects.toThrow('Gadget restarted')
     expect(connect).toHaveBeenCalledTimes(1)
   })
 })
