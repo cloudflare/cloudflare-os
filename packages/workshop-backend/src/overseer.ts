@@ -7002,6 +7002,10 @@ class OverseerImpl implements AgentHooks {
             disposeMinted();
             minted = next;
           }).finally(() => { reminting = undefined; }));
+        } else if (running === opened) {
+          // Nothing else took the gadget: the branch the stub was opened on is gone.
+          throw gadgetRestartError(
+              "Gadget restarted, and its chat no longer has proposed changes to test.");
         } else if (running !== undefined) {
           throw gadgetVariantError(running);
         }

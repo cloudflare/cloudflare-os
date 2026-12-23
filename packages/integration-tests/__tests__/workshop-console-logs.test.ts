@@ -279,8 +279,10 @@ it.concurrent("a stub opened on a chat's branch does not go on to reach the gadg
     // it, where a stub minted now would be. Nothing else has connected, so the stub's own refusal
     // is what keeps the call from running there.
     await ws.deleteChat(fork);
-    await expect(inChat.greet("off the branch")).rejects.toMatchObject(
-        { message: "Gadget restarted to test proposed changes.", gadgetRestart: true });
+    await expect(inChat.greet("off the branch")).rejects.toMatchObject({
+      message: "Gadget restarted, and its chat no longer has proposed changes to test.",
+      gadgetRestart: true,
+    });
   });
 });
 
