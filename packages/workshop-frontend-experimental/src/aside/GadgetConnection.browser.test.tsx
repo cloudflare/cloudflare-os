@@ -25,6 +25,10 @@ class Server extends RpcTarget {
     if (this.cutOff) throw Object.assign(new Error('Gadget restarted to test proposed changes.'), { gadgetRestart: true })
     return this.name
   }
+
+  about() {
+    return { name: this.read() }
+  }
 }
 
 class Gadget extends RpcTarget {
@@ -135,4 +139,27 @@ console.log("ready");`)
   const failed = 'failed: Gadget restarted to test proposed changes.'
   expect(logs).toEqual(['ready', 'read: server 0', failed, failed, 'read: server 1'])
   expect(gadget.servers).toHaveLength(2)
+})
+
+it('connects the page’s calls again though it only reads one field of each call’s result', async () => {
+  const { gadget, logs } = await show(`addEventListener("message", async (event) => {
+  if (event.data !== "name") return;
+  try {
+    console.log("name:", await gadget.about().name);
+  } catch (error) {
+    console.log("failed:", error.message);
+  }
+});
+console.log("ready");`)
+  await expect.poll(() => logs).toContain('ready')
+  tell('name')
+  await expect.poll(() => logs).toContain('name: server 0')
+
+  gadget.servers[0]!.cutOff = true
+  tell('name')
+  await expect.poll(() => logs).toHaveLength(3)
+  await userEvent.click(container.querySelector('iframe')!)
+  tell('name')
+  await expect.poll(() => logs).toContain('name: server 1')
+  expect(logs).toEqual(['ready', 'name: server 0', 'failed: Gadget restarted to test proposed changes.', 'name: server 1'])
 })

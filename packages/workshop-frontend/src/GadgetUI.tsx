@@ -428,6 +428,10 @@ function GadgetUISession({ gadget, height, reloadTrigger, head, refreshSignal, i
     { stub: null, notBefore: 0, wait: 0, replacedAt: -Infinity })
   // When someone last used the frame (see FrameEvents.used).
   const usedAtRef = useRef(-Infinity)
+  // The restart errors that calls' own failing gave, each already put to the stub it was made on,
+  // and the stub the frame's last call was made on.
+  const heardRestartsRef = useRef(new WeakSet<object>())
+  const calledStubRef = useRef<unknown>(null)
   const rpcSessionRef = useRef<any>(null)
   // Aborted when rpcSessionRef's session ends, dropping the host requests it made.
   const rpcSessionAbortRef = useRef<AbortController | null>(null)
@@ -658,11 +662,26 @@ function GadgetUISession({ gadget, height, reloadTrigger, head, refreshSignal, i
   // Calls the gadget's `method` on `stub`, for the frame, returning the result as it is so that
   // the frame can pipeline on it. A call that fails as a restart fails it says the stub is dead.
   const callGadget = (stub: any, method: string, args: unknown[]) => {
+    calledStubRef.current = stub
     const result = stub[method](...args)
     result?.onRpcBroken?.((caught: unknown) => {
-      if (isGadgetRestart(caught)) noteGadgetRestart(stub)
+      if (!isGadgetRestart(caught)) return
+      heardRestartsRef.current.add(caught as object)
+      noteGadgetRestart(stub)
     })
     return result
+  }
+
+  // An error is on its way to the frame. A restart's that no call's failing gave came of something
+  // the frame did with a call's result, such as reading one field of it, which the call itself
+  // never hears of: the stub that call was made on is dead. That is the one installed, unless the
+  // frame has not called it yet, which leaves one already replaced.
+  const noteErrorSent = (sent: unknown) => {
+    const stub = gadgetStubRef.current
+    if (isGadgetRestart(sent) && !heardRestartsRef.current.has(sent as object) &&
+        stub && calledStubRef.current === stub) {
+      noteGadgetRestart(stub)
+    }
   }
 
   // Replaces a stub a restart cut off, as the frame calls it while someone is using it. Connecting
@@ -851,7 +870,8 @@ function GadgetUISession({ gadget, height, reloadTrigger, head, refreshSignal, i
           frameFocusRef.current = frame
           const sessionAbort = new AbortController()
           rpcSessionRef.current = newMessagePortRpcSession(
-              port, new GadgetFrameRoot(forwardingTarget, createHost(frame, sessionAbort.signal), frameEvents))
+              port, new GadgetFrameRoot(forwardingTarget, createHost(frame, sessionAbort.signal), frameEvents),
+              { onSendError: noteErrorSent })
           rpcSessionRef.current.onRpcBroken((reason: unknown) => sessionAbort.abort(reason))
           rpcSessionAbortRef.current = sessionAbort
         } catch (caught) {

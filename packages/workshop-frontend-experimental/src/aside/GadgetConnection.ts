@@ -733,7 +733,10 @@ export class GadgetConnection {
       pointerAt: (y) => this.options.onPointerAt?.(y),
       used: () => server.used(),
     })
-    this.#link = { server, session: newMessagePortRpcSession(port, root), gone, chatId: connectChat, load: target.load }
+    // Every error the page is sent passes here, among them those of what it does with a call's
+    // result, which the call never hears of.
+    const session = newMessagePortRpcSession(port, root, { onSendError: (error) => server.sent(error) })
+    this.#link = { server, session, gone, chatId: connectChat, load: target.load }
   }
 
   #unlink(stopping = false) {

@@ -105,6 +105,37 @@ describe('GadgetServer', () => {
     expect(connect).toHaveBeenCalledTimes(2)
   })
 
+  it('takes a restart from what the page does with a call’s result too, which the call never hears of', async () => {
+    const { server, page, connect } = setUp()
+    server.used()
+    // As a read of one field of the result: the call itself is never waited for.
+    void page.slow()
+    server.sent(restarted())
+    expect(await page.read()).toBe(2)
+
+    // Sent before the page has called the new stub, it came of one already replaced.
+    server.sent(restarted())
+    expect(await page.read()).toBe(2)
+    expect(connect).toHaveBeenCalledTimes(2)
+  })
+
+  it('takes a restart once, though the call that failed heard it and the page is sent it', async () => {
+    const { server, page, connect, slow, restart } = setUp()
+    server.used()
+    const inFlight = page.slow()
+    await restart()
+    expect(await page.read()).toBe(2)
+
+    // The old stub's call fails late: heard as its own, the error is not taken for the new stub's
+    // as it goes on to the page.
+    const late = restarted()
+    slow.get(1)!.reject(late)
+    await expect(inFlight).rejects.toThrow('Gadget restarted')
+    server.sent(late)
+    expect(await page.read()).toBe(2)
+    expect(connect).toHaveBeenCalledTimes(2)
+  })
+
   it('waits longer each time the new one is cut off again soon after, and not at all once it has lasted', async () => {
     const { server, page, restart } = setUp()
     /** Time passes, with someone still using the page. */

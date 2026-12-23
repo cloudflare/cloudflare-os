@@ -23,13 +23,17 @@ const isGadgetRestart = (error: unknown) => error instanceof Error && 'gadgetRes
  * A gadget's server side, as one page calls it: `target` is the page's `gadget`, and each call on
  * it is made on the stub connected then, so that a new one takes the place of one a restart cut
  * off while the page stays as it is. A call that fails as a restart fails it says the stub it was
- * made on was cut off. Connecting restarts the gadget for whatever else is running it, such as an
- * agent in another chat, so one is connected only as the page calls while someone is using it
- * (`used`): a page left open may call on its own. And never for a page about to be replaced
- * (`retire`).
+ * made on was cut off, and so does such an error the page is sent that no call's failing gave
+ * (`sent`). Connecting restarts the gadget for whatever else is running it, such as an agent in
+ * another chat, so one is connected only as the page calls while someone is using it (`used`): a
+ * page left open may call on its own. And never for a page about to be replaced (`retire`).
  */
 export class GadgetServer<Stub extends Disposable> {
   #stub: Stub
+  // How many calls the page has made on the stub connected now.
+  #calls = 0
+  // The restart errors that calls' own failing gave, each already put to the stub it was made on.
+  #heard = new WeakSet<object>()
   #cutOff = false
   #retired = false
   #usedAt = -Infinity
@@ -64,26 +68,44 @@ export class GadgetServer<Stub extends Disposable> {
     this.#retired = true
   }
 
+  /**
+   * An error is on its way to the page. A restart's that no call's failing gave came of something
+   * the page did with a call's result, such as reading one field of it, which the call itself
+   * never hears of: the stub that call was made on was cut off. That is the one connected now,
+   * unless the page has not called it yet, which leaves one already replaced.
+   */
+  sent(error: unknown) {
+    if (isGadgetRestart(error) && !this.#heard.has(error as object) && this.#calls > 0) this.#cut()
+  }
+
   // The call's result is returned as it is, for the page to pipeline on, and its failing heard
   // beside it.
   #call(method: string, args: unknown[]) {
     const stub = this.#current()
+    this.#calls++
     const result: unknown = Reflect.apply(Reflect.get(stub, method) as (...args: unknown[]) => unknown, stub, args)
     ;(result as Partial<Breakable> | null)?.onRpcBroken?.((error) => {
+      if (!isGadgetRestart(error)) return
+      this.#heard.add(error as object)
       // One already replaced is done with, whatever its calls still in flight come to.
-      if (stub !== this.#stub || this.#cutOff || !isGadgetRestart(error)) return
-      const now = Date.now()
-      this.#wait = now - this.#connectedAgainAt < RESTART_RETRY.quiet ? Math.min(this.#wait ? this.#wait * 2 : RESTART_RETRY.first, RESTART_RETRY.most) : 0
-      this.#notBefore = now + this.#wait
-      this.#cutOff = true
+      if (stub === this.#stub) this.#cut()
     })
     return result
+  }
+
+  #cut() {
+    if (this.#cutOff) return
+    const now = Date.now()
+    this.#wait = now - this.#connectedAgainAt < RESTART_RETRY.quiet ? Math.min(this.#wait ? this.#wait * 2 : RESTART_RETRY.first, RESTART_RETRY.most) : 0
+    this.#notBefore = now + this.#wait
+    this.#cutOff = true
   }
 
   #current() {
     const now = Date.now()
     if (this.#cutOff && !this.#retired && now >= this.#notBefore && now - this.#usedAt < IN_USE) {
       this.#cutOff = false
+      this.#calls = 0
       this.#connectedAgainAt = now
       this.#stub[Symbol.dispose]()
       this.#stub = this.connect()

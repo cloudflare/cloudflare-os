@@ -3,12 +3,15 @@ import { ACCESS_CONFIRMATION_ERROR_CODES, createAccessConfirmationError, createO
 import { GadgetConnection, type GadgetHandle, type GadgetOverseer, type GadgetUi } from './GadgetConnection'
 import { pipelined } from '@/chat/mock/pipelined'
 
-// The root each page's session was given, in place of a real session over the port.
+// The root each page's session was given, in place of a real session over the port, and what the
+// session tells of each error it sends the page.
 const roots: object[] = []
+const sends: Array<(error: Error) => void> = []
 vi.mock('capnweb', async (actual) => ({
   ...(await actual<typeof import('capnweb')>()),
-  newMessagePortRpcSession: (_port: MessagePort, root: object) => {
+  newMessagePortRpcSession: (_port: MessagePort, root: object, options?: { onSendError?: (error: Error) => void }) => {
     roots.push(root)
+    sends.push(options?.onSendError ?? (() => {}))
     return { [Symbol.dispose]: () => {} }
   },
 }))
@@ -39,6 +42,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   received = undefined
   roots.length = 0
+  sends.length = 0
 })
 
 const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ jsCode: 'render()' }), waitsOnViewer, viewOnly, branched = [] }: { bundle?: Promise<UiBundle | null>; waitsOnViewer?: () => boolean; viewOnly?: boolean; branched?: number[] } = {}) => {
@@ -277,6 +281,22 @@ describe('GadgetConnection', () => {
     expect(gadget.connectToGadget).toHaveBeenLastCalledWith(undefined)
     await vi.waitFor(() => expect(disposed).toContain('server 0'))
     expect(connection.getSnapshot().ui).toBe(shown)
+    connection.stop()
+  })
+
+  it('connects again where the page is sent a restart’s error that no call’s failing gave', async () => {
+    const { connection, gadget, frame, links } = setUp()
+    connection.start()
+    await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
+    handshake(frame)
+    const root = links()[0]! as unknown as { gadget: { name(): Promise<string> }; used(): void }
+    expect(await root.gadget.name()).toBe('server 0')
+
+    // As when the page reads one field of a call's result: the call itself never fails.
+    sends[0]!(Object.assign(new Error('Gadget restarted to test proposed changes.'), { gadgetRestart: true }))
+    root.used()
+    expect(await root.gadget.name()).toBe('server 1')
+    expect(gadget.connectToGadget).toHaveBeenCalledTimes(2)
     connection.stop()
   })
 

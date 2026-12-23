@@ -133,6 +133,10 @@ class RestartableGadgetTarget extends TestGadgetTarget {
     return this.inFlight.promise
   }
 
+  about() {
+    return { name: this.read() }
+  }
+
   // A result one of whose fields is still to come, and fails.
   split() {
     const unrelated = new RpcStub(new FailingChildTarget())
@@ -748,6 +752,20 @@ describe('GadgetUI RPC recovery', () => {
 
     first.inFlight.reject(restartError())
     await expect(failing(slow)).rejects.toMatchObject(RESTARTED)
+    await expect(child.read()).resolves.toBe('second')
+    expect(connectToGadget).toHaveBeenCalledTimes(2)
+  })
+
+  it('connects again though the frame only reads one field of each call\'s result', async () => {
+    const first = new RestartableGadgetTarget('first')
+    const { child, connectToGadget, use } = await connectInTurn([first, new TestGadgetTarget('second')])
+    // The call itself is never waited for, so it never fails: only the read of its field does.
+    const name = () => failing((child as unknown as { about(): { name: Promise<string> } }).about().name)
+    await use()
+    await expect(name()).resolves.toBe('first')
+
+    first.restarted = true
+    await expect(name()).rejects.toMatchObject(RESTARTED)
     await expect(child.read()).resolves.toBe('second')
     expect(connectToGadget).toHaveBeenCalledTimes(2)
   })
