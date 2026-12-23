@@ -102,6 +102,26 @@ describe('useOpenedFromReport', () => {
     expect(getFeedbackReport).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps the report as it was last read when reading it again fails, and lets go of one that is gone', async () => {
+    let fails: Error | undefined
+    const { admin } = adminReading(async (id) => {
+      if (fails) throw fails
+      return report(id)
+    })
+    // Read in another tab, where none is in hand.
+    const seen = await render(admin, 'r-1')
+    expect(seen.at(-1)).toMatchObject({ report: report('r-1'), settled: true, failure: undefined })
+
+    fails = new Error('The connection was lost.')
+    await act(async () => seen.at(-1)!.retry())
+    expect(seen.at(-1)).toMatchObject({ report: report('r-1'), settled: true, failure: 'The connection was lost.' })
+
+    fails = createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.notFound)
+    await act(async () => seen.at(-1)!.retry())
+    expect(seen.at(-1)).toMatchObject({ settled: true, failure: undefined })
+    expect(seen.at(-1)?.report).toBeUndefined()
+  })
+
   it('reads the report in hand again when asked, for its grant as it is now', async () => {
     const renewed = { ...report('r-1'), grant: { id: 'g-1', scope: 'account' as const, expiresAt: new Date('2026-12-30T00:00:00Z') } }
     const { admin, getFeedbackReport } = adminReading(async () => renewed)

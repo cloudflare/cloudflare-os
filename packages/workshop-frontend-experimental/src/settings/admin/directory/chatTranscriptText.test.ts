@@ -32,6 +32,12 @@ describe('transcriptLines', () => {
     ]).map((line) => [line.sequence, line.text])).toEqual([[1, 'The code changed'], [3, 'Changes were kept'], [5, 'The agent’s turn ended with an error']])
   })
 
+  it('says nothing for the row the move to git wrote into a chat, which changed no code', () => {
+    expect(transcriptLines([
+      entry(1, { type: 'changes', conversionBoundary: true }), entry(2, { type: 'changes' }),
+    ]).map((line) => [line.sequence, line.text])).toEqual([[2, 'The code changed']])
+  })
+
   it('names an entry of a kind it does not know rather than leave it out', () => {
     expect(transcriptLines([entry(1, { type: 'toString' }), entry(2, { type: 'somethingNew' })]).map(({ text }) => text))
       .toEqual(['An entry of kind “toString”', 'An entry of kind “somethingNew”'])

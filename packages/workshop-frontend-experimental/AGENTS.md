@@ -1585,8 +1585,11 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   the report too: `useOpenedFromReport` reads the report where the page has not got it, and it
   counts only for what it is about. One the deployment says is gone is none; one that could not
   be read says why, with the way to read it again or to go on without it, which is chosen before
-  the reason is asked for, as nothing behind that question can be reached. It is read again on
-  the Chats tab's Refresh though it is in hand, for a grant renewed since. Each call on a view is a record in the audit log, so a tab
+  the reason is asked for, as nothing behind that question can be reached, and takes the report
+  out of the address: the reason then given is for looking into it without the report, and no
+  grant the report is later found to hold is read under it. It is read again on
+  the Chats tab's Refresh though it is in hand, for a grant renewed since; a read again that
+  fails leaves the report as it was last read, beside why. Each call on a view is a record in the audit log, so a tab
   reads only what it shows, as it is shown. A workspace is opened for its metadata alone; where
   the deployment allows content, an admin asks for it from the workspace's chats
   (`requestContentAccess`), which is said as asking for a grant of the admins' own, as only
@@ -1613,10 +1616,12 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   admins read content, when the settings are read again too. The transcript says an entry
   of the action log by what its record says it was and whose (a read as made, an action as
   asked for until it was applied), a turn someone stopped as stopped, and a command as its
-  sender typed it, leaving out what it was made into for the agent; words a gadget wrote, as
+  sender typed it, leaving out what it was made into for the agent and the row the move to git
+  wrote into every chat (`conversionBoundary`), which is nobody's change; words a gadget wrote, as
   the prompt that starts a run, are marked as a gadget's and not as the agent's. The chats are listed again
-  when asked (Refresh, which reads the description again too, for a grant given since, and goes
-  by the report's grant again: two more records in the audit log), which is how a turn that
+  when asked (Refresh, which reads the description again too, for a grant given since, goes
+  by the report's grant again, and reads the deployment's settings again, for a level put back
+  to Content since: two more records in the audit log), which is how a turn that
   started since shows, to be stopped. A grant the admins
   approved is ended from the summary, whether or not one from the workspace's side outlasts it:
   it is said as ending theirs, never as stopping every read, with how long another grant goes on
@@ -1624,7 +1629,8 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   for it is forgotten then, so that it can be asked for again. A request approved as it is made
   has the description read again for the grant it gave. Who a
   workspace is shared with says how each stands with its connections (`sharingStanding.ts`,
-  plain and tested, from `listObservers()`): refused when they last tried to open it, by which
+  plain and tested, from `listObservers()`): refused when they last tried to open it, or a
+  gadget of it, which is named by its title (by its id once it is no longer listed), by which
   connection and why, or admitted before, which is all that what was verified says: an open
   given up on before anything was checked leaves no record either way. A connection is said to be since removed only once the
   connections are read: until then it is named by its service and id. A read of the sharing
@@ -1635,7 +1641,9 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   stopped from its chat, one that waits on a decision as one that is at work, and the workspace
   restarted from its summary (`ReasonedAction`, which asks why first, as each is recorded with a
   reason), or from under what says the view ended where it cannot be looked into: a change
-  takes no view, and how far admins may look does not bound it. Across a reconnect the part keeps what was
+  takes no view, and how far admins may look does not bound it. A restart ends the view a
+  moment after it is answered, with nothing to say so, so the view is said to have ended at
+  once (`useInspection`'s `end`), and another is opened when the admin asks. Across a reconnect the part keeps what was
   searched for, what was found and the tab that is open (`useHeldAdmin`: the last capability
   stays in hand, and nothing is asked of it until the next connection's takes its place), and
   reads what shows again over the new connection.

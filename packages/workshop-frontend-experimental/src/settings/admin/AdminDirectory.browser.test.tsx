@@ -121,12 +121,13 @@ it('asks whether to go on without a report that could not be read before it asks
   const first = connection()
   // The report the workspace was opened from cannot be read.
   const session = { ...first.session, api: { getAdminApi: () => ({ ...(first.session.api as unknown as { getAdminApi: () => object }).getAdminApi(), getFeedbackReport: async () => { throw new Error('The connection was lost.') } }) } } as unknown as ApiSession
+  // As the address keeps them: a target opened with no report named is opened without one.
   const Opened = () => {
-    const [target, setTarget] = useState<InspectTarget | undefined>({ workspace: 'ws-1' })
+    const [opened, setOpened] = useState<{ target?: InspectTarget; report?: string }>({ target: { workspace: 'ws-1' }, report: 'r-1' })
     return (
       <ApiContext value={session}>
         <AdminProvider enabled>
-          <AdminDirectory list="people" onListChange={() => {}} target={target} onOpen={setTarget} reasons={new Map()} reportId="r-1" onReason={() => {}} />
+          <AdminDirectory list="people" onListChange={() => {}} target={opened.target} onOpen={(target) => setOpened({ target })} reasons={new Map()} reportId={opened.report} onReason={() => {}} />
         </AdminProvider>
       </ApiContext>
     )
@@ -138,7 +139,11 @@ it('asks whether to go on without a report that could not be read before it asks
   const button = (name: string) => [...container.querySelectorAll('button')].find((element) => element.textContent === name)
   expect(button('Try again')).toBeDefined()
 
+  // Going on without it takes the report out of the address, so the reason is asked for the
+  // workspace alone, and starts from nothing of the report.
   await act(async () => button('Go on without it')!.click())
   await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull())
+  expect(container.textContent).not.toContain('Couldn’t read the feedback report')
+  expect(document.querySelector<HTMLTextAreaElement | HTMLInputElement>('[role="dialog"] textarea, [role="dialog"] input')?.value).toBe('')
 })
 

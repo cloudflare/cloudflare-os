@@ -17,9 +17,11 @@ export const reportIsAbout = (report: AdminFeedbackReport, target: InspectTarget
  * that what it was opened from can still be looked into, but says why (`failure`) with the way
  * to read it again (`retry`): it may hold the only grant to read under. `retry` reads it again
  * though it is in hand too, for the grant it shows as it is now: one for all the reporter's
- * workspaces is renewed without the workspace hearing of it. While `paused`, which is between
- * connections, nothing is read: what was read stays, and the next connection's capability reads
- * it again.
+ * workspaces is renewed without the workspace hearing of it. A read again that fails so leaves
+ * the report as it was last read, beside why: what is being read under it is not put away for a
+ * failure that may pass, and the server checks the grant on each read. While `paused`, which is
+ * between connections, nothing is read: what was read stays, and the next connection's
+ * capability reads it again.
  */
 export const useOpenedFromReport = (
   admin: AdminCapability, reportId: string | undefined, known: AdminFeedbackReport | undefined, paused = false,
@@ -41,7 +43,7 @@ export const useOpenedFromReport = (
         if (!current) return
         const code = getFeedbackReportErrorCode(error)
         const gone = code === FEEDBACK_REPORT_ERROR_CODES.notFound || code === FEEDBACK_REPORT_ERROR_CODES.off
-        setRead({ id: reportId, ...(!gone && { failure: messageOf(error) }) })
+        setRead((last) => ({ id: reportId, ...(!gone && { failure: messageOf(error), report: last?.id === reportId ? last.report : undefined }) }))
       },
     )
     return () => {

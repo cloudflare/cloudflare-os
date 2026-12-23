@@ -84,6 +84,9 @@ export const transcriptLines = (messages: AiChatMessage[]): TranscriptLine[] =>
     if (message.type === 'slashCommand') {
       return [{ kind: 'words', sequence, author: message.author.name, by: message.author.type, at, text: commandSaid(message), also: [] }]
     }
+    // What the move to git wrote into every chat it found, changed or not, is nobody's change:
+    // a chat shows nothing for it either (`chat/chatItems.ts`).
+    if (message.type === 'changes' && message.conversionBoundary) return []
     // A turn someone stopped is not one that failed, which is how its entry is otherwise read.
     if (message.type === 'error' && message.code === 'stopped') return [{ kind: 'event', sequence, at, text: 'The agent’s turn was stopped' }]
     if (!Object.hasOwn(EVENTS, message.type)) return [{ kind: 'event', sequence, at, text: `An entry of kind “${String(message.type)}”` }]

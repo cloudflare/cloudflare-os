@@ -80,9 +80,6 @@ const DirectoryParts = ({
   const opened = reason !== undefined
   // A report is a way into what it is about alone, whatever else an address puts it beside.
   const openedFrom = useOpenedFromReport(admin, target && reportId, knownReport, paused)
-  // The target a reason is asked for without the report it was opened from, which could not be
-  // read: the choice is made before the question, which nothing behind it can be reached past.
-  const [withoutReport, setWithoutReport] = useState<string>()
   const report = target && openedFrom.report && reportIsAbout(openedFrom.report, target) ? openedFrom.report : undefined
 
   const open = (next: InspectTarget, name?: string) => {
@@ -141,7 +138,11 @@ const DirectoryParts = ({
         <p role="alert" className="flex flex-wrap items-center gap-3 px-5 text-sm text-kumo-subtle">
           Couldn’t read the feedback report this was opened from: {openedFrom.failure}
           <Button variant="ghost" onClick={openedFrom.retry}>Try again</Button>
-          {reason === undefined && withoutReport !== key && <Button variant="ghost" onClick={() => setWithoutReport(key)}>Go on without it</Button>}
+          {/*
+            The report goes from the address too, so that the reason then given is for looking
+            into it without the report, and is never the one a grant found later is read under.
+          */}
+          {reason === undefined && <Button variant="ghost" onClick={() => onOpen(target)}>Go on without it</Button>}
         </p>
       )}
       {reason === undefined && (
@@ -150,10 +151,12 @@ const DirectoryParts = ({
         </SettingsCard>
       )}
       {/*
-        Asked once the report it was opened from is read, which the reason starts from. Keyed by
-        what it asks about, so that a reason written for one is never given for another.
+        Asked once the report it was opened from is read, which the reason starts from, and not
+        while it could not be: the choice to go on without it is made before the question, which
+        nothing behind it can be reached past. Keyed by what it asks about, so that a reason
+        written for one is never given for another.
       */}
-      {reason === undefined && openedFrom.settled && (openedFrom.failure === undefined || withoutReport === key) && (
+      {reason === undefined && openedFrom.settled && openedFrom.failure === undefined && (
         <ReasonDialog
           key={key}
           title={`Why are you opening ${label}?`}

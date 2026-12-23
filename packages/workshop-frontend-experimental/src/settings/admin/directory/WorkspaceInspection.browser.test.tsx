@@ -498,6 +498,26 @@ it('offers to restart a workspace that cannot be looked into, where the deployme
   await vi.waitFor(() => expect(writeWorkspace).toHaveBeenCalledWith('ws-1', 'restartWorkspace', expect.anything(), 'Feedback report r-1'))
 })
 
+it('says the view ended once the workspace is restarted from it, and opens another when asked', async () => {
+  const { admin, inspectWorkspace, writeWorkspace } = fakeAdmin()
+  await show(admin, settingsAt('metadata', undefined, true))
+  expect(inspectWorkspace).toHaveBeenCalledTimes(1)
+  await click('button', 'Restart')
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"] button[type="submit"]')).not.toBeNull())
+  await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]')!.click())
+  await vi.waitFor(() => expect(writeWorkspace).toHaveBeenCalledWith('ws-1', 'restartWorkspace', expect.anything(), 'Feedback report r-1'))
+
+  // The view it was restarted from answers nothing more, and is not asked: nothing opens
+  // another until the admin does, by when the workspace is back.
+  await vi.waitFor(() => expect(container.textContent).toContain('The workspace was restarted, which ended every session on it and this view with them.'))
+  expect(named('tab', 'Summary')).toBeUndefined()
+  expect(inspectWorkspace).toHaveBeenCalledTimes(1)
+
+  await click('button', 'Open again')
+  await vi.waitFor(() => expect(named('tab', 'Summary')).toBeDefined())
+  expect(inspectWorkspace).toHaveBeenCalledTimes(2)
+})
+
 it('offers no restart for one that cannot be looked into where the deployment lets admins change none', async () => {
   const { admin } = fakeAdmin({ refuses: createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.accessOff) })
   await render(admin, settingsAt('metadata'))
@@ -607,6 +627,30 @@ it('puts the chat away and has the settings read again when a read is refused be
   await vi.waitFor(() => expect(settingsStale).toHaveBeenCalledTimes(1))
   expect(container.textContent).not.toContain('Can it follow the data wherever it starts?')
   expect(named('button', 'Open again')).toBeUndefined()
+})
+
+it('has the settings read again on Refresh, so that a grant still live lets a chat be read once the level is back at Content', async () => {
+  const { admin } = fakeAdmin({ grants: [grant('admins-1', 'admins', 24)] })
+  await show(admin, settingsAt('metadata'))
+  await click('tab', 'Chats')
+  await vi.waitFor(() => expect(container.textContent).toContain('Chart from the Q3 sheet'))
+  expect(named('button', 'Read')).toBeUndefined()
+
+  await click('button', 'Refresh')
+  expect(settingsStale).toHaveBeenCalledTimes(1)
+  // Another admin has put the level back since, which the settings read again say.
+  await render(admin, settingsAt('content'))
+  await vi.waitFor(() => expect(named('button', 'Read')).toBeDefined())
+})
+
+it('names the gadget whose open was refused, so that it is told from another that reaches the same connection', async () => {
+  const { admin } = fakeAdmin({
+    observers: async () => [{ profile: TOMAS, accountChoices: [], lastRefusal: { at: new Date(), gadgetId: 9, connections: [{ gatekeeperId: 4, vendorId: 'google', cause: 'requirements_denied' }] } }],
+  })
+  await show(admin)
+  await click('tab', 'Sharing')
+  // The workspace this one stands in for lists no gadget, as once the one refused is deleted.
+  await vi.waitFor(() => expect(container.textContent).toContain('when they last tried to open gadget 9, which it no longer lists'))
 })
 
 it('has the report it was opened from read again on Refresh, for a grant renewed since', async () => {

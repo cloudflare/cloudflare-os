@@ -7,7 +7,7 @@ import { useNow } from '@/hooks/useNow'
 import type { AdminCapability } from '../AdminContext'
 import { auditSettingsOf } from '../audit/auditSettings'
 import { ContentAccess } from './ContentAccess'
-import { accessName, chatMarks, connectionFacts, connectionTitle, grantGiver, liveGrant, vendorName, workspaceFigures, CHAT_MARK_NAMES, type ChatMark } from './directoryText'
+import { accessName, chatMarks, connectionFacts, connectionTitle, grantGiver, liveGrant, vendorName, workspaceFigures, CHAT_MARK_NAMES, type ChatMark, type ViewFailure } from './directoryText'
 import { Facts } from './Facts'
 import { Figures } from './Figures'
 import { InspectionHeader } from './InspectionHeader'
@@ -28,6 +28,9 @@ const TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
 // Opened for metadata, which is what a view is opened for unless content is asked for: nothing
 // here reads a workspace's content.
 const openWorkspace = (admin: AdminCapability, workspaceId: string, reason: string) => admin.inspectWorkspace(workspaceId, reason)
+
+// Why a view of a workspace restarted from it no longer answers.
+const RESTARTED: ViewFailure = { message: 'The workspace was restarted, which ended every session on it and this view with them.', refused: false, needsGrant: false, levelOff: false }
 
 type Tab = 'summary' | 'chats' | 'connections' | 'sharing' | 'activity'
 
@@ -84,7 +87,7 @@ const Standing = ({ standing }: { standing: SharingStanding }) => {
     <div className="flex flex-col gap-1 px-4 pb-3 text-sm">
       <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-kumo-subtle">
         <Tag className="border-kumo-warning text-kumo-warning">Refused</Tag>
-        <span>when they last tried to open {standing.gadget ? 'a gadget they were given' : 'it'}, <time dateTime={standing.at.toISOString()}>{TIME.format(standing.at)}</time></span>
+        <span className="wrap-anywhere">when they last tried to open {standing.opened}, <time dateTime={standing.at.toISOString()}>{TIME.format(standing.at)}</time></span>
       </p>
       <ul className="flex flex-col gap-0.5 text-kumo-default">
         {standing.connections.map(({ name, why }, index) => <li key={index} className="wrap-anywhere">{name}: {why}.</li>)}
@@ -154,12 +157,13 @@ export type WorkspaceInspectionProps = {
  * (`report`). Who it is shared with says how each of them stands with its connections
  * (`sharingStanding`): what refused them when they last tried to open it. Where the deployment
  * lets admins change a workspace, an agent's turn is stopped from its chat and the workspace
- * restarted from the summary (`WorkspaceChanges`), each for a reason. Whoever renders this keys
- * it by the workspace.
+ * restarted from the summary (`WorkspaceChanges`), each for a reason. A restart ends the view,
+ * which is said at once, with the way to open another. Whoever renders this keys it by the
+ * workspace.
  */
 export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, settings, report, paused, onSettingsStale, onRefreshReport, onOpen, targetHref, onShowWorkspaceAudit, workspaceAuditHref }: WorkspaceInspectionProps) => {
   const now = useNow()
-  const { view, ended, shown, reopen } = useInspection(admin, openWorkspace, workspaceId, reason, paused)
+  const { view, ended, shown, reopen, end } = useInspection(admin, openWorkspace, workspaceId, reason, paused)
   const [tab, setTab] = useState<Tab>('summary')
   // What came of asking to read its content, which outlasts the tab that asks.
   const [asked, setAsked] = useState<string>()
@@ -214,7 +218,7 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
               <ViewEnded of="workspace" failure={ended} onReopen={reopen} />
               {/* A change takes the workspace's id and a reason, and no view: how far admins may look does not bound it. */}
               {settings?.adminWorkspaceWrites === true && (
-                <WorkspaceChanges admin={admin} workspaceId={workspaceId} title={title ?? ''} reason={reason} enabled onChanged={reopen} />
+                <WorkspaceChanges admin={admin} workspaceId={workspaceId} title={title ?? ''} reason={reason} enabled />
               )}
             </>
           )
@@ -298,7 +302,10 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                     title={description.answer.title}
                     reason={reason}
                     enabled={settings.adminWorkspaceWrites}
-                    onChanged={diagnostics.retry}
+                    // The restart ends this view with every session on the workspace, a moment
+                    // after it is answered and with nothing to say so: a read on it then only
+                    // fails. It is said to have ended at once, with the way to open another.
+                    onRestarted={() => end(RESTARTED)}
                   />
                 )}
               </Tabs.Panel>
@@ -308,6 +315,8 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                   // listed again. The description too, for a grant given since, as by a request
                   // another admin approved, and the report's grant is gone by again: a read under
                   // it can be refused while the owner's account could not be asked, which passes.
+                  // The settings too: a grant still live lets a chat be read again once another
+                  // admin puts how far admins may look back to Content.
                   <Refresh
                     busy={chats.busy || description.busy}
                     onRefresh={() => {
@@ -315,6 +324,7 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                       description.retry()
                       setReportGrantRefused(false)
                       onRefreshReport?.()
+                      onSettingsStale?.()
                     }}
                   />
                 )}
@@ -426,7 +436,7 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                           <Fragment key={profile.id}>
                             <MemberListItem name={profile.name || profile.id} role={accessName(access)} detail={profile.name ? profile.id : undefined} />
                             {observers.answer && (
-                              <Standing standing={sharingStanding(profile.id, observers.answer, connections.answer, (vendorId) => vendorName(vendors, vendorId))} />
+                              <Standing standing={sharingStanding(profile.id, observers.answer, workspace.workpieces, connections.answer, (vendorId) => vendorName(vendors, vendorId))} />
                             )}
                           </Fragment>
                         ))}

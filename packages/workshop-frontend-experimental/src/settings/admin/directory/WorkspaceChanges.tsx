@@ -15,8 +15,8 @@ export type WorkspaceChangesProps = {
   reason: string
   /** Whether the deployment lets admins change a workspace. */
   enabled: boolean
-  /** A change was made, for what it changed to be read again. */
-  onChanged: () => void
+  /** The workspace was restarted, which ends every view of it a moment later. */
+  onRestarted?: () => void
 }
 
 /**
@@ -24,7 +24,7 @@ export type WorkspaceChangesProps = {
  * which ends every session on it. Where the deployment does not, that is all that is said, so
  * that the limit is seen before it is met. Stopping an agent's turn is on the chat it is in.
  */
-export const WorkspaceChanges = ({ admin, workspaceId, title, reason, enabled, onChanged }: WorkspaceChangesProps) => {
+export const WorkspaceChanges = ({ admin, workspaceId, title, reason, enabled, onRestarted }: WorkspaceChangesProps) => {
   const [done, setDone] = useState<string>()
   const named = title || 'this workspace'
   return (
@@ -44,7 +44,7 @@ export const WorkspaceChanges = ({ admin, workspaceId, title, reason, enabled, o
                 onConfirm={async (why) => {
                   await admin.writeWorkspace(workspaceId, 'restartWorkspace', {}, why)
                   setDone('Restarted.')
-                  onChanged()
+                  onRestarted?.()
                 }}
               />
             </SettingRow>
