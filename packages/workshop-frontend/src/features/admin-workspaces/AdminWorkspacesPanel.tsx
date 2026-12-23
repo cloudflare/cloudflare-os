@@ -5,6 +5,7 @@ import type { RpcStub } from 'capnweb'
 import {
   ADMIN_ACCESS_ERROR_CODES,
   ADMIN_GRANT_ERROR_CODES,
+  ADMIN_TRANSFER_LIFETIME_SECONDS,
   getAdminAccessErrorCode,
   getAdminGrantErrorCode,
   MAX_ADMIN_AUDIT_ARG_LENGTH,
@@ -78,6 +79,11 @@ type RequestsUnderWay = {
   unconfirmed?: AdminContentRequest
 }
 
+// Until when a transfer held for its new owner lets them take the workspace by opening it: for
+// ADMIN_TRANSFER_LIFETIME_SECONDS from its approval, which is not the request's own `expiresAt`.
+const heldUntil = (request: AdminContentRequest) =>
+  (request.resolvedAt ?? request.requestedAt).getTime() + ADMIN_TRANSFER_LIFETIME_SECONDS * 1000
+
 const requestsOf = (workspace: AdminWorkspaceRecord, requests: AdminContentRequest[]): RequestsUnderWay => {
   const made = requests.filter((request) => request.workspaceId === workspace.id)
   const waiting = made.find((request) => request.state === 'pending' ||
@@ -93,7 +99,8 @@ const requestsOf = (workspace: AdminWorkspaceRecord, requests: AdminContentReque
   if (!decided || !namesOwner(decided, workspace)) return { ...(waiting && { waiting }) }
   return {
     ...(waiting && { waiting }),
-    ...(decided.state === 'failed' ? { unconfirmed: decided } : !decided.transfer?.completed && { held: decided }),
+    // One whose new owner did not open the workspace in time is over too.
+    ...(decided.state === 'failed' ? { unconfirmed: decided } : !decided.transfer?.completed && Date.now() < heldUntil(decided) && { held: decided }),
   }
 }
 
@@ -148,6 +155,8 @@ export const transferDecided = (
 
 // When a request was approved, or made, where it has not been: what orders a workspace's approvals.
 const decidedAt = (request: AdminContentRequest) => (request.resolvedAt ?? request.requestedAt).getTime()
+
+const OWNER_CHANGED = 'Not attempted: what is waiting on these workspaces, or who owns them, changed while the others were asked for. Check them, then ask again.'
 
 const LOST_REPLY = 'Not confirmed: the reply never came, so it may have gone through. Check this ' +
   'workspace here or in the Audit tab before trying again.'
@@ -435,6 +444,20 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
     }
   }, [requests])
 
+  // A transfer held for its new owner is over once its time to open the workspace is: the rows
+  // are drawn again then, so that a tab left open does not go on offering its link.
+  const [, setExpired] = useState(0)
+  useEffect(() => {
+    const deadlines = requests
+      .filter((request) => request.state === 'approved' && request.transfer?.completed === false)
+      .map(heldUntil)
+      .filter((deadline) => deadline > Date.now())
+    if (deadlines.length === 0) return
+    // No further off than a timer can be set for.
+    const timer = setTimeout(() => setExpired((count) => count + 1), Math.min(Math.min(...deadlines) - Date.now(), 2 ** 31 - 1))
+    return () => clearTimeout(timer)
+  })
+
   // Lists again from the first page. The rows stay while it loads, but not the cursor, which pages
   // the listing being replaced.
   const reload = () => {
@@ -497,10 +520,9 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
   const rowOf = ({ id }: AdminWorkspaceRecord) => (lookedUp[id] !== undefined ? lookedUp[id] : shown.find((row) => row.id === id))
 
   // Who the workspace a pending request is for is already held for, as its row says.
-  const heldFor = ({ workspaceId }: AdminContentRequest) => {
-    const workspace = shown.find(({ id }) => id === workspaceId)
-    return workspace && requestsOf(workspace, requests).held?.transfer?.newOwner
-  }
+  // Read from the requests alone, as the workspace may be in no listing shown.
+  const heldFor = ({ workspaceId, workspaceOwner }: AdminContentRequest) =>
+    requestsOf({ id: workspaceId, title: '', owner: { id: workspaceOwner, name: '' } }, requests).held?.transfer?.newOwner
 
   const toggle = (id: string) => {
     setHint(false)
@@ -642,7 +664,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
           const now = await admin.listContentAccessRequests()
           // A transfer carried out meanwhile, which waits on nothing, took it from the owner shown.
           if (waitsOn(now) !== waitsOn(latest) || leftAsOf(now, [workspace]).length > 0) {
-            unattempted = 'Not attempted: what is waiting on these workspaces, or who owns them, changed while the others were asked for. Check them, then ask again.'
+            unattempted = OWNER_CHANGED
             break
           }
         } catch (err) {
@@ -673,8 +695,9 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
         })
         // Only a refusal that is about this workspace leaves the rest worth asking for.
         if (code !== ADMIN_GRANT_ERROR_CODES.requestPending && code !== ADMIN_GRANT_ERROR_CODES.alreadyOwner &&
-            code !== ADMIN_GRANT_ERROR_CODES.workspaceChanged &&
             code !== ADMIN_GRANT_ERROR_CODES.workspaceUnlisted && code !== ADMIN_ACCESS_ERROR_CODES.workspaceNotFound) {
+          // One that changed hands as the batch was asked for is reason to look at the rest again.
+          if (code === ADMIN_GRANT_ERROR_CODES.workspaceChanged) unattempted = OWNER_CHANGED
           break
         }
       }
@@ -960,7 +983,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
                             </Badge>
                           )}
                           {held && (
-                            <Badge variant="orange">Waiting for {held.transfer?.newOwner} to open it</Badge>
+                            <Badge variant="orange">Waiting for {held.transfer?.newOwner} to open it by {formatFullTimestamp(new Date(heldUntil(held)))}</Badge>
                           )}
                           {unconfirmed && <Badge variant="orange">Last transfer not confirmed</Badge>}
                           {moved !== undefined && <Badge variant="info">Transferred to {moved}</Badge>}

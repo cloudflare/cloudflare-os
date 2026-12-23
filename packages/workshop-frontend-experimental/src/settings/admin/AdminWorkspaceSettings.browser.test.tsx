@@ -117,7 +117,7 @@ it('asks for nothing once a transfer came to be held for the workspace since the
   await userEvent.click(page.getByRole('button', { name: 'Transfer Standup notes' }))
   // Approved elsewhere meanwhile: the workspace is held for someone else.
   admin.listContentAccessRequests.mockResolvedValue([request({
-    id: 'request-2', workspaceId: STANDUP.id, state: 'approved', transfer: { newOwner: 'erin@example.test', keepPreviousOwner: true, completed: false },
+    id: 'request-2', workspaceId: STANDUP.id, state: 'approved', resolvedAt: new Date(), transfer: { newOwner: 'erin@example.test', keepPreviousOwner: true, completed: false },
   })])
   await ask('bob@example.test')
 

@@ -141,12 +141,15 @@ describe('AdminWorkspacesPanel', () => {
   }
 
   beforeEach(() => {
+    // The day the requests here were made and approved: a held transfer is over a day on.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-21T14:00:00Z') })
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     act(() => root.unmount())
     container.remove()
     document.body.innerHTML = ''
@@ -718,6 +721,49 @@ describe('AdminWorkspacesPanel', () => {
     admin.listWorkspaces.mockImplementation(async () => ({ workspaces: [LAUNCH] }))
     await click(button('Refresh'))
     expect(container.textContent).not.toContain('Transferred to alice@example.test')
+  })
+
+  it('stops showing a transfer as held, and offering its link, once its new owner’s time to open it is over', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: new Date('2026-10-21T14:00:00Z') })
+    await render(fakeAdmin([LAUNCH], [transferRequest({
+      id: 'request-0', state: 'approved', resolvedAt: new Date('2026-10-21T12:00:00Z'),
+      transfer: { newOwner: 'erin@example.test', keepPreviousOwner: true, completed: false },
+    })]))
+    expect(container.textContent).toContain('Waiting for erin@example.test to open it by')
+
+    // The tab is left open past the day she had, with nothing listed again.
+    await act(async () => { await vi.advanceTimersByTimeAsync(23 * 3600_000) })
+    expect(container.textContent).not.toContain('Waiting for erin@example.test')
+  })
+
+  it('names who an approval displaces though the workspace is in no listing shown', async () => {
+    const admin = fakeAdmin([], [
+      transferRequest({
+        id: 'request-0', state: 'approved', requestedAt: new Date('2026-10-21T09:00:00Z'),
+        transfer: { newOwner: 'erin@example.test', keepPreviousOwner: true, completed: false },
+      }),
+      transferRequest(),
+    ])
+    await render(admin)
+
+    expect(card('Transfers waiting for approval').textContent)
+      .toContain('It replaces the transfer waiting for erin@example.test to open it.')
+  })
+
+  it('asks for none after one of a batch is refused as having changed hands', async () => {
+    const admin = fakeAdmin([LAUNCH, STANDUP, workspace('ws-zebra', 'Zebra plan')])
+    admin.requestOwnershipTransfer
+      .mockResolvedValueOnce(transferRequest({
+        id: 'request-ws-launch', state: 'approved', transfer: { newOwner: 'bob@example.test', keepPreviousOwner: true, completed: true },
+      }))
+      .mockRejectedValueOnce(createAdminGrantError(ADMIN_GRANT_ERROR_CODES.workspaceChanged))
+    await render(admin)
+    await click(checkbox('Select every workspace shown'))
+    await click(button('Transfer 3 selected'))
+    await ask('bob@example.test')
+
+    expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(2)
+    expect(card('Last transfer').textContent).toContain('Not attempted: what is waiting on these workspaces, or who owns them, changed')
   })
 
   it('says, beside Approve, who the workspace is already held for', async () => {

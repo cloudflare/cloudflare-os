@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AdminContentRequest, AdminWorkspaceQuery, AdminWorkspaceRecord } from '@gadgets/workshop-shared/api'
 import {
-  completedElsewhere, findWorkspace, retireReturned, handoffLink, heldReturns, ineligibleOf, movedTo, NO_TRANSFER_OUTCOMES, requestsOf, resultOf, retireMoved, sameOwner, transferDecided,
+  completedElsewhere, findWorkspace, retireReturned, handoffLink, heldReturns, heldUntil, replacedBy, ineligibleOf, movedTo, NO_TRANSFER_OUTCOMES, requestsOf, resultOf, retireMoved, sameOwner, transferDecided,
   transferOutcomeText, workspaceQuery,
 } from './transferRequests'
 
@@ -27,6 +27,29 @@ const request = (patch: Partial<AdminContentRequest> = {}): AdminContentRequest 
 })
 const held = (newOwner: string, patch: Partial<AdminContentRequest> = {}) =>
   request({ id: `held-${newOwner}`, state: 'approved', transfer: { newOwner, keepPreviousOwner: true, completed: false }, ...patch })
+
+// The day the requests here were made and approved: a held transfer is over a day on.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-21T14:00:00Z') })
+})
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('a transfer held for its new owner', () => {
+  const waiting = held('alice@example.test', { resolvedAt: new Date('2026-10-21T12:00:00Z') })
+
+  it('is over once the day they had to open the workspace is, whatever the request’s own expiry', () => {
+    expect(heldUntil(waiting)).toBe(new Date('2026-10-22T12:00:00Z').getTime())
+    expect(requestsOf(LAUNCH, [waiting]).held).toBe(waiting)
+    expect(requestsOf(LAUNCH, [waiting], heldUntil(waiting)).held).toBeUndefined()
+  })
+
+  it('is who an approval displaces, read from the requests alone', () => {
+    expect(replacedBy(request(), [waiting, request()])).toBe('alice@example.test')
+    expect(replacedBy(request({ workspaceId: 'ws-other' }), [waiting])).toBeUndefined()
+  })
+})
 
 describe('workspaceQuery', () => {
   it('names only what the filter narrows by', () => {

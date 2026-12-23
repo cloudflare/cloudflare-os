@@ -22,11 +22,13 @@ import { useAdminSettings } from './useAdminSettings'
 import { TransferDialog, type TransferAsked } from './workspaces/TransferDialog'
 import { useTransferOutcomes } from './workspaces/TransferOutcomesContext'
 import {
-  completedElsewhere, decidedAt, findWorkspace, handoffLink, heldReturns, ineligibleOf, movedTo, requestsOf, resultOf, retireMoved, retireReturned, sameOwner, transferDecided, workspaceQuery,
+  completedElsewhere, decidedAt, findWorkspace, handoffLink, heldReturns, heldUntil, ineligibleOf, movedTo, replacedBy, requestsOf, resultOf, retireMoved, retireReturned, sameOwner, transferDecided, workspaceQuery,
   type TransferOutcomes, type TransferResult, type WorkspaceFilter,
 } from './workspaces/transferRequests'
 
 const TIME = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' })
+
+const OWNER_CHANGED = 'Not attempted: what is waiting on these workspaces, or who owns them, changed while the others were asked for. Check them, then ask again.'
 
 const LOST_REPLY = 'Not confirmed: the reply never came, so it may have gone through. Check this workspace here or in the Audit part before trying again.'
 
@@ -244,6 +246,20 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
     if (document.activeElement === null || document.activeElement === document.body) list.current?.focus()
   })
 
+  // A transfer held for its new owner is over once its time to open the workspace is: the rows
+  // are drawn again then, so that a tab left open does not go on offering its link.
+  const [, setExpired] = useState(0)
+  useEffect(() => {
+    const deadlines = requests
+      .filter((request) => request.state === 'approved' && request.transfer?.completed === false)
+      .map(heldUntil)
+      .filter((deadline) => deadline > Date.now())
+    if (deadlines.length === 0) return
+    // No further off than a timer can be set for.
+    const timer = setTimeout(() => setExpired((count) => count + 1), Math.min(Math.min(...deadlines) - Date.now(), 2 ** 31 - 1))
+    return () => clearTimeout(timer)
+  })
+
   // Lists again from the first page. The rows stay while it loads.
   const reload = () => {
     setSelectedIds(new Set())
@@ -400,7 +416,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
           const now = await admin.listContentAccessRequests()
           // A transfer carried out meanwhile, which waits on nothing, took it from the owner shown.
           if (waitsOn(now) !== waitsOn(latest) || Object.keys(completedElsewhere([workspace], now)).length > 0) {
-            unattempted = 'Not attempted: what is waiting on these workspaces, or who owns them, changed while the others were asked for. Check them, then ask again.'
+            unattempted = OWNER_CHANGED
             break
           }
         } catch {
@@ -424,8 +440,9 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
         came.push({ workspace, failed: true, owned: false, text: code === undefined ? LOST_REPLY : `Not transferred: ${messageOf(error)}` })
         // Only a refusal that is about this workspace leaves the rest worth asking for.
         if (code !== ADMIN_GRANT_ERROR_CODES.requestPending && code !== ADMIN_GRANT_ERROR_CODES.alreadyOwner &&
-            code !== ADMIN_GRANT_ERROR_CODES.workspaceChanged && code !== ADMIN_GRANT_ERROR_CODES.workspaceUnlisted &&
-            code !== ADMIN_ACCESS_ERROR_CODES.workspaceNotFound) {
+            code !== ADMIN_GRANT_ERROR_CODES.workspaceUnlisted && code !== ADMIN_ACCESS_ERROR_CODES.workspaceNotFound) {
+          // One that changed hands as the batch was asked for is reason to look at the rest again.
+          if (code === ADMIN_GRANT_ERROR_CODES.workspaceChanged) unattempted = OWNER_CHANGED
           break
         }
       }
@@ -461,10 +478,6 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
     setOutcomes((held) => ({ ...transferDecided(held, approved, from), said: { text, failed: notDone } }))
   }
 
-  const heldFor = (workspaceId: string) => {
-    const workspace = shown.find(({ id }) => id === workspaceId)
-    return workspace && requestsOf(workspace, requests).held?.transfer?.newOwner
-  }
 
   return (
     <>
@@ -557,7 +570,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
                   // A transfer is bounded by the write switch, not the level.
                   approvable
                   superAdmin={superAdmin}
-                  replaces={heldFor(request.workspaceId)}
+                  replaces={replacedBy(request, requests)}
                   onDecided={(outcome) => decided(request, outcome)}
                 />
               </li>
@@ -644,7 +657,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
                         <span className="flex flex-wrap items-center gap-1.5">
                           <span className="text-base text-kumo-default wrap-anywhere">{title}</span>
                           {waiting && <Tag>{waiting.transfer ? 'Transfer pending' : 'Content request pending'}</Tag>}
-                          {held && <Tag>Waiting for {held.transfer?.newOwner} to open it</Tag>}
+                          {held && <Tag>Waiting for {held.transfer?.newOwner} to open it by {TIME.format(heldUntil(held))}</Tag>}
                           {unconfirmed && <Tag>Last transfer not confirmed</Tag>}
                           {gone !== undefined && <Tag>Transferred to {gone}</Tag>}
                         </span>

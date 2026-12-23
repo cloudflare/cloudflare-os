@@ -7,7 +7,8 @@ import { AdminWorkspaceSettings } from '@/settings/admin/AdminWorkspaceSettings'
 import { never, PREVIEW_ADMIN_SETTINGS, previewAdmin, previewDelay } from './adminPreview'
 import { Section } from './Section'
 
-const at = (hoursAgo: number) => new Date(Date.UTC(2026, 10, 17, 12) - hoursAgo * 3_600_000)
+// Told from now: a transfer held for over a day is over, and would not be shown as held.
+const at = (hoursAgo: number) => new Date(Date.now() - hoursAgo * 3_600_000)
 
 // The admin the part is shown to.
 const SESSION: ApiSession = {

@@ -46,8 +46,14 @@ export type RequestsUnderWay = {
 /** When a request was approved, or made, where it has not been: what orders a workspace's approvals. */
 export const decidedAt = (request: AdminContentRequest) => (request.resolvedAt ?? request.requestedAt).getTime()
 
-/** What is under way for `workspace`, as `requests`, every request the deployment still keeps, say. */
-export const requestsOf = (workspace: AdminWorkspaceRecord, requests: readonly AdminContentRequest[]): RequestsUnderWay => {
+/**
+ * Until when a transfer held for its new owner lets them take the workspace by opening it: for
+ * ADMIN_TRANSFER_LIFETIME_SECONDS from its approval, which is not the request's own `expiresAt`.
+ */
+export const heldUntil = (request: AdminContentRequest) => decidedAt(request) + ADMIN_TRANSFER_LIFETIME_SECONDS * 1000
+
+/** What is under way for `workspace`, as `requests`, every request the deployment still keeps, say, as of `now`. */
+export const requestsOf = (workspace: AdminWorkspaceRecord, requests: readonly AdminContentRequest[], now = Date.now()): RequestsUnderWay => {
   const made = requests.filter((request) => request.workspaceId === workspace.id)
   const waiting = made.find((request) => request.state === 'pending' ||
     (request.state === 'approved' && request.grantId === undefined && request.transfer?.completed === undefined))
@@ -62,9 +68,17 @@ export const requestsOf = (workspace: AdminWorkspaceRecord, requests: readonly A
   if (!decided || !sameOwner(decided.workspaceOwner, workspace.owner.id)) return { ...(waiting && { waiting }) }
   return {
     ...(waiting && { waiting }),
-    ...(decided.state === 'failed' ? { unconfirmed: decided } : !decided.transfer?.completed && { held: decided }),
+    // One whose new owner did not open the workspace in time is over too.
+    ...(decided.state === 'failed' ? { unconfirmed: decided } : !decided.transfer?.completed && now < heldUntil(decided) && { held: decided }),
   }
 }
+
+/**
+ * Who a transfer of the workspace `pending` asks about is held for, which approving it replaces:
+ * read from the requests alone, as the workspace may be in no listing shown.
+ */
+export const replacedBy = (pending: AdminContentRequest, requests: readonly AdminContentRequest[]) =>
+  requestsOf({ id: pending.workspaceId, title: '', owner: { id: pending.workspaceOwner, name: '' } }, requests).held?.transfer?.newOwner
 
 /** The address a workspace is opened at, with no share key: what its new owner is sent. */
 export const handoffLink = (workspaceId: string, origin: string) => `${origin}/workspace/${workspaceId}`
