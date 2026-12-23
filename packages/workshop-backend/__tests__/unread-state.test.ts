@@ -2422,59 +2422,88 @@ describe("source authorization and removal", () => {
     expect(await cursor(fixture)).toMatchObject({unreadCount: 1});
   });
 
-  it("cuts an update that waited at a restore down to what was put in its chat since", async () => {
-    const {workspace} = await setup();
+  // A workspace that was rolled back and whose next instance starts with what `seed` left
+  // waiting to be sent. That instance cannot reach its owner's account at first, so what it
+  // does `meanwhile` comes before it learns of the rollback; then it learns, and `then` looks.
+  const restoredWith = async (seed: (impl: Impl) => void,
+      meanwhile: (impl: Impl) => void, then: (impl: Impl) => void) => {
+    const {user, workspace, workspaceId} = await setup();
+    await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
     await withImpl(workspace, async impl => {
       vi.spyOn(impl, "deliverDirtyChats").mockResolvedValue(undefined);
-      const rolledBackAt = Date.now() - 60_000;
-      const since = (sequence: number, more: object) => {
-        impl.storage.chats.put({chatId: 1, sequence, timestamp: impl.getChatTimestamp(),
-          author: {type: "agent", id: "test", name: "Test"}, ...more} as never);
-        return [...impl.storage.chats.list()].find(message => message.sequence === sequence)!;
-      };
-      // Messages 2 and 3 are from before the rollback. The instance after it wrote a tool
-      // call, which counts as no message, and then a reply, before it learned of the rollback.
+      seed(impl);
+      impl.storage.ownerId.put("unreachable");
+      await impl.ctx.storage.sync();
+    });
+    await expect(runInDurableObject(workspace, (_instance, ctx) => ctx.abort("Restart")))
+      .rejects.toThrow("Restart");
+    await withImpl(workspace, async impl => {
+      vi.spyOn(impl, "deliverDirtyChats").mockResolvedValue(undefined);
+      meanwhile(impl);
+      impl.storage.ownerId.put(user.id.toString());
+      impl.ownerId = user.id.toString();
+      await impl.restoredSince();
+      then(impl);
+    });
+  };
+  const stored = (impl: Impl, sequence: number) =>
+    [...impl.storage.chats.list()].find(message => message.chatId === 1 && message.sequence === sequence)!;
+
+  it("cuts an update that waited at a restore down to what was put in its chat since", async () => {
+    await restoredWith(impl => {
+      // Messages 2 and 3 are from before the rollback, and their update waited.
       write(impl, 2); write(impl, 3);
-      since(4, {type: "message", message: "", toolCalls: [{toolCallId: "t", toolName: "readFile", input: {}}]});
-      const reply = since(5, {type: "message", message: "Since"});
       impl.storage.dirtyChats.put({chatId: 1, firstMessageSequence: 3, firstVisibleSequence: 2,
         headState: true, failedRecipients: [
           {userId: "owed-both", firstMessageSequence: 2, firstVisibleSequence: 1},
           {userId: "owed-a-title"}]});
-      vi.spyOn(impl, "rolledBackAt").mockResolvedValue(rolledBackAt);
-
-      await impl.restoredSince();
-
-      // From the first record written since, and counted from the first that is a message:
+    }, impl => {
+      // The instance after it decides a card from before, which moves the card's time and
+      // appends nothing, then writes a tool call, which counts as no message, and a reply.
+      impl.storage.chats.put({...stored(impl, 3), timestamp: impl.getChatTimestamp()});
+      for (const more of [{message: "", toolCalls: [{toolCallId: "t", toolName: "readFile", input: {}}]},
+          {message: "Since"}]) {
+        impl.storage.chats.put({chatId: 1, sequence: impl.nextChatSequence(1),
+          timestamp: impl.getChatTimestamp(), author: {type: "agent", id: "test", name: "Test"},
+          type: "message", ...more} as never);
+      }
+    }, impl => {
+      // From the first record appended since, and counted from the first that is a message:
       // the tool call carries the count of the restored messages before it.
+      const reply = stored(impl, 5);
       const cut = {firstMessageSequence: 4, firstVisibleSequence: reply.visibleThroughSequence};
       expect(reply.visibleThroughSequence).toBe(3);
       expect(impl.storage.dirtyChats.get(1)).toEqual({chatId: 1, headState: true, ...cut,
         failedRecipients: [{userId: "owed-both", ...cut}, {userId: "owed-a-title"}]});
+    });
+  });
 
-      // Once: an instance that already keeps the restore cuts nothing more.
-      impl.storage.dirtyChats.put({chatId: 1, firstMessageSequence: 3, firstVisibleSequence: 2});
-      await impl.restoredSince();
-      expect(impl.storage.dirtyChats.get(1)).toMatchObject({firstMessageSequence: 3});
+  // A card decided since is still a record from before: only its time moved.
+  it("takes a card decided since the restore for one from before it", async () => {
+    await restoredWith(impl => {
+      write(impl, 3);
+      impl.storage.dirtyChats.put({chatId: 1, firstMessageSequence: 3, firstVisibleSequence: 1});
+    }, impl => {
+      impl.storage.chats.put({...stored(impl, 3), timestamp: impl.getChatTimestamp()});
+    }, impl => {
+      expect(impl.storage.dirtyChats.get(1)?.firstMessageSequence).toBeUndefined();
+      expect(impl.storage.dirtyChats.get(1)?.firstVisibleSequence).toBeUndefined();
     });
   });
 
   // Said since, perhaps: that a chat is gone is true whenever it was deleted, and an account
   // that never hears it keeps the chat among its recent ones.
   it("keeps what an update says besides its messages, a chat's deletion included", async () => {
-    const {workspace} = await setup();
-    await withImpl(workspace, async impl => {
-      vi.spyOn(impl, "deliverDirtyChats").mockResolvedValue(undefined);
+    await restoredWith(impl => {
       write(impl, 3);
-      // A chat deleted while the restore was yet to be detected, and one whose only pending
-      // recipient was owed messages from before it.
+      // A chat that is gone, and one whose only pending recipient was owed messages from
+      // before the rollback.
       impl.storage.dirtyChats.put({chatId: 7, firstMessageSequence: 0});
       impl.storage.dirtyChats.put({chatId: 1, retryOnly: true,
         failedRecipients: [{userId: "owed-old", firstMessageSequence: 3, firstVisibleSequence: 1}]});
-      vi.spyOn(impl, "rolledBackAt").mockResolvedValue(Date.now() - 60_000);
-
-      await impl.restoredSince();
-
+    }, () => {}, impl => {
       expect(impl.storage.dirtyChats.get(7)).toEqual({chatId: 7, firstMessageSequence: 0});
       expect(impl.storage.dirtyChats.get(1)).toBeUndefined();
     });

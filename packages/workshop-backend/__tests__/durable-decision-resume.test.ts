@@ -644,6 +644,25 @@ describe("decision handoff using the existing execution row", () => {
     expect(requests()).toBe(0);
   });
 
+  // An instance that finds a turn paused, its record still in place, tells its initiator of the
+  // pause as the turn's own end would have. One that came back with a rollback paused before
+  // it, and they were told then: their account has dropped what it held, and would alert again.
+  it.each([["tells of a pause it recovers", false, 1], ["tells of none that a rollback brought back", true, 0]])(
+      "%s", async (_name, rolledBack, alerts) => {
+    const s = await scenario("connection", true);
+    await s.visit(impl => impl.ctx.storage.sync());
+    if (rolledBack) {
+      await s.user.recordWorkspaceRollback(s.stub.id.toString(), Date.now() + 2_000, 8);
+    }
+    await reset(s.stub);
+    await s.visit(async impl => {
+      await impl.waitForAllAgentsToComplete();
+      expect(impl.storage.chatMeta.get(CHAT)?.activeAgent).toBeUndefined();
+      expect([...impl.storage.chatNotifications.list()].map(event => event.kind))
+          .toEqual(Array.from({length: alerts}, () => "permissionRequested"));
+    });
+  });
+
   // A Retry that was handed held calls is handling them, whatever started it: brought back
   // unfinished by a later rollback, it is stopped and they are held again.
   it("holds again the calls a Retry was handed, when a rollback brings that Retry back unfinished", async () => {

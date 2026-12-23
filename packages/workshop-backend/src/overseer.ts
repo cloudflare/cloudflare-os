@@ -2834,7 +2834,9 @@ class OverseerImpl implements AgentHooks {
       update: (_old, event) => this.markChatDirty(event.chatId, event.sequence),
       remove: () => {},
     });
-    for (let {chatId} of Array.from(this.storage.dirtyChats.list())) this.#fanoutAtStart.add(chatId);
+    for (let {chatId} of Array.from(this.storage.dirtyChats.list())) {
+      this.#fanoutAtStart.set(chatId, this.nextChatSequencePeek(chatId));
+    }
     if (this.#fanoutAtStart.size) {
       this.#unreadRetryAt = this.#scheduledAlarm ?? Date.now() + 1_000;
       this.#updateAlarm();
@@ -2842,8 +2844,10 @@ class OverseerImpl implements AgentHooks {
   }
 
   // The chats with an update waiting to be sent as this instance started (`dirtyChats`), until
-  // it is known not to be one a restore brought back (see deliverDirtyChats()). In memory only.
-  #fanoutAtStart = new Set<number>();
+  // it is known not to be one a restore brought back (see deliverDirtyChats()), each with the
+  // sequence its next record was to take: what this instance has appended to it starts
+  // there, whatever it has rewritten of the records before. In memory only.
+  #fanoutAtStart = new Map<number, number>();
 
   // Resolves once no agents are running. Used by `alarm()` to keep the DO alive until all running
   // agents complete.
@@ -2873,6 +2877,19 @@ class OverseerImpl implements AgentHooks {
     // queued after the final response: as in #finishAgentTurn, they prompt the next turn.
     let wait = this.#decisionWait(record.chatId);
     let meta = this.storage.chatMeta.get(record.chatId);
+    // Its outcome is told of once. A turn that came back with a rollback had paused or
+    // finished before it, and its initiator was told then: told again, they would be alerted
+    // for it a second time, their account having dropped what it held (see restoredUpTo()).
+    // One that cannot be said of is not told of either. Asked before the outcome is honored,
+    // which is read again after.
+    let told = false;
+    if (wait !== undefined && !(wait === null && meta?.queuedSteers)) {
+      let restoredUpTo = await this.restoredUpTo(record.startedAt);
+      if (!owns()) return;
+      told = restoredUpTo === undefined || cameBack(record.startedAt, restoredUpTo);
+      wait = this.#decisionWait(record.chatId);
+      meta = this.storage.chatMeta.get(record.chatId);
+    }
     if (wait === null && meta?.queuedSteers) {
       this.#logQueuedSteers(meta, false);
     } else if (wait !== undefined) {
@@ -2881,7 +2898,9 @@ class OverseerImpl implements AgentHooks {
         this.storage.chatMeta.put(meta);
       }
       this.#unregisterRunningAgent(record.chatId, !!wait);
-      this.#publishAgentTurnNotification(record.chatId, record.initiator, record.initiatorUserId);
+      if (!told) {
+        this.#publishAgentTurnNotification(record.chatId, record.initiator, record.initiatorUserId);
+      }
       this.#finishAgentTurn(record.chatId);
       return;
     }
@@ -9579,7 +9598,7 @@ class OverseerImpl implements AgentHooks {
         this.storage.unpublishedUrlIds.put([...unpublished, ...missing]);
         this.ctx.waitUntil(this.publishUrlIds());
       }
-      this.#retireRestoredFanout(rolledBackAt);
+      this.#retireRestoredFanout();
       this.#holdRestoredCalls(rolledBackAt);
     }
     return seen.since;
@@ -9605,37 +9624,35 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  // Cuts what waits to be sent to the accounts (`dirtyChats`) down to what was put in each chat
-  // since the workspace was rolled back at `rolledBackAt`, in the write that keeps the restore
-  // (see restoredSince()). A restore brings back the updates that waited at the instant
-  // restored, of messages from before it. Each account has dropped what it held of the
-  // workspace's chats since (see scheduleRollback()), and would take such an update as new:
-  // count its messages unread, and alert for them a second time. A record's time says which
-  // it is: nothing restored was written after the rollback was recorded.
+  // Cuts what waited to be sent to the accounts as this instance started (`dirtyChats`) down
+  // to what it has put in each chat since, in the write that keeps the restore (see
+  // restoredSince()). A restore brings back the updates that waited at the instant restored,
+  // of messages from before it. Each account has dropped what it held of the workspace's
+  // chats since (see scheduleRollback()), and would take such an update as new: count its
+  // messages unread, and alert for them a second time. What this instance appended is told
+  // by sequence (`#fanoutAtStart`), not by time: a card's time moves when it is decided.
   //
   // Only the range of messages an update names is cut. What else it says is kept, since it
   // may have been said since: that the chat is gone, that its title or what it waits on
   // changed, who took part. Sent of a chat an account does not follow, those change nothing.
-  #retireRestoredFanout(rolledBackAt: number): void {
-    for (let row of Array.from(this.storage.dirtyChats.list())) {
+  #retireRestoredFanout(): void {
+    for (let [chatId, appended] of this.#fanoutAtStart) {
+      let row = this.storage.dirtyChats.get(chatId);
       // A deleted chat's row says only that it is gone.
-      if (!this.storage.chatMeta.get(row.chatId)) continue;
+      if (!row || !this.storage.chatMeta.get(chatId)) continue;
       let since = <Start extends ChatFanoutStart>(start: Start): Start => {
         let {firstMessageSequence: from, firstVisibleSequence: _, ...rest} = start;
-        if (from === undefined) return start;
-        let first: number | undefined, firstVisibleSequence: number | undefined, any = false;
+        // It names no message, or none from before this instance.
+        if (from === undefined || from >= appended) return start;
+        let first: number | undefined, firstVisibleSequence: number | undefined;
         for (let msg of this.storage.chats.list(
-            {prefix: chatKeyPrefix(row.chatId), start: chatKey(row.chatId, from)})) {
-          any = true;
-          if (!(msg.timestamp.getTime() > rolledBackAt)) continue;
+            {prefix: chatKeyPrefix(chatId), start: chatKey(chatId, appended)})) {
           first ??= msg.sequence;
           // The first that counts as a message: any other record carries the count before it.
           if (!isCountableChatMessage(msg)) continue;
           firstVisibleSequence = msg.visibleThroughSequence;
           break;
         }
-        // Nothing is there yet, or all of it was written since.
-        if (!any || first === from) return start;
         return {...rest, ...first !== undefined && {firstMessageSequence: first},
           ...firstVisibleSequence !== undefined && {firstVisibleSequence}} as Start;
       };
@@ -9643,10 +9660,10 @@ class OverseerImpl implements AgentHooks {
       // A recipient owed only what was restored is owed nothing.
       let failed = (failedRecipients ?? []).map(since).filter(recipient =>
           recipient.firstMessageSequence !== undefined ||
-          row.failedRecipients!.some(old => old.userId === recipient.userId &&
+          failedRecipients!.some(old => old.userId === recipient.userId &&
               old.firstMessageSequence === undefined));
       if (start.retryOnly && failed.length === 0) {
-        this.storage.dirtyChats.delete(row.chatId);
+        this.storage.dirtyChats.delete(chatId);
       } else {
         this.storage.dirtyChats.put(
             {...since(start), ...failed.length > 0 && {failedRecipients: failed}});
