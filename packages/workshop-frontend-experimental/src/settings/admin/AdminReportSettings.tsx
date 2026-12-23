@@ -69,8 +69,8 @@ type ReportPartsProps = {
   onFilterChange?: (filter: ReportFilter) => void
   /** Goes to look into a report's reporter or workspace, for that report. */
   onInspect?: (target: InspectTarget, report: AdminFeedbackReport) => void
-  /** Where that is, so that it can be opened in another tab. */
-  inspectHref?: (target: InspectTarget) => string
+  /** Where that is, for that report, so that it can be opened in another tab. */
+  inspectHref?: (target: InspectTarget, report: AdminFeedbackReport) => string
   /** Goes to the people, where a reporter whose id a report could not keep whole is looked for, and that address. */
   onFindAccount?: () => void
   findAccountHref?: string

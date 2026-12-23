@@ -15,7 +15,8 @@ import { atSettingsStart, furtherIntoSettings, intoSettingsPart, reportFromList,
  * same history state, as only one of the two is ever open. The audit log is narrowed by what
  * else its part's address says (`?kind=grant`), `?report=` is the feedback report open in the
  * Reports part, and `?user=` or `?workspace=` the account or workspace open among the people and
- * workspaces, which no other part's address keeps.
+ * workspaces, which no other part's address keeps, with `?report=` beside it for the feedback
+ * report it was opened from.
  */
 export const Route = createFileRoute('/_app/admin')({
   validateSearch: (search: Record<string, unknown>): { section?: AdminSection; report?: string } & AuditFilter & DirectorySearch => {
@@ -30,7 +31,11 @@ export const Route = createFileRoute('/_app/admin')({
   component: Admin,
 })
 
-const targetSearch = (target: InspectTarget) => ('user' in target ? { section: 'directory' as const, user: target.user } : { section: 'directory' as const, workspace: target.workspace })
+const targetSearch = (target: InspectTarget, report?: string) => ({
+  section: 'directory' as const,
+  ...('user' in target ? { user: target.user } : { workspace: target.workspace }),
+  ...(report !== undefined && { report }),
+})
 
 function Admin() {
   const search = Route.useSearch()
@@ -38,7 +43,7 @@ function Admin() {
   // Read again rather than taken as what is left beside the part: whatever else an address says
   // is passed on to here too, malformed or not.
   const auditFilter = section === 'audit' ? auditFilterOf(search) : {}
-  const { list = 'people', user, workspace } = section === 'directory' ? directoryOf(search) : {}
+  const { list = 'people', user, workspace, report: fromReport } = section === 'directory' ? directoryOf(search) : {}
   const navigate = useNavigate()
   const router = useRouter()
 
@@ -64,7 +69,7 @@ function Admin() {
         onFilterChange: (filter) => void navigate({ to: '/admin', search: { section: 'audit', ...filter }, replace: true, state: true }),
       }}
       reportHref={(id) => router.buildLocation({ to: '/admin', search: { section: 'reports', report: id } }).href}
-      report={report}
+      report={section === 'reports' ? report : undefined}
       // A report is gone into from the list, so going back is to the list: back where it was
       // opened from there, else in its place, as for a report's own address.
       onOpenReport={(next) => {
@@ -72,19 +77,19 @@ function Admin() {
         if (router.state.location.state.reportOpenedHere) return router.history.back()
         void navigate({ to: '/admin', search: { section: 'reports' }, replace: true, state: true })
       }}
-      directory={{ list, target: user !== undefined ? { user } : workspace !== undefined ? { workspace } : undefined }}
+      directory={{ list, target: user !== undefined ? { user } : workspace !== undefined ? { workspace } : undefined, report: fromReport }}
       // In place, as the two listings are one page.
       onDirectoryListChange={(next) => void navigate({ to: '/admin', search: { section: 'directory', ...(next === 'workspaces' && { list: next }) }, replace: true, state: true })}
       // An account or a workspace is a step further in, so going back is to where it was opened
       // from: its listing (marked as a report opened from its list is), a report or a request.
-      onInspect={(target) => {
+      onInspect={(target, from) => {
         const listing = section === 'directory' && user === undefined && workspace === undefined
-        if (target !== undefined) return void navigate({ to: '/admin', search: targetSearch(target), state: listing ? reportFromList : furtherIntoSettings })
+        if (target !== undefined) return void navigate({ to: '/admin', search: targetSearch(target, from), state: listing ? reportFromList : furtherIntoSettings })
         // Back to the listing: back where it was opened from there, else the listing in its place.
         if (router.state.location.state.reportOpenedHere) return router.history.back()
         void navigate({ to: '/admin', search: { section: 'directory', ...(workspace !== undefined && { list: 'workspaces' as const }) }, replace: true, state: true })
       }}
-      inspectHref={(target) => router.buildLocation({ to: '/admin', search: targetSearch(target) }).href}
+      inspectHref={(target, from) => router.buildLocation({ to: '/admin', search: targetSearch(target, from) }).href}
       onShowWorkspaceAudit={(id) => void navigate({ to: '/admin', search: { section: 'audit', workspace: id }, state: furtherIntoSettings })}
       workspaceAuditHref={(id) => router.buildLocation({ to: '/admin', search: { section: 'audit', workspace: id } }).href}
     />

@@ -59,8 +59,8 @@ export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit
   workspaceAuditHref?: (workspaceId: string) => string
   /** Goes to look into the reporter's account or the workspace the report names, for this report. */
   onInspect?: (target: InspectTarget, report: AdminFeedbackReport) => void
-  /** Where that is, so that it opens in another tab and a draft here stays. */
-  inspectHref?: (target: InspectTarget) => string
+  /** Where that is, for this report, so that it opens in another tab and a draft here stays. */
+  inspectHref?: (target: InspectTarget, report: AdminFeedbackReport) => string
   /** Goes to the people, where a reporter whose id the report could not keep whole is looked for. */
   onFindAccount?: () => void
   /** Where that is. */
@@ -295,7 +295,7 @@ export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit
             )}
           >
             {onInspect && !cutShort(report.reporter.id) && (
-              <LinkButton href={inspectHref?.({ user: report.reporter.id })} onClick={() => onInspect({ user: report.reporter.id }, report)} className={WAY_OUT}>
+              <LinkButton href={inspectHref?.({ user: report.reporter.id }, report)} onClick={() => onInspect({ user: report.reporter.id }, report)} className={WAY_OUT}>
                 Open account
               </LinkButton>
             )}
@@ -303,7 +303,7 @@ export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit
           </SettingRow>
           <SettingRow title="Workspace" description={workspaceId === undefined ? 'None: filed outside a workspace' : <Mono>{workspaceId}</Mono>}>
             {workspaceId !== undefined && onInspect && (
-              <LinkButton href={inspectHref?.({ workspace: workspaceId })} onClick={() => onInspect({ workspace: workspaceId }, report)} className={WAY_OUT}>
+              <LinkButton href={inspectHref?.({ workspace: workspaceId }, report)} onClick={() => onInspect({ workspace: workspaceId }, report)} className={WAY_OUT}>
                 Inspect workspace
               </LinkButton>
             )}

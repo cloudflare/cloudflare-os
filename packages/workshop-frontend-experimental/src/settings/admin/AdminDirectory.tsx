@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import type { AdminUserRecord, AdminWorkspaceRecord } from '@gadgets/workshop-shared/api'
+import type { AdminFeedbackReport, AdminUserRecord, AdminWorkspaceRecord } from '@gadgets/workshop-shared/api'
 import { ArrowLeft01Icon } from '@/components/icons'
 import { Button, SettingsCard } from '@gadgets/ui'
 import { useHeldAdmin, type AdminCapability } from './AdminContext'
 import { useAdminSummary } from './AdminSummary'
 import { DirectoryListing, type DirectoryList } from './directory/DirectoryListing'
 import { targetLabel } from './directory/directoryText'
-import { targetKey, type InspectTarget } from './directory/inspectTarget'
+import { reasonKey, targetKey, type InspectTarget } from './directory/inspectTarget'
 import { ReasonDialog } from './directory/ReasonDialog'
 import { useDirectoryPages, type ReadDirectoryPage } from './directory/useDirectoryPages'
+import { reportIsAbout, useOpenedFromReport } from './directory/useOpenedFromReport'
 import { UserInspection } from './directory/UserInspection'
 import { WorkspaceInspection } from './directory/WorkspaceInspection'
 
@@ -24,11 +25,16 @@ export type AdminDirectoryProps = {
   onOpen: (target: InspectTarget | undefined) => void
   /** A target's address, so that it can be opened in another tab. */
   targetHref?: (target: InspectTarget) => string
-  /** The reason given for each target already opened in this visit, by `targetKey()`. The caller keeps them. */
+  /** The reason given for each target already opened in this visit, by `reasonKey()`, which the report it was opened from is part of. The caller keeps them. */
   reasons: ReadonlyMap<string, string>
   onReason: (target: InspectTarget, reason: string) => void
-  /** A reason to start the dialog from for a target, such as the feedback report it was opened from. */
-  suggestedReason?: (target: InspectTarget) => string | undefined
+  /**
+   * The feedback report the target was opened from, by its id, from the address: its reason
+   * starts from the report's id, and the report's grant lets its workspace's chats be read.
+   */
+  reportId?: string
+  /** That report, where whoever renders this has it, so that it is not read again. */
+  knownReport?: AdminFeedbackReport
   /** Goes to the Audit log narrowed to a workspace, and that address. */
   onShowWorkspaceAudit?: (workspaceId: string) => void
   workspaceAuditHref?: (workspaceId: string) => string
@@ -44,9 +50,9 @@ const readWorkspaces: ReadDirectoryPage<AdminWorkspaceRecord> = (admin, options)
   admin.listWorkspaces(options).then(({ workspaces, nextCursor }) => ({ rows: workspaces, nextCursor }))
 
 const DirectoryParts = ({
-  admin, paused, list, onListChange, target, onOpen, targetHref, reasons, onReason, suggestedReason, onShowWorkspaceAudit, workspaceAuditHref,
+  admin, paused, list, onListChange, target, onOpen, targetHref, reasons, onReason, reportId, knownReport, onShowWorkspaceAudit, workspaceAuditHref,
 }: AdminDirectoryProps & { admin: AdminCapability; paused: boolean }) => {
-  const { settings } = useAdminSummary().summary
+  const { summary: { settings }, refresh } = useAdminSummary()
   const [search, setSearch] = useState('')
   // What the listings are narrowed to: what is typed, once it has stood for a moment.
   const [query, setQuery] = useState('')
@@ -70,8 +76,11 @@ const DirectoryParts = ({
   const [carried, setCarried] = useState<{ key: string; reason: string }>()
 
   const key = target && targetKey(target)
-  const reason = key === undefined ? undefined : reasons.get(key)
+  const reason = target === undefined ? undefined : reasons.get(reasonKey(target, reportId))
   const opened = reason !== undefined
+  // A report is a way into what it is about alone, whatever else an address puts it beside.
+  const openedFrom = useOpenedFromReport(admin, target && reportId, knownReport, paused)
+  const report = target && openedFrom.report && reportIsAbout(openedFrom.report, target) ? openedFrom.report : undefined
 
   const open = (next: InspectTarget, name?: string) => {
     const nextKey = targetKey(next)
@@ -124,28 +133,47 @@ const DirectoryParts = ({
       <div ref={wayBack} className="px-3">
         <Button variant="ghost" icon={ArrowLeft01Icon} onClick={() => onOpen(undefined)}>{'user' in target ? 'People' : 'Workspaces'}</Button>
       </div>
+      {openedFrom.failure !== undefined && (
+        // It can still be looked into, but not yet for the report, whose grant may be the only one to read under.
+        <p role="alert" className="flex flex-wrap items-center gap-3 px-5 text-sm text-kumo-subtle">
+          Couldn’t read the feedback report this was opened from: {openedFrom.failure}
+          <Button variant="ghost" onClick={openedFrom.retry}>Try again</Button>
+          {/*
+            The report goes from the address too, so that the reason then given is for looking
+            into it without the report, and is never the one a grant found later is read under.
+          */}
+          {reason === undefined && <Button variant="ghost" onClick={() => onOpen(target)}>Go on without it</Button>}
+        </p>
+      )}
       {reason === undefined && (
-        <>
-          <SettingsCard>
-            <p className="py-4 wrap-anywhere text-kumo-subtle">Opening {label} takes a reason, which the audit log keeps.</p>
-          </SettingsCard>
-          {/* Keyed by what it asks about, so that a reason written for one is never given for another. */}
-          <ReasonDialog
-            key={key}
-            title={`Why are you opening ${label}?`}
-            description={(
-              <>
-                Your reason is kept in the audit log with everything you open here.
-                {/* What the log will name it by, where the question names it otherwise. */}
-                {id !== label && <span className="mt-1 block font-mono break-all">{id}</span>}
-              </>
-            )}
-            initialReason={suggestedReason?.(target) ?? (carried?.key === key ? carried.reason : undefined)}
-            confirmLabel="Open"
-            onConfirm={(given) => onReason(target, given)}
-            onCancel={() => onOpen(undefined)}
-          />
-        </>
+        <SettingsCard>
+          <p className="py-4 wrap-anywhere text-kumo-subtle">Opening {label} takes a reason, which the audit log keeps.</p>
+        </SettingsCard>
+      )}
+      {/*
+        Asked once the report it was opened from is read, which the reason starts from, and not
+        while it could not be: the choice to go on without it is made before the question, which
+        nothing behind it can be reached past. Keyed by what it asks about, so that a reason
+        written for one is never given for another.
+      */}
+      {reason === undefined && openedFrom.settled && openedFrom.failure === undefined && (
+        <ReasonDialog
+          key={key}
+          title={`Why are you opening ${label}?`}
+          description={(
+            <>
+              Your reason is kept in the audit log with everything you open here.
+              {/* What the log will name it by, where the question names it otherwise. */}
+              {id !== label && <span className="mt-1 block font-mono break-all">{id}</span>}
+            </>
+          )}
+          // By the report's id, and not its reporter's words: a reason is kept in the audit log
+          // with every record made under it, for as long as the log keeps them.
+          initialReason={report ? `Feedback report ${report.id}` : carried?.key === key ? carried.reason : undefined}
+          confirmLabel="Open"
+          onConfirm={(given) => onReason(target, given)}
+          onCancel={() => onOpen(undefined)}
+        />
       )}
       {/* Keyed by what is open, so that nothing read of one is ever shown of another. */}
       {reason !== undefined && 'user' in target && (
@@ -160,6 +188,9 @@ const DirectoryParts = ({
           knownTitle={name}
           settings={settings}
           paused={paused}
+          onSettingsStale={refresh}
+          onRefreshReport={openedFrom.retry}
+          report={report && { id: report.id, grant: report.grant }}
           onOpen={open}
           targetHref={targetHref}
           onShowWorkspaceAudit={onShowWorkspaceAudit}
@@ -175,7 +206,8 @@ const DirectoryParts = ({
  * how it is set up. With nothing open (`target`, from the address) it lists the deployment's
  * accounts or its workspaces, narrowed by a search the server makes. Opening one asks why first,
  * once in a visit for each (`reasons`, which the caller keeps), as every open and every read
- * through it is recorded in the audit log under that reason. Then it shows the account
+ * through it is recorded in the audit log under that reason; one opened from a feedback report
+ * (`reportId`, from the address too) starts from the report. Then it shows the account
  * (`UserInspection`) or the workspace (`WorkspaceInspection`), each of which goes on to the
  * other: a workspace to its owner, an account to its workspaces.
  */

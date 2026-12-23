@@ -2136,6 +2136,16 @@ export type AdminSettingsView = {
   /** Whether the caller is a super admin: named in the deployment's SUPER_ADMINS environment
    * variable, so able to approve a content access request (AdminApi.approveContentAccess()). */
   superAdmin: boolean;
+  /** The deployment's admins, by canonical user id as its ADMINS environment variable names
+   * them, each once, with ASCII letters lowered as a sign-in is matched against it. Only a
+   * deployment config change can change who they are. */
+  admins: string[];
+  /** Those of `admins` the SUPER_ADMINS environment variable names too. Empty while it names
+   * none of them, or is not a list of names. */
+  superAdmins: string[];
+  /** Whether admins may change a workspace (AdminApi.writeWorkspace()), which only the
+   * deployment's ADMIN_WORKSPACE_WRITES environment variable allows. */
+  adminWorkspaceWrites: boolean;
   /** Site name shown next to the top-bar logo ("" falls back to DEFAULT_SITE_NAME). */
   siteName: string;
   /** Custom deployment logo, or undefined to use the default Cloudflare OS mark. */
@@ -4454,11 +4464,45 @@ export type AdminObserverAccountChoice = ObserverAccountChoice & {
 };
 
 /**
+ * The steps of verifying a collaborator against one connection that an open can fail at, as an
+ * AdminObserverRefusal names one: their account for the connection is no longer connected
+ * ("account_gone") or could not be used to verify them ("account_invalid"), the connection
+ * refused to register them ("add_observer_threw"), their account cannot reach something the
+ * workspace read through the connection ("requirements_denied"), or that could not be checked
+ * ("requirements_check_failed").
+ */
+export const ADMIN_OBSERVER_REFUSAL_CAUSES = [
+  "account_gone", "account_invalid", "add_observer_threw", "requirements_denied",
+  "requirements_check_failed",
+] as const;
+
+/** One of ADMIN_OBSERVER_REFUSAL_CAUSES. */
+export type AdminObserverRefusalCause = typeof ADMIN_OBSERVER_REFUSAL_CAUSES[number];
+
+/**
+ * What refused a collaborator's latest open, as AdminObserver.lastRefusal gives it. It is what
+ * that open found, kept until an open of the same thing is admitted, so it does not say that
+ * their next open would be refused: what a connection checks can change without the workspace
+ * hearing of it.
+ */
+export type AdminObserverRefusal = {
+  /** When the connections failed the open. */
+  at: Date;
+  /** The gadget the open was of, for a collaborator who is given gadgets to use; absent for an
+   * open of the workspace. An admitted open of something else they hold leaves the refusal. */
+  gadgetId?: WorkpieceId;
+  /** Each connection that failed the open's last verification pass, by connection id, with its
+   * vendor as AdminObserverAccountChoice.vendorId gives one, and the step it failed at. */
+  connections: { gatekeeperId: WorkpieceId; vendorId?: string; cause: AdminObserverRefusalCause }[];
+};
+
+/**
  * One collaborator who holds an observer record, as AdminWorkspaceView.listObservers() lists
  * them. A workspace reserves the record when a collaborator first opens what was shared with them
  * while a connection it reaches needs an account, before anything is verified, and keeps it until
  * they lose access, whether or not that open was admitted (see docs/observers.md). So a record
- * does not say its holder was admitted: `accountChoices` says what was verified.
+ * does not say its holder was admitted: `accountChoices` says what was verified, and
+ * `lastRefusal` what refused their latest open.
  */
 export type AdminObserver = {
   /** Who they are: their profile as the workspace's collaborator list keeps it, or one made of
@@ -4472,6 +4516,13 @@ export type AdminObserver = {
    * and admits whoever is a deployment admin. So where it is the only connection, empty does not
    * tell an admitted admin from a refused collaborator. */
   accountChoices: AdminObserverAccountChoice[];
+  /** What refused their latest open: the connections that failed it, whether it ended refused
+   * there or on a prompt to repair an account that they left unanswered. Absent for one never
+   * refused so, and once an open of what was refused is admitted. Only their opens keep or clear
+   * it: a turn of theirs that the workspace resumes is verified too, and changes nothing here.
+   * Left out once they can no longer open what was refused live, as when that gadget is taken
+   * from them, made view-only or deleted: nothing they open would clear it then. */
+  lastRefusal?: AdminObserverRefusal;
 };
 
 /**

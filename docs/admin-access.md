@@ -213,15 +213,28 @@ shaped as the matching `Overseer` reads are where there is one:
   `readFile()`, `readFileAtCommit()` and `readPendingFile()`.
 - **Connections and sharing**: `listGatekeepers()`, `listObservers()`,
   `listObserverRequirements()`, `listShareLinks()`, `listAutoApprovals()` and `listBlueprints()`.
-  `listObservers()` lists which collaborators hold an observer record, and the account each chose
-  for each connection. `listObserverRequirements()` lists what a recipient of a share would have
+  `listObservers()` lists which collaborators hold an observer record, the account each chose
+  for each connection, and what refused their latest open. `listObserverRequirements()` lists what a recipient of a share would have
   to verify: the connections that sharing the workspace, or one gadget, asks them to pass.
 
 Three of these give less than their names promise:
 
 - **`listObservers()` lists who holds a record, not who was admitted.** An observer record is
   reserved at a collaborator's first admission, before anything is verified, and outlives a failed
-  one. A record with no account choice has nothing verified yet.
+  one. A record with no account choice has nothing verified yet. An open that a connection fails
+  leaves which connections failed, and the step each failed at, on the record (`lastRefusal`,
+  see `ObserverRecord.lastRefusal`), whether it ends refused there or on a prompt to repair the
+  account that the collaborator leaves unanswered. It stays until an open of the same thing (the
+  workspace, or the gadget the open was of, which the record names) is admitted. Only an open
+  keeps or clears it: a turn of theirs that the workspace resumes is verified the same way, and
+  leaves it as it is. `listObservers()` leaves it out once they can no longer open what was
+  refused live, as when that gadget is taken from them, made view-only or deleted, since nothing
+  they open would clear it then. It says why someone the workspace is shared with could not get in when
+  they last tried, and not that they would be refused now, since what a connection checks can
+  change without the workspace hearing of it. An admitted open of another gadget they hold
+  leaves it, as each grant is verified apart. A step is a name from a fixed list
+  (`ADMIN_OBSERVER_REFUSAL_CAUSES`), never the connection's own words, which can echo what it
+  holds.
 - **`listPendingChanges()` is not always all that accepting would change.** It compares a chat's
   content with each pin's `baseCommit`, while accepting compares it with the pin's `mergedCommit`.
   Where the two differ (a pin rooted at a merge commit, after an update from mainline or for a
@@ -336,9 +349,13 @@ What a view was opened for is fixed for its life and is on every record it makes
 An investigation therefore starts on a metadata view and moves to content deliberately, in a
 second `inspectWorkspace()` call with a reason of its own, and the log shows when it did.
 
-The Workshop never opens a view for content, and has no page for one workspace: content is read,
-a workspace's live grants listed (`describe().grants`), content access requested and a grant ended
-through the API and `cf-os api`:
+The classic Workshop never opens a view for content, and has no page for one workspace. Workshop
+Next's admin area has one, under People and workspaces: it holds a metadata view for the page,
+and opens a second view, for content, when an admin selects Read on a chat while a live grant
+lets admins read it and the level in force is Content. That view's calls are recorded as any
+content view's are. Content access is requested, and a grant the admins approved ended, from the
+same page. All of it can be done through the API and `cf-os api` too, where content is read, a
+workspace's live grants listed (`describe().grants`), content access requested and a grant ended:
 
 ```sh
 pnpm cf-os api get-admin-api inspect-workspace <workspaceId> "<reason>" \
@@ -1099,6 +1116,13 @@ log's own floor and the feedback reports' deletion. `getSettings()` reports `cho
 bounds, naming the variable; a choice stored before a bound tightened is kept but not enforced.
 `setAdminWorkspaceAccess()` refuses a value that is not a level, storing and recording nothing.
 
+`getSettings()` also says what the other variables hold, so that a client can show an admin the
+deployment's limits before one is met: who the admins are and who of them is a super admin
+(`admins`, `superAdmins`, the names as `ADMINS` and `SUPER_ADMINS` list them, each once, lowered
+as a sign-in is matched: `deploymentAdmins()`), and whether writes are on
+(`adminWorkspaceWrites`). They are read from the environment of the Worker that answers, as
+`superAdmin` is, and are for showing: every check is made again where it is enforced.
+
 `ADMIN_WORKSPACE_WRITES` has no choice under it, and no setter changes it.
 `adminWorkspaceWritesEnabled()` is the only code that reads the variable: `AdminApiImpl` asks it
 before a write reaches the workspace, and the workspace asks it again before the write runs. Each
@@ -1274,7 +1298,7 @@ place, and the rest (messages, an attachment's bytes, files) comes from
 | `listChangedPaths()` | The paths that differ between two stored commits | Nothing: it compares trees, never a file |
 | `listPendingChanges()` | Per workpiece, the pin's commits and the paths the chat added, modified and removed | The files: it folds the chat's content to compare it, and returns paths alone |
 | `listGatekeepers()` | Each connection's resource title and URL, vendor, creation spec, creator, bindings and hooks | Each hook's `description.description`, and a creation spec's `configuration`, which an agent wrote |
-| `listObservers()` | The collaborators holding an observer record, with their account choices | Nothing |
+| `listObservers()` | The collaborators holding an observer record, with their account choices and what refused their latest open | Nothing |
 | `listObserverRequirements()` | The connections a grant's recipient would have to pass | Nothing |
 | `listShareLinks()` | Each link's id, note, creator, role, gadget or gadgets, and whether it is its creator's default link | Nothing: the listing holds no key that redeems a link |
 | `listAutoApprovals()` | Each stored rule's connection, kind of action and who turned it on | Nothing |

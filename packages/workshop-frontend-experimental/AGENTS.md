@@ -1547,9 +1547,11 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   with (`overviewText.ts`' `attentionOf`, plain and tested: a deployment changed outside the
   deploy flow, content requests, reports nobody holds, a newer release); what admins did in the
   last week (the admins active are at least as many as the audit log ranks, which is ten); and
-  how the deployment is set up where its settings cannot change it (the release, how people
-  sign in, the most admins may see, where models come from). A backend older than the audit log
-  says nothing of how far admins may look (`auditSettingsOf`), and that line is left out.
+  how the deployment is set up where its settings cannot change it (the release, who its admins
+  and super admins are, how people sign in, the most admins may see, whether admins may change
+  a workspace, where models come from). A backend older than `AdminSettingsView.admins` says
+  less, and one older than the audit log says nothing of how far admins may look
+  (`auditSettingsOf`), so that line is left out.
 - Reports: the feedback reports users filed (`AdminReportSettings`), narrowed by status, priority
   and who holds them, or from a row by its reporter, workspace or holder, a page at a time; the
   filters last for the visit, kept by the page as the part is left by a report's ways out (it
@@ -1577,19 +1579,77 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   open, `?user=` or `?workspace=`, looked into (`directory/`: `inspectUser`, `inspectWorkspace`).
   An account's id is written in the address so that it comes back as the string it is
   (`asRouted`), as one may be named `true` or be all digits, and is taken whole.
-  Opening one asks why first, once a visit for each (the page keeps the reasons, and starts one
-  from the id of the report it was opened from, never the reporter's words, as a reason is kept
-  in the audit log for as long as its records are), as the reason is recorded with every call
-  made on the view. Each call on a view is a record in the audit log, so a tab reads only what it
-  shows, as it is shown. A workspace is opened for its metadata alone; where the deployment
-  allows content, an admin asks for it from the workspace's chats (`requestContentAccess`),
-  which is said as asking for a grant of the admins' own: only grants for the workspace are
-  listed, and one its owner gave for all their workspaces is not. A
-  grant the workspace lists is said to let admins read only while the level in force is Content:
-  below it a grant on record lets nobody. Across a reconnect the part keeps what was searched
-  for, what was found and the tab that is open (`useHeldAdmin`: the last capability stays in
-  hand, and nothing is asked of it until the next connection's takes its place), and reads what
-  shows again over the new connection.
+  Opening one asks why first, once a visit for each, and again for one opened from a feedback
+  report (`reasonKey`: the page keeps the reasons, and starts one from the id of the report it
+  was opened from, never the reporter's words, as a reason is kept in the audit log for as long
+  as its records are), as the reason is recorded with every call made on the view. A report's ways to its reporter's account and its workspace keep the report
+  in the address (`?report=` beside the target), so that another tab or a reload opens it for
+  the report too: `useOpenedFromReport` reads the report where the page has not got it, and it
+  counts only for what it is about. One the deployment says is gone is none; one that could not
+  be read says why, with the way to read it again or to go on without it, which is chosen before
+  the reason is asked for, as nothing behind that question can be reached, and takes the report
+  out of the address: the reason then given is for looking into it without the report, and no
+  grant the report is later found to hold is read under it. It is read again on
+  the Chats tab's Refresh though it is in hand, for a grant renewed since; a read again that
+  fails leaves the report as it was last read, beside why, and one the deployment has said is
+  gone as none. Each call on a view is a record in the audit log, so a tab
+  reads only what it shows, as it is shown. A workspace is opened for its metadata alone; where
+  the deployment allows content, an admin asks for it from the workspace's chats
+  (`requestContentAccess`), which is said as asking for a grant of the admins' own, as only
+  grants for the workspace are listed and one its owner gave for all their workspaces is not,
+  and which for a super admin is approved as it is made and is said so. A
+  grant is said to let admins read only while the level in force is Content: below it a grant on
+  record lets nobody, and no chat is offered to read. While a grant lets admins read it (one the
+  workspace lists, which is read under as any content view reads, or, with none listed, the
+  account-wide one given with the feedback report it was opened from, which the workspace cannot
+  list and is read under with `forFeedbackReport`; the report's copy of a grant for the
+  workspace alone is not gone by, as the workspace lists its own, and its copy of an
+  account-wide one only until a read under it is refused for want of a grant), a chat is read
+  from its line, on a view of its own opened for
+  content (`WorkspaceContent`), as a plain transcript (`chatTranscriptText.ts`, plain and
+  tested: what was written, with what else a message held counted and not shown), paged back
+  from where its context was compacted (`compacted.to`, which is how
+  `AdminWorkspaceView.getChat()` pages, never `nextBeforeSequence`); an earlier page belongs to
+  the read and the view it was asked after, so one that answers or fails after another chat is
+  being read changes nothing, and one that fails is asked for again from where it failed, with
+  what was read left up. The reader is under the list its chat was chosen from, so its heading
+  takes focus as a chat is read, and its Close gives focus back to that chat's Read. A content
+  view that ended is opened again, whatever ended it, and the chat being read is put away once
+  no grant lets admins read it, or once a read is refused because the deployment no longer lets
+  admins read content, when the settings are read again too. The transcript says an entry
+  of the action log by what its record says it was and whose (a read as made, an action as
+  asked for until it was applied), a turn someone stopped as stopped, and a command as its
+  sender typed it, leaving out what it was made into for the agent and the row the move to git
+  wrote into every chat (`conversionBoundary`), which is nobody's change; words a gadget wrote, as
+  the prompt that starts a run, are marked as a gadget's and not as the agent's. The chats are listed again
+  when asked (Refresh, which reads the description again too, for a grant given since, goes
+  by the report's grant again, and reads the deployment's settings again, for a level put back
+  to Content since: two more records in the audit log), which is how a turn that
+  started since shows, to be stopped. A grant the admins
+  approved is ended from the summary, whether or not one from the workspace's side outlasts it:
+  it is said as ending theirs, never as stopping every read, with how long another grant goes on
+  letting admins read where one is known and the deployment is at Content; what came of asking
+  for it is forgotten then, so that it can be asked for again. A request approved as it is made
+  has the description read again for the grant it gave. Who a
+  workspace is shared with says how each stands with its connections (`sharingStanding.ts`,
+  plain and tested, from `listObservers()`): refused when they last tried to open it, or a
+  gadget of it, which is named by its title (by its id once it is no longer listed), by which
+  connection and why, or admitted before, which is all that what was verified says: an open
+  given up on before anything was checked leaves no record either way. A connection is said to be since removed only once the
+  connections are read: until then it is named by its service and id. A read of the sharing
+  that the deployment refuses, as of a view that has run out, opens the view again, as
+  `ViewAnswer` does, and Sharing is read again when asked, for how someone stands once they
+  have tried again. Where the deployment lets
+  admins change a workspace (`AdminSettingsView.adminWorkspaceWrites`), an agent's turn is
+  stopped from its chat, one that waits on a decision as one that is at work, and the workspace
+  restarted from its summary (`ReasonedAction`, which asks why first, as each is recorded with a
+  reason), or from under what says the view ended where it cannot be looked into: a change
+  takes no view, and how far admins may look does not bound it. A restart ends the view a
+  moment after it is answered, with nothing to say so, so the view is said to have ended at
+  once (`useInspection`'s `end`), and another is opened when the admin asks. Across a reconnect the part keeps what was
+  searched for, what was found and the tab that is open (`useHeldAdmin`: the last capability
+  stays in hand, and nothing is asked of it until the next connection's takes its place), and
+  reads what shows again over the new connection.
 - Branding and notices: the site name, the logo (`SiteLogoPicker`, made a PNG by `siteLogo.ts`,
   ported and tested), the accent (`AccentColorMenu`; it is not applied to this app yet, which has
   its own theme), the banner and its colour, and the top-bar notice. This app shows none of the

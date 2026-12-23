@@ -110,7 +110,7 @@ const WORKSPACE_CALLS: Record<AdminWorkspaceMethod, WorkspaceCall> = {
   listPendingChanges: ['list', 'the pending changes of a chat in'],
   readPendingFile: ['read', 'a file of a chat’s pending changes in', 'content'],
   listGatekeepers: ['list', 'the connections of'],
-  listObservers: ['list', 'the accounts collaborators chose for the connections of'],
+  listObservers: ['list', 'how collaborators stand with the connections of'],
   listObserverRequirements: ['list', 'what sharing asks of a recipient in'],
   listShareLinks: ['list', 'the share links of'],
   listAutoApprovals: ['list', 'the auto-approval rules of'],

@@ -49,7 +49,8 @@ const targetSearch = (target: InspectTarget): AdminAreaSearch => ('user' in targ
 /**
  * One fake deployment for the whole area, made of the parts' own (each keeps what is changed in
  * it): the settings are read from each, so that a part shows what its own fake holds, at the
- * level that lets a workspace's content be asked for, as a super admin.
+ * level that lets a workspace's content be asked for and read, as a super admin, on a deployment
+ * that lets admins change a workspace.
  */
 const useAreaAdmin = () => {
   const formats = useFakeFormats(PREVIEW_FORMATS.filter(({ missing }) => !missing))
@@ -82,6 +83,7 @@ const useAreaAdmin = () => {
         gatewayModels: (await models.getSettings()).gatewayModels,
         adminWorkspaceAccess: { effective: 'content', chosen: 'content', max: 'content' },
         superAdmin: true,
+        adminWorkspaceWrites: true,
       }),
       listContentAccessRequests: async (query = {}) => [
         ...made.filter((request) => (!query.pending || waits(request)) && (!query.ids || query.ids.includes(request.id))),
@@ -106,6 +108,7 @@ export const AdminAreaPages = ({ search, onSearchChange, onClose, href }: AdminA
   const narrow = useNarrowScreen()
   const admin = useAreaAdmin()
   const { section, report, list, user, workspace, ...rest } = search
+  const fromReport = section === 'directory' ? report : undefined
   const auditFilter: AuditFilter = section === 'audit' ? { ...rest, ...(workspace !== undefined && { workspace }) } : {}
   const target: InspectTarget | undefined = section !== 'directory' ? undefined : user !== undefined ? { user } : workspace !== undefined ? { workspace } : undefined
 
@@ -115,13 +118,13 @@ export const AdminAreaPages = ({ search, onSearchChange, onClose, href }: AdminA
       onSectionChange={(next) => onSearchChange(next === undefined ? {} : { section: next })}
       sectionHref={(id) => href({ section: id })}
       audit={{ filter: auditFilter, onFilterChange: (filter) => onSearchChange({ section: 'audit', ...filter }, true) }}
-      report={report}
+      report={section === 'reports' ? report : undefined}
       onOpenReport={(next) => onSearchChange({ section: 'reports', ...(next !== undefined && { report: next }) })}
       reportHref={(id) => href({ section: 'reports', report: id })}
-      directory={{ list: list ?? 'people', target }}
+      directory={{ list: list ?? 'people', target, report: fromReport }}
       onDirectoryListChange={(next) => onSearchChange({ section: 'directory', ...(next === 'workspaces' && { list: next }) }, true)}
-      onInspect={(next) => onSearchChange(next ? targetSearch(next) : { section: 'directory', ...(workspace !== undefined && { list: 'workspaces' as const }) })}
-      inspectHref={(next) => href(targetSearch(next))}
+      onInspect={(next, from) => onSearchChange(next ? { ...targetSearch(next), ...(from !== undefined && { report: from }) } : { section: 'directory', ...(workspace !== undefined && { list: 'workspaces' as const }) })}
+      inspectHref={(next, from) => href({ ...targetSearch(next), ...(from !== undefined && { report: from }) })}
       onShowWorkspaceAudit={(id) => onSearchChange({ section: 'audit', workspace: id })}
       workspaceAuditHref={(id) => href({ section: 'audit', workspace: id })}
     />
