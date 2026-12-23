@@ -1970,12 +1970,19 @@ describe("sharing reads", () => {
     // view only now, which she opens as a snapshot that nothing verifies, and the other is still
     // hers to use: what refused her is given for the one an open of hers could still clear.
     let erin = "erin@example.test";
+    let used = ws.gadgetId, viewed = used + 1, taken = used + 2;
+    for (let [id, name] of [[viewed, "VIEWED"], [taken, "TAKEN"]] as const) {
+      storage.gadgets.put(
+          { ...storage.gadgets.get(used)!, id, bindingName: name, urlId: name.padEnd(22, "0") });
+    }
     let sharing = await ws.impl.getSharingManager();
     let compute = sharing.computeEffectiveAccess.bind(sharing);
     let computed = 0;
     sharing.computeEffectiveAccess = change => {
       computed++;
-      return new Map([...compute(change), [erin, { role: "use", gadgetIds: [5, 6], viewOnly: [6] }]]);
+      return new Map([
+        ...compute(change), [erin, { role: "use", gadgetIds: [used, viewed], viewOnly: [viewed] }],
+      ]);
     };
     ws.impl.getSharingManager = async () => sharing;
 
@@ -1990,14 +1997,26 @@ describe("sharing reads", () => {
       ] },
     });
     let erins = async () => (await view.listObservers()).find(({ profile }) => profile.id === erin);
-    storage.observers.put(refusedOf(5));
-    expect((await erins())?.lastRefusal?.gadgetId).toBe(5);
-    storage.observers.put(refusedOf(6));
+    storage.observers.put(refusedOf(used));
+    expect((await erins())?.lastRefusal?.gadgetId).toBe(used);
+    storage.observers.put(refusedOf(viewed));
     expect(await erins()).toStrictEqual({ profile: { type: "user", id: erin, name: erin }, accountChoices: [] });
     // Nor for a gadget that is no longer hers at all.
-    storage.observers.put(refusedOf(7));
+    storage.observers.put(refusedOf(taken));
     expect((await erins())?.lastRefusal).toBeUndefined();
     storage.observers.delete(erin);
+    // Carol builds, so any gadget is hers to open by its link, and one may refuse her too. What
+    // refused her stands while the gadget does: "build" holds every id, a deleted gadget's
+    // included, and no open of one would clear it.
+    let carols = storage.observers.get(carol.id)!;
+    let hers = async () =>
+        (await view.listObservers()).find(({ profile }) => profile.id === carol.id)?.lastRefusal;
+    storage.observers.put({ ...carols, lastRefusal: refusedOf(taken).lastRefusal });
+    expect((await hers())?.gadgetId).toBe(taken);
+    storage.gadgets.delete(taken);
+    expect(await hers()).toBeUndefined();
+    storage.gadgets.delete(viewed);
+    storage.observers.put(carols);
     // An ambient connection has a vendor, so a collaborator needs an account for it too. The
     // gadget reaches only the connection it binds. The vendor is spelled as the connection's
     // creationSpec spells it, where listObservers() and listGatekeepers() give it in lower case.

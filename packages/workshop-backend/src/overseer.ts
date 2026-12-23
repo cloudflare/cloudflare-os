@@ -1136,14 +1136,6 @@ function lookName(name: string | undefined): string | undefined {
   return name;
 }
 
-// Whether `access` lets its holder open the workspace itself (`gadgetId` undefined) or that gadget
-// live, which is what an observer is verified for: a gadget they may only view opens as a snapshot.
-function opensLive(access: CollaboratorAccess, gadgetId: number | undefined): boolean {
-  if (access.role === "build") return true;
-  return gadgetId !== undefined && access.gadgetIds.includes(gadgetId) &&
-      !access.viewOnly?.includes(gadgetId);
-}
-
 // `record` without what refused an earlier open of `grant` (see ObserverRecord.lastRefusal), which
 // no longer stands once an open of it is admitted. A refusal of another grant's open is kept, and
 // so is the record itself where it holds none to drop.
@@ -19080,8 +19072,9 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
   // order, as an object lists integer keys, and one outlives its connection, which then gives it
   // no vendor, as does a refusal's connection. A connection whose verifier the Workshop mints has
   // no account chosen, so its null entry is left out. What refused an open is left out once its
-  // holder can no longer open that live, as when the gadget is taken from them or made view-only:
-  // no open of theirs would clear it then, which one reading of who holds what answers for them
+  // holder can no longer open that live, as when the gadget is taken from them, made view-only
+  // or deleted: no open of theirs would clear it then. The workspace is theirs to open with
+  // "build", and a gadget as gadgetOpenMode() decides, by one reading of who holds what for them
   // all. The listing is read to its end before the connections are read.
   async listObservers(): Promise<AdminObserver[]> {
     return this.#call("listObservers", {}, async () => {
@@ -19090,8 +19083,10 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
       let accesses = sharing.computeEffectiveAccess();
       return [...storage.observers.list()].map((record): AdminObserver => {
         let access = sharing.getEffectiveAccess(record.profileId, accesses);
-        let refusal = access && record.lastRefusal &&
-            opensLive(access, record.lastRefusal.gadgetId) ? record.lastRefusal : undefined;
+        let gadgetId = record.lastRefusal?.gadgetId;
+        let opensLive = access && (gadgetId === undefined ? access.role === "build"
+            : this.#impl.isShareableGadget(gadgetId) && accessIncludesLiveGadget(access, gadgetId));
+        let refusal = opensLive ? record.lastRefusal : undefined;
         return {
           profile: sharing.getCreatorProfile(record.profileId) ??
               {type: "user", id: record.profileId, name: record.profileId},

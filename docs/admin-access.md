@@ -228,8 +228,8 @@ Three of these give less than their names promise:
   workspace, or the gadget the open was of, which the record names) is admitted. Only an open
   keeps or clears it: a turn of theirs that the workspace resumes is verified the same way, and
   leaves it as it is. `listObservers()` leaves it out once they can no longer open what was
-  refused live, as when that gadget is taken from them or made view-only, since nothing they open
-  would clear it then. It says why someone the workspace is shared with could not get in when
+  refused live, as when that gadget is taken from them, made view-only or deleted, since nothing
+  they open would clear it then. It says why someone the workspace is shared with could not get in when
   they last tried, and not that they would be refused now, since what a connection checks can
   change without the workspace hearing of it. An admitted open of another gadget they hold
   leaves it, as each grant is verified apart. A step is a name from a fixed list

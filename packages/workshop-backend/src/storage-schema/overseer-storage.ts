@@ -1322,8 +1322,8 @@ export type ObserverRecord = {
    * thing verified at once, the one that began last decides it. Only an open keeps or clears it:
    * a turn of theirs that is resumed is verified the same way, and leaves it as it is. An admin
    * is not told it once they can no longer open what was refused live, as when that gadget is
-   * taken from them or made view-only (AdminWorkspaceView.listObservers()). It says what that
-   * open found, not what the next will.
+   * taken from them, made view-only or deleted (AdminWorkspaceView.listObservers()). It says
+   * what that open found, not what the next will.
    */
   lastRefusal?: ObserverRefusal;
 };
