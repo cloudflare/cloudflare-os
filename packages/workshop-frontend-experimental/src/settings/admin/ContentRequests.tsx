@@ -13,6 +13,10 @@ const TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
 // The answer to one load of the requests, for the load it answered.
 type Answer = { loads: number } & ({ requests: AdminContentRequest[] } | { failed: string })
 
+// How long after an approval its grant is still looked for, and how often, in milliseconds.
+const CONFIRMING_FOR = 60_000
+const CONFIRMING_EVERY = 3_000
+
 export type ContentRequestsProps = {
   admin: AdminCapability
   /** Whether the level in force is Content, below which an approval is refused. */
@@ -61,6 +65,17 @@ export const ContentRequests = ({ admin, contentLevel, superAdmin, onOpenWorkspa
       current = false
     }
   }, [admin, loads])
+
+  // An approval whose grant the workspace has not confirmed settles within moments, one way or
+  // the other, so the requests are read again shortly while one approved in the last minute is so.
+  useEffect(() => {
+    if (!answer || !('requests' in answer)) return
+    const settling = answer.requests.some((request) =>
+      requestOutcome(request).confirming && request.resolvedAt !== undefined && Date.now() - request.resolvedAt.getTime() < CONFIRMING_FOR)
+    if (!settling) return
+    const again = setTimeout(() => setLoads((count) => count + 1), CONFIRMING_EVERY)
+    return () => clearTimeout(again)
+  }, [answer])
 
   // What is shown stays until the load that replaces it answers.
   const requests = answer && 'requests' in answer ? answer.requests : undefined
@@ -118,7 +133,7 @@ export const ContentRequests = ({ admin, contentLevel, superAdmin, onOpenWorkspa
         <SettingsCard>
           <ul aria-label="Requests decided in the last day" className="flex flex-col">
             {decided.map((request) => {
-              const { text, granted } = requestOutcome(request)
+              const { text, granted, confirming } = requestOutcome(request)
               return (
                 <li key={request.id} className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2 border-t border-kumo-line py-4 first:border-t-0">
                   <div className="flex min-w-0 flex-1 flex-col gap-1 leading-snug">
@@ -127,7 +142,7 @@ export const ContentRequests = ({ admin, contentLevel, superAdmin, onOpenWorkspa
                     </p>
                     <p className="text-sm wrap-anywhere text-kumo-subtle">{text}</p>
                   </div>
-                  <Tag className={granted ? 'border-kumo-success text-kumo-success' : undefined}>{granted ? 'Approved' : 'Not approved'}</Tag>
+                  <Tag className={granted ? 'border-kumo-success text-kumo-success' : undefined}>{granted ? 'Approved' : confirming ? 'Being confirmed' : 'Not approved'}</Tag>
                 </li>
               )
             })}

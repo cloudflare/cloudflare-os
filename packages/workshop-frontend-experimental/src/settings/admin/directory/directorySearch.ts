@@ -7,10 +7,12 @@
  */
 export type DirectorySearch = { list?: 'workspaces'; user?: string; workspace?: string; report?: string }
 
-// An id as an address may say it: a user's or a workspace's, never empty, and no longer than either is listed by.
+// An id as an address may say it: a user's or a workspace's, whole, and never empty. One that an
+// address did not quote, as an older link's may not, was read as the number, the truth value or
+// the null it looks like, and is the id that reads so.
 const idOf = (value: unknown) => {
-  const id = typeof value === 'string' ? value : typeof value === 'number' ? String(value) : ''
-  return id !== '' && id.length <= 1000 ? id : undefined
+  const id = typeof value === 'string' ? value : typeof value === 'number' || typeof value === 'boolean' || value === null ? String(value) : ''
+  return id !== '' ? id : undefined
 }
 
 /** What an address says of the people and workspaces, with whatever else it says left out. */

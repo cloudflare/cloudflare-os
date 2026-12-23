@@ -908,8 +908,10 @@ const AppFrame = () => {
           onOpenChange: (open) => setSidebarAt(open ? router.state.location.pathname : undefined),
           // On the pages the sidebar goes to. Those further in have their way up already, such as
           // a chat's workspace crumb, or an item's own back button.
-          // The settings' list of parts is one of them; a part has its way back to the list.
-          button: [homePage, workspacePage, unresolved, libraryPage, workspacesPage, connectionsPage, feedbackPage?.search.report === undefined ? feedbackPage : undefined, settingsPage?.search.section === undefined ? settingsPage : undefined, adminPage?.search.section === undefined ? adminPage : undefined].some((match) => match !== undefined),
+          // The settings' list of parts is one of them; a part has its way back to the list. The
+          // admin area's is another, and any of its parts for someone it is not shown to: what
+          // says so has no way back of its own.
+          button: [homePage, workspacePage, unresolved, libraryPage, workspacesPage, connectionsPage, feedbackPage?.search.report === undefined ? feedbackPage : undefined, settingsPage?.search.section === undefined ? settingsPage : undefined, adminPage?.search.section === undefined || admin === false ? adminPage : undefined].some((match) => match !== undefined),
         }}
         status={status}
         aside={ownPage ? undefined : asideElement}

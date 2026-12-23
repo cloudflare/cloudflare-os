@@ -20,6 +20,7 @@ import { adminNavState, useAdminSummary } from './AdminSummary'
 import { AdminUpdateSettings } from './AdminUpdateSettings'
 import { reasonKey, type InspectTarget } from './directory/inspectTarget'
 import { createReportDrafts } from './reports/reportDrafts'
+import type { ReportFilter } from './reports/reportFilter'
 import { useIsAdmin } from './useIsAdmin'
 
 export type AdminPaneProps = {
@@ -79,8 +80,10 @@ export const AdminPane = ({
   // Why each account or workspace was opened in this visit, by `reasonKey()`: asked once for
   // each, and again for one opened from a feedback report.
   const [reasons, setReasons] = useState<ReadonlyMap<string, string>>(new Map())
-  // The reports the Reports part starts on, when it is come to for those nobody holds.
-  const [reportsStart, setReportsStart] = useState<'unassigned'>()
+  // What the Reports part is narrowed to, kept here as the part is left by a report's ways out
+  // and come back to: the filters last for the visit. It is set from here when the part is come
+  // to for the reports nobody holds.
+  const [reportsFilter, setReportsFilter] = useState<ReportFilter>()
   // What is written and not sent in each report's thread, kept here as the Reports part is left
   // by a report's ways to an account, a workspace and the Audit log, and let go of with the page.
   const [reportDrafts] = useState(createReportDrafts)
@@ -102,7 +105,8 @@ export const AdminPane = ({
   }
 
   const open = (next: AdminSection, wants?: 'unassigned') => {
-    setReportsStart(next === 'reports' ? wants : undefined)
+    // Narrowed to the status they share where they share one, as the list holds closed reports too.
+    if (next === 'reports' && wants === 'unassigned') setReportsFilter({ unassigned: true, ...(summary.unassigned?.status && { status: summary.unassigned.status }) })
     onSectionChange(next)
   }
 
@@ -113,8 +117,8 @@ export const AdminPane = ({
         reportId={report}
         onOpenReport={onOpenReport}
         reportHref={reportHref}
-        // Narrowed to the status they share where they share one, as the list holds closed reports too.
-        initialFilter={reportsStart === 'unassigned' ? { unassigned: true, ...(summary.unassigned?.status && { status: summary.unassigned.status }) } : undefined}
+        initialFilter={reportsFilter}
+        onFilterChange={setReportsFilter}
         onShowWorkspaceAudit={onShowWorkspaceAudit}
         workspaceAuditHref={workspaceAuditHref}
         onInspect={(target, from) => {

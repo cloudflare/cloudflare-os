@@ -8,12 +8,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { AdminAuditStats, AdminSettingsView } from '@gadgets/workshop-shared/api'
 import { AdminCapabilityProvider, type AdminCapability } from './AdminContext'
 import { AdminOverview } from './AdminOverview'
-import { AdminSummaryPreview } from './AdminSummary'
+import { AdminSummaryPreview, AdminSummaryProvider } from './AdminSummary'
 
 vi.mock('@/feedbackReports/FeedbackReportsContext', async (original) => ({
   ...(await original<typeof import('@/feedbackReports/FeedbackReportsContext')>()),
   useFeedbackReportsShown: () => false,
 }))
+vi.mock('./updates/probeRouterTag', () => ({ probeRouterTag: async () => {} }))
 vi.mock('@/rpc/serverConfig', async (original) => ({
   ...(await original<typeof import('@/rpc/serverConfig')>()),
   useServerConfig: () => undefined,
@@ -74,3 +75,33 @@ it('says at least as many admins were active as the ranking holds once it is ful
   await show({}, statsOf(10))
   expect(container.textContent).toContain('10+admins active')
 })
+
+it('says what it could not check for something that waits, rather than go on checking, and checks again when asked', async () => {
+  let fails = true
+  const listContentAccessRequests = vi.fn<() => Promise<never[]>>(async () => {
+    if (fails) throw new Error('No such method.')
+    return []
+  })
+  const admin = {
+    getAdminAuditStats: async () => statsOf(2),
+    getSettings: async () => ({}) as AdminSettingsView,
+    getUpdateStatus: async () => null,
+    listContentAccessRequests,
+  } as unknown as AdminCapability
+  await act(async () => root.render(
+    <AdminCapabilityProvider admin={admin}>
+      <AdminSummaryProvider>
+        <AdminOverview onOpen={() => {}} />
+      </AdminSummaryProvider>
+    </AdminCapabilityProvider>,
+  ))
+  await vi.waitFor(() => expect(container.textContent).toContain('Couldn’t check requests to read content.'))
+  expect(container.textContent).not.toContain('Checking what needs you')
+  expect(container.textContent).not.toContain('Nothing needs you right now.')
+
+  fails = false
+  await act(async () => [...container.querySelectorAll('button')].find((button) => button.textContent === 'Try again')!.click())
+  await vi.waitFor(() => expect(container.textContent).toContain('Nothing needs you right now.'))
+  expect(listContentAccessRequests).toHaveBeenCalledTimes(2)
+})
+

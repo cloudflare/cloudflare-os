@@ -63,8 +63,10 @@ type ReportPartsProps = {
   onShowWorkspaceAudit?: (workspaceId: string) => void
   /** The Audit part's address narrowed to a workspace, so that it can be opened in another tab. */
   workspaceAuditHref?: (workspaceId: string) => string
-  /** What the list is narrowed to as it opens, such as to the reports nobody holds. */
+  /** What the list is narrowed to as it opens, such as to the reports nobody holds, or as it was left. */
   initialFilter?: ReportFilter
+  /** Told what the list is narrowed to as that changes, for whatever outlasts this part to open it so again. */
+  onFilterChange?: (filter: ReportFilter) => void
   /** Goes to look into a report's reporter or workspace, for that report. */
   onInspect?: (target: InspectTarget, report: AdminFeedbackReport) => void
   /** Where that is, for that report, so that it can be opened in another tab. */
@@ -73,11 +75,18 @@ type ReportPartsProps = {
   drafts?: ReportDrafts
 }
 
-const ReportParts = ({ admin, retention, reportId, onOpenReport, reportHref, initialFilter = {}, onShowWorkspaceAudit, workspaceAuditHref, onInspect, inspectHref, drafts }: ReportPartsProps) => {
+const ReportParts = ({ admin, retention, reportId, onOpenReport, reportHref, initialFilter = {}, onFilterChange, onShowWorkspaceAudit, workspaceAuditHref, onInspect, inspectHref, drafts }: ReportPartsProps) => {
   const notice = useConnectionNotice()
   const { refresh } = useAdminSummary()
   const [me, setMe] = useState<NamedUser>()
-  const [filter, setFilter] = useState<ReportFilter>(initialFilter)
+  const [filter, narrow] = useState<ReportFilter>(initialFilter)
+  // Each change is told as it is made, as the part is gone, with what it was narrowed to, when a
+  // report's way to an account or a workspace is taken.
+  const setFilter = (next: ReportFilter | ((current: ReportFilter) => ReportFilter)) => {
+    const narrowed = typeof next === 'function' ? next(filter) : next
+    narrow(narrowed)
+    onFilterChange?.(narrowed)
+  }
   const [listed, setListed] = useState<Listed>()
   // Each press of Refresh or Try again, and each read that moves a report across the filters, is one of these.
   const [reloads, setReloads] = useState(0)

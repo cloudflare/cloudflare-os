@@ -9,10 +9,17 @@ const request = (change: Partial<AdminContentRequest>): AdminContentRequest => (
 })
 
 describe('requestOutcome', () => {
-  it('says who approved, and that a grant was given', () => {
-    const { text, granted } = requestOutcome(request({ state: 'approved', resolvedBy: 'ada@example.com' }))
+  it('says who approved, and that a grant was given, once the workspace has given one', () => {
+    const { text, granted } = requestOutcome(request({ state: 'approved', resolvedBy: 'ada@example.com', grantId: 'grant-1' }))
     expect(text).toBe('Approved by ada@example.com.')
     expect(granted).toBe(true)
+  })
+
+  it('says an approval the workspace has not confirmed is being confirmed, not that a grant was given', () => {
+    // The approval is recorded before the workspace is asked for the grant, which it may refuse.
+    expect(requestOutcome(request({ state: 'approved', resolvedBy: 'ada@example.com' }))).toEqual({
+      text: 'Approved by ada@example.com. The workspace has not confirmed the grant yet.', granted: false, confirming: true,
+    })
   })
 
   it('tells a request its own requester denied from one another admin denied', () => {

@@ -184,6 +184,21 @@ it('shows a reply that fails to send to the composer that is open by then, with 
   drafts.clear()
 })
 
+it('opens narrowed as it was left, and tells what it is narrowed to as that changes, for the page to keep', async () => {
+  const { admin, listFeedbackReports } = fakeAdmin()
+  const narrowed = vi.fn<(filter: object) => void>()
+  await act(async () => root.render(
+    <AdminCapabilityProvider admin={admin}>
+      <AdminReportSettings reportId={undefined} onOpenReport={() => {}} initialFilter={{ unassigned: true }} onFilterChange={narrowed} />
+    </AdminCapabilityProvider>,
+  ))
+  // As it was left: the listing is asked for narrowed so.
+  await vi.waitFor(() => expect(listFeedbackReports).toHaveBeenLastCalledWith(expect.objectContaining({ unassigned: true })))
+  await vi.waitFor(() => expect(buttonNamed('Clear filters')).toBeDefined())
+  await act(async () => buttonNamed('Clear filters')!.click())
+  expect(narrowed).toHaveBeenLastCalledWith({})
+})
+
 it('keeps focus in the assignee control as Assign to me and Release take each other’s place', async () => {
   await act(async () => root.render(<Harness admin={fakeAdmin().admin} onAudit={() => {}} />))
   await vi.waitFor(() => expect(buttonNamed('The chart is blank')).toBeDefined())
