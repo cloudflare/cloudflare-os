@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Cancel01Icon, Copy01Icon, Tick02Icon } from '@/components/icons'
-import { Button } from '@gadgets/ui'
+import { Button, TextField } from '@gadgets/ui'
 
 export type CopyValueButtonProps = {
   /** What is shown, and put on the clipboard. */
@@ -51,7 +51,10 @@ export const CopyValueButton = ({ value, name, label }: CopyValueButtonProps) =>
       <Button icon={icon} aria-label={name} title={name} onClick={() => void copy()} className="max-w-full min-w-0">
         <span className="min-w-0 truncate">{text ?? label ?? value}</span>
       </Button>
-      {revealed && <span className="w-full font-mono text-xs text-kumo-subtle select-all wrap-anywhere">{value}</span>}
+      {/* A field, which the keyboard reaches and selects from as a pointer does. */}
+      {revealed && (
+        <TextField readOnly aria-label={`${name}: what could not be copied`} value={value} onValueChange={() => {}} onFocus={(event) => event.currentTarget.select()} className="font-mono" />
+      )}
     </>
   )
 }

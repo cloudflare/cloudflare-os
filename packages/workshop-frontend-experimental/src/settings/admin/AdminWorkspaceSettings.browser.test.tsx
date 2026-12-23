@@ -102,7 +102,7 @@ it('takes what was said of a batch away with its results, and writes out an addr
   // The clipboard refuses: the address the short label stands for is written out beside it.
   const refused = vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('denied'))
   await userEvent.click(page.getByRole('button', { name: 'Copy the handoff link for Standup notes' }))
-  await expect.element(page.getByText(`${window.location.origin}/workspace/${STANDUP.id}`)).toBeVisible()
+  await expect.element(page.getByRole('textbox', { name: 'Copy the handoff link for Standup notes: what could not be copied' })).toHaveValue(`${window.location.origin}/workspace/${STANDUP.id}`)
   refused.mockRestore()
 
   await userEvent.click(page.getByRole('button', { name: 'Select all' }))

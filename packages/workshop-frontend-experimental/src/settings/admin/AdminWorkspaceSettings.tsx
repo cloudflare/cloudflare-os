@@ -473,10 +473,11 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
         // the server goes on with a request it took, so the transfer may have gone through.
         came.push({ workspace, failed: true, owned: false, text: code === undefined ? LOST_REPLY : `Not transferred: ${messageOf(error)}` })
         // Only a refusal that is about this workspace leaves the rest worth asking for.
-        if (code !== ADMIN_GRANT_ERROR_CODES.requestPending && code !== ADMIN_GRANT_ERROR_CODES.alreadyOwner &&
+        if (code !== ADMIN_GRANT_ERROR_CODES.alreadyOwner &&
             code !== ADMIN_GRANT_ERROR_CODES.workspaceUnlisted && code !== ADMIN_ACCESS_ERROR_CODES.workspaceNotFound) {
-          // One that changed hands as the batch was asked for is reason to look at the rest again.
-          if (code === ADMIN_GRANT_ERROR_CODES.workspaceChanged) unattempted = OWNER_CHANGED
+          // One that changed hands, or that a request came to wait on, as the batch was asked for
+          // is reason to look at the rest again.
+          if (code === ADMIN_GRANT_ERROR_CODES.workspaceChanged || code === ADMIN_GRANT_ERROR_CODES.requestPending) unattempted = OWNER_CHANGED
           break
         }
       }

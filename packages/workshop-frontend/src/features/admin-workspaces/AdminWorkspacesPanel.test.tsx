@@ -682,6 +682,41 @@ describe('AdminWorkspacesPanel', () => {
     }
   })
 
+  it('writes a held workspace’s address out in a field where it could not be copied', async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>(async () => { throw new Error('denied') })
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+    try {
+      await render(fakeAdmin([LAUNCH], [transferRequest({
+        state: 'approved', transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true, completed: false },
+      })]))
+      expect(container.querySelector('input[aria-label="Link to Launch tracker"]')).toBeNull()
+      await click(button('Copy handoff link for Launch tracker'))
+
+      const field = container.querySelector<HTMLInputElement>('input[aria-label="Link to Launch tracker"]')
+      expect(field?.value).toBe(`${window.location.origin}/workspace/ws-launch`)
+      expect(field?.readOnly).toBe(true)
+      expect(addToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Couldn’t copy the link' }))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('asks for none after one of a batch is refused as having a request come to wait on it', async () => {
+    const admin = fakeAdmin([LAUNCH, STANDUP, workspace('ws-zebra', 'Zebra plan')])
+    admin.requestOwnershipTransfer
+      .mockResolvedValueOnce(transferRequest({
+        id: 'request-ws-launch', state: 'approved', transfer: { newOwner: 'bob@example.test', keepPreviousOwner: true, completed: true },
+      }))
+      .mockRejectedValueOnce(createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestPending))
+    await render(admin)
+    await click(checkbox('Select every workspace shown'))
+    await click(button('Transfer 3 selected'))
+    await ask('bob@example.test')
+
+    expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(2)
+    expect(card('Last transfer').textContent).toContain('Not attempted: what is waiting on these workspaces, or who owns them, changed')
+  })
+
   it('offers a transferred workspace again once it has left its new owner, though the owner filter hid that', async () => {
     const admin = fakeAdmin([LAUNCH])
     await render(admin)

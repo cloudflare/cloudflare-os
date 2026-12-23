@@ -259,6 +259,8 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
   // replaces, which is then to be read before anything is sent.
   const confirmed = useRef('')
   const [hint, setHint] = useState(false)
+  // The workspaces whose address could not be copied, by id: each shows it in a field from then on.
+  const [uncopied, setUncopied] = useState<ReadonlySet<string>>(new Set())
   // Why the open dialog's last submission sent nothing: what waits on its workspaces was found
   // `changed`, or who owns them now could not be read (`unchecked`).
   const [changed, setChanged] = useState<false | 'changed' | 'unchecked'>(false)
@@ -548,7 +550,10 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
   // `held` says a transfer is known to wait for its new owner, whom the link is then for.
   const copyLink = async ({ id, title }: AdminWorkspaceRecord, held: boolean) => {
     const link = `${window.location.origin}/workspace/${id}`
-    toasts.add(await copyToClipboard(link)
+    const copied = await copyToClipboard(link)
+    // A toast cuts an address short and cannot be selected from: it is written out in the row.
+    if (!copied) setUncopied((held) => new Set(held).add(id))
+    toasts.add(copied
       ? {
         title: `Copied the link to ${title || 'Untitled'}`,
         description: held
@@ -556,7 +561,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
           : 'The last transfer was not confirmed. Check that one is waiting for its new owner before sending it.',
         variant: 'success',
       }
-      : { title: 'Couldn’t copy the link', description: link, variant: 'error' })
+      : { title: 'Couldn’t copy the link', description: 'It is shown beside the workspace, to select and copy.', variant: 'error' })
   }
 
   // What waits on `of`, as `from` say: what the dialog tells the admin a transfer of them replaces.
@@ -722,10 +727,11 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
           text: code === undefined ? LOST_REPLY : `Not transferred: ${rpcFailureDescription(err) ?? 'it was refused.'}`,
         })
         // Only a refusal that is about this workspace leaves the rest worth asking for.
-        if (code !== ADMIN_GRANT_ERROR_CODES.requestPending && code !== ADMIN_GRANT_ERROR_CODES.alreadyOwner &&
+        if (code !== ADMIN_GRANT_ERROR_CODES.alreadyOwner &&
             code !== ADMIN_GRANT_ERROR_CODES.workspaceUnlisted && code !== ADMIN_ACCESS_ERROR_CODES.workspaceNotFound) {
-          // One that changed hands as the batch was asked for is reason to look at the rest again.
-          if (code === ADMIN_GRANT_ERROR_CODES.workspaceChanged) unattempted = OWNER_CHANGED
+          // One that changed hands, or that a request came to wait on, as the batch was asked for
+          // is reason to look at the rest again.
+          if (code === ADMIN_GRANT_ERROR_CODES.workspaceChanged || code === ADMIN_GRANT_ERROR_CODES.requestPending) unattempted = OWNER_CHANGED
           break
         }
       }
@@ -1049,6 +1055,16 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
                           >
                             {held ? 'Copy handoff link' : 'Copy workspace link'}
                           </Button>
+                        )}
+                        {(held ?? unconfirmed) && uncopied.has(workspace.id) && (
+                          <Input
+                            readOnly
+                            size="sm"
+                            className="mt-2 w-full font-mono"
+                            aria-label={`Link to ${title}`}
+                            value={`${window.location.origin}/workspace/${workspace.id}`}
+                            onFocus={(event) => event.currentTarget.select()}
+                          />
                         )}
                         {!unavailable && (
                           <Button
