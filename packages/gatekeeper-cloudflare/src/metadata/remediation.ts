@@ -1,10 +1,17 @@
-import { CF_OPERATIONS, CF_SLICES } from "./generated/cf-catalog";
+import { CF_OPERATIONS, CF_PLATFORM_OPERATIONS, CF_SLICES } from "./generated/cf-catalog";
 import type {
   RemediationActionKind,
   SliceMetadataSpec,
   SliceRemediationMetadata,
   UpstreamErrorKind,
 } from "@gadgets/gatekeeper-kit/policy";
+import {
+  buildOperationRouteMatchers,
+  buildRoutePathMatchers,
+  matchOperationRoute,
+  sanitizeOperationPath,
+  type CompiledOperationRouteMatcher,
+} from "@gadgets/gatekeeper-kit/policy-l1";
 import {
   buildSafeDashboardUrl as buildSafeUpstreamDashboardUrl,
   classifyUpstreamHttpError,
@@ -28,38 +35,31 @@ const CLOUDFLARE_RATE_LIMIT_CODES = new Set<number>([971]);
  * unmatched or misrouted endpoint rather than an auth failure or confirmed absence.
  */
 export const CLOUDFLARE_ROUTING_FAILURE_CODES: ReadonlySet<number> = new Set<number>([7000, 7003]);
+/**
+ * Documented Cloudflare permission-refusal codes that must never trigger OAuth token refresh.
+ */
+export const CLOUDFLARE_PERMISSION_REFUSAL_CODES: ReadonlySet<number> = new Set<number>([
+  9109, 10023,
+]);
+const CLOUDFLARE_BASE_PATH_PREFIX_RE = /^\/client\/v4(?=\/|$)/;
 const CLOUDFLARE_TELEMETRY_FORBIDDEN_ROUTES: ReadonlySet<string> = new Set<string>([
   "/accounts/{account_id}/workers/observability/telemetry/query",
   "/accounts/{account_id}/workers/observability/telemetry/keys",
   "/accounts/{account_id}/workers/observability/telemetry/values",
 ]);
-const EXTRA_CLOUDFLARE_API_ROUTE_TEMPLATES: readonly string[] = [
-  "/user",
-  "/user/tokens/verify",
-  "/accounts/{account_id}",
-];
+const EXTRA_CLOUDFLARE_API_ROUTE_TEMPLATES: readonly string[] = ["/user/tokens/verify"];
 const UNRECOGNIZED_CLOUDFLARE_API_PATH = "/<unrecognized-cloudflare-path>";
 
-const CLOUDFLARE_API_ROUTE_MATCHERS = (() => {
-  const templates = new Set<string>(EXTRA_CLOUDFLARE_API_ROUTE_TEMPLATES);
-  for (const op of Object.values(CF_OPERATIONS)) {
-    templates.add(op.path);
-  }
-  return [...templates]
-    .map((template) => {
-      const segments = template.split("/").filter(Boolean);
-      const literalCount = segments.filter(
-        (segment) => !(segment.startsWith("{") && segment.endsWith("}")),
-      ).length;
-      return { template, segments, literalCount };
-    })
-    .toSorted(
-      (a, b) =>
-        b.literalCount - a.literalCount ||
-        b.segments.length - a.segments.length ||
-        a.template.localeCompare(b.template),
-    );
-})();
+const CLOUDFLARE_API_ROUTE_MATCHERS = buildRoutePathMatchers([
+  ...EXTRA_CLOUDFLARE_API_ROUTE_TEMPLATES,
+  ...Object.values(CF_OPERATIONS).map((op) => op.path),
+  ...Object.values(CF_PLATFORM_OPERATIONS).map((op) => op.path),
+]);
+
+const CLOUDFLARE_ROUTE_MATCHERS = buildOperationRouteMatchers({
+  operations: CF_OPERATIONS,
+  platformOperations: CF_PLATFORM_OPERATIONS,
+});
 
 /**
  * Maps a resolved Cloudflare API path to its static OpenAPI route template
@@ -67,37 +67,10 @@ const CLOUDFLARE_API_ROUTE_MATCHERS = (() => {
  * segments (such as secret names or worker names) are never echoed back.
  */
 export function sanitizeCloudflareApiPathForError(rawPath: string): string {
-  let normalized = rawPath;
-  if (/^https?:\/\//i.test(normalized)) {
-    try {
-      normalized = new URL(normalized).pathname;
-    } catch {
-      return UNRECOGNIZED_CLOUDFLARE_API_PATH;
-    }
-  }
-  const stripped = (normalized.split(/[?#]/, 1)[0] ?? "")
-    .replace(/^\/client\/v4(?=\/|$)/, "")
-    .replace(/\/+$/, "");
-  const segments = stripped.split("/").filter(Boolean);
-  for (const matcher of CLOUDFLARE_API_ROUTE_MATCHERS) {
-    if (matcher.segments.length !== segments.length) continue;
-    let matched = true;
-    for (let i = 0; i < segments.length; i++) {
-      const expected = matcher.segments[i]!;
-      const actual = segments[i]!;
-      if (expected.startsWith("{") && expected.endsWith("}")) {
-        if (actual.length === 0) {
-          matched = false;
-          break;
-        }
-      } else if (expected !== actual) {
-        matched = false;
-        break;
-      }
-    }
-    if (matched) return matcher.template;
-  }
-  return UNRECOGNIZED_CLOUDFLARE_API_PATH;
+  return sanitizeOperationPath(CLOUDFLARE_API_ROUTE_MATCHERS, rawPath, {
+    stripBasePathPrefix: CLOUDFLARE_BASE_PATH_PREFIX_RE,
+    fallbackPath: UNRECOGNIZED_CLOUDFLARE_API_PATH,
+  });
 }
 
 const SAFE_READ_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
@@ -109,65 +82,17 @@ const CLOUDFLARE_OAUTH_SCOPE_LABELS: Readonly<Record<string, string>> = {
   "workers-observability.read": "Workers Observability Read (workers-observability.read)",
 };
 
-interface CloudflareRouteMatcher {
-  readonly method: string;
-  readonly path: string;
-  readonly slice: string;
-  readonly access: "read" | "write" | "dynamic";
-  readonly requiredOAuthScopes: readonly string[];
-  readonly segments: readonly string[];
-  readonly literalCount: number;
-}
-
-const CLOUDFLARE_ROUTE_MATCHERS: readonly CloudflareRouteMatcher[] = Object.values(CF_OPERATIONS)
-  .map((op) => {
-    const segments = op.path.split("/").filter((s) => s.length > 0);
-    const literalCount = segments.filter((s) => !(s.startsWith("{") && s.endsWith("}"))).length;
-    return {
-      method: op.httpMethod.toUpperCase(),
-      path: op.path,
-      slice: op.slice,
-      access: op.access,
-      requiredOAuthScopes: op.requiredOAuthScopes ?? [],
-      segments,
-      literalCount,
-    };
-  })
-  .toSorted((a, b) => b.literalCount - a.literalCount || b.segments.length - a.segments.length);
-
-function matchCloudflareOperationRoute(
+/**
+ * Matches a concrete HTTP method + path against the compiled Cloudflare
+ * operation and platform-client route table.
+ */
+export function matchCloudflareOperationRoute(
   method: string,
   path: string,
-): CloudflareRouteMatcher | undefined {
-  const upperMethod = method.toUpperCase();
-  let pathname = path.trim();
-  if (/^https?:\/\//i.test(pathname)) {
-    try {
-      pathname = new URL(pathname).pathname;
-    } catch {
-      return undefined;
-    }
-  }
-  pathname = pathname.split(/[?#]/, 1)[0] ?? "";
-  if (pathname.startsWith("/client/v4/")) {
-    pathname = pathname.slice("/client/v4".length);
-  }
-  const actualSegments = pathname.split("/").filter((s) => s.length > 0);
-  for (const matcher of CLOUDFLARE_ROUTE_MATCHERS) {
-    if (matcher.method !== upperMethod) continue;
-    if (matcher.segments.length !== actualSegments.length) continue;
-    let matched = true;
-    for (let i = 0; i < matcher.segments.length; i++) {
-      const expected = matcher.segments[i]!;
-      if (expected.startsWith("{") && expected.endsWith("}")) continue;
-      if (actualSegments[i] !== expected) {
-        matched = false;
-        break;
-      }
-    }
-    if (matched) return matcher;
-  }
-  return undefined;
+): CompiledOperationRouteMatcher | undefined {
+  return matchOperationRoute(CLOUDFLARE_ROUTE_MATCHERS, method, path, {
+    stripBasePathPrefix: CLOUDFLARE_BASE_PATH_PREFIX_RE,
+  });
 }
 
 export type RemediationKind = UpstreamErrorKind;
@@ -363,6 +288,8 @@ export function classifyCloudflareUpstreamError(
     status: input.status,
     body: input.body,
     mayHaveMutated,
+    explicitEnvelopeFailure: isStructuredCloudflareErrorEnvelope(input.body),
+
     retryAfterHeader: input.retryAfterHeader,
     rateLimitResetHeader: input.rateLimitResetHeader,
     ...(input.slice ? { slice: input.slice } : {}),
@@ -565,7 +492,11 @@ export function classifyCloudflareUpstreamError(
     },
   });
 
-  if (classified.kind === "missing_permission" && matchedRoute && matchedRoute.requiredOAuthScopes.length > 0) {
+  if (
+    classified.kind === "missing_permission" &&
+    matchedRoute?.requiredOAuthScopes &&
+    matchedRoute.requiredOAuthScopes.length > 0
+  ) {
     const scopeLabels = matchedRoute.requiredOAuthScopes.map(
       (scope) => CLOUDFLARE_OAUTH_SCOPE_LABELS[scope] ?? scope,
     );

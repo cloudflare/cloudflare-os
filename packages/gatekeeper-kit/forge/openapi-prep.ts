@@ -318,3 +318,162 @@ export function injectGatekeeperExtensions(
 
   return { ...prepared, paths: clonedPaths };
 }
+
+/** Derived OpenAPI client allowlist entry produced from `policy.config.ts` + OpenAPI. */
+export interface DerivedOpenApiClientOperation {
+  readonly operationId: string;
+  readonly method: string;
+  readonly path: string;
+  readonly hidden?: true;
+}
+
+const PLATFORM_CLIENT_READ_METHODS = new Set(["get"]);
+
+function parseOperationKey(
+  rawKey: string,
+  context: string,
+): { readonly method: string; readonly verb: string; readonly path: string; readonly normalizedKey: string } {
+  const spaceIdx = rawKey.indexOf(" ");
+  if (spaceIdx <= 0) {
+    throw new Error(`Invalid ${context} key "${rawKey}"; expected "METHOD /path".`);
+  }
+  const verb = rawKey.slice(0, spaceIdx).toLowerCase();
+  const path = rawKey.slice(spaceIdx + 1);
+  if (!HTTP_VERBS.has(verb) || !path.startsWith("/")) {
+    throw new Error(`Invalid ${context} key "${rawKey}"; expected "METHOD /path".`);
+  }
+  const method = verb.toUpperCase();
+  return { method, verb, path, normalizedKey: `${method} ${path}` };
+}
+
+function isRawOpenApiOperationHidden(rawOp: Record<string, unknown>): boolean {
+  if (rawOp["x-forge-hidden"] === true) return true;
+  const aliases = rawOp["x-forge-aliases"];
+  if (!Array.isArray(aliases)) return false;
+  const named = aliases.filter(
+    (alias): alias is Record<string, unknown> =>
+      isPlainRecord(alias) &&
+      alias["x-forge-skip"] !== true &&
+      ((typeof alias["operationId"] === "string" && alias["operationId"].length > 0) ||
+        (typeof alias["x-forge-method-name"] === "string" && alias["x-forge-method-name"].length > 0)),
+  );
+  if (named.length > 0) {
+    return named.every((alias) => alias["x-forge-hidden"] === true);
+  }
+  return false;
+}
+
+/**
+ * Validates `overlay.platformClientOperations` against the OpenAPI document:
+ * every entry must be a read-only GET method, non-duplicate, disjoint from
+ * `overlay.operations`, present with an `operationId`, non-hidden, and within
+ * `allowedFernAudiences`.
+ */
+export function validatePlatformClientOperations(
+  openApiDoc: RawOpenApiDocument,
+  overlay: GatekeeperOverlayDocument,
+  options?: Pick<CompileWithForgeOptions, "allowedFernAudiences">,
+): void {
+  const platformOps = overlay.platformClientOperations;
+  if (!platformOps) return;
+
+  const policyOpKeys = new Set<string>();
+  for (const rawKey of Object.keys(overlay.operations)) {
+    const spaceIdx = rawKey.indexOf(" ");
+    if (spaceIdx > 0) {
+      policyOpKeys.add(normalizeMethodKey(rawKey.slice(0, spaceIdx), rawKey.slice(spaceIdx + 1)));
+    }
+  }
+
+  const normalizedDoc = cloneWithInlinedPathItems(openApiDoc);
+  const seen = new Set<string>();
+  for (const entry of platformOps) {
+    const rawKey = typeof entry === "string" ? entry : entry.key;
+    const { verb, path, normalizedKey } = parseOperationKey(rawKey, "platformClientOperations");
+    if (!PLATFORM_CLIENT_READ_METHODS.has(verb)) {
+      throw new Error(
+        `platformClientOperations entry "${normalizedKey}" must be a read-only GET HTTP method; mutating endpoints require a full policy entry in operations.`,
+      );
+    }
+    if (seen.has(normalizedKey)) {
+      throw new Error(`Duplicate platformClientOperations entry "${normalizedKey}".`);
+    }
+    seen.add(normalizedKey);
+    if (policyOpKeys.has(normalizedKey)) {
+      throw new Error(
+        `platformClientOperations entry "${normalizedKey}" is already declared in operations; remove the duplicate.`,
+      );
+    }
+    const rawOpCandidate = normalizedDoc.paths?.[path]?.[verb];
+    if (!isPlainRecord(rawOpCandidate)) {
+      throw new Error(`platformClientOperations entry "${normalizedKey}" was not found in the OpenAPI document.`);
+    }
+    if (typeof rawOpCandidate["operationId"] !== "string" || rawOpCandidate["operationId"].length === 0) {
+      throw new Error(`platformClientOperations entry "${normalizedKey}" is missing an OpenAPI operationId.`);
+    }
+    if (isRawOpenApiOperationHidden(rawOpCandidate)) {
+      throw new Error(`platformClientOperations entry "${normalizedKey}" is marked x-forge-hidden.`);
+    }
+    assertGatekeeperAudience(
+      rawOpCandidate,
+      "platformClientOperations",
+      normalizedKey,
+      options?.allowedFernAudiences,
+    );
+  }
+}
+
+/**
+ * Derives the deterministic allowlist of JSON REST OpenAPI operations passed to
+ * `gatekeeper-openapi-schema` directly from `policy.config.ts`, eliminating any
+ * separate hand-maintained `openapi-operations.json` file.
+ */
+export function deriveOpenApiClientOperations(
+  openApiDoc: RawOpenApiDocument,
+  overlay: GatekeeperOverlayDocument,
+  options?: Pick<CompileWithForgeOptions, "allowedFernAudiences">,
+): readonly DerivedOpenApiClientOperation[] {
+  const normalizedDoc = cloneWithInlinedPathItems(openApiDoc);
+  validatePlatformClientOperations(normalizedDoc, overlay, options);
+  const entries: DerivedOpenApiClientOperation[] = [];
+  const seenOpIds = new Set<string>();
+
+  const appendEntry = (rawKey: string, context: string, allowHidden: boolean): void => {
+    const { method, verb, path, normalizedKey } = parseOperationKey(rawKey, context);
+    const rawOpCandidate = normalizedDoc.paths?.[path]?.[verb];
+    if (!isPlainRecord(rawOpCandidate)) {
+      throw new Error(`${context} entry "${normalizedKey}" was not found in the OpenAPI document.`);
+    }
+    const operationId = rawOpCandidate["operationId"];
+    if (typeof operationId !== "string" || operationId.length === 0) {
+      throw new Error(`${context} entry "${normalizedKey}" is missing an OpenAPI operationId.`);
+    }
+    if (seenOpIds.has(operationId)) {
+      throw new Error(`Duplicate OpenAPI operationId "${operationId}" while deriving OpenAPI client allowlist.`);
+    }
+    seenOpIds.add(operationId);
+    const hidden = isRawOpenApiOperationHidden(rawOpCandidate);
+    if (hidden && !allowHidden) {
+      throw new Error(`${context} entry "${normalizedKey}" is marked x-forge-hidden without quirks.allowHidden.`);
+    }
+    assertGatekeeperAudience(rawOpCandidate, context, normalizedKey, options?.allowedFernAudiences);
+    entries.push({
+      operationId,
+      method,
+      path,
+      ...(hidden ? { hidden: true as const } : {}),
+    });
+  };
+
+  for (const entry of overlay.platformClientOperations ?? []) {
+    const rawKey = typeof entry === "string" ? entry : entry.key;
+    appendEntry(rawKey, "platformClientOperations", false);
+  }
+  for (const [rawKey, ext] of Object.entries(overlay.operations)) {
+    const includeInClient = ext.openapiClient ?? true;
+    if (!includeInClient) continue;
+    appendEntry(rawKey, "operations", ext.quirks?.allowHidden === true);
+  }
+
+  return entries.toSorted((a, b) => a.operationId.localeCompare(b.operationId));
+}
