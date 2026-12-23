@@ -151,7 +151,11 @@ export const TransferDialog = ({ workspaces, heldFor, ineligible, hold, onRetry,
                   : `Everyone but ${from} keeps the access they were given.`}
               </li>
               {previousOwner === REMOVE && (
-                <li>Share links {from} made stop working, and so does every copy of anyone else’s link. Invitations not yet used have to be sent again.</li>
+                <li>
+                  Share links {from} made stop working, and so does every copy of anyone else’s link, so invitations sent with those have to be sent
+                  again. A link someone else made keeps its original address, which still lets in anyone it was sent to, {from} included, until that
+                  link is revoked.
+                </li>
               )}
               <li>
                 Connections people added keep running on the accounts that created them until replaced. Built-in ones are removed and set up again from

@@ -264,6 +264,9 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
   const focusResults = useRef(false)
   // The listing in force, which a page asked for under an earlier one must not be added to.
   const listing = useRef(0)
+  // The workspaces a later page of the listing in force has read, by id: each is listed as that
+  // page had it, not as asking for it by id found it before.
+  const laterRead = useRef(new Set<string>())
 
   // The directory has caught up with a transfer once it lists the workspace under an owner other
   // than the one it was taken from: the guard on its row goes for good, so that a later transfer
@@ -283,6 +286,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
     setRequestsReady(false)
     setListed(false)
     setLookedUp({})
+    laterRead.current = new Set()
     setLookupFailed(false)
     // A page still on its way belongs to the listing this one replaces, and is dropped, and so
     // is the cursor, which pages that listing: no more is offered until this one's first page.
@@ -300,7 +304,8 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
         for (const { id, owner } of asking ?? []) {
           if (page.workspaces.some((workspace) => workspace.id === id)) continue
           findWorkspace(admin, id, owner.id).then(
-            (found) => { if (!stale) setLookedUp((held) => ({ ...held, [id]: found ?? null })) },
+            // A page read since lists it as it is now, which this, asked for before, does not.
+            (found) => { if (!stale && !laterRead.current.has(id)) setLookedUp((held) => ({ ...held, [id]: found ?? null })) },
             (err: unknown) => {
               if (stale) return
               // Not the same as finding none: it is not known, and the dialog offers to try again.
@@ -447,6 +452,9 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
       // A search or a reload began meanwhile: this page belongs to the listing it replaced.
       if (listing.current !== current) return
       setWorkspaces((held) => [...held ?? [], ...page.workspaces])
+      // The page is newer than anything asked for by id before it, which it replaces.
+      for (const { id } of page.workspaces) laterRead.current.add(id)
+      setLookedUp((held) => Object.fromEntries(Object.entries(held).filter(([id]) => !laterRead.current.has(id))))
       retireMoved(page.workspaces)
       setNextCursor(page.nextCursor)
     } catch (err) {
@@ -584,9 +592,9 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
     // side's. One whose answer never came settles the matter only where it would have given
     // the workspace to the owner shown, who then may have it; where it was to someone else,
     // what came before it still says whether they had left.
-    const left = chosen.flatMap((workspace) => {
+    const leftAsOf = (from: AdminContentRequest[], of = chosen) => of.flatMap((workspace) => {
       const shown = workspace.owner.id
-      const known = latest
+      const known = from
         .filter((made) => made.workspaceId === workspace.id && made.transfer !== undefined &&
           (made.state === 'failed' || (made.state === 'approved' && made.transfer.completed !== undefined)))
         .toSorted((a, b) => decidedAt(b) - decidedAt(a))
@@ -599,6 +607,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
       }
       return []
     })
+    const left = leftAsOf(latest)
     const elsewhere = chosen.flatMap((workspace, index): [string, AdminWorkspaceRecord | null][] =>
       found[index]?.owner.id === workspace.owner.id ? [] : [[workspace.id, found[index] ?? null]])
     if (elsewhere.length > 0) {
@@ -630,8 +639,10 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
           return JSON.stringify([waiting?.id, held?.id, unconfirmed?.id])
         }
         try {
-          if (waitsOn(await admin.listContentAccessRequests()) !== waitsOn(latest)) {
-            unattempted = 'Not attempted: what is waiting on these workspaces changed while the others were asked for. Check them, then ask again.'
+          const now = await admin.listContentAccessRequests()
+          // A transfer carried out meanwhile, which waits on nothing, took it from the owner shown.
+          if (waitsOn(now) !== waitsOn(latest) || leftAsOf(now, [workspace]).length > 0) {
+            unattempted = 'Not attempted: what is waiting on these workspaces, or who owns them, changed while the others were asked for. Check them, then ask again.'
             break
           }
         } catch (err) {

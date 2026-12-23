@@ -170,7 +170,9 @@ export const TransferOwnershipDialog = ({ workspaces, heldFor, unconfirmed, onRe
               {previousOwner === 'remove' && (
                 <li>
                   Share links {from} made stop working, and so does every copy of anyone else&rsquo;s
-                  link. Invitations not yet used have to be sent again.
+                  link, so invitations sent with those have to be sent again. A link someone else
+                  made keeps its original address, which still lets in anyone it was sent to,{' '}
+                  {from} included, until that link is revoked.
                 </li>
               )}
               <li>

@@ -37,7 +37,8 @@ export const transferConsequences = (transfer: NonNullable<AdminContentRequest['
   'Admins’ access to its content follows its owner: the workspace’s own grant ends, the previous owner’s account-wide grant stops covering it and the new owner’s covers it, and a grant an approval gave stays until it runs out. ' +
   (transfer.keepPreviousOwner
     ? 'The previous owner stays as a collaborator who can edit, and may have to confirm their accounts when they next open it.'
-    : 'The previous owner loses access, and the share links they made and every copy of anyone’s link stop working.')
+    : 'The previous owner loses access, and the share links they made and every copy of anyone’s link stop working. ' +
+      'A link someone else made keeps its original address, which still lets in anyone it was sent to, the previous owner included, until that link is revoked.')
 
 /**
  * What an approved transfer came to, for whoever approved or requested it: the workspace changed

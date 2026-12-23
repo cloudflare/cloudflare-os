@@ -1289,7 +1289,28 @@ describe('AdminWorkspacesPanel', () => {
     })))
 
     expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(1)
-    expect(card('Last transfer').textContent).toContain('Not attempted: what is waiting on these workspaces changed')
+    expect(card('Last transfer').textContent).toContain('Not attempted: what is waiting on these workspaces, or who owns them, changed')
+  })
+
+  it('asks for none after the first once a later workspace changed hands while the first was asked for', async () => {
+    const admin = fakeAdmin([LAUNCH, STANDUP])
+    await render(admin)
+    await click(checkbox('Select every workspace shown'))
+    await click(button('Transfer 2 selected'))
+    let answer!: (request: AdminContentRequest) => void
+    admin.requestOwnershipTransfer.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    await ask('bob@example.test')
+    // Carried out elsewhere while the first is asked for: Standup notes is Erin's, with nothing waiting on it.
+    admin.listContentAccessRequests.mockResolvedValue([transferRequest({
+      id: 'request-elsewhere', workspaceId: STANDUP.id, state: 'approved', resolvedAt: new Date(),
+      transfer: { newOwner: 'erin@example.test', keepPreviousOwner: true, completed: true },
+    })])
+    await act(async () => answer(transferRequest({
+      id: 'request-ws-launch', state: 'approved', transfer: { newOwner: 'bob@example.test', keepPreviousOwner: true, completed: true },
+    })))
+
+    expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(1)
+    expect(card('Last transfer').textContent).toContain('Not attempted: what is waiting on these workspaces, or who owns them, changed')
   })
 
   it('keeps a workspace found under another owner in a search its id still answers', async () => {

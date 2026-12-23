@@ -104,6 +104,9 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
   const list = useRef<HTMLDivElement>(null)
   // The listing in force, which a page asked for under an earlier one must not be added to.
   const listing = useRef(0)
+  // The workspaces a later page of the listing in force has read, by id: each is listed as that
+  // page had it, not as asking for it by id found it before.
+  const laterRead = useRef(new Set<string>())
   // Set to the listing in force as something is done that takes a card away once the lists are
   // read again: the list takes the focus that card held, once a later listing has answered.
   const refocus = useRef<number>(undefined)
@@ -119,6 +122,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
     setRequestsReady(false)
     setListed(false)
     setLookedUp({})
+    laterRead.current = new Set()
     setLookupFailed(false)
     // A page still on its way belongs to the listing this one replaces, and is dropped, and so
     // is the cursor, which pages that listing: no more is offered until this one's first page.
@@ -139,7 +143,8 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
           if (page.workspaces.some((workspace) => workspace.id === id)) continue
           lookUp(id, owner.id).then(
             (found) => {
-              if (!stale) setLookedUp((held) => ({ ...held, [id]: found ?? null }))
+              // A page read since lists it as it is now, which this, asked for before, does not.
+              if (!stale && !laterRead.current.has(id)) setLookedUp((held) => ({ ...held, [id]: found ?? null }))
             },
             () => {
               // Not the same as finding none: it is not known, and the dialog offers to try again.
@@ -255,6 +260,9 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
       // A search or a reload began meanwhile: this page belongs to the listing it replaced.
       if (listing.current !== current) return
       setWorkspaces((held) => [...held ?? [], ...page.workspaces])
+      // The page is newer than anything asked for by id before it, which it replaces.
+      for (const { id } of page.workspaces) laterRead.current.add(id)
+      setLookedUp((held) => Object.fromEntries(Object.entries(held).filter(([id]) => !laterRead.current.has(id))))
       setOutcomes((held) => retireMoved(held, page.workspaces))
       setNextCursor(page.nextCursor)
     } catch (error) {
@@ -389,8 +397,10 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
           return JSON.stringify([waiting?.id, held?.id, unconfirmed?.id])
         }
         try {
-          if (waitsOn(await admin.listContentAccessRequests()) !== waitsOn(latest)) {
-            unattempted = 'Not attempted: what is waiting on these workspaces changed while the others were asked for. Check them, then ask again.'
+          const now = await admin.listContentAccessRequests()
+          // A transfer carried out meanwhile, which waits on nothing, took it from the owner shown.
+          if (waitsOn(now) !== waitsOn(latest) || Object.keys(completedElsewhere([workspace], now)).length > 0) {
+            unattempted = 'Not attempted: what is waiting on these workspaces, or who owns them, changed while the others were asked for. Check them, then ask again.'
             break
           }
         } catch {
