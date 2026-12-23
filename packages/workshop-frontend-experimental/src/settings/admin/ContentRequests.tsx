@@ -47,7 +47,7 @@ const Workspace = ({ request, onOpenWorkspace, workspaceHref }: Pick<ContentRequ
  */
 export const ContentRequests = ({ admin, contentLevel, superAdmin, onOpenWorkspace, workspaceHref }: ContentRequestsProps) => {
   const { user, reconnecting } = useApi()
-  const { reading } = useAdminSummary()
+  const { reading, refresh } = useAdminSummary()
   const [loads, setLoads] = useState(0)
   const [answer, setAnswer] = useState<Answer>()
   const [outcome, setOutcome] = useState<DecisionOutcome>()
@@ -100,10 +100,12 @@ export const ContentRequests = ({ admin, contentLevel, superAdmin, onOpenWorkspa
   const pending = requests?.filter(({ state }) => state === 'pending') ?? []
   const decided = requests?.filter(({ state }) => state !== 'pending') ?? []
 
-  // Read again, which tells the ways to the parts how many wait now.
   const decide = (said: DecisionOutcome) => {
     setOutcome(said)
     setLoads((count) => count + 1)
+    // The ways to the parts say how many wait, which the summary reads for itself: a decision
+    // can settle after this part was left, when nothing here is read again to tell it.
+    refresh()
   }
 
   return (
