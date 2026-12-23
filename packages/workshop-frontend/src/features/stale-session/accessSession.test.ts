@@ -1,3 +1,4 @@
+// @ts-expect-error node builtin without @types/node
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { VERSION_PATH } from '@gadgets/workshop-shared/api'

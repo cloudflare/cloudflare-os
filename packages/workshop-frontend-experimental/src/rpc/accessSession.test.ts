@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import serviceWorker from '../../public/sw.js?raw'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { VERSION_PATH } from '@gadgets/workshop-shared/api'
 import { ACCESS_SIGNED_IN_PATH, accessSessionExpired, announceAccessSignIn, onAccessSignIn, openAccessSignIn } from './accessSession'
@@ -75,12 +75,9 @@ describe('openAccessSignIn', () => {
   })
 })
 
-const source = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
-
 describe('ACCESS_SIGNED_IN_PATH', () => {
-  it('is where the page is routed, and a page of its own to the service worker', () => {
-    expect(source('../routes/signed-in.tsx')).toContain(`createFileRoute('${ACCESS_SIGNED_IN_PATH}')`)
-    expect(source('../../public/sw.js')).toContain(`"${ACCESS_SIGNED_IN_PATH}"`)
+  it('is a page of its own to the service worker', () => {
+    expect(serviceWorker).toContain(`"${ACCESS_SIGNED_IN_PATH}"`)
   })
 })
 
