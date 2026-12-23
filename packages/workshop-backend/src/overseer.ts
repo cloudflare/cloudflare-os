@@ -1792,7 +1792,7 @@ class OverseerImpl implements AgentHooks {
   // workspace. While the owner's account cannot be asked, the alarm asks again, less and less
   // often.
   async #noteRestore(): Promise<void> {
-    let unknown = !await this.#restoreSettled();
+    let unknown = !await this.restoreSettled();
     this.#restoreCheckDelay = unknown
         ? Math.min(this.#restoreCheckDelay * 2 || 30_000, 60 * 60_000) : 0;
     this.#restoreCheckRetryAt = unknown ? Date.now() + this.#restoreCheckDelay : 0;
@@ -1801,10 +1801,12 @@ class OverseerImpl implements AgentHooks {
 
   // Whether this instance knows that what a restore may have brought back has been put right
   // (see restoredSince()): the owner's account has answered it, or it started with no owner,
-  // as a workspace not yet set up does, which nothing was restored for. In memory only.
+  // as a workspace not yet set up does, which nothing was restored for. In memory only. Waited
+  // for before any turn reads its chat, before a call is delivered to an agent and before a
+  // Retry hands held calls over: until then the chat may hold calls that are yet to be held.
   #restoreKnown = false;
 
-  async #restoreSettled(): Promise<boolean> {
+  async restoreSettled(): Promise<boolean> {
     this.#restoreKnown ||= this.ownerId === undefined || await this.restoredSince() !== Infinity;
     return this.#restoreKnown;
   }
@@ -11807,6 +11809,22 @@ class OverseerImpl implements AgentHooks {
         if (!owns()) return;
         liveChat.cancelController.signal.throwIfAborted();
 
+        // Nor may it see what a restore brought back and nothing has yet put right: the calls
+        // a turn had not finished with at the instant restored are held by the first instance
+        // to learn of the restore (see restoreSettled()), whatever starts this turn. While
+        // the owner's account cannot say whether there was one, no turn runs.
+        if (!await this.restoreSettled()) {
+          turn.setErrorType("restore_unknown");
+          failure = {message: "The agent can't run yet: this workspace cannot tell whether it " +
+              "has been rolled back. Try again in a moment."};
+          turnLogger.warn("agent turn refused: the last rollback is not known", {
+            event: "agent.run.finished", outcome: "error",
+          });
+          return;
+        }
+        if (!owns()) return;
+        liveChat.cancelController.signal.throwIfAborted();
+
         // Turn-start materialization: live rows recorded before this turn (user edits, for turns
         // not started via sendChatMessage -- callbacks, resumes) become a durable "changes"
         // message attributed to their own authors, so the turn's appends never share a batch with
@@ -12047,21 +12065,21 @@ class OverseerImpl implements AgentHooks {
         {prefix: chatKeyPrefix(chatId), limit: 1})).length > 0;
   }
 
-  // The calls to the chat's agent nearest the end of its log that are held, or that are not:
-  // one batch of them, with nothing after it that shows the agent to have gone on without
-  // them, which is a prompt, a final answer or, for held calls, a call that was delivered.
-  // What follows the batch is then the turn that was handling it, if any, and the errors that
-  // ended it or stand for it. A steer is no prompt: it is read by the turn that is running.
-  // Held calls are passed over on the way to those that are not: they were put in the chat
-  // without ending the turn it waited in (see #drainPendingAgentCalls()). `through` leaves out
-  // what was written after that time.
+  // The calls to the chat's agent at the end of its log that are held, or that are not: each
+  // one back to what shows the agent to have gone on without them, which is a prompt, a final
+  // answer or, for held calls, a call that was delivered. What lies among and after them is
+  // then the turn that was handling them, if any, and the errors that ended it or stand for
+  // it. A steer is no prompt: it is read by the turn that is running. Calls of the other
+  // kind lie among them too: held ones are put in a chat without ending the turn it waits in
+  // (see #drainPendingAgentCalls()), under that turn's own. `through` leaves out what was
+  // written after that time.
   #lastAgentCalls(chatId: number, held: boolean, through = Infinity) {
     let calls: Extract<StoredChatMessage, {type: "agentCallback"}>[] = [];
     for (let msg of this.storage.chats.list({prefix: chatKeyPrefix(chatId), reverse: true})) {
       if (msg.timestamp.getTime() > through) continue;
       if (msg.type === "agentCallback" && !msg.held === !held) {
         calls.push(msg);
-      } else if (calls.length > 0 || (msg.type === "agentCallback" && held) || isTurnPrompt(msg) ||
+      } else if ((msg.type === "agentCallback" && held) || isTurnPrompt(msg) ||
                  (msg.type === "message" && msg.author.type === "agent" && !msg.toolCalls?.length)) {
         break;
       }
@@ -12170,7 +12188,7 @@ class OverseerImpl implements AgentHooks {
       // has put it right (see restoredSince()): the turn a call starts reads the whole chat,
       // and would be given the calls a turn was still handling at the instant restored.
       let restoredUpTo = await this.restoredUpTo(oldest.at);
-      if (restoredUpTo === undefined || !await this.#restoreSettled()) {
+      if (restoredUpTo === undefined || !await this.restoreSettled()) {
         throw new Error("The workspace cannot tell whether it has been rolled back.");
       }
       let madeSince = (call: {at?: number}) => !cameBack(call.at, restoredUpTo);
@@ -18693,6 +18711,12 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     using _starting = this.#startingTurn(chatId);
     let userMeta = await retryOnDoReset(
         () => this.#clientUser.getChatContext(modelId), this.impl.logger);
+    // The calls a Retry hands over are those held by then, which a restore yet to be put right
+    // has still to add to (see OverseerImpl.restoreSettled()).
+    if (!await this.impl.restoreSettled()) {
+      throw new Error("This workspace cannot tell whether it has been rolled back. Try again in " +
+          "a moment.");
+    }
 
     let meta = this.impl.assertChatNotActive(chatId);
     if (!userMeta.aiModel) {
@@ -18717,7 +18741,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
           "work in small incremental pieces."
         : undefined;
 
+    // Handing calls over can move the chat to an earlier checkpoint, which its metadata says.
     this.impl.releaseHeldAgentCalls(chatId);
+    meta = this.impl.storage.chatMeta.get(chatId)!;
     let result = this.impl.materializeChatChanges(chatId, meta);
     if (result) meta = result.meta;
 

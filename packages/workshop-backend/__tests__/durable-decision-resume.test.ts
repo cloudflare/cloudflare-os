@@ -163,6 +163,7 @@ function decisionClient(impl: Impl, profile = USER, overrides: object = {}) {
     resumeAgentAfterDecision: impl.resumeAgentAfterDecision.bind(impl),
     getChatTimestamp: impl.getChatTimestamp.bind(impl),
     assertChatNotActive: impl.assertChatNotActive.bind(impl),
+    restoreSettled: impl.restoreSettled.bind(impl),
     releaseHeldAgentCalls: impl.releaseHeldAgentCalls.bind(impl),
     materializeChatChanges: impl.materializeChatChanges.bind(impl),
     addChatMessages: impl.addChatMessages.bind(impl),
@@ -581,6 +582,66 @@ describe("decision handoff using the existing execution row", () => {
       expect(log.find(m => m.type === "agentCallback")).toMatchObject({methodName: "sendInvoice", held: true});
       expect(impl.storage.activeAgents.get(CHAT)).toBeUndefined();
     });
+  });
+
+  // A checkpoint made past a held call left it out: handing the call over drops it, and the
+  // chat's metadata must point at the one before, not at one that is gone.
+  it("a Retry that hands calls over leaves the chat on the checkpoint before them", async () => {
+    const s = await scenario(null);
+    await s.visit(async impl => {
+      impl.addChatMessages(CHAT, USER, [{type: "message", message: "Earlier"}]);
+      impl.addChatMessages(CHAT, MODEL.profile, [{type: "message", message: "Done."}]);
+      const sequence = impl.nextChatSequence(CHAT);
+      impl.storage.agentCallbackArgs.put({chatId: CHAT, sequence, args: []});
+      impl.storage.chats.put({chatId: CHAT, sequence, timestamp: impl.getChatTimestamp(),
+        author: USER, type: "agentCallback", methodName: "sendInvoice", argsSummary: "",
+        bindingName: "sendInvoice_ARGS", held: true});
+      impl.postAgentErrorMessage(CHAT, USER, "Held.", "workspace_restored");
+      for (const compactedTo of [sequence, sequence + 2]) {
+        impl.storage.chatCompactions.put({chatId: CHAT, compactedTo, summary: "Earlier work.",
+          chatBindings: [], nextChangeId: 0});
+      }
+      impl.storage.chatMeta.put({...impl.storage.chatMeta.get(CHAT)!, compactedTo: sequence + 2,
+        totalTokens: 9_000});
+
+      inference();
+      const bodies = modelRequestBodies();
+      using client = await decisionClient(impl);
+      await client.retryAgent(CHAT, MODEL.profile.id);
+      await impl.waitForAllAgentsToComplete();
+
+      expect(impl.storage.chatMeta.get(CHAT)?.compactedTo).toBe(sequence);
+      expect([...impl.storage.chatCompactions.list()].map(c => c.compactedTo)).toEqual([sequence]);
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toContain("sendInvoice_ARGS");
+    });
+  });
+
+  // The calls a turn had not finished with at the instant restored are held by the first
+  // instance to learn of the restore. Until one has, a turn would be given them, whatever
+  // starts it.
+  it("runs no turn while it cannot tell whether a restore brought the chat back", async () => {
+    const s = await scenario(null), requests = inference();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await s.visit(async impl => {
+      impl.addChatMessages(CHAT, USER, [{type: "message", message: "Do the work"}]);
+      // The next instance cannot reach its owner's account.
+      impl.storage.ownerId.put("unreachable");
+      await impl.ctx.storage.sync();
+    });
+    await reset(s.stub);
+    await s.visit(async impl => {
+      expect(await impl.restoreSettled()).toBe(false);
+      impl.storage.chatMeta.put({...impl.storage.chatMeta.get(CHAT)!, activeAgent: MODEL.profile});
+      impl.startAgent(CHAT, MODEL, USER, s.user.id.toString());
+      await impl.waitForAllAgentsToComplete();
+      expect([...impl.storage.chats.list()].at(-1)).toMatchObject({type: "error",
+        message: expect.stringContaining("cannot tell whether")});
+      using client = await decisionClient(impl);
+      await expect(client.retryAgent(CHAT, MODEL.profile.id)).rejects.toThrow(/cannot tell whether/);
+    });
+    expect(requests()).toBe(0);
   });
 
   // A Retry that was handed held calls is handling them, whatever started it: brought back

@@ -472,6 +472,20 @@ describe("durable agent calls", () => {
       expect(held(impl)).not.toContain("composeEmail");
     }));
 
+    // The older held calls lie under the turn's request, after the call that started it: a
+    // Retry that handed over only those would leave that call held for good behind them.
+    it("are all handed back by a Retry, with the older held calls put under the turn's request",
+        () => freshImpl(async impl => {
+      restored(impl, [call("composeEmail"), step, request, call("older", { held: true }),
+        { type: "error", message: "Held.", code: "workspace_restored" }]);
+      await impl.restoredSince();
+      expect(held(impl).toSorted()).toEqual(["composeEmail", "older"]);
+
+      impl.releaseHeldAgentCalls(CHAT_ID);
+
+      expect(held(impl)).toEqual([]);
+    }));
+
     // A checkpoint's summary and bindings were made of the log as it read then.
     it("drop the checkpoints made over them, and those made past them when they are handed over",
         () => freshImpl(async impl => {

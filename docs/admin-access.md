@@ -1074,8 +1074,9 @@ everything else since `to`.
   A call made since ends its wait sooner, as a refusal or a stop does, and starts a turn that
   reads the whole chat. So the calls are not left for the turn's own end to hold: the first
   instance after the restore holds, in every chat, the calls that had no answer at `to`
-  (`#holdRestoredCalls()`, in the write that keeps the restore), and no call is delivered
-  before the instance knows whether there was one. A checkpoint made over a call that is
+  (`#holdRestoredCalls()`, in the write that keeps the restore). Until the instance knows
+  whether there was one (`restoreSettled()`), no call is delivered, no turn runs, whatever
+  starts it, and no Retry hands calls over. A checkpoint made over a call that is
   held is dropped with it, and one made past it while it was held is dropped when it is
   handed over, since a checkpoint's summary and bindings are of the log as it read then.
   A turn that began since the instance started came back with no rollback, and the account is
@@ -1093,9 +1094,9 @@ everything else since `to`.
   a decision when one is put in its chat still waits, and goes on when the decision is made
   (`isDecisionBoundary()`). A call made since starts the agent as ever, for itself alone:
   where both wait, those made since are delivered first, under the model of whoever made
-  them, and the others are held once that turn ends. A Retry hands over the held calls
-  nearest the end of the log; once a prompt, a final answer or a delivered call follows
-  them, they stay held.
+  them, and the others are held once that turn ends. A Retry hands over every held call at
+  the end of the log, back to a prompt, a final answer or a delivered call; once one of
+  those follows them, they stay held.
 - **What the owner's account lists of the workspace** (its title, outputs, hooks, what needs
   attention, unpublished changes and last activity) keeps its newer value until that part next
   changes: the owner is sent the whole listing once, the first time they open the workspace, and
