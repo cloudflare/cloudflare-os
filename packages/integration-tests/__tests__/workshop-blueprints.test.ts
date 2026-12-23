@@ -28,10 +28,20 @@ let harness: Harness | undefined;
 const models = scriptedModelRouter();
 // Workers AI /run responses for the decision model test's account, served in order.
 const DECISION_ACCOUNT = "decision-account";
+const DECISION_IMAGES_ACCOUNT = "decision-images-account";
 const decisionResponses: Response[] = [];
-const decisionHandler: Handler = (url, method) =>
-  method === "POST" && url.pathname === `/client/v4/accounts/${DECISION_ACCOUNT}/ai/run`
-    ? decisionResponses.shift() ?? null : null;
+const decisionImageRequests: unknown[] = [];
+const decisionImageResponses: Response[] = [];
+const decisionHandler: Handler = async (url, method, _headers, request) => {
+  if (method === "POST" && url.pathname === `/client/v4/accounts/${DECISION_ACCOUNT}/ai/run`) {
+    return decisionResponses.shift() ?? null;
+  }
+  if (method === "POST" && url.pathname === `/client/v4/accounts/${DECISION_IMAGES_ACCOUNT}/ai/run`) {
+    decisionImageRequests.push(await request.json());
+    return decisionImageResponses.shift() ?? null;
+  }
+  return null;
+};
 const network = new NetworkInterceptor({ handlers: [models.handler, decisionHandler] });
 
 beforeAll(async () => {
@@ -114,6 +124,21 @@ const DECISION_SERVER =
     `import { DurableObject } from "cloudflare:workers";\n` +
     `export class Gadget extends DurableObject {\n` +
     `  async decide(request) { return await this.env.DECISION_MODEL.decide(request); }\n` +
+    `  async decideImages(state, questions) {\n` +
+    `    const png = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01]);\n` +
+    `    const webp = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x02]);\n` +
+    `    const padded = new Uint8Array(webp.length + 4);\n` +
+    `    padded.fill(0xAA);\n` +
+    `    padded.set(webp, 2);\n` +
+    `    return await this.env.DECISION_MODEL.decide({\n` +
+    `      state, questions, images: [png, padded.subarray(2, 2 + webp.length)],\n` +
+    `    });\n` +
+    `  }\n` +
+    `  async decideBadImage(questions) {\n` +
+    `    return await this.env.DECISION_MODEL.decide({\n` +
+    `      state: {}, questions, images: [new Uint8Array([0x47, 0x49, 0x46, 0x38])],\n` +
+    `    });\n` +
+    `  }\n` +
     `}\n`;
 
 const userPrompt = (content: string) =>
@@ -1139,5 +1164,62 @@ it.concurrent("a gadget's decision model binding answers its questions", async (
   const published = await waitFor("the published blueprint", () => publicApi.getBlueprint(blueprint.id));
   expect(published.metadata.bindings.DECISION_MODEL)
       .toMatchObject({ type: "aiModel", modelKind: "decision" });
+  await ws.deleteSelf();
+});
+
+it.concurrent("a gadget's Clef 2 decision model binding classifies images over RPC", async () => {
+  using publicApi = connect(requireHarness().url);
+  using api = await signUp(publicApi, username("decisionimages"));
+  const profile = { type: "agent" as const, id: "my-clef-2", name: "Clef 2" };
+  await api.addModel(profile, {
+    provider: "cloudflare", model: "@cf/cloudflare/clef-2",
+    accountId: DECISION_IMAGES_ACCOUNT, apiToken: "test-token",
+  });
+  using ws = await api.newWorkspace();
+  const workpieces = new WorkpieceRecorder();
+  using workpiecesStub = stubFor(workpieces);
+  using _subscription = await ws.subscribeToWorkpieces(workpiecesStub);
+  await workpieces.loaded;
+  using app = ws.createGadget("VisionTriage", undefined, "APP");
+  const gadgetId = await app.getId();
+  await commitText(ws, workpieces, gadgetId, await headOf(workpieces, gadgetId),
+      "server.js", undefined, DECISION_SERVER);
+  using decisionModel = await ws.newAiModelGatekeeper(profile.id);
+  await app.bind("DECISION_MODEL", await decisionModel.getId());
+  using facet = await app.connectToGadget() as RpcStub<{
+    decideImages(state: unknown, questions: unknown): unknown;
+    decideBadImage(questions: unknown): unknown;
+  }>;
+  const questions = {
+    damaged: {
+      type: "bool",
+      instructions: "Does the first image show damage?",
+      criteria: { true: "Shows damage", false: "Undamaged" },
+    },
+  };
+
+  decisionImageResponses.push(Response.json({
+    success: true,
+    result: { model: "clef-2", answers: { damaged: { type: "noul", noul: 0.75 } } },
+  }));
+  expect(await facet.decideImages({ orderId: 42 }, questions))
+      .toEqual({ damaged: { type: "bool", probability: 0.75 } });
+
+  const pngBase64 = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01]).toString("base64");
+  const webpBase64 = Buffer.from([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x02]).toString("base64");
+  expect(decisionImageRequests).toEqual([{
+    model: "@cf/cloudflare/clef-2",
+    input: {
+      state: { orderId: 42 },
+      questions: { damaged: { ...questions.damaged, type: "noul" } },
+      images: [
+        `data:image/png;base64,${pngBase64}`,
+        `data:image/webp;base64,${webpBase64}`,
+      ],
+    },
+  }]);
+
+  await expect(facet.decideBadImage(questions)).rejects.toThrow(/PNG, JPEG, or WebP/);
+  expect(decisionImageRequests).toHaveLength(1);
   await ws.deleteSelf();
 });

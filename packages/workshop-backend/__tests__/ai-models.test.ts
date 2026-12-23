@@ -14,7 +14,8 @@ import { DEFAULT_ADMIN_CONFIG, type AdminConfig } from "../src/storage-schema/ad
 import { zeroUsage } from "../src/ai-invoke.js";
 import {
   DecisionModelGatekeeper, gatewayBuiltInReasoning, gatewayReasoningLevels, getDecisionModel,
-  getModel, isRuntimeModel, LanguageModelGatekeeper, type ModelHandle,
+  getModel, isRuntimeModel, LanguageModelGatekeeper, MAX_DECISION_IMAGES_TOTAL_BYTES,
+  type ModelHandle,
 } from "../src/ai-models.js";
 
 // These tests exercise the real pi-ai stack: no module mocks. Routing decisions are asserted on
@@ -1065,6 +1066,72 @@ describe("gateway model reasoning levels", () => {
     // The 2.5 models take a token budget.
     expect(await googleThinking("gemini-2.5-flash")).toBeUndefined();
     expect(await googleThinking("gemini-2.5-flash", "off")).toEqual({ thinkingBudget: 0 });
+
+    // Versionless Gemini models rely on catalog compat.thinkingConfig rather than model-ID regexes.
+    expect(await googleThinking("gemini-helium", "low"))
+        .toEqual({ includeThoughts: true, thinkingLevel: "LOW" });
+    expect(await googleThinking("gemini-custom", "low", "gemini-helium"))
+        .toEqual({ includeThoughts: true, thinkingLevel: "LOW" });
+  });
+
+  it("preserves Google catalog compat flags (including tool call IDs) on gateway and direct routes",
+      async () => {
+    const messages: Message[] = [
+      { role: "user", content: "check weather", timestamp: 0 },
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "call-1", name: "weather", arguments: { city: "SF" } }],
+        api: "google-generative-ai",
+        provider: "google",
+        model: "gemini-helium",
+        usage: zeroUsage(),
+        stopReason: "toolUse",
+        timestamp: 1,
+      },
+      {
+        role: "toolResult",
+        toolCallId: "call-1",
+        toolName: "weather",
+        content: [{ type: "text", text: "sunny" }],
+        isError: false,
+        timestamp: 2,
+      },
+    ];
+    const routes = [
+      getModel(gatewayEnv, { provider: "google", model: "gemini-helium", apiToken: "" }, INITIATOR),
+      getModel(env({ CF_AI_GATEWAY: undefined }),
+          { provider: "google", model: "gemini-helium", apiToken: "direct-key" }, INITIATOR),
+    ];
+    for (const handle of routes) {
+      expect(handle.model.compat).toMatchObject({
+        thinkingConfig: "level",
+        requiresToolCallId: true,
+        supportsStrictMode: true,
+      });
+      let captured: unknown;
+      const stream = handle.stream(handle.model, { messages }, {
+        maxRetries: 0,
+        onPayload: (payload) => {
+          captured = payload;
+          throw new Error("captured");
+        },
+      });
+      expect((await stream.result()).errorMessage).toContain("captured");
+      const contents = typeof captured === "object" && captured !== null && "contents" in captured
+          ? captured.contents : undefined;
+      expect(contents).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          parts: expect.arrayContaining([
+            expect.objectContaining({ functionCall: expect.objectContaining({ id: "call-1" }) }),
+          ]),
+        }),
+        expect.objectContaining({
+          parts: expect.arrayContaining([
+            expect.objectContaining({ functionResponse: expect.objectContaining({ id: "call-1" }) }),
+          ]),
+        }),
+      ]));
+    }
   });
 
   it.each([
@@ -1154,6 +1221,7 @@ describe("gateway model reasoning levels", () => {
     ["google", "gemini-3.6-flash", ["minimal", "low", "medium", "high"]],
     ["cloudflare", "@cf/google/gemma-4-26b-a4b-it", OFF_TO_HIGH],
     ["cloudflare", "@cf/thinkingmachines/inkling-2-small", INKLING_LEVELS],
+    ["cloudflare", "@cf/deepseek-ai/deepseek-v4.1-flash-1214", ["off", "high", "max"]],
     ["cloudflare", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", ["off", "high", "max"]],
     ["cloudflare", "@cf/zai-org/glm-5.3", ["low", "high", "max"]],
     // Models pi does not know: one that is assumed to reason takes the levels every such model
@@ -1192,8 +1260,10 @@ describe("gateway model reasoning levels", () => {
     ["openai", "gpt-5.6-terra", "medium"],
     ["google", "gemini-4-neon", null],
     ["google", "gemini-3.6-flash", null],
+    ["cloudflare", "@cf/deepseek-ai/deepseek-v4.1-flash-1214", null],
     ["cloudflare", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", null],
     ["cloudflare", "@cf/zai-org/glm-5.3", null],
+    ["cloudflare", "@cf/cloudflare/clef-2", null],
     ["cloudflare", "@cf/cloudflare/clef", null],
     ["cloudflare", "@cf/cloudflare/clef-flash", null],
     ["cloudflare-auto-router", "cloudflare/auto", null],
@@ -2379,5 +2449,229 @@ describe("getDecisionModel routing", () => {
         errorMessage: expect.stringContaining("Capacity temporarily exceeded"),
       });
     });
+
+    it("forwards images through the binding and isolates overlapping concurrent calls", async () => {
+      const IMAGE_A = { type: "image" as const, data: "iVBORw0KAAA=", mimeType: "image/png" };
+      const IMAGE_B = { type: "image" as const, data: "/9j/4AAB", mimeType: "image/jpeg" };
+      const captured: { model: unknown; input: unknown }[] = [];
+      const secondEntered = Promise.withResolvers<void>();
+      let firstAttempts = 0;
+      const decide = getDecisionModel(bindingRunEnv(async (model, input) => {
+        captured.push({ model, input });
+        const state = typeof input === "object" && input !== null && "state" in input
+            ? input.state : undefined;
+        const id = typeof state === "object" && state !== null && "id" in state
+            ? state.id : undefined;
+        if (id === "first") {
+          firstAttempts++;
+          if (firstAttempts === 1) {
+            // Wait until the second call's onPayload + run() have executed, then force a retry so
+            // any shared bareInput capture would send the second call's payload on attempt 2.
+            await secondEntered.promise;
+            throw Object.assign(new Error("transient 500"), {
+              status: 500,
+              headers: new Headers({ "retry-after-ms": "1" }),
+            });
+          }
+          return {
+            model: "clef-2",
+            answers: { refund: { type: "noul", noul: 0.9 } },
+            usage: { input_tokens: 200, output_tokens: 0 },
+          };
+        }
+        secondEntered.resolve();
+        return {
+          model: "clef-2",
+          answers: { refund: { type: "noul", noul: 0.1 } },
+          usage: { input_tokens: 200, output_tokens: 0 },
+        };
+      }), { ...CLEF_CONFIG, model: "@cf/cloudflare/clef-2" }, GADGET_INITIATOR, METADATA_CONTEXT);
+
+      // Start both calls synchronously so their onPayload hooks overlap before either resolves.
+      const [firstResult, secondResult] = await Promise.all([
+        decide({ ...CONTEXT, state: { id: "first" }, images: [IMAGE_A] }),
+        decide({ ...CONTEXT, state: { id: "second" }, images: [IMAGE_B] }),
+      ]);
+
+      expect(firstAttempts).toBe(2);
+      expect(firstResult.answers).toEqual({ refund: { type: "bool", probability: 0.9 } });
+      expect(secondResult.answers).toEqual({ refund: { type: "bool", probability: 0.1 } });
+      const firstInput = {
+        ...WIRE_INPUT,
+        state: { id: "first" },
+        images: ["data:image/png;base64,iVBORw0KAAA="],
+      };
+      const secondInput = {
+        ...WIRE_INPUT,
+        state: { id: "second" },
+        images: ["data:image/jpeg;base64,/9j/4AAB"],
+      };
+      expect(captured).toEqual([
+        { model: "@cf/cloudflare/clef-2", input: firstInput },
+        { model: "@cf/cloudflare/clef-2", input: secondInput },
+        { model: "@cf/cloudflare/clef-2", input: firstInput },
+      ]);
+    });
+  });
+
+  it("forwards images through direct REST and HTTPS gateway without re-wrapping", async () => {
+    const IMAGE = { type: "image" as const, data: "iVBORw0KAAA=", mimeType: "image/png" };
+    const IMAGE_CONTEXT = { ...CONTEXT, images: [IMAGE] };
+    const EXPECTED_INPUT = { ...WIRE_INPUT, images: ["data:image/png;base64,iVBORw0KAAA="] };
+
+    const direct = getDecisionModel(
+        env({ CF_AI_GATEWAY: undefined }),
+        { ...CLEF_CONFIG, model: "@cf/cloudflare/clef-2" }, INITIATOR);
+    expect((await direct(IMAGE_CONTEXT)).answers).toEqual(ANSWERS);
+    expect(JSON.parse(capturedRequests[0].body)).toEqual({
+      model: "@cf/cloudflare/clef-2",
+      input: EXPECTED_INPUT,
+    });
+
+    capturedRequests.length = 0;
+    stubGatewayFetch(() => Response.json(CLEF_RESULT));
+    const https = getDecisionModel(
+        env(), { ...CLEF_CONFIG, model: "@cf/cloudflare/clef-2" }, GADGET_INITIATOR, METADATA_CONTEXT);
+    expect((await https(IMAGE_CONTEXT)).answers).toEqual(ANSWERS);
+    expect(capturedRequests[0].url).toBe("https://gateway.ai.cloudflare.com/v1/gateway-account-id/" +
+        "platform-gateway/workers-ai/run/@cf/cloudflare/clef-2");
+    expect(capturedRequests[0].headers.has("authorization")).toBe(false);
+    expect(JSON.parse(capturedRequests[0].body)).toEqual(EXPECTED_INPUT);
+  });
+});
+
+async function openDirectDecisionBinding(model: string) {
+  const gatekeeper =
+      Object.create(DecisionModelGatekeeper.prototype) as DecisionModelGatekeeper;
+  Object.assign(gatekeeper, {
+    env: env({ CF_AI_GATEWAY: undefined }),
+    ctx: { props: {
+      displayName: model,
+      config: {
+        provider: "cloudflare" as const,
+        model,
+        accountId: "user-account-id",
+        apiToken: "user-token",
+      },
+      initiator: GADGET_INITIATOR,
+    } },
+  });
+  return await gatekeeper.startSession(undefined as never);
+}
+
+describe("DecisionModelBinding.decide images", () => {
+  const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01]);
+  const JPEG_BYTES = new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0, 0x02]);
+  const WEBP_BYTES = new Uint8Array([
+    0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x03,
+  ]);
+  const QUESTIONS = {
+    containsChart: {
+      type: "bool" as const,
+      instructions: "Does the first image contain a chart?",
+      criteria: { true: "Shows a chart", false: "Does not show a chart" },
+    },
+  };
+  const CLEF_RESULT = {
+    model: "clef-2",
+    answers: { containsChart: { type: "noul", noul: 0.85 } },
+    usage: { input_tokens: 300, output_tokens: 0 },
+  };
+
+  beforeEach(() => {
+    capturedRequests.length = 0;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      capturedRequests.push({
+        url: request.url, headers: request.headers, body: await request.text(),
+      });
+      return Response.json({ success: true, result: CLEF_RESULT });
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("treats omitted and empty images identically as text-only", async () => {
+    const binding = await openDirectDecisionBinding("@cf/cloudflare/clef-2");
+    await binding.decide({ state: { title: "a" }, questions: QUESTIONS });
+    await binding.decide({ state: { title: "b" }, questions: QUESTIONS, images: [] });
+
+    expect(capturedRequests).toHaveLength(2);
+    expect(JSON.parse(capturedRequests[0].body).input.images).toBeUndefined();
+    expect(JSON.parse(capturedRequests[1].body).input.images).toBeUndefined();
+  });
+
+  it("sniffs PNG, JPEG, and WebP in order and encodes only the Uint8Array view", async () => {
+    const binding = await openDirectDecisionBinding("@cf/cloudflare/clef-2");
+    const padded = new Uint8Array(WEBP_BYTES.length + 4);
+    padded.fill(0xAA);
+    padded.set(WEBP_BYTES, 2);
+    const webpView = padded.subarray(2, 2 + WEBP_BYTES.length);
+
+    const answers = await binding.decide({
+      state: { note: "compare" },
+      questions: QUESTIONS,
+      images: [PNG_BYTES, JPEG_BYTES, webpView],
+    });
+
+    expect(answers).toEqual({ containsChart: { type: "bool", probability: 0.85 } });
+    expect(JSON.parse(capturedRequests[0].body).input).toEqual({
+      state: { note: "compare" },
+      questions: { containsChart: { ...QUESTIONS.containsChart, type: "noul" } },
+      images: [
+        `data:image/png;base64,${PNG_BYTES.toBase64()}`,
+        `data:image/jpeg;base64,${JPEG_BYTES.toBase64()}`,
+        `data:image/webp;base64,${WEBP_BYTES.toBase64()}`,
+      ],
+    });
+  });
+
+  it("rejects empty or unsupported images with their index before calling fetch", async () => {
+    const binding = await openDirectDecisionBinding("@cf/cloudflare/clef-2");
+    await expect(binding.decide({
+      state: {},
+      questions: QUESTIONS,
+      images: [PNG_BYTES, new Uint8Array(0)],
+    })).rejects.toThrow(/index 1.*empty/i);
+
+    await expect(binding.decide({
+      state: {},
+      questions: QUESTIONS,
+      images: [PNG_BYTES, new TextEncoder().encode("GIF89a")],
+    })).rejects.toThrow(/index 1.*PNG, JPEG, or WebP/i);
+
+    expect(capturedRequests).toHaveLength(0);
+  });
+
+  it("enforces the per-call decoded image byte budget before calling fetch", async () => {
+    const binding = await openDirectDecisionBinding("@cf/cloudflare/clef-2");
+    const halfPlusOne = new Uint8Array(MAX_DECISION_IMAGES_TOTAL_BYTES / 2 + 1);
+    halfPlusOne.set(PNG_BYTES);
+
+    await expect(binding.decide({
+      state: {},
+      questions: QUESTIONS,
+      images: [halfPlusOne, halfPlusOne],
+    })).rejects.toThrow(/8 MiB/);
+    expect(capturedRequests).toHaveLength(0);
+  });
+
+  it("enforces per-model image count limits from pi's catalog before calling fetch", async () => {
+    const fiveImages = [PNG_BYTES, PNG_BYTES, PNG_BYTES, PNG_BYTES, PNG_BYTES];
+    const clef1 = await openDirectDecisionBinding("@cf/cloudflare/clef");
+    await expect(clef1.decide({
+      state: {},
+      questions: QUESTIONS,
+      images: fiveImages,
+    })).rejects.toThrow(/at most 4.*got 5/);
+    expect(capturedRequests).toHaveLength(0);
+
+    const clef2 = await openDirectDecisionBinding("@cf/cloudflare/clef-2");
+    await clef2.decide({
+      state: {},
+      questions: QUESTIONS,
+      images: fiveImages,
+    });
+    expect(capturedRequests).toHaveLength(1);
+    expect(JSON.parse(capturedRequests[0].body).input.images).toHaveLength(5);
   });
 });

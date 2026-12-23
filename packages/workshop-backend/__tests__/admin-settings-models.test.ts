@@ -1096,7 +1096,7 @@ describe("AdminSettings gateway order", () => {
 });
 
 // The first of Workers AI's suggested models, which is the one a test of that provider asks.
-const DEEPSEEK_FLASH = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
+const DEEPSEEK_FLASH = "@cf/deepseek-ai/deepseek-v4.1-flash-1214";
 
 // One event of a Workers AI chat completion, as the gateway streams it.
 const chunk = (choice: object, rest: object = {}) => `data: ${JSON.stringify({

@@ -140,7 +140,7 @@ it("an admin's modes, added models and say over users' own decide which models r
   const offered = languageIds(before.models);
   expect(ids(await api.listModels())).toEqual(offered);
   expect(ids(await api.listModels("decision")))
-      .toEqual(["@cf/cloudflare/clef", "@cf/cloudflare/clef-flash"]);
+      .toEqual(["@cf/cloudflare/clef-2", "@cf/cloudflare/clef", "@cf/cloudflare/clef-flash"]);
 
   // A gadget's model binding, minted while its model is still enabled. Starting a session calls
   // no provider.
