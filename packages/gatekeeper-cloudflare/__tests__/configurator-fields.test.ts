@@ -196,7 +196,7 @@ function makeDeferred<T = { value: string; title: string }[]>(): Deferred<T> {
 
 describe("worker-script configurator loadOptions notice ordering", () => {
 
-  it("re-checks hasWorkerAdminAccess after ensureResources resolves false and treats rejection as cancellation (1396-P4-1)", async () => {
+  it("re-checks hasWorkerScriptAccess after ensureResources resolves false and treats rejection as cancellation (1396-P4-1)", async () => {
     const initialCheck = makeDeferred<boolean>();
     let checkCalls = 0;
     let grantedAfterPopup = true;
@@ -204,7 +204,7 @@ describe("worker-script configurator loadOptions notice ordering", () => {
       accountId: "",
       scriptName: "",
       notice: null,
-      adminAccess: "checking",
+      scriptAccess: "checking",
       grantError: null,
     };
     const setValues = (patch: Record<string, unknown>) => {
@@ -213,7 +213,7 @@ describe("worker-script configurator loadOptions notice ordering", () => {
     const ui = {
       listAccounts: async () => [],
       listWorkerScripts: async () => [],
-      hasWorkerAdminAccess: () => {
+      hasWorkerScriptAccess: () => {
         checkCalls += 1;
         if (checkCalls === 1) return initialCheck.promise;
         return Promise.resolve(grantedAfterPopup);
@@ -240,12 +240,12 @@ describe("worker-script configurator loadOptions notice ordering", () => {
       return undefined;
     };
 
-    // Trigger initial hasWorkerAdminAccess check (stays pending)
+    // Trigger initial hasWorkerScriptAccess check (stays pending)
     renderGrant(async () => false);
     expect(checkCalls).toBe(1);
 
     // Render missing state to obtain the grant button, then click grant while initialCheck is still pending
-    state = { ...state, adminAccess: "missing" };
+    state = { ...state, scriptAccess: "missing" };
     const ensureDeferred = makeDeferred<boolean>();
     const missingTree = renderGrant(() => ensureDeferred.promise);
     const grantAction = findAction(missingTree);
@@ -253,34 +253,34 @@ describe("worker-script configurator loadOptions notice ordering", () => {
 
     grantAction!.onClick();
     await Promise.resolve();
-    expect(state.adminAccess).toBe("waiting");
+    expect(state.scriptAccess).toBe("waiting");
     // Stale initial probe resolves false mid-grant: must NOT clobber "waiting", and no dead Retry button while waiting
     initialCheck.resolve(false);
     await Promise.resolve();
     await Promise.resolve();
-    expect(state.adminAccess).toBe("waiting");
+    expect(state.scriptAccess).toBe("waiting");
     expect(findAction(renderGrant(() => ensureDeferred.promise))).toBeUndefined();
 
     // Workshop resolves false after opening/completing the consent popup -> transitions to "verifying" (Retry enabled) then re-checks
-    state = { ...state, adminAccess: "verifying" };
+    state = { ...state, scriptAccess: "verifying" };
     expect(findAction(renderGrant(() => ensureDeferred.promise))?.label).toBe("Retry");
-    state = { ...state, adminAccess: "waiting" };
+    state = { ...state, scriptAccess: "waiting" };
     ensureDeferred.resolve(false);
     for (let i = 0; i < 6; i++) await Promise.resolve();
     expect(checkCalls).toBe(2);
-    expect(state.adminAccess).toBe("granted");
+    expect(state.scriptAccess).toBe("granted");
     expect(state.grantError).toBeNull();
 
     // Rejection from ensureResources (e.g. popup cancelled) sets missing + error immediately without polling
     grantedAfterPopup = false;
-    state = { ...state, adminAccess: "missing", grantError: null };
+    state = { ...state, scriptAccess: "missing", grantError: null };
     const cancelTree = renderGrant(() => Promise.reject(new Error("Consent popup closed")));
     const cancelAction = findAction(cancelTree);
     expect(cancelAction).toBeDefined();
     cancelAction!.onClick();
     for (let i = 0; i < 6; i++) await Promise.resolve();
     expect(checkCalls).toBe(2);
-    expect(state.adminAccess).toBe("missing");
+    expect(state.scriptAccess).toBe("missing");
     expect(state.grantError).toBe("Consent popup closed");
   });
 
@@ -404,6 +404,9 @@ describe("worker-script configurator loadOptions notice ordering", () => {
       {
         name: "creation configurator",
         configurator: workerCreationConfigurator,
+        accessField: "adminAccess" as const,
+        checkMethod: "hasWorkerAdminAccess" as const,
+        grantLabel: "Grant Workers Admin",
         initialState: {
           ...workerCreationConfigurator.initial,
           accountId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -413,11 +416,14 @@ describe("worker-script configurator loadOptions notice ordering", () => {
       {
         name: "script configurator",
         configurator: workerScriptConfigurator,
+        accessField: "scriptAccess" as const,
+        checkMethod: "hasWorkerScriptAccess" as const,
+        grantLabel: "Grant Workers Read",
         initialState: {
           ...workerScriptConfigurator.initial,
           accountId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           scriptName: "worker-a",
-          adminAccess: "missing" as const,
+          scriptAccess: "missing" as const,
         },
       },
     ];
@@ -443,7 +449,7 @@ describe("worker-script configurator loadOptions notice ordering", () => {
           ui: {
             listAccounts: async () => [],
             listWorkerScripts: async () => [],
-            hasWorkerAdminAccess: () => {
+            [entry.checkMethod]: () => {
               const d = checkDeferreds[checkCalls++];
               return d!.promise;
             },
@@ -452,10 +458,10 @@ describe("worker-script configurator loadOptions notice ordering", () => {
 
       // Start the first grant flow from "missing".
       const missingAction = findActionInNode(renderCurrent());
-      expect(missingAction?.label).toBe("Grant Workers Admin");
+      expect(missingAction?.label).toBe(entry.grantLabel);
       missingAction!.onClick();
       expect(ensureCalls).toBe(1);
-      expect(state.adminAccess).toBe("waiting");
+      expect(state[entry.accessField]).toBe("waiting");
 
       // While ensureResources() is still pending, no Retry button is rendered.
       expect(findActionInNode(renderCurrent())).toBeUndefined();
@@ -463,14 +469,14 @@ describe("worker-script configurator loadOptions notice ordering", () => {
       // Once ensureResources() settles, status enters "verifying" and Retry can start a new grant request.
       ensureDeferreds[0]!.resolve(false);
       for (let i = 0; i < 4; i++) await Promise.resolve();
-      expect(state.adminAccess).toBe("verifying");
+      expect(state[entry.accessField]).toBe("verifying");
       expect(checkCalls).toBe(1);
 
       const retryAction = findActionInNode(renderCurrent());
       expect(retryAction?.label).toBe("Retry");
       retryAction!.onClick();
       expect(ensureCalls).toBe(2);
-      expect(state.adminAccess).toBe("waiting");
+      expect(state[entry.accessField]).toBe("waiting");
       expect(findActionInNode(renderCurrent())).toBeUndefined();
 
       // Settle the retried grant and verify stale check #1 cannot clobber the granted state.
@@ -478,7 +484,7 @@ describe("worker-script configurator loadOptions notice ordering", () => {
       checkDeferreds[0]!.resolve(false);
       checkDeferreds[1]!.resolve(true);
       for (let i = 0; i < 6; i++) await Promise.resolve();
-      expect(state.adminAccess).toBe("granted");
+      expect(state[entry.accessField]).toBe("granted");
     }
   });
 });

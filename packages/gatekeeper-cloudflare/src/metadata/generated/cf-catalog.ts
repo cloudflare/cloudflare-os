@@ -16,8 +16,8 @@ export const FORGE_PROVENANCE: ForgeCatalogProvenance = {
   "openApiVersion": "4.0.0",
   "openApiUrl": "https://raw.githubusercontent.com/cloudflare/api-schemas/53f3f8467d4b2ee87fd90479a478735f4d287459/openapi.json",
   "openApiSha256": "016897ec570c50ceca9368032d581f16aa2284ecf43b0ea1bd6aa598ff3232cc",
-  "overlaySha256": "e84a523b7db1a923a933c8726a3caaa46d39dcb6e9047f6db08edce74b0c99eb",
-  "compilerSha256": "71ab4b4ce7eb559e07768546588eac0e5783911488dd3ef5920a2e3a33e4c641",
+  "overlaySha256": "0428715d7e5890261a581809585b5091548ebf5e23b0b02897d4bba151c2b77c",
+  "compilerSha256": "f1cb485f9dd69da3882a9af7272250fd31e9d3c6c3df0a3433d197ffa58dbcab",
   "totalForgeGroups": 1277,
   "totalForgeMethods": 3205,
   "totalHiddenMethods": 1,
@@ -775,6 +775,13 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
       },
       "invalidEvent": "cloudflare.api.invalid_collection_result",
       "invalidLogMessage": "Cloudflare API collection response returned non-array result"
+    },
+    "responseProjection": {
+      "omitFields": [
+        "result[].key_base64",
+        "result[].key_jwk",
+        "result[].text"
+      ]
     }
   },
   "GET /accounts/{account_id}/workers/scripts/{script_name}/settings": {
@@ -812,7 +819,15 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "methodName": "getSettings",
     "access": "read",
     "dataExposure": "content",
-    "actionTags": []
+    "actionTags": [],
+    "responseProjection": {
+      "omitFields": [
+        "result.bindings[].json",
+        "result.bindings[].key_base64",
+        "result.bindings[].key_jwk",
+        "result.bindings[].text"
+      ]
+    }
   },
   "GET /accounts/{account_id}/workers/scripts/{script_name}/subdomain": {
     "key": "GET /accounts/{account_id}/workers/scripts/{script_name}/subdomain",
@@ -940,7 +955,15 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "methodName": "getVersion",
     "access": "read",
     "dataExposure": "content",
-    "actionTags": []
+    "actionTags": [],
+    "responseProjection": {
+      "omitFields": [
+        "result.resources.bindings[].json",
+        "result.resources.bindings[].key_base64",
+        "result.resources.bindings[].key_jwk",
+        "result.resources.bindings[].text"
+      ]
+    }
   },
   "GET /accounts/{account_id}/workers/workers/{worker_id}": {
     "key": "GET /accounts/{account_id}/workers/workers/{worker_id}",
@@ -989,6 +1012,11 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
       },
       "invalidEvent": "cloudflare.api.invalid_worker_result",
       "invalidLogMessage": "Cloudflare Worker response missing valid Worker ID"
+    },
+    "responseProjection": {
+      "omitFields": [
+        "result.previews_base_config.env"
+      ]
     }
   },
   "GET /accounts/{account_id}/workers/workers/{worker_id}/versions": {
@@ -1036,6 +1064,16 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
       },
       "invalidEvent": "cloudflare.api.invalid_collection_result",
       "invalidLogMessage": "Cloudflare API collection response returned non-array result"
+    },
+    "responseProjection": {
+      "omitFields": [
+        "result[].assets.jwt",
+        "result[].bindings[].json",
+        "result[].bindings[].key_base64",
+        "result[].bindings[].key_jwk",
+        "result[].bindings[].text",
+        "result[].env"
+      ]
     }
   },
   "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}": {
@@ -1073,7 +1111,17 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "methodName": "getWorkerVersion",
     "access": "read",
     "dataExposure": "content",
-    "actionTags": []
+    "actionTags": [],
+    "responseProjection": {
+      "omitFields": [
+        "result.assets.jwt",
+        "result.bindings[].json",
+        "result.bindings[].key_base64",
+        "result.bindings[].key_jwk",
+        "result.bindings[].text",
+        "result.env"
+      ]
+    }
   },
   "POST /accounts/{account_id}/workers/observability/telemetry/keys": {
     "key": "POST /accounts/{account_id}/workers/observability/telemetry/keys",
@@ -1965,6 +2013,11 @@ export const CF_PLATFORM_OPERATIONS: Readonly<Record<string, CompiledPlatformCli
       },
       "invalidEvent": "cloudflare.api.invalid_collection_result",
       "invalidLogMessage": "Cloudflare API collection response returned non-array result"
+    },
+    "responseProjection": {
+      "omitFields": [
+        "result[].previews_base_config.env"
+      ]
     }
   },
   "GET /user": {

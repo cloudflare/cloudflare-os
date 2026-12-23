@@ -24,6 +24,7 @@ import {
 import type { SliceMetadataSpec } from "@gadgets/gatekeeper-kit/policy";
 import {
   allowsEmptyResponseBody,
+  applyResponseProjection,
   resolveOperationTimeoutMs,
   validateCompiledResponseResult,
 } from "@gadgets/gatekeeper-kit/policy-l1";
@@ -423,17 +424,31 @@ export class CloudflarePreDispatchRequestError extends Error {
  * provider response could not be inspected, callers must treat this failure as
  * indeterminate rather than a confirmed denial or 404 absence.
  */
+export type CloudflareResponseBodyFailureKind =
+  | "body_too_large"
+  | "timeout"
+  | "aborted"
+  | "body_read_error";
+
 export class CloudflareResponseBodyReadError extends Error {
   readonly status: number;
   readonly method: string;
   readonly path: string;
+  readonly failureKind: CloudflareResponseBodyFailureKind;
 
-  constructor(status: number, method: string, path: string, message: string) {
+  constructor(
+    status: number,
+    method: string,
+    path: string,
+    message: string,
+    failureKind: CloudflareResponseBodyFailureKind = "body_read_error",
+  ) {
     super(message);
     this.name = "CloudflareResponseBodyReadError";
     this.status = status;
     this.method = method;
     this.path = path;
+    this.failureKind = failureKind;
   }
 }
 
@@ -527,7 +542,7 @@ async function readCloudflareResponseBodyCappedInternal<T>(
     return await read();
   } catch (err) {
     await params.response.body?.cancel().catch(() => {});
-    const failureKind =
+    const failureKind: CloudflareResponseBodyFailureKind =
       err instanceof ResponseTooLargeError
         ? "body_too_large"
         : err instanceof Error && err.name === "TimeoutError"
@@ -548,6 +563,7 @@ async function readCloudflareResponseBodyCappedInternal<T>(
       params.method,
       params.safePath,
       `Cloudflare API response body read failed (${failureKind})`,
+      failureKind,
     );
   }
 }
@@ -1031,13 +1047,18 @@ export function createCloudflareClient(
           envelopeErrorMessage: "Cloudflare API envelope unsuccessful",
           missingResultMessage: "Cloudflare API envelope missing expected result",
         });
+        const matchedRoute = matchCloudflareOperationRoute(method, pathname);
+        const projectedData =
+          validated.kind === "no-body"
+            ? { success: true, errors: [], messages: [], result: null }
+            : applyResponseProjection(
+                validated.parsed,
+                matchedRoute?.responseProjection?.omitFields,
+              );
         // Return an empty body to the kit client so the body is read and validated once.
         validatedReply = {
           status: response.status,
-          data:
-            validated.kind === "no-body"
-              ? { success: true, errors: [], messages: [], result: null }
-              : validated.parsed,
+          data: projectedData,
         };
         return new Response(null, {
           status: response.status,

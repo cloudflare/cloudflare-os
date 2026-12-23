@@ -192,16 +192,8 @@ describe("observer checks with connected credentials", () => {
   });
 
 
-  it("rejects WORKER_ADMIN_GRANT in ensureResources when only Observability resources are supported", async () => {
+  it("rejects WORKER_ADMIN_GRANT in ensureResources while only read-only resources are supported", async () => {
     const account = env.USER_ACCOUNT.getByName("reject-worker-admin-grant");
-    await runInDurableObject(account, async (_account, { storage }) => {
-      storage.kv.put("refreshToken", "refresh-obs");
-      storage.kv.put("grantedScopes", [
-        ...BILLING_SCOPES,
-        "workers-observability.read",
-        "workers-scripts.metadata_read",
-      ]);
-    });
     const message = await hooks.ensureResourcesError(account.id.toString(), [WORKER_ADMIN_GRANT]);
     expect(message).toMatch(/Unknown resource type/);
   });

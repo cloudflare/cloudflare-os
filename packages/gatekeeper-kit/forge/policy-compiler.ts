@@ -38,6 +38,10 @@ import {
   validateOperationOAuthScopes, validateOperationResponseShape, validateSliceOAuthScopeTokens,
 } from "./policy-validators.ts";
 import {
+  collectResponseSensitivePaths,
+  validateResponseProjection,
+} from "./response-projection.ts";
+import {
   validateCatalogGrantPatterns,
   validateOperationBoundParams,
   validateSliceBoundParams,
@@ -158,7 +162,15 @@ export function compileWithForge(
     if (sp > 0) overlayOperations.set(normalizeMethodKey(rawKey.slice(0, sp), rawKey.slice(sp + 1)), { rawKey, ext });
   }
 
+  const platformOpKeys = new Set<string>();
+  for (const entry of overlay.platformClientOperations ?? []) {
+    const rawKey = typeof entry === "string" ? entry : entry.key;
+    const sp = rawKey.indexOf(" ");
+    if (sp > 0) platformOpKeys.add(normalizeMethodKey(rawKey.slice(0, sp), rawKey.slice(sp + 1)));
+  }
+
   const matchedMethodsByOpKey = new Map<string, Array<{ groupPath: string; method: Forge["groups"][number]["methods"][number] }>>();
+  const platformMethodsByOpKey = new Map<string, Forge["groups"][number]["methods"][number]>();
   for (const group of forge.groups) {
     const groupPath = group.path.map((segment) => segment.snake()).join(".");
     for (const method of group.methods) {
@@ -166,6 +178,9 @@ export function compileWithForge(
       if (method.hidden) totalHiddenMethods++;
       if (method.confirmation !== undefined) totalConfirmationMethods++;
       const opKey = normalizeMethodKey(method.httpMethod, method.path);
+      if (platformOpKeys.has(opKey) && !platformMethodsByOpKey.has(opKey)) {
+        platformMethodsByOpKey.set(opKey, method);
+      }
       if (!overlayOperations.has(opKey)) continue;
       const list = matchedMethodsByOpKey.get(opKey) ?? [];
       list.push({ groupPath, method });
@@ -232,6 +247,20 @@ export function compileWithForge(
     if (ext.responseShape) {
       validateOperationResponseShape(opKey, ext.responseShape, expectedResponseCodecs, ext.blobTransport);
     }
+    const responseSensitivePaths = collectResponseSensitivePaths(
+      method,
+      enriched,
+      opKey,
+      originalPrepared,
+    );
+    validateResponseProjection(
+      opKey,
+      ext.responseProjection,
+      ext.semantics,
+      responseSensitivePaths,
+      enriched,
+      originalPrepared,
+    );
 
     const actionTags: string[] = [];
     if (ext.semantics.access === "read" && effectiveConfirmation !== undefined) {
@@ -337,6 +366,9 @@ export function compileWithForge(
       ...(ext.blobTransport ? { blobTransport: ext.blobTransport } : {}),
       ...(ext.executionOutcome ? { executionOutcome: ext.executionOutcome } : {}),
       ...(ext.responseShape ? { responseShape: ext.responseShape } : {}),
+      ...(ext.responseProjection
+        ? { responseProjection: { omitFields: [...ext.responseProjection.omitFields].toSorted() } }
+        : {}),
       ...(ext.requiredOAuthScopes ? { requiredOAuthScopes: [...ext.requiredOAuthScopes] } : {}),
     };
 
@@ -379,14 +411,30 @@ export function compileWithForge(
       const path = rawKey.slice(spaceIdx + 1);
       const key = `${httpMethod} ${path}`;
       const responseShape = typeof entry === "string" ? undefined : entry.responseShape;
+      const responseProjection = typeof entry === "string" ? undefined : entry.responseProjection;
       if (responseShape !== undefined) {
         validateOperationResponseShape(key, responseShape);
       }
+      const platformSensitivePaths = collectResponseSensitivePaths(
+        platformMethodsByOpKey.get(key),
+        enriched,
+        key,
+        originalPrepared,
+      );
+      validateResponseProjection(
+        key,
+        responseProjection,
+        { access: "read", dataExposure: "metadata" },
+        platformSensitivePaths,
+        enriched,
+        originalPrepared,
+      );
       platformEntries.push({
         key,
         httpMethod,
         path,
         ...(responseShape ? { responseShape } : {}),
+        ...(responseProjection ? { responseProjection: { omitFields: [...responseProjection.omitFields] } } : {}),
       });
     }
     platformEntries.sort((a, b) => a.key.localeCompare(b.key));

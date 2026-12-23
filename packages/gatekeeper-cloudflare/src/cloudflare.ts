@@ -75,12 +75,15 @@ import {
 } from "./oauth";
 import { fetchIdentity, type CloudflareIdentity } from "./cloudflare-api";
 import {
+  ALL_CLOUDFLARE_RESOURCES,
   ACCOUNT_OBSERVABILITY_RESOURCE,
   WORKER_OBSERVABILITY_RESOURCE,
-  OBSERVABILITY_RESOURCES,
+  WORKER_SCRIPT_RESOURCE,
+  WORKER_READ_ONLY_SLICE,
   OBSERVABILITY_SCOPE,
+  WORKERS_METADATA_READ_SCOPE,
   grantedCloudflarePatternsWithPrivateGrants,
-  grantedObservabilityResourcePatterns,
+  grantedCloudflareResourcePatterns,
   hasAccountTelemetryProbeScopes,
   requiredOAuthScopesForResources,
   accountObservabilityUrl,
@@ -91,18 +94,36 @@ import {
 } from "./resources.js";
 import { CloudflareObservabilityApi, deniesAccess } from "./observability-api.js";
 import { CloudflareObservabilityApiError } from "./observability-parse.js";
+import { createCloudflareClient, scopeTo } from "./cloudflare-client.js";
+import {
+  parseCloudflareProbeTarget,
+  probeCloudflareSubresourceAccess,
+  type ParsedCloudflareProbeTarget,
+} from "./observer-probe.js";
 import { CloudflareObservabilitySessionImpl } from "./observability-session.js";
 import {
   CloudflareAccountConfiguratorUI,
+  CloudflarePlatformConfiguratorUI,
   CloudflareWorkerConfiguratorUI,
 } from "./cloudflare-configurators.js";
 
 import ACCOUNT_CONFIGURATOR_HTML from "./generated/cloudflare-account-configurator-ui.txt";
 import WORKER_CONFIGURATOR_HTML from "./generated/cloudflare-worker-configurator-ui.txt";
+import WORKER_SCRIPT_CONFIGURATOR_HTML from "./generated/cloudflare-worker-script-configurator-ui.txt";
 import { VENDOR_ID } from "./vendor.js";
 import type { CloudflareObservabilitySession } from "./types.js";
 import TYPES_CODE from "./types.txt";
+import WORKER_SCRIPT_TYPES_CODE from "./worker-script-types.txt";
 import { obsContext } from "./observability.js";
+import type { CloudflareVerifierApi } from "./observer-verifier.js";
+export type { CloudflareVerifierApi } from "./observer-verifier.js";
+export {
+  CloudflareWorkerScriptGatekeeper,
+  type CloudflareWorkerScriptGatekeeperProps,
+} from "./gatekeepers/worker-script-gatekeeper.js";
+
+const ALL_TYPES_CODE = [TYPES_CODE, WORKER_SCRIPT_TYPES_CODE].join("\n\n");
+
 const logger = obsContext.createLogger({
   component: "gatekeeper.cloudflare",
   vendorId: VENDOR_ID,
@@ -114,9 +135,6 @@ const LEGACY_GRANT_DESCRIPTION_SYNC_VERSION = 1;
 const GRANT_DESCRIPTION_SYNC_VERSION_KEY = "grantDescriptionSyncVersion";
 const GRANT_DESCRIPTION_SYNC_REQUIRED_KEY = "grantDescriptionSyncRequired";
 
-function advertisedGrantedResourcePatterns(scopes: readonly string[]): string[] {
-  return grantedObservabilityResourcePatterns([...scopes]);
-}
 
 type NonceExtra = {
   /**
@@ -433,11 +451,11 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
       url: "https://cloudflare.com",
       logo: { url: CLOUDFLARE_LOGO_URL },
       color: "#fbece0",
-      tagline: "Sign in, use AI Gateway, and inspect Workers Observability",
+      tagline: "Sign in, use AI Gateway, Workers Observability & Worker Scripts",
       description:
         "Sign in with your Cloudflare account and use your own Cloudflare AI Gateway credits for " +
         "usage beyond the free tier. You can also connect Workers Observability to inspect logs, " +
-        "invocations, traces, and aggregate metrics.",
+        "invocations, traces, and aggregate metrics, and Worker Scripts to inspect Cloudflare Workers.",
       providesAuth: true,
     };
   }
@@ -453,15 +471,15 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
     const userObjectId = this.ctx.exports.UserAccount.newUniqueId();
     const initiationNonce = generateNonce();
     const authOnly = options?.scopes === "auth";
-    const requestedPatterns = requestedResourceUrlPatterns(options, OBSERVABILITY_RESOURCES)?.map(
-      (pattern) => resourceTypeUrlPattern(OBSERVABILITY_RESOURCES, pattern),
+    const requestedPatterns = requestedResourceUrlPatterns(options, ALL_CLOUDFLARE_RESOURCES)?.map(
+      (pattern) => resourceTypeUrlPattern(ALL_CLOUDFLARE_RESOURCES, pattern),
     );
     const scopes = authOnly ? AUTH_SCOPES : persistentScopesForResources(requestedPatterns);
     // Omitting resource selectors means "all advertised resource types" (AGENTS.md), while
     // explicit `[]` preserves billing-only connections.
     const requiredPatterns = authOnly
       ? undefined
-      : (requestedPatterns ?? OBSERVABILITY_RESOURCES.map((resource) => resource.urlPattern));
+      : (requestedPatterns ?? ALL_CLOUDFLARE_RESOURCES.map((resource) => resource.urlPattern));
     await this.ctx.exports.UserAccount.get(userObjectId).setCallback(
       callback,
       initiationNonce,
@@ -473,11 +491,11 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
   }
 
   async getSupportedResources(): Promise<SupportedResource[]> {
-    return OBSERVABILITY_RESOURCES;
+    return ALL_CLOUDFLARE_RESOURCES;
   }
 
   async getTypeScriptTypes(): Promise<string> {
-    return TYPES_CODE;
+    return ALL_TYPES_CODE;
   }
 }
 
@@ -502,10 +520,14 @@ export class UserAccount extends DurableObject<Env> {
   readonly #access = new KvTtlCache(
     this.ctx.storage.kv,
     () =>
-      this.hasRefreshToken()
-        ? (this.ctx.storage.kv.get<string>("grantAuthority") ?? "legacy")
-        : undefined,
+      this.hasRefreshToken() ? (this.ctx.storage.kv.get<string>("grantAuthority") ?? "legacy") : undefined,
     { name: "accessV2" },
+  );
+  readonly #subresourceAccess = new KvTtlCache(
+    this.ctx.storage.kv,
+    () =>
+      this.hasRefreshToken() ? (this.ctx.storage.kv.get<string>("grantAuthority") ?? "legacy") : undefined,
+    { name: "subresourceAccess" },
   );
   #config(redirectUriOverride?: string) {
     const baseUrl = getBaseUrl(this.env);
@@ -875,10 +897,11 @@ export class UserAccount extends DurableObject<Env> {
         this.ctx.storage.kv.delete(GRANT_DESCRIPTION_SYNC_REQUIRED_KEY);
         this.ctx.storage.kv.delete("identity");
         this.ctx.storage.kv.delete("identityVerifiedAt");
-        this.#access.invalidateAll();
-        throw err;
-      }
-      if (this.ctx.storage.kv.get<boolean>("ephemeral")) {
+      this.#access.invalidateAll();
+      this.#subresourceAccess.invalidateAll();
+      throw err;
+    }
+    if (this.ctx.storage.kv.get<boolean>("ephemeral")) {
         this.ctx.storage.setAlarm(Date.now() + 2 * 60 * 1000);
       } else {
         this.ctx.storage.deleteAlarm();
@@ -965,6 +988,7 @@ export class UserAccount extends DurableObject<Env> {
     this.ctx.storage.kv.delete("credentialsExpiryPending");
     clearCredentialExpiryLatch(this.ctx.storage.kv);
     this.#access.invalidateAll();
+    this.#subresourceAccess.invalidateAll();
   }
 
   hasRefreshToken() {
@@ -1108,7 +1132,7 @@ export class UserAccount extends DurableObject<Env> {
       }
     }
 
-    const syncedPatterns = advertisedGrantedResourcePatterns(this.#getGrantedScopesSync());
+    const syncedPatterns = grantedCloudflareResourcePatterns(this.#getGrantedScopesSync());
     if (typeof callback.refreshDescription !== "function") return false;
     try {
       // Never call credentialsRestored() for a description-only sync: that clears
@@ -1130,7 +1154,7 @@ export class UserAccount extends DurableObject<Env> {
         GRANT_DESCRIPTION_SYNC_VERSION_KEY,
         LEGACY_GRANT_DESCRIPTION_SYNC_VERSION,
       );
-      const latestPatterns = advertisedGrantedResourcePatterns(this.#getGrantedScopesSync());
+      const latestPatterns = grantedCloudflareResourcePatterns(this.#getGrantedScopesSync());
       if (sameScopeSet(syncedPatterns, latestPatterns)) {
         this.ctx.storage.kv.delete(GRANT_DESCRIPTION_SYNC_REQUIRED_KEY);
       }
@@ -1294,6 +1318,117 @@ export class UserAccount extends DurableObject<Env> {
     throw new Error("Cloudflare credentials changed while checking telemetry access.");
   }
 
+  #holdsSubresourceGrant(target: ParsedCloudflareProbeTarget): boolean {
+    const scopes = this.#getGrantedScopesSync();
+    if (
+      target.kind === "worker" ||
+      target.kind === "worker-version" ||
+      target.kind === "worker-legacy-version"
+    ) {
+      return (
+        scopes.includes(WORKERS_METADATA_READ_SCOPE) ||
+        grantedCloudflareResourcePatterns(scopes).includes(WORKER_SCRIPT_RESOURCE.urlPattern)
+      );
+    }
+    return grantedCloudflareResourcePatterns(scopes).includes(WORKER_SCRIPT_RESOURCE.urlPattern);
+  }
+
+  /**
+   * Check Worker script subresource access (canonical `account/<accountId>/worker/<workerId>`,
+   * etc.), caching allowed answers for 15m and denials for 15s under the current grant's authority.
+   * Snapshots `#grantGeneration`, active token, and granted scopes before the batch and verifies
+   * all three afterwards (even on cache hits), restarting from index 0 on mid-batch drift up to
+   * a bounded retry cap before failing closed.
+   */
+  async checkSubresourceAccess(subresources: string[]): Promise<boolean[]> {
+    const MAX_BATCH_ATTEMPTS = 3;
+    for (let batchAttempt = 0; batchAttempt < MAX_BATCH_ATTEMPTS; batchAttempt++) {
+      const generation = this.#grantGeneration;
+      const initialToken = await this.#getAccessTokenSanitized({ forceRefresh: false });
+      if (this.#grantGeneration !== generation) {
+        continue;
+      }
+      const initialScopes = this.#getGrantedScopesSync();
+      if (!initialToken) {
+        if (this.#grantGeneration !== generation) {
+          continue;
+        }
+        return subresources.map(() => false);
+      }
+
+      const allowed: boolean[] = [];
+      let drifted = false;
+      for (const sub of subresources) {
+        const target = parseCloudflareProbeTarget(sub);
+        if (!target || !this.#holdsSubresourceGrant(target)) {
+          if (this.#grantGeneration !== generation) {
+            drifted = true;
+            break;
+          }
+          allowed.push(false);
+          continue;
+        }
+        const cached = await this.#subresourceAccess.cached(
+          sub,
+          (granted) =>
+            granted ? TELEMETRY_ACCESS_ALLOWED_TTL_MS : TELEMETRY_ACCESS_DENIED_TTL_MS,
+          () => this.#probeSubresourceAccess(sub, generation, target),
+        );
+        if (this.#grantGeneration !== generation) {
+          drifted = true;
+          break;
+        }
+        allowed.push(cached);
+      }
+      if (drifted) {
+        continue;
+      }
+
+      const postToken = await this.#getAccessTokenSanitized({ forceRefresh: false });
+      const postScopes = this.#getGrantedScopesSync();
+      if (
+        this.#grantGeneration !== generation ||
+        postToken !== initialToken ||
+        !sameScopeSet(initialScopes, postScopes)
+      ) {
+        continue;
+      }
+      return allowed;
+    }
+    throw new Error("Cloudflare credentials changed while checking subresource access.");
+  }
+
+  async #probeSubresourceAccess(
+    sub: string,
+    generation: number,
+    target: ParsedCloudflareProbeTarget,
+  ): Promise<boolean> {
+    const assertSameGrant = () => {
+      if (this.#grantGeneration !== generation) {
+        throw new Error(
+          "Cloudflare connection was reconnected while its access was being checked.",
+        );
+      }
+    };
+    assertSameGrant();
+    if (!this.#holdsSubresourceGrant(target)) {
+      return false;
+    }
+    const tokenGetter = (options?: AccessTokenOptions): Promise<string | null> => {
+      assertSameGrant();
+      return this.#getAccessTokenSanitized(options);
+    };
+    const allowed = await probeCloudflareSubresourceAccess(tokenGetter, sub, {
+      getGrantGeneration: () => this.#grantGeneration,
+      getGrantedScopes: () => this.#getGrantedScopesSync(),
+    });
+    assertSameGrant();
+    if (allowed && !this.#holdsSubresourceGrant(target)) {
+      return false;
+    }
+    return allowed;
+  }
+
   /**
    * Returns a usable access token (refreshing if needed), or null if the credentials are gone or
    * can no longer be refreshed (in which case the workshop is notified via credentialsExpired()).
@@ -1325,6 +1460,7 @@ export class UserAccount extends DurableObject<Env> {
       // transient refresh failure cannot leave a dead token unlocking stale cached allows.
       this.ctx.storage.kv.delete("accessToken");
       this.#access.invalidateAll();
+      this.#subresourceAccess.invalidateAll();
     }
     // Reads of one grant share a refresh, so a rotating refresh token is never redeemed twice.
     // A read after a reconnect starts its own rather than joining one whose result will be fenced out.
@@ -1401,6 +1537,7 @@ export class UserAccount extends DurableObject<Env> {
           this.ctx.storage.deleteAlarm();
         }
         this.#access.invalidateAll();
+        this.#subresourceAccess.invalidateAll();
         await this.#notifyCredentialsExpired();
         // A reconnect may have installed a fresh grant while credentialsExpired() was in flight.
         if (this.#grantGeneration !== generation) {
@@ -1427,8 +1564,9 @@ export class UserAccount extends DurableObject<Env> {
       this.ctx.storage.kv.put<string[]>("grantedScopes", refreshed.scopes);
       if (!sameScopeSet(previousScopes, refreshed.scopes)) {
         this.#access.invalidateAll();
-        const previousPatterns = advertisedGrantedResourcePatterns(previousScopes);
-        const refreshedPatterns = advertisedGrantedResourcePatterns(refreshed.scopes);
+        this.#subresourceAccess.invalidateAll();
+        const previousPatterns = grantedCloudflareResourcePatterns(previousScopes);
+        const refreshedPatterns = grantedCloudflareResourcePatterns(refreshed.scopes);
         if (!sameScopeSet(previousPatterns, refreshedPatterns)) {
           this.ctx.storage.kv.put<boolean>(GRANT_DESCRIPTION_SYNC_REQUIRED_KEY, true);
         }
@@ -1458,8 +1596,27 @@ export class UserAccount extends DurableObject<Env> {
     if (!token || !this.hasRefreshToken()) {
       return { token: null, grantedPatterns: [] };
     }
-    const grantedPatterns = grantedObservabilityResourcePatterns(this.#getGrantedScopesSync());
+    const grantedPatterns = grantedCloudflareResourcePatterns(this.#getGrantedScopesSync());
     return { token, grantedPatterns };
+  }
+
+  /**
+   * Acquires a live access token and checks the current Worker script grant right afterward, so
+   * scope narrowing during a refresh (including a 401 refresh) is enforced before an existing
+   * binding or mint-time lookup sends another Worker API request.
+   */
+  async getWorkerScriptAccessToken(
+    options?: AccessTokenOptions,
+  ): Promise<{ token: string | null; hasGrant: boolean }> {
+    const token = await this.getAccessToken(options);
+    if (!token || !this.hasRefreshToken()) {
+      return { token: null, hasGrant: false };
+    }
+    const grantedPatterns = grantedCloudflareResourcePatterns(this.#getGrantedScopesSync());
+    return {
+      token,
+      hasGrant: grantedPatterns.includes(WORKER_SCRIPT_RESOURCE.urlPattern),
+    };
   }
 
   async #getAccessTokenSanitized(options?: AccessTokenOptions): Promise<string | null> {
@@ -1490,6 +1647,7 @@ export class UserAccount extends DurableObject<Env> {
       this.#grantGeneration++;
       this.#refreshing = undefined;
       this.#access.invalidateAll();
+      this.#subresourceAccess.invalidateAll();
       this.ctx.storage.deleteAll();
     }
   }
@@ -1502,6 +1660,7 @@ export class UserAccount extends DurableObject<Env> {
     this.#grantGeneration++;
     this.#refreshing = undefined;
     this.#access.invalidateAll();
+    this.#subresourceAccess.invalidateAll();
     this.ctx.storage.deleteAlarm();
     this.ctx.storage.deleteAll();
     await this.#drainExpiryNotifications(inFlightExpiry);
@@ -1535,7 +1694,7 @@ export class GatekeeperUserImpl
     if (hadRefreshToken && !(await account.hasRefreshToken())) {
       throw new Error("Cloudflare account was revoked while describing.");
     }
-    const grantedResourceUrlPatterns = advertisedGrantedResourcePatterns(grantedScopes);
+    const grantedResourceUrlPatterns = grantedCloudflareResourcePatterns(grantedScopes);
     return {
       displayName: identity?.displayName,
       uniqueName: identity?.email,
@@ -1543,7 +1702,7 @@ export class GatekeeperUserImpl
       grantedResourceUrlPatterns,
       grantedResourceTypeIds: getGrantedResourceTypeIds(
         { grantedResourceUrlPatterns },
-        OBSERVABILITY_RESOURCES,
+        ALL_CLOUDFLARE_RESOURCES,
       ),
     };
   }
@@ -1560,7 +1719,7 @@ export class GatekeeperUserImpl
     return identity?.email ?? null;
   }
 
-  async #getLiveObservabilityGrantPatterns(): Promise<Set<string> | null> {
+  async #getLiveGrantedScopes(): Promise<string[] | null> {
     const account = this.#account();
     let token: string | null;
     try {
@@ -1571,11 +1730,19 @@ export class GatekeeperUserImpl
     if (!token) {
       return null;
     }
-    return new Set(grantedObservabilityResourcePatterns(await account.getGrantedScopes()));
+    return await account.getGrantedScopes();
+  }
+
+  async #getLiveGrantedResourcePatterns(): Promise<Set<string> | null> {
+    const scopes = await this.#getLiveGrantedScopes();
+    if (!scopes) {
+      return null;
+    }
+    return new Set(grantedCloudflareResourcePatterns(scopes));
   }
 
   async #holdsWorkerObservabilityGrant(): Promise<boolean> {
-    const grantedPatterns = await this.#getLiveObservabilityGrantPatterns();
+    const grantedPatterns = await this.#getLiveGrantedResourcePatterns();
     if (!grantedPatterns) {
       return false;
     }
@@ -1585,10 +1752,18 @@ export class GatekeeperUserImpl
     );
   }
 
+  async #holdsWorkerScriptGrant(): Promise<boolean> {
+    const grantedPatterns = await this.#getLiveGrantedResourcePatterns();
+    if (!grantedPatterns) {
+      return false;
+    }
+    return grantedPatterns.has(WORKER_SCRIPT_RESOURCE.urlPattern);
+  }
+
   async ensureResources(resourceUrlPatterns: string[]): Promise<{ url?: string }> {
     const account = this.#account();
     resourceUrlPatterns = resourceUrlPatterns.map((p) =>
-      resourceTypeUrlPattern(OBSERVABILITY_RESOURCES, p),
+      resourceTypeUrlPattern(ALL_CLOUDFLARE_RESOURCES, p),
     );
     if (resourceUrlPatterns.length === 0) return {};
     let existingScopes = await account.getGrantedScopes();
@@ -1629,7 +1804,7 @@ export class GatekeeperUserImpl
         .syncLegacyGrantDescription()
         .catch(() => {}),
     );
-    return OBSERVABILITY_RESOURCES;
+    return ALL_CLOUDFLARE_RESOURCES;
   }
 
   async getGatekeeperClassFor(url: string): Promise<{
@@ -1638,11 +1813,8 @@ export class GatekeeperUserImpl
   }> {
     const parsed = parseCloudflareResourceUrl(url);
     const userObjectId = this.ctx.props.userObjectId;
-    if (parsed.kind === "worker-script") {
-      throw new Error("Worker Script connections are not supported.");
-    }
     const account = this.#account();
-    const grantedPatterns = await this.#getLiveObservabilityGrantPatterns();
+    const grantedPatterns = await this.#getLiveGrantedResourcePatterns();
     if (!grantedPatterns) {
       throw new Error(
         "Cloudflare access token is unavailable. Reconnect your Cloudflare account and try again.",
@@ -1681,11 +1853,79 @@ export class GatekeeperUserImpl
           }),
           resource: WORKER_OBSERVABILITY_RESOURCE,
         };
+      case "worker-script": {
+        if (!grantedPatterns.has(WORKER_SCRIPT_RESOURCE.urlPattern)) {
+          await account.syncLegacyGrantDescription({ tokenConfirmed: true }).catch(() => {});
+          throw new Error(
+            "This Cloudflare connection lacks Workers Read permission (workers-scripts.metadata_read and workers-scripts.content_read) for Worker scripts. Grant Worker script access and try again.",
+          );
+        }
+        const accountId = parsed.accountId;
+        const scriptName = parsed.scriptName;
+        const getToken = async (opts?: AccessTokenOptions): Promise<string> => {
+          const { token, hasGrant } = await account.getWorkerScriptAccessToken(opts).catch(() => {
+            throw new CloudflareAuthUnavailableError(
+              "Cloudflare access token is unavailable before request dispatch.",
+            );
+          });
+          if (!token) {
+            throw new CloudflareAuthUnavailableError(
+              "Cloudflare account is disconnected or missing OAuth credentials. Reconnect Cloudflare to continue.",
+            );
+          }
+          if (!hasGrant) {
+            this.ctx.waitUntil(
+              account.syncLegacyGrantDescription({ tokenConfirmed: true }).catch(() => {}),
+            );
+            throw new CloudflareAuthUnavailableError(
+              "This Cloudflare connection lacks Workers Read permission (workers-scripts.metadata_read and workers-scripts.content_read) for Worker scripts. Grant Worker script access and try again.",
+            );
+          }
+          return token;
+        };
+        const client = scopeTo(
+          createCloudflareClient(
+            getToken,
+            {
+              slice: WORKER_READ_ONLY_SLICE,
+              boundValues: {
+                account_id: accountId,
+                script_name: scriptName,
+                worker_id: scriptName,
+              },
+            },
+            { mode: "read" },
+          ),
+          {
+            "/accounts/{account_id}/workers/workers/{worker_id}": {
+              account_id: accountId,
+              worker_id: scriptName,
+            },
+          },
+        );
+        const workerResp = await client.get("/accounts/{account_id}/workers/workers/{worker_id}");
+        const worker = workerResp.data.result;
+        const workerId =
+          typeof worker?.id === "string" && worker.id.trim().length > 0
+            ? worker.id.trim()
+            : undefined;
+        if (!workerId || (worker?.name !== undefined && worker.name !== scriptName)) {
+          throw new Error(
+            `Cloudflare Worker "${scriptName}" in account ${accountId} could not be resolved to an immutable Worker ID.`,
+          );
+        }
+        return {
+          class: this.ctx.exports.CloudflareWorkerScriptGatekeeper({
+            props: { userObjectId, accountId, scriptName, workerId },
+          }),
+          resource: WORKER_SCRIPT_RESOURCE,
+        };
+      }
     }
   }
 
   async startResourceConfigurator(resourceUrlPattern: string): Promise<ResourceConfiguratorFrame> {
-    resourceUrlPattern = resourceTypeUrlPattern(OBSERVABILITY_RESOURCES, resourceUrlPattern);
+    resourceUrlPattern = resourceTypeUrlPattern(ALL_CLOUDFLARE_RESOURCES, resourceUrlPattern);
     const getToken = (opts?: AccessTokenOptions) =>
       this.#account()
         .getAccessToken(opts)
@@ -1707,6 +1947,14 @@ export class GatekeeperUserImpl
           new CloudflareWorkerConfiguratorUI(getToken, () =>
             this.#holdsWorkerObservabilityGrant(),
           ),
+        ),
+      };
+    }
+    if (resourceUrlPattern === WORKER_SCRIPT_RESOURCE.urlPattern) {
+      return {
+        iframeHtml: WORKER_SCRIPT_CONFIGURATOR_HTML,
+        ui: new RpcStub(
+          new CloudflarePlatformConfiguratorUI(getToken, () => this.#holdsWorkerScriptGrant()),
         ),
       };
     }
@@ -1740,18 +1988,6 @@ export class GatekeeperUserImpl
   }
 }
 
-/**
- * Vendor-specific verifier methods trusted only after the overseer's same-vendor handoff.
- */
-export interface CloudflareVerifierApi extends GatekeeperUserVerifier {
-  /** Returns the UserAccount Durable Object ID string for this verified Cloudflare account. */
-  getUserObjectId(): Promise<string>;
-  /** Checks whether this connected Cloudflare account can read the bound telemetry resource. */
-  hasObservabilityAccess(accountId: string, workerName?: string): Promise<boolean>;
-  /** Checks whether this connected Cloudflare account can read telemetry in each account. */
-  checkTelemetryAccess(accountIds: string[]): Promise<boolean[]>;
-}
-
 @validateRpc()
 export class CloudflareVerifier
   extends WorkerEntrypoint<Env, GatekeeperUserImplProps>
@@ -1773,6 +2009,11 @@ export class CloudflareVerifier
   async checkTelemetryAccess(accountIds: string[]): Promise<boolean[]> {
     const id = this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId);
     return this.ctx.exports.UserAccount.get(id).checkTelemetryAccess(accountIds);
+  }
+
+  async checkSubresourceAccess(subresources: string[]): Promise<boolean[]> {
+    const id = this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId);
+    return this.ctx.exports.UserAccount.get(id).checkSubresourceAccess(subresources);
   }
 }
 

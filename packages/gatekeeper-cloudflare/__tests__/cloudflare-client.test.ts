@@ -1474,5 +1474,83 @@ describe("cloudflare-client (OpenAPI typed HTTP client)", () => {
     }
   });
 
+  it("applies compiled responseProjection.omitFields at the JSON boundary and strips Content-Length", async () => {
+    const client = createCloudflareClient("test-token");
+    const rawSettings = JSON.stringify({
+      success: true,
+      errors: [],
+      messages: [],
+      result: {
+        compatibility_date: "2026-01-15",
+        bindings: [
+          { name: "KV_STORE", type: "kv_namespace", namespace_id: "kv-1" },
+          { name: "STRIPE_KEY", type: "secret_text", text: "sk_live_secret_value" },
+          { name: "JWT_KEY", type: "secret_key", key_base64: "AAAA", key_jwk: { k: "secret" } },
+        ],
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(rawSettings, {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "content-length": String(rawSettings.length),
+          },
+        }),
+      ),
+    );
+    const settingsRes = await client.get("/accounts/{account_id}/workers/scripts/{script_name}/settings", {
+      path: { account_id: "0123456789abcdef0123456789abcdef", script_name: "edge" },
+    });
+    expect(settingsRes.headers.get("content-length")).toBeNull();
+    const serializedSettings = JSON.stringify(settingsRes.data);
+    expect(serializedSettings).not.toContain("sk_live_secret_value");
+    expect(serializedSettings).not.toContain("key_base64");
+    expect(serializedSettings).not.toContain("key_jwk");
+    expect(settingsRes.data.result?.bindings).toEqual([
+      { name: "KV_STORE", type: "kv_namespace", namespace_id: "kv-1" },
+      { name: "STRIPE_KEY", type: "secret_text" },
+      { name: "JWT_KEY", type: "secret_key" },
+    ]);
+
+    // Also verifies listWorkers strips result[].previews_base_config.env while handling missing intermediate paths.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          success: true,
+          errors: [],
+          messages: [],
+          result: [
+            {
+              id: "w-1",
+              name: "worker-with-env",
+              previews_base_config: {
+                env: { SECRET: { type: "secret_text", text: "sk_live_preview" } },
+                compatibility_date: "2026-01-15",
+              },
+            },
+            { id: "w-2", name: "worker-without-previews" },
+          ],
+        }),
+      ),
+    );
+    const listRes = await client.get("/accounts/{account_id}/workers/workers", {
+      path: { account_id: "0123456789abcdef0123456789abcdef" },
+    });
+    const serializedList = JSON.stringify(listRes.data);
+    expect(serializedList).not.toContain("sk_live_preview");
+    expect(listRes.data.result).toEqual([
+      {
+        id: "w-1",
+        name: "worker-with-env",
+        previews_base_config: { compatibility_date: "2026-01-15" },
+      },
+      { id: "w-2", name: "worker-without-previews" },
+    ]);
+  });
+
 });
 
