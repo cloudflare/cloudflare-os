@@ -152,6 +152,8 @@ export interface MockWorkerConfig {
   settings?: Record<string, unknown>;
   /** Secret list returned by `GET /workers/scripts/{name}/secrets`. */
   secrets?: Array<Record<string, unknown>>;
+  /** `has_assets` in `GET /workers/scripts`. Defaults to whether settings or versions show assets. */
+  hasAssets?: boolean;
   /** Deployment list returned by `GET /workers/scripts/{name}/deployments`. */
   deployments?: MockDeploymentEntry[];
   /** Version summary items returned by `GET /workers/scripts/{name}/versions`. */
@@ -302,6 +304,25 @@ async function dispatchWorkerRoute(
           const res = await worker.onGetVersion(ctx, versionId, true);
           if (res) return res;
         }
+        if (versionId === "latest" && worker.versionDetails?.["latest"] === undefined && worker.onGetVersions) {
+          const listRes = await worker.onGetVersions(ctx, true);
+          if (listRes) {
+            if (!listRes.ok) return listRes;
+            const body = (await listRes.clone().json()) as { result?: unknown };
+            const items = Array.isArray(body.result)
+              ? body.result
+              : body.result && typeof body.result === "object" && Array.isArray((body.result as { items?: unknown }).items)
+                ? (body.result as { items: unknown[] }).items
+                : [];
+            const first = items[0] as { id?: unknown } | undefined;
+            if (!first) return cfNotFound("version latest not found");
+            const latestId = typeof first.id === "string" ? first.id : undefined;
+            if (latestId && worker.versionDetails?.[latestId] !== undefined) {
+              return resolveVersionDetail(ctx, worker, latestId, true);
+            }
+            return cfOk(first);
+          }
+        }
         return resolveVersionDetail(ctx, worker, versionId, true);
       }
       return undefined;
@@ -317,7 +338,10 @@ async function dispatchWorkerRoute(
           const res = await worker.onGetVersions(ctx, true);
           if (res) return res;
         }
-        return cfOk(worker.versions ?? []);
+        const all = worker.versions ?? [];
+        const page = Math.max(1, Number(ctx.url.searchParams.get("page") ?? "1") || 1);
+        const perPage = Math.max(1, Number(ctx.url.searchParams.get("per_page") ?? "100") || 100);
+        return cfOk(all.slice((page - 1) * perPage, page * perPage));
       }
       return undefined;
     }
@@ -399,7 +423,10 @@ async function dispatchWorkerRoute(
         const res = await worker.onGetDeployments(ctx);
         if (res) return res;
       }
-      return cfOk({ deployments: worker.deployments ?? [] });
+      const all = worker.deployments ?? [];
+      const page = Math.max(1, Number(ctx.url.searchParams.get("page") ?? "1") || 1);
+      const perPage = Math.max(1, Number(ctx.url.searchParams.get("per_page") ?? "100") || 100);
+      return cfOk({ deployments: all.slice((page - 1) * perPage, page * perPage) });
     }
     if (method === "POST" && worker.onPostDeployments) {
       return await worker.onPostDeployments(ctx);
@@ -413,7 +440,13 @@ async function dispatchWorkerRoute(
         const res = await worker.onGetVersions(ctx, false);
         if (res) return res;
       }
-      return cfOk({ items: worker.versions ?? [] });
+      const all = worker.versions ?? [];
+      const page = Math.max(1, Number(ctx.url.searchParams.get("page") ?? "1") || 1);
+      const perPage = Math.max(1, Number(ctx.url.searchParams.get("per_page") ?? "100") || 100);
+      const items = all.slice((page - 1) * perPage, page * perPage);
+      // Observed live: this route sends null instead of empty arrays when there are no versions.
+      if (all.length === 0) return Response.json({ success: true, errors: null, messages: null, result: { items } });
+      return cfOk({ items });
     }
     if (method === "POST" && worker.onPostVersions) {
       return await worker.onPostVersions(ctx, false);
@@ -448,30 +481,38 @@ function resolveVersionDetail(
   isModern: boolean,
 ): Response {
   const details = worker.versionDetails;
-  if (!details) return cfNotFound(`version ${versionId} not found`);
-  const direct = details[versionId];
+  const direct = details?.[versionId];
   const resolved =
     direct !== undefined
       ? direct
       : versionId === "latest" && worker.versions?.[0]?.id
-        ? details[worker.versions[0].id]
+        ? (details?.[worker.versions[0].id] ?? (isModern ? worker.versions[0] : undefined))
         : undefined;
-  if (resolved === undefined) return cfNotFound(`version ${versionId} not found`);
+  if (resolved === undefined) {
+    // Codes observed live: the modern route tells an empty Worker from an unknown version.
+    if (!isModern) return cfErr(404, `version ${versionId} not found`, 100146);
+    return worker.versions?.length
+      ? cfErr(404, `version ${versionId} not found`, 10071)
+      : cfErr(404, "This Worker has no versions", 10222);
+  }
   if (typeof resolved === "function") {
     const value = resolved(ctx, versionId, isModern);
     return value instanceof Response ? value : cfOk(value);
   }
   if (resolved instanceof Response) return resolved;
-  if (
-    isModern &&
-    typeof resolved === "object" &&
-    resolved !== null &&
-    "modules" in resolved &&
-    ctx.url.searchParams.get("include") !== "modules"
-  ) {
-    const copy = { ...(resolved as Record<string, unknown>) };
-    delete copy.modules;
-    return cfOk(copy);
+  if (isModern && typeof resolved === "object" && resolved !== null && "modules" in resolved) {
+    const inc = ctx.url.searchParams.get("include");
+    if (inc !== "modules" && inc !== "modules,sourcemaps") {
+      const copy = { ...(resolved as Record<string, unknown>) };
+      delete copy.modules;
+      return cfOk(copy);
+    }
+    if (inc === "modules" && Array.isArray((resolved as { modules?: unknown }).modules)) {
+      const filtered = (resolved as { modules: Array<{ name?: string; content_type?: string }> }).modules.filter(
+        (m) => m?.content_type !== "application/source-map" && !m?.name?.endsWith(".map"),
+      );
+      return cfOk({ ...(resolved as Record<string, unknown>), modules: filtered });
+    }
   }
   return cfOk(resolved);
 }
@@ -502,6 +543,14 @@ export function createMockWorkersRouter(
     for (const worker of workers) {
       const res = await dispatchWorkerRoute(ctx, worker);
       if (res) return res;
+    }
+
+    if (ctx.method === "GET" && workers.length > 0 && ctx.pathname.endsWith("/workers/scripts")) {
+      const showsAssets = (source: unknown): boolean => /"assets":\{|"type":"assets"/.test(JSON.stringify(source));
+      return cfOk(workers.map((worker) => ({
+        id: worker.scriptName,
+        has_assets: worker.hasAssets ?? showsAssets([worker.settings, worker.versionDetails]),
+      })));
     }
 
     if (options.fallback) {

@@ -9,6 +9,9 @@
  */
 
 import type {
+  CompiledFullReplaceFieldRule,
+  CompiledFullReplaceProjection,
+  CompiledObjectBranchRule,
   CompiledOperationMetadata,
   CompiledPlatformClientOperation,
   GatekeeperConfinementSpec,
@@ -432,7 +435,7 @@ function omitProjectionPath(current: unknown, segments: readonly ResponseProject
     const copy: Record<string, unknown> = { ...record };
     for (const key of Object.keys(record)) {
       const updated = omitProjectionPath(record[key], segments, index + 1);
-      if (updated !== record[key]) { changed = true; copy[key] = updated; }
+      if (updated !== record[key]) { changed = true; setOwn(copy, key, updated); }
     }
     return changed ? copy : current;
   }
@@ -441,6 +444,9 @@ function omitProjectionPath(current: unknown, segments: readonly ResponseProject
   const updated = omitProjectionPath(record[seg.name], segments, index + 1);
   return updated === record[seg.name] ? current : { ...record, [seg.name]: updated };
 }
+
+const getOwn = (obj: Readonly<Record<string, unknown>>, key: string): unknown => (Object.hasOwn(obj, key) ? obj[key] : undefined);
+const setOwn = (obj: Record<string, unknown>, key: string, value: unknown): void => { Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true }); };
 
 /** Deterministically strips every field path in `omitFields` using copy-on-write cloning. */
 export function applyResponseProjection<T>(value: T, omitFields: readonly string[] | undefined): T {
@@ -451,4 +457,224 @@ export function applyResponseProjection<T>(value: T, omitFields: readonly string
     if (segments.length > 0) current = omitProjectionPath(current, segments, 0);
   }
   return current as T;
+}
+
+const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+/** Recursively sorts object keys in total UTF-16 code-unit order so canonical `JSON.stringify` equality is key-order invariant. */
+export function canonicalizeJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => canonicalizeJsonValue(item));
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .filter(([, v]) => v !== undefined)
+        .toSorted(([a], [b]) => compareCodeUnits(a, b))
+        .map(([k, v]) => [k, canonicalizeJsonValue(v)]),
+    );
+  }
+  return value;
+}
+
+const shouldPreserveNull = (rule?: CompiledFullReplaceFieldRule, override = false): boolean => Boolean(override ? (rule?.overridePreserveNull ?? rule?.preserveNull) : rule?.preserveNull);
+function shouldPreserveNullSubkey(subkey: string, rule?: CompiledFullReplaceFieldRule, override = false): boolean {
+  const preserve = override ? (rule?.overridePreserveNullSubkeys ?? rule?.preserveNullSubkeys) : rule?.preserveNullSubkeys, nonNull = override ? (rule?.overrideNonNullableSubkeys ?? rule?.nonNullableSubkeys) : rule?.nonNullableSubkeys, nullable = override ? (rule?.overrideNullableSubkeys ?? rule?.nullableSubkeys) : rule?.nullableSubkeys;
+  return preserve ? !(nonNull?.includes(subkey) ?? false) : (nullable?.includes(subkey) ?? false);
+}
+
+/** Normalizes a single full-replace field value using a compiled `CompiledFullReplaceFieldRule`. */
+export function normalizeFullReplaceFieldValue(value: unknown, rule?: CompiledFullReplaceFieldRule, override = false): unknown {
+  if (value === undefined) return undefined;
+  if (value === null) return shouldPreserveNull(rule, override) ? null : undefined;
+  if (rule?.isSetArray && Array.isArray(value)) {
+    const byKey = new Map<string, unknown>();
+    for (const item of value) if (item !== undefined) { const c = canonicalizeJsonValue(item); byKey.set(JSON.stringify(c), c); }
+    return [...byKey.entries()].toSorted(([a], [b]) => compareCodeUnits(a, b)).map(([, v]) => v);
+  }
+  if (isPlainRecord(value)) {
+    let record: Record<string, unknown> = value;
+    const preserveSubNull = override ? (rule?.overridePreserveNullSubkeys ?? rule?.preserveNullSubkeys) : rule?.preserveNullSubkeys, nonNullSubs = override ? (rule?.overrideNonNullableSubkeys ?? rule?.nonNullableSubkeys) : rule?.nonNullableSubkeys;
+    if (rule && (rule.allowedSubkeys || rule.readonlySubkeys || (nonNullSubs && nonNullSubs.length > 0) || !preserveSubNull)) {
+      const allowed = rule.allowedSubkeys ? new Set(rule.allowedSubkeys) : undefined;
+      const readonlySet = rule.readonlySubkeys ? new Set(rule.readonlySubkeys) : undefined;
+      record = Object.fromEntries(
+        Object.entries(value)
+          .toSorted(([a], [b]) => compareCodeUnits(a, b))
+          .filter(([subKey, subVal]) => (!allowed || allowed.has(subKey)) && !readonlySet?.has(subKey) && subVal !== undefined && (subVal !== null || shouldPreserveNullSubkey(subKey, rule, override)))
+          .map(([subKey, subVal]) => [subKey, canonicalizeJsonValue(subVal)]),
+      );
+    }
+    const keys = Object.entries(record).filter(([, v]) => v !== undefined).map(([k]) => k);
+    if (rule?.omitEmptyObject && keys.length === 0) return undefined;
+    if (rule?.requiredSubkeys && rule.requiredSubkeys.some((req) => { const v = getOwn(record, req); return v === undefined || (v === null && !shouldPreserveNullSubkey(req, rule, override)); })) return undefined;
+    if ((rule?.minProperties !== undefined && keys.length < rule.minProperties) || (rule?.maxProperties !== undefined && keys.length > rule.maxProperties)) return undefined;
+    if (rule?.objectBranches && !rule.objectBranches.some((b) => matchesObjectBranch(keys, b))) return undefined;
+    return record === value ? canonicalizeJsonValue(record) : record;
+  }
+  if (rule?.omitEmptyString && value === "") return undefined;
+  return canonicalizeJsonValue(value);
+}
+
+/** Result of extracting auto-carry settings and unmodeled live fields under a compiled projection. */
+export interface ExtractedFullReplaceSettings {
+  readonly settings: Record<string, unknown>;
+  readonly unmodeledKeys: readonly string[];
+}
+
+/** Extracts live auto-carry settings and flags any unmodeled live fields/subkeys. */
+export function extractFullReplaceSettings(
+  raw: Readonly<Record<string, unknown>> | null | undefined,
+  spec: CompiledFullReplaceProjection,
+  extraIgnoredFields?: ReadonlySet<string>,
+): ExtractedFullReplaceSettings {
+  const settings: Record<string, unknown> = {};
+  const unmodeledKeys: string[] = [];
+  if (!raw) return { settings, unmodeledKeys };
+  const autoCarry = new Set(spec.autoCarryFields);
+  const dropped = new Set(spec.droppedReadFields ?? []);
+  const ignored = new Set([...spec.ignoredReadFields, ...spec.managedFields, ...(extraIgnoredFields ?? [])]);
+  for (const [key, value] of Object.entries(raw)) {
+    const rule = Object.hasOwn(spec.fieldRules, key) ? spec.fieldRules[key] : undefined;
+    if (value === undefined || (value === null && !rule?.preserveNull)) continue;
+    if (dropped.has(key)) {
+      unmodeledKeys.push(key);
+    } else if (autoCarry.has(key)) {
+      const readonlySet = rule?.readonlySubkeys ? new Set(rule.readonlySubkeys) : undefined;
+      if (rule?.allowedSubkeys && isPlainRecord(value)) {
+        const allowed = new Set(rule.allowedSubkeys);
+        for (const [subkey, subVal] of Object.entries(value)) {
+          if (!allowed.has(subkey) && !readonlySet?.has(subkey) && subVal !== undefined && subVal !== null) {
+            unmodeledKeys.push(`${key}.${subkey}`);
+          }
+        }
+      }
+      const normalized = normalizeFullReplaceFieldValue(value, rule);
+      if (normalized !== undefined) {
+        setOwn(settings, key, normalized);
+      } else if (!(rule?.omitEmptyString && value === "") && !(rule?.omitEmptyObject && isPlainRecord(value) && Object.entries(value).every(([subkey, v]) => v === undefined || (v === null && !shouldPreserveNullSubkey(subkey, rule)) || readonlySet?.has(subkey)))) {
+        const hasAllowedData = Boolean(rule?.allowedSubkeys && isPlainRecord(value) && rule.allowedSubkeys.some((sk) => { const v = getOwn(value, sk); return v !== undefined && (v !== null || shouldPreserveNullSubkey(sk, rule)); }));
+        if (hasAllowedData || !unmodeledKeys.some((k) => k.startsWith(`${key}.`))) unmodeledKeys.push(key);
+      }
+    } else if (!ignored.has(key)) {
+      unmodeledKeys.push(key);
+    }
+  }
+  return { settings, unmodeledKeys: unmodeledKeys.toSorted(compareCodeUnits) };
+}
+
+/** Result of projecting live settings + caller overrides for a full-replace write operation. */
+export interface ProjectedFullReplaceSettings {
+  readonly liveSettings: Record<string, unknown>;
+  readonly outgoing: Record<string, unknown>;
+  readonly changedKeys: readonly string[];
+  readonly clearedKeys: readonly string[];
+  readonly unmodeledDroppedKeys: readonly string[];
+}
+
+function matchesObjectBranch(keys: readonly string[], branch: CompiledObjectBranchRule, merged?: Readonly<Record<string, unknown>>): boolean {
+  if (merged && Object.entries(branch.subkeyValues ?? {}).some(([k, values]) => keys.includes(k) && merged[k] !== null && !values.some((v) => JSON.stringify(canonicalizeJsonValue(v)) === JSON.stringify(canonicalizeJsonValue(merged[k]))))) return false;
+  if (branch.allowedSubkeys && keys.some((k) => !branch.allowedSubkeys!.includes(k))) return false;
+  if (branch.requiredSubkeys && branch.requiredSubkeys.some((req) => !keys.includes(req))) return false;
+  if (branch.minProperties !== undefined && keys.length < branch.minProperties) return false;
+  if (branch.maxProperties !== undefined && keys.length > branch.maxProperties) return false;
+  return !branch.excludes?.some((sibling) => matchesObjectBranch(keys, sibling, merged));
+}
+function assertObjectFieldRule(key: string, record: Readonly<Record<string, unknown>>, rule?: CompiledFullReplaceFieldRule, override = false): void {
+  if (!rule) return;
+  const keys = Object.entries(record).filter(([k, v]) => v !== undefined && (v !== null || shouldPreserveNullSubkey(k, rule, override))).map(([k]) => k);
+  if (keys.length === 0 && rule.omitEmptyObject && !rule.required) return;
+  if (rule.requiredSubkeys) {
+    const missing = rule.requiredSubkeys.filter((req) => !keys.includes(req));
+    if (missing.length > 0) throw new Error(`Runtime setting "${key}" requires ${missing.map((m) => `"${m}"`).join(", ")}${keys.length > 0 ? ` when setting ${keys.join(", ")}` : ""}.`);
+  }
+  if (rule.minProperties !== undefined && keys.length < rule.minProperties) throw new Error(`Runtime setting "${key}" requires at least ${rule.minProperties} propert${rule.minProperties === 1 ? "y" : "ies"} (got ${keys.length}).`);
+  if (rule.maxProperties !== undefined && keys.length > rule.maxProperties) throw new Error(`Runtime setting "${key}" allows at most ${rule.maxProperties} propert${rule.maxProperties === 1 ? "y" : "ies"} (got ${keys.length}: ${keys.join(", ")}).`);
+  if (rule.objectBranches && !rule.objectBranches.some((b) => matchesObjectBranch(keys, b, record))) throw new Error(`Runtime setting "${key}" subkeys (${keys.join(", ") || "none"}) do not match any allowed schema branch.`);
+}
+function isEmptySettingValue(value: unknown, rule?: CompiledFullReplaceFieldRule, override = false): boolean {
+  if (value === undefined || (value === null && !shouldPreserveNull(rule, override))) return true;
+  if (rule?.isSetArray && Array.isArray(value) && value.length === 0) return true;
+  if (rule?.omitEmptyObject && isPlainRecord(value) && Object.keys(value).length === 0) return true;
+  return false;
+}
+
+/**
+ * Projects live settings + explicit overrides for a compiled `CompiledFullReplaceProjection`: rejects unknown override
+ * subkeys, keeps explicit `null` clears, merges `mergeableKeys` per subkey, and reports changed/cleared keys. Callers
+ * must validate override value types and formats first: only key sets and branch enum values are checked here.
+ */
+export function projectFullReplaceSettings(params: {
+  readonly liveRaw: Readonly<Record<string, unknown>> | null | undefined;
+  readonly overrides: Readonly<Record<string, unknown>>;
+  readonly spec: CompiledFullReplaceProjection;
+  readonly mergeableKeys?: ReadonlySet<string>;
+  readonly emptySetEqualsOmittedKeys?: ReadonlySet<string>;
+  readonly extraIgnoredFields?: ReadonlySet<string>;
+}): ProjectedFullReplaceSettings {
+  const { settings: liveSettings, unmodeledKeys } = extractFullReplaceSettings(
+    params.liveRaw,
+    params.spec,
+    params.extraIgnoredFields,
+  );
+  const outgoing: Record<string, unknown> = { ...liveSettings };
+  const changedKeys: string[] = [];
+  const clearedKeys: string[] = [];
+  for (const [key, val] of Object.entries(params.overrides)) {
+    if (val === undefined) continue;
+    const rule = Object.hasOwn(params.spec.fieldRules, key) ? params.spec.fieldRules[key] : undefined;
+    if (rule?.allowedSubkeys && isPlainRecord(val)) {
+      const allowed = new Set(rule.allowedSubkeys);
+      for (const subkey of Object.keys(val)) {
+        if (!allowed.has(subkey)) {
+          throw new Error(
+            `Runtime setting "${key}" does not allow subkey "${subkey}". Allowed subkeys: ${rule.allowedSubkeys.join(", ")}.`,
+          );
+        }
+      }
+    }
+    if (rule?.readonlySubkeys && isPlainRecord(val)) {
+      const readonlySet = new Set(rule.readonlySubkeys);
+      for (const subkey of Object.keys(val)) {
+        if (readonlySet.has(subkey)) throw new Error(`Runtime setting "${key}" does not allow read-only subkey "${subkey}".`);
+      }
+    }
+    const prev = getOwn(liveSettings, key);
+    let nextValue: unknown;
+    let clearedSubkey = false;
+    if (val === null) {
+      nextValue = shouldPreserveNull(rule, true) ? null : undefined;
+    } else if (params.mergeableKeys?.has(key) && isPlainRecord(val)) {
+      const merged: Record<string, unknown> = isPlainRecord(prev) ? { ...prev } : {};
+      for (const [subkey, subVal] of Object.entries(val)) {
+        if (subVal === null && !shouldPreserveNullSubkey(subkey, rule, true)) {
+          if (Object.hasOwn(merged, subkey)) clearedSubkey = true;
+          delete merged[subkey];
+        } else if (subVal !== undefined) {
+          setOwn(merged, subkey, subVal);
+        }
+      }
+      assertObjectFieldRule(key, merged, rule, true);
+      nextValue = normalizeFullReplaceFieldValue(merged, rule, true);
+    } else {
+      if (isPlainRecord(val)) assertObjectFieldRule(key, val, rule, true);
+      nextValue = normalizeFullReplaceFieldValue(val, rule, true);
+    }
+    if (nextValue === undefined) { if (rule?.required) throw new Error(`Runtime setting "${key}" is required and cannot be cleared.`); delete outgoing[key]; }
+    else setOwn(outgoing, key, nextValue);
+    const emptySetEqualsOmitted = Boolean(rule?.isSetArray && params.emptySetEqualsOmittedKeys?.has(key));
+    const comparablePrev = emptySetEqualsOmitted && prev === undefined ? [] : prev;
+    const comparableNext = emptySetEqualsOmitted && nextValue === undefined ? [] : nextValue;
+    const prevWasNonEmpty = !isEmptySettingValue(prev, rule);
+    const nextIsEmpty = isEmptySettingValue(nextValue, rule, true);
+    if (JSON.stringify(canonicalizeJsonValue(comparablePrev)) !== JSON.stringify(canonicalizeJsonValue(comparableNext))) {
+      changedKeys.push(key);
+      if ((nextIsEmpty && prevWasNonEmpty) || clearedSubkey) clearedKeys.push(key);
+    }
+  }
+  for (const [key, rule] of Object.entries(params.spec.fieldRules)) if (rule.required && (!Object.hasOwn(outgoing, key) || outgoing[key] === undefined)) throw new Error(`Runtime setting "${key}" is required and cannot be omitted.`);
+  return {
+    liveSettings,
+    outgoing,
+    changedKeys: changedKeys.toSorted(compareCodeUnits),
+    clearedKeys: clearedKeys.toSorted(compareCodeUnits),
+    unmodeledDroppedKeys: unmodeledKeys,
+  };
 }

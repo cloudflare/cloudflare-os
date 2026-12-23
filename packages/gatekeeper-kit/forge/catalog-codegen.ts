@@ -58,7 +58,7 @@ const PROSE_CATALOG_STRING_FIELDS = new Set([
   "creationConfigurationDescription", "invalidLogMessage", "enablementSummary",
   "enablementSteps", "steps", "reason",
 ]);
-const PROSE_MAP_VALUE_FIELDS = new Set(["verifiedSpecOmissions", "documentedIgnoredReadFields"]);
+const PROSE_MAP_VALUE_FIELDS = new Set(["verifiedSpecOmissions", "documentedIgnoredReadFields", "documentedDroppedReadFields", "ignoredReadFields", "droppedReadFields"]);
 const RECORD_MAP_FIELDS = new Set([
   "slices",
   "operations",
@@ -70,6 +70,9 @@ const RECORD_MAP_FIELDS = new Set([
   "fieldPatterns",
   "verifiedSpecOmissions",
   "documentedIgnoredReadFields",
+  "documentedDroppedReadFields",
+  "ignoredReadFields",
+  "droppedReadFields",
 ]);
 
 function sanitizeCatalogTree(

@@ -9,7 +9,9 @@ import { BILLING_SCOPES } from "../../src/oauth";
 import {
   ACCOUNT_OBSERVABILITY_RESOURCE,
   WORKER_ADMIN_GRANT,
+  WORKER_EDITOR_GRANT,
   WORKER_OBSERVABILITY_RESOURCE,
+  WORKER_SCRIPT_RESOURCE,
 } from "../../src/resources";
 const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
 const WORKER_PROPS = { userObjectId: "user-1", accountId: ACCOUNT_ID, workerName: "api-worker" };
@@ -192,10 +194,19 @@ describe("observer checks with connected credentials", () => {
   });
 
 
-  it("rejects WORKER_ADMIN_GRANT in ensureResources while only read-only resources are supported", async () => {
-    const account = env.USER_ACCOUNT.getByName("reject-worker-admin-grant");
-    const message = await hooks.ensureResourcesError(account.id.toString(), [WORKER_ADMIN_GRANT]);
-    expect(message).toMatch(/Unknown resource type/);
+  it("accepts WORKER_ADMIN_GRANT in ensureResources and requests full Worker creation scopes", async () => {
+    const account = env.USER_ACCOUNT.getByName("accept-worker-admin-grant");
+    const { url } = await hooks.ensureResources(account.id.toString(), [WORKER_ADMIN_GRANT]);
+    expect(url).toBeDefined();
+    const nonce = new URL(url!).pathname.split("/").at(-1)!;
+    expect(await account.beginOAuthFlow(nonce)).toMatchObject({
+      scopes: [
+        ...BILLING_SCOPES,
+        "workers-scripts.metadata_read",
+        "workers-scripts.edit",
+        "workers-scripts.admin",
+      ],
+    });
   });
 
 
@@ -235,5 +246,84 @@ describe("observer checks with connected credentials", () => {
     expect(await account.beginOAuthFlow(nonce)).toMatchObject({
       scopes: [...BILLING_SCOPES, "workers-observability.read", "workers-scripts.metadata_read"],
     });
+  });
+
+  it("keeps Worker script consent read-only by default and upgrades to Workers Editor via WORKER_EDITOR_GRANT without requesting Admin (Pass 7 Finding 2)", async () => {
+    const freshAccount = env.USER_ACCOUNT.getByName("ensure-resources-fresh-worker-ro");
+    const freshRes = await hooks.ensureResources(freshAccount.id.toString(), [
+      WORKER_SCRIPT_RESOURCE.urlPattern,
+    ]);
+    expect(freshRes.url).toBeDefined();
+    const freshFlow = await freshAccount.beginOAuthFlow(
+      new URL(freshRes.url!).pathname.split("/").at(-1)!,
+    );
+    expect(freshFlow).not.toBeNull();
+    expect(freshFlow!.scopes).toContain("workers-scripts.metadata_read");
+    expect(freshFlow!.scopes).toContain("workers-scripts.content_read");
+    expect(freshFlow!.scopes).not.toContain("workers-scripts.edit");
+    expect(freshFlow!.scopes).not.toContain("workers-scripts.admin");
+
+    const account = env.USER_ACCOUNT.getByName("ensure-resources-legacy-ro-to-editor");
+    await runInDurableObject(account, async (_account, { storage }) => {
+      storage.kv.put("refreshToken", "refresh-ro");
+      storage.kv.put("accessToken", { token: "tok-ro", expires: Date.now() + 600_000 });
+      storage.kv.put("grantedScopes", [
+        ...BILLING_SCOPES,
+        "workers-scripts.metadata_read",
+        "workers-scripts.content_read",
+      ]);
+    });
+
+    // Existing read-only connection already satisfies WORKER_SCRIPT_RESOURCE without re-prompting.
+    expect(
+      await hooks.ensureResources(account.id.toString(), [WORKER_SCRIPT_RESOURCE.urlPattern]),
+    ).toEqual({});
+
+    // Explicit step-up via WORKER_EDITOR_GRANT upgrades to Workers Editor without requesting Admin.
+    const { url } = await hooks.ensureResources(account.id.toString(), [WORKER_EDITOR_GRANT]);
+    expect(url).toBeDefined();
+    const nonce = new URL(url!).pathname.split("/").at(-1)!;
+    const flow = await account.beginOAuthFlow(nonce);
+    expect(flow).not.toBeNull();
+    expect(flow!.scopes).toContain("workers-scripts.edit");
+    expect(flow!.scopes).toContain("workers-scripts.metadata_read");
+    expect(flow!.scopes).toContain("workers-scripts.content_read");
+    expect(flow!.scopes).not.toContain("workers-scripts.admin");
+  });
+
+  it("preserves existing OAuth scopes during ensureResources and reconnect without broadening Editor-only grants to content_read (Pass 39 Finding 2)", async () => {
+    const account = env.USER_ACCOUNT.getByName("ensure-resources-editor-no-content-read");
+    await runInDurableObject(account, async (_account, { storage }) => {
+      storage.kv.put("refreshToken", "refresh-editor");
+      storage.kv.put("accessToken", { token: "tok-editor", expires: Date.now() + 600_000 });
+      storage.kv.put("grantedScopes", [
+        ...BILLING_SCOPES,
+        "workers-scripts.metadata_read",
+        "workers-scripts.edit",
+      ]);
+    });
+
+    const hooks = env.TEST_HOOKS.getByName("observer-test");
+
+    // Step-up from Editor-only to Admin must add workers-scripts.admin without adding content_read
+    const adminStepUp = await hooks.ensureResources(account.id.toString(), [WORKER_ADMIN_GRANT]);
+    expect(adminStepUp.url).toBeDefined();
+    const adminNonce = new URL(adminStepUp.url!).pathname.split("/").at(-1)!;
+    const adminFlow = await account.beginOAuthFlow(adminNonce);
+    expect(adminFlow).not.toBeNull();
+    expect(adminFlow!.scopes).toContain("workers-scripts.metadata_read");
+    expect(adminFlow!.scopes).toContain("workers-scripts.edit");
+    expect(adminFlow!.scopes).toContain("workers-scripts.admin");
+    expect(adminFlow!.scopes).not.toContain("workers-scripts.content_read");
+
+    // Reconnect on an Editor-only account must also preserve existing scopes without adding content_read
+    const reconnectRes = await hooks.reconnectUser(account.id.toString());
+    const reconnectNonce = new URL(reconnectRes.url).pathname.split("/").at(-1)!;
+    const reconnectFlow = await account.beginOAuthFlow(reconnectNonce);
+    expect(reconnectFlow).not.toBeNull();
+    expect(reconnectFlow!.scopes).toContain("workers-scripts.metadata_read");
+    expect(reconnectFlow!.scopes).toContain("workers-scripts.edit");
+    expect(reconnectFlow!.scopes).not.toContain("workers-scripts.content_read");
+    expect(reconnectFlow!.scopes).not.toContain("workers-scripts.admin");
   });
 });

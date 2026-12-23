@@ -407,6 +407,109 @@ export interface GatekeeperResponseProjectionSpec {
   readonly omitFields: readonly string[];
 }
 
+/** Provisional handle specification for `continue-with-simulation` staging operations. */
+export interface GatekeeperProvisionalIdSpec {
+  /** Prefix for minted provisional handles (e.g. `"prov:ver:"`). */
+  readonly prefix: string;
+}
+
+/** Documented override for a settings field omitted from a destination OpenAPI write schema even though the live API accepts it. */
+export interface GatekeeperVerifiedSpecOmission {
+  /** Human-readable justification for why the destination endpoint accepts this field despite its OpenAPI omission. */
+  readonly reason: string;
+  /** Optional sibling operation in the same OpenAPI spec whose schema supplies the field's normalization rule. */
+  readonly schemaFromWriteOperation?: string;
+  /** Optional dot-path inside `schemaFromWriteOperation`'s request body. */
+  readonly schemaPropertyPath?: string;
+}
+
+/** Declarative OpenAPI schema-intersection rule on `stateMapping.fullReplace`. */
+export interface GatekeeperFullReplaceProjectionSource {
+  /** Overlay operation key (`"METHOD /path"`) whose 200 response defines live settings. */
+  readonly readOperation: string;
+  /** Destination write operation key (`"METHOD /path"`) receiving the full-replace payload; defaults to the owning operation. */
+  readonly writeOperation?: string;
+  /** Optional dot-path inside the destination write request body holding the settings JSON (e.g. `"metadata"` for multipart uploads). */
+  readonly writePropertyPath?: string;
+  /** Payload fields explicitly modeled by dedicated action arguments (excluded from generic auto-carry). */
+  readonly managedFields: readonly string[];
+  /** Explicit overrides for fields verified to be accepted by the live destination endpoint despite omission in its OpenAPI schema. */
+  readonly verifiedSpecOmissions?: Readonly<Record<string, GatekeeperVerifiedSpecOmission>>;
+  /** Explicit documented exceptions for non-readonly read fields intentionally excluded from carry-forward. */
+  readonly ignoredReadFields?: Readonly<Record<string, string>>;
+  /** Explicit documented non-readonly read fields absent from the destination write schema that MUST remain flagged as unmodeled drops at runtime when populated. */
+  readonly droppedReadFields?: Readonly<Record<string, string>>;
+}
+
+/** Per-branch object key/cardinality constraints compiled from a multi-branch OpenAPI object schema. */
+export interface CompiledObjectBranchRule {
+  /** Enum values this branch allows, by subkey, checked once an override is merged. */
+  readonly subkeyValues?: Readonly<Record<string, readonly unknown[]>>;
+  /** Overlapping `oneOf` siblings; a value that also matches one of these is invalid. */
+  readonly excludes?: readonly CompiledObjectBranchRule[];
+  readonly allowedSubkeys?: readonly string[];
+  readonly requiredSubkeys?: readonly string[];
+  readonly minProperties?: number;
+  readonly maxProperties?: number;
+}
+/** Per-field JSON normalization rule compiled into `CompiledFullReplaceProjection.fieldRules`. */
+export interface CompiledFullReplaceFieldRule {
+  readonly required?: boolean;
+  readonly omitEmptyString?: boolean;
+  readonly omitEmptyObject?: boolean;
+  readonly isSetArray?: boolean;
+  readonly allowedSubkeys?: readonly string[];
+  readonly readonlySubkeys?: readonly string[];
+  readonly requiredSubkeys?: readonly string[];
+  readonly minProperties?: number;
+  readonly maxProperties?: number;
+  readonly objectBranches?: readonly CompiledObjectBranchRule[];
+  readonly preserveNull?: boolean;
+  readonly overridePreserveNull?: boolean;
+  readonly nullableSubkeys?: readonly string[];
+  readonly nonNullableSubkeys?: readonly string[];
+  readonly preserveNullSubkeys?: boolean;
+  readonly overrideNullableSubkeys?: readonly string[];
+  readonly overrideNonNullableSubkeys?: readonly string[];
+  readonly overridePreserveNullSubkeys?: boolean;
+}
+
+/** Build-time-compiled OpenAPI schema intersection emitted into the compiled catalog. */
+export interface CompiledFullReplaceProjection {
+  readonly autoCarryFields: readonly string[];
+  readonly managedFields: readonly string[];
+  readonly ignoredReadFields: readonly string[];
+  readonly unreadableWriteFields: readonly string[];
+  readonly fieldRules: Readonly<Record<string, CompiledFullReplaceFieldRule>>;
+  readonly verifiedSpecOmissions?: Readonly<Record<string, string>>;
+  readonly documentedIgnoredReadFields?: Readonly<Record<string, string>>;
+  readonly droppedReadFields?: readonly string[];
+  readonly documentedDroppedReadFields?: Readonly<Record<string, string>>;
+}
+
+/** Placeholder (provisional) ID and full-replace projection metadata for a mutating operation or variant. */
+export interface GatekeeperStateMapping {
+  readonly provisionalId?: GatekeeperProvisionalIdSpec;
+  readonly fullReplace?: GatekeeperFullReplaceProjectionSource;
+  readonly fallbackFullReplace?: readonly GatekeeperFullReplaceProjectionSource[];
+}
+
+/** Compiled state mapping: `fullReplace` sources plus the projections `projectFullReplaceSettings` runs. */
+export interface CompiledStateMapping extends GatekeeperStateMapping {
+  readonly fullReplaceProjection?: CompiledFullReplaceProjection;
+  readonly fallbackFullReplaceProjections?: readonly CompiledFullReplaceProjection[];
+}
+
+/** Distinct `ActionKind` variant compiled for a single OpenAPI operation selected via `DynamicRiskEscalation.actionTagOverride`. */
+export interface GatekeeperActionVariantSpec {
+  readonly actionKind: MetadataActionKind;
+  readonly delivery: ActionDeliveryMode;
+  readonly risk: MetadataActionPolicyHints;
+  readonly autoApprovable?: boolean;
+  readonly description?: string;
+  readonly stateMapping?: GatekeeperStateMapping;
+}
+
 /**
  * Vendor-agnostic Gatekeeper policy metadata carried as the `x-gatekeeper`
  * OpenAPI extension on each overlaid operation.
@@ -425,8 +528,11 @@ export interface GatekeeperOperationExtension {
   readonly delivery?: ActionDeliveryMode;
   readonly risk?: MetadataActionPolicyHints;
   readonly autoApprovable?: boolean;
+  readonly variants?: Readonly<Record<string, GatekeeperActionVariantSpec>>;
   readonly forgeBridge?: ForgeNameBridgeSpec;
   readonly quirks?: GatekeeperOperationQuirks;
+  /** Structural state-diff, provisional ID, and full-replace carry-forward metadata. */
+  readonly stateMapping?: GatekeeperStateMapping;
   /** Defense-in-depth resource confinement policy when upstream token scope is coarser than a bound resource. */
   readonly confinement?: GatekeeperConfinementSpec;
   /** Declarative multipart/raw-bytes blob transport policy for upload/download operations. */
@@ -510,6 +616,7 @@ export interface CompiledActionPolicy {
   readonly forgeConfirmationText?: string;
   readonly clampedByForgeConfirmation: boolean;
   readonly dynamicEvaluator?: string;
+  readonly stateMapping?: CompiledStateMapping;
 }
 
 /** Compiled metadata entry for a single overlaid OpenAPI operation (`"METHOD /path"`). */
@@ -537,6 +644,7 @@ export interface CompiledOperationMetadata {
   readonly responseCodecs?: readonly PayloadCodecKind[];
   readonly actionTags: readonly string[];
   readonly quirks?: GatekeeperOperationQuirks;
+  readonly stateMapping?: CompiledStateMapping;
   readonly confinement?: GatekeeperConfinementSpec;
   readonly blobTransport?: GatekeeperBlobTransportSpec;
   readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
@@ -592,6 +700,7 @@ export interface RuntimePolicyEscalation {
 /** Output of a payload-aware `DynamicRiskEvaluator`. */
 export type DynamicRiskEscalation = {
   readonly resolvedAccess?: "read" | "write" | undefined;
+  readonly actionTagOverride?: string | undefined;
   readonly forbidAutoApprove?: boolean | undefined;
   readonly forceAwaitDecision?: boolean | undefined;
   readonly riskOverrides?: Partial<MetadataActionPolicyHints> | undefined;
@@ -692,7 +801,12 @@ export interface PolicyCatalogTables {
   readonly evaluators?: Readonly<Record<string, DynamicRiskEvaluator>>;
 }
 
-/** Bound policy resolver helpers over a compiled `x-gatekeeper` catalog. */
+/**
+ * Bound policy resolver over a compiled `x-gatekeeper` catalog. Direct tag lookups (`resolveActionPolicy`,
+ * `resolveActionPolicyHints`) and `evaluateCompiledOperationPolicy` monotonically combine the owning operation's
+ * primary action constraints (`autoApprovable`, `delivery`, `policyHints`, Forge confirmation, `dynamicEvaluator`)
+ * with variant actions and fail closed if the operation is missing or does not declare the requested tag.
+ */
 export interface PolicyCatalogResolver {
   getCompiledSlice(sliceId: string): SliceMetadataSpec | undefined;
   getCompiledOperation(opKey: string): CompiledOperationMetadata | undefined;
@@ -706,7 +820,7 @@ export interface PolicyCatalogResolver {
   ): OperationPolicyResolution;
 }
 
-/** Evaluates effective runtime policy for an overlaid OpenAPI operation + payload, failing closed on missing policy or evaluator errors. */
+/** Evaluates effective runtime policy for an overlaid OpenAPI operation + payload, monotonically enforcing primary constraints on variants and failing closed on missing policy or evaluator errors. */
 export function evaluateOperationPolicy(
   actions: Readonly<Record<string, CompiledActionPolicy>>,
   operation: CompiledOperationMetadata | undefined,
@@ -732,7 +846,7 @@ export function evaluateOperationPolicy(
   const hasForgeConfirmation = operation.confirmation !== undefined;
   const primaryTag = operation.actionTags[0];
   const primaryPolicy = primaryTag && Object.hasOwn(actions, primaryTag) ? actions[primaryTag] : undefined;
-  const evaluatorName = operation.quirks?.dynamicEvaluator;
+  const evaluatorName = operation.quirks?.dynamicEvaluator ?? primaryPolicy?.dynamicEvaluator;
   let escalation: DynamicRiskEscalation | undefined;
   if (evaluatorName !== undefined) {
     if (evaluatorName.trim().length === 0) {
@@ -829,6 +943,13 @@ export function evaluateOperationPolicy(
         escalation.riskOverrides,
       );
     }
+    if (escalation?.resolvedAccess === "read" && escalation.actionTagOverride !== undefined) {
+      return failClosed(
+        `Dynamic evaluator returned contradictory resolvedAccess "read" with actionTagOverride "${escalation.actionTagOverride}" on operation "${operation.key}"; failing closed.`,
+        primaryPolicy,
+        escalation.riskOverrides,
+      );
+    }
     if (escalation?.resolvedAccess === "read" && !dynamicReadBlocked) {
       return {
         effectiveAccess: "read",
@@ -851,14 +972,45 @@ export function evaluateOperationPolicy(
     return failClosed(`Write operation "${operation.key}" has no compiled action policy; failing closed.`);
   }
 
-  const mergedPolicyHints = escalatePolicyHints(primaryPolicy.policyHints, escalation?.riskOverrides);
-  const requiresForgeConfirmation = hasForgeConfirmation || primaryPolicy.forgeRequiresConfirmation;
+  let overridePolicy: CompiledActionPolicy | undefined;
+  if (escalation?.actionTagOverride !== undefined) {
+    if (!operation.actionTags.includes(escalation.actionTagOverride)) {
+      return failClosed(
+        `Dynamic evaluator returned undeclared actionTagOverride "${escalation.actionTagOverride}" not compiled on operation "${operation.key}"; failing closed.`,
+        primaryPolicy,
+        escalation.riskOverrides,
+      );
+    }
+    const resolvedOverride = Object.hasOwn(actions, escalation.actionTagOverride)
+      ? actions[escalation.actionTagOverride]
+      : undefined;
+    if (!resolvedOverride) {
+      return failClosed(
+        `Dynamic evaluator returned missing actionTagOverride "${escalation.actionTagOverride}"; failing closed.`,
+        primaryPolicy,
+        escalation.riskOverrides,
+      );
+    }
+    overridePolicy = resolvedOverride;
+  }
+
+  const activePolicy = overridePolicy ?? primaryPolicy;
+  const combinedPolicyHints = overridePolicy
+    ? escalatePolicyHints(primaryPolicy.policyHints, overridePolicy.policyHints)
+    : primaryPolicy.policyHints;
+  const mergedPolicyHints = escalatePolicyHints(combinedPolicyHints, escalation?.riskOverrides);
+  const requiresForgeConfirmation =
+    hasForgeConfirmation || primaryPolicy.forgeRequiresConfirmation || (overridePolicy?.forgeRequiresConfirmation ?? false);
   const blockedReadShortCircuit =
     operation.access === "dynamic" && dynamicReadBlocked && escalation?.resolvedAccess === "read";
   const unclassifiedEvaluator = evaluatorName !== undefined && escalation?.resolvedAccess !== "write";
 
   const delivery: ActionDeliveryMode =
-    blockedReadShortCircuit || unclassifiedEvaluator || primaryPolicy.delivery === "await-decision" || escalation?.forceAwaitDecision
+    blockedReadShortCircuit ||
+    unclassifiedEvaluator ||
+    primaryPolicy.delivery === "await-decision" ||
+    overridePolicy?.delivery === "await-decision" ||
+    escalation?.forceAwaitDecision
       ? "await-decision"
       : "continue-with-simulation";
 
@@ -867,6 +1019,7 @@ export function evaluateOperationPolicy(
     !policyHintsRequireManualApproval(mergedPolicyHints) &&
     !unclassifiedEvaluator &&
     primaryPolicy.autoApprovable &&
+    (overridePolicy ? overridePolicy.autoApprovable : true) &&
     !escalation?.forbidAutoApprove;
 
   const escalationReason =
@@ -887,7 +1040,7 @@ export function evaluateOperationPolicy(
 
   return {
     effectiveAccess: "write",
-    actionKind: { tag: primaryPolicy.tag, label: primaryPolicy.label },
+    actionKind: { tag: activePolicy.tag, label: activePolicy.label },
     autoApprovable,
     delivery,
     policyHints: mergedPolicyHints,
@@ -895,41 +1048,45 @@ export function evaluateOperationPolicy(
   };
 }
 
-/** Creates a fail-closed policy resolver bound to compiled `slices`, `operations`, `actions`, and optional `evaluators`. */
+/**
+ * Creates a fail-closed policy resolver bound to compiled `slices`, `operations`, `actions`, and optional `evaluators`.
+ * Direct tag lookups (`resolveActionPolicy`, `resolveActionPolicyHints`) and `evaluateCompiledOperationPolicy`
+ * enforce any owning operation's stricter primary action constraints monotonically on variant actions.
+ */
 export function createPolicyCatalogResolver(tables: PolicyCatalogTables): PolicyCatalogResolver {
   const defaultEvaluators = tables.evaluators ?? {};
-
   function getCompiledActionPolicy(tag: string): CompiledActionPolicy {
     const policy = Object.hasOwn(tables.actions, tag) ? tables.actions[tag] : undefined;
-    if (!policy) {
-      throw new Error(`ActionKind "${tag}" is missing from the compiled Gatekeeper catalog; failing closed.`);
-    }
+    if (!policy) throw new Error(`ActionKind "${tag}" is missing from the compiled Gatekeeper catalog; failing closed.`);
     return policy;
   }
-
+  function resolveActionContext(tag: string) {
+    const base = getCompiledActionPolicy(tag);
+    const operation = Object.hasOwn(tables.operations, base.operationKey) ? tables.operations[base.operationKey] : undefined;
+    const missingOrUndeclared = !operation || !operation.actionTags.includes(base.tag);
+    const primaryTag = operation?.actionTags[0];
+    const primary = primaryTag !== undefined && primaryTag !== base.tag ? getCompiledActionPolicy(primaryTag) : undefined;
+    const merged = primary ? escalatePolicyHints(primary.policyHints, base.policyHints) : base.policyHints;
+    const combinedBaseHints = missingOrUndeclared ? escalatePolicyHints(FAIL_CLOSED_POLICY_HINTS, merged) : merged;
+    return { base, operation, primary, missingOrUndeclared, combinedBaseHints };
+  }
   return {
     getCompiledSlice: (sliceId) => (Object.hasOwn(tables.slices, sliceId) ? tables.slices[sliceId] : undefined),
     getCompiledOperation: (opKey) => (Object.hasOwn(tables.operations, opKey) ? tables.operations[opKey] : undefined),
     getCompiledActionPolicy,
     resolveActionPolicy(tag, escalation) {
-      const base = getCompiledActionPolicy(tag);
-      const requiresDynamicEval = base.dynamicEvaluator !== undefined;
-      const policyHints = escalatePolicyHints(base.policyHints, escalation?.policyHints);
+      const { base, operation, primary, missingOrUndeclared, combinedBaseHints } = resolveActionContext(tag);
+      const requiresDynamicEval = operation?.access === "dynamic" || (operation?.quirks?.dynamicEvaluator ?? base.dynamicEvaluator ?? primary?.dynamicEvaluator) !== undefined;
+      const requiresForgeConfirmation = operation?.confirmation !== undefined || base.forgeRequiresConfirmation || (primary?.forgeRequiresConfirmation ?? false);
+      const policyHints = escalatePolicyHints(combinedBaseHints, escalation?.policyHints);
       return {
         kind: { tag: base.tag, label: base.label },
-        autoApprovable:
-          !requiresDynamicEval &&
-          !base.forgeRequiresConfirmation &&
-          !policyHintsRequireManualApproval(policyHints) &&
-          escalation?.autoApprovable !== false &&
-          base.autoApprovable,
-        delivery: requiresDynamicEval || base.delivery === "await-decision" ? "await-decision" : base.delivery,
+        autoApprovable: !missingOrUndeclared && !requiresDynamicEval && !requiresForgeConfirmation && !policyHintsRequireManualApproval(policyHints) && escalation?.autoApprovable !== false && base.autoApprovable && (primary?.autoApprovable ?? true),
+        delivery: missingOrUndeclared || requiresDynamicEval || base.delivery === "await-decision" || primary?.delivery === "await-decision" ? "await-decision" : base.delivery,
         policyHints,
       };
     },
-    resolveActionPolicyHints: (tag, escalation) =>
-      escalatePolicyHints(getCompiledActionPolicy(tag).policyHints, escalation),
-    evaluateCompiledOperationPolicy: (operation, payload = {}, evaluators = defaultEvaluators) =>
-      evaluateOperationPolicy(tables.actions, operation, payload, evaluators),
+    resolveActionPolicyHints: (tag, escalation) => escalatePolicyHints(resolveActionContext(tag).combinedBaseHints, escalation),
+    evaluateCompiledOperationPolicy: (operation, payload = {}, evaluators = defaultEvaluators) => evaluateOperationPolicy(tables.actions, operation, payload, evaluators),
   };
 }

@@ -10,6 +10,7 @@ import type {
   CompiledForgeCatalog,
   CompiledOperationMetadata,
   CompiledPlatformClientOperation,
+  CompiledStateMapping,
   GatekeeperOperationExtension,
   GatekeeperOverlayDocument,
   PayloadCodecKind,
@@ -48,6 +49,7 @@ import {
   validateSliceLifecycle,
   validateSliceRemediation,
 } from "./slice-validators.ts";
+import { mergeStateMapping, resolveAndValidateStateMapping } from "./state-mapping.ts";
 
 export {
   renderCompiledCatalogModule,
@@ -278,6 +280,7 @@ export function compileWithForge(
       ext.delivery !== undefined ? "delivery" : undefined,
       ext.risk !== undefined ? "risk" : undefined,
       ext.autoApprovable !== undefined ? "autoApprovable" : undefined,
+      ext.stateMapping !== undefined ? "stateMapping" : undefined,
     ].filter((f): f is string => f !== undefined);
     if (ext.semantics.access === "read" && writeActionFields.length > 0) {
       throw new Error(`Read operation "${opKey}" cannot declare write-action fields (${writeActionFields.join(", ")}); omit them or classify the operation as access="write" or access="dynamic".`);
@@ -313,7 +316,18 @@ export function compileWithForge(
       }
     }
 
+    if (ext.semantics.access === "read" && ext.variants && Object.keys(ext.variants).length > 0) {
+      throw new Error(`Operation "${opKey}" declares variants but is classified as access="read".`);
+    }
+
+    let resolvedPrimaryStateMapping: CompiledStateMapping | undefined;
     if (ext.semantics.access === "write" || ext.semantics.access === "dynamic") {
+      resolvedPrimaryStateMapping = resolveAndValidateStateMapping(
+        opKey,
+        ext.stateMapping,
+        overlay.operations,
+        transformedDoc,
+      );
       const primaryAction = compileActionFromSpec(
         opKey,
         ext.slice,
@@ -323,6 +337,7 @@ export function compileWithForge(
           risk: ext.risk!,
           autoApprovable: ext.autoApprovable!,
           dataExposure: ext.semantics.dataExposure,
+          ...(resolvedPrimaryStateMapping ? { stateMapping: resolvedPrimaryStateMapping } : {}),
         },
         effectiveConfirmation,
         dynamicEvaluator,
@@ -332,6 +347,37 @@ export function compileWithForge(
       }
       actions[primaryAction.tag] = primaryAction;
       actionTags.push(primaryAction.tag);
+
+      if (ext.variants) {
+        for (const variantSpec of Object.values(ext.variants)) {
+          const mergedVariantMapping = mergeStateMapping(ext.stateMapping, variantSpec.stateMapping);
+          const resolvedVariantMapping = resolveAndValidateStateMapping(
+            opKey,
+            mergedVariantMapping,
+            overlay.operations,
+            transformedDoc,
+          );
+          const compiledVariant = compileActionFromSpec(
+            opKey,
+            ext.slice,
+            {
+              actionKind: variantSpec.actionKind,
+              delivery: variantSpec.delivery,
+              risk: variantSpec.risk,
+              autoApprovable: variantSpec.autoApprovable ?? false,
+              dataExposure: ext.semantics.dataExposure,
+              ...(resolvedVariantMapping ? { stateMapping: resolvedVariantMapping } : {}),
+            },
+            effectiveConfirmation,
+            dynamicEvaluator,
+          );
+          if (Object.hasOwn(actions, compiledVariant.tag)) {
+            throw new Error(`Duplicate compiled variant action tag "${compiledVariant.tag}" from "${opKey}".`);
+          }
+          actions[compiledVariant.tag] = compiledVariant;
+          actionTags.push(compiledVariant.tag);
+        }
+      }
     }
 
     matchedKeys.add(overlayEntry.rawKey);
@@ -362,6 +408,7 @@ export function compileWithForge(
       ...(ext.semantics.responseCodecs !== undefined ? { responseCodecs: [...ext.semantics.responseCodecs] } : {}),
       actionTags,
       ...(ext.quirks ? { quirks: ext.quirks } : {}),
+      ...(resolvedPrimaryStateMapping ? { stateMapping: resolvedPrimaryStateMapping } : {}),
       ...(normalizedConfinement ? { confinement: normalizedConfinement } : {}),
       ...(ext.blobTransport ? { blobTransport: ext.blobTransport } : {}),
       ...(ext.executionOutcome ? { executionOutcome: ext.executionOutcome } : {}),

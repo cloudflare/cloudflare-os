@@ -17,12 +17,16 @@ vi.mock("@gadgets/configurator-ui", () => {
     Field: runtimeComponent("Field"),
     Autocomplete: runtimeComponent("Autocomplete"),
     CheckboxList: runtimeComponent("CheckboxList"),
+    RadioCards: runtimeComponent("RadioCards"),
     Notice: runtimeComponent("Notice"),
   };
 });
 
 const { default: workerConfigurator } = await import(
   "../src/configurator/cloudflare-worker-configurator-ui.js"
+);
+const { default: workerCreationConfigurator } = await import(
+  "../src/configurator/cloudflare-worker-creation-configurator-ui.js"
 );
 const { default: workerScriptConfigurator } = await import(
   "../src/configurator/cloudflare-worker-script-configurator-ui.js"
@@ -196,15 +200,14 @@ function makeDeferred<T = { value: string; title: string }[]>(): Deferred<T> {
 
 describe("worker-script configurator loadOptions notice ordering", () => {
 
-  it("re-checks hasWorkerScriptAccess after ensureResources resolves false and treats rejection as cancellation (1396-P4-1)", async () => {
+  it("re-checks hasWorkerAdminAccess after ensureResources resolves false and treats rejection as cancellation (1396-P4-1)", async () => {
     const initialCheck = makeDeferred<boolean>();
     let checkCalls = 0;
     let grantedAfterPopup = true;
     let state: Record<string, unknown> = {
       accountId: "",
-      scriptName: "",
       notice: null,
-      scriptAccess: "checking",
+      adminAccess: "checking",
       grantError: null,
     };
     const setValues = (patch: Record<string, unknown>) => {
@@ -212,8 +215,7 @@ describe("worker-script configurator loadOptions notice ordering", () => {
     };
     const ui = {
       listAccounts: async () => [],
-      listWorkerScripts: async () => [],
-      hasWorkerScriptAccess: () => {
+      hasWorkerAdminAccess: () => {
         checkCalls += 1;
         if (checkCalls === 1) return initialCheck.promise;
         return Promise.resolve(grantedAfterPopup);
@@ -221,7 +223,7 @@ describe("worker-script configurator loadOptions notice ordering", () => {
     };
 
     const renderGrant = (ensureResources: () => Promise<boolean>) =>
-      workerScriptConfigurator.render({
+      workerCreationConfigurator.render({
         values: { ...state } as never,
         setValues: setValues as never,
         clearFields: () => {},
@@ -240,12 +242,12 @@ describe("worker-script configurator loadOptions notice ordering", () => {
       return undefined;
     };
 
-    // Trigger initial hasWorkerScriptAccess check (stays pending)
+    // Trigger initial hasWorkerAdminAccess check (stays pending)
     renderGrant(async () => false);
     expect(checkCalls).toBe(1);
 
     // Render missing state to obtain the grant button, then click grant while initialCheck is still pending
-    state = { ...state, scriptAccess: "missing" };
+    state = { ...state, adminAccess: "missing" };
     const ensureDeferred = makeDeferred<boolean>();
     const missingTree = renderGrant(() => ensureDeferred.promise);
     const grantAction = findAction(missingTree);
@@ -253,34 +255,34 @@ describe("worker-script configurator loadOptions notice ordering", () => {
 
     grantAction!.onClick();
     await Promise.resolve();
-    expect(state.scriptAccess).toBe("waiting");
+    expect(state.adminAccess).toBe("waiting");
     // Stale initial probe resolves false mid-grant: must NOT clobber "waiting", and no dead Retry button while waiting
     initialCheck.resolve(false);
     await Promise.resolve();
     await Promise.resolve();
-    expect(state.scriptAccess).toBe("waiting");
+    expect(state.adminAccess).toBe("waiting");
     expect(findAction(renderGrant(() => ensureDeferred.promise))).toBeUndefined();
 
     // Workshop resolves false after opening/completing the consent popup -> transitions to "verifying" (Retry enabled) then re-checks
-    state = { ...state, scriptAccess: "verifying" };
+    state = { ...state, adminAccess: "verifying" };
     expect(findAction(renderGrant(() => ensureDeferred.promise))?.label).toBe("Retry");
-    state = { ...state, scriptAccess: "waiting" };
+    state = { ...state, adminAccess: "waiting" };
     ensureDeferred.resolve(false);
     for (let i = 0; i < 6; i++) await Promise.resolve();
     expect(checkCalls).toBe(2);
-    expect(state.scriptAccess).toBe("granted");
+    expect(state.adminAccess).toBe("granted");
     expect(state.grantError).toBeNull();
 
     // Rejection from ensureResources (e.g. popup cancelled) sets missing + error immediately without polling
     grantedAfterPopup = false;
-    state = { ...state, scriptAccess: "missing", grantError: null };
+    state = { ...state, adminAccess: "missing", grantError: null };
     const cancelTree = renderGrant(() => Promise.reject(new Error("Consent popup closed")));
     const cancelAction = findAction(cancelTree);
     expect(cancelAction).toBeDefined();
     cancelAction!.onClick();
     for (let i = 0; i < 6; i++) await Promise.resolve();
     expect(checkCalls).toBe(2);
-    expect(state.scriptAccess).toBe("missing");
+    expect(state.adminAccess).toBe("missing");
     expect(state.grantError).toBe("Consent popup closed");
   });
 
@@ -416,14 +418,15 @@ describe("worker-script configurator loadOptions notice ordering", () => {
       {
         name: "script configurator",
         configurator: workerScriptConfigurator,
-        accessField: "scriptAccess" as const,
-        checkMethod: "hasWorkerScriptAccess" as const,
-        grantLabel: "Grant Workers Read",
+        accessField: "adminAccess" as const,
+        checkMethod: "hasWorkerAdminAccess" as const,
+        grantLabel: "Grant Workers Admin",
         initialState: {
           ...workerScriptConfigurator.initial,
           accountId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           scriptName: "worker-a",
-          scriptAccess: "missing" as const,
+          access: "admin" as const,
+          adminAccess: "missing" as const,
         },
       },
     ];
@@ -487,4 +490,147 @@ describe("worker-script configurator loadOptions notice ordering", () => {
       expect(state[entry.accessField]).toBe("granted");
     }
   });
+
+  it("defaults existing Worker bindings to read-only and gates explicit edit/admin choices on live OAuth grants", async () => {
+    const { default: workerScriptConfigurator } = await import(
+      "../src/configurator/cloudflare-worker-script-configurator-ui.tsx"
+    );
+    const findAllActions = (node: unknown): Array<{ label: string; onClick: () => void }> => {
+      if (!isNode(node)) return [];
+      const out: Array<{ label: string; onClick: () => void }> = [];
+      const action = node.props.action as { label: string; onClick: () => void } | undefined;
+      if (action && typeof action.onClick === "function") out.push(action);
+      for (const child of node.children) out.push(...findAllActions(child));
+      return out;
+    };
+    const findRadioCards = (node: unknown): { compact?: boolean; value?: string; options?: Array<{ value: string; title: string; description?: string }>; onChange?: (v: string) => void } | undefined => {
+      if (!isNode(node)) return undefined;
+      const name = (node.component as { componentName?: string } | undefined)?.componentName;
+      if (name === "RadioCards") return node.props as { compact?: boolean; value?: string; options?: Array<{ value: string; title: string; description?: string }>; onChange?: (v: string) => void };
+      for (const child of node.children) {
+        const found = findRadioCards(child);
+        if (found) return found;
+      }
+      return undefined;
+    };
+
+    let hasEditor = false;
+    let hasAdmin = false;
+    const requestedPatterns: string[][] = [];
+    let state: Record<string, unknown> = {
+      ...workerScriptConfigurator.initial,
+      accountId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      scriptName: "worker-a",
+    };
+    const renderCurrent = () =>
+      workerScriptConfigurator.render({
+        values: state as never,
+        setValues: (patch) => {
+          state = { ...state, ...patch };
+        },
+        clearFields: () => {},
+        ensureResources: async (patterns: string[]) => {
+          requestedPatterns.push(patterns);
+          if (patterns.includes("https://dash.cloudflare.com/workers-and-pages/editor")) {
+            hasEditor = true;
+          }
+          if (patterns.includes("https://dash.cloudflare.com/workers-and-pages/admin")) {
+            hasEditor = true;
+            hasAdmin = true;
+          }
+          return true;
+        },
+        ui: {
+          listAccounts: async () => [],
+          listWorkerScripts: async () => [],
+          hasWorkerEditorAccess: async () => hasEditor,
+          hasWorkerAdminAccess: async () => hasAdmin,
+        } as never,
+      }) as unknown as RenderedNode;
+
+    // Default choice is "read": immediately ready with no grant prompts, and uses wrapping RadioCards (never compact single-line truncation) so Admin's secret-binding consequences stay visible.
+    const initialTree = renderCurrent();
+    const initialCards = findRadioCards(initialTree);
+    expect(initialCards?.compact).not.toBe(true);
+    expect(initialCards?.options?.find((o) => o.value === "admin")?.description).toMatch(/secret-binding changes/i);
+    expect(state.access).toBe("read");
+    expect(workerScriptConfigurator.isReady!({ values: state as never })).toBe(true);
+    expect(findAllActions(initialTree)).toEqual([]);
+
+    // Selecting "edit" triggers the Editor check and gates readiness until granted.
+    findRadioCards(initialTree)!.onChange!("edit");
+    renderCurrent();
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(state.editorAccess).toBe("missing");
+    expect(workerScriptConfigurator.isReady!({ values: state as never })).toBe(false);
+    const editActions = findAllActions(renderCurrent());
+    expect(editActions.map((a) => a.label)).toEqual(["Grant Workers Editor"]);
+
+    // Clicking "Grant Workers Editor" requests WORKER_EDITOR_GRANT (NOT Admin) and unlocks "edit".
+    editActions[0]!.onClick();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(requestedPatterns).toEqual([["https://dash.cloudflare.com/workers-and-pages/editor"]]);
+    expect(state.editorAccess).toBe("granted");
+    expect(workerScriptConfigurator.isReady!({ values: state as never })).toBe(true);
+    expect(findAllActions(renderCurrent())).toEqual([]);
+
+    // Selecting "admin" triggers the Admin check and gates readiness until Admin is granted.
+    findRadioCards(renderCurrent())!.onChange!("admin");
+    renderCurrent();
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(state.adminAccess).toBe("missing");
+    expect(workerScriptConfigurator.isReady!({ values: state as never })).toBe(false);
+    const adminActions = findAllActions(renderCurrent());
+    expect(adminActions.map((a) => a.label)).toEqual(["Grant Workers Admin"]);
+
+    // Clicking "Grant Workers Admin" requests WORKER_ADMIN_GRANT and unlocks "admin".
+    adminActions[0]!.onClick();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(requestedPatterns[1]).toEqual(["https://dash.cloudflare.com/workers-and-pages/admin"]);
+    expect(state.adminAccess).toBe("granted");
+    expect(workerScriptConfigurator.isReady!({ values: state as never })).toBe(true);
+    expect(findAllActions(renderCurrent())).toEqual([]);
+  });
+
+  it("keeps Worker creation configurator bound to the canonical Editor URL without an access selector", async () => {
+    const { default: workerCreationConfigurator } = await import(
+      "../src/configurator/cloudflare-worker-creation-configurator-ui.tsx"
+    );
+    const findRadioCards = (node: unknown): { value?: string; onChange?: (v: string) => void } | undefined => {
+      if (!isNode(node)) return undefined;
+      const name = (node.component as { componentName?: string } | undefined)?.componentName;
+      if (name === "RadioCards") return node.props as { value?: string; onChange?: (v: string) => void };
+      for (const child of node.children) {
+        const found = findRadioCards(child);
+        if (found) return found;
+      }
+      return undefined;
+    };
+
+    let state: Record<string, unknown> = {
+      ...workerCreationConfigurator.initial,
+      accountId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      adminAccess: "granted",
+    };
+    const renderCurrent = () =>
+      workerCreationConfigurator.render({
+        values: state as never,
+        setValues: (patch) => {
+          state = { ...state, ...patch };
+        },
+        clearFields: () => {},
+        ensureResources: async () => true,
+        ui: {
+          listAccounts: async () => [],
+          hasWorkerAdminAccess: async () => true,
+        } as never,
+      }) as unknown as RenderedNode;
+
+    const initialTree = renderCurrent();
+    expect(findRadioCards(initialTree)).toBeUndefined();
+    expect(workerCreationConfigurator.resourceUrl?.({ values: state as never, ui: {} as never })).toBe(
+      "https://dash.cloudflare.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/workers-and-pages",
+    );
+  });
+
 });

@@ -62,6 +62,10 @@ export default defineConfig({
             className: "CloudflareWorkerScriptGatekeeper",
             useSQLite: true,
           },
+          INSPECTABLE_WORKER_SCRIPT_GATEKEEPER: {
+            className: "TestInspectableWorkerScriptGatekeeper",
+            useSQLite: true,
+          },
           // The gatekeeper DO reads `ctx.props`, and a `DurableObjectClass` carrying props is only
           // reachable through `ctx.facets` -- so the tests drive it from a hook Durable Object,
           // exactly as the overseer does in production, rather than a plain namespace binding.

@@ -97,7 +97,7 @@ describe("configurator resource URLs", () => {
 describe("worker-script configurator URL", () => {
   it("round-trips the worker-script configurator URL through parseCloudflareResourceUrl", () => {
     const url = workerScriptConfigurator.resourceUrl({
-      values: { accountId: ACCOUNT_ID, scriptName: "api-worker" },
+      values: { accountId: ACCOUNT_ID, scriptName: "api-worker", access: "read", notice: null },
       ui: noUi,
     });
     expect(url).toBe(workerScriptUrl(ACCOUNT_ID, "api-worker"));
@@ -106,13 +106,44 @@ describe("worker-script configurator URL", () => {
       accountId: ACCOUNT_ID,
       scriptName: "api-worker",
     });
+    const editUrl = workerScriptConfigurator.resourceUrl({
+      values: { accountId: ACCOUNT_ID, scriptName: "api-worker", access: "edit", notice: null },
+      ui: noUi,
+    });
+    expect(editUrl).toBe(workerScriptUrl(ACCOUNT_ID, "api-worker", "edit"));
+    expect(parseCloudflareResourceUrl(editUrl as string)).toEqual({
+      kind: "worker-script",
+      accountId: ACCOUNT_ID,
+      scriptName: "api-worker",
+      access: "edit",
+    });
+    const adminUrl = workerScriptConfigurator.resourceUrl({
+      values: { accountId: ACCOUNT_ID, scriptName: "api-worker", access: "admin", notice: null },
+      ui: noUi,
+    });
+    expect(adminUrl).toBe(workerScriptUrl(ACCOUNT_ID, "api-worker", "admin"));
+    expect(parseCloudflareResourceUrl(adminUrl as string)).toEqual({
+      kind: "worker-script",
+      accountId: ACCOUNT_ID,
+      scriptName: "api-worker",
+      access: "admin",
+    });
+    expect(() =>
+      parseCloudflareResourceUrl(`${workerScriptUrl(ACCOUNT_ID, "api-worker")}?access=superadmin`),
+    ).toThrow(/Unsupported Cloudflare Worker access level/i);
+    expect(() =>
+      parseCloudflareResourceUrl(`${workerScriptUrl(ACCOUNT_ID, "api-worker")}?access=read&access=admin`),
+    ).toThrow(/Unsupported Cloudflare Worker access level/i);
   });
 
-  it("gates readiness until accountId, scriptName, and scriptAccess are ready", () => {
-    expect(workerScriptConfigurator.isReady!({ values: { accountId: null, scriptName: null, scriptAccess: "granted" } })).toBe(false);
-    expect(workerScriptConfigurator.isReady!({ values: { accountId: ACCOUNT_ID, scriptName: null, scriptAccess: "granted" } })).toBe(false);
-    expect(workerScriptConfigurator.isReady!({ values: { accountId: ACCOUNT_ID, scriptName: "edge", scriptAccess: "missing" } })).toBe(false);
-    expect(workerScriptConfigurator.isReady!({ values: { accountId: ACCOUNT_ID, scriptName: "edge", scriptAccess: "granted" } })).toBe(true);
+  it("gates readiness on accountId, scriptName, and required OAuth grant for edit/admin access", () => {
+    expect(workerScriptConfigurator.isReady!({ values: { accountId: null, scriptName: null, notice: null } })).toBe(false);
+    expect(workerScriptConfigurator.isReady!({ values: { accountId: ACCOUNT_ID, scriptName: null, notice: null } })).toBe(false);
+    expect(workerScriptConfigurator.isReady!({ values: { accountId: ACCOUNT_ID, scriptName: "edge", notice: null } })).toBe(true);
+    expect(workerScriptConfigurator.isReady!({ values: { accountId: ACCOUNT_ID, scriptName: "edge", access: "edit", editorAccess: "missing", notice: null } })).toBe(false);
+    expect(workerScriptConfigurator.isReady!({ values: { accountId: ACCOUNT_ID, scriptName: "edge", access: "edit", editorAccess: "granted", notice: null } })).toBe(true);
+    expect(workerScriptConfigurator.isReady!({ values: { accountId: ACCOUNT_ID, scriptName: "edge", access: "admin", adminAccess: "missing", notice: null } })).toBe(false);
+    expect(workerScriptConfigurator.isReady!({ values: { accountId: ACCOUNT_ID, scriptName: "edge", access: "admin", adminAccess: "granted", notice: null } })).toBe(true);
   });
 });
 
@@ -152,17 +183,61 @@ describe("configurator initialValuesFromResourceUrl", () => {
     ).toEqual({});
   });
 
-  it("prefills accountId and decoded scriptName from a valid worker-script URL", () => {
+  it("prefills accountId, decoded scriptName, and access level from a valid worker-script URL", () => {
     const url = workerScriptUrl(ACCOUNT_ID.toUpperCase(), "billing-worker");
     expect(workerScriptConfigurator.initialValuesFromResourceUrl(ctx(url))).toEqual({
       accountId: ACCOUNT_ID,
       scriptName: "billing-worker",
+      access: "read",
     });
+    expect(
+      workerScriptConfigurator.initialValuesFromResourceUrl(ctx(workerScriptUrl(ACCOUNT_ID, "billing-worker", "edit"))),
+    ).toEqual({
+      accountId: ACCOUNT_ID,
+      scriptName: "billing-worker",
+      access: "edit",
+    });
+    expect(
+      workerScriptConfigurator.initialValuesFromResourceUrl(ctx(workerScriptUrl(ACCOUNT_ID, "billing-worker", "admin"))),
+    ).toEqual({
+      accountId: ACCOUNT_ID,
+      scriptName: "billing-worker",
+      access: "admin",
+    });
+    expect(
+      workerScriptConfigurator.initialValuesFromResourceUrl(
+        ctx(`${workerScriptUrl(ACCOUNT_ID, "billing-worker")}?access=read`),
+      ),
+    ).toEqual({
+      accountId: ACCOUNT_ID,
+      scriptName: "billing-worker",
+      access: "read",
+    });
+    expect(
+      workerScriptConfigurator.initialValuesFromResourceUrl(
+        ctx(`${workerScriptUrl(ACCOUNT_ID, "billing-worker")}?access=invalid`),
+      ),
+    ).toEqual({});
+    expect(
+      workerScriptConfigurator.initialValuesFromResourceUrl(
+        ctx(`${workerScriptUrl(ACCOUNT_ID, "billing-worker")}?access=`),
+      ),
+    ).toEqual({});
+    expect(
+      workerScriptConfigurator.initialValuesFromResourceUrl(
+        ctx(`${workerScriptUrl(ACCOUNT_ID, "billing-worker")}?access=read&access=admin`),
+      ),
+    ).toEqual({});
+    expect(
+      workerScriptConfigurator.initialValuesFromResourceUrl(
+        ctx(`${workerScriptUrl(ACCOUNT_ID, "billing-worker")}?access=edit&access=edit`),
+      ),
+    ).toEqual({});
     expect(
       workerScriptConfigurator.initialValuesFromResourceUrl(ctx(workerObservabilityUrl(ACCOUNT_ID, "billing-worker"))),
     ).toEqual({});
-    expect(workerScriptConfigurator.initialValuesFromResourceUrl(ctx(workerObservabilityUrl(ACCOUNT_ID, "billing-worker")))).toEqual({});
   });
+
 });
 
 describe("worker-creation configurator URL", () => {
@@ -200,9 +275,13 @@ describe("worker-creation configurator URL", () => {
       }),
     ).toBe(true);
   });
+
   it("prefills accountId from canonical creation, observability, and Worker URLs and rejects foreign hosts", () => {
     expect(
       workerCreationConfigurator.initialValuesFromResourceUrl!(ctx(workerAccountUrl(ACCOUNT_ID.toUpperCase()))),
+    ).toEqual({ accountId: ACCOUNT_ID, suggestedAccountId: ACCOUNT_ID });
+    expect(
+      workerCreationConfigurator.initialValuesFromResourceUrl!(ctx(`${workerAccountUrl(ACCOUNT_ID)}?access=admin`)),
     ).toEqual({ accountId: ACCOUNT_ID, suggestedAccountId: ACCOUNT_ID });
     expect(
       workerCreationConfigurator.initialValuesFromResourceUrl!(ctx(`https://dash.cloudflare.com/${ACCOUNT_ID}`)),

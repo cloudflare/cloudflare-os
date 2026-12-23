@@ -161,6 +161,7 @@ const OUTPUT_PATH = resolve(PKG_DIR, "src/metadata/generated/cf-catalog.ts");
 const COMPILER_SOURCE_FILES_FIXED = [
   resolve(KIT_DIR, "src/endpoint.ts"),
   resolve(KIT_DIR, "src/policy.ts"),
+  resolve(KIT_DIR, "src/policy-l1.ts"),
   resolve(KIT_DIR, "src/resource-lifecycle.ts"),
   resolve(PKG_DIR, "scripts/compile-cf-metadata.ts"),
 ] as const;

@@ -20,6 +20,7 @@ import type {
   CloudflareAccountConfiguratorRpc,
   CloudflarePlatformConfiguratorRpc,
   CloudflareWorkerConfiguratorRpc,
+  CloudflareWorkerCreationConfiguratorRpc,
 } from "./configurator/cloudflare-configurator-types.js";
 
 function isConfirmedScriptsPermissionDenial(error: unknown): boolean {
@@ -148,7 +149,8 @@ const tokenGetters = new WeakMap<
   (options?: AccessTokenOptions) => Promise<string | null>
 >();
 const workerObservabilityAccessCheckers = new WeakMap<object, () => Promise<boolean>>();
-const workerScriptAccessCheckers = new WeakMap<object, () => Promise<boolean>>();
+const adminAccessCheckers = new WeakMap<object, () => Promise<boolean>>();
+const editorAccessCheckers = new WeakMap<object, () => Promise<boolean>>();
 
 function tokenFor(target: object, options?: AccessTokenOptions): Promise<string | null> {
   const getToken = tokenGetters.get(target);
@@ -306,6 +308,28 @@ export class CloudflareWorkerConfiguratorUI
 }
 
 /**
+ * RPC handler for the Cloudflare Worker creation configurator UI (`worker-script` create flow).
+ */
+@validateRpc()
+export class CloudflareWorkerCreationConfiguratorUI
+  extends CloudflareAccountConfiguratorUI
+  implements CloudflareWorkerCreationConfiguratorRpc
+{
+  constructor(
+    getToken: (options?: AccessTokenOptions) => Promise<string | null>,
+    hasWorkerAdminAccess: () => Promise<boolean>,
+  ) {
+    super(getToken);
+    adminAccessCheckers.set(this, hasWorkerAdminAccess);
+  }
+
+  async hasWorkerAdminAccess(): Promise<boolean> {
+    const checker = adminAccessCheckers.get(this);
+    return checker ? checker() : false;
+  }
+}
+
+/**
  * RPC handler for the Cloudflare Worker script configurator UI (`worker-script`).
  * Lists Cloudflare accounts and Workers using the bound account's OAuth token.
  */
@@ -316,14 +340,21 @@ export class CloudflarePlatformConfiguratorUI
 {
   constructor(
     getToken: (options?: AccessTokenOptions) => Promise<string | null>,
-    hasWorkerScriptAccess: () => Promise<boolean>,
+    hasWorkerAdminAccess?: () => Promise<boolean>,
+    hasWorkerEditorAccess?: () => Promise<boolean>,
   ) {
     super(getToken);
-    workerScriptAccessCheckers.set(this, hasWorkerScriptAccess);
+    if (hasWorkerAdminAccess) adminAccessCheckers.set(this, hasWorkerAdminAccess);
+    if (hasWorkerEditorAccess) editorAccessCheckers.set(this, hasWorkerEditorAccess);
   }
 
-  async hasWorkerScriptAccess(): Promise<boolean> {
-    const checker = workerScriptAccessCheckers.get(this);
+  async hasWorkerEditorAccess(): Promise<boolean> {
+    const checker = editorAccessCheckers.get(this);
+    return checker ? checker() : false;
+  }
+
+  async hasWorkerAdminAccess(): Promise<boolean> {
+    const checker = adminAccessCheckers.get(this);
     return checker ? checker() : false;
   }
 

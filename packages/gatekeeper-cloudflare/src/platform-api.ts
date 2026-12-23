@@ -28,6 +28,7 @@ import {
   type MutationErrorAdapter,
 } from "@gadgets/gatekeeper-kit/transport-policy";
 import { obsContext } from "./observability.js";
+import { isStaticAssetRuleModuleName } from "./metadata/evaluators.js";
 import {
   CF_API_BASE,
   CloudflareAuthUnavailableError,
@@ -38,6 +39,7 @@ import {
   classifyCloudflareTransportFailure,
   isConfirmedNotFound,
   MAX_VERSION_MODULES_RESPONSE_BYTES,
+  MAX_VERSION_MODULES_WIRE_BYTES,
   isConfirmedPermissionRefusal,
   isStructuredCloudflareErrorEnvelope,
   readCloudflareErrorBodyJson,
@@ -50,8 +52,10 @@ import {
   throwIfIneligible401Refresh,
   validateCloudflareJsonEnvelope,
   type AccessTokenOptions,
+  type CompactBase64Options, createCloudflareClient, scopeTo, type CloudflareTokenProvider,
 } from "./cloudflare-client.js";
 import { CF_OPERATIONS } from "./metadata/generated/cf-catalog.js";
+import type { WorkersDeployment } from "./openapi/index.d.ts";
 import { WORKER_READ_ONLY_SLICE } from "./resources.js";
 import {
   CLOUDFLARE_ROUTING_FAILURE_CODES,
@@ -71,6 +75,7 @@ export {
 } from "./observer-probe.js";
 
 import type {
+  WorkerModuleContentType,
   WorkerScriptContent,
   WorkerScriptContentModule,
 } from "./worker-script-types.js";
@@ -85,7 +90,9 @@ export {
   CloudflareResponseBodyReadError,
   CloudflareTransportError,
   MAX_VERSION_MODULES_RESPONSE_BYTES,
+  MAX_VERSION_MODULES_WIRE_BYTES,
   type AccessTokenOptions,
+  type CompactBase64Options,
 };
 
 function tryDecodeModuleUtf8(bytes: Uint8Array): string | undefined {
@@ -109,8 +116,9 @@ const UPLOAD_MULTIPART_SPEC = UPLOAD_VERSION_BLOB_SPEC.upload!;
 const UPLOAD_BLOB_MEDIA_TYPES: ReadonlySet<string> = new Set(
   UPLOAD_VERSION_BLOB_SPEC.mediaTypes.map((m) => normalizeMediaType(m)),
 );
-const ALLOWED_WORKER_UPLOAD_MODULE_MEDIA_TYPES: ReadonlySet<string> = new Set([
+export const ALLOWED_WORKER_UPLOAD_MODULE_MEDIA_TYPES: ReadonlySet<string> = new Set<WorkerModuleContentType>([
   "application/javascript+module",
+  "text/javascript+module",
   "application/javascript",
   "text/javascript",
   "application/source-map",
@@ -118,6 +126,7 @@ const ALLOWED_WORKER_UPLOAD_MODULE_MEDIA_TYPES: ReadonlySet<string> = new Set([
   "application/wasm",
   "application/octet-stream",
 ]);
+export const ALLOWED_WORKER_MAIN_MODULE_MEDIA_TYPES: ReadonlySet<string> = new Set<WorkerModuleContentType>(["application/javascript+module", "text/javascript+module"]);
 export const DEFAULT_NON_IDEMPOTENT_OUTCOME_SPEC =
   CF_OPERATIONS["POST /accounts/{account_id}/workers/scripts/{script_name}/versions"]
     .executionOutcome!;
@@ -423,9 +432,10 @@ export function buildWorkerVersionUploadBody(
 
     const normalizedContentType = normalizeMediaType(part.contentType);
     if (!ALLOWED_WORKER_UPLOAD_MODULE_MEDIA_TYPES.has(normalizedContentType)) {
-      throw new ActionApplyError(
-        `Unsupported Cloudflare Worker module content type "${part.contentType}" for "${filename}".`,
-      );
+      throw new ActionApplyError(`Unsupported Cloudflare Worker module content type "${part.contentType}" for "${filename}".`);
+    }
+    if (isStaticAssetRuleModuleName(filename) && normalizedContentType !== "text/plain") {
+      throw new ActionApplyError(`Static-asset rule module "${filename}" must use content type "text/plain".`);
     }
 
     let payload: Uint8Array<ArrayBuffer> | Blob;
@@ -817,6 +827,15 @@ export async function cfApiFetch<T = unknown>(
 }
 
 export const MAX_SCRIPT_CONTENT_BYTES = DOWNLOAD_BLOB_SPEC.maxBytes;
+export function createVersionModulesCompactOptions(): CompactBase64Options {
+  return {
+    maxWireBytes: MAX_VERSION_MODULES_WIRE_BYTES, maxInlineBytes: MAX_SCRIPT_CONTENT_BYTES, omittedPrefix: `__cf_omitted_b64_${crypto.randomUUID()}:`,
+    shouldCompact: ({ name, contentType }) => {
+      const resolved = normalizeMediaType(contentType ?? null) || (name ? inferContentTypeFromFilename(name) : "");
+      return Boolean(resolved || name) && isBinaryBlobPart(name ?? "", resolved || undefined, DOWNLOAD_BLOB_SPEC.download!);
+    },
+  };
+}
 
 export interface CfApiRawBytesResult {
   status: number;
@@ -941,8 +960,8 @@ function throwUnexpectedScriptContentType(
     method: "GET",
     safePath: SCRIPT_DOWNLOAD_PATH,
     body: explicitEnvelopeFailure ? parsedBody : undefined,
-    slice: WORKER_READ_ONLY_SLICE,
-    explicitEnvelopeFailure,
+      slice: WORKER_READ_ONLY_SLICE,
+      explicitEnvelopeFailure,
     logger,
     logMessage: "Cloudflare Worker script download returned unexpected content type",
     event: "cloudflare.api.unexpected_content_type",
@@ -1420,89 +1439,74 @@ export function decodeWorkerModuleBytes(
   };
 }
 
-/**
- * Decodes `GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}?include=modules`
- * base64 modules into `WorkerScriptContent`, enforcing `MAX_SCRIPT_CONTENT_BYTES` across all modules.
- */
-export function parseVersionModulesContent(params: {
-  scriptName: string;
-  versionId: string;
-  mainModule?: string;
-  modules?: readonly unknown[];
-}): WorkerScriptContent {
-  const mainModule =
-    typeof params.mainModule === "string" && params.mainModule.trim().length > 0
-      ? params.mainModule
-      : undefined;
-  if (params.modules !== undefined && !Array.isArray(params.modules)) {
-    throw new Error("Cloudflare returned a malformed Worker version module list.");
+const isSourceMapModule = (name: string, ct: string) => ct === "application/source-map" || name.toLowerCase().endsWith(".map");
+
+/** Returns true when an inlined source map consumed inline budget that caused a later non-map text module to be omitted even though it would fit without source maps. */
+export function hasSourcemapCrowdedOutSource(modules: readonly unknown[] | undefined, omittedPrefix: string): boolean {
+  if (!Array.isArray(modules)) return false;
+  let hasInlinedMap = false, inlinedSourceBytes = 0;
+  for (const entry of modules) {
+    const mod = entry as Record<string, unknown> | null | undefined;
+    if (!mod || typeof mod !== "object" || typeof mod["name"] !== "string" || mod["name"].length === 0 || typeof mod["content_base64"] !== "string") continue;
+    const ct = normalizeMediaType(typeof mod["content_type"] === "string" ? mod["content_type"] : null) || inferContentTypeFromFilename(mod["name"]);
+    if (isBinaryBlobPart(mod["name"], ct, DOWNLOAD_BLOB_SPEC.download!)) continue;
+    const isMap = isSourceMapModule(mod["name"], ct), b64 = mod["content_base64"];
+    if (b64.startsWith(omittedPrefix)) {
+      const rest = b64.slice(omittedPrefix.length);
+      if (!isMap && /^\d+$/.test(rest) && hasInlinedMap && inlinedSourceBytes + Number(rest) <= MAX_SCRIPT_CONTENT_BYTES) return true;
+      continue;
+    }
+    if (isMap) hasInlinedMap = true;
+    else { let chars = 0; for (let i = 0; i < b64.length; i++) { const c = b64.charCodeAt(i); if (c > 0x20 && c !== 0x3d) chars++; } inlinedSourceBytes += Math.floor((chars * 3) / 4); }
   }
+  return false;
+}
+
+/** Decodes `GET .../versions/{version_id}?include=modules` base64 modules into `WorkerScriptContent`, marking binary parts `isBinary: true` and omitting text parts past `MAX_SCRIPT_CONTENT_BYTES` (`contentOmitted: true`). */
+export function parseVersionModulesContent(params: {
+  scriptName: string; versionId: string; mainModule?: string;
+  modules?: readonly unknown[]; omittedPrefix?: string;
+}): WorkerScriptContent {
+  const mainModule = typeof params.mainModule === "string" && params.mainModule.trim().length > 0 ? params.mainModule : undefined;
+  if (params.modules !== undefined && !Array.isArray(params.modules)) throw new Error("Cloudflare returned a malformed Worker version module list.");
   const rawModules = params.modules ?? [];
   if (rawModules.length === 0) {
-    if (mainModule) {
-      throw new Error("Cloudflare returned a Worker version without its entrypoint module.");
-    }
-    return {
-      scriptName: params.scriptName,
-      versionId: params.versionId,
-      format: "empty",
-      totalBytes: 0,
-      modules: [],
-    };
+    if (mainModule) throw new Error("Cloudflare returned a Worker version without its entrypoint module.");
+    return { scriptName: params.scriptName, versionId: params.versionId, format: "empty", totalBytes: 0, modules: [] };
   }
-  const validatedModules: Array<{
-    name: string;
-    content_type?: string;
-    content_base64: string;
-  }> = [];
+  const validatedModules: Array<{ name: string; content_type?: string; content_base64: string }> = [];
   for (const entry of rawModules) {
     const mod = entry as Record<string, unknown> | null | undefined;
-    if (
-      !mod ||
-      typeof mod !== "object" ||
-      typeof mod["name"] !== "string" ||
-      mod["name"].length === 0 ||
-      typeof mod["content_base64"] !== "string" ||
-      (mod["content_type"] !== undefined && typeof mod["content_type"] !== "string")
-    ) {
+    if (!mod || typeof mod !== "object" || typeof mod["name"] !== "string" || mod["name"].length === 0 || typeof mod["content_base64"] !== "string" || (mod["content_type"] !== undefined && typeof mod["content_type"] !== "string")) {
       throw new Error("Cloudflare returned a malformed Worker version module entry.");
     }
-    validatedModules.push({
-      name: mod["name"],
-      content_base64: mod["content_base64"],
-      ...(mod["content_type"] !== undefined ? { content_type: mod["content_type"] } : {}),
-    });
+    validatedModules.push({ name: mod["name"], content_base64: mod["content_base64"], ...(mod["content_type"] !== undefined ? { content_type: mod["content_type"] } : {}) });
   }
-  if (mainModule && !validatedModules.some((mod) => mod.name === mainModule)) {
-    throw new Error("Cloudflare returned a Worker version without its entrypoint module.");
-  }
-  let totalBytes = 0;
+  if (mainModule && !validatedModules.some((mod) => mod.name === mainModule)) throw new Error("Cloudflare returned a Worker version without its entrypoint module.");
+  let totalBytes = 0, inlineBytes = 0;
   const modules: WorkerScriptContentModule[] = [];
-  for (const mod of validatedModules) {
-    const estimatedBytes = Math.floor((mod.content_base64.length * 3) / 4);
-    if (totalBytes + estimatedBytes > MAX_SCRIPT_CONTENT_BYTES + 4) {
-      throw new Error(
-        `Cloudflare Worker script content exceeded ${MAX_SCRIPT_CONTENT_BYTES} byte limit.`,
-      );
+  const ordered = validatedModules.map((mod, idx) => ({ mod, idx, contentType: normalizeMediaType(mod.content_type ?? null) || inferContentTypeFromFilename(mod.name) })).toSorted((a, b) => Number(isSourceMapModule(a.mod.name, a.contentType)) - Number(isSourceMapModule(b.mod.name, b.contentType)) || a.idx - b.idx);
+  for (const { mod, idx, contentType } of ordered) {
+    const knownBinary = isBinaryBlobPart(mod.name, contentType, DOWNLOAD_BLOB_SPEC.download!);
+    if (params.omittedPrefix && mod.content_base64.startsWith(params.omittedPrefix)) {
+      const rest = mod.content_base64.slice(params.omittedPrefix.length), compactedBinary = rest.startsWith("binary:"), sizeStr = compactedBinary ? rest.slice(7) : rest;
+      if (!/^\d+$/.test(sizeStr)) throw new Error(`Module "${mod.name}" has invalid base64 content`);
+      const sizeBytes = Number(sizeStr);
+      totalBytes += sizeBytes;
+      modules[idx] = knownBinary || compactedBinary ? { filename: mod.name, contentType, sizeBytes, isBinary: true } : { filename: mod.name, contentType, sizeBytes, isBinary: false, contentOmitted: true };
+      continue;
     }
     const bytes = base64ToUint8Array(mod.content_base64);
     totalBytes += bytes.byteLength;
-    if (totalBytes > MAX_SCRIPT_CONTENT_BYTES) {
-      throw new Error(
-        `Cloudflare Worker script content exceeded ${MAX_SCRIPT_CONTENT_BYTES} byte limit.`,
-      );
+    if (knownBinary) modules[idx] = { filename: mod.name, contentType, sizeBytes: bytes.byteLength, isBinary: true };
+    else {
+      const decoded = decodeWorkerModuleBytes(mod.name, contentType, bytes);
+      if (decoded.isBinary) modules[idx] = decoded;
+      else if (inlineBytes + bytes.byteLength > MAX_SCRIPT_CONTENT_BYTES) modules[idx] = { filename: mod.name, contentType, sizeBytes: bytes.byteLength, isBinary: false, contentOmitted: true };
+      else { inlineBytes += bytes.byteLength; modules[idx] = decoded; }
     }
-    modules.push(decodeWorkerModuleBytes(mod.name, mod.content_type, bytes));
   }
-  return {
-    scriptName: params.scriptName,
-    versionId: params.versionId,
-    ...(mainModule ? { mainModule } : {}),
-    format: "multipart",
-    contentType: "application/json",
-    totalBytes,
-    modules,
-  };
+  return { scriptName: params.scriptName, versionId: params.versionId, ...(mainModule ? { mainModule } : {}), format: "multipart", contentType: "application/json", totalBytes, modules };
 }
 
 const EXPLICIT_REFUSAL_KINDS = new Set<string>([
@@ -1596,4 +1600,91 @@ export async function runCloudflareMutation<T>(
   );
 }
 
+export interface PaginatedPageResult<T> {
+  readonly items: readonly T[];
+  readonly totalPages?: number;
+  readonly totalCount?: number;
+  readonly perPage?: number;
+}
+/** Fetches one logical `(page, perPage)` slice, returning the upstream page directly only when pagination metadata proves it matches exact `(page - 1) * perPage` offsets, otherwise walking sequentially from upstream page 1 (halving `per_page` on `body_too_large`). */
+export async function fetchPaginatedPageWithBackoff<T>(
+  fetchPage: (page: number, perPage: number) => Promise<PaginatedPageResult<T> | null>,
+  opts?: { readonly page?: number; readonly perPage?: number; readonly getId?: (item: T) => string | undefined },
+): Promise<readonly T[] | null> {
+  const page = opts?.page ?? 1, perPage = opts?.perPage ?? 20, targetStart = (page - 1) * perPage, targetEnd = targetStart + perPage;
+  let curPerPage = perPage, directRes: PaginatedPageResult<T> | undefined, req = 1;
+  {
+    let res: PaginatedPageResult<T> | null | undefined;
+    try { res = await fetchPage(page, perPage); } catch (err) {
+      if (err instanceof CloudflareResponseBodyReadError && err.failureKind === "body_too_large" && perPage > 1) curPerPage = Math.max(1, Math.floor(perPage / 2));
+      else throw err;
+    }
+    if (res === null) return null;
+    if (res !== undefined) {
+      const rp = res.perPage, tp = res.totalPages, tc = res.totalCount, n = res.items.length;
+      if (rp === perPage) {
+        if (n === 0) {
+          if ((tc !== undefined && tc > targetStart) || (tp !== undefined && tp > 1 && page <= tp)) return null;
+          if (page === 1 || (tp !== undefined && page > tp) || (tc !== undefined && tc <= targetStart)) return [];
+        } else {
+          if ((tc !== undefined && n > tc) || (tp !== undefined && page > tp) || (tp !== undefined && tc !== undefined && tc > tp * perPage) || (tp !== undefined && page === tp && tc !== undefined && targetStart + n < tc)) return null;
+          const exactDirect = page === 1
+            ? (n === perPage || (n < perPage && ((tp === 1 && (tc === undefined || tc === n)) || (tp === undefined && tc === n))))
+            : (tp !== undefined && tc !== undefined && ((page <= tp && tc === tp * perPage && n === perPage) || (page === tp && n <= perPage && targetStart + n === tc)));
+          if (exactDirect) {
+            let hasDup = false;
+            if (opts?.getId) { const ids = new Set<string>(); for (const item of res.items) { const id = opts.getId(item); if (id !== undefined) { if (ids.has(id)) { hasDup = true; break; } ids.add(id); } } }
+            if (!hasDup) return res.items;
+          }
+        }
+      }
+      directRes = res;
+    }
+  }
+  const collected: T[] = [], seen = new Set<string>(), maxReq = Math.min(Math.max(targetEnd, perPage, 16) + 32, 256);
+  let curPage = 1, offset = 0, done = false, knownTotalPages: number | undefined, knownTotalCount: number | undefined;
+  while (req < maxReq && collected.length < perPage) {
+    let res: PaginatedPageResult<T> | null;
+    if (directRes !== undefined && curPerPage === perPage && curPage === page) { res = directRes; directRes = undefined; }
+    else {
+      req += 1;
+      try { res = await fetchPage(curPage, curPerPage); } catch (err) {
+        if (err instanceof CloudflareResponseBodyReadError && err.failureKind === "body_too_large" && curPerPage > 1) {
+          curPerPage = Math.max(1, Math.floor(curPerPage / 2)); curPage = 1; offset = 0; collected.length = 0; seen.clear(); knownTotalPages = undefined; knownTotalCount = undefined;
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (res === null) return null;
+    if (res.totalPages !== undefined) knownTotalPages = res.totalPages;
+    if (res.totalCount !== undefined) knownTotalCount = res.totalCount;
+    if (res.items.length === 0) {
+      if ((knownTotalCount !== undefined && knownTotalCount > offset) || (knownTotalPages !== undefined && knownTotalPages > 1 && curPage <= knownTotalPages)) return null;
+      done = true; break;
+    }
+    let added = 0;
+    for (const item of res.items) {
+      const id = opts?.getId?.(item);
+      if (id !== undefined) { if (seen.has(id)) continue; seen.add(id); }
+      if (offset >= targetStart && collected.length < perPage) collected.push(item);
+      offset += 1; added += 1;
+    }
+    if (opts?.getId && curPage > 1 && added === 0) return null;
+    if (knownTotalPages !== undefined && curPage >= knownTotalPages && knownTotalCount !== undefined && offset < knownTotalCount) return null;
+    const isEnd = (knownTotalPages !== undefined && curPage >= knownTotalPages) || (knownTotalCount !== undefined && offset >= knownTotalCount);
+    if (collected.length >= perPage || isEnd) { done = true; break; }
+    curPage += 1;
+  }
+  if (!done && collected.length < perPage) throw new Error(`Cloudflare paginated request for page ${page} (per_page=${perPage}) exhausted the ${maxReq}-request stitching budget before completing the page; retry with a smaller perPage.`);
+  return collected;
+}
+
 export type { ActionOutcomeUnknownError };
+
+/** Whether `has_assets: false` covers `latestId`. A version that omits `assets` may still serve them, and the per-script flag proves nothing during a split, before deploy, or if the deployment changed around the read. */
+export async function confirmsNoAssets(host: { readonly accountId: string; readonly scriptName: string; readonly getToken: CloudflareTokenProvider }, latestId: string | null, readActive: () => Promise<WorkersDeployment | undefined>, token = host.getToken): Promise<boolean> {
+  const active = await readActive(), bound = { account_id: host.accountId }, client = scopeTo(createCloudflareClient(token, { slice: WORKER_READ_ONLY_SLICE, boundValues: bound }), { "/accounts/{account_id}": bound });
+  if (!active?.id || active.versions.length !== 1 || active.versions[0]?.percentage !== 100 || active.versions[0].version_id !== latestId) return false;
+  return (await client.get("/accounts/{account_id}/workers/scripts")).data.result?.find((script) => script.id === host.scriptName)?.has_assets === false && (await readActive())?.id === active.id;
+}

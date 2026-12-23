@@ -20,21 +20,26 @@ export type CloudflareWorkerConfiguratorValues = {
   grantError?: string | null;
 };
 
+export type WorkerScriptAccessLevel = "read" | "edit" | "admin";
+
 export type CloudflareWorkerScriptConfiguratorValues = {
   accountId: string | null;
   scriptName: string | null;
-  scriptAccess?: AccessGrantStatus;
+  access?: WorkerScriptAccessLevel;
+  notice: string | null;
+  editorAccess?: AccessGrantStatus;
+  editorGrantError?: string | null;
+  adminAccess?: AccessGrantStatus;
   grantError?: string | null;
-  notice?: string | null;
 };
 
 export interface CloudflareAccountConfiguratorRpc {
   listAccounts(query: string): Promise<ConfiguratorUIOption[]>;
 }
+
 export interface CloudflareWorkerCreationConfiguratorRpc extends CloudflareAccountConfiguratorRpc {
   hasWorkerAdminAccess(): Promise<boolean>;
 }
-
 
 export interface CloudflareWorkerConfiguratorRpc extends CloudflareAccountConfiguratorRpc {
   listWorkers(accountId: string, query: string): Promise<ConfiguratorUIOption[]>;
@@ -43,5 +48,6 @@ export interface CloudflareWorkerConfiguratorRpc extends CloudflareAccountConfig
 
 export interface CloudflarePlatformConfiguratorRpc extends CloudflareAccountConfiguratorRpc {
   listWorkerScripts(accountId: string, query: string): Promise<ConfiguratorUIOption[]>;
-  hasWorkerScriptAccess(): Promise<boolean>;
+  hasWorkerEditorAccess(): Promise<boolean>;
+  hasWorkerAdminAccess(): Promise<boolean>;
 }

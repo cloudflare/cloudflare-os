@@ -1,0 +1,14 @@
+[
+  {"name":"clearUnknownOutcomeFence","tag":"worker.clear_unknown_outcome_fence","autoApprovable":false,"delivery":"await-decision","claimBeforeApply":false,"fence":"authority"},
+  {"name":"createVersionAwaitDecision","tag":"worker.resource.version.create_config","autoApprovable":false,"delivery":"await-decision","claimBeforeApply":true,"fence":"authority"},
+  {"name":"createVersionConfig","tag":"worker.resource.version.create_config","autoApprovable":false,"delivery":"continue-with-simulation","claimBeforeApply":true,"fence":"authority"},
+  {"name":"deleteScript","tag":"worker.script.delete","autoApprovable":false,"delivery":"await-decision","claimBeforeApply":true,"fence":"authority"},
+  {"name":"deployVersion","tag":"worker.deployment.deploy","autoApprovable":false,"delivery":"await-decision","claimBeforeApply":true,"fence":"authority"},
+  {"name":"reconcileStagedSubmission","tag":"worker.reconcile_staged_submission","autoApprovable":false,"delivery":"await-decision","claimBeforeApply":false,"fence":"authority"},
+  {"name":"reconcileUnknownOutcome","tag":"worker.reconcile_unknown_outcome","autoApprovable":false,"delivery":"await-decision","claimBeforeApply":false,"fence":"authority"},
+  {"name":"rollbackDeployment","tag":"worker.deployment.rollback","autoApprovable":false,"delivery":"await-decision","claimBeforeApply":true,"fence":"authority"},
+  {"name":"setSubdomain","tag":"worker.subdomain.update","autoApprovable":false,"delivery":"await-decision","claimBeforeApply":true,"fence":"authority"},
+  {"name":"uploadVersion","tag":"worker.version.upload","autoApprovable":true,"delivery":"continue-with-simulation","claimBeforeApply":true,"fence":"authority"},
+  {"name":"uploadVersionAwaitDecision","tag":"worker.version.upload_config","autoApprovable":false,"delivery":"await-decision","claimBeforeApply":true,"fence":"authority"},
+  {"name":"uploadVersionConfig","tag":"worker.version.upload_config","autoApprovable":false,"delivery":"continue-with-simulation","claimBeforeApply":true,"fence":"authority"}
+]

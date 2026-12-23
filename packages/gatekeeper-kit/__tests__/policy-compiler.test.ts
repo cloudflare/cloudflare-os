@@ -13,6 +13,7 @@ import {
   type RawOpenApiDocument,
 } from "../forge/policy-compiler";
 import {
+  FAIL_CLOSED_POLICY_HINTS,
   POLICY_TODO,
   createPolicyCatalogResolver,
   defineGatekeeperPolicy,
@@ -25,6 +26,8 @@ import {
   type OpenApiSchemaTransform,
   type SliceMetadataSpec,
 } from "../src/policy";
+import { resolveAndValidateStateMapping } from "../forge/state-mapping";
+import { projectFullReplaceSettings } from "../src/policy-l1";
 import { matchesResourceUrlPattern } from "@gadgets/workshop-shared/gatekeeper";
 import {
   buildResourceUrlFromSpec,
@@ -2636,6 +2639,20 @@ describe("Pass 5 compiler & runtime invariants", () => {
       expect(billedRead.autoApprovable).toBe(false);
       expect(billedRead.delivery).toBe("await-decision");
       expect(billedRead.escalationReason).toMatch(/contradictory read verdict/i);
+    }
+
+    // Contradictory read verdict with actionTagOverride (declared manual-only or undeclared) fails closed (Pass 6 Finding 2).
+    for (const actionTagOverride of ["widget.run", "widget.undeclared"]) {
+      const taggedRead = evaluateOperationPolicy(actions, dynamicOp, {}, {
+        evalRun: () => ({
+          resolvedAccess: "read",
+          actionTagOverride,
+        }),
+      });
+      expect(taggedRead.effectiveAccess).toBe("write");
+      expect(taggedRead.autoApprovable).toBe(false);
+      expect(taggedRead.delivery).toBe("await-decision");
+      expect(taggedRead.escalationReason).toMatch(/contradictory resolvedAccess "read" with actionTagOverride/i);
     }
 
     // Valid read verdict still preserves monotonic read escalations like dataExposure / blastRadius.
@@ -9853,4 +9870,7751 @@ describe("runtime import boundary", () => {
       compileWithForge(doc, makePolicy({ requestCodec: "multipart", withBlobTransport: true })),
     ).not.toThrow();
   });
+
+  it("compiles and validates stateMapping fullReplace projections including isSetArray and readOnly fields", () => {
+    const doc: RawOpenApiDocument = {
+      openapi: "3.0.3",
+      info: { title: "State Mapping API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "widget_settings_get",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["result"],
+                      properties: {
+                        result: {
+                          type: "object",
+                            properties: {
+                              id: { type: "string", readOnly: true },
+                              script_tag: { type: "string" },
+                              name: { type: "string" },
+                              flags: { type: "array", items: { type: "string" }, uniqueItems: true },
+                            tags: {
+                              type: "array",
+                              items: { type: "string" },
+                              "x-stainless-collection-type": "set",
+                            },
+                            limits: {
+                              type: "object",
+                              additionalProperties: false,
+                              properties: { cpu_ms: { type: "integer" } },
+                            },
+                            main_module: { type: "string" },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "widget_version_upload",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      name: { type: "string" },
+                      flags: { type: "array", items: { type: "string" }, uniqueItems: true },
+                      tags: {
+                        type: "array",
+                        items: { type: "string" },
+                        "x-stainless-collection-type": "set",
+                      },
+                      limits: {
+                        type: "object",
+                        additionalProperties: false,
+                        properties: { cpu_ms: { type: "integer" } },
+                      },
+                      main_module: { type: "string" },
+                    },
+                  },
+                },
+              },
+            },
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["result"],
+                      properties: {
+                        result: {
+                          type: "object",
+                          required: ["id"],
+                          properties: { id: { type: "string", minLength: 1 } },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+
+    const policy = defineGatekeeperPolicy({
+      overlay: "test-state-mapping",
+      slices: {
+        widgets: {
+          title: "Widgets",
+          boundParams: ["account_id", "widget_id"],
+          observerStrategy: "per-resource-probe",
+        },
+      },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "Widgets",
+          slice: "widgets",
+          methodName: "getWidgetSettings",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "Widgets",
+          slice: "widgets",
+          methodName: "uploadWidgetVersion",
+          semantics: { access: "write", dataExposure: "content", requestCodec: "json" },
+          actionKind: { tag: "widget.version.upload", label: "Upload Widget Version" },
+          delivery: "continue-with-simulation",
+          risk: {
+            effect: "additive",
+            reversibility: "manual",
+            blastRadius: "resource",
+            costImpact: "none",
+            permissionChange: false,
+            dataExposure: "content",
+          },
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            provisionalId: {
+              prefix: "prov:widget:",
+            },
+            fullReplace: {
+              readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+              managedFields: ["main_module"],
+              ignoredReadFields: {
+                script_tag: "Script-level setting; ignored on version upload.",
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const compiled = compileWithForge(doc, policy);
+    const op = compiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"];
+    expect(op?.stateMapping?.fullReplaceProjection).toBeDefined();
+    expect(op?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual([
+      "flags",
+      "limits",
+      "name",
+      "tags",
+    ]);
+    // Plain uniqueItems prohibits duplicates without making order irrelevant (Pass 24 Finding 2);
+    // only explicit set declarations ("x-stainless-collection-type": "set") emit isSetArray.
+    expect(op?.stateMapping?.fullReplaceProjection?.fieldRules.flags?.isSetArray).toBeUndefined();
+    expect(op?.stateMapping?.fullReplaceProjection?.fieldRules.tags?.isSetArray).toBe(true);
+    expect(op?.stateMapping?.fullReplaceProjection?.fieldRules.limits?.allowedSubkeys).toEqual([
+      "cpu_ms",
+    ]);
+    expect(op?.stateMapping?.fullReplaceProjection?.ignoredReadFields).toEqual([
+      "id",
+      "script_tag",
+    ]);
+  });
+
+  it("rejects fullReplace auto-carry of write-required fields unless read schema guarantees non-null presence (Pass 5 Finding 4)", () => {
+    const makeDoc = (
+      readModeSchema: Record<string, unknown>,
+      readRequired?: readonly string[],
+      writeModeSchema: Record<string, unknown> = { type: "string" },
+    ): RawOpenApiDocument => ({
+      openapi: "3.0.3",
+      info: { title: "Required Read-Side Guarantee API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["result"],
+                      properties: {
+                        result: {
+                          type: "object",
+                          ...(readRequired ? { required: [...readRequired] } : {}),
+                          properties: { mode: readModeSchema },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["mode"],
+                    properties: { mode: writeModeSchema },
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "test-required-read-guarantee",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id", "widget_id"], observerStrategy: "per-resource-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "widgets", slice: "widgets", methodName: "getWidget", semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets", slice: "widgets", methodName: "uploadWidget",
+          semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload Widget" },
+          delivery: "continue-with-simulation", risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false, dataExposure: "content" },
+          autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [] },
+          },
+        },
+      },
+    });
+
+    // Optional on read, required on write -> must fail closed at compile time
+    expect(() => compileWithForge(makeDoc({ type: "string" }), policy)).toThrow(/required field "mode" is not guaranteed to be preserved/);
+    // Required on read and nullable on both read & write -> compiles with preserveNull and preserves live null (Pass 18 Finding 2)
+    const nullableOk = compileWithForge(makeDoc({ type: ["string", "null"] }, ["mode"], { type: ["string", "null"] }), policy);
+    const nullableSpec = nullableOk.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    if (!nullableSpec) throw new Error("expected fullReplaceProjection");
+    expect(nullableSpec.autoCarryFields).toEqual(["mode"]);
+    expect(nullableSpec.fieldRules.mode?.preserveNull).toBe(true);
+    const nullableProjected = projectFullReplaceSettings({ liveRaw: { mode: null }, overrides: {}, spec: nullableSpec });
+    expect(nullableProjected.outgoing).toEqual({ mode: null });
+    expect(nullableProjected.unmodeledDroppedKeys).toEqual([]);
+    // Required on read, nullable on read but non-nullable on write -> still rejected
+    expect(() => compileWithForge(makeDoc({ type: ["string", "null"] }, ["mode"], { type: "string" }), policy)).toThrow(
+      /incompatible read\/write/,
+    );
+    // Required and non-nullable on read -> compiles cleanly, retains `required: true`, and rejects null clears before staging (Pass 108 Finding 2)
+    const ok = compileWithForge(makeDoc({ type: "string" }, ["mode"]), policy);
+    const okSpec = ok.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    if (!okSpec) throw new Error("expected fullReplaceProjection");
+    expect(okSpec.autoCarryFields).toEqual(["mode"]);
+    expect(okSpec.fieldRules.mode?.required).toBe(true);
+    expect(okSpec.fieldRules.mode?.preserveNull).toBeUndefined();
+    expect(() => projectFullReplaceSettings({ liveRaw: { mode: "fast" }, overrides: { mode: null }, spec: okSpec })).toThrow(
+      /Runtime setting "mode" is required and cannot be cleared/,
+    );
+    expect(projectFullReplaceSettings({ liveRaw: { mode: "fast" }, overrides: { mode: "slow" }, spec: okSpec }).outgoing).toEqual({
+      mode: "slow",
+    });
+    // Required AND nullable field retains both `required: true` and `preserveNull: true` so schema-valid null is preserved instead of rejected
+    expect(nullableSpec.fieldRules.mode?.required).toBe(true);
+    expect(projectFullReplaceSettings({ liveRaw: { mode: "fast" }, overrides: { mode: null }, spec: nullableSpec }).outgoing).toEqual({
+      mode: null,
+    });
+    // Required non-nullable object field with required subkey rejects null clear, empty object, and clearing the required subkey
+    const objSchema = {
+      type: "object",
+      required: ["name"],
+      additionalProperties: false,
+      properties: { name: { type: "string" }, tag: { type: "string" } },
+    };
+    const objOk = compileWithForge(makeDoc(objSchema, ["mode"], objSchema), policy);
+    const objSpec = objOk.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    if (!objSpec) throw new Error("expected fullReplaceProjection");
+    expect(objSpec.fieldRules.mode?.required).toBe(true);
+    expect(objSpec.fieldRules.mode?.requiredSubkeys).toEqual(["name"]);
+    expect(objSpec.fieldRules.mode?.omitEmptyObject).toBeUndefined();
+    expect(() =>
+      projectFullReplaceSettings({ liveRaw: { mode: { name: "a", tag: "v1" } }, overrides: { mode: null }, spec: objSpec }),
+    ).toThrow(/Runtime setting "mode" is required and cannot be cleared/);
+    expect(() =>
+      projectFullReplaceSettings({ liveRaw: { mode: { name: "a", tag: "v1" } }, overrides: { mode: {} }, spec: objSpec }),
+    ).toThrow(/requires "name"/);
+    expect(() =>
+      projectFullReplaceSettings({
+        liveRaw: { mode: { name: "a", tag: "v1" } },
+        overrides: { mode: { name: null } },
+        spec: objSpec,
+        mergeableKeys: new Set(["mode"]),
+      }),
+    ).toThrow(/requires "name"/);
+    expect(
+      projectFullReplaceSettings({
+        liveRaw: { mode: { name: "a", tag: "v1" } },
+        overrides: { mode: { tag: null } },
+        spec: objSpec,
+        mergeableKeys: new Set(["mode"]),
+      }).outgoing,
+    ).toEqual({ mode: { name: "a" } });
+  });
+
+  it("preserves schema-valid null subkeys on required object fields without dropping the field (Pass 18 Finding 2)", () => {
+    const makeDoc = (additionalProperties?: boolean): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "Nullable Subkey API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["result"],
+                      properties: {
+                        result: {
+                          type: "object",
+                          properties: {
+                            config: {
+                              type: "object",
+                              ...(additionalProperties !== undefined ? { additionalProperties } : {}),
+                              required: ["name"],
+                              properties: { name: { type: ["string", "null"] } },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      config: {
+                        type: "object",
+                        ...(additionalProperties !== undefined ? { additionalProperties } : {}),
+                        required: ["name"],
+                        properties: { name: { type: ["string", "null"] } },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets", slice: "widgets", methodName: "uploadWidget", semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload Widget" }, delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: { fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [] } },
+        },
+      },
+    });
+    for (const additionalProperties of [undefined, false] as const) {
+      const compiled = compileWithForge(makeDoc(additionalProperties), policy);
+      const spec = compiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+      if (!spec) throw new Error("expected fullReplaceProjection");
+      expect(spec.autoCarryFields).toEqual(["config"]);
+      expect(spec.fieldRules.config?.requiredSubkeys).toEqual(["name"]);
+      expect(spec.fieldRules.config?.nullableSubkeys).toEqual(["name"]);
+      const projected = projectFullReplaceSettings({ liveRaw: { config: { name: null } }, overrides: {}, spec });
+      expect(projected.outgoing).toEqual({ config: { name: null } });
+      expect(projected.unmodeledDroppedKeys).toEqual([]);
+      const overridden = projectFullReplaceSettings({ liveRaw: { config: { name: "a" } }, overrides: { config: { name: null } }, spec });
+      expect(overridden.outgoing).toEqual({ config: { name: null } });
+      expect(overridden.changedKeys).toEqual(["config"]);
+    }
+  });
+
+  it("uses destination nullability for explicit overrides while keeping read/write intersection for inherited values (Pass 114 Finding 2)", () => {
+    const makeDoc = (readCfg: Record<string, unknown>, writeCfg: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "Override Nullability API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["result"],
+                      properties: {
+                        result: {
+                          type: "object",
+                          required: ["label", "config"],
+                          properties: { label: { type: "string" }, config: readCfg },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["label", "config"],
+                    properties: { label: { type: ["string", "null"] }, config: writeCfg },
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id", "widget_id"], observerStrategy: "per-resource-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets", slice: "widgets", methodName: "uploadWidget", semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload Widget" }, delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: { fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [] } },
+        },
+      },
+    });
+    // Closed object and open object: required config.mode is string on read, string | null on write
+    for (const additionalProperties of [false, undefined] as const) {
+      const readCfg = { type: "object", required: ["mode"], properties: { mode: { type: "string" }, tag: { type: "string" } }, ...(additionalProperties !== undefined ? { additionalProperties } : {}) };
+      const writeCfg = { type: "object", required: ["mode"], properties: { mode: { type: ["string", "null"] }, tag: { type: "string" } }, ...(additionalProperties !== undefined ? { additionalProperties } : {}) };
+      const compiled = compileWithForge(makeDoc(readCfg, writeCfg), policy);
+      const spec = compiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+      if (!spec) throw new Error("expected fullReplaceProjection");
+      expect(spec.fieldRules.label?.preserveNull).toBeUndefined();
+      expect(spec.fieldRules.label?.overridePreserveNull).toBe(true);
+      if (additionalProperties === false) {
+        expect(spec.fieldRules.config?.nullableSubkeys).toBeUndefined();
+        expect(spec.fieldRules.config?.overrideNullableSubkeys).toEqual(["mode"]);
+      } else {
+        expect(spec.fieldRules.config?.preserveNullSubkeys).toBe(true);
+        expect(spec.fieldRules.config?.nonNullableSubkeys).toEqual(["mode", "tag"]);
+        expect(spec.fieldRules.config?.overrideNonNullableSubkeys).toEqual(["tag"]);
+      }
+      // Explicit overrides accept destination-valid null for both mergeable and non-mergeable objects, and top-level label: null
+      for (const mergeableKeys of [undefined, new Set(["config"])] as const) {
+        const res = projectFullReplaceSettings({
+          liveRaw: { label: "v1", config: { mode: "fast", tag: "t1" } },
+          overrides: { label: null, config: { mode: null, ...(mergeableKeys ? {} : { tag: "t1" }) } },
+          spec,
+          mergeableKeys,
+        });
+        expect(res.outgoing).toEqual({ label: null, config: { mode: null, tag: "t1" } });
+        expect(res.changedKeys).toEqual(["config", "label"]);
+        expect(res.clearedKeys).toEqual([]);
+      }
+      // Inherited live values still use read∩write intersection (unexpected live null is stripped, not preserved)
+      expect(() =>
+        projectFullReplaceSettings({ liveRaw: { label: "v1", config: { mode: null, tag: "t1" } }, overrides: {}, spec }),
+      ).toThrow(/Runtime setting "config" is required and cannot be omitted/);
+      expect(() =>
+        projectFullReplaceSettings({ liveRaw: { label: null, config: { mode: "fast" } }, overrides: {}, spec }),
+      ).toThrow(/Runtime setting "label" is required and cannot be omitted/);
+    }
+    // Closed read -> open write: destination preserves undeclared and nullable subkey nulls on override while stripping non-nullable tag
+    const closedToOpen = compileWithForge(
+      makeDoc(
+        { type: "object", additionalProperties: false, required: ["mode"], properties: { mode: { type: "string" }, tag: { type: "string" } } },
+        { type: "object", required: ["mode"], properties: { mode: { type: ["string", "null"] }, tag: { type: "string" } } },
+      ),
+      policy,
+    ).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    if (!closedToOpen) throw new Error("expected fullReplaceProjection");
+    expect(closedToOpen.fieldRules.config?.preserveNullSubkeys).toBeUndefined();
+    expect(closedToOpen.fieldRules.config?.overridePreserveNullSubkeys).toBe(true);
+    expect(closedToOpen.fieldRules.config?.overrideNonNullableSubkeys).toEqual(["tag"]);
+    const c2o = projectFullReplaceSettings({
+      liveRaw: { label: "v1", config: { mode: "fast", tag: "t1" } },
+      overrides: { config: { mode: null, tag: null, custom: null } },
+      spec: closedToOpen,
+      mergeableKeys: new Set(["config"]),
+    });
+    expect(c2o.outgoing).toEqual({ label: "v1", config: { custom: null, mode: null } });
+    expect(c2o.clearedKeys).toEqual(["config"]);
+  });
+
+  it("checks oneOf exclusivity before emitting preserveNull or overridePreserveNull on fields and object subkeys", () => {
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id", "widget_id"], observerStrategy: "per-resource-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets", slice: "widgets", methodName: "uploadVersion", semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload widget" }, delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: { fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [] } },
+        },
+      },
+    });
+    const makeDoc = (
+      openapi: "3.0.3" | "3.1.0",
+      readProps: Record<string, unknown>,
+      writeProps: Record<string, unknown>,
+    ): RawOpenApiDocument => ({
+      openapi,
+      info: { title: "OneOf Null Exclusivity API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: { "application/json": { schema: { type: "object", required: ["result"], properties: { result: { type: "object", properties: readProps } } } } },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: { "application/json": { schema: { type: "object", properties: writeProps } } },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object", properties: { ok: { type: "boolean" } } } } } } },
+          },
+        },
+      },
+    });
+    const ambiguousNullOneOf = { oneOf: [{ type: "string" }, { type: "null" }, { enum: [null, 5] }] };
+    const disjointNullOneOf = { oneOf: [{ type: "string" }, { type: "null" }] };
+    const spec = compileWithForge(
+      makeDoc(
+        "3.1.0",
+        {
+          mode: { type: "string" },
+          clean: { type: "string" },
+          closedObj: { type: "object", additionalProperties: false, properties: { mode: { type: "string" }, ok: { type: "string" } } },
+          openObj: { type: "object", additionalProperties: false, properties: { mode: { type: "string" } } },
+        },
+        {
+          mode: ambiguousNullOneOf,
+          clean: disjointNullOneOf,
+          closedObj: { type: "object", additionalProperties: false, properties: { mode: ambiguousNullOneOf, ok: disjointNullOneOf } },
+          openObj: { type: "object", additionalProperties: ambiguousNullOneOf, properties: { mode: { type: "string" } } },
+        },
+      ),
+      policy,
+    ).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    if (!spec) throw new Error("expected fullReplaceProjection");
+
+    // Ambiguous oneOf (null matches 2 branches) emits neither preserveNull nor overridePreserveNull and strips null at runtime
+    expect(spec.fieldRules.mode?.preserveNull).toBeUndefined();
+    expect(spec.fieldRules.mode?.overridePreserveNull).toBeUndefined();
+    // Disjoint oneOf (null matches 1 branch) emits overridePreserveNull and forwards null at runtime
+    expect(spec.fieldRules.clean?.preserveNull).toBeUndefined();
+    expect(spec.fieldRules.clean?.overridePreserveNull).toBe(true);
+    // Object subkey with ambiguous oneOf does not emit nullableSubkeys/overrideNullableSubkeys; disjoint subkey does
+    expect(spec.fieldRules.closedObj?.nullableSubkeys).toBeUndefined();
+    expect(spec.fieldRules.closedObj?.overrideNullableSubkeys).toEqual(["ok"]);
+    // Open object additionalProperties with ambiguous oneOf does not emit overridePreserveNullSubkeys
+    expect(spec.fieldRules.openObj?.preserveNullSubkeys).toBeUndefined();
+    expect(spec.fieldRules.openObj?.overridePreserveNullSubkeys).toBeUndefined();
+
+    const projected = projectFullReplaceSettings({
+      liveRaw: { mode: "fast", clean: "v1", closedObj: { mode: "a", ok: "b" }, openObj: { mode: "x" } },
+      overrides: { mode: null, clean: null, closedObj: { mode: null, ok: null }, openObj: { extra: null } },
+      spec,
+      mergeableKeys: new Set(["closedObj", "openObj"]),
+    });
+    expect(projected.outgoing).toEqual({ clean: null, closedObj: { ok: null }, openObj: { mode: "x" } });
+    expect(projected.clearedKeys).toEqual(["closedObj", "mode"]);
+
+    // OAS 3.0 outer nullable: true without a branch accepting null does NOT bypass oneOf;
+    // only a oneOf where exactly one branch itself accepts null preserves null on the projected request.
+    const oas30Spec = compileWithForge(
+      makeDoc(
+        "3.0.3",
+        { single: { type: "string" }, wrapped: { type: "string" }, nullableBranch: { type: "string" }, ambig30: { type: "string" } },
+        {
+          single: { nullable: true, oneOf: [{ type: "string" }] },
+          wrapped: { nullable: true, oneOf: [{ type: "string" }, { type: "integer" }] },
+          nullableBranch: { nullable: true, oneOf: [{ type: "string", nullable: true }, { type: "integer" }] },
+          ambig30: { oneOf: [{ type: "string", nullable: true }, { enum: [null, 5] }] },
+        },
+      ),
+      policy,
+    ).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    if (!oas30Spec) throw new Error("expected fullReplaceProjection");
+    expect(oas30Spec.fieldRules.single?.preserveNull).toBeUndefined();
+    expect(oas30Spec.fieldRules.single?.overridePreserveNull).toBeUndefined();
+    expect(oas30Spec.fieldRules.wrapped?.preserveNull).toBeUndefined();
+    expect(oas30Spec.fieldRules.wrapped?.overridePreserveNull).toBeUndefined();
+    expect(oas30Spec.fieldRules.nullableBranch?.overridePreserveNull).toBe(true);
+    expect(oas30Spec.fieldRules.ambig30?.preserveNull).toBeUndefined();
+    expect(oas30Spec.fieldRules.ambig30?.overridePreserveNull).toBeUndefined();
+
+    const oas30Projected = projectFullReplaceSettings({
+      liveRaw: { single: "a", wrapped: "b", nullableBranch: "c", ambig30: "d" },
+      overrides: { single: null, wrapped: null, nullableBranch: null, ambig30: null },
+      spec: oas30Spec,
+    });
+    expect(oas30Projected.outgoing).toEqual({ nullableBranch: null });
+    expect(oas30Projected.clearedKeys).toEqual(["ambig30", "single", "wrapped"]);
+  });
+
+  it("intersects overlapping allOf property, items, additionalProperties, and enum constraints in stateMapping (Pass 7 Finding 3)", () => {
+    const makeDoc = (
+      readProps: Record<string, unknown>,
+      writeSchema: Record<string, unknown>,
+    ): RawOpenApiDocument => ({
+      openapi: "3.0.3",
+      info: { title: "AllOf Intersection API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: { type: "object", required: ["result"], properties: { result: { type: "object", properties: readProps } } },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: { "application/json": { schema: writeSchema } },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "test-allof-intersection",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id", "widget_id"], observerStrategy: "per-resource-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "widgets", slice: "widgets", methodName: "getWidget", semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets", slice: "widgets", methodName: "uploadWidget",
+          semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload Widget" },
+          delivery: "continue-with-simulation", risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false, dataExposure: "content" },
+          autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [] },
+          },
+        },
+      },
+    });
+
+    const writeAllOfRestricted = {
+      allOf: [
+        { type: "object", properties: { mode: { enum: ["safe"] } } },
+        { type: "object", properties: { mode: { type: "string" } } },
+      ],
+    };
+    // Read allows "other", but first allOf branch restricts write mode to enum ["safe"] -> MUST reject (no last-wins)
+    expect(() => compileWithForge(makeDoc({ mode: { enum: ["other"] } }, writeAllOfRestricted), policy)).toThrow(
+      /field "mode" has incompatible read\/write OpenAPI schemas/,
+    );
+    // Read restricted to enum ["safe"] satisfies both branches -> compiles cleanly
+    const ok = compileWithForge(makeDoc({ mode: { enum: ["safe"] } }, writeAllOfRestricted), policy);
+    expect(ok.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["mode"]);
+
+    // Overlapping allOf array items: first branch restricts item enum, second widens to string -> rejects wider read items
+    const writeItemsAllOf = {
+      allOf: [
+        { type: "object", properties: { tags: { type: "array", items: { enum: ["prod"] } } } },
+        { type: "object", properties: { tags: { type: "array", items: { type: "string" } } } },
+      ],
+    };
+    expect(() => compileWithForge(makeDoc({ tags: { type: "array", items: { type: "string" } } }, writeItemsAllOf), policy)).toThrow(
+      /field "tags" has incompatible read\/write OpenAPI schemas/,
+    );
+    expect(
+      compileWithForge(makeDoc({ tags: { type: "array", items: { enum: ["prod"] } } }, writeItemsAllOf), policy)
+        .operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields,
+    ).toEqual(["tags"]);
+
+    // Disjoint allOf enums produce an unsatisfiable schema and fail closed
+    const writeDisjointEnum = {
+      allOf: [
+        { type: "object", properties: { mode: { enum: ["a"] } } },
+        { type: "object", properties: { mode: { enum: ["b"] } } },
+      ],
+    };
+    expect(() => compileWithForge(makeDoc({ mode: { enum: ["a"] } }, writeDisjointEnum), policy)).toThrow(
+      /field "mode" has incompatible read\/write OpenAPI schemas/,
+    );
+
+    // Overlapping additionalProperties false + schema fails closed when read allows arbitrary string map
+    const writeAdditionalFalse = {
+      allOf: [
+        { type: "object", properties: { meta: { type: "object", additionalProperties: false } } },
+        { type: "object", properties: { meta: { type: "object", additionalProperties: { type: "string" } } } },
+      ],
+    };
+    expect(() => compileWithForge(makeDoc({ meta: { type: "object", additionalProperties: { type: "string" } } }, writeAdditionalFalse), policy)).toThrow(
+      /field "meta" has incompatible read\/write OpenAPI schemas/,
+    );
+  });
+
+  it("rejects optional read-side nested fields when write-side requires them inside objects (Pass 8 Finding 3)", () => {
+    const policy = defineGatekeeperPolicy({
+      overlay: "nested-required-compat",
+      slices: {
+        widgets: { title: "Widgets", boundParams: ["account_id", "widget_id"], observerStrategy: "per-resource-probe" },
+      },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "widgets", slice: "widgets", methodName: "getSettings",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets", slice: "widgets", methodName: "uploadWidget",
+          semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload Widget" },
+          delivery: "continue-with-simulation", risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false, dataExposure: "content" },
+          autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [] },
+          },
+        },
+      },
+    });
+    const makeDoc = (readOptionsRequired?: string[]): RawOpenApiDocument => ({
+      openapi: "3.0.3",
+      info: { title: "Nested Required API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["result"],
+                      properties: {
+                        result: {
+                          type: "object",
+                          properties: {
+                            options: {
+                              type: "object",
+                              ...(readOptionsRequired ? { required: readOptionsRequired } : {}),
+                              properties: { enabled: { type: "boolean" } },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      options: {
+                        type: "object",
+                        required: ["enabled"],
+                        properties: { enabled: { type: "boolean" } },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+
+    // Optional read-side `options.enabled` must fail closed against required write-side `options.enabled`
+    expect(() => compileWithForge(makeDoc(), policy)).toThrow(
+      /field "options" has incompatible read\/write OpenAPI schemas/,
+    );
+    // Once read-side guarantees `options.enabled` as required, compilation succeeds cleanly
+    const compiled = compileWithForge(makeDoc(["enabled"]), policy);
+    expect(compiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["options"]);
+  });
+
+  it("enforces branch-specific required fields in full-replace request oneOf schemas (Pass 9 Finding 3)", () => {
+    const makePolicy = (managedFields: readonly string[]) =>
+      defineGatekeeperPolicy({
+        overlay: "branch-required-compat",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id", "widget_id"], observerStrategy: "per-resource-probe" } },
+        operations: {
+          "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+            family: "widgets",
+            slice: "widgets",
+            methodName: "getSettings",
+            semantics: { access: "read", dataExposure: "metadata" },
+          },
+          "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+            family: "widgets",
+            slice: "widgets",
+            methodName: "uploadWidget",
+            semantics: { access: "write", dataExposure: "content" },
+            actionKind: { tag: "widget_upload", label: "Upload Widget" },
+            delivery: "continue-with-simulation",
+            risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false, dataExposure: "content" },
+            autoApprovable: false,
+            executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            stateMapping: {
+              fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields },
+            },
+          },
+        },
+      });
+    const makeDoc = (readOneOf?: readonly Record<string, unknown>[]): RawOpenApiDocument => ({
+      openapi: "3.0.3",
+      info: { title: "Branch Required API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      properties: {
+                        name: { type: "string" },
+                        primaryTarget: { type: "string" },
+                        fallbackTarget: { type: "string" },
+                      },
+                      required: ["name"],
+                      ...(readOneOf ? { oneOf: readOneOf } : {}),
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      name: { type: "string" },
+                      primaryTarget: { type: "string" },
+                      fallbackTarget: { type: "string" },
+                    },
+                    oneOf: [{ required: ["primaryTarget"] }, { required: ["fallbackTarget"] }],
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+
+    // Neither primaryTarget nor fallbackTarget is guaranteed by readSchema or managedFields -> must reject
+    expect(() => compileWithForge(makeDoc(), makePolicy([]))).toThrow(
+      /branch requirements \(fallbackTarget, primaryTarget\) are not guaranteed to be preserved/,
+    );
+    // Managing only primaryTarget leaves fallbackTarget auto-carried, so both oneOf branches could still match -> fail closed (Pass 15 Finding 4)
+    expect(() => compileWithForge(makeDoc(), makePolicy(["primaryTarget"]))).toThrow(
+      /oneOf branches are not guaranteed to match exclusively/,
+    );
+    // Overlapping oneOf branches requiring different managed keys fail closed unless branches are schema-disjoint
+    expect(() => compileWithForge(makeDoc(), makePolicy(["primaryTarget", "fallbackTarget"]))).toThrow(
+      /oneOf branches are not guaranteed to match exclusively/,
+    );
+    // Disjoint oneOf branches (each forbids the other key via additionalProperties: false) with both keys in managedFields compile cleanly
+    const disjointDoc = makeDoc();
+    ((disjointDoc.paths as Record<string, Record<string, Record<string, Record<string, Record<string, Record<string, Record<string, unknown>>>>>>>)["/accounts/{account_id}/widgets/{widget_id}/versions"]!["post"]!["requestBody"]!["content"]!["application/json"]!["schema"]!["oneOf"] = [
+      { required: ["primaryTarget"], properties: { name: { type: "string" }, primaryTarget: { type: "string" } }, additionalProperties: false },
+      { required: ["fallbackTarget"], properties: { name: { type: "string" }, fallbackTarget: { type: "string" } }, additionalProperties: false },
+    ]);
+    const withManaged = compileWithForge(disjointDoc, makePolicy(["primaryTarget", "fallbackTarget"]));
+    expect(withManaged.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.managedFields).toEqual(["fallbackTarget", "primaryTarget"]);
+    // Overlapping oneOf branches without disjoint discriminators fail closed even with matching read oneOf (Pass 15 Finding 4)
+    expect(() => compileWithForge(
+      makeDoc([{ required: ["primaryTarget"] }, { required: ["fallbackTarget"] }]),
+      makePolicy([]),
+    )).toThrow(/oneOf branches are not guaranteed to match exclusively/);
+  });
+
+  it("rejects overlapping or subsumed oneOf branches even when all required keys are in managedFields (Pass 115 Finding 2)", () => {
+    const makeOneOfDoc = (writeOneOf: readonly Record<string, unknown>[]): RawOpenApiDocument => ({
+      openapi: "3.0.3",
+      info: { title: "Managed OneOf Exclusivity API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["name"],
+                      properties: { name: { type: "string" } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["name"],
+                    properties: { name: { type: "string" } },
+                    oneOf: [...writeOneOf],
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const makePolicy = (managedFields: readonly string[]) => defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets", slice: "widgets", methodName: "uploadWidget", semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload Widget" }, delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false, dataExposure: "content" },
+          autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields },
+          },
+        },
+      },
+    });
+    // Identical overlapping oneOf branches with managed required key still fail closed (Pass 115 Finding 2)
+    expect(() => compileWithForge(
+      makeOneOfDoc([
+        { required: ["target"], properties: { target: { type: "string" } } },
+        { required: ["target"], properties: { target: { type: "string" } } },
+      ]),
+      makePolicy(["target"]),
+    )).toThrow(/oneOf branches are not guaranteed to match exclusively/);
+    // Two overlapping oneOf branches requiring different managed keys also fail closed
+    expect(() => compileWithForge(
+      makeOneOfDoc([
+        { required: ["a"], properties: { a: { type: "string" } } },
+        { required: ["b"], properties: { b: { type: "string" } } },
+      ]),
+      makePolicy(["a", "b"]),
+    )).toThrow(/oneOf branches are not guaranteed to match exclusively/);
+    // Subsumed oneOf branches (second requires a superset of first's required keys) fail closed even when both keys are managed
+    expect(() => compileWithForge(
+      makeOneOfDoc([
+        { required: ["target"], properties: { target: { type: "string" } } },
+        { required: ["target", "extra"], properties: { target: { type: "string" }, extra: { type: "string" } } },
+      ]),
+      makePolicy(["target", "extra"]),
+    )).toThrow(/oneOf branches are not guaranteed to match exclusively/);
+    // Disjoint managed discriminator branches compile cleanly
+    const discCompiled = compileWithForge(
+      makeOneOfDoc([
+        { required: ["kind"], properties: { kind: { const: "a" } } },
+        { required: ["kind"], properties: { kind: { const: "b" } } },
+      ]),
+      makePolicy(["kind"]),
+    );
+    expect(discCompiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.managedFields).toEqual(["kind"]);
+    // Closed-object branch forbidding extra separates from branch requiring extra
+    const closedCompiled = compileWithForge(
+      makeOneOfDoc([
+        { required: ["target"], additionalProperties: false, properties: { name: { type: "string" }, target: { type: "string" } } },
+        { required: ["target", "extra"], properties: { target: { type: "string" }, extra: { type: "string" } } },
+      ]),
+      makePolicy(["target", "extra"]),
+    );
+    expect(closedCompiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.managedFields).toEqual(["extra", "target"]);
+  });
+
+  it("validates stateMapping against transformedDoc after schemaTransforms (Pass 10 Finding 3)", () => {
+    const doc: RawOpenApiDocument = {
+      openapi: "3.0.3",
+      info: { title: "Transformed StateMapping API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      properties: {
+                        name: { type: "string" },
+                        quota: { type: "string" },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      name: { type: "string" },
+                      quota: { type: "string" },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    };
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      schemaTransforms: [
+        {
+          kind: "patchSchema",
+          target: "$.paths['/accounts/{account_id}/widgets/{widget_id}/versions'].post.requestBody.content['application/json'].schema.properties.quota",
+          update: { type: "integer" },
+          description: "Change write-side quota from string to integer",
+        },
+      ],
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "Widgets",
+          slice: "widgets",
+          methodName: "getSettings",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "Widgets",
+          slice: "widgets",
+          methodName: "uploadWidget",
+          semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload Widget" },
+          delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false, dataExposure: "none" },
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: {
+              readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+              managedFields: [],
+            },
+          },
+        },
+      },
+    });
+    expect(() => compileWithForge(doc, policy)).toThrow(/field "quota" has incompatible read\/write OpenAPI schemas/);
+  });
+
+  it("rejects stricter destination schema constraints in stateMapping while accepting equal or looser ones (Pass 10 Finding 4)", () => {
+    const makePair = (readProp: Record<string, unknown>, writeProp: Record<string, unknown>) => {
+      const doc: RawOpenApiDocument = {
+        openapi: "3.0.3",
+        info: { title: "Constraint Compatibility API", version: "1.0.0" },
+        paths: {
+          "/accounts/{account_id}/widgets/{widget_id}/settings": {
+            get: {
+              operationId: "getSettings",
+              parameters: [
+                { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+                { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+              ],
+              responses: {
+                "200": {
+                  description: "ok",
+                  content: {
+                    "application/json": {
+                      schema: { type: "object", properties: { val: readProp } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "/accounts/{account_id}/widgets/{widget_id}/versions": {
+            post: {
+              operationId: "uploadWidget",
+              parameters: [
+                { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+                { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+              ],
+              requestBody: {
+                required: true,
+                content: {
+                  "application/json": {
+                    schema: { type: "object", properties: { val: writeProp } },
+                  },
+                },
+              },
+              responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+            },
+          },
+        },
+      };
+      const policy = defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+        operations: {
+          "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+            family: "Widgets",
+            slice: "widgets",
+            methodName: "getSettings",
+            semantics: { access: "read", dataExposure: "metadata" },
+          },
+          "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+            family: "Widgets",
+            slice: "widgets",
+            methodName: "uploadWidget",
+            semantics: { access: "write", dataExposure: "content" },
+            actionKind: { tag: "widget.upload", label: "Upload Widget" },
+            delivery: "continue-with-simulation",
+            risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false, dataExposure: "none" },
+            autoApprovable: false,
+            executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            stateMapping: {
+              fullReplace: {
+                readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+                managedFields: [],
+              },
+            },
+          },
+        },
+      });
+      return { doc, policy };
+    };
+
+    // Stricter destination constraints must fail
+    const incompatiblePairs: Array<[Record<string, unknown>, Record<string, unknown>]> = [
+      [{ type: "integer", minimum: 1 }, { type: "integer", minimum: 10 }],
+      [{ type: "integer", maximum: 100 }, { type: "integer", maximum: 50 }],
+      [{ type: "number", minimum: 10 }, { type: "number", exclusiveMinimum: 10 }],
+      [{ type: "number", maximum: 10 }, { type: "number", exclusiveMaximum: 10 }],
+      [{ type: "integer" }, { type: "integer", multipleOf: 5 }],
+      [{ type: "string", minLength: 1 }, { type: "string", minLength: 5 }],
+      [{ type: "string", maxLength: 64 }, { type: "string", maxLength: 32 }],
+      [{ type: "string" }, { type: "string", pattern: "^[a-z]+$" }],
+      [{ type: "string" }, { type: "string", format: "uuid" }],
+      [{ type: "array", items: { type: "string" }, minItems: 1 }, { type: "array", items: { type: "string" }, minItems: 2 }],
+      [{ type: "array", items: { type: "string" }, maxItems: 10 }, { type: "array", items: { type: "string" }, maxItems: 5 }],
+      [{ type: "array", items: { type: "string" } }, { type: "array", items: { type: "string" }, uniqueItems: true }],
+      [{ type: "object", properties: { a: { type: "string" } }, minProperties: 1 }, { type: "object", properties: { a: { type: "string" } }, minProperties: 2 }],
+      [{ type: "object", properties: { a: { type: "string" } }, maxProperties: 10 }, { type: "object", properties: { a: { type: "string" } }, maxProperties: 5 }],
+    ];
+    for (const [r, w] of incompatiblePairs) {
+      const { doc, policy } = makePair(r, w);
+      expect(() => compileWithForge(doc, policy)).toThrow(/field "val" has incompatible read\/write OpenAPI schemas/);
+    }
+
+    // Equal or looser destination constraints must compile cleanly
+    const compatiblePairs: Array<[Record<string, unknown>, Record<string, unknown>]> = [
+      [{ type: "integer", minimum: 10, maximum: 50 }, { type: "integer", minimum: 1, maximum: 100 }],
+      [{ type: "number", exclusiveMinimum: 10, exclusiveMaximum: 50 }, { type: "number", minimum: 10, maximum: 50 }],
+      [{ type: "integer", multipleOf: 5 }, { type: "integer", multipleOf: 5 }],
+      [{ type: "string", minLength: 5, maxLength: 32, pattern: "^[a-z]+$", format: "email" }, { type: "string", minLength: 1, maxLength: 64, pattern: "^[a-z]+$", format: "email" }],
+      [{ type: "array", items: { type: "string" }, minItems: 2, maxItems: 5 }, { type: "array", items: { type: "string" }, minItems: 1, maxItems: 10 }],
+      [{ type: "array", items: { type: "string" }, uniqueItems: true }, { type: "array", items: { type: "string" }, uniqueItems: true }],
+      [{ type: "array", items: { type: "string" }, uniqueItems: true }, { type: "array", items: { type: "string" } }],
+    ];
+    for (const [r, w] of compatiblePairs) {
+      const { doc, policy } = makePair(r, w);
+      const compiled = compileWithForge(doc, policy);
+      expect(compiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["val"]);
+    }
+  });
+
+  it("includes branch-only oneOf/anyOf fields in fullReplaceProjection instead of dropping them (Pass 12)", () => {
+    const makeOneOfPair = (readResult: Record<string, unknown>, writeBody: Record<string, unknown>) => {
+      const doc: RawOpenApiDocument = {
+        openapi: "3.1.0",
+        paths: {
+          "/accounts/{account_id}/widgets/{widget_id}/settings": {
+            get: {
+              operationId: "getSettings",
+              parameters: [
+                { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+                { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+              ],
+              responses: {
+                "200": {
+                  description: "ok",
+                  content: {
+                    "application/json": {
+                      schema: { type: "object", required: ["result"], properties: { result: readResult } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "/accounts/{account_id}/widgets/{widget_id}/versions": {
+            post: {
+              operationId: "uploadWidget",
+              parameters: [
+                { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+                { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+              ],
+              requestBody: {
+                required: true,
+                content: {
+                  "application/json": { schema: writeBody },
+                },
+              },
+              responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+            },
+          },
+        },
+      };
+      const policy = defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+        operations: {
+          "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+            family: "Widgets",
+            slice: "widgets",
+            methodName: "getSettings",
+            semantics: { access: "read", dataExposure: "metadata" },
+          },
+          "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+            family: "Widgets",
+            slice: "widgets",
+            methodName: "uploadWidget",
+            semantics: { access: "write", dataExposure: "content" },
+            actionKind: { tag: "widget.upload", label: "Upload Widget" },
+            delivery: "continue-with-simulation",
+            risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false, dataExposure: "none" },
+            autoApprovable: false,
+            executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            stateMapping: {
+              fullReplace: {
+                readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+                managedFields: [],
+              },
+            },
+          },
+        },
+      });
+      return { doc, policy };
+    };
+
+    // 1. Branch-only `destination` in read oneOf and write oneOf (with disjoint mode discriminators) must be carried, not dropped or marked unreadable
+    const branchRead = {
+      oneOf: [
+        { type: "object", properties: { mode: { type: "string", enum: ["direct"] } }, required: ["mode"] },
+        { type: "object", properties: { mode: { type: "string", enum: ["routed"] }, destination: { type: "string" } }, required: ["mode"] },
+      ],
+    };
+    const branchWrite = {
+      oneOf: [
+        { type: "object", properties: { mode: { type: "string", enum: ["direct"] } }, required: ["mode"] },
+        { type: "object", properties: { mode: { type: "string", enum: ["routed"] }, destination: { type: "string" } }, required: ["mode"] },
+      ],
+    };
+    const ok = compileWithForge(...Object.values(makeOneOfPair(branchRead, branchWrite)) as [RawOpenApiDocument, ReturnType<typeof defineGatekeeperPolicy>]);
+    const proj = ok.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(proj?.autoCarryFields).toEqual(["destination", "mode"]);
+    expect(proj?.unreadableWriteFields).toEqual([]);
+
+    // 2. Branch-only read field absent from write must fail closed instead of being silently dropped
+    const writeMissingDest = {
+      type: "object",
+      properties: { mode: { type: "string" } },
+    };
+    const missing = makeOneOfPair(branchRead, writeMissingDest);
+    expect(() => compileWithForge(missing.doc, missing.policy)).toThrow(/read field "destination" is not marked readOnly and is absent from destination/);
+
+    // 3. Branch-only read/write field with incompatible schema must fail closed
+    const writeBadDest = {
+      oneOf: [
+        { type: "object", properties: { mode: { type: "string", enum: ["direct"] } } },
+        { type: "object", properties: { mode: { type: "string", enum: ["routed"] }, destination: { type: "integer" } } },
+      ],
+    };
+    const bad = makeOneOfPair(branchRead, writeBadDest);
+    expect(() => compileWithForge(bad.doc, bad.policy)).toThrow(/field "destination" has incompatible read\/write OpenAPI schemas/);
+  });
+
+  it("compiles and strips declared read-only subkeys even on open destination objects (Pass 13)", () => {
+    const doc: RawOpenApiDocument = {
+      openapi: "3.1.0",
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["result"],
+                      properties: {
+                        result: {
+                          type: "object",
+                          properties: {
+                            setting: {
+                              type: "object",
+                              properties: {
+                                name: { type: "string" },
+                                revision: { type: "integer", readOnly: true },
+                              },
+                              additionalProperties: true,
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      setting: {
+                        type: "object",
+                        properties: {
+                          name: { type: "string" },
+                        },
+                        additionalProperties: true,
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    };
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "Widgets",
+          slice: "widgets",
+          methodName: "getSettings",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "Widgets",
+          slice: "widgets",
+          methodName: "uploadWidget",
+          semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload Widget" },
+          delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false, dataExposure: "none" },
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: {
+              readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+              managedFields: [],
+            },
+          },
+        },
+      },
+    });
+
+    const compiled = compileWithForge(doc, policy);
+    const proj = compiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(proj?.autoCarryFields).toEqual(["setting"]);
+    expect(proj?.fieldRules.setting?.allowedSubkeys).toBeUndefined();
+    expect(proj?.fieldRules.setting?.readonlySubkeys).toEqual(["revision"]);
+
+    // Projection strips declared read-only subkey while carrying writable + open additionalProperties
+    const projected = projectFullReplaceSettings({
+      liveRaw: { setting: { name: "a", revision: 7, custom: 42 } },
+      overrides: {},
+      spec: proj!,
+    });
+    expect(projected.outgoing).toEqual({ setting: { custom: 42, name: "a" } });
+    expect(projected.changedKeys).toEqual([]);
+    expect(projected.unmodeledDroppedKeys).toEqual([]);
+
+    // Caller override attempting to set a declared read-only subkey fails closed
+    expect(() =>
+      projectFullReplaceSettings({
+        liveRaw: { setting: { name: "a", revision: 7 } },
+        overrides: { setting: { name: "b", revision: 8 } },
+        spec: proj!,
+      }),
+    ).toThrow(/does not allow read-only subkey "revision"/);
+  });
+
+  it("rejects carry-forward rules when readOnly subkey stripping removes a required write subkey (Pass 14 Finding 3)", () => {
+    const makePair = (readSchema: Record<string, unknown>, writeSchema: Record<string, unknown>) => {
+      const doc: RawOpenApiDocument = {
+        openapi: "3.1.0",
+        paths: {
+          "/accounts/{account_id}/widgets/{widget_id}/settings": {
+            get: {
+              operationId: "getSettings",
+              parameters: [
+                { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+                { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+              ],
+              responses: {
+                "200": {
+                  description: "ok",
+                    content: { "application/json": { schema: { type: "object", required: ["result"], properties: { result: readSchema } } } },
+                },
+              },
+            },
+          },
+          "/accounts/{account_id}/widgets/{widget_id}/versions": {
+            post: {
+              operationId: "uploadWidget",
+              parameters: [
+                { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+                { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+              ],
+              requestBody: {
+                required: true,
+                content: { "application/json": { schema: writeSchema } },
+              },
+              responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+            },
+          },
+        },
+      };
+      const policy = defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+        operations: {
+          "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+            family: "widgets",
+            slice: "widgets",
+            methodName: "getSettings",
+            semantics: { access: "read", dataExposure: "metadata" },
+          },
+          "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+            family: "widgets",
+            slice: "widgets",
+            methodName: "uploadWidget",
+            semantics: { access: "write", dataExposure: "content" },
+            actionKind: { tag: "widget.upload", label: "Upload Widget" },
+            delivery: "continue-with-simulation",
+            risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+            autoApprovable: false,
+            executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            stateMapping: {
+              fullReplace: {
+                readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+                managedFields: [],
+              },
+            },
+          },
+        },
+      });
+      return { doc, policy };
+    };
+
+    // Case 1: read marks settings.id readOnly while write requires settings.id
+    const directCase = makePair(
+      {
+        type: "object",
+        properties: {
+          settings: {
+            type: "object",
+            properties: {
+              id: { type: "string", readOnly: true },
+              name: { type: "string" },
+            },
+          },
+        },
+      },
+      {
+        type: "object",
+        properties: {
+          settings: {
+            type: "object",
+            required: ["id"],
+            properties: {
+              id: { type: "string" },
+              name: { type: "string" },
+            },
+          },
+        },
+      },
+    );
+    expect(() => compileWithForge(directCase.doc, directCase.policy)).toThrow(/incompatible read\/write|strips required destination subkey/i);
+
+    // Case 2: multi-branch union where read branch B marks `id` readOnly (matching write branch B)
+    // while write branch A requires `id` -> stripping `id` across the rule would break write branch A
+    const unionCase = makePair(
+      {
+        type: "object",
+        properties: {
+          settings: {
+            oneOf: [
+              {
+                type: "object",
+                required: ["id", "mode"],
+                properties: { id: { type: "string" }, mode: { const: "a" } },
+                additionalProperties: false,
+              },
+              {
+                type: "object",
+                required: ["mode"],
+                properties: { id: { type: "string", readOnly: true }, mode: { const: "b" } },
+              },
+            ],
+          },
+        },
+      },
+      {
+        type: "object",
+        properties: {
+          settings: {
+            oneOf: [
+              {
+                type: "object",
+                required: ["id", "mode"],
+                properties: { id: { type: "string" }, mode: { const: "a" } },
+              },
+              {
+                type: "object",
+                required: ["mode"],
+                properties: { mode: { const: "b" } },
+              },
+            ],
+          },
+        },
+      },
+    );
+    expect(() => compileWithForge(unionCase.doc, unionCase.policy)).toThrow(/strips required destination subkey\(s\) \(id\)/);
+  });
+
+  it("enforces OpenAPI const constraints in state-mapping forward compatibility (Pass 14 Finding 4)", () => {
+    const makePair = (readProp: Record<string, unknown>, writeProp: Record<string, unknown>) => {
+      const doc: RawOpenApiDocument = {
+        openapi: "3.1.0",
+        paths: {
+          "/accounts/{account_id}/widgets/{widget_id}/settings": {
+            get: {
+              operationId: "getSettings",
+              parameters: [
+                { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+                { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+              ],
+              responses: {
+                "200": {
+                  description: "ok",
+                  content: {
+                    "application/json": {
+                      schema: { type: "object", required: ["result"], properties: { result: { type: "object", properties: { env: readProp } } } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "/accounts/{account_id}/widgets/{widget_id}/versions": {
+            post: {
+              operationId: "uploadWidget",
+              parameters: [
+                { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+                { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+              ],
+              requestBody: {
+                required: true,
+                content: { "application/json": { schema: { type: "object", properties: { env: writeProp } } } },
+              },
+              responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+            },
+          },
+        },
+      };
+      const policy = defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+        operations: {
+          "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+            family: "widgets",
+            slice: "widgets",
+            methodName: "getSettings",
+            semantics: { access: "read", dataExposure: "metadata" },
+          },
+          "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+            family: "widgets",
+            slice: "widgets",
+            methodName: "uploadWidget",
+            semantics: { access: "write", dataExposure: "content" },
+            actionKind: { tag: "widget.upload", label: "Upload Widget" },
+            delivery: "continue-with-simulation",
+            risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+            autoApprovable: false,
+            executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            stateMapping: {
+              fullReplace: {
+                readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+                managedFields: [],
+              },
+            },
+          },
+        },
+      });
+      return { doc, policy };
+    };
+
+    // Unconstrained string read cannot carry into write const: "production"
+    const wideRead = makePair({ type: "string" }, { const: "production" });
+    expect(() => compileWithForge(wideRead.doc, wideRead.policy)).toThrow(/incompatible read\/write/i);
+
+    // Mismatched read const: "staging" cannot carry into write const: "production"
+    const mismatchConst = makePair({ const: "staging" }, { const: "production" });
+    expect(() => compileWithForge(mismatchConst.doc, mismatchConst.policy)).toThrow(/incompatible read\/write/i);
+
+    // Read enum wider than write const fails
+    const wideEnum = makePair({ enum: ["staging", "production"] }, { const: "production" });
+    expect(() => compileWithForge(wideEnum.doc, wideEnum.policy)).toThrow(/incompatible read\/write/i);
+
+      // Identical const or read const subset of write enum succeeds
+      const sameConst = makePair({ const: "production" }, { const: "production" });
+      expect(compileWithForge(sameConst.doc, sameConst.policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["env"]);
+      const constToEnum = makePair({ const: "production" }, { enum: ["staging", "production"] });
+      expect(compileWithForge(constToEnum.doc, constToEnum.policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["env"]);
+    });
+
+    it("rejects carry-forward fullReplace when read supplies fields matching multiple write oneOf branches (Pass 15 Finding 4)", () => {
+      const makeDoc = (writeKind: "oneOf" | "anyOf"): RawOpenApiDocument => ({
+        openapi: "3.1.0",
+        paths: {
+          "/accounts/{account_id}/widgets/{widget_id}/settings": {
+            get: {
+              operationId: "getSettings",
+              parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }],
+              responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object", required: ["result"], properties: { result: { type: "object", properties: { primary: { type: "string" }, fallback: { type: "string" } }, required: ["primary", "fallback"] } } } } } } },
+            },
+          },
+          "/accounts/{account_id}/widgets/{widget_id}/versions": {
+            post: {
+              operationId: "uploadWidget",
+              parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }],
+              requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { primary: { type: "string" }, fallback: { type: "string" } }, [writeKind]: [{ required: ["primary"] }, { required: ["fallback"] }] } } } },
+              responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+            },
+          },
+        },
+      });
+      const makePolicy = (managedFields: readonly string[]) => defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+        operations: {
+          "GET /accounts/{account_id}/widgets/{widget_id}/settings": { family: "Widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" } },
+          "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+            family: "Widgets", slice: "widgets", methodName: "uploadWidget", semantics: { access: "write", dataExposure: "content" },
+            actionKind: { tag: "widget.upload", label: "Upload Widget" }, delivery: "continue-with-simulation",
+            risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+            autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            stateMapping: { fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields } },
+          },
+        },
+      });
+      // Read supplies BOTH primary and fallback -> violates write oneOf exclusivity; must fail closed unless explicitly mapped
+      expect(() => compileWithForge(makeDoc("oneOf"), makePolicy([]))).toThrow(/oneOf branches are not guaranteed to match exclusively/);
+      // Overlapping oneOf branches requiring different managed keys still fail closed unless schema-disjoint
+      expect(() => compileWithForge(makeDoc("oneOf"), makePolicy(["primary", "fallback"]))).toThrow(/oneOf branches are not guaranteed to match exclusively/);
+      // Disjoint oneOf branches (additionalProperties: false) with explicit managedFields compile cleanly
+      const disjointOneOfDoc = makeDoc("oneOf");
+      ((disjointOneOfDoc.paths as Record<string, Record<string, Record<string, Record<string, Record<string, Record<string, Record<string, unknown>>>>>>>)["/accounts/{account_id}/widgets/{widget_id}/versions"]!["post"]!["requestBody"]!["content"]!["application/json"]!["schema"]!["oneOf"] = [
+        { required: ["primary"], properties: { primary: { type: "string" } }, additionalProperties: false },
+        { required: ["fallback"], properties: { fallback: { type: "string" } }, additionalProperties: false },
+      ]);
+      expect(compileWithForge(disjointOneOfDoc, makePolicy(["primary", "fallback"])).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.managedFields).toEqual(["fallback", "primary"]);
+      // Inclusive anyOf allows both branches to match simultaneously, while conditionally required keys must be declared in managedFields
+      expect(() => compileWithForge(makeDoc("anyOf"), makePolicy([]))).toThrow(/conditionally required across destination/);
+      expect(compileWithForge(makeDoc("anyOf"), makePolicy(["primary", "fallback"])).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.managedFields).toEqual(["fallback", "primary"]);
+    });
+
+    it("rejects nested field schemas matching multiple branches of a nested write oneOf (Pass 16 Finding 2)", () => {
+      const makeNestedDoc = (readField: Record<string, unknown>, writeField: Record<string, unknown>): RawOpenApiDocument => ({
+        openapi: "3.1.0",
+        paths: {
+          "/accounts/{account_id}/widgets/{widget_id}/settings": {
+            get: {
+              operationId: "getSettings",
+              parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }],
+              responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object", required: ["result"], properties: { result: { type: "object", properties: { threshold: readField } } } } } } } },
+            },
+          },
+          "/accounts/{account_id}/widgets/{widget_id}/versions": {
+            post: {
+              operationId: "uploadWidget",
+              parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }],
+              requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { threshold: writeField } } } } },
+              responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+            },
+          },
+        },
+      });
+      const policy = defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+        operations: {
+          "GET /accounts/{account_id}/widgets/{widget_id}/settings": { family: "Widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" } },
+          "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+            family: "Widgets", slice: "widgets", methodName: "uploadWidget", semantics: { access: "write", dataExposure: "content" },
+            actionKind: { tag: "widget.upload", label: "Upload Widget" }, delivery: "continue-with-simulation",
+            risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+            autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            stateMapping: { fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [] } },
+          },
+        },
+      });
+      // Integer read value matches BOTH `number` and `integer` branches of write `oneOf` -> must fail closed
+      expect(() => compileWithForge(makeNestedDoc({ type: "integer" }, { oneOf: [{ type: "number" }, { type: "integer" }] }), policy)).toThrow(/incompatible read\/write/i);
+      // Inclusive `anyOf` with identical branches compiles cleanly
+      expect(compileWithForge(makeNestedDoc({ type: "integer" }, { anyOf: [{ type: "number" }, { type: "integer" }] }), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["threshold"]);
+      // Disjoint `oneOf` (`string` vs `integer`) matches uniquely -> compiles cleanly
+    expect(compileWithForge(makeNestedDoc({ type: "integer" }, { oneOf: [{ type: "string" }, { type: "integer" }] }), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["threshold"]);
+    // Pass 70 Finding 3: nested `anyOf` inside `oneOf` preserves group boundaries (source `"a"` matches both inner `anyOf` branches but only one outer `oneOf` branch)
+    expect(compileWithForge(makeNestedDoc({ const: "a" }, { oneOf: [{ anyOf: [{ enum: ["a", "b"] }, { enum: ["a", "c"] }] }, { type: "number" }] }), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["threshold"]);
+    // Nested `oneOf` inside `anyOf` compiles when the outer `anyOf` allows multiple matches and the inner `oneOf` is exclusive
+    expect(compileWithForge(makeNestedDoc({ const: "a" }, { anyOf: [{ oneOf: [{ type: "string" }, { type: "number" }] }, { enum: ["a", "b"] }] }), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["threshold"]);
+    // Outer `oneOf` still fails closed when a second outer branch also matches `"a"`
+    expect(() => compileWithForge(makeNestedDoc({ const: "a" }, { oneOf: [{ anyOf: [{ enum: ["a", "b"] }, { enum: ["a", "c"] }] }, { enum: ["a", "d"] }] }), policy)).toThrow(/incompatible read\/write/i);
+    // Inner `oneOf` inside `anyOf` still fails closed when the only matching `anyOf` branch violates its inner `oneOf`
+    expect(() => compileWithForge(makeNestedDoc({ type: "integer" }, { anyOf: [{ oneOf: [{ type: "number" }, { type: "integer" }] }, { type: "boolean" }] }), policy)).toThrow(/incompatible read\/write/i);
+  });
+
+  it("preserves nested oneOf/anyOf groups at top-level requestBody fullReplace (Pass 70 Finding 3)", () => {
+    const doc: RawOpenApiDocument = {
+      openapi: "3.1.0",
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: { operationId: "getSettings", parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object", required: ["result"], properties: { result: { type: "object", required: ["a", "b", "mode"], properties: { a: { type: "string" }, b: { type: "string" }, mode: { const: "ab" } } } } } } } } } },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: { a: { type: "string" }, b: { type: "string" }, c: { type: "string" }, mode: { type: "string" } },
+                    oneOf: [
+                      { anyOf: [{ required: ["a"] }, { required: ["b"] }] },
+                      { required: ["c"], properties: { mode: { const: "c" } } },
+                    ],
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    };
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": { family: "Widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" } },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "Widgets", slice: "widgets", methodName: "uploadWidget", semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload Widget" }, delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: { fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: ["a", "b"] } },
+        },
+      },
+    });
+    const unmanagedPolicy = defineGatekeeperPolicy({
+      ...policy,
+      operations: {
+        ...policy.operations,
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          ...policy.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]!,
+          stateMapping: { fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [] } },
+        },
+      },
+    });
+    expect(() => compileWithForge(doc, unmanagedPolicy)).toThrow(/conditionally required across destination/);
+    expect(compileWithForge(doc, policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["mode"]);
+  });
+
+  it("rejects unmanaged conditionally required fields across matched write branches and marks all-matched required fields", () => {
+    const makeDiscriminatedDoc = (readResultSchema: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }],
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object", required: ["result"], properties: { result: readResultSchema } } } } } },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    oneOf: [
+                      { type: "object", required: ["kind", "value"], properties: { kind: { const: "a" }, value: { type: "string" } }, additionalProperties: false },
+                      { type: "object", required: ["kind"], properties: { kind: { const: "b" } }, additionalProperties: false },
+                    ],
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const makePolicy = (managedFields: readonly string[]) => defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": { family: "Widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" } },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "Widgets", slice: "widgets", methodName: "uploadWidget", semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload Widget" }, delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: { fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields } },
+        },
+      },
+    });
+    const dualReadDoc = makeDiscriminatedDoc({
+      oneOf: [
+        { type: "object", required: ["kind", "value"], properties: { kind: { const: "a" }, value: { type: "string" } }, additionalProperties: false },
+        { type: "object", required: ["kind"], properties: { kind: { const: "b" } }, additionalProperties: false },
+      ],
+    });
+    // Both write branches match; `value` is only required on branch "a", so leaving it unmanaged must fail closed
+    expect(() => compileWithForge(dualReadDoc, makePolicy([]))).toThrow(/field "value" is conditionally required across destination/);
+    // Declaring `value` in managedFields compiles cleanly and still marks `kind` required
+    const managedProj = compileWithForge(dualReadDoc, makePolicy(["value"])).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(managedProj?.autoCarryFields).toEqual(["kind"]);
+    expect(managedProj?.fieldRules["kind"]?.required).toBe(true);
+    // When read only matches branch "a", both `kind` and `value` are required across all matched write branches and clearing `value` fails at runtime
+    const branchAReadDoc = makeDiscriminatedDoc({ type: "object", required: ["kind", "value"], properties: { kind: { const: "a" }, value: { type: "string" } }, additionalProperties: false });
+    const branchAProj = compileWithForge(branchAReadDoc, makePolicy([])).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(branchAProj).toBeDefined();
+    expect(branchAProj?.autoCarryFields).toEqual(["kind", "value"]);
+    expect(branchAProj?.fieldRules["kind"]?.required).toBe(true);
+    expect(branchAProj?.fieldRules["value"]?.required).toBe(true);
+    expect(() => projectFullReplaceSettings({ liveRaw: { kind: "a", value: "v1" }, overrides: { value: null }, spec: branchAProj! })).toThrow(/required and cannot be cleared/);
+  });
+
+  it("rejects incompatible undeclared destination properties on open response objects (Pass 17 Finding 3)", () => {
+    const makeOpenDoc = (readSchema: Record<string, unknown>, writeSchema: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: { operationId: "getSettings", parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object", required: ["result"], properties: { result: { type: "object", properties: { config: readSchema } } } } } } } } },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: { operationId: "uploadWidget", parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }], requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { config: writeSchema } } } } }, responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } } },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0", slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": { family: "widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" } },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets", slice: "widgets", methodName: "uploadWidget", semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload Widget" }, delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false }, autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: { fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [] } },
+        },
+      },
+    });
+    const dest = { type: "object", properties: { name: { type: "string" }, retries: { type: "integer" } } };
+    const narrowDest = { type: "object", additionalProperties: { type: "integer" }, properties: { name: { type: "string" } } };
+    expect(() => compileWithForge(makeOpenDoc({ type: "object", additionalProperties: true, properties: { name: { type: "string" } } }, dest), policy)).toThrow(/incompatible read\/write/i);
+    // Pass 19 Finding 3: omitted additionalProperties is unrestricted even when properties are declared
+    expect(() => compileWithForge(makeOpenDoc({ type: "object", properties: { name: { type: "string" } } }, dest), policy)).toThrow(/incompatible read\/write/i);
+    expect(() => compileWithForge(makeOpenDoc({ type: "object", properties: { name: { type: "string" } } }, narrowDest), policy)).toThrow(/incompatible read\/write/i);
+    expect(() => compileWithForge(makeOpenDoc({ type: "object", properties: { name: { type: "string" } } }, { type: "object", additionalProperties: false, properties: { name: { type: "string" } } }), policy)).toThrow(/incompatible read\/write/i);
+    expect(() => compileWithForge(makeOpenDoc({ type: "object", additionalProperties: { type: "string" }, properties: { name: { type: "string" } } }, dest), policy)).toThrow(/incompatible read\/write/i);
+    expect(compileWithForge(makeOpenDoc({ type: "object", additionalProperties: { type: "integer" }, properties: { name: { type: "string" } } }, dest), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["config"]);
+    expect(compileWithForge(makeOpenDoc({ type: "object", additionalProperties: false, properties: { name: { type: "string" } } }, dest), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["config"]);
+
+    // Pass 19 Finding 2: open objects with declared non-nullable subkeys emit nonNullableSubkeys so clearing a named subkey omits it while keeping siblings and undeclared null extras
+    const openLimitsSchema = { type: "object", properties: { cpu_ms: { type: "integer" }, subrequests: { type: "integer" } } };
+    const openLimitsProj = compileWithForge(makeOpenDoc(openLimitsSchema, openLimitsSchema), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    if (!openLimitsProj) throw new Error("expected fullReplaceProjection");
+    expect(openLimitsProj.fieldRules.config).toMatchObject({ preserveNullSubkeys: true, nonNullableSubkeys: ["cpu_ms", "subrequests"] });
+    const projectedOpenLimits = projectFullReplaceSettings({
+      liveRaw: { config: { cpu_ms: 50, subrequests: 100, custom_extra: null } },
+      overrides: { config: { cpu_ms: null } },
+      spec: openLimitsProj,
+      mergeableKeys: new Set(["config"]),
+    });
+    expect(projectedOpenLimits.outgoing).toEqual({ config: { custom_extra: null, subrequests: 100 } });
+    expect(projectedOpenLimits.changedKeys).toEqual(["config"]);
+    expect(projectedOpenLimits.clearedKeys).toEqual(["config"]);
+  });
+
+  it("merges OpenAPI 3.1 constraints and keywords adjacent to $ref in stateMapping (Pass 20 Finding 2)", () => {
+    const makeRefDoc = (readField: Record<string, unknown>, writeField: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "Ref Sibling API", version: "1.0.0" },
+      components: {
+        schemas: {
+          Label: { type: "string" },
+        },
+      },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object", required: ["result"], properties: { result: { type: "object", properties: { label: readField } } } } } } } },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { label: writeField } } } } },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0", slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": { family: "widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" } },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets", slice: "widgets", methodName: "uploadWidget", semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload Widget" }, delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false }, autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: { fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [] } },
+        },
+      },
+    });
+    // Unconstrained $ref read vs $ref + minLength: 3 write must fail closed
+    expect(() =>
+      compileWithForge(makeRefDoc({ $ref: "#/components/schemas/Label" }, { $ref: "#/components/schemas/Label", minLength: 3 }), policy),
+    ).toThrow(/incompatible read\/write/i);
+    // Matching or stricter read $ref sibling constraints compile cleanly
+    const compiled = compileWithForge(
+      makeRefDoc({ $ref: "#/components/schemas/Label", minLength: 5 }, { $ref: "#/components/schemas/Label", minLength: 3 }),
+      policy,
+    );
+    expect(compiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["label"]);
+    // Contradictory type sibling next to $ref fails closed
+    expect(() =>
+      compileWithForge(makeRefDoc({ $ref: "#/components/schemas/Label" }, { $ref: "#/components/schemas/Label", type: "null" }), policy),
+    ).toThrow(/unsatisfiable|incompatible/i);
+  });
+
+  it("ignores $ref sibling constraints under OpenAPI 3.0.x while preserving them under OpenAPI 3.1+ (Pass 104 Finding 2)", () => {
+    const makeTagsDoc = (openapi: string, readTags: Record<string, unknown>, writeTags: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi, info: { title: "Ref Sibling Version API", version: "1.0.0" },
+      components: { schemas: { Tags: { type: "array", items: { type: "string" } } } },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }],
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object", properties: { tags: readTags } } } } } },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }],
+            requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { tags: writeTags } } } } },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0", slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": { family: "widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" } },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets", slice: "widgets", methodName: "uploadWidget", semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload Widget" }, delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false }, autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: { fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [] } },
+        },
+      },
+    });
+    // Under OpenAPI 3.0.3, sibling `maxItems: 1` next to `$ref` on the read schema is ignored by the spec -> read array is unconstrained, so write `maxItems: 1` MUST fail closed!
+    expect(() =>
+      compileWithForge(
+        makeTagsDoc("3.0.3", { $ref: "#/components/schemas/Tags", maxItems: 1 }, { type: "array", items: { type: "string" }, maxItems: 1 }),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write/i);
+    // Under OpenAPI 3.0.3, an ignored sibling `maxItems: 1` next to `$ref` on the write schema is also ignored (so unconstrained read -> unconstrained ref compiles cleanly).
+    const compiled30 = compileWithForge(
+      makeTagsDoc("3.0.3", { $ref: "#/components/schemas/Tags" }, { $ref: "#/components/schemas/Tags", maxItems: 1 }),
+      policy,
+    );
+    expect(compiled30.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["tags"]);
+    // Under OpenAPI 3.1.0, sibling `maxItems: 1` next to `$ref` on the read schema IS active and satisfies write `maxItems: 1`.
+    const compiled31 = compileWithForge(
+      makeTagsDoc("3.1.0", { $ref: "#/components/schemas/Tags", maxItems: 1 }, { type: "array", items: { type: "string" }, maxItems: 1 }),
+      policy,
+    );
+    expect(compiled31.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["tags"]);
+  });
+
+  it("validates inherited fields against the receiving destination branch additionalProperties schema (Pass 21 Finding 1)", () => {
+    const makeBranchDoc = (readSchema: Record<string, unknown>, writeSchema: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.0.3", info: { title: "Branch AdditionalProps API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }],
+            responses: { "200": { description: "ok", content: { "application/json": { schema: readSchema } } } },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }],
+            requestBody: { required: true, content: { "application/json": { schema: writeSchema } } },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0", slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": { family: "widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" } },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets", slice: "widgets", methodName: "uploadWidget", semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload Widget" }, delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false }, autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: { fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [] } },
+        },
+      },
+    });
+    // Carrying integer config into mode: "a" branch whose additionalProperties only accepts strings must fail closed
+    const badRead = { type: "object", required: ["mode"], properties: { mode: { type: "string", enum: ["a"] }, config: { type: "integer" } } };
+    const branchedWrite = {
+      anyOf: [
+        { type: "object", required: ["mode"], properties: { mode: { type: "string", enum: ["a"] } }, additionalProperties: { type: "string" } },
+        { type: "object", required: ["mode"], properties: { mode: { type: "string", enum: ["b"] }, config: { type: "integer" } } },
+      ],
+    };
+    expect(() => compileWithForge(makeBranchDoc(badRead, branchedWrite), policy)).toThrow(/branch requirements.*not guaranteed to be preserved/i);
+
+    // Compatible string config carried into mode: "a" branch with string additionalProperties compiles cleanly
+    const goodRead = { type: "object", required: ["mode"], properties: { mode: { type: "string", enum: ["a"] }, config: { type: "string" } } };
+    const goodWrite = {
+      anyOf: [
+        { type: "object", required: ["mode"], properties: { mode: { type: "string", enum: ["a"] } }, additionalProperties: { type: "string" } },
+        { type: "object", required: ["mode"], properties: { mode: { type: "string", enum: ["b"] }, config: { type: "string" } } },
+      ],
+    };
+    expect(
+      compileWithForge(makeBranchDoc(goodRead, goodWrite), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields,
+    ).toEqual(["config", "mode"]);
+
+    // oneOf branch with typed additionalProperties: { type: "string" } is disjoint from required integer config
+    const oneOfRead = { type: "object", required: ["config"], properties: { config: { type: "integer" } } };
+    const oneOfWrite = {
+      oneOf: [
+        { type: "object", properties: {}, additionalProperties: { type: "string" } },
+        { type: "object", required: ["config"], properties: { config: { type: "integer" } } },
+      ],
+    };
+    expect(
+      compileWithForge(makeBranchDoc(oneOfRead, oneOfWrite), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields,
+    ).toEqual(["config"]);
+  });
+
+  it("checks minProperties after readOnly/subkey normalization (Pass 22 Finding 3)", () => {
+    const makeMinPropsDoc = (
+      readConfig: Record<string, unknown>,
+      writeConfig: Record<string, unknown>,
+      required: boolean,
+    ): RawOpenApiDocument => ({
+      openapi: "3.0.3",
+      info: { title: "MinProperties API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object", ...(required ? { required: ["config"] } : {}), properties: { config: readConfig } } } } } },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: { required: true, content: { "application/json": { schema: { type: "object", ...(required ? { required: ["config"] } : {}), properties: { config: writeConfig } } } } },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": { family: "widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" } },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets", slice: "widgets", methodName: "uploadWidget",
+          semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload Widget" },
+          delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: { fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [] } },
+        },
+      },
+    });
+
+    // Required config with minProperties: 1 and readOnly status: { status: "ready" } normalizes to {} and violates write schema
+    const roConfig = {
+      type: "object",
+      minProperties: 1,
+      properties: { status: { type: "string", readOnly: true }, mode: { type: "string" } },
+    };
+    expect(() => compileWithForge(makeMinPropsDoc(roConfig, roConfig, true), policy)).toThrow(/minProperties/i);
+    expect(() =>
+      compileWithForge(makeMinPropsDoc({ ...roConfig, additionalProperties: false }, { ...roConfig, additionalProperties: false }, true), policy),
+    ).toThrow(/minProperties/i);
+
+    // Optional config with minProperties: 2 fails because stripping status from { status, mode } leaves { mode } (1 < 2, not omitted)
+    const roMin2 = {
+      type: "object",
+      minProperties: 2,
+      additionalProperties: false,
+      properties: { status: { type: "string", readOnly: true }, mode: { type: "string" }, env: { type: "string" } },
+    };
+    expect(() => compileWithForge(makeMinPropsDoc(roMin2, roMin2, false), policy)).toThrow(/minProperties/i);
+
+    // Optional config with minProperties: 1 compiles cleanly because empty {} is omitted via omitEmptyObject
+    const optProj = compileWithForge(makeMinPropsDoc(roConfig, roConfig, false), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    if (!optProj) throw new Error("expected fullReplaceProjection");
+    expect(optProj.fieldRules.config?.omitEmptyObject).toBe(true);
+    expect(projectFullReplaceSettings({ liveRaw: { config: { status: "ready" } }, overrides: {}, spec: optProj }).outgoing).toEqual({});
+    expect(projectFullReplaceSettings({ liveRaw: { config: { status: "ready", mode: "fast" } }, overrides: {}, spec: optProj }).outgoing).toEqual({ config: { mode: "fast" } });
+
+    // Required config with a required writable subkey guarantees >= 1 surviving property
+    const reqWritable = {
+      type: "object",
+      minProperties: 1,
+      required: ["mode"],
+      properties: { status: { type: "string", readOnly: true }, mode: { type: "string" } },
+    };
+    expect(
+      compileWithForge(makeMinPropsDoc(reqWritable, reqWritable, true), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields,
+    ).toEqual(["config"]);
+
+    // Required closed read config with minProperties: 2 and 1 strippable readOnly subkey satisfies write minProperties: 1
+    expect(
+      compileWithForge(makeMinPropsDoc(roMin2, { ...roMin2, minProperties: 1 }, true), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields,
+    ).toEqual(["config"]);
+
+    // Pass 54 Finding 2: optional named-property object without minProperties or required subkeys preserves explicit `{}`
+    const emptyAccepting = {
+      type: "object",
+      additionalProperties: false,
+      properties: { mode: { type: "string" }, env: { type: "string" } },
+    };
+    const emptyAcceptingProj = compileWithForge(
+      makeMinPropsDoc(emptyAccepting, emptyAccepting, false),
+      policy,
+    ).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    if (!emptyAcceptingProj) throw new Error("expected fullReplaceProjection");
+    expect(emptyAcceptingProj.fieldRules.config?.omitEmptyObject).toBeUndefined();
+    const liveEmpty = projectFullReplaceSettings({ liveRaw: { config: {} }, overrides: {}, spec: emptyAcceptingProj });
+    expect(liveEmpty.outgoing).toEqual({ config: {} });
+    expect(liveEmpty.changedKeys).toEqual([]);
+    const overrideEmpty = projectFullReplaceSettings({ liveRaw: { config: { mode: "fast" } }, overrides: { config: {} }, spec: emptyAcceptingProj });
+    expect(overrideEmpty.outgoing).toEqual({ config: {} });
+    expect(overrideEmpty.changedKeys).toEqual(["config"]);
+    expect(overrideEmpty.clearedKeys).toEqual([]);
+
+    // Pass 56 Finding 2: union write schemas only set omitEmptyString when NO satisfiable destination branch accepts ""
+    const emptyAcceptingUnion = { anyOf: [{ const: "" }, { type: "string", minLength: 1 }] };
+    const unionAcceptingProj = compileWithForge(makeMinPropsDoc(emptyAcceptingUnion, emptyAcceptingUnion, false), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    if (!unionAcceptingProj) throw new Error("expected fullReplaceProjection");
+    expect(unionAcceptingProj.fieldRules.config?.omitEmptyString).toBeUndefined();
+    const keptEmpty = projectFullReplaceSettings({ liveRaw: { config: "" }, overrides: {}, spec: unionAcceptingProj });
+    expect(keptEmpty.outgoing).toEqual({ config: "" });
+    expect(keptEmpty.unmodeledDroppedKeys).toEqual([]);
+
+    const nonEmptyUnion = { anyOf: [{ type: "string", enum: ["standard", "unbound"] }, { type: "string", minLength: 1 }] };
+    const unionRejectingProj = compileWithForge(makeMinPropsDoc(nonEmptyUnion, nonEmptyUnion, false), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    if (!unionRejectingProj) throw new Error("expected fullReplaceProjection");
+    expect(unionRejectingProj.fieldRules.config?.omitEmptyString).toBe(true);
+    expect(projectFullReplaceSettings({ liveRaw: { config: "" }, overrides: {}, spec: unionRejectingProj }).outgoing).toEqual({});
+
+    const nullableNonEmpty = { anyOf: [{ type: "null" }, { type: "string", minLength: 1 }] };
+    const nullableNonEmptyProj = compileWithForge(makeMinPropsDoc(nullableNonEmpty, nullableNonEmpty, false), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    if (!nullableNonEmptyProj) throw new Error("expected fullReplaceProjection");
+    expect(nullableNonEmptyProj.fieldRules.config?.omitEmptyString).toBe(true);
+    expect(nullableNonEmptyProj.fieldRules.config?.preserveNull).toBe(true);
+  });
+
+  it("rejects nested readOnly properties below top-level subkey depth in full-replace auto-carry (Pass 23 Finding 2)", () => {
+    const makeNestedDoc = (readConfig: Record<string, unknown>, writeConfig: Record<string, unknown>) => ({
+      openapi: "3.1.0",
+      info: { title: "NestedReadOnlyAPI", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: { "application/json": { schema: { type: "object", required: ["result"], properties: { result: { type: "object", properties: { config: readConfig } } } } } },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadVersion",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: { "application/json": { schema: { type: "object", properties: { config: writeConfig } } } },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "Widgets", slice: "widgets", methodName: "getSettings",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "Widgets", slice: "widgets", methodName: "uploadVersion",
+          semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload" },
+          delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [] },
+          },
+        },
+      },
+    });
+
+    // Nested readOnly on inner.status (depth 1) cannot be stripped by shallow readonlySubkeys -> rejected
+    const nestedObj = {
+      type: "object",
+      properties: {
+        inner: { type: "object", properties: { status: { type: "string", readOnly: true }, mode: { type: "string" } } },
+      },
+    };
+    expect(() => compileWithForge(makeNestedDoc(nestedObj, nestedObj), policy)).toThrow(/incompatible read\/write|cannot carry/i);
+
+    // Nested readOnly inside array items -> rejected
+    const nestedArray = {
+      type: "object",
+      properties: {
+        items: { type: "array", items: { type: "object", properties: { id: { type: "string", readOnly: true }, name: { type: "string" } } } },
+      },
+    };
+    expect(() => compileWithForge(makeNestedDoc(nestedArray, nestedArray), policy)).toThrow(/incompatible read\/write|cannot carry/i);
+
+    // Nested readOnly inside open additionalProperties -> rejected
+    const nestedExtra = {
+      type: "object",
+      additionalProperties: { type: "object", properties: { computed: { type: "string", readOnly: true }, value: { type: "string" } } },
+    };
+    expect(() => compileWithForge(makeNestedDoc(nestedExtra, nestedExtra), policy)).toThrow(/incompatible read\/write|cannot carry/i);
+
+    // Top-level readOnly subkey (depth 0) continues to compile cleanly and strip via readonlySubkeys
+    const topLevelOnly = {
+      type: "object",
+      properties: { status: { type: "string", readOnly: true }, inner: { type: "object", properties: { mode: { type: "string" } } } },
+    };
+    const proj = compileWithForge(makeNestedDoc(topLevelOnly, topLevelOnly), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(proj?.autoCarryFields).toEqual(["config"]);
+    expect(proj?.fieldRules.config?.readonlySubkeys).toEqual(["status"]);
+
+    // Pass 47 Finding 3: shallow readOnly property present ONLY in readSchema is stripped via readonlySubkeys
+    // across closed (additionalProperties: false), typed additionalProperties, and open write schemas,
+    // while depth-1 nested readOnly properties in read-only extra fields remain rejected.
+    const readWithExtraRo = {
+      type: "object",
+      properties: { created_on: { type: "string", readOnly: true }, mode: { type: "string" } },
+      additionalProperties: false,
+    };
+    const writeClosed = {
+      type: "object",
+      properties: { mode: { type: "string" } },
+      additionalProperties: false,
+    };
+    const closedProj = compileWithForge(makeNestedDoc(readWithExtraRo, writeClosed), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(closedProj?.autoCarryFields).toEqual(["config"]);
+    expect(closedProj?.fieldRules.config?.readonlySubkeys).toEqual(["created_on"]);
+
+    const writeTypedExtra = {
+      type: "object",
+      properties: { mode: { type: "string" } },
+      additionalProperties: { type: "number" },
+    };
+    const typedExtraProj = compileWithForge(makeNestedDoc(readWithExtraRo, writeTypedExtra), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(typedExtraProj?.autoCarryFields).toEqual(["config"]);
+    expect(typedExtraProj?.fieldRules.config?.readonlySubkeys).toEqual(["created_on"]);
+
+    const writeOpen = {
+      type: "object",
+      properties: { mode: { type: "string" } },
+    };
+    const openProj = compileWithForge(makeNestedDoc(readWithExtraRo, writeOpen), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(openProj?.autoCarryFields).toEqual(["config"]);
+    expect(openProj?.fieldRules.config?.readonlySubkeys).toEqual(["created_on"]);
+
+    const readWithNestedExtraRo = {
+      type: "object",
+      properties: {
+        mode: { type: "string" },
+        meta: { type: "object", properties: { computed: { type: "string", readOnly: true } } },
+      },
+    };
+    expect(() => compileWithForge(makeNestedDoc(readWithNestedExtraRo, writeOpen), policy)).toThrow(/incompatible read\/write|cannot carry/i);
+
+    // Pass 52 Finding 2: a subkey marked readOnly ONLY on the destination write schema must NOT be
+    // silently stripped as if it were server-read-only on the source schema.
+    const readWritableRegion = {
+      type: "object",
+      properties: { mode: { type: "string" }, region: { type: "string" } },
+      additionalProperties: false,
+    };
+    const writeReadOnlyRegion = {
+      type: "object",
+      properties: { mode: { type: "string" }, region: { type: "string", readOnly: true } },
+      additionalProperties: false,
+    };
+    expect(() => compileWithForge(makeNestedDoc(readWritableRegion, writeReadOnlyRegion), policy)).toThrow(/incompatible read\/write/i);
+
+    // Open read schema (additionalProperties: true) could also carry a live `region` subkey -> rejected.
+    const readOpenForWriteRo = {
+      type: "object",
+      properties: { mode: { type: "string" } },
+    };
+    expect(() => compileWithForge(makeNestedDoc(readOpenForWriteRo, writeReadOnlyRegion), policy)).toThrow(/incompatible read\/write/i);
+
+    // Closed read schema that does NOT declare `region` compiles with allowedSubkeys: ["mode"] and
+    // NO readonlySubkeys: ["region"], so an undocumented live `region` is reported as unmodeledDroppedKeys.
+    const readClosedNoRegion = {
+      type: "object",
+      properties: { mode: { type: "string" } },
+      additionalProperties: false,
+    };
+    const closedWriteRoProj = compileWithForge(makeNestedDoc(readClosedNoRegion, writeReadOnlyRegion), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(closedWriteRoProj?.fieldRules.config?.allowedSubkeys).toEqual(["mode"]);
+    expect(closedWriteRoProj?.fieldRules.config?.readonlySubkeys).toBeUndefined();
+    const runtimeProj = projectFullReplaceSettings({
+      liveRaw: { config: { mode: "active", region: "west" } },
+      overrides: {},
+      spec: closedWriteRoProj!,
+    });
+    expect(runtimeProj.outgoing).toEqual({ config: { mode: "active" } });
+    expect(runtimeProj.unmodeledDroppedKeys).toEqual(["config.region"]);
+  });
+
+  it("preserves array order for uniqueItems-only schemas and rejects unverified prefixItems/tuple constraints (Pass 24 Findings 2 & 3)", () => {
+    const makeArrDoc = (readField: Record<string, unknown>, writeField: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "ArraySemanticsAPI", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object", required: ["result"], properties: { result: { type: "object", properties: { cols: readField } } } } } } } },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadVersion",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { cols: writeField } } } } },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "Widgets", slice: "widgets", methodName: "getSettings",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "Widgets", slice: "widgets", methodName: "uploadVersion",
+          semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload" },
+          delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [] },
+          },
+        },
+      },
+    });
+
+    // Finding 2: uniqueItems-only array does NOT emit isSetArray; reversing order is a real change and preserves order.
+    const uniqueOnly = { type: "array", items: { type: "string" }, uniqueItems: true };
+    const uniqueProj = compileWithForge(makeArrDoc(uniqueOnly, uniqueOnly), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(uniqueProj?.autoCarryFields).toEqual(["cols"]);
+    expect(uniqueProj?.fieldRules.cols?.isSetArray).toBeUndefined();
+    const reordered = projectFullReplaceSettings({
+      liveRaw: { cols: ["title", "updatedAt"] },
+      overrides: { cols: ["updatedAt", "title"] },
+      spec: uniqueProj!,
+    });
+    expect(reordered.changedKeys).toEqual(["cols"]);
+    expect(reordered.outgoing["cols"]).toEqual(["updatedAt", "title"]);
+
+    // Finding 3: OpenAPI 3.1 prefixItems tuple constraints (on write or read) and items: false must be rejected.
+    const plainStrings = { type: "array", items: { type: "string" } };
+    const withPrefixItems = { type: "array", prefixItems: [{ const: "v1" }], items: { type: "string" } };
+    expect(() => compileWithForge(makeArrDoc(plainStrings, withPrefixItems), policy)).toThrow(/incompatible read\/write|cannot carry/i);
+    expect(() => compileWithForge(makeArrDoc(withPrefixItems, withPrefixItems), policy)).toThrow(/incompatible read\/write|cannot carry/i);
+    expect(() => compileWithForge(makeArrDoc(plainStrings, { prefixItems: [{ const: "v1" }] }), policy)).toThrow(/incompatible read\/write|cannot carry/i);
+    expect(() => compileWithForge(makeArrDoc(plainStrings, { type: "array", items: false }), policy)).toThrow(/incompatible read\/write|cannot carry/i);
+    expect(() => compileWithForge(makeArrDoc(withPrefixItems, plainStrings), policy)).toThrow(/incompatible read\/write|cannot carry/i);
+  });
+
+  it("preserves closed-object additionalProperties constraints across allOf subschemas (Pass 25 Finding 1)", () => {
+    const makeCfgDoc = (readCfg: Record<string, unknown>, writeCfg: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "ClosedAllOfAPI", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                  content: { "application/json": { schema: { type: "object", required: ["result"], properties: { result: { type: "object", properties: { cfg: readCfg } } } } } },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadVersion",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: { "application/json": { schema: { type: "object", properties: { cfg: writeCfg } } } },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": { family: "widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" } },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "Widgets", slice: "widgets", methodName: "uploadVersion",
+          semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload" },
+          delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [] },
+          },
+        },
+      },
+    });
+    const readLabelRegion = {
+      type: "object",
+      properties: { label: { type: "string" }, region: { type: "string" } },
+      additionalProperties: false,
+    };
+    const closedLabelOnly = { type: "object", properties: { label: { type: "string" } }, additionalProperties: false };
+    const openRegionOnly = { type: "object", properties: { region: { type: "string" } } };
+
+    // Extending a closed base via allOf in either order still rejects `region` under JSON Schema.
+    expect(() => compileWithForge(makeCfgDoc(readLabelRegion, { allOf: [closedLabelOnly, openRegionOnly] }), policy)).toThrow(/incompatible read\/write/i);
+    expect(() => compileWithForge(makeCfgDoc(readLabelRegion, { allOf: [openRegionOnly, closedLabelOnly] }), policy)).toThrow(/incompatible read\/write/i);
+
+    // Requiring a key rejected by a closed sibling makes the intersection unsatisfiable, even for `{ label }` reads.
+    expect(() =>
+      compileWithForge(
+        makeCfgDoc(closedLabelOnly, { allOf: [closedLabelOnly, { type: "object", properties: { region: { type: "string" } }, required: ["region"] }] }),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write/i);
+
+    // Non-false additionalProperties schema on one allOf subschema still constrains keys declared only on another subschema.
+    expect(() =>
+      compileWithForge(
+        makeCfgDoc(readLabelRegion, {
+          allOf: [
+            { type: "object", properties: { label: { type: "string" } }, additionalProperties: { type: "string", minLength: 3 } },
+            openRegionOnly,
+          ],
+        }),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write/i);
+
+    // Tightening a property declared on BOTH closed/open allOf subschemas remains compatible when read satisfies it.
+    const readTightLabel = { type: "object", properties: { label: { type: "string", minLength: 2 } }, additionalProperties: false };
+    const tightProj = compileWithForge(
+      makeCfgDoc(readTightLabel, { allOf: [closedLabelOnly, { type: "object", properties: { label: { type: "string", minLength: 2 } } }] }),
+      policy,
+    ).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(tightProj?.autoCarryFields).toEqual(["cfg"]);
+    expect(tightProj?.fieldRules.cfg?.allowedSubkeys).toEqual(["label"]);
+  });
+
+  it("enforces top-level destination object bounds and fails closed on unsupported object constraints (Pass 26 Finding 2)", () => {
+    const makeTopDoc = (readObj: Record<string, unknown>, writeObj: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "TopObjConstraintsAPI", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }],
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object", required: ["result"], properties: { result: readObj } } } } } },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadVersion",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }],
+            requestBody: { required: true, content: { "application/json": { schema: writeObj } } },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const makeTopPolicy = (managedFields: readonly string[] = []) => defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": { family: "widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" } },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets", slice: "widgets", methodName: "uploadVersion",
+          semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload" }, delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: { fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [...managedFields] } },
+        },
+      },
+    });
+    const twoProps = { type: "object", properties: { a: { type: "string" }, b: { type: "string" } } };
+    // Top-level maxProperties: 2 auto-carried keys can exceed maxProperties: 1
+    expect(() => compileWithForge(makeTopDoc(twoProps, { ...twoProps, maxProperties: 1 }), makeTopPolicy())).toThrow(/branch requirements.*not guaranteed to be preserved/i);
+    // Allowed when read schema already bounds maxProperties: 1 and no managed fields can add extra keys
+    const bounded = compileWithForge(makeTopDoc({ ...twoProps, maxProperties: 1 }, { ...twoProps, maxProperties: 1 }), makeTopPolicy()).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(bounded?.autoCarryFields).toEqual(["a", "b"]);
+    // Rejected when managed field m plus 1 auto-carried key can exceed maxProperties: 1
+    expect(() => compileWithForge(makeTopDoc({ ...twoProps, maxProperties: 1 }, { type: "object", properties: { a: { type: "string" }, b: { type: "string" }, m: { type: "string" } }, maxProperties: 1 }), makeTopPolicy(["m"]))).toThrow(/branch requirements.*not guaranteed to be preserved/i);
+    // Pass 130 Finding 2: managed-only schemas must still enforce top-level maxProperties against required keys
+    expect(() => compileWithForge(makeTopDoc(twoProps, { ...twoProps, required: ["a", "b"], maxProperties: 1 }), makeTopPolicy(["a", "b"]))).toThrow(/branch requirements.*not guaranteed to be preserved/i);
+    expect(() => compileWithForge(makeTopDoc(twoProps, { ...twoProps, required: ["a", "b"], minProperties: 2, maxProperties: 1 }), makeTopPolicy(["a", "b"]))).toThrow(/branch requirements.*not guaranteed to be preserved/i);
+    const managedMaxOk = compileWithForge(makeTopDoc(twoProps, { ...twoProps, required: ["a", "b"], maxProperties: 2 }), makeTopPolicy(["a", "b"])).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(managedMaxOk?.autoCarryFields).toEqual([]);
+    expect(managedMaxOk?.managedFields).toEqual(["a", "b"]);
+    const managedOptMaxOk = compileWithForge(makeTopDoc(twoProps, { ...twoProps, maxProperties: 1 }), makeTopPolicy(["a", "b"])).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(managedOptMaxOk?.autoCarryFields).toEqual([]);
+    expect(managedOptMaxOk?.managedFields).toEqual(["a", "b"]);
+    // Top-level minProperties: stripping readOnly key ro from read minProperties: 1 can leave 0 keys
+    const readWithRo = { type: "object", properties: { a: { type: "string" }, ro: { type: "string", readOnly: true } }, minProperties: 1, additionalProperties: false };
+    expect(() => compileWithForge(makeTopDoc(readWithRo, { type: "object", properties: { a: { type: "string" } }, minProperties: 1 }), makeTopPolicy())).toThrow(/branch requirements.*not guaranteed to be preserved/i);
+    // Allowed when required non-strippable key a guarantees minProperties: 1
+    const minOk = compileWithForge(makeTopDoc({ ...readWithRo, required: ["a"] }, { type: "object", properties: { a: { type: "string" } }, minProperties: 1 }), makeTopPolicy()).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(minOk?.autoCarryFields).toEqual(["a"]);
+    // Pass 66 Finding 2: optional managed fields do NOT count toward top-level minProperties
+    const optionalManagedWrite = { type: "object", properties: { m: { type: "string" } }, minProperties: 1 };
+    expect(() => compileWithForge(makeTopDoc({ type: "object", properties: { m: { type: "string" } } }, optionalManagedWrite), makeTopPolicy(["m"]))).toThrow(/branch requirements.*not guaranteed to be preserved/i);
+    // Required managed field + optional managed field cannot satisfy minProperties: 2
+    const partialManagedWrite = { type: "object", properties: { m: { type: "string" }, opt: { type: "string" } }, required: ["m"], minProperties: 2 };
+    expect(() => compileWithForge(makeTopDoc({ type: "object", properties: { m: { type: "string" }, opt: { type: "string" } } }, partialManagedWrite), makeTopPolicy(["m", "opt"]))).toThrow(/branch requirements.*not guaranteed to be preserved/i);
+    // Required managed field alone satisfies minProperties: 1
+    const reqManagedOk = compileWithForge(makeTopDoc({ type: "object", properties: { m: { type: "string" } } }, { ...optionalManagedWrite, required: ["m"] }), makeTopPolicy(["m"])).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(reqManagedOk?.managedFields).toEqual(["m"]);
+    // Required auto-carried key + required managed field satisfies minProperties: 2
+    const combinedMinOk = compileWithForge(makeTopDoc({ type: "object", properties: { a: { type: "string" }, m: { type: "string" } }, required: ["a"] }, { type: "object", properties: { a: { type: "string" }, m: { type: "string" } }, required: ["m"], minProperties: 2 }), makeTopPolicy(["m"])).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(combinedMinOk?.autoCarryFields).toEqual(["a"]);
+    expect(combinedMinOk?.managedFields).toEqual(["m"]);
+    // Fail-closed on unsupported top-level write-object constraint keywords
+    const unsupportedKeywords: readonly Record<string, unknown>[] = [
+      { dependentRequired: { a: ["b"] } },
+      { dependentSchemas: { a: { required: ["b"] } } },
+      { dependencies: { a: ["b"] } },
+      { propertyNames: { minLength: 2 } },
+      { patternProperties: { "^a": { type: "string", minLength: 3 } } },
+      { unevaluatedProperties: false },
+      { not: { required: ["a"] } },
+      JSON.parse('{"if":{"required":["a"]},"then":{"required":["b"]}}') as Record<string, unknown>,
+    ];
+    for (const kw of unsupportedKeywords) {
+      expect(() => compileWithForge(makeTopDoc(twoProps, { ...twoProps, ...kw }), makeTopPolicy())).toThrow(/branch requirements.*not guaranteed to be preserved/i);
+    }
+    // Fail-closed on unsupported nested write-object constraint keywords
+    const nestedRead = { type: "object", properties: { cfg: twoProps } };
+    expect(() => compileWithForge(makeTopDoc(nestedRead, { type: "object", properties: { cfg: { ...twoProps, dependentRequired: { a: ["b"] } } } }), makeTopPolicy())).toThrow(/incompatible read\/write|cannot carry/i);
+    // Pass 67 Finding 2: stripped readOnly subkey must NOT prove oneOf branches disjoint
+    const readWithRoSubkey = {
+      type: "object",
+      properties: {
+        cfg: {
+          type: "object",
+          properties: { ro: { type: "string", readOnly: true }, value: { type: "string" } },
+          required: ["ro", "value"],
+          additionalProperties: false,
+        },
+      },
+      required: ["cfg"],
+    };
+    const ambiguousOneOfWrite = {
+      type: "object",
+      properties: {
+        cfg: {
+          oneOf: [
+            { type: "object", properties: { value: { type: "string" } }, required: ["value"], additionalProperties: false },
+            { type: "object", properties: { value: { type: "string", const: "special" } }, required: ["value"], additionalProperties: false },
+          ],
+        },
+      },
+      required: ["cfg"],
+    };
+    expect(() => compileWithForge(makeTopDoc(readWithRoSubkey, ambiguousOneOfWrite), makeTopPolicy())).toThrow(/incompatible read\/write/i);
+    // Stripped nullable subkey must NOT prove oneOf branches disjoint either
+    const readWithNullableSubkey = {
+      type: "object",
+      properties: {
+        cfg: {
+          type: "object",
+          properties: { opt: { type: ["string", "null"] }, value: { type: "string" } },
+          required: ["opt", "value"],
+        },
+      },
+      required: ["cfg"],
+    };
+    const ambiguousNullableOneOfWrite = {
+      type: "object",
+      properties: {
+        cfg: {
+          oneOf: [
+            { type: "object", properties: { opt: { type: "string" }, value: { type: "string" } }, required: ["value"] },
+            { type: "object", properties: { value: { type: "string", const: "special" } }, required: ["value"], additionalProperties: false },
+          ],
+        },
+      },
+      required: ["cfg"],
+    };
+    expect(() => compileWithForge(makeTopDoc(readWithNullableSubkey, ambiguousNullableOneOfWrite), makeTopPolicy())).toThrow(/incompatible read\/write/i);
+    // Top-level oneOf write body must also check disjointness against normalized field shape
+    const topLevelOneOfWrite = {
+      oneOf: [
+        { type: "object", properties: { cfg: { type: "object", properties: { value: { type: "string" } }, required: ["value"], additionalProperties: false } }, required: ["cfg"], additionalProperties: false },
+        { type: "object", properties: { cfg: { type: "object", properties: { value: { type: "string", const: "special" } }, required: ["value"], additionalProperties: false } }, required: ["cfg"], additionalProperties: false },
+      ],
+    };
+    expect(() => compileWithForge(makeTopDoc(readWithRoSubkey, topLevelOneOfWrite), makeTopPolicy())).toThrow(/oneOf branches are not guaranteed to match exclusively/i);
+    // Positive case: genuinely disjoint normalized value still compiles cleanly
+    const readDisjointWithRo = {
+      type: "object",
+      properties: {
+        cfg: {
+          type: "object",
+          properties: { ro: { type: "string", readOnly: true }, value: { type: "string", const: "normal" } },
+          required: ["ro", "value"],
+          additionalProperties: false,
+        },
+      },
+      required: ["cfg"],
+    };
+    const disjointOneOfWrite = {
+      type: "object",
+      properties: {
+        cfg: {
+          oneOf: [
+            { type: "object", properties: { value: { type: "string", const: "normal" } }, required: ["value"], additionalProperties: false },
+            { type: "object", properties: { value: { type: "string", const: "special" } }, required: ["value"], additionalProperties: false },
+          ],
+        },
+      },
+      required: ["cfg"],
+    };
+    const disjointOk = compileWithForge(makeTopDoc(readDisjointWithRo, disjointOneOfWrite), makeTopPolicy()).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(disjointOk?.autoCarryFields).toEqual(["cfg"]);
+    expect(disjointOk?.fieldRules["cfg"]?.readonlySubkeys).toEqual(["ro"]);
+  });
+
+  it("rejects OpenAPI 3.1 boolean false schemas uniformly across properties, items, additionalProperties, and combinators (Pass 27 Finding 2)", () => {
+    const makeDoc = (readObj: unknown, writeObj: unknown): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "BoolFalseAPI", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: { operationId: "getSettings", parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }], responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object", required: ["result"], properties: { result: readObj } } } } } } },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: { operationId: "uploadVersion", parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }], requestBody: { required: true, content: { "application/json": { schema: writeObj } } }, responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } } },
+        },
+      },
+    });
+    const makePolicy = (managedFields: readonly string[] = []) => defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": { family: "widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" } },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets", slice: "widgets", methodName: "uploadVersion", semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload" }, delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: { fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [...managedFields] } },
+        },
+      },
+    });
+    // properties: { setting: false } must fail-closed (not auto-carried)
+    const strRead = { type: "object", properties: { setting: { type: "string" }, ok: { type: "string" } } };
+    expect(() => compileWithForge(makeDoc(strRead, { type: "object", properties: { setting: false, ok: { type: "string" } } }), makePolicy())).toThrow(/incompatible read\/write|cannot carry/i);
+    // Explicitly managing `setting` allows compiling and carrying `ok`
+    const managedProj = compileWithForge(makeDoc(strRead, { type: "object", properties: { setting: false, ok: { type: "string" } } }), makePolicy(["setting"])).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(managedProj?.autoCarryFields).toEqual(["ok"]);
+    // items: false on array field must fail-closed
+    const arrRead = { type: "object", properties: { list: { type: "array", items: { type: "string" } } } };
+    expect(() => compileWithForge(makeDoc(arrRead, { type: "object", properties: { list: { type: "array", items: false } } }), makePolicy())).toThrow(/incompatible read\/write|cannot carry/i);
+    // Combinators with boolean false: allOf fails closed, oneOf/anyOf with false branch only accepts non-false branch
+    expect(() => compileWithForge(makeDoc(strRead, { type: "object", properties: { setting: { allOf: [{ type: "string" }, false] }, ok: { type: "string" } } }), makePolicy())).toThrow(/incompatible read\/write|cannot carry/i);
+    expect(() => compileWithForge(makeDoc(strRead, { type: "object", properties: { setting: { oneOf: [false] }, ok: { type: "string" } } }), makePolicy())).toThrow(/incompatible read\/write|cannot carry/i);
+    expect(() => compileWithForge(makeDoc(strRead, { type: "object", properties: { setting: { anyOf: [false] }, ok: { type: "string" } } }), makePolicy())).toThrow(/incompatible read\/write|cannot carry/i);
+    // Top-level boolean false read and write schemas fail closed
+    expect(() => compileWithForge(makeDoc(false, strRead), makePolicy())).toThrow(/boolean false schema|unsupported schema intersection/i);
+    expect(() => compileWithForge(makeDoc(strRead, false), makePolicy())).toThrow(/exposed 0 object properties|boolean false schema/i);
+    // Open nested read could carry a key forbidden by nested write `nope: false`, so it fails closed
+    const openNestedRead = { type: "object", properties: { cfg: { type: "object", properties: { a: { type: "string" } } } } };
+    const nestedWrite = { type: "object", properties: { cfg: { type: "object", properties: { a: { type: "string" }, nope: false }, additionalProperties: false }, dead: false } };
+    expect(() => compileWithForge(makeDoc(openNestedRead, nestedWrite), makePolicy())).toThrow(/incompatible read\/write|cannot carry/i);
+    // Closed nested read guarantees `nope` is absent; write-only boolean false keys are excluded from unreadableWriteFields and allowedSubkeys
+    const closedNestedRead = { type: "object", properties: { cfg: { type: "object", properties: { a: { type: "string" } }, additionalProperties: false } } };
+    const nestedProj = compileWithForge(makeDoc(closedNestedRead, nestedWrite), makePolicy()).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(nestedProj?.unreadableWriteFields).toEqual([]);
+    expect(nestedProj?.fieldRules.cfg?.allowedSubkeys).toEqual(["a"]);
+  });
+
+  it("fails closed when union branches disagree on subkey readOnly or nullable status (Pass 28 Finding 2)", () => {
+    const makeDoc = (readCfg: unknown, writeCfg: unknown): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "UnionSubkeyConflictAPI", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }],
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object", required: ["result"], properties: { result: { type: "object", properties: { cfg: readCfg, ok: { type: "string" } } } } } } } } },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadVersion",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }],
+            requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: { cfg: writeCfg, ok: { type: "string" } } } } } },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const makePolicy = (managedFields: readonly string[] = []) => defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": { family: "widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" } },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets", slice: "widgets", methodName: "uploadVersion", semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload" }, delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: { fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [...managedFields] } },
+        },
+      },
+    });
+    // Branch A has readOnly `flag`, Branch B has writable `flag` -> must fail closed unless explicitly managed
+    const roDisagree = {
+      oneOf: [
+        { type: "object", properties: { kind: { const: "a" }, flag: { type: "boolean", readOnly: true } }, required: ["kind"], additionalProperties: false },
+        { type: "object", properties: { kind: { const: "b" }, flag: { type: "boolean" } }, required: ["kind"], additionalProperties: false },
+      ],
+    };
+    expect(() => compileWithForge(makeDoc(roDisagree, roDisagree), makePolicy())).toThrow(/conflicting subkey readOnly\/nullable semantics.*flag/i);
+    // Explicit managedFields override succeeds
+    const managedProj = compileWithForge(makeDoc(roDisagree, roDisagree), makePolicy(["cfg"])).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(managedProj?.managedFields).toEqual(["cfg"]);
+    // Branch A has nullable `val`, Branch B has non-nullable `val` -> must fail closed
+    const nullDisagree = {
+      oneOf: [
+        { type: "object", properties: { kind: { const: "a" }, val: { type: ["string", "null"] } }, required: ["kind"], additionalProperties: false },
+        { type: "object", properties: { kind: { const: "b" }, val: { type: "string" } }, required: ["kind"], additionalProperties: false },
+      ],
+    };
+    expect(() => compileWithForge(makeDoc(nullDisagree, nullDisagree), makePolicy())).toThrow(/conflicting subkey readOnly\/nullable semantics.*val/i);
+    // Branches that agree on `flag` readOnly compile cleanly and preserve writable `val`
+    const roAgree = {
+      oneOf: [
+        { type: "object", properties: { kind: { const: "a" }, flag: { type: "boolean", readOnly: true }, val: { type: "string" } }, required: ["kind"], additionalProperties: false },
+        { type: "object", properties: { kind: { const: "b" }, flag: { type: "boolean", readOnly: true }, val: { type: "string" } }, required: ["kind"], additionalProperties: false },
+      ],
+    };
+    const agreeProj = compileWithForge(makeDoc(roAgree, roAgree), makePolicy()).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(agreeProj?.fieldRules.cfg?.readonlySubkeys).toEqual(["flag"]);
+    expect(agreeProj?.fieldRules.cfg?.allowedSubkeys).toEqual(["kind", "val"]);
+  });
+
+  it("checks undeclared auto-carried fields in open read branches against matching write branches (Pass 29 Finding 1)", () => {
+    const makeDoc = (readResult: unknown, writeBody: unknown): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "OpenReadBranchAPI", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }],
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object", required: ["result"], properties: { result: readResult } } } } } },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadVersion",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }, { name: "widget_id", in: "path", required: true, schema: { type: "string" } }],
+            requestBody: { required: true, content: { "application/json": { schema: writeBody } } },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const makePolicy = (managedFields: readonly string[] = []) => defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": { family: "widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" } },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets", slice: "widgets", methodName: "uploadVersion", semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload" }, delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: { fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [...managedFields] } },
+        },
+      },
+    });
+    const branch = (mode: string, config: boolean, additionalProperties?: unknown) => ({
+      type: "object",
+      required: ["mode"],
+      properties: { mode: { type: "string", enum: [mode] }, ...(config ? { config: { type: "integer" } } : {}) },
+      ...(additionalProperties !== undefined ? { additionalProperties } : {}),
+    });
+    const openRead = { anyOf: [branch("a", false), branch("b", true)] };
+    const closedWrite = { anyOf: [branch("a", false, false), branch("b", true, false)] };
+    // Open read branch `a` can emit `config` (auto-carried from branch `b`), which closed write branch `a` rejects -> must fail closed
+    expect(() => compileWithForge(makeDoc(openRead, closedWrite), makePolicy())).toThrow(/branch requirements.*not guaranteed to be preserved/i);
+    // Declaring `config` in managedFields succeeds
+    const managedProj = compileWithForge(makeDoc(openRead, closedWrite), makePolicy(["config"])).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(managedProj?.managedFields).toEqual(["config"]);
+    expect(managedProj?.autoCarryFields).toEqual(["mode"]);
+    // Closed read branch `a` cannot emit `config`, so closed write branch `a` compiles cleanly
+    const closedRead = { anyOf: [branch("a", false, false), branch("b", true, false)] };
+    const closedProj = compileWithForge(makeDoc(closedRead, closedWrite), makePolicy()).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(closedProj?.autoCarryFields).toEqual(["config", "mode"]);
+    // Open read branch `a` + open write branch `a` compiles cleanly
+    const openWrite = { anyOf: [branch("a", false), branch("b", true, false)] };
+    expect(compileWithForge(makeDoc(openRead, openWrite), makePolicy()).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["config", "mode"]);
+    // Open read branch `a` (unconstrained additionalProperties) + typed write additionalProperties fails closed
+    const typedWriteInt = { anyOf: [branch("a", false, { type: "integer" }), branch("b", true, false)] };
+    expect(() => compileWithForge(makeDoc(openRead, typedWriteInt), makePolicy())).toThrow(/branch requirements.*not guaranteed to be preserved/i);
+    // Typed read additionalProperties matching typed write additionalProperties compiles cleanly; mismatched type fails closed
+    const typedReadInt = { anyOf: [branch("a", false, { type: "integer" }), branch("b", true, false)] };
+    expect(compileWithForge(makeDoc(typedReadInt, typedWriteInt), makePolicy()).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["config", "mode"]);
+    const typedWriteStr = { anyOf: [branch("a", false, { type: "string" }), branch("b", true, false)] };
+    expect(() => compileWithForge(makeDoc(typedReadInt, typedWriteStr), makePolicy())).toThrow(/branch requirements.*not guaranteed to be preserved/i);
+  });
+
+  it("rejects empty/whitespace provisionalId prefix and unsupported provisionalId fields (Pass 105 Finding 3)", () => {
+    const doc: RawOpenApiDocument = {
+      openapi: "3.1.0",
+      info: { title: "ProvisionalIdWhitespaceAPI", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: { "application/json": { schema: { type: "object", required: ["result"], properties: { result: { type: "object", required: ["id"], properties: { id: { type: "string", minLength: 1 } } } } } } },
+              },
+            },
+          },
+        },
+      },
+    };
+    const makePolicy = (provisionalId: Record<string, unknown>) =>
+      defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+        operations: {
+          "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+            family: "widgets",
+            slice: "widgets",
+            methodName: "uploadWidget",
+            semantics: { access: "write", dataExposure: "content" },
+            actionKind: { tag: "widget.upload", label: "Upload Widget" },
+            delivery: "continue-with-simulation",
+            risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+            autoApprovable: false,
+            executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            stateMapping: { provisionalId: provisionalId as { prefix: string } },
+          },
+        },
+      });
+    for (const bad of [{ prefix: "" }, { prefix: "   " }, { prefix: " prov:" }, { prefix: "prov: " }]) {
+      expect(() => compileWithForge(doc, makePolicy(bad))).toThrow(/trimmed non-empty prefix/i);
+    }
+    for (const bad of [
+      { prefix: "prov:", resultField: "versionId" },
+      { prefix: "prov:", responsePath: "result.id" },
+    ]) {
+      expect(() => compileWithForge(doc, makePolicy(bad))).toThrow(/stateMapping\.provisionalId contains unsupported field/i);
+    }
+    expect(compileWithForge(doc, makePolicy({ prefix: "prov:" })).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.provisionalId).toEqual({
+      prefix: "prov:",
+    });
+  });
+
+
+  it("validates fullReplace readOperation across every declared 2xx status and JSON media type (Pass 101 Finding 2)", () => {
+    const makeDoc = (readResponses: Record<string, unknown>, writeRequired: string[] = []): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "FullReplaceMultiJsonAPI", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: readResponses,
+          },
+          put: {
+            operationId: "putSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    ...(writeRequired.length > 0 ? { required: writeRequired } : {}),
+                    properties: {
+                      mode: { type: "string" },
+                      label: { type: "string" },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object", properties: { ok: { type: "boolean" } } } } } } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "test-state-mapping",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id", "widget_id"], observerStrategy: "per-resource-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "Widgets",
+          slice: "widgets",
+          methodName: "getSettings",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "PUT /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "Widgets",
+          slice: "widgets",
+          methodName: "putSettings",
+          semantics: { access: "write", dataExposure: "metadata" },
+          actionKind: { tag: "widget.update", label: "Update Settings" },
+          delivery: "continue-with-simulation",
+          risk: { effect: "modify", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false, dataExposure: "metadata" },
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: ["label"] },
+          },
+        },
+      },
+    });
+
+    // Incompatible vendor +json media type on 200 must be rejected even when application/json is compatible
+    expect(() =>
+      compileWithForge(
+        makeDoc({
+          "200": {
+            description: "ok",
+            content: {
+              "application/json": { schema: { type: "object", properties: { mode: { type: "string" }, label: { type: "string" } } } },
+              "application/vnd.example+json": { schema: { type: "object", properties: { mode: { type: "integer" }, label: { type: "string" } } } },
+            },
+          },
+        }),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+
+    // Incompatible secondary 2xx status (201) must also be rejected
+    expect(() =>
+      compileWithForge(
+        makeDoc({
+          "200": { description: "ok", content: { "application/json": { schema: { type: "object", properties: { mode: { type: "string" }, label: { type: "string" } } } } } },
+          "201": { description: "created", content: { "application/json": { schema: { type: "object", properties: { mode: { type: "integer" }, label: { type: "string" } } } } } },
+        }),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+
+    // Required destination field omitted by an alternate JSON media type must be rejected
+    expect(() =>
+      compileWithForge(
+        makeDoc(
+          {
+            "200": {
+              description: "ok",
+              content: {
+                "application/json": { schema: { type: "object", required: ["mode"], properties: { mode: { type: "string" }, label: { type: "string" } } } },
+                "application/vnd.example+json": { schema: { type: "object", properties: { label: { type: "string" } } } },
+              },
+            },
+          },
+          ["mode"],
+        ),
+        policy,
+      ),
+    ).toThrow(/required field "mode" is not guaranteed to be preserved/);
+
+    // Compatible across all declared 2xx JSON media types compiles cleanly
+    const ok = compileWithForge(
+      makeDoc(
+        {
+          "200": {
+            description: "ok",
+            content: {
+              "application/json": { schema: { type: "object", required: ["mode"], properties: { mode: { type: "string" }, label: { type: "string" } } } },
+              "application/vnd.example+json": { schema: { type: "object", required: ["mode"], properties: { mode: { type: "string" }, label: { type: "string" } } } },
+            },
+          },
+        },
+        ["mode"],
+      ),
+      policy,
+    );
+    expect(ok.operations["PUT /accounts/{account_id}/widgets/{widget_id}/settings"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["mode"]);
+  });
+
+
+  it("rejects destination array schemas using contains before auto-carrying a field (Pass 31 Finding 2)", () => {
+    const makeDoc = (readTags: Record<string, unknown>, writeTags: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "ContainsArrayAPI", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: { type: "object", properties: { tags: readTags } },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadVersion",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: { type: "object", properties: { tags: writeTags } },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const makePolicy = (managedFields: readonly string[] = []) =>
+      defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+        operations: {
+          "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+            family: "widgets",
+            slice: "widgets",
+            methodName: "getSettings",
+            semantics: { access: "read", dataExposure: "metadata" },
+          },
+          "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+            family: "widgets",
+            slice: "widgets",
+            methodName: "uploadVersion",
+            semantics: { access: "write", dataExposure: "content" },
+            actionKind: { tag: "widget.upload", label: "Upload" },
+            delivery: "continue-with-simulation",
+            risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+            autoApprovable: false,
+            executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            stateMapping: {
+              fullReplace: {
+                readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+                managedFields: [...managedFields],
+              },
+            },
+          },
+        },
+      });
+
+    const plainStringArray = { type: "array", items: { type: "string" } };
+    // Destination `contains` variants (including empty `{}` / `true` / `false` / `allOf`) must fail closed
+    for (const writeTags of [
+      { type: "array", items: { type: "string" }, contains: { const: "red" } },
+      { type: "array", items: { type: "string" }, contains: {} },
+      { type: "array", items: { type: "string" }, contains: true },
+      { type: "array", items: { type: "string" }, contains: false },
+      { allOf: [{ type: "array", items: { type: "string" } }, { contains: { const: "red" } }] },
+    ]) {
+      expect(() => compileWithForge(makeDoc(plainStringArray, writeTags), makePolicy())).toThrow(
+        /field "tags" has incompatible read\/write OpenAPI schemas/i,
+      );
+    }
+    // Even when both read and write declare `contains`, fail closed until compatibility can be proved
+    expect(() =>
+      compileWithForge(
+        makeDoc(
+          { type: "array", items: { type: "string" }, contains: { const: "blue" } },
+          { type: "array", items: { type: "string" }, contains: { const: "red" } },
+        ),
+        makePolicy(),
+      ),
+    ).toThrow(/field "tags" has incompatible read\/write OpenAPI schemas/i);
+    // Declaring `tags` in managedFields compiles cleanly
+    const managed = compileWithForge(
+      makeDoc(plainStringArray, { type: "array", items: { type: "string" }, contains: { const: "red" } }),
+      makePolicy(["tags"]),
+    ).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(managed?.managedFields).toEqual(["tags"]);
+    expect(managed?.autoCarryFields).toEqual([]);
+    // Read-only `contains` into unconstrained destination string array is strictly wider and auto-carries cleanly
+    const wider = compileWithForge(
+      makeDoc({ type: "array", items: { type: "string" }, contains: { const: "red" } }, plainStringArray),
+      makePolicy(),
+    ).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(wider?.autoCarryFields).toEqual(["tags"]);
+  });
+
+  it("excludes responseProjection.omitFields from read schemas before compiling fullReplace and provisionalId (Pass 32 Finding 2)", () => {
+    const makeDoc = (writeRequired: readonly string[] = []): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "OK",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["result"],
+                      properties: {
+                        result: {
+                          type: "object",
+                          required: ["name", "secret_note", "config"],
+                          properties: {
+                            name: { type: "string" },
+                            secret_note: { type: "string" },
+                            config: {
+                              type: "object",
+                              properties: {
+                                label: { type: "string" },
+                                api_key: { type: "string" },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadVersion",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: [...writeRequired],
+                    properties: {
+                      name: { type: "string" },
+                      secret_note: { type: "string" },
+                      config: {
+                        type: "object",
+                        properties: {
+                          label: { type: "string" },
+                          api_key: { type: "string" },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            responses: {
+              "200": {
+                description: "OK",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["result"],
+                      properties: {
+                        result: {
+                          type: "object",
+                          required: ["id"],
+                          properties: { id: { type: "string" } },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    const makePolicy = (opts: {
+      readOmitFields?: readonly string[];
+      writeOmitFields?: readonly string[];
+      managedFields?: readonly string[];
+      withProvisionalId?: boolean;
+    }) =>
+      defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+        operations: {
+          "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+            family: "widgets",
+            slice: "widgets",
+            methodName: "getSettings",
+            semantics: { access: "read", dataExposure: "metadata" },
+            ...(opts.readOmitFields ? { responseProjection: { omitFields: [...opts.readOmitFields] } } : {}),
+          },
+          "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+            family: "widgets",
+            slice: "widgets",
+            methodName: "uploadVersion",
+            semantics: { access: opts.writeOmitFields ? "dynamic" : "write", dataExposure: "content" },
+            ...(opts.writeOmitFields
+              ? { quirks: { dynamicEvaluator: "evalWidgetUpload", readOnlyPostReason: "Supports read-only dry-run mode" } }
+              : {}),
+            actionKind: { tag: "widget.upload", label: "Upload" },
+            delivery: "continue-with-simulation",
+            risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+            autoApprovable: false,
+            executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            ...(opts.writeOmitFields ? { responseProjection: { omitFields: [...opts.writeOmitFields] } } : {}),
+            stateMapping: {
+              ...(opts.withProvisionalId
+                ? { provisionalId: { prefix: "prov:widget:" } }
+                : {}),
+              fullReplace: {
+                readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+                managedFields: [...(opts.managedFields ?? [])],
+              },
+            },
+          },
+        },
+      });
+
+    // Top-level omitted field is excluded from autoCarryFields and tracked as unreadableWriteFields when optional
+    const topOmitted = compileWithForge(
+      makeDoc(),
+      makePolicy({ readOmitFields: ["result.secret_note"] }),
+    ).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(topOmitted?.autoCarryFields).toEqual(["config", "name"]);
+    expect(topOmitted?.unreadableWriteFields).toEqual(["secret_note"]);
+
+    // Top-level omitted field fails closed when required on destination write schema
+    expect(() =>
+      compileWithForge(makeDoc(["secret_note"]), makePolicy({ readOmitFields: ["result.secret_note"] })),
+    ).toThrow(/required field "secret_note" is not guaranteed to be preserved/i);
+
+    // Nested omitted subfield rejects auto-carrying the partially redacted parent unless declared in managedFields
+    expect(() =>
+      compileWithForge(makeDoc(), makePolicy({ readOmitFields: ["result.config.api_key"] })),
+    ).toThrow(/field "config" is partially redacted by readOperation .* responseProjection\.omitFields/i);
+    const managedNested = compileWithForge(
+      makeDoc(),
+      makePolicy({ readOmitFields: ["result.config.api_key"], managedFields: ["config"] }),
+    ).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(managedNested?.managedFields).toEqual(["config"]);
+    expect(managedNested?.autoCarryFields).toEqual(["name", "secret_note"]);
+
+  });
+
+  it("requires source-side uniqueItems for uniqueItems destinations without conflating x-stainless-collection-type set (Pass 32 Finding 3)", () => {
+    const makeDoc = (readTags: Record<string, unknown>, writeTags: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "OK",
+                content: {
+                  "application/json": {
+                    schema: { type: "object", required: ["result"], properties: { result: { type: "object", properties: { tags: readTags } } } },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadVersion",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: { type: "object", properties: { tags: writeTags } },
+                },
+              },
+            },
+            responses: { "200": { description: "OK", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "getSettings",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "uploadVersion",
+          semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload" },
+          delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: {
+              readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+              managedFields: [],
+            },
+          },
+        },
+      },
+    });
+
+    const plain = { type: "array", items: { type: "string" } };
+    const uniqueOnly = { type: "array", items: { type: "string" }, uniqueItems: true };
+    const setOnly = { type: "array", items: { type: "string" }, "x-stainless-collection-type": "set" };
+    const both = { type: "array", items: { type: "string" }, uniqueItems: true, "x-stainless-collection-type": "set" };
+
+    // Destination `uniqueItems: true` rejects plain array and set-only array without `uniqueItems: true`
+    expect(() => compileWithForge(makeDoc(plain, uniqueOnly), policy)).toThrow(
+      /field "tags" has incompatible read\/write OpenAPI schemas/i,
+    );
+    expect(() => compileWithForge(makeDoc(setOnly, uniqueOnly), policy)).toThrow(
+      /field "tags" has incompatible read\/write OpenAPI schemas/i,
+    );
+    // Destination `x-stainless-collection-type: "set"` rejects plain array
+    expect(() => compileWithForge(makeDoc(plain, setOnly), policy)).toThrow(
+      /field "tags" has incompatible read\/write OpenAPI schemas/i,
+    );
+    // Source `uniqueItems: true` into destination `uniqueItems: true` compiles without emitting `isSetArray`
+    const uniqToUniq = compileWithForge(makeDoc(uniqueOnly, uniqueOnly), policy)
+      .operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(uniqToUniq?.autoCarryFields).toEqual(["tags"]);
+    expect(uniqToUniq?.fieldRules.tags?.isSetArray).toBeUndefined();
+    // Source `uniqueItems: true` into destination `set` compiles while preserving order (no `isSetArray`)
+    const uniqToSet = compileWithForge(makeDoc(uniqueOnly, setOnly), policy)
+      .operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(uniqToSet?.autoCarryFields).toEqual(["tags"]);
+    expect(uniqToSet?.fieldRules.tags?.isSetArray).toBeUndefined();
+    // Source `set` into destination `set` (and both->both) compiles and emits `isSetArray: true`
+    const setToSet = compileWithForge(makeDoc(setOnly, setOnly), policy)
+      .operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(setToSet?.fieldRules.tags?.isSetArray).toBe(true);
+    const bothToBoth = compileWithForge(makeDoc(both, both), policy)
+      .operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(bothToBoth?.fieldRules.tags?.isSetArray).toBe(true);
+
+    // Pass 33 Finding 2: deduplication MUST NOT emit `isSetArray: true` when destination `minItems > 1`
+    // unless source already guarantees uniqueness (`uniqueItems: true` / `enum`), otherwise `["same","same"]`
+    // would collapse to `["same"]` and violate `minItems: 2`.
+    const setMin2 = { ...setOnly, minItems: 2 };
+    const setMin1 = { ...setOnly, minItems: 1 };
+    const bothMin2 = { ...both, minItems: 2 };
+    const setMin2Compiled = compileWithForge(makeDoc(setMin2, setMin2), policy)
+      .operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(setMin2Compiled?.autoCarryFields).toEqual(["tags"]);
+    expect(setMin2Compiled?.fieldRules.tags?.isSetArray).toBeUndefined();
+    const setMin1Compiled = compileWithForge(makeDoc(setMin1, setMin1), policy)
+      .operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(setMin1Compiled?.fieldRules.tags?.isSetArray).toBe(true);
+    const bothMin2Compiled = compileWithForge(makeDoc(bothMin2, bothMin2), policy).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(bothMin2Compiled?.fieldRules.tags?.isSetArray).toBe(true);
+
+    // Destination union with a write-only non-set array branch must NOT emit `isSetArray: true`,
+    // otherwise caller overrides matching the write-only branch are silently reordered/deduplicated.
+    const writeWithOrderedIntArray = {
+      anyOf: [setOnly, { type: "array", items: { type: "integer" }, minItems: 2 }],
+    };
+    const orderedUnionProj = compileWithForge(makeDoc(setOnly, writeWithOrderedIntArray), policy)
+      .operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(orderedUnionProj?.autoCarryFields).toEqual(["tags"]);
+    expect(orderedUnionProj?.fieldRules.tags?.isSetArray).toBeUndefined();
+    expect(
+      projectFullReplaceSettings({ liveRaw: { tags: ["b", "a"] }, overrides: { tags: [2, 2] }, spec: orderedUnionProj! }).outgoing,
+    ).toEqual({ tags: [2, 2] });
+    expect(
+      projectFullReplaceSettings({ liveRaw: { tags: ["b", "a"] }, overrides: { tags: [2, 1] }, spec: orderedUnionProj! }).outgoing,
+    ).toEqual({ tags: [2, 1] });
+
+    // Write-only set branch with minItems > 1 (no uniqueItems), enum, prefixItems, contains, or untyped branch must also suppress isSetArray.
+    const writeSetMin2Union = {
+      anyOf: [setOnly, { type: "array", items: { type: "integer" }, "x-stainless-collection-type": "set", minItems: 2 }],
+    };
+    expect(
+      compileWithForge(makeDoc(setOnly, writeSetMin2Union), policy)
+        .operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.fieldRules.tags?.isSetArray,
+    ).toBeUndefined();
+    expect(
+      compileWithForge(makeDoc(bothMin2, setMin2), policy)
+        .operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.fieldRules.tags?.isSetArray,
+    ).toBeUndefined();
+    const writeEnumSetUnion = {
+      anyOf: [setOnly, { type: "array", items: { type: "integer" }, "x-stainless-collection-type": "set", enum: [[2, 1]] }],
+    };
+    expect(
+      compileWithForge(makeDoc(setOnly, writeEnumSetUnion), policy)
+        .operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.fieldRules.tags?.isSetArray,
+    ).toBeUndefined();
+    const writePrefixSetUnion = {
+      anyOf: [setOnly, { type: "array", items: { type: "integer" }, "x-stainless-collection-type": "set", prefixItems: [{ const: 1 }] }],
+    };
+    expect(
+      compileWithForge(makeDoc(setOnly, writePrefixSetUnion), policy)
+        .operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.fieldRules.tags?.isSetArray,
+    ).toBeUndefined();
+    const writeContainsSetUnion = {
+      anyOf: [setOnly, { type: "array", items: { type: "integer" }, "x-stainless-collection-type": "set", contains: { const: 1 }, minContains: 2 }],
+    };
+    expect(
+      compileWithForge(makeDoc(setOnly, writeContainsSetUnion), policy)
+        .operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.fieldRules.tags?.isSetArray,
+    ).toBeUndefined();
+    const writeUntypedUnion = { anyOf: [setOnly, {}] };
+    expect(
+      compileWithForge(makeDoc(setOnly, writeUntypedUnion), policy)
+        .operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.fieldRules.tags?.isSetArray,
+    ).toBeUndefined();
+
+    // When every writable array branch is a safe set (or extra branches are non-array), isSetArray stays enabled.
+    const writeAllSetsUnion = {
+      anyOf: [setOnly, { type: "array", items: { type: "integer" }, "x-stainless-collection-type": "set" }],
+    };
+    const allSetsProj = compileWithForge(makeDoc(setOnly, writeAllSetsUnion), policy)
+      .operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(allSetsProj?.fieldRules.tags?.isSetArray).toBe(true);
+    expect(
+      projectFullReplaceSettings({ liveRaw: { tags: ["b", "a"] }, overrides: { tags: [2, 1, 2] }, spec: allSetsProj! }).outgoing,
+    ).toEqual({ tags: [1, 2] });
+    const writeNonArrayUnion = { oneOf: [setOnly, { type: "string" }] };
+    const nonArrayUnionProj = compileWithForge(makeDoc(setOnly, writeNonArrayUnion), policy)
+      .operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(nonArrayUnionProj?.fieldRules.tags?.isSetArray).toBe(true);
+    expect(
+      projectFullReplaceSettings({ liveRaw: { tags: ["b", "a"] }, overrides: { tags: "raw" }, spec: nonArrayUnionProj! }).outgoing,
+    ).toEqual({ tags: "raw" });
+  });
+
+  it("does not infer type 'object' or 'array' from properties/items alone on untyped schemas (Pass 34 Finding 2)", () => {
+    const makeDoc = (readField: Record<string, unknown>, writeField: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "OK",
+                content: {
+                  "application/json": {
+                    schema: { type: "object", required: ["result"], properties: { result: { type: "object", properties: { target: readField } } } },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadVersion",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: { type: "object", properties: { target: writeField } },
+                },
+              },
+            },
+            responses: { "200": { description: "OK", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "getSettings",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "uploadVersion",
+          semantics: { access: "write", dataExposure: "content" },
+          actionKind: { tag: "widget.upload", label: "Upload" },
+          delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: {
+              readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+              managedFields: [],
+            },
+          },
+        },
+      },
+    });
+    // Untyped source with `properties` only (no `type: "object"`) can hold non-object JSON values -> MUST fail against an object-only destination
+    expect(() =>
+      compileWithForge(
+        makeDoc({ properties: { cpu_ms: { type: "number" } } }, { type: "object", properties: { cpu_ms: { type: "number" } } }),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+    // Untyped source with `items` only (no `type: "array"`) can hold non-array JSON values -> MUST fail against an array-only destination
+    expect(() =>
+      compileWithForge(
+        makeDoc({ items: { type: "string" } }, { type: "array", items: { type: "string" } }),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+    // Both untyped with incompatible `properties` or `items` MUST also be rejected
+    expect(() =>
+      compileWithForge(
+        makeDoc({ properties: { cpu_ms: { type: "string" } } }, { properties: { cpu_ms: { type: "number" } } }),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+    expect(() =>
+      compileWithForge(
+        makeDoc({ items: { type: "string" } }, { items: { type: "number" } }),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+    // Both untyped with identical `properties` still compiles cleanly
+    const sameUntyped = compileWithForge(
+      makeDoc({ properties: { cpu_ms: { type: "number" } } }, { properties: { cpu_ms: { type: "number" } } }),
+      policy,
+    ).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+    expect(sameUntyped?.autoCarryFields).toEqual(["target"]);
+  });
+
+  it("rejects precompiled fullReplaceProjection supplied directly in policy source (Pass 37 Finding 4)", () => {
+    const doc: RawOpenApiDocument = {
+      openapi: "3.0.3",
+      info: { title: "Projection Guard API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: { "application/json": { schema: { type: "object", required: ["result"], properties: { result: { type: "object", properties: { name: { type: "string" } } } } } } },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: { "application/json": { schema: { type: "object", properties: { name: { type: "string" } } } } },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    };
+    const fakeProjection = {
+      autoCarryFields: ["anything_unvalidated"],
+      managedFields: [],
+      ignoredReadFields: [],
+      unreadableWriteFields: [],
+      fieldRules: {},
+    };
+    const makePolicyWithInjected = (stateMapping: Record<string, unknown>, variantStateMapping?: Record<string, unknown>) =>
+      defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+        operations: {
+          "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+            family: "widgets",
+            slice: "widgets",
+            methodName: "getSettings",
+            semantics: { access: "read", dataExposure: "metadata" },
+          },
+          "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+            family: "widgets",
+            slice: "widgets",
+            methodName: "uploadVersion",
+            semantics: { access: "write", dataExposure: "content" },
+            actionKind: { tag: "widget.upload", label: "Upload" },
+            delivery: "continue-with-simulation",
+            risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+            autoApprovable: false,
+            executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            stateMapping: stateMapping as never,
+            ...(variantStateMapping
+              ? {
+                  variants: {
+                    alt: {
+                      actionKind: { tag: "widget.upload.alt", label: "Upload Alt" },
+                      delivery: "continue-with-simulation",
+                      risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+                      autoApprovable: false,
+                      stateMapping: variantStateMapping as never,
+                    },
+                  },
+                }
+              : {}),
+          },
+        },
+      });
+    // Primary operation with injected fullReplaceProjection and no fullReplace -> rejected
+    expect(() =>
+      compileWithForge(
+        doc,
+        makePolicyWithInjected({
+          fullReplaceProjection: fakeProjection,
+        }),
+      ),
+    ).toThrow(/must not supply precompiled fullReplaceProjection/);
+    // Variant with injected fullReplaceProjection -> rejected
+    expect(() =>
+      compileWithForge(
+        doc,
+        makePolicyWithInjected(
+          {},
+          { fullReplaceProjection: fakeProjection },
+        ),
+      ),
+    ).toThrow(/must not supply precompiled fullReplaceProjection/);
+    // Primary operation with explicit `fullReplaceProjection: undefined` own property -> rejected
+    expect(() =>
+      compileWithForge(
+        doc,
+        makePolicyWithInjected({
+          fullReplaceProjection: undefined,
+        }),
+      ),
+    ).toThrow(/must not supply precompiled fullReplaceProjection/);
+    // Unenforced/unsupported stateMapping fields -> rejected at compile time
+    for (const badField of [
+      { fetch: ["GET /accounts/{account_id}/widgets/{widget_id}/settings"] },
+      { patch: "uploadVersion" },
+      { dependsOn: ["versions[].versionId"] },
+      { staleDiffGuard: true },
+    ]) {
+      expect(() =>
+        compileWithForge(doc, makePolicyWithInjected(badField)),
+      ).toThrow(/stateMapping contains unsupported field\(s\):/);
+    }
+  });
+
+  it("rejects read operations as fullReplace writeOperation or schemaFromWriteOperation targets (Pass 40 Finding 2)", () => {
+    const pathParams = [
+      { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+      { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+    ];
+    const doc: RawOpenApiDocument = {
+      openapi: "3.0.3",
+      info: { title: "Widgets", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getWidgetSettings",
+            parameters: pathParams,
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["result"],
+                      properties: {
+                        result: {
+                          type: "object",
+                          properties: {
+                            name: { type: "string" },
+                            extra: { type: "string" },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/query": {
+          post: {
+            operationId: "queryWidget",
+            parameters: pathParams,
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      name: { type: "string" },
+                      extra: { type: "string" },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidgetVersion",
+            parameters: pathParams,
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      name: { type: "string" },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    };
+    const makePolicy = (fullReplace: Record<string, unknown>) =>
+      defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+        operations: {
+          "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+            family: "widgets",
+            slice: "widgets",
+            methodName: "getSettings",
+            semantics: { access: "read", dataExposure: "metadata" },
+          },
+          "POST /accounts/{account_id}/widgets/{widget_id}/query": {
+            family: "widgets",
+            slice: "widgets",
+            methodName: "queryWidget",
+            semantics: { access: "read", dataExposure: "metadata" },
+            quirks: { readOnlyPostReason: "Read-only query endpoint that does not mutate state." },
+          },
+          "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+            family: "widgets",
+            slice: "widgets",
+            methodName: "uploadVersion",
+            semantics: { access: "write", dataExposure: "content" },
+            actionKind: { tag: "widget.upload", label: "Upload" },
+            delivery: "continue-with-simulation",
+            risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+            autoApprovable: false,
+            executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            stateMapping: {
+              fullReplace: fullReplace as never,
+            },
+          },
+        },
+      });
+    // Read-only POST operation as fullReplace.writeOperation -> rejected
+    expect(() =>
+      compileWithForge(
+        doc,
+        makePolicy({
+          readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+          writeOperation: "POST /accounts/{account_id}/widgets/{widget_id}/query",
+          managedFields: [],
+        }),
+      ),
+    ).toThrow(/writeOperation.*must reference an overlaid write or dynamic operation/);
+    // Non-overlaid operation as fullReplace.writeOperation -> rejected
+    expect(() =>
+      compileWithForge(
+        doc,
+        makePolicy({
+          readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+          writeOperation: "POST /accounts/{account_id}/widgets/{widget_id}/missing",
+          managedFields: [],
+        }),
+      ),
+    ).toThrow(/writeOperation.*must reference an overlaid write or dynamic operation/);
+    // Read-only POST operation as verifiedSpecOmissions.schemaFromWriteOperation -> rejected
+    expect(() =>
+      compileWithForge(
+        doc,
+        makePolicy({
+          readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+          managedFields: ["name"],
+          verifiedSpecOmissions: {
+            extra: {
+              reason: "Attempt to borrow schema from read-only POST operation.",
+              schemaFromWriteOperation: "POST /accounts/{account_id}/widgets/{widget_id}/query",
+            },
+          },
+        }),
+      ),
+    ).toThrow(/schemaFromWriteOperation.*must reference an overlaid write or dynamic operation/);
+    // Positive control: overlaid write operation succeeds
+    const compiled = compileWithForge(
+      doc,
+      makePolicy({
+        readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+        writeOperation: "POST /accounts/{account_id}/widgets/{widget_id}/versions",
+        managedFields: ["name"],
+        ignoredReadFields: { extra: "Not written by versions endpoint." },
+      }),
+    );
+    expect(compiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.managedFields).toEqual(["name"]);
+  });
+
+  it("checks destination enum membership and unsupported constraints before auto-carrying null-only read fields (Pass 41 Finding 2)", () => {
+    const pathParams = [
+      { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+      { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+    ];
+    const makeDoc = (readModeSchema: Record<string, unknown>, writeModeSchema: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.0.3",
+      info: { title: "Widgets", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getWidgetSettings",
+            parameters: pathParams,
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["result"],
+                      properties: {
+                        result: {
+                          type: "object",
+                          properties: { name: { type: "string" }, mode: readModeSchema },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidgetVersion",
+            parameters: pathParams,
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: { name: { type: "string" }, mode: writeModeSchema },
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "getSettings",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "uploadVersion",
+          semantics: { access: "write", dataExposure: "metadata" },
+          actionKind: { tag: "widget.upload", label: "Upload" },
+          delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: {
+              readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+              managedFields: ["name"],
+            },
+          },
+        },
+      },
+    });
+
+    // Null-only read field cannot auto-carry into nullable write field whose enum excludes null
+    expect(() =>
+      compileWithForge(makeDoc({ type: "null" }, { type: ["string", "null"], enum: ["safe"] }), policy),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+
+    // Union read field containing a null branch cannot auto-carry into enum excluding null
+    expect(() =>
+      compileWithForge(
+        makeDoc({ anyOf: [{ type: "string", enum: ["safe"] }, { type: "null" }] }, { type: ["string", "null"], enum: ["safe"] }),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+
+    // Null-only read field cannot auto-carry into nullable write field with unsupported `not` constraint
+    expect(() =>
+      compileWithForge(makeDoc({ type: "null" }, { type: ["string", "null"], not: { const: null } }), policy),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+
+    // Positive control: destination enum explicitly includes null -> auto-carry succeeds
+    const compiled = compileWithForge(makeDoc({ type: "null" }, { type: ["string", "null"], enum: ["safe", null] }), policy);
+    expect(compiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["mode"]);
+  });
+
+  it("excludes scalar and enum-constrained non-object branches from full-replace destination validation (Pass 42 Finding 2)", () => {
+    const pathParams = [
+      { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+      { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+    ];
+    const makeDoc = (readSchema: Record<string, unknown>, writeSchema: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.0.3",
+      info: { title: "Widgets", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getWidgetSettings",
+            parameters: pathParams,
+            responses: { "200": { description: "ok", content: { "application/json": { schema: readSchema } } } },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidgetVersion",
+            parameters: pathParams,
+            requestBody: { required: true, content: { "application/json": { schema: writeSchema } } },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "getSettings",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "uploadVersion",
+          semantics: { access: "write", dataExposure: "metadata" },
+          actionKind: { tag: "widget.upload", label: "Upload" },
+          delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: {
+              readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+              managedFields: [],
+            },
+          },
+        },
+      },
+    });
+
+    const sourceModeOnly = { type: "object", properties: { mode: { type: "string" } }, required: ["mode"] };
+
+    // Scalar `string` anyOf branch must NOT satisfy full-replace validation when the object branch requires `confirm`
+    expect(() =>
+      compileWithForge(
+        makeDoc(sourceModeOnly, {
+          anyOf: [
+            { type: "string" },
+            { type: "object", properties: { mode: { type: "string" }, confirm: { type: "boolean" } }, required: ["mode", "confirm"] },
+          ],
+        }),
+        policy,
+      ),
+    ).toThrow(/branch requirements \(confirm\) are not guaranteed to be preserved/);
+
+    // Scalar-only destination is rejected (either by extractWriteBodySchema or writeSchemaBranches filter)
+    expect(() =>
+      compileWithForge(makeDoc(sourceModeOnly, { anyOf: [{ type: "string" }, { type: "number" }] }), policy),
+    ).toThrow(/has no satisfiable object schema branches|exposed 0 object properties/);
+
+    // Scalar branch with non-applicable `properties` keyword still has no satisfiable object branch
+    expect(() =>
+      compileWithForge(makeDoc(sourceModeOnly, { type: "string", properties: { mode: { type: "string" } } }), policy),
+    ).toThrow(/has no satisfiable object schema branches/);
+
+    // Enum-constrained object branch cannot accept arbitrary projected objects either
+    expect(() =>
+      compileWithForge(
+        makeDoc(sourceModeOnly, {
+          anyOf: [
+            { enum: [{ mode: "fixed" }] },
+            { type: "object", properties: { mode: { type: "string" }, confirm: { type: "boolean" } }, required: ["mode", "confirm"] },
+          ],
+        }),
+        policy,
+      ),
+    ).toThrow(/branch requirements \(confirm\) are not guaranteed to be preserved/);
+
+    // Positive control: object branch requirements satisfied by source -> succeeds despite scalar sibling branch
+    const compiled = compileWithForge(
+      makeDoc(sourceModeOnly, {
+        anyOf: [
+          { type: "string" },
+          { type: "object", properties: { mode: { type: "string" } }, required: ["mode"] },
+        ],
+      }),
+      policy,
+    );
+    expect(compiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["mode"]);
+  });
+
+  it("rejects carry-forward mappings whose source object uses patternProperties (Pass 43 Finding 2)", () => {
+    const pathParams = [
+      { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+      { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+    ];
+    const makeDoc = (readMeta: Record<string, unknown>, writeMeta: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.0.3",
+      info: { title: "Widgets", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getWidgetSettings",
+            parameters: pathParams,
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      properties: { meta: readMeta, label: { type: "string" } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidgetVersion",
+            parameters: pathParams,
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: { meta: writeMeta, label: { type: "string" } },
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "getSettings",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "uploadVersion",
+          semantics: { access: "write", dataExposure: "metadata" },
+          actionKind: { tag: "widget.upload", label: "Upload" },
+          delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: {
+              readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+              managedFields: ["label"],
+            },
+          },
+        },
+      },
+    });
+
+    const sourcePatternClosed = {
+      type: "object",
+      properties: { mode: { type: "string" } },
+      patternProperties: { "^x-": { type: "string" } },
+      additionalProperties: false,
+    };
+    const destClosed = {
+      type: "object",
+      properties: { mode: { type: "string" } },
+      additionalProperties: false,
+    };
+
+    // Source object with patternProperties + additionalProperties: false can carry x-* keys that closed destination rejects
+    expect(() => compileWithForge(makeDoc(sourcePatternClosed, destClosed), policy)).toThrow(
+      /incompatible read\/write OpenAPI schemas/,
+    );
+
+    // Also rejected when destination has typed additionalProperties or open additionalProperties (patternProperties not proven compatible)
+    expect(() =>
+      compileWithForge(
+        makeDoc(sourcePatternClosed, {
+          type: "object",
+          properties: { mode: { type: "string" } },
+          additionalProperties: { type: "number" },
+        }),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+
+    // Also rejected when patternProperties arrives via allOf alongside additionalProperties: false
+    expect(() =>
+      compileWithForge(
+        makeDoc(
+          {
+            allOf: [
+              { type: "object", properties: { mode: { type: "string" } }, patternProperties: { "^x-": { type: "string" } } },
+              { type: "object", additionalProperties: false },
+            ],
+          },
+          destClosed,
+        ),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+
+    // Positive control: identical closed source without patternProperties compiles and auto-carries `meta`
+    const compiled = compileWithForge(
+      makeDoc(
+        { type: "object", properties: { mode: { type: "string" } }, additionalProperties: false },
+        destClosed,
+      ),
+      policy,
+    );
+    expect(
+      compiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields,
+    ).toEqual(["meta"]);
+  });
+
+  it("keeps nullOnly intersection when allOf branches overlap only on null (Pass 46 Finding 3)", () => {
+    const makeDoc = (sourceField: Record<string, unknown>, destField: Record<string, unknown>) => ({
+      openapi: "3.1.0",
+      info: { title: "allOf-null-overlap", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}": {
+          get: {
+            operationId: "getWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["result"],
+                      properties: { result: { type: "object", properties: { name: { type: "string" }, note: sourceField } } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "updateWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: { type: "object", properties: { name: { type: "string" }, note: destField } },
+                },
+              },
+            },
+            responses: { "200": { description: "ok" } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "getWidget",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "updateWidget",
+          semantics: { access: "write", dataExposure: "metadata" },
+          actionKind: { tag: "widget.update", label: "Update" },
+          delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: {
+              readOperation: "GET /accounts/{account_id}/widgets/{widget_id}",
+              managedFields: ["name"],
+            },
+          },
+        },
+      },
+    });
+    const allOfNullOnly = { allOf: [{ type: ["number", "null"] }, { type: ["boolean", "null"] }] };
+
+    // Matches direct `{ type: "null" }` against `{ type: "null" }` and `{ type: ["string", "null"] }` with preserveNull: true
+    for (const destField of [{ type: "null" }, { type: ["string", "null"] }]) {
+      const compiledAllOf = compileWithForge(makeDoc(allOfNullOnly, destField), policy);
+      const compiledDirect = compileWithForge(makeDoc({ type: "null" }, destField), policy);
+      const projAllOf = compiledAllOf.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+      const projDirect = compiledDirect.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection;
+      expect(projAllOf?.autoCarryFields).toEqual(["note"]);
+      expect(projAllOf?.fieldRules.note?.preserveNull).toBe(true);
+      expect(projAllOf).toEqual(projDirect);
+    }
+
+    // Rejected against non-nullable destination
+    expect(() => compileWithForge(makeDoc(allOfNullOnly, { type: "string" }), policy)).toThrow(/incompatible read\/write OpenAPI schemas/);
+
+    // Still unsatisfiable when only one branch allows null
+    expect(() =>
+      compileWithForge(makeDoc({ allOf: [{ type: ["number", "null"] }, { type: "boolean" }] }, { type: ["string", "null"] }), policy),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+
+    // Enum values that exclude null remain unsatisfiable when narrowed to nullOnly
+    expect(() =>
+      compileWithForge(makeDoc({ allOf: [{ type: ["number", "null"], enum: [1] }, { type: ["boolean", "null"] }] }, { type: "null" }), policy),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+  });
+
+  it("treats unconstrained {} schemas as nullable and guards __proto__ fieldRules without prototype mutation (Pass 49 Findings 1 & 2)", () => {
+    const passTag = "Pass49";
+    const makeDoc = (readProps: Record<string, unknown>, writeProps: Record<string, unknown>, readReq: string[] = [], writeReq: string[] = []): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: passTag, version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}": {
+          get: {
+            operationId: "getWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: { type: "object", properties: { name: { type: "string" }, ...readProps }, required: readReq },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "updateWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: { type: "object", properties: { name: { type: "string" }, ...writeProps }, required: writeReq },
+                },
+              },
+            },
+            responses: { "200": { description: "ok" } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "getWidget",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "updateWidget",
+          semantics: { access: "write", dataExposure: "metadata" },
+          actionKind: { tag: "widget.update", label: "Update" },
+          delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: {
+              readOperation: "GET /accounts/{account_id}/widgets/{widget_id}",
+              managedFields: ["name"],
+            },
+          },
+        },
+      },
+    });
+
+    // Finding 1a: required unconstrained `{}` subkey preserves valid `null` instead of dropping it
+    const configSchema = { type: "object", properties: { value: {} }, required: ["value"] };
+    const compiledConfig = compileWithForge(makeDoc({ config: configSchema, anyVal: {} }, { config: configSchema, anyVal: {} }), policy);
+    const configProj = compiledConfig.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]!.stateMapping!.fullReplaceProjection!;
+    expect(configProj.fieldRules.config?.nullableSubkeys).toEqual(["value"]);
+    expect(configProj.fieldRules.anyVal?.preserveNull).toBe(true);
+    expect(configProj.fieldRules.anyVal?.preserveNullSubkeys).toBe(true);
+    expect(projectFullReplaceSettings({ liveRaw: { config: { value: null }, anyVal: null }, overrides: {}, spec: configProj }).outgoing).toEqual({
+      config: { value: null },
+      anyVal: null,
+    });
+    expect(projectFullReplaceSettings({ liveRaw: { config: { value: null }, anyVal: { nested: null } }, overrides: {}, spec: configProj }).outgoing).toEqual({
+      config: { value: null },
+      anyVal: { nested: null },
+    });
+
+    // Finding 1b: unconstrained `{}` on read is rejected against non-nullable write `{ type: "string" }`,
+    // and explicit nullable `oneOf` on read is also rejected (3.0 branch `nullable: true` and 3.1 `{ type: "null" }`),
+    // while OAS 3.0 outer `nullable: true` over a non-nullable `oneOf` stays non-nullable.
+    expect(() => compileWithForge(makeDoc({ note: {} }, { note: { type: "string" } }), policy)).toThrow(/incompatible read\/write OpenAPI schemas/);
+    expect(() =>
+      compileWithForge({ ...makeDoc({ note: { oneOf: [{ type: "string", nullable: true }] } }, { note: { type: "string" } }), openapi: "3.0.3" }, policy),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+    const oas30OuterNullableRead = compileWithForge(
+      { ...makeDoc({ note: { nullable: true, oneOf: [{ type: "string" }] } }, { note: { type: "string" } }), openapi: "3.0.3" },
+      policy,
+    ).operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]!.stateMapping!.fullReplaceProjection!;
+    expect(oas30OuterNullableRead.fieldRules.note?.preserveNull).toBeUndefined();
+    expect(() =>
+      compileWithForge(makeDoc({ note: { oneOf: [{ type: "string" }, { type: "null" }] } }, { note: { type: "string" } }), policy),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+
+
+    // Finding 2: own `"__proto__"` schema property defines an own `fieldRules["__proto__"]` rule without mutating prototype,
+    // so direct compilation preserves the rule and `compileWithForge` (via sanitizeCompiledCatalog) rejects the reserved key
+    // instead of silently mutating Object.prototype / bypassing the normalization rule.
+    const protoProps = JSON.parse(
+      '{"__proto__":{"type":"object","properties":{"keep":{"type":"string"},"ro":{"type":"string","readOnly":true}}}}',
+    ) as Record<string, unknown>;
+    const protoDoc = makeDoc(protoProps, protoProps);
+    expect(() => compileWithForge(protoDoc, policy)).toThrow(/cannot use reserved "__proto__" key/);
+    const postOp = policy.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]!;
+    const resolvedProto = resolveAndValidateStateMapping(
+      "POST /accounts/{account_id}/widgets/{widget_id}/versions",
+      postOp.stateMapping!,
+      policy.operations,
+      protoDoc,
+    );
+    const protoProj = resolvedProto!.fullReplaceProjection!;
+    expect(Object.getPrototypeOf(protoProj.fieldRules)).toBe(Object.prototype);
+    expect(Object.hasOwn(protoProj.fieldRules, "__proto__")).toBe(true);
+    expect(protoProj.fieldRules["__proto__"]?.readonlySubkeys).toEqual(["ro"]);
+    const liveProto = JSON.parse('{"__proto__":{"keep":"ok","ro":"strip-me"}}') as Record<string, unknown>;
+    const projectedProto = projectFullReplaceSettings({ liveRaw: liveProto, overrides: {}, spec: protoProj });
+    expect(Object.hasOwn(projectedProto.outgoing, "__proto__")).toBe(true);
+    expect(projectedProto.outgoing["__proto__"]).toEqual({ keep: "ok" });
+  });
+
+  it("never sets preserveNull or strips enum-constrained objects when destination enum forbids the normalized value (Pass 50 Finding 2)", () => {
+    const passTag = "Pass50";
+    const makeDoc = (readProps: Record<string, unknown>, writeProps: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: passTag, version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}": {
+          get: {
+            operationId: "getWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object", properties: readProps } } } } },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "updateWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: { required: true, content: { "application/json": { schema: { type: "object", properties: writeProps } } } },
+            responses: { "200": { description: "ok" } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "getWidget",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "updateWidget",
+          semantics: { access: "write", dataExposure: "metadata" },
+          actionKind: { tag: "widget.update", label: "Update" },
+          delivery: "await-decision",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}", managedFields: [] },
+          },
+        },
+      },
+    });
+
+    // 1. Enum excluding null overrides type:["string","null"] / nullable:true and rejects nullable source instead of emitting preserveNull:true.
+    expect(() =>
+      compileWithForge(
+        makeDoc(
+          { mode: { type: ["string", "null"], enum: ["a", null] } },
+          { mode: { type: ["string", "null"], enum: ["a"] } },
+        ),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+    expect(() =>
+      compileWithForge(
+        makeDoc(
+          { mode: { type: ["string", "null"], enum: ["a", null] } },
+          { mode: { type: "string", nullable: true, enum: ["a"] } },
+        ),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+    expect(() =>
+      compileWithForge(
+        makeDoc(
+          { mode: { type: ["string", "null"], enum: ["a", null] } },
+          { mode: { allOf: [{ type: ["string", "null"] }, { enum: ["a"] }] } },
+        ),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+    expect(() =>
+      compileWithForge(
+        makeDoc(
+          { mode: { type: ["string", "null"], enum: ["a", null] } },
+          { mode: { allOf: [{ type: "string", nullable: true }, { enum: ["a"] }] } },
+        ),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+
+    // 2. Same-type source with enum:["a"] against write { type:["string","null"], enum:["a"] } compiles WITHOUT preserveNull:true.
+    const narrowedCompiled = compileWithForge(
+      makeDoc(
+        { mode: { type: "string", enum: ["a"] } },
+        { mode: { type: ["string", "null"], enum: ["a"] } },
+      ),
+      policy,
+    );
+    const narrowedProj = narrowedCompiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]!.stateMapping!.fullReplaceProjection!;
+    expect(narrowedProj.autoCarryFields).toEqual(["mode"]);
+    expect(narrowedProj.fieldRules["mode"]?.preserveNull).toBeUndefined();
+
+    // 3. When destination enum explicitly includes null, nullable source compiles WITH preserveNull:true and preserves null at runtime.
+    const nullableEnumCompiled = compileWithForge(
+      makeDoc(
+        { mode: { type: ["string", "null"], enum: ["a", null] } },
+        { mode: { type: ["string", "null"], enum: ["a", null] } },
+      ),
+      policy,
+    );
+    const nullableEnumProj = nullableEnumCompiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]!.stateMapping!.fullReplaceProjection!;
+    expect(nullableEnumProj.fieldRules["mode"]?.preserveNull).toBe(true);
+    expect(projectFullReplaceSettings({ liveRaw: { mode: null }, overrides: {}, spec: nullableEnumProj }).outgoing).toEqual({ mode: null });
+
+    // 4. allOf narrowing { type:["string","null"] } with { enum:[null] } produces nullOnly, rejecting non-null source and accepting null-only source.
+    expect(() =>
+      compileWithForge(
+        makeDoc(
+          { mode: { type: ["string", "null"], enum: ["a", null] } },
+          { mode: { allOf: [{ type: ["string", "null"] }, { enum: [null] }] } },
+        ),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+    const nullOnlyEnumCompiled = compileWithForge(
+      makeDoc(
+        { mode: { type: "null" } },
+        { mode: { allOf: [{ type: ["string", "null"] }, { enum: [null] }] } },
+      ),
+      policy,
+    );
+    expect(nullOnlyEnumCompiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]!.stateMapping!.fullReplaceProjection!.fieldRules["mode"]?.preserveNull).toBe(true);
+
+    // 5. Object destination with enum rejects subkey-stripping normalization that could mutate the object outside the allowed enum.
+    expect(() =>
+      compileWithForge(
+        makeDoc(
+          { cfg: { type: "object", properties: { a: { type: ["string", "null"] }, ro: { type: "string", readOnly: true } }, enum: [{ a: null, ro: "x" }] } },
+          { cfg: { type: "object", properties: { a: { type: ["string", "null"] } }, enum: [{ a: null, ro: "x" }] } },
+        ),
+        policy,
+      ),
+    ).toThrow(/violate destination enum after object normalization/);
+    expect(() =>
+      compileWithForge(
+        makeDoc(
+          { cfg: { type: "object", properties: { a: { type: ["string", "null"] } }, additionalProperties: false, enum: [{ a: null }] } },
+          { cfg: { type: "object", properties: { a: { type: ["string", "null"] } }, additionalProperties: false, enum: [{ a: null }] } },
+        ),
+        policy,
+      ),
+    ).toThrow(/violate destination enum after object normalization/);
+  });
+
+  it("requires fullReplace readOperation 200 response to guarantee a non-null object unless ruled out by responseShape (Pass 57 Finding 2)", () => {
+    const makeDoc = (readResponseSchema: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "ReadContractAPI", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: { "200": { description: "ok", content: { "application/json": { schema: readResponseSchema } } } },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: { type: "object", required: ["mode"], properties: { mode: { type: "string" } } },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const makePolicy = (readResponseShape?: Record<string, unknown>) =>
+      defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id", "widget_id"], observerStrategy: "account-probe" } },
+        operations: {
+          "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+            family: "Widgets",
+            slice: "widgets",
+            methodName: "getSettings",
+            semantics: { access: "read", dataExposure: "metadata" },
+            ...(readResponseShape ? { responseShape: readResponseShape as never } : {}),
+          },
+          "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+            family: "Widgets",
+            slice: "widgets",
+            methodName: "uploadWidget",
+            semantics: { access: "write", dataExposure: "metadata" },
+            actionKind: { tag: "widget.upload", label: "Upload Widget" },
+            delivery: "await-decision",
+            risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+            autoApprovable: false,
+            executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            stateMapping: {
+              fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [] },
+            },
+          },
+        },
+      });
+    const requiredModeObj = { type: "object", required: ["mode"], properties: { mode: { type: "string" } } };
+
+    // 1. Envelope missing required: ["result"] is rejected when read operation lacks a responseShape requiring result.
+    expect(() =>
+      compileWithForge(makeDoc({ type: "object", properties: { result: requiredModeObj } }), makePolicy()),
+    ).toThrow(/does not guarantee a non-null object response/);
+
+    // 2. Envelope with nullable result or union non-object result is rejected without a runtime responseShape contract.
+    expect(() =>
+      compileWithForge(
+        { ...makeDoc({ type: "object", required: ["result"], properties: { result: { ...requiredModeObj, nullable: true } } }), openapi: "3.0.3" },
+        makePolicy(),
+      ),
+    ).toThrow(/does not guarantee a non-null object response/);
+    expect(() =>
+      compileWithForge(
+        makeDoc({ type: "object", required: ["result"], properties: { result: { oneOf: [requiredModeObj, { type: "null" }] } } }),
+        makePolicy(),
+      ),
+    ).toThrow(/does not guarantee a non-null object response/);
+    expect(() =>
+      compileWithForge(
+        makeDoc({ type: "object", required: ["result"], properties: { result: { oneOf: [requiredModeObj, { type: "string" }] } } }),
+        makePolicy(),
+      ),
+    ).toThrow(/does not guarantee a non-null object response/);
+
+    // 3. Direct (non-envelope) nullable or union non-object response is rejected.
+    expect(() =>
+      compileWithForge({ ...makeDoc({ ...requiredModeObj, nullable: true }), openapi: "3.0.3" }, makePolicy()),
+    ).toThrow(/does not guarantee a non-null object response/);
+    expect(() =>
+      compileWithForge(makeDoc({ ...requiredModeObj, type: ["object", "null"] }), makePolicy()),
+    ).toThrow(/does not guarantee a non-null object response/);
+    expect(() =>
+      compileWithForge(makeDoc({ oneOf: [requiredModeObj, { type: "string" }] }), makePolicy()),
+    ).toThrow(/does not guarantee a non-null object response/);
+
+    // 4. Read operation responseShape requiring a non-null object result rules out optional/nullable/non-object result branches.
+    const strictEnvelopeShape = { resultPresence: "required", resultShape: { kind: "object" } };
+    const compiledOptionalResult = compileWithForge(
+      makeDoc({ type: "object", properties: { result: { ...requiredModeObj, nullable: true } } }),
+      makePolicy(strictEnvelopeShape),
+    );
+    expect(compiledOptionalResult.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]!.stateMapping!.fullReplaceProjection!.autoCarryFields).toEqual(["mode"]);
+
+    const compiledUnionResult = compileWithForge(
+      makeDoc({ type: "object", properties: { result: { oneOf: [requiredModeObj, { type: "string" }, { type: "null" }] } } }),
+      makePolicy(strictEnvelopeShape),
+    );
+    expect(compiledUnionResult.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]!.stateMapping!.fullReplaceProjection!.autoCarryFields).toEqual(["mode"]);
+
+    // 5. Even with responseShape, allowEmptyBody or resultPresence: "optional" cannot rescue optional/nullable result.
+    expect(() =>
+      compileWithForge(
+        makeDoc({ type: "object", properties: { result: requiredModeObj } }),
+        makePolicy({ resultPresence: "required", allowEmptyBody: true, resultShape: { kind: "object" } }),
+      ),
+    ).toThrow(/does not guarantee a non-null object response/);
+    expect(() =>
+      compileWithForge(
+        makeDoc({ type: "object", properties: { result: requiredModeObj } }),
+        makePolicy({ resultPresence: "optional", resultShape: { kind: "object" } }),
+      ),
+    ).toThrow(/does not guarantee a non-null object response/);
+    expect(() =>
+      compileWithForge(
+        makeDoc({ type: "object", required: ["result"], properties: { result: requiredModeObj } }),
+        makePolicy({ resultPresence: "required", resultShape: { kind: "array" } }),
+      ),
+    ).toThrow(/does not guarantee a non-null object response/);
+  });
+
+  it("rejects nested writeOnly subschemas on read or write branches during fullReplace auto-carry (Pass 59 Finding 2)", () => {
+    const makeDoc = (readField: Record<string, unknown>, writeField: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "NestedWriteOnlyAPI", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: { type: "object", required: ["result"], properties: { result: { type: "object", properties: { cfg: readField, ok: { type: "string" } } } } },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadVersion",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: { "application/json": { schema: { type: "object", properties: { cfg: writeField, ok: { type: "string" } } } } },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const makePolicy = (managedFields: string[] = []) =>
+      defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id", "widget_id"], observerStrategy: "account-probe" } },
+        operations: {
+          "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+            family: "Widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" },
+          },
+          "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+            family: "Widgets", slice: "widgets", methodName: "uploadVersion", semantics: { access: "write", dataExposure: "metadata" },
+            actionKind: { tag: "widget.upload", label: "Upload" }, delivery: "continue-with-simulation",
+            risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+            autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            stateMapping: {
+              fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields },
+            },
+          },
+        },
+      });
+    const objWithWriteOnlyProp = { type: "object", properties: { name: { type: "string" }, token: { type: "string", writeOnly: true } } };
+    const plainObj = { type: "object", properties: { name: { type: "string" }, token: { type: "string" } } };
+    const arrWithWriteOnlyItems = { type: "array", items: { type: "object", properties: { secret: { type: "string", writeOnly: true } } } };
+    const plainArr = { type: "array", items: { type: "object", properties: { secret: { type: "string" } } } };
+    const objWithWriteOnlyAddl = { type: "object", additionalProperties: { type: "string", writeOnly: true } };
+    const plainAddl = { type: "object", additionalProperties: { type: "string" } };
+    const contradictoryProp = { type: "object", properties: { secret: { type: "string", readOnly: true, writeOnly: true } } };
+    const unionWithWriteOnly = { oneOf: [{ type: "object", properties: { mode: { type: "string" } } }, objWithWriteOnlyProp] };
+    const plainUnion = { oneOf: [{ type: "object", properties: { mode: { type: "string" } } }, plainObj] };
+
+    for (const [readSchema, writeSchema] of [
+      [objWithWriteOnlyProp, plainObj],
+      [plainObj, objWithWriteOnlyProp],
+      [objWithWriteOnlyProp, objWithWriteOnlyProp],
+      [arrWithWriteOnlyItems, plainArr],
+      [plainArr, arrWithWriteOnlyItems],
+      [objWithWriteOnlyAddl, plainAddl],
+      [plainAddl, objWithWriteOnlyAddl],
+      [contradictoryProp, plainObj],
+      [plainObj, contradictoryProp],
+      [unionWithWriteOnly, plainUnion],
+      [plainUnion, unionWithWriteOnly],
+    ] as const) {
+      expect(() => compileWithForge(makeDoc(readSchema, writeSchema), makePolicy())).toThrow(/incompatible read\/write/);
+    }
+    const managed = compileWithForge(makeDoc(objWithWriteOnlyProp, objWithWriteOnlyProp), makePolicy(["cfg"]));
+    expect(managed.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]!.stateMapping!.fullReplaceProjection!.autoCarryFields).toEqual(["ok"]);
+  });
+
+  it("compiles droppedReadFields and fallbackFullReplace projections with validation (Pass 59 Finding 1)", () => {
+    const doc: RawOpenApiDocument = {
+      openapi: "3.1.0",
+      info: { title: "FallbackReplaceAPI", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/versions/{version_id}": {
+          get: {
+            operationId: "getModern",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "version_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["result"],
+                      properties: {
+                        result: {
+                          type: "object",
+                          properties: {
+                            mode: { type: "string" },
+                            id: { type: "string" },
+                            deps: { type: "array", items: { type: "string" } },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getLegacy",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["result"],
+                      properties: {
+                        result: {
+                          type: "object",
+                          properties: {
+                            mode: { type: "string" },
+                            legacy_only: { type: "boolean" },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadVersion",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  mode: { type: "string" },
+                  secret_seed: { type: "string", writeOnly: true },
+                },
+              },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    };
+    const makePolicy = (stateMapping: Record<string, unknown>) =>
+      defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id", "widget_id"], observerStrategy: "account-probe" } },
+        operations: {
+          "GET /accounts/{account_id}/widgets/{widget_id}/versions/{version_id}": {
+            family: "Widgets", slice: "widgets", methodName: "getModern", semantics: { access: "read", dataExposure: "metadata" },
+          },
+          "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+            family: "Widgets", slice: "widgets", methodName: "getLegacy", semantics: { access: "read", dataExposure: "metadata" },
+          },
+          "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+            family: "Widgets", slice: "widgets", methodName: "uploadVersion", semantics: { access: "write", dataExposure: "metadata" },
+            actionKind: { tag: "widget.upload", label: "Upload" }, delivery: "continue-with-simulation",
+            risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+            autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            stateMapping: stateMapping as never,
+          },
+        },
+      });
+    const compiled = compileWithForge(
+      doc,
+      makePolicy({
+        fullReplace: {
+          readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/versions/{version_id}",
+          managedFields: [],
+          ignoredReadFields: { id: "Read-only version ID." },
+          droppedReadFields: { deps: "Intentionally dropped so runtime escalates when populated." },
+        },
+        fallbackFullReplace: [
+          {
+            readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+            managedFields: [],
+            ignoredReadFields: { legacy_only: "Script-level setting not overwritten by version upload." },
+          },
+        ],
+      }),
+    );
+    const sm = compiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]!.stateMapping!;
+    expect(sm.fullReplaceProjection!.autoCarryFields).toEqual(["mode"]);
+    expect(sm.fullReplaceProjection!.ignoredReadFields).toEqual(["id"]);
+    expect(sm.fullReplaceProjection!.droppedReadFields).toEqual(["deps"]);
+    expect(sm.fullReplaceProjection!.documentedDroppedReadFields).toEqual({
+      deps: "Intentionally dropped so runtime escalates when populated.",
+    });
+    expect(sm.fullReplaceProjection!.unreadableWriteFields).toEqual(["secret_seed"]);
+    expect(sm.fallbackFullReplaceProjections).toHaveLength(1);
+    expect(sm.fallbackFullReplaceProjections![0]!.autoCarryFields).toEqual(["mode"]);
+    expect(sm.fallbackFullReplaceProjections![0]!.ignoredReadFields).toEqual(["legacy_only"]);
+
+    // Duplicate readOperation in fallbackFullReplace fails closed
+    expect(() =>
+      compileWithForge(
+        doc,
+        makePolicy({
+          fullReplace: {
+            readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/versions/{version_id}",
+            managedFields: [],
+            ignoredReadFields: { id: "Read-only." },
+            droppedReadFields: { deps: "Dropped." },
+          },
+          fallbackFullReplace: [
+            {
+              readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/versions/{version_id}",
+              managedFields: [],
+              ignoredReadFields: { id: "Read-only." },
+              droppedReadFields: { deps: "Dropped." },
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/duplicates readOperation/);
+
+    // fallbackFullReplace without primary fullReplace fails closed
+    expect(() =>
+      compileWithForge(
+        doc,
+        makePolicy({
+          fallbackFullReplace: [
+            {
+              readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+              managedFields: [],
+              ignoredReadFields: { legacy_only: "Ignored." },
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/requires fullReplace/);
+
+    // droppedReadFields rejecting missing field
+    expect(() =>
+      compileWithForge(
+        doc,
+        makePolicy({
+          fullReplace: {
+            readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/versions/{version_id}",
+            managedFields: [],
+            ignoredReadFields: { id: "Read-only." },
+            droppedReadFields: { nonexistent: "Bad." },
+          },
+        }),
+      ),
+    ).toThrow(/does not exist in readOperation/);
+
+    // droppedReadFields rejecting a field that is writable in the destination write schema
+    expect(() =>
+      compileWithForge(
+        doc,
+        makePolicy({
+          fullReplace: {
+            readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/versions/{version_id}",
+            managedFields: [],
+            ignoredReadFields: { id: "Read-only." },
+            droppedReadFields: { mode: "Stale drop entry for a field the write schema now accepts." },
+          },
+        }),
+      ),
+    ).toThrow(/is already writable in destination/);
+  });
+
+  it("resolves writePropertyPath through oneOf/anyOf request schema branches and rejects partial coverage (Pass 64 Finding 1)", () => {
+    const settingsPath = "/accounts/{account_id}/widgets/{widget_id}/settings";
+    const versionsPath = "/accounts/{account_id}/widgets/{widget_id}/versions";
+    const getOp = `GET ${settingsPath}`;
+    const postOp = `POST ${versionsPath}`;
+    const makeDoc = (multipartSchema: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "Widget API", version: "1.0.0" },
+      paths: {
+        [settingsPath]: {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["result"],
+                      properties: {
+                        result: {
+                          type: "object",
+                          required: ["mode"],
+                          properties: {
+                            mode: { type: "string" },
+                            compatibility_date: { type: "string" },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        [versionsPath]: {
+          post: {
+            operationId: "uploadVersion",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: { "multipart/form-data": { schema: multipartSchema } },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const makePolicy = (writePropertyPath: string) =>
+      defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id", "widget_id"], observerStrategy: "account-probe" } },
+        operations: {
+          [getOp]: {
+            family: "Widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" },
+          },
+          [postOp]: {
+            family: "Widgets", slice: "widgets", methodName: "uploadVersion",
+            semantics: { access: "write", dataExposure: "metadata", requestCodec: "multipart" },
+            blobTransport: makeTestUploadBlobTransport(["multipart/form-data"]),
+            actionKind: { tag: "widget.upload", label: "Upload" }, delivery: "continue-with-simulation",
+            risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+            autoApprovable: false, executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            stateMapping: {
+              fullReplace: {
+                readOperation: getOp,
+                writePropertyPath,
+                managedFields: ["main_module"],
+              },
+            },
+          },
+        },
+      });
+    const metaSchema = {
+      type: "object",
+      required: ["main_module", "mode"],
+      properties: {
+        main_module: { type: "string" },
+        mode: { type: "string" },
+        compatibility_date: { type: "string" },
+      },
+    };
+    // Both anyOf branches supply metadata -> compiles cleanly
+    const compiled = compileWithForge(
+      makeDoc({
+        anyOf: [
+          { type: "object", required: ["metadata", "files"], properties: { metadata: metaSchema, files: { type: "string" } } },
+          { type: "object", required: ["metadata", "script"], properties: { metadata: metaSchema, script: { type: "string" } } },
+        ],
+      }),
+      makePolicy("metadata"),
+    );
+    const proj = compiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]!.stateMapping!.fullReplaceProjection!;
+    expect(proj.autoCarryFields).toEqual(["compatibility_date", "mode"]);
+    expect(proj.managedFields).toEqual(["main_module"]);
+
+    // Identical oneOf metadata branches cannot prove exclusivity -> fails closed
+    expect(() =>
+      compileWithForge(
+        makeDoc({
+          oneOf: [
+            { type: "object", required: ["metadata", "files"], properties: { metadata: metaSchema, files: { type: "string" } } },
+            { type: "object", required: ["metadata", "script"], properties: { metadata: metaSchema, script: { type: "string" } } },
+          ],
+        }),
+        makePolicy("metadata"),
+      ),
+    ).toThrow(/oneOf branches are not guaranteed to match exclusively/);
+
+    // Nested multi-segment writePropertyPath through anyOf + oneOf -> compiles cleanly
+    const nested = compileWithForge(
+      makeDoc({
+        anyOf: [
+          {
+            type: "object",
+            properties: {
+              wrapper: {
+                oneOf: [
+                  { type: "object", properties: { metadata: metaSchema, a: { type: "string" } } },
+                  { type: "object", properties: { metadata: metaSchema, b: { type: "string" } } },
+                ],
+              },
+            },
+          },
+          { type: "object", properties: { wrapper: { type: "object", properties: { metadata: metaSchema } } } },
+        ],
+      }),
+      makePolicy("wrapper.metadata"),
+    );
+    expect(nested.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]!.stateMapping!.fullReplaceProjection!.autoCarryFields).toEqual([
+      "compatibility_date",
+      "mode",
+    ]);
+
+    // Missing metadata in one viable oneOf branch fails closed
+    expect(() =>
+      compileWithForge(
+        makeDoc({
+          oneOf: [
+            { type: "object", required: ["metadata"], properties: { metadata: metaSchema } },
+            { type: "object", required: ["raw_only"], properties: { raw_only: { type: "string" } } },
+          ],
+        }),
+        makePolicy("metadata"),
+      ),
+    ).toThrow(/property "metadata" \(from "metadata"\) was not found/);
+
+    // Non-object (null) viable oneOf branch fails closed
+    expect(() =>
+      compileWithForge(
+        makeDoc({
+          oneOf: [
+            { type: "object", required: ["metadata"], properties: { metadata: metaSchema } },
+            { type: "null" },
+          ],
+        }),
+        makePolicy("metadata"),
+      ),
+    ).toThrow(/property "metadata" \(from "metadata"\) was not found/);
+
+    // Viable oneOf branch with unsatisfiable property (false) fails closed
+    expect(() =>
+      compileWithForge(
+        makeDoc({
+          oneOf: [
+            { type: "object", required: ["metadata"], properties: { metadata: metaSchema } },
+            { type: "object", properties: { metadata: false } },
+          ],
+        }),
+        makePolicy("metadata"),
+      ),
+    ).toThrow(/property "metadata" \(from "metadata"\) is unsatisfiable/);
+  });
+
+  it("preserves parent oneOf exclusivity when descending writePropertyPath into nested write schemas", () => {
+    const settingsPath = "/accounts/{account_id}/widgets/{widget_id}/settings";
+    const versionsPath = "/accounts/{account_id}/widgets/{widget_id}/versions";
+    const getOp = `GET ${settingsPath}`;
+    const postOp = `POST ${versionsPath}`;
+    const makeDoc = (readSettingSchema: Record<string, unknown>, writeBodySchema: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "Widget API", version: "1.0.0" },
+      paths: {
+        [settingsPath]: {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["result"],
+                      properties: {
+                        result: {
+                          type: "object",
+                          required: ["setting"],
+                          properties: { setting: readSettingSchema },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        [versionsPath]: {
+          post: {
+            operationId: "uploadVersion",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: { "multipart/form-data": { schema: writeBodySchema } },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const makePolicy = (writePropertyPath: string) =>
+      defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+        operations: {
+          [getOp]: { family: "Widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" } },
+          [postOp]: {
+            family: "Widgets",
+            slice: "widgets",
+            methodName: "uploadVersion",
+            semantics: { access: "write", dataExposure: "metadata", requestCodec: "multipart" },
+            blobTransport: makeTestUploadBlobTransport(["multipart/form-data"]),
+            actionKind: { tag: "widget.upload", label: "Upload" },
+            delivery: "continue-with-simulation",
+            risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+            autoApprovable: false,
+            executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            stateMapping: { fullReplace: { readOperation: getOp, writePropertyPath, managedFields: ["main_module"] } },
+          },
+        },
+      });
+    const metaBranch = (settingSchema: Record<string, unknown>) => ({
+      type: "object",
+      required: ["main_module", "setting"],
+      properties: { main_module: { type: "string" }, setting: settingSchema },
+    });
+
+    // Overlapping oneOf branches (maxLength: 6 vs minLength: 4 allows "editor" in both) must fail closed
+    expect(() =>
+      compileWithForge(
+        makeDoc(
+          { type: "string", maxLength: 6 },
+          {
+            oneOf: [
+              { type: "object", required: ["metadata"], properties: { metadata: metaBranch({ type: "string", maxLength: 6 }) } },
+              { type: "object", required: ["metadata"], properties: { metadata: metaBranch({ type: "string", minLength: 4 }) } },
+            ],
+          },
+        ),
+        makePolicy("metadata"),
+      ),
+    ).toThrow(/oneOf branches are not guaranteed to match exclusively/);
+
+    // Multi-segment writePropertyPath preserves nested oneOf exclusivity
+    expect(() =>
+      compileWithForge(
+        makeDoc(
+          { type: "string", maxLength: 6 },
+          {
+            type: "object",
+            properties: {
+              wrapper: {
+                oneOf: [
+                  { type: "object", required: ["metadata"], properties: { metadata: metaBranch({ type: "string", maxLength: 6 }) } },
+                  { type: "object", required: ["metadata"], properties: { metadata: metaBranch({ type: "string", minLength: 4 }) } },
+                ],
+              },
+            },
+          },
+        ),
+        makePolicy("wrapper.metadata"),
+      ),
+    ).toThrow(/oneOf branches are not guaranteed to match exclusively/);
+
+    // allOf base + oneOf overlapping branches must also fail closed
+    expect(() =>
+      compileWithForge(
+        makeDoc(
+          { type: "string", maxLength: 6 },
+          {
+            type: "object",
+            properties: { metadata: { type: "object", required: ["main_module"], properties: { main_module: { type: "string" } } } },
+            oneOf: [
+              { type: "object", properties: { metadata: { type: "object", required: ["setting"], properties: { setting: { type: "string", maxLength: 6 } } } } },
+              { type: "object", properties: { metadata: { type: "object", required: ["setting"], properties: { setting: { type: "string", minLength: 4 } } } } },
+            ],
+          },
+        ),
+        makePolicy("metadata"),
+      ),
+    ).toThrow(/oneOf branches are not guaranteed to match exclusively/);
+
+    // Mutually exclusive oneOf branches (maxLength: 3 vs minLength: 4) with matching read schema compile cleanly
+    const exclusive = compileWithForge(
+      makeDoc(
+        { type: "string", maxLength: 3 },
+        {
+          oneOf: [
+            { type: "object", required: ["metadata"], properties: { metadata: metaBranch({ type: "string", maxLength: 3 }) } },
+            { type: "object", required: ["metadata"], properties: { metadata: metaBranch({ type: "string", minLength: 4 }) } },
+          ],
+        },
+      ),
+      makePolicy("metadata"),
+    );
+    expect(exclusive.operations[postOp]!.stateMapping!.fullReplaceProjection!.autoCarryFields).toEqual(["setting"]);
+    // Non-object sibling metadata branch in oneOf is disjoint from object payload and neither matches nor conflicts
+    const objVsString = compileWithForge(
+      makeDoc(
+        { type: "string", maxLength: 3 },
+        {
+          oneOf: [
+            { type: "object", required: ["metadata"], properties: { metadata: metaBranch({ type: "string", maxLength: 3 }) } },
+            { type: "object", required: ["metadata"], properties: { metadata: { type: "string" } } },
+          ],
+        },
+      ),
+      makePolicy("metadata"),
+    );
+    expect(objVsString.operations[postOp]!.stateMapping!.fullReplaceProjection!.autoCarryFields).toEqual(["setting"]);
+  });
+
+  it("compiles minProperties, maxProperties, and oneOf objectBranches into fieldRules and enforces them after merging overrides (Pass 68 Finding 3)", () => {
+    const policyFieldSchema = {
+      oneOf: [
+        {
+          type: "object",
+          required: ["retries"],
+          maxProperties: 1,
+          additionalProperties: { type: "number" },
+          properties: { retries: { type: "number" } },
+        },
+        {
+          type: "object",
+          required: ["duration"],
+          maxProperties: 1,
+          additionalProperties: { type: "number" },
+          properties: { duration: { type: "number" } },
+        },
+      ],
+    };
+    const closedUnionSchema = {
+      oneOf: [
+        {
+          type: "object",
+          required: ["region"],
+          additionalProperties: false,
+          properties: { region: { type: "string" } },
+        },
+        {
+          type: "object",
+          required: ["hostname"],
+          additionalProperties: false,
+          properties: { hostname: { type: "string" } },
+        },
+        {
+          type: "object",
+          required: ["mode", "region"],
+          additionalProperties: false,
+          properties: { mode: { type: "string" }, region: { type: "string" } },
+        },
+      ],
+    };
+    const boundedSchema = {
+      type: "object",
+      minProperties: 2,
+      maxProperties: 3,
+      additionalProperties: false,
+      properties: {
+        a: { type: "number" },
+        b: { type: "number" },
+        c: { type: "number" },
+        d: { type: "number" },
+      },
+    };
+    const objSchema = {
+      type: "object",
+      properties: {
+        policy: policyFieldSchema,
+        placement: closedUnionSchema,
+        bounds: boundedSchema,
+      },
+    };
+    const doc = {
+      openapi: "3.1.0",
+      info: { title: "Object Bounds API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "OK",
+                content: { "application/json": { schema: objSchema } },
+              },
+            },
+          },
+          patch: {
+            operationId: "patchSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: { "application/json": { schema: objSchema } },
+            },
+            responses: {
+              "200": {
+                description: "OK",
+                content: { "application/json": { schema: objSchema } },
+              },
+            },
+          },
+        },
+      },
+    };
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: {
+        widgets: {
+          title: "Widgets",
+          boundParams: ["account_id", "widget_id"],
+          observerStrategy: "account-probe",
+        },
+      },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "Widgets",
+          slice: "widgets",
+          methodName: "getSettings",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "PATCH /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "Widgets",
+          slice: "widgets",
+          methodName: "patchSettings",
+          semantics: { access: "write", dataExposure: "metadata" },
+          actionKind: { tag: "widget.patch", label: "Patch" },
+          delivery: "continue-with-simulation",
+          risk: {
+            effect: "modify",
+            reversibility: "manual",
+            blastRadius: "resource",
+            costImpact: "none",
+            permissionChange: false,
+          },
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: {
+              readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+              managedFields: [],
+            },
+          },
+        },
+      },
+    });
+    const compiled = compileWithForge(doc, policy);
+    const spec = compiled.operations["PATCH /accounts/{account_id}/widgets/{widget_id}/settings"]?.stateMapping?.fullReplaceProjection;
+    if (!spec) throw new Error("expected fullReplaceProjection");
+
+    expect(spec.fieldRules.policy?.objectBranches).toEqual([
+      { requiredSubkeys: ["duration"], maxProperties: 1 },
+      { requiredSubkeys: ["retries"], maxProperties: 1 },
+    ]);
+    expect(spec.fieldRules.placement?.objectBranches).toEqual([
+      { allowedSubkeys: ["hostname"], requiredSubkeys: ["hostname"] },
+      { allowedSubkeys: ["mode", "region"], requiredSubkeys: ["mode", "region"] },
+      { allowedSubkeys: ["region"], requiredSubkeys: ["region"] },
+    ]);
+    expect(spec.fieldRules.bounds?.minProperties).toBe(2);
+    expect(spec.fieldRules.bounds?.maxProperties).toBe(3);
+
+    const mergeableKeys = new Set(["policy", "placement", "bounds"]);
+    // Merging { duration: 5 } onto live { retries: 2 } fails closed
+    expect(() =>
+      projectFullReplaceSettings({
+        liveRaw: { policy: { retries: 2 } },
+        overrides: { policy: { duration: 5 } },
+        spec,
+        mergeableKeys,
+      }),
+    ).toThrow(/do not match any allowed schema branch/);
+    // Clearing retries and setting duration succeeds
+    expect(
+      projectFullReplaceSettings({
+        liveRaw: { policy: { retries: 2 } },
+        overrides: { policy: { retries: null, duration: 5 } },
+        spec,
+        mergeableKeys,
+      }).outgoing,
+    ).toEqual({ policy: { duration: 5 } });
+
+    // Cross-branch placement combination { region, hostname } fails closed, valid branch succeeds
+    expect(() =>
+      projectFullReplaceSettings({
+        liveRaw: { placement: { region: "aws:us-east-1" } },
+        overrides: { placement: { hostname: "api.example.com" } },
+        spec,
+        mergeableKeys,
+      }),
+    ).toThrow(/do not match any allowed schema branch/);
+    expect(
+      projectFullReplaceSettings({
+        liveRaw: { placement: { region: "aws:us-east-1" } },
+        overrides: { placement: { mode: "targeted" } },
+        spec,
+        mergeableKeys,
+      }).outgoing,
+    ).toEqual({ placement: { mode: "targeted", region: "aws:us-east-1" } });
+
+    // Single-branch minProperties/maxProperties enforced after merge
+    expect(() =>
+      projectFullReplaceSettings({
+        liveRaw: { bounds: { a: 1, b: 2, c: 3 } },
+        overrides: { bounds: { d: 4 } },
+        spec,
+        mergeableKeys,
+      }),
+    ).toThrow(/allows at most 3 properties/);
+    expect(() =>
+      projectFullReplaceSettings({
+        liveRaw: { bounds: { a: 1, b: 2 } },
+        overrides: { bounds: { b: null } },
+        spec,
+        mergeableKeys,
+      }),
+    ).toThrow(/requires at least 2 properties/);
+    expect(
+      projectFullReplaceSettings({
+        liveRaw: { bounds: { a: 1, b: 2 } },
+        overrides: { bounds: { c: 3 } },
+        spec,
+        mergeableKeys,
+      }).outgoing,
+    ).toEqual({ bounds: { a: 1, b: 2, c: 3 } });
+  });
+
+  it("rejects merged overrides that match two oneOf branches unless the branches are value-disjoint or anyOf", () => {
+    const num = { type: "number" };
+    const branch = (required: string[], extra: Record<string, unknown> = {}) => ({
+      type: "object",
+      required,
+      additionalProperties: false,
+      properties: { a: num, b: num, ...extra },
+    });
+    const kind = (value: string) => ({ kind: { type: "string", enum: [value] } });
+    const onlyA = { type: "object", required: ["a"], additionalProperties: false, properties: { a: num } };
+    const settings = (properties: Record<string, unknown>) => ({ "application/json": { schema: { type: "object", properties } } });
+    const path = "/accounts/{account_id}/widgets/{widget_id}/settings";
+    const parameters = ["account_id", "widget_id"].map((name) => ({ name, in: "path", required: true, schema: { type: "string" } }));
+    const boxed = { oneOf: [["x", "a"], ["y", "b"]].map(([mode, key]) => ({ type: "object", required: ["kind", key], additionalProperties: false, properties: { [key!]: num, kind: { type: "object", properties: { mode: { type: "string" }, level: num }, const: { mode, level: 1 } } } })) };
+    // JSON has one zero, so these two branches carry the same discriminator.
+    // Key rules ignore numeric bounds, so these branches compile to one rule.
+    const twin = (maximum: number) => branch(["kind", "a"], { kind: { const: { level: 0 } }, a: { type: "number", maximum } });
+    const signed = { oneOf: [branch(["kind", "a"], { kind: { const: { level: -0 } } }), branch(["kind", "b"], { kind: { const: { level: 0 } } })] };
+    const readContent = settings({
+      twin: twin(5), boxed, signed: { ...onlyA, required: ["kind", "a"], properties: { a: num, kind: { const: { level: -0 } } } },
+      variant: { oneOf: [["x", "a"], ["y", "b"]].map(([tag, key]) => ({ type: "object", required: ["kind", key], additionalProperties: false, properties: { [key!]: num, ...kind(tag!) } })) },
+      exclusive: onlyA,
+      nested: onlyA,
+      loose: onlyA,
+      tagged: { type: "object", required: ["kind", "a"], additionalProperties: false, properties: { a: num, ...kind("x") } },
+    });
+    const writeContent = settings({
+      twin: { anyOf: [twin(5), twin(9)] }, boxed, signed,
+      variant: { oneOf: [["x", "a"], ["y", "b"]].map(([tag, key]) => ({ type: "object", required: ["kind", key], additionalProperties: false, properties: { [key!]: num, ...kind(tag!) } })) },
+      exclusive: { oneOf: [branch(["a"]), branch(["b"])] },
+      nested: { anyOf: [{ oneOf: [branch(["a"]), branch(["b"])] }, branch(["a", "b", "c"], { c: num })] },
+      loose: { anyOf: [branch(["a"]), branch(["b"])] },
+      tagged: { oneOf: [branch(["kind"], kind("x")), branch(["kind"], kind("y"))] },
+    });
+    const doc = {
+      openapi: "3.1.0",
+      info: { title: "Exclusive Branch API", version: "1.0.0" },
+      paths: {
+        [path]: {
+          get: { operationId: "getSettings", parameters, responses: { "200": { description: "OK", content: readContent } } },
+          patch: {
+            operationId: "patchSettings",
+            parameters,
+            requestBody: { required: true, content: writeContent },
+            responses: { "200": { description: "OK", content: readContent } },
+          },
+        },
+      },
+    } as unknown as RawOpenApiDocument;
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id", "widget_id"], observerStrategy: "account-probe" } },
+      operations: {
+        [`GET ${path}`]: {
+          family: "Widgets",
+          slice: "widgets",
+          methodName: "getSettings",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        [`PATCH ${path}`]: {
+          family: "Widgets",
+          slice: "widgets",
+          methodName: "patchSettings",
+          semantics: { access: "write", dataExposure: "metadata" },
+          actionKind: { tag: "widget.patch", label: "Patch" },
+          delivery: "continue-with-simulation",
+          risk: { effect: "modify", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: { fullReplace: { readOperation: `GET ${path}`, managedFields: [] } },
+        },
+      },
+    });
+    const spec = compileWithForge(doc, policy).operations[`PATCH ${path}`]?.stateMapping?.fullReplaceProjection;
+    if (!spec) throw new Error("expected fullReplaceProjection");
+    const project = (field: string, live: Record<string, unknown>, override: Record<string, unknown>) =>
+      projectFullReplaceSettings({ liveRaw: { [field]: live }, overrides: { [field]: override }, spec, mergeableKeys: new Set([field]) }).outgoing[field];
+
+    expect(() => project("exclusive", { a: 1 }, { b: 2 })).toThrow(/do not match any allowed schema branch/);
+    expect(project("exclusive", { a: 1 }, { a: 3 })).toEqual({ a: 3 });
+    expect(project("exclusive", { a: 1 }, { a: null, b: 2 })).toEqual({ b: 2 });
+    expect(() => project("nested", { a: 1 }, { b: 2 })).toThrow(/do not match any allowed schema branch/);
+    expect(project("nested", { a: 1 }, { b: 2, c: 3 })).toEqual({ a: 1, b: 2, c: 3 });
+    expect(project("loose", { a: 1 }, { b: 2 })).toEqual({ a: 1, b: 2 });
+    expect(project("tagged", { kind: "x", a: 1 }, { b: 2 })).toEqual({ kind: "x", a: 1, b: 2 });
+
+    // A discriminator's merged value picks the branch, so matching keys alone must not pass.
+    expect(() => project("variant", { kind: "x", a: 1 }, { kind: "y" })).toThrow(/do not match any allowed schema branch/);
+    expect(project("variant", { kind: "x", a: 1 }, { kind: "y", a: null, b: 2 })).toEqual({ kind: "y", b: 2 });
+    expect(project("variant", { kind: "x", a: 1 }, { a: 3 })).toEqual({ kind: "x", a: 3 });
+    // An object-valued discriminator is compared by JSON value, not by reference or key order.
+    expect(project("boxed", { kind: { level: 1, mode: "x" }, a: 1 }, { a: 3 })).toEqual({ kind: { level: 1, mode: "x" }, a: 3 });
+    expect(() => project("boxed", { kind: { level: 1, mode: "x" }, a: 1 }, { kind: { mode: "y", level: 1 } })).toThrow(/do not match any allowed schema branch/);
+    expect(() => project("signed", { kind: { level: 0 }, a: 1 }, { b: 2 })).toThrow(/do not match any allowed schema branch/);
+    expect(project("signed", { kind: { level: 0 }, a: 1 }, { a: 3 })).toEqual({ kind: { level: 0 }, a: 3 });
+    // A constant every branch shares tells none apart, yet other values match no branch.
+    expect(() => project("signed", { kind: { level: 0 }, a: 1 }, { kind: { level: 1 } })).toThrow(/do not match any allowed schema branch/);
+    expect(() => project("twin", { kind: { level: 0 }, a: 1 }, { kind: { level: 1 } })).toThrow(/do not match any allowed schema branch/);
+    expect(project("twin", { kind: { level: 0 }, a: 1 }, { a: 3 })).toEqual({ kind: { level: 0 }, a: 3 });
+    const typed = structuredClone(doc) as unknown as { paths: Record<string, { patch: { requestBody: { content: typeof writeContent } } }> };
+    const closed = (properties: Record<string, unknown>) => ({ type: "object", required: Object.keys(properties), additionalProperties: false, properties });
+    Object.assign(typed.paths[path]!.patch.requestBody.content["application/json"].schema.properties, { exclusive: { anyOf: [closed({ a: { type: "string" }, b: num }), closed({ a: num })] } });
+    expect(() => compileWithForge(typed as unknown as RawOpenApiDocument, policy)).toThrow(/told apart by the type of "a"/);
+    // Rules that only see keys cannot express these overlaps, so they must not compile.
+    const c = { c: num };
+    const undecidable = {
+      "sibling constrains a shared value": { oneOf: [branch(["a"], { kind: { type: "string", enum: ["x", "y"] } }), branch(["b"], kind("y"))] },
+      "sibling has its own overlapping oneOf": { oneOf: [branch(["a"], c), { oneOf: [branch(["b"], c), branch(["c"], c)] }] },
+    };
+    for (const [name, exclusive] of Object.entries(undecidable)) {
+      const clash = structuredClone(doc) as unknown as { paths: Record<string, { patch: { requestBody: { content: typeof writeContent } } }> };
+      Object.assign(clash.paths[path]!.patch.requestBody.content["application/json"].schema.properties, { exclusive });
+      expect(() => compileWithForge(clash as unknown as RawOpenApiDocument, policy), name).toThrow(
+        /field "exclusive" has overlapping oneOf branches that object keys alone cannot tell apart/,
+      );
+    }
+  });
+
+  it("enforces owning operation primary constraints and fail-closed lookup in resolveActionPolicy/resolveActionPolicyHints (Pass 69 Finding 2)", () => {
+    const doc: RawOpenApiDocument = {
+      openapi: "3.1.0",
+      info: { title: "Variant Policy API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}": {
+          delete: {
+            operationId: "deleteWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: { "200": { description: "OK", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    };
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: {
+        widgets: {
+          title: "Widgets",
+          boundParams: ["account_id"],
+          observerStrategy: "account-probe",
+        },
+      },
+      operations: {
+        "DELETE /accounts/{account_id}/widgets/{widget_id}": {
+          family: "Widgets",
+          slice: "widgets",
+          methodName: "deleteWidget",
+          semantics: { access: "write", dataExposure: "metadata" },
+          actionKind: { tag: "widgets.delete", label: "Delete Widget" },
+          delivery: "await-decision",
+          risk: { effect: "destructive", reversibility: "irreversible", blastRadius: "account", costImpact: "none", permissionChange: false },
+          autoApprovable: false,
+          variants: {
+            force: {
+              actionKind: { tag: "widgets.force_delete", label: "Force Delete Widget" },
+              delivery: "continue-with-simulation",
+              risk: { effect: "modify", reversibility: "automatic", blastRadius: "item", costImpact: "none", permissionChange: false },
+              autoApprovable: true,
+            },
+          },
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+        },
+      },
+    });
+    const compiled = compileWithForge(doc, policy);
+    const resolver = createPolicyCatalogResolver(compiled);
+
+    // Variant direct lookup monotonically inherits primary's stricter delivery, autoApprovable, and policyHints
+    const resolvedVariant = resolver.resolveActionPolicy("widgets.force_delete");
+    expect(resolvedVariant.autoApprovable).toBe(false);
+    expect(resolvedVariant.delivery).toBe("await-decision");
+    expect(resolvedVariant.policyHints).toEqual({
+      effect: "destructive",
+      reversibility: "irreversible",
+      blastRadius: "account",
+      costImpact: "none",
+      permissionChange: false,
+      dataExposure: "metadata",
+    });
+    expect(resolver.resolveActionPolicyHints("widgets.force_delete")).toEqual(resolvedVariant.policyHints);
+
+    // Missing owning operation fails closed on both resolveActionPolicy and resolveActionPolicyHints
+    const orphanResolver = createPolicyCatalogResolver({
+      slices: compiled.slices,
+      operations: {},
+      actions: {
+        "widgets.safe": {
+          tag: "widgets.safe",
+          label: "Safe Widget",
+          operationKey: "POST /accounts/{account_id}/widgets/missing",
+          slice: "widgets",
+          delivery: "continue-with-simulation",
+          autoApprovable: true,
+          policyHints: {
+            effect: "additive",
+            reversibility: "automatic",
+            blastRadius: "item",
+            costImpact: "none",
+            permissionChange: false,
+            dataExposure: "metadata",
+          },
+          forgeRequiresConfirmation: false,
+          clampedByForgeConfirmation: false,
+        },
+      },
+    });
+    const orphanResolved = orphanResolver.resolveActionPolicy("widgets.safe");
+    expect(orphanResolved.autoApprovable).toBe(false);
+    expect(orphanResolved.delivery).toBe("await-decision");
+    expect(orphanResolved.policyHints).toEqual(FAIL_CLOSED_POLICY_HINTS);
+    expect(orphanResolver.resolveActionPolicyHints("widgets.safe")).toEqual(FAIL_CLOSED_POLICY_HINTS);
+
+    // Undeclared variant tag on an existing operation also fails closed
+    const op = compiled.operations["DELETE /accounts/{account_id}/widgets/{widget_id}"]!;
+    const undeclaredResolver = createPolicyCatalogResolver({
+      slices: compiled.slices,
+      operations: { [op.key]: { ...op, actionTags: ["widgets.delete"] } },
+      actions: compiled.actions,
+    });
+    expect(undeclaredResolver.resolveActionPolicy("widgets.force_delete").autoApprovable).toBe(false);
+    expect(undeclaredResolver.resolveActionPolicy("widgets.force_delete").delivery).toBe("await-decision");
+    expect(undeclaredResolver.resolveActionPolicyHints("widgets.force_delete")).toEqual(FAIL_CLOSED_POLICY_HINTS);
+  });
+
+  it("honors declared responseShape.bodyKind when compiling full-replace carry-forward (Pass 74 Finding 1)", () => {
+    const rawWithResultFieldDoc = {
+      openapi: "3.1.0",
+      info: { title: "RawBodyResultFieldAPI", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "OK",
+                content: {
+                  "application/json": {
+                schema: {
+                  type: "object",
+                  additionalProperties: false,
+                  required: ["setting", "result"],
+                  properties: {
+                    setting: { type: "number" },
+                    result: {
+                      type: "object",
+                      additionalProperties: false,
+                      properties: { setting: { type: "string" } },
+                    },
+                  },
+                },
+                  },
+                },
+              },
+            },
+          },
+          put: {
+            operationId: "putSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    additionalProperties: false,
+                    properties: {
+                      setting: { type: "string" },
+                    },
+                  },
+                },
+              },
+            },
+            responses: {
+              "200": {
+                description: "OK",
+                content: { "application/json": { schema: { type: "object", properties: { ok: { type: "boolean" } } } } },
+              },
+            },
+          },
+        },
+      },
+    };
+
+    const makeRawPolicy = (readResponseShape?: { bodyKind: "raw" | "envelope" }, managedFields: string[] = []) => defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: {
+        widgets: {
+          title: "Widgets",
+          boundParams: ["account_id"],
+          observerStrategy: "account-probe",
+        },
+      },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "Widgets",
+          slice: "widgets",
+          methodName: "getSettings",
+          semantics: { access: "read", dataExposure: "metadata" },
+          ...(readResponseShape ? { responseShape: readResponseShape } : {}),
+        },
+        "PUT /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "Widgets",
+          slice: "widgets",
+          methodName: "putSettings",
+          semantics: { access: "write", dataExposure: "metadata" },
+          actionKind: { tag: "widgets.put", label: "Put Widget Settings" },
+          risk: {
+            effect: "modify",
+            reversibility: "manual",
+            blastRadius: "item",
+            costImpact: "none",
+            permissionChange: false,
+          },
+          delivery: "await-decision",
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: {
+              readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+              managedFields,
+            },
+          },
+        },
+      },
+    });
+
+    // With explicit bodyKind: "raw", top-level `result` is treated as a regular field (not an envelope) and top-level `setting: number` is checked against write `setting: string`.
+    expect(() =>
+      compileWithForge(rawWithResultFieldDoc, makeRawPolicy({ bodyKind: "raw" })),
+    ).toThrow(/read field "result" is not marked readOnly and is absent from destination/i);
+    expect(() =>
+      compileWithForge(rawWithResultFieldDoc, makeRawPolicy({ bodyKind: "raw" }, ["result"])),
+    ).toThrow(/read field "result" .*does not exist|incompatible read\/write OpenAPI schemas/i);
+
+    // When write schema matches top-level raw fields, bodyKind: "raw" carries top-level `setting` and `result` verbatim.
+    const matchingWriteDoc = structuredClone(rawWithResultFieldDoc);
+    matchingWriteDoc.paths["/accounts/{account_id}/widgets/{widget_id}/settings"].put.requestBody.content["application/json"].schema = {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        setting: { type: "number" },
+        result: {
+          type: "object",
+          additionalProperties: false,
+          properties: { setting: { type: "string" } },
+        },
+      },
+    } as never;
+    const rawProj = compileWithForge(matchingWriteDoc, makeRawPolicy({ bodyKind: "raw" })).operations[
+      "PUT /accounts/{account_id}/widgets/{widget_id}/settings"
+    ]?.stateMapping?.fullReplaceProjection;
+    expect(rawProj?.autoCarryFields).toEqual(["result", "setting"]);
+    expect(
+      projectFullReplaceSettings({
+        liveRaw: { setting: 42, result: { setting: "nested" } },
+        overrides: {},
+        spec: rawProj!,
+      }).outgoing,
+    ).toEqual({ setting: 42, result: { setting: "nested" } });
+
+    // Without responseShape, envelope inference still unwraps `result`.
+    const inferredProj = compileWithForge(rawWithResultFieldDoc, makeRawPolicy(undefined)).operations[
+      "PUT /accounts/{account_id}/widgets/{widget_id}/settings"
+    ]?.stateMapping?.fullReplaceProjection;
+    expect(inferredProj?.autoCarryFields).toEqual(["setting"]);
+
+    // With explicit bodyKind: "envelope" and no `result` property in 200 schema, compilation fails closed.
+    const noResultDoc = structuredClone(rawWithResultFieldDoc);
+    noResultDoc.paths["/accounts/{account_id}/widgets/{widget_id}/settings"].get.responses["200"].content["application/json"].schema = {
+      type: "object",
+      additionalProperties: false,
+      properties: { setting: { type: "string" } },
+    } as never;
+    expect(() =>
+      compileWithForge(noResultDoc, makeRawPolicy({ bodyKind: "envelope" })),
+    ).toThrow(/does not guarantee a non-null object response/i);
+  });
+
+  it("derives override object rules across all satisfiable destination branches, not only read-compatible ones (Pass 75 Finding 4)", () => {
+    const multiBranchDoc = {
+      openapi: "3.1.0",
+      info: { title: "MultiBranchOverrideAPI", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "OK",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      additionalProperties: false,
+                      required: ["result"],
+                      properties: {
+                        result: {
+                          type: "object",
+                          additionalProperties: false,
+                          properties: {
+                            target: { type: "string" },
+                            placement: {
+                              type: "object",
+                              additionalProperties: false,
+                              required: ["region"],
+                              properties: { region: { type: "string" } },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          put: {
+            operationId: "putSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    additionalProperties: false,
+                    properties: {
+                      target: {
+                        oneOf: [
+                          { type: "string" },
+                          {
+                            type: "object",
+                            additionalProperties: false,
+                            required: ["host"],
+                            properties: {
+                              host: { type: "string" },
+                              port: { type: ["integer", "null"] },
+                            },
+                          },
+                        ],
+                      },
+                      placement: {
+                        oneOf: [
+                          {
+                            type: "object",
+                            additionalProperties: false,
+                            required: ["region"],
+                            properties: { region: { type: "string" } },
+                          },
+                          {
+                            type: "object",
+                            additionalProperties: false,
+                            required: ["hostname"],
+                            properties: {
+                              hostname: { type: "string" },
+                              hint: { type: ["string", "null"] },
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            responses: {
+              "200": {
+                description: "OK",
+                content: {
+                  "application/json": {
+                    schema: { type: "object", properties: { ok: { type: "boolean" } } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: {
+        widgets: {
+          title: "Widgets",
+          boundParams: ["account_id"],
+          observerStrategy: "account-probe",
+        },
+      },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "Widgets",
+          slice: "widgets",
+          methodName: "getSettings",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "PUT /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "Widgets",
+          slice: "widgets",
+          methodName: "putSettings",
+          semantics: { access: "write", dataExposure: "metadata" },
+          actionKind: { tag: "widgets.put", label: "Put Widget Settings" },
+          risk: {
+            effect: "modify",
+            reversibility: "manual",
+            blastRadius: "item",
+            costImpact: "none",
+            permissionChange: false,
+            dataExposure: "metadata",
+          },
+          delivery: "await-decision",
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: {
+              readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+              managedFields: [],
+            },
+          },
+        },
+      },
+    });
+    const compiled = compileWithForge(multiBranchDoc, policy);
+    const spec = compiled.operations["PUT /accounts/{account_id}/widgets/{widget_id}/settings"]?.stateMapping?.fullReplaceProjection;
+    if (!spec) throw new Error("expected fullReplaceProjection");
+
+    expect(spec.fieldRules.placement?.allowedSubkeys).toEqual(["hint", "hostname", "region"]);
+    expect(spec.fieldRules.placement?.nullableSubkeys).toEqual(["hint"]);
+    expect(spec.fieldRules.placement?.objectBranches).toEqual([
+      { allowedSubkeys: ["hint", "hostname"], requiredSubkeys: ["hostname"] },
+      { allowedSubkeys: ["region"], requiredSubkeys: ["region"] },
+    ]);
+    expect(
+      projectFullReplaceSettings({
+        liveRaw: { placement: { region: "aws:us-east-1" } },
+        overrides: { placement: { hostname: "api.example.com", hint: null } },
+        spec,
+      }).outgoing,
+    ).toEqual({ placement: { hostname: "api.example.com", hint: null } });
+    expect(() =>
+      projectFullReplaceSettings({
+        liveRaw: { placement: { region: "aws:us-east-1" } },
+        overrides: { placement: { bogus: "x" } },
+        spec,
+      }),
+    ).toThrow(/does not allow subkey "bogus"/i);
+
+    expect(spec.fieldRules.target?.allowedSubkeys).toEqual(["host", "port"]);
+    expect(spec.fieldRules.target?.nullableSubkeys).toEqual(["port"]);
+    expect(
+      projectFullReplaceSettings({
+        liveRaw: { target: "legacy-string" },
+        overrides: { target: { host: "edge.example.com", port: null } },
+        spec,
+      }).outgoing,
+    ).toEqual({ target: { host: "edge.example.com", port: null } });
+    expect(() =>
+      projectFullReplaceSettings({
+        liveRaw: { target: "legacy-string" },
+        overrides: { target: { bogus: "x" } },
+        spec,
+      }),
+    ).toThrow(/does not allow subkey "bogus"/i);
+  });
+
+  it("never auto-carries top-level readOnly response fields even when writable in destination (Pass 76 Finding 2)", () => {
+    const makeDoc = (opts: { requiredWrite?: boolean; mixedReadOnly?: boolean }): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "ReadOnlyCarryAPI", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "OK",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      additionalProperties: false,
+                      required: ["result"],
+                      properties: {
+                        result: opts.mixedReadOnly
+                          ? {
+                              oneOf: [
+                                {
+                                  type: "object",
+                                  additionalProperties: false,
+                                  properties: {
+                                    etag: { type: "string", readOnly: true },
+                                    name: { type: "string" },
+                                  },
+                                },
+                                {
+                                  type: "object",
+                                  additionalProperties: false,
+                                  properties: {
+                                    etag: { type: "string" },
+                                    name: { type: "string" },
+                                  },
+                                },
+                              ],
+                            }
+                          : {
+                              type: "object",
+                              additionalProperties: false,
+                              properties: {
+                                etag: { type: "string", readOnly: true },
+                                name: { type: "string" },
+                              },
+                            },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          put: {
+            operationId: "putSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    additionalProperties: false,
+                    ...(opts.requiredWrite ? { required: ["etag"] } : {}),
+                    properties: {
+                      etag: { type: "string" },
+                      name: { type: "string" },
+                    },
+                  },
+                },
+              },
+            },
+            responses: {
+              "200": {
+                description: "OK",
+                content: {
+                  "application/json": {
+                    schema: { type: "object", properties: { ok: { type: "boolean" } } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: {
+        widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" },
+      },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "Widgets",
+          slice: "widgets",
+          methodName: "getSettings",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "PUT /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "Widgets",
+          slice: "widgets",
+          methodName: "putSettings",
+          semantics: { access: "write", dataExposure: "metadata" },
+          actionKind: { tag: "widgets.put", label: "Put Widget Settings" },
+          risk: {
+            effect: "modify",
+            reversibility: "manual",
+            blastRadius: "item",
+            costImpact: "none",
+            permissionChange: false,
+            dataExposure: "metadata",
+          },
+          delivery: "await-decision",
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: {
+              readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+              managedFields: [],
+            },
+          },
+        },
+      },
+    });
+
+    // Optional writable destination field whose read schema is readOnly: not auto-carried, tracked as ignoredRead + unreadableWrite.
+    const compiled = compileWithForge(makeDoc({}), policy);
+    const spec = compiled.operations["PUT /accounts/{account_id}/widgets/{widget_id}/settings"]?.stateMapping?.fullReplaceProjection;
+    if (!spec) throw new Error("expected fullReplaceProjection");
+    expect(spec.autoCarryFields).toEqual(["name"]);
+    expect(spec.ignoredReadFields).toEqual(["etag"]);
+    expect(spec.unreadableWriteFields).toEqual(["etag"]);
+    expect(
+      projectFullReplaceSettings({
+        liveRaw: { etag: "server-v1", name: "alpha" },
+        overrides: {},
+        spec,
+      }).outgoing,
+    ).toEqual({ name: "alpha" });
+
+    // Required writable destination field whose read schema is readOnly: fails closed requiring managedFields.
+    expect(() => compileWithForge(makeDoc({ requiredWrite: true }), policy)).toThrow(
+      /destination .* required field "etag" is not guaranteed to be preserved; declare it in managedFields/i,
+    );
+
+    // Mixed readOnly across read branches while writable: fails closed requiring explicit mapping / managedFields.
+    expect(() => compileWithForge(makeDoc({ mixedReadOnly: true }), policy)).toThrow(
+      /field "etag" has conflicting readOnly semantics across read schema branches/i,
+    );
+  });
+
+  it("checks readOnly across expanded field-level oneOf/anyOf branches on read, write, and verifiedSpecOmissions (Pass 77 Finding 1)", () => {
+    const makeFieldUnionDoc = (opts: {
+      readField: Record<string, unknown>;
+      writeField: Record<string, unknown>;
+      extraReadField?: Record<string, unknown>;
+      extraWriteField?: Record<string, unknown>;
+    }): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "Field Union ReadOnly Test", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      additionalProperties: false,
+                      properties: {
+                        name: { type: "string" },
+                        tag: opts.readField,
+                        ...(opts.extraReadField ? { borrowed: opts.extraReadField } : {}),
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          put: {
+            operationId: "putSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    additionalProperties: false,
+                    properties: {
+                      name: { type: "string" },
+                      tag: opts.writeField,
+                      ...(opts.extraWriteField ? { borrowed: opts.extraWriteField } : {}),
+                    },
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+
+    const makePolicy = (extra?: { managedFields?: string[]; verifiedSpecOmissions?: Record<string, { reason: string; schemaFromWriteOperation?: string }> }) =>
+      defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id", "widget_id"], observerStrategy: "account-probe" } },
+        operations: {
+          "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+            family: "widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" },
+          },
+          "PUT /accounts/{account_id}/widgets/{widget_id}/settings": {
+            family: "widgets", slice: "widgets", methodName: "putSettings",
+            actionKind: { tag: "widgets.put", label: "Put Widget Settings" },
+            semantics: { access: "write", dataExposure: "metadata" },
+            risk: { effect: "modify", reversibility: "manual", blastRadius: "item", costImpact: "none", permissionChange: false, dataExposure: "metadata" },
+            delivery: "await-decision",
+            autoApprovable: false,
+            executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            stateMapping: {
+              fullReplace: {
+                readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+                managedFields: extra?.managedFields ?? [],
+                ...(extra?.verifiedSpecOmissions ? { verifiedSpecOmissions: extra.verifiedSpecOmissions } : {}),
+              },
+            },
+          },
+        },
+      });
+
+    // 1. Read field has a oneOf with one readOnly branch and one writable branch -> must reject unless mapped/managed.
+    const mixedReadUnion = makeFieldUnionDoc({
+      readField: { oneOf: [{ type: "string", readOnly: true }, { type: "integer" }] },
+      writeField: { oneOf: [{ type: "string" }, { type: "integer" }] },
+    });
+    expect(() => compileWithForge(mixedReadUnion, makePolicy())).toThrow(
+      /field "tag" has conflicting readOnly semantics across read schema branches/i,
+    );
+    expect(() => compileWithForge(mixedReadUnion, makePolicy({ managedFields: ["tag"] }))).not.toThrow();
+
+    // 2. Read field has all oneOf branches readOnly -> treated as read-only (ignoredReadFields + unreadableWriteFields), never auto-carried.
+    const allReadOnlyReadUnion = makeFieldUnionDoc({
+      readField: { oneOf: [{ type: "string", readOnly: true }, { type: "integer", readOnly: true }] },
+      writeField: { oneOf: [{ type: "string" }, { type: "integer" }] },
+    });
+    const compiledAllRoRead = compileWithForge(allReadOnlyReadUnion, makePolicy());
+    const allRoSpec = compiledAllRoRead.operations["PUT /accounts/{account_id}/widgets/{widget_id}/settings"]?.stateMapping?.fullReplaceProjection;
+    expect(allRoSpec?.autoCarryFields).toEqual(["name"]);
+    expect(allRoSpec?.ignoredReadFields).toEqual(["tag"]);
+    expect(allRoSpec?.unreadableWriteFields).toEqual(["tag"]);
+
+    // 3. Write destination field has a oneOf with one readOnly branch and one writable branch -> must reject unless managed.
+    const mixedWriteUnion = makeFieldUnionDoc({
+      readField: { oneOf: [{ type: "string" }, { type: "integer" }] },
+      writeField: { oneOf: [{ type: "string", readOnly: true }, { type: "integer" }] },
+    });
+    expect(() => compileWithForge(mixedWriteUnion, makePolicy())).toThrow(
+      /field "tag" has conflicting readOnly semantics across write schema branches/i,
+    );
+    expect(() => compileWithForge(mixedWriteUnion, makePolicy({ managedFields: ["tag"] }))).not.toThrow();
+
+    // 4. Write destination field has all oneOf branches readOnly -> cannot auto-carry writable read field into readOnly destination.
+    const allReadOnlyWriteUnion = makeFieldUnionDoc({
+      readField: { oneOf: [{ type: "string" }, { type: "integer" }] },
+      writeField: { oneOf: [{ type: "string", readOnly: true }, { type: "integer", readOnly: true }] },
+    });
+    expect(() => compileWithForge(allReadOnlyWriteUnion, makePolicy())).toThrow(
+      /field "tag" is not marked readOnly and is absent from destination/i,
+    );
+
+    // 5. verifiedSpecOmissions borrowing a write field whose expanded oneOf branches are all readOnly -> rejected.
+    const borrowedRoUnionDoc = makeFieldUnionDoc({
+      readField: { type: "string" },
+      writeField: { type: "string" },
+      extraReadField: { type: "string" },
+    });
+    (borrowedRoUnionDoc.paths as Record<string, unknown>)["/accounts/{account_id}/widgets/{widget_id}/other"] = {
+      post: {
+        operationId: "postOther",
+        parameters: [
+          { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+          { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                additionalProperties: false,
+                properties: {
+                  borrowed: { oneOf: [{ type: "string", readOnly: true }, { type: "integer", readOnly: true }] },
+                },
+              },
+            },
+          },
+        },
+        responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+      },
+    };
+    const baseBorrowedPolicy = makePolicy({
+      verifiedSpecOmissions: {
+        borrowed: {
+          reason: "test borrowed union",
+          schemaFromWriteOperation: "POST /accounts/{account_id}/widgets/{widget_id}/other",
+        },
+      },
+    });
+    const borrowedPolicy = defineGatekeeperPolicy({
+      ...baseBorrowedPolicy,
+      operations: {
+        ...baseBorrowedPolicy.operations,
+        "POST /accounts/{account_id}/widgets/{widget_id}/other": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "postOther",
+          actionKind: { tag: "widgets.other", label: "Post Other" },
+          semantics: { access: "write", dataExposure: "metadata" },
+          risk: { effect: "modify", reversibility: "manual", blastRadius: "item", costImpact: "none", permissionChange: false, dataExposure: "metadata" },
+          delivery: "await-decision",
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+        },
+      },
+    });
+    expect(() => compileWithForge(borrowedRoUnionDoc, borrowedPolicy)).toThrow(
+      /verifiedSpecOmissions\["borrowed"\] borrowed from .* is marked readOnly/i,
+    );
+  });
+
+  it("selects exact application/json over vendor +json media types in stateMapping regardless of key order (Pass 80 Finding 3)", () => {
+    const makeMediaOrderDoc = (writeContent: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.0.3",
+      info: { title: "Media Order API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: { type: "object", properties: { mode: { type: "integer" } } },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: { required: true, content: writeContent },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "getSettings",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "uploadWidget",
+          semantics: { access: "write", dataExposure: "content", requestCodec: "json" },
+          actionKind: { tag: "widget.upload", label: "Upload Widget" },
+          delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings", managedFields: [] },
+          },
+        },
+      },
+    });
+    const vendorEntry = { schema: { type: "object", properties: { mode: { type: "string" } } } };
+    const exactJsonEntry = { schema: { type: "object", properties: { mode: { type: "integer" } } } };
+    // Vendor +json listed BEFORE application/json: compiler must still pick exact application/json (integer), matching the kit client
+    const vendorFirst = compileWithForge(
+      makeMediaOrderDoc({ "application/vnd.example+json": vendorEntry, "application/json": exactJsonEntry }),
+      policy,
+    );
+    const jsonFirst = compileWithForge(
+      makeMediaOrderDoc({ "application/json": exactJsonEntry, "application/vnd.example+json": vendorEntry }),
+      policy,
+    );
+    expect(vendorFirst.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["mode"]);
+    expect(jsonFirst.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["mode"]);
+    // When exact application/json is incompatible (string vs integer), vendor-first order must still fail closed on exact application/json
+    expect(() =>
+      compileWithForge(
+        makeMediaOrderDoc({ "application/vnd.example+json": exactJsonEntry, "application/json": vendorEntry }),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write/i);
+    // Ambiguous vendor +json media types without exact application/json must fail closed
+    expect(() =>
+      compileWithForge(
+        makeMediaOrderDoc({ "application/vnd.a+json": exactJsonEntry, "application/vnd.b+json": exactJsonEntry }),
+        policy,
+      ),
+    ).toThrow(/multiple ambiguous media types matching requestCodec/i);
+  });
+
+  it("rejects readOnly destinations in writePropertyPath, schemaPropertyPath, and root request schemas (Pass 94 Finding 1)", () => {
+    const makeDoc = (writeSchema: Record<string, unknown>, components?: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "test", version: "1.0.0" },
+      ...(components ? { components } : {}),
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}/settings": {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: { type: "object", properties: { limit: { type: "number" } } },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "uploadWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: { "multipart/form-data": { schema: writeSchema } },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const makePolicy = (writePropertyPath?: string) =>
+      defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "per-resource-probe" } },
+        operations: {
+          "GET /accounts/{account_id}/widgets/{widget_id}/settings": {
+            family: "widgets",
+            slice: "widgets",
+            methodName: "getSettings",
+            semantics: { access: "read", dataExposure: "metadata" },
+          },
+          "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+            family: "widgets",
+            slice: "widgets",
+            methodName: "uploadWidget",
+            semantics: { access: "write", dataExposure: "content", requestCodec: "multipart" },
+            blobTransport: makeTestUploadBlobTransport(["multipart/form-data"]),
+            actionKind: { tag: "widget.upload", label: "Upload Widget" },
+            delivery: "continue-with-simulation",
+            risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+            autoApprovable: false,
+            executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            stateMapping: {
+              fullReplace: {
+                readOperation: "GET /accounts/{account_id}/widgets/{widget_id}/settings",
+                ...(writePropertyPath ? { writePropertyPath } : {}),
+                managedFields: [],
+              },
+            },
+          },
+        },
+      });
+    // 1. Direct readOnly on terminal writePropertyPath segment
+    expect(() =>
+      compileWithForge(
+        makeDoc({
+          type: "object",
+          properties: {
+            metadata: { type: "object", readOnly: true, properties: { limit: { type: "number" } } },
+          },
+        }),
+        makePolicy("metadata"),
+      ),
+    ).toThrow(/property "metadata" \(from "metadata"\) is marked readOnly/i);
+    // 2. Intermediate segment marked readOnly via $ref while leaf segment is writable
+    expect(() =>
+      compileWithForge(
+        makeDoc(
+          { type: "object", properties: { outer: { $ref: "#/components/schemas/ReadOnlyOuter" } } },
+          {
+            schemas: {
+              ReadOnlyOuter: {
+                type: "object",
+                readOnly: true,
+                properties: { metadata: { type: "object", properties: { limit: { type: "number" } } } },
+              },
+            },
+          },
+        ),
+        makePolicy("outer.metadata"),
+      ),
+    ).toThrow(/property "outer" \(from "outer\.metadata"\) is marked readOnly/i);
+    // 3. oneOf branch where one viable branch of the writePropertyPath segment is readOnly
+    expect(() =>
+      compileWithForge(
+        makeDoc({
+          type: "object",
+          properties: {
+            metadata: {
+              oneOf: [
+                { type: "object", readOnly: true, properties: { limit: { type: "number" } } },
+                { type: "object", properties: { limit: { type: "number" } } },
+              ],
+            },
+          },
+        }),
+        makePolicy("metadata"),
+      ),
+    ).toThrow(/property "metadata" \(from "metadata"\) is marked readOnly/i);
+    // 4. Root request schema marked readOnly (even without writePropertyPath)
+    expect(() =>
+      compileWithForge(
+        makeDoc({ type: "object", readOnly: true, properties: { limit: { type: "number" } } }),
+        makePolicy(),
+      ),
+    ).toThrow(/request schema is marked readOnly/i);
+    // 5. Writable writePropertyPath still compiles cleanly
+    const compiled = compileWithForge(
+      makeDoc({
+        type: "object",
+        properties: { metadata: { type: "object", properties: { limit: { type: "number" } } } },
+      }),
+      makePolicy("metadata"),
+    );
+    expect(compiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["limit"]);
+
+    // 6. Ancestor cardinality & required-sibling satisfiability on writePropertyPath
+    // (a) required sibling + optional metadata + maxProperties: 1 rejects
+    expect(() =>
+      compileWithForge(
+        makeDoc({
+          type: "object",
+          required: ["mode"],
+          maxProperties: 1,
+          properties: {
+            mode: { type: "string" },
+            metadata: { type: "object", properties: { limit: { type: "number" } } },
+          },
+        }),
+        makePolicy("metadata"),
+      ),
+    ).toThrow(/ancestor for "metadata" \(from "metadata"\) is unsatisfiable/i);
+    // (b) maxProperties: 0 rejects
+    expect(() =>
+      compileWithForge(
+        makeDoc({
+          type: "object",
+          maxProperties: 0,
+          properties: { metadata: { type: "object", properties: { limit: { type: "number" } } } },
+        }),
+        makePolicy("metadata"),
+      ),
+    ).toThrow(/ancestor for "metadata" \(from "metadata"\) is unsatisfiable/i);
+    // (c) contradictory minProperties > maxProperties and closed-object minProperties > writable properties reject
+    expect(() =>
+      compileWithForge(
+        makeDoc({
+          type: "object",
+          minProperties: 3,
+          maxProperties: 2,
+          properties: { metadata: { type: "object", properties: { limit: { type: "number" } } } },
+        }),
+        makePolicy("metadata"),
+      ),
+    ).toThrow(/ancestor for "metadata" \(from "metadata"\) is unsatisfiable/i);
+    expect(() =>
+      compileWithForge(
+        makeDoc({
+          type: "object",
+          minProperties: 2,
+          additionalProperties: false,
+          properties: {
+            readonlySibling: { type: "string", readOnly: true },
+            metadata: { type: "object", properties: { limit: { type: "number" } } },
+          },
+        }),
+        makePolicy("metadata"),
+      ),
+    ).toThrow(/ancestor for "metadata" \(from "metadata"\) is unsatisfiable/i);
+    expect(() =>
+      compileWithForge(
+        makeDoc({
+          type: "object",
+          required: ["forbiddenSibling"],
+          additionalProperties: false,
+          properties: {
+            metadata: { type: "object", properties: { limit: { type: "number" } } },
+          },
+        }),
+        makePolicy("metadata"),
+      ),
+    ).toThrow(/ancestor for "metadata" \(from "metadata"\) is unsatisfiable/i);
+    // (d) required: ["mode"], optional metadata, maxProperties: 2 AND required: ["metadata"], maxProperties: 1 compile cleanly
+    const compiledMax2 = compileWithForge(
+      makeDoc({
+        type: "object",
+        required: ["mode"],
+        maxProperties: 2,
+        properties: {
+          mode: { type: "string" },
+          metadata: { type: "object", properties: { limit: { type: "number" } } },
+        },
+      }),
+      makePolicy("metadata"),
+    );
+    expect(compiledMax2.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["limit"]);
+    const compiledReqMetaMax1 = compileWithForge(
+      makeDoc({
+        type: "object",
+        required: ["metadata"],
+        maxProperties: 1,
+        properties: {
+          mode: { type: "string" },
+          metadata: { type: "object", properties: { limit: { type: "number" } } },
+        },
+      }),
+      makePolicy("metadata"),
+    );
+    expect(compiledReqMetaMax1.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]?.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual(["limit"]);
+  });
+
+  it("rejects stateMapping declared on read operations", () => {
+    const doc: RawOpenApiDocument = {
+      openapi: "3.0.3",
+      paths: {
+        "/accounts/{account_id}/widgets": {
+          get: {
+            operationId: "listWidgets",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: { type: "object", properties: { items: { type: "array", items: { type: "string" } } } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    const policy = defineGatekeeperPolicy({
+      overlay: "test-read-state-mapping",
+      slices: {
+        widgets: {
+          title: "Widgets",
+          boundParams: ["account_id"],
+          observerStrategy: "account-probe",
+        },
+      },
+      operations: {
+        "GET /accounts/{account_id}/widgets": {
+          slice: "widgets",
+          family: "widgets",
+          methodName: "listWidgets",
+          semantics: {
+            access: "read",
+            dataExposure: "metadata",
+          },
+          stateMapping: {
+            provisionalId: { prefix: "prov:widget:" },
+          },
+        },
+      },
+    });
+    expect(() => compileWithForge(doc, policy)).toThrow(
+      /Read operation "GET \/accounts\/\{account_id\}\/widgets" cannot declare write-action fields \(stateMapping\)/,
+    );
+  });
+
+  it("preserves non-nullable allOf/$ref null exclusion under OAS 3.0.3 nullable: true while keeping local nullable oneOf/anyOf unions", () => {
+    const makeDoc = (readNote: Record<string, unknown>, writeNote: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.0.3",
+      info: { title: "Oas303NullableAllOf", version: "1.0.0" },
+      components: {
+        schemas: {
+          NonNullString: { type: "string" },
+        },
+      },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}": {
+          get: {
+            operationId: "getWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: { type: "object", properties: { name: { type: "string" }, note: readNote }, required: ["name"] },
+                  },
+                },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "updateWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: { type: "object", properties: { name: { type: "string" }, note: writeNote }, required: ["name"] },
+                },
+              },
+            },
+            responses: { "200": { description: "ok" } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+      operations: {
+        "GET /accounts/{account_id}/widgets/{widget_id}": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "getWidget",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/widgets/{widget_id}/versions": {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "updateWidget",
+          semantics: { access: "write", dataExposure: "metadata" },
+          actionKind: { tag: "widget.update", label: "Update" },
+          delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: {
+            fullReplace: { readOperation: "GET /accounts/{account_id}/widgets/{widget_id}", managedFields: ["name"] },
+          },
+        },
+      },
+    });
+
+    // 1. OAS 3.0.3 destination { nullable: true, allOf: [{ $ref: NonNullString }] } rejects null because allOf member is non-nullable
+    expect(() =>
+      compileWithForge(
+        makeDoc({ type: "string", nullable: true }, { nullable: true, allOf: [{ $ref: "#/components/schemas/NonNullString" }] }),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+
+    // 2. OAS 3.0.3 destination { nullable: true, allOf: [{ oneOf: [string, number] }], anyOf: [{ minLength: 1 }] }
+    // keeps allOf's oneOfGroups outside the local null union so null is still rejected
+    expect(() =>
+      compileWithForge(
+        makeDoc(
+          { type: "string", nullable: true },
+          { nullable: true, allOf: [{ oneOf: [{ type: "string" }, { type: "number" }] }], anyOf: [{ minLength: 1 }] },
+        ),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+
+    // 3. { nullable: true, allOf: [{ $ref: NonNullString }] } on read is non-nullable and compiles cleanly against { type: "string" } write
+    const nonNullCompiled = compileWithForge(
+      makeDoc({ nullable: true, allOf: [{ $ref: "#/components/schemas/NonNullString" }] }, { type: "string" }),
+      policy,
+    );
+    const nonNullProj = nonNullCompiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]!.stateMapping!.fullReplaceProjection!;
+    expect(nonNullProj.autoCarryFields).toEqual(["note"]);
+    expect(nonNullProj.fieldRules.note?.preserveNull).toBeUndefined();
+
+    // 4. Outer { nullable: true, oneOf: [{ $ref: NonNullString }] } does NOT bypass oneOf:
+    //    null is rejected against nullable read and stripped on explicit clear, whereas a oneOf with a nullable branch still permits null.
+    expect(() =>
+      compileWithForge(
+        makeDoc({ type: "string", nullable: true }, { nullable: true, oneOf: [{ $ref: "#/components/schemas/NonNullString" }] }),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+    const outerNonNullCompiled = compileWithForge(
+      makeDoc({ type: "string" }, { nullable: true, oneOf: [{ $ref: "#/components/schemas/NonNullString" }] }),
+      policy,
+    );
+    const outerNonNullProj = outerNonNullCompiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]!.stateMapping!.fullReplaceProjection!;
+    expect(outerNonNullProj.fieldRules.note?.preserveNull).toBeUndefined();
+    expect(outerNonNullProj.fieldRules.note?.overridePreserveNull).toBeUndefined();
+    expect(projectFullReplaceSettings({ liveRaw: { name: "w", note: "v" }, overrides: { note: null }, spec: outerNonNullProj }).outgoing).toEqual({});
+    const branchNullableCompiled = compileWithForge(
+      makeDoc(
+        { oneOf: [{ $ref: "#/components/schemas/NonNullString" }, { enum: [null] }] },
+        { oneOf: [{ $ref: "#/components/schemas/NonNullString" }, { enum: [null] }] },
+      ),
+      policy,
+    );
+    const branchNullableProj = branchNullableCompiled.operations["POST /accounts/{account_id}/widgets/{widget_id}/versions"]!.stateMapping!.fullReplaceProjection!;
+    expect(branchNullableProj.fieldRules.note?.preserveNull).toBe(true);
+    expect(projectFullReplaceSettings({ liveRaw: { name: "w", note: null }, overrides: {}, spec: branchNullableProj }).outgoing).toEqual({ note: null });
+    expect(() =>
+      compileWithForge(
+        makeDoc({ oneOf: [{ $ref: "#/components/schemas/NonNullString" }, { enum: [null] }] }, { type: "string" }),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+    expect(() =>
+      compileWithForge(
+        makeDoc({ oneOf: [{ $ref: "#/components/schemas/NonNullString" }, { enum: [null] }] }, { nullable: true, allOf: [{ $ref: "#/components/schemas/NonNullString" }] }),
+        policy,
+      ),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+  });
+
+  it("rejects ancestor constraints that writePropertyPath cannot preserve (Round 29)", () => {
+    const settingsPath = "/accounts/{account_id}/widgets/{widget_id}/settings";
+    const versionsPath = "/accounts/{account_id}/widgets/{widget_id}/versions";
+    const getOp = `GET ${settingsPath}`;
+    const postOp = `POST ${versionsPath}`;
+    const makeDoc = (writeBodySchema: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi: "3.1.0",
+      info: { title: "Widget API", version: "1.0.0" },
+      paths: {
+        [settingsPath]: {
+          get: {
+            operationId: "getSettings",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["result"],
+                      properties: {
+                        result: {
+                          type: "object",
+                          required: ["main_module", "mode"],
+                          properties: { main_module: { type: "string" }, mode: { type: "string" } },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        [versionsPath]: {
+          post: {
+            operationId: "uploadVersion",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: { "multipart/form-data": { schema: writeBodySchema } },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+    const makePolicy = (writePropertyPath: string) =>
+      defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+        operations: {
+          [getOp]: { family: "Widgets", slice: "widgets", methodName: "getSettings", semantics: { access: "read", dataExposure: "metadata" } },
+          [postOp]: {
+            family: "Widgets",
+            slice: "widgets",
+            methodName: "uploadVersion",
+            semantics: { access: "write", dataExposure: "metadata", requestCodec: "multipart" },
+            blobTransport: makeTestUploadBlobTransport(["multipart/form-data"]),
+            actionKind: { tag: "widget.upload", label: "Upload" },
+            delivery: "continue-with-simulation",
+            risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+            autoApprovable: false,
+            executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            stateMapping: { fullReplace: { readOperation: getOp, writePropertyPath, managedFields: ["main_module"] } },
+          },
+        },
+      });
+    const settingsObj = {
+      type: "object",
+      required: ["main_module", "mode"],
+      properties: { main_module: { type: "string" }, mode: { type: "string" } },
+    };
+
+    // 1. Request-level if/then requiring settings.mode === "safe" must fail closed
+    expect(() =>
+      compileWithForge(
+        makeDoc({
+          type: "object",
+          required: ["settings"],
+          properties: { settings: settingsObj, strict: { type: "boolean" } },
+          ...(JSON.parse(
+            '{"if":{"required":["strict"],"properties":{"strict":{"const":true}}},"then":{"properties":{"settings":{"properties":{"mode":{"const":"safe"}}}}}}',
+          ) as Record<string, unknown>),
+        }),
+        makePolicy("settings"),
+      ),
+    ).toThrow(/ancestor for "settings" \(from "settings"\) has unsupported constraints/);
+
+    // 2. Request-level dependentRequired on ancestor must fail closed
+    expect(() =>
+      compileWithForge(
+        makeDoc({
+          type: "object",
+          required: ["settings"],
+          properties: { settings: settingsObj, audit_token: { type: "string" } },
+          dependentRequired: { settings: ["audit_token"] },
+        }),
+        makePolicy("settings"),
+      ),
+    ).toThrow(/ancestor for "settings" \(from "settings"\) has unsupported constraints/);
+
+    // 3. Parent enum/const on ancestor must fail closed
+    expect(() =>
+      compileWithForge(
+        makeDoc({
+          type: "object",
+          required: ["settings"],
+          properties: { settings: settingsObj },
+          enum: [{ settings: { main_module: "index.js", mode: "safe" } }],
+        }),
+        makePolicy("settings"),
+      ),
+    ).toThrow(/ancestor for "settings" \(from "settings"\) has unsupported constraints/);
+
+    expect(() =>
+      compileWithForge(
+        makeDoc({
+          type: "object",
+          required: ["settings"],
+          properties: { settings: settingsObj },
+          const: { settings: { main_module: "index.js", mode: "safe" } },
+        }),
+        makePolicy("settings"),
+      ),
+    ).toThrow(/ancestor for "settings" \(from "settings"\) has unsupported constraints/);
+
+    // 4. Ancestor constraint inside allOf/oneOf/anyOf and intermediate multi-segment wrapper must fail closed
+    expect(() =>
+      compileWithForge(
+        makeDoc({
+          allOf: [
+            { type: "object", required: ["wrapper"], properties: { wrapper: { type: "object", required: ["settings"], properties: { settings: settingsObj }, not: { properties: { settings: { properties: { mode: { const: "unsafe" } } } } } } } },
+          ],
+        }),
+        makePolicy("wrapper.settings"),
+      ),
+    ).toThrow(/ancestor for "settings" \(from "wrapper\.settings"\) has unsupported constraints/);
+
+    expect(() =>
+      compileWithForge(
+        makeDoc({
+          oneOf: [
+            {
+              type: "object",
+              required: ["settings"],
+              properties: { settings: settingsObj },
+              patternProperties: { "^x-": { type: "string" } },
+            },
+          ],
+        }),
+        makePolicy("settings"),
+      ),
+    ).toThrow(/ancestor for "settings" \(from "settings"\) has unsupported constraints/);
+
+    // 5. Plain unconstrained ancestor still compiles cleanly
+    const clean = compileWithForge(
+      makeDoc({ type: "object", required: ["settings"], properties: { settings: settingsObj } }),
+      makePolicy("settings"),
+    );
+    expect(clean.operations[postOp]!.stateMapping!.fullReplaceProjection!.autoCarryFields).toEqual(["mode"]);
+  });
+
+  it("derives nullability by OpenAPI version: ignores nullable on 3.1+ while honoring it on 3.0 (Round 31 Finding 4)", () => {
+    const getOp = "GET /accounts/{account_id}/widgets/{widget_id}";
+    const postOp = "POST /accounts/{account_id}/widgets/{widget_id}/versions";
+    const makeDoc = (openapi: string, readField: Record<string, unknown>, writeField: Record<string, unknown>): RawOpenApiDocument => ({
+      openapi,
+      info: { title: "Round31Nullability", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/widgets/{widget_id}": {
+          get: {
+            operationId: "getWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            responses: {
+              "200": {
+                description: "ok",
+                content: { "application/json": { schema: { type: "object", properties: { name: { type: "string" }, mode: readField } } } },
+              },
+            },
+          },
+        },
+        "/accounts/{account_id}/widgets/{widget_id}/versions": {
+          post: {
+            operationId: "updateWidget",
+            parameters: [
+              { name: "account_id", in: "path", required: true, schema: { type: "string" } },
+              { name: "widget_id", in: "path", required: true, schema: { type: "string" } },
+            ],
+            requestBody: {
+              required: true,
+              content: { "application/json": { schema: { type: "object", properties: { name: { type: "string" }, mode: writeField } } } },
+            },
+            responses: { "200": { description: "ok" } },
+          },
+        },
+      },
+    });
+    const policy = defineGatekeeperPolicy({
+      overlay: "1.0.0",
+      slices: { widgets: { title: "Widgets", boundParams: ["account_id"], observerStrategy: "account-probe" } },
+      operations: {
+        [getOp]: { family: "widgets", slice: "widgets", methodName: "getWidget", semantics: { access: "read", dataExposure: "metadata" } },
+        [postOp]: {
+          family: "widgets",
+          slice: "widgets",
+          methodName: "updateWidget",
+          semantics: { access: "write", dataExposure: "metadata" },
+          actionKind: { tag: "widget.update", label: "Update" },
+          delivery: "continue-with-simulation",
+          risk: { effect: "additive", reversibility: "manual", blastRadius: "resource", costImpact: "none", permissionChange: false },
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          stateMapping: { fullReplace: { readOperation: getOp, managedFields: ["name"] } },
+        },
+      },
+    });
+
+    // 1. OpenAPI 3.1.0 ignores `nullable: true` on both plain and oneOf write schemas -> rejects nullable 3.1 read field
+    expect(() =>
+      compileWithForge(makeDoc("3.1.0", { type: ["string", "null"] }, { type: "string", nullable: true }), policy),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+    expect(() =>
+      compileWithForge(makeDoc("3.1.0", { type: ["string", "null"] }, { oneOf: [{ type: "string" }], nullable: true }), policy),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+
+    // 2. OpenAPI 3.1.0 derives nullability from JSON Schema types/constraints and ignores `nullable: false` on untyped schemas
+    const oas31Typed = compileWithForge(makeDoc("3.1.0", { type: ["string", "null"] }, { type: ["string", "null"] }), policy);
+    expect(oas31Typed.operations[postOp]!.stateMapping!.fullReplaceProjection!.fieldRules.mode?.preserveNull).toBe(true);
+    expect(() =>
+      compileWithForge(makeDoc("3.1.0", { nullable: false }, { type: "string" }), policy),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+    const oas31Untyped = compileWithForge(makeDoc("3.1.0", { nullable: false }, {}), policy);
+    expect(oas31Untyped.operations[postOp]!.stateMapping!.fullReplaceProjection!.fieldRules.mode?.preserveNull).toBe(true);
+
+    // 3. OpenAPI 3.0.3 honors `nullable: true` on typed schemas and nullable oneOf branches,
+    //    while outer `nullable: true` does NOT bypass a non-nullable oneOf on compiled flags or projected requests.
+    const oas30Plain = compileWithForge(makeDoc("3.0.3", { type: "string", nullable: true }, { type: "string", nullable: true }), policy);
+    expect(oas30Plain.operations[postOp]!.stateMapping!.fullReplaceProjection!.fieldRules.mode?.preserveNull).toBe(true);
+    const oas30OuterOneOfProj = compileWithForge(
+      makeDoc("3.0.3", { oneOf: [{ type: "string" }], nullable: true }, { oneOf: [{ type: "string" }], nullable: true }),
+      policy,
+    ).operations[postOp]!.stateMapping!.fullReplaceProjection!;
+    expect(oas30OuterOneOfProj.fieldRules.mode?.preserveNull).toBeUndefined();
+    expect(oas30OuterOneOfProj.fieldRules.mode?.overridePreserveNull).toBeUndefined();
+    expect(projectFullReplaceSettings({ liveRaw: { mode: "fast" }, overrides: { mode: null }, spec: oas30OuterOneOfProj }).outgoing).toEqual({});
+    const oas30BranchOneOfProj = compileWithForge(
+      makeDoc("3.0.3", { oneOf: [{ type: "string", nullable: true }], nullable: true }, { oneOf: [{ type: "string", nullable: true }], nullable: true }),
+      policy,
+    ).operations[postOp]!.stateMapping!.fullReplaceProjection!;
+    expect(oas30BranchOneOfProj.fieldRules.mode?.preserveNull).toBe(true);
+    expect(projectFullReplaceSettings({ liveRaw: { mode: "fast" }, overrides: { mode: null }, spec: oas30BranchOneOfProj }).outgoing).toEqual({ mode: null });
+    const oas30Untyped = compileWithForge(makeDoc("3.0.3", { nullable: false }, {}), policy);
+    expect(oas30Untyped.operations[postOp]!.stateMapping!.fullReplaceProjection!.fieldRules.mode?.preserveNull).toBeUndefined();
+    expect(() =>
+      compileWithForge(makeDoc("3.0.3", {}, { nullable: false }), policy),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+
+    // 4. Conflicting object-only allOf constraints on a nullable branch downgrade to null-only rather than
+    //    unsatisfiable, so a oneOf with another nullable branch must reject null (both branches match null),
+    //    while a non-nullable object read remains disjoint from the null-only branch.
+    const oas31NullConflictOneOf = {
+      oneOf: [
+        { type: ["object", "null"], properties: { a: { type: "string" } } },
+        {
+          allOf: [
+            { type: ["object", "null"], properties: { a: { type: "string" } }, additionalProperties: false },
+            { type: ["object", "null"], required: ["b"] },
+          ],
+        },
+      ],
+    };
+    expect(() =>
+      compileWithForge(makeDoc("3.1.0", { type: ["object", "null"], properties: { a: { type: "string" } } }, oas31NullConflictOneOf), policy),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+    expect(() =>
+      compileWithForge(makeDoc("3.1.0", { type: "object", properties: { a: { type: "string" } } }, oas31NullConflictOneOf), policy),
+    ).not.toThrow();
+
+    const oas30NullConflictOneOf = {
+      oneOf: [
+        { type: "object", nullable: true, properties: { a: { type: "string" } } },
+        {
+          allOf: [
+            { type: "object", nullable: true, properties: { a: { type: "string" } }, additionalProperties: false },
+            { type: "object", nullable: true, required: ["b"] },
+          ],
+        },
+      ],
+    };
+    expect(() =>
+      compileWithForge(makeDoc("3.0.3", { type: "object", nullable: true, properties: { a: { type: "string" } } }, oas30NullConflictOneOf), policy),
+    ).toThrow(/incompatible read\/write OpenAPI schemas/);
+    expect(() =>
+      compileWithForge(makeDoc("3.0.3", { type: "object", properties: { a: { type: "string" } } }, oas30NullConflictOneOf), policy),
+    ).not.toThrow();
+
+    // Non-nullable conflicting allOf branch remains unsatisfiable (disjoint from nullable branch).
+    const oas31NonNullConflictOneOf = {
+      oneOf: [
+        { type: ["object", "null"], properties: { a: { type: "string" } } },
+        {
+          allOf: [
+            { type: "object", properties: { a: { type: "string" } }, additionalProperties: false },
+            { type: "object", required: ["b"] },
+          ],
+        },
+      ],
+    };
+    expect(() =>
+      compileWithForge(makeDoc("3.1.0", { type: ["object", "null"], properties: { a: { type: "string" } } }, oas31NonNullConflictOneOf), policy),
+    ).not.toThrow();
+
+    // Nullable enum with conflicting object constraints downgrades enumValues to [null] alongside nullOnly: true.
+    const oas31NullEnumConflictOneOf = {
+      oneOf: [
+        { type: "object", properties: { a: { type: "string" } } },
+        {
+          allOf: [
+            { type: ["object", "null"], enum: [{ a: "x" }, null], properties: { a: { type: "string" } }, additionalProperties: false },
+            { type: ["object", "null"], required: ["b"] },
+          ],
+        },
+      ],
+    };
+    expect(() =>
+      compileWithForge(makeDoc("3.1.0", { type: "object", properties: { a: { type: "string" } } }, oas31NullEnumConflictOneOf), policy),
+    ).not.toThrow();
+  });
 });
+
+
