@@ -2231,6 +2231,11 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
     if (!isSuperAdmin(this.env, this.adminUserId)) {
       throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.superAdminRequired);
     }
+    // Checked here too, as the writes switch is before a workspace is written to: an
+    // AdminSettings or a workspace still on a version that had writes on is never asked.
+    if (transfer && !adminWorkspaceWritesEnabled(this.env)) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.writesOff);
+    }
     // A claim spends the request, so the claim and the grant it asks for both go on even if this
     // client hangs up: the session's Worker is otherwise free to drop work nobody is waiting for.
     // The caller hears of a refused claim, so waitUntil() is not also handed the rejection.

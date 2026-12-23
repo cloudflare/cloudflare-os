@@ -780,6 +780,30 @@ describe("a workspace that is deleted", () => {
     expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
   }));
 
+  it("does not change hands while a chat's deletion waits on its agent", () => withWorkspace(async ws => {
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    ws.impl.storage.pendingTransfer.put({
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: false,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    let idle = Promise.withResolvers<void>();
+    vi.spyOn(ws.impl, "cancelAgent").mockImplementation(() => {});
+    vi.spyOn(ws.impl, "waitForAgentIdle").mockReturnValue(idle.promise);
+    await asOwner(ws, async client => {
+      let deletion = client.deleteChat(1).then(() => undefined, (err: unknown) => err);
+      await vi.waitFor(() => expect(ws.impl.waitForAgentIdle).toHaveBeenCalled());
+
+      expect(await ws.impl.completeTransfer(BOB.id)).toBe(false);
+      expect(ws.impl.storage.ownerId.get()).toBe(OWNER_USER_ID);
+
+      // Over, whatever came of it, the workspace is free to change hands.
+      idle.resolve();
+      await deletion;
+      expect(ws.impl.deletionsInProgress).toBe(0);
+    });
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
+  }));
+
   it("stays its owner's, whose grants alone count, when the handoff cannot be stored",
       () => withWorkspace(async ws => {
     setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });

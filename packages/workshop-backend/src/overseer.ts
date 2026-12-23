@@ -14998,7 +14998,8 @@ class OverseerImpl implements AgentHooks {
     if (!transfer || !previousUserId || transfer.to.id !== profileId) return false;
     // The owner's deletion is disabling hooks (see deleteSelf()): a workspace that changed hands
     // now would be refused its deletion and keep the hooks disabled. A gadget's removal waiting
-    // on its hooks (see removeWorkpiece()) would go on to delete it. It stays held.
+    // on its hooks (see removeWorkpiece()), or a chat's on its agent (see deleteChat()), would
+    // go on to delete it. It stays held.
     if (this.deletionsInProgress) return false;
     let {from, to, keepPreviousOwner} = transfer;
     let userId = this.users.idFromName(to.id).toString();
@@ -15183,9 +15184,10 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  // The deleteSelf() calls now between their owner check and beginDeletion(), and the gadget
-  // removals now waiting on their hooks (see removeWorkpiece()), during which the workspace
-  // does not change hands (see completeTransfer()).
+  // The deleteSelf() calls now between their owner check and beginDeletion(), the gadget
+  // removals now waiting on their hooks (see removeWorkpiece()) and the chat deletions under
+  // way (see deleteChat()), during which the workspace does not change hands (see
+  // completeTransfer()).
   deletionsInProgress = 0;
 
   // The workspace's active share links (see Overseer.listShareLinks()). `ownerProfile` reads the
@@ -18300,7 +18302,19 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     });
   }
 
+  // The workspace does not change hands while a chat's deletion waits on its agent and its
+  // branch (see OverseerImpl.completeTransfer()): it would otherwise go on to delete a chat of
+  // the new owner's on the word of someone who may no longer have access.
   async deleteChat(chatId: number): Promise<void> {
+    this.impl.deletionsInProgress++;
+    try {
+      await this.#deleteChat(chatId);
+    } finally {
+      this.impl.deletionsInProgress--;
+    }
+  }
+
+  async #deleteChat(chatId: number): Promise<void> {
     let startedAt = Date.now();
     // The chat's branch is discarded (below): nothing could accept a deleted chat's pending
     // actions, or show them. Its agent stops first, so that its turn is over before the chat goes.
