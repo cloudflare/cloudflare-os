@@ -53,8 +53,12 @@ export const CopyValueButton = ({ value, name, label, disabled }: CopyValueButto
       <Button icon={icon} aria-label={name} title={name} disabled={disabled} onClick={() => void copy()} className="max-w-full min-w-0">
         <span className="min-w-0 truncate">{text ?? label ?? value}</span>
       </Button>
-      {/* A field, which the keyboard reaches and selects from as a pointer does. */}
-      {revealed && (
+      {/* Mounted before anything fails, so that the failure is announced as it happens. */}
+      {label !== undefined && (
+        <span role="status" className="sr-only">{revealed ? 'Couldn’t copy it. It is in the field after this button, to select and copy.' : ''}</span>
+      )}
+      {/* A field, which the keyboard reaches and selects from as a pointer does. Not while it is not to be copied. */}
+      {revealed && !disabled && (
         <TextField readOnly aria-label={`${name}: what could not be copied`} value={value} onValueChange={() => {}} onFocus={(event) => event.currentTarget.select()} className="font-mono" />
       )}
     </>

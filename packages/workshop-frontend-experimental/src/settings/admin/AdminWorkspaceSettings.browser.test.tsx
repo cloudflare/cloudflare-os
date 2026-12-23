@@ -103,7 +103,12 @@ it('takes what was said of a batch away with its results, and writes out an addr
   const refused = vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('denied'))
   await userEvent.click(page.getByRole('button', { name: 'Copy the handoff link for Standup notes' }))
   await expect.element(page.getByRole('textbox', { name: 'Copy the handoff link for Standup notes: what could not be copied' })).toHaveValue(`${window.location.origin}/workspace/${STANDUP.id}`)
+  // Said, for whoever cannot see the field appear.
+  await expect.poll(() => container.textContent).toContain('Couldn’t copy it. It is in the field after this button, to select and copy.')
   refused.mockRestore()
+  // Each row's checkbox and Transfer button are described by its workspace's id.
+  const box = page.getByRole('checkbox', { name: 'Select Standup notes' }).element()
+  expect(document.getElementById(box.getAttribute('aria-describedby') ?? '')?.textContent).toBe(STANDUP.id)
 
   await userEvent.click(page.getByRole('button', { name: 'Select all' }))
   await userEvent.click(page.getByRole('button', { name: 'Transfer 2 selected' }))

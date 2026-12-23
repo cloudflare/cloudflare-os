@@ -160,6 +160,12 @@ const OWNER_CHANGED = 'Not attempted: what is waiting on these workspaces, who o
 
 const UNCONFIRMED_BEFORE = 'Not attempted: the transfer asked for before these was not confirmed. Check it, then ask again.'
 
+const LEFT_PENDING = 'Not attempted: the transfer asked for before these was left waiting for approval, where it was to be approved as it was asked for. Check it, then ask again.'
+
+// What a server that has no such call, or takes the request as malformed, answers with: it took
+// no request, as a reply that never came may have.
+const NOT_TAKEN = 'Not transferred: the server could not take the request, which it does not until it is updated to transfer workspaces.'
+
 const LOST_REPLY = 'Not confirmed: the reply never came, so it may have gone through. Check this ' +
   'workspace here or in the Audit tab before trying again.'
 
@@ -271,6 +277,8 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
   // One of them could not be asked for, so it stays unknown until the listing is read again.
   const [lookupFailed, setLookupFailed] = useState(false)
   const pendingHeadingId = useId()
+  // What each row's id is named by, for the controls it describes.
+  const rowIds = useId()
   const resultsHeadingId = useId()
   const heading = useRef<HTMLHeadingElement>(null)
   const pendingHeading = useRef<HTMLHeadingElement>(null)
@@ -706,6 +714,12 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
           workspace.id, newOwner, keepPreviousOwner, reason, workspace.owner.id)
         came.push(resultOf(workspace, request, request.transfer?.newOwner ?? newOwner))
         approvedAt[workspace.id] = decidedAt(request)
+        // Promised as approved when asked for, and left waiting: the rest are not filed as
+        // approvals nobody expected to have to give.
+        if (superAdmin && request.state === 'pending') {
+          unattempted = LEFT_PENDING
+          break
+        }
         // An approval the workspace refused, or never answered, may be one it changed hands
         // under: the rest are left, to be looked at and asked for again.
         if (request.state === 'failed') {
@@ -724,7 +738,8 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
         if (code === undefined) logRpcFailure('Failed to request an ownership transfer:', err)
         came.push({
           workspace, newOwner, failed: true, owned: false,
-          text: code === undefined ? LOST_REPLY : `Not transferred: ${rpcFailureDescription(err) ?? 'it was refused.'}`,
+          text: code !== undefined ? `Not transferred: ${rpcFailureDescription(err) ?? 'it was refused.'}`
+            : err instanceof TypeError ? NOT_TAKEN : LOST_REPLY,
         })
         // Only one that is its new owner's already leaves the rest worth asking for.
         if (code !== ADMIN_GRANT_ERROR_CODES.alreadyOwner) {
@@ -1008,7 +1023,8 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
                         checked={selectedIds.has(workspace.id) && !unavailable}
                         disabled={unavailable}
                         onCheckedChange={() => toggle(workspace.id)}
-                        label={`Select ${title}`}
+                        // With its id, which alone tells apart two of one title and owner.
+                        label={`Select ${title}, ${workspace.id}`}
                       />
                       <Table.Cell>
                         <span className="flex flex-wrap items-center gap-1.5">
@@ -1022,12 +1038,12 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
                             <Badge variant="orange">Waiting for {held.transfer?.newOwner} to open it by {formatFullTimestamp(new Date(heldUntil(held)))}</Badge>
                           )}
                           {unconfirmed && <Badge variant="orange">Last transfer not confirmed</Badge>}
-                          {(held ?? unconfirmed) && !requestsReady && (
+                          {(held ?? unconfirmed) && (!requestsReady || !listed) && (
                             <span role="status" className="text-xs text-kumo-subtle">Checking who it waits for…</span>
                           )}
                           {moved !== undefined && <Badge variant="info">Transferred to {moved}</Badge>}
                         </span>
-                        <span className="block font-mono text-xs text-kumo-subtle break-all">{workspace.id}</span>
+                        <span id={`${rowIds}-${workspace.id}`} className="block font-mono text-xs text-kumo-subtle break-all">{workspace.id}</span>
                       </Table.Cell>
                       <Table.Cell>
                         <span className="block text-sm text-kumo-default">{workspace.owner.name}</span>
@@ -1056,14 +1072,15 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
                             size="sm"
                             className="mr-2"
                             aria-label={`${held ? 'Copy handoff link' : 'Copy workspace link'} for ${title}`}
-                            // Who it waits for is being read again, and may have been replaced.
-                            disabled={!requestsReady}
+                            // Who it waits for, or whose it is, is being read again: the
+                            // recipient shown may have been replaced, or have taken it.
+                            disabled={!requestsReady || !listed}
                             onClick={() => void copyLink(workspace, held !== undefined)}
                           >
                             {held ? 'Copy handoff link' : 'Copy workspace link'}
                           </Button>
                         )}
-                        {(held ?? unconfirmed) && uncopied.has(workspace.id) && (
+                        {(held ?? unconfirmed) && uncopied.has(workspace.id) && requestsReady && listed && (
                           <Input
                             readOnly
                             size="sm"
@@ -1078,6 +1095,7 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
                             variant="secondary"
                             size="sm"
                             aria-label={`Transfer ${title}`}
+                            aria-describedby={`${rowIds}-${workspace.id}`}
                             onClick={() => ask([workspace])}
                           >
                             Transfer

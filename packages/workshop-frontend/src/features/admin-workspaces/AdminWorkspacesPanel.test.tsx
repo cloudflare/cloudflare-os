@@ -112,9 +112,10 @@ const card = (heading: string) => {
   return element
 }
 
+// A row's is named with its workspace's id after its title, which `name` may leave out.
 const checkbox = (name: string) => {
   const element = [...document.body.querySelectorAll<HTMLElement>('[role="checkbox"]')]
-    .find((box) => named(box) === name)
+    .find((box) => named(box) === name || named(box)?.startsWith(`${name}, `))
   if (!element) throw new Error(`no checkbox ${name}`)
   return element
 }
@@ -721,6 +722,42 @@ describe('AdminWorkspacesPanel', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it('asks for none after a transfer that was to be approved as it was asked for is left pending', async () => {
+    const admin = fakeAdmin([LAUNCH, STANDUP, workspace('ws-zebra', 'Zebra plan')])
+    // Stored, and its approval refused, as while a deployment is under way.
+    admin.requestOwnershipTransfer.mockResolvedValueOnce(transferRequest({ id: 'request-ws-launch' }))
+    await render(admin)
+    await click(checkbox('Select every workspace shown'))
+    await click(button('Transfer 3 selected'))
+    await ask('bob@example.test')
+
+    expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(1)
+    const results = card('Last transfer').textContent
+    expect(results).toContain('Submitted for a super admin to approve.')
+    expect(results).toContain('Not attempted: the transfer asked for before these was left waiting for approval')
+  })
+
+  it('says a server that cannot take a transfer took none, not that its reply was lost', async () => {
+    const admin = fakeAdmin([LAUNCH])
+    // As a backend that predates transfers answers a call it does not have.
+    admin.requestOwnershipTransfer.mockRejectedValue(new TypeError('requestOwnershipTransfer is not a function'))
+    await render(admin)
+    await click(button('Transfer Launch tracker'))
+    await ask('bob@example.test')
+
+    const results = card('Last transfer').textContent
+    expect(results).toContain('Not transferred: the server could not take the request')
+    expect(results).not.toContain('it may have gone through')
+  })
+
+  it('names each row’s checkbox with its workspace’s id, and describes its Transfer button by it', async () => {
+    const twin = workspace('ws-launch-2', LAUNCH.title)
+    await render(fakeAdmin([LAUNCH, twin]))
+    expect(checkbox('Select Launch tracker, ws-launch')).not.toBe(checkbox('Select Launch tracker, ws-launch-2'))
+    const described = buttons('Transfer Launch tracker').map((b) => document.getElementById(b.getAttribute('aria-describedby') ?? '')?.textContent)
+    expect(described).toEqual(['ws-launch', 'ws-launch-2'])
   })
 
   it('asks for none after one of a batch is refused as no longer listed', async () => {

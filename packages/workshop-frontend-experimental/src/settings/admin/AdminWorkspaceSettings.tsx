@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Checkbox } from '@cloudflare/kumo'
 import { RefreshCwIcon } from '@/components/icons'
 import {
@@ -34,6 +34,12 @@ const OWNER_CHANGED = 'Not attempted: what is waiting on these workspaces, who o
 const WRAPS = 'h-auto max-w-full whitespace-normal wrap-anywhere'
 
 const UNCONFIRMED_BEFORE = 'Not attempted: the transfer asked for before these was not confirmed. Check it, then ask again.'
+
+const LEFT_PENDING = 'Not attempted: the transfer asked for before these was left waiting for approval, where it was to be approved as it was asked for. Check it, then ask again.'
+
+// What a server that has no such call, or takes the request as malformed, answers with: it took
+// no request, as a reply that never came may have.
+const NOT_TAKEN = 'Not transferred: the server could not take the request, which it does not until it is updated to transfer workspaces.'
 
 const LOST_REPLY = 'Not confirmed: the reply never came, so it may have gone through. Check this workspace here or in the Audit part before trying again.'
 
@@ -111,6 +117,8 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
   // replaces, which is then to be read before anything is sent.
   const confirmed = useRef('')
   const [hint, setHint] = useState(false)
+  // What each row's id is named by, for the controls it describes.
+  const rowIds = useId()
   // What waits on the workspaces the open dialog asks about changed as it was submitted.
   const [changed, setChanged] = useState<false | 'changed' | 'unchecked'>(false)
   const list = useRef<HTMLDivElement>(null)
@@ -456,6 +464,12 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
         // Naming the owner the dialog showed: one that changed hands meanwhile is refused.
         const request = await admin.requestOwnershipTransfer(workspace.id, newOwner, keepPreviousOwner, reason, workspace.owner.id)
         came.push({ ...resultOf(workspace, request, window.location.origin), at: decidedAt(request) })
+        // Promised as approved when asked for, and left waiting: the rest are not filed as
+        // approvals nobody expected to have to give.
+        if (superAdmin && request.state === 'pending') {
+          unattempted = LEFT_PENDING
+          break
+        }
         // An approval the workspace refused, or never answered, may be one it changed hands
         // under: the rest are left, to be looked at and asked for again.
         if (request.state === 'failed') {
@@ -471,7 +485,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
         }
         // A refusal the server names changed nothing. Anything else is a reply that never came:
         // the server goes on with a request it took, so the transfer may have gone through.
-        came.push({ workspace, failed: true, owned: false, text: code === undefined ? LOST_REPLY : `Not transferred: ${messageOf(error)}` })
+        came.push({ workspace, failed: true, owned: false, text: code !== undefined ? `Not transferred: ${messageOf(error)}` : error instanceof TypeError ? NOT_TAKEN : LOST_REPLY })
         // Only one that is its new owner's already leaves the rest worth asking for.
         if (code !== ADMIN_GRANT_ERROR_CODES.alreadyOwner) {
           // One that changed hands, left the directory, or that a request came to wait on, as
@@ -687,6 +701,8 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
                     <div key={workspace.id} data-workspace-id={workspace.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5">
                       <Checkbox
                         aria-label={`Select ${title}`}
+                        // By its id, which alone tells apart two of one title and owner.
+                        aria-describedby={`${rowIds}-${workspace.id}`}
                         checked={selectedIds.has(workspace.id) && !unavailable}
                         disabled={unavailable}
                         onCheckedChange={(checked) => toggle(workspace.id, checked === true)}
@@ -699,10 +715,10 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
                           {/* Beside the tag, which does not wrap, so that a phone's width holds both. */}
                           {held && <span className="text-sm text-kumo-subtle">by <time dateTime={new Date(heldUntil(held)).toISOString()}>{TIME.format(heldUntil(held))}</time></span>}
                           {unconfirmed && <Tag>Last transfer not confirmed</Tag>}
-                          {(held ?? unconfirmed) && !requestsReady && <span role="status" className="text-sm text-kumo-subtle">Checking who it waits for…</span>}
+                          {(held ?? unconfirmed) && (!requestsReady || !listed) && <span role="status" className="text-sm text-kumo-subtle">Checking who it waits for…</span>}
                           {gone !== undefined && <Tag className={WRAPS}>Transferred to {gone}</Tag>}
                         </span>
-                        <span className="font-mono text-xs text-kumo-subtle wrap-anywhere">{workspace.id}</span>
+                        <span id={`${rowIds}-${workspace.id}`} className="font-mono text-xs text-kumo-subtle wrap-anywhere">{workspace.id}</span>
                         <span className="text-sm text-kumo-subtle wrap-anywhere">
                           {workspace.owner.name}{workspace.owner.name !== workspace.owner.id && ` (${workspace.owner.id})`}
                           {' · '}
@@ -721,11 +737,12 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
                             name={`${held ? 'Copy the handoff link' : 'Copy the workspace link'} for ${title}`}
                             // The address is too long for a row, on a phone above all.
                             label={held ? 'Copy handoff link' : 'Copy workspace link'}
-                            // Who it waits for is being read again, and may have been replaced.
-                            disabled={!requestsReady}
+                            // Who it waits for, or whose it is, is being read again: the
+                            // recipient shown may have been replaced, or have taken it.
+                            disabled={!requestsReady || !listed}
                           />
                         )}
-                        {!unavailable && <Button aria-label={`Transfer ${title}`} onClick={() => { if (!notice?.blocked()) ask([workspace]) }}>Transfer</Button>}
+                        {!unavailable && <Button aria-label={`Transfer ${title}`} aria-describedby={`${rowIds}-${workspace.id}`} onClick={() => { if (!notice?.blocked()) ask([workspace]) }}>Transfer</Button>}
                       </div>
                     </div>
                   )
