@@ -8323,7 +8323,7 @@ class OverseerImpl implements AgentHooks {
         createdAccountId?: number;
         afterPublish?: (id: WorkpieceId) => void;
       }): Promise<WorkpieceId> {
-    this.#refuseWhileHandedOver();
+    this.refuseWhileHandedOver();
     let id = this.allocateWorkpieceId();
     let gatekeeperRecord: GatekeeperRecord = {
       id,
@@ -8351,7 +8351,7 @@ class OverseerImpl implements AgentHooks {
       gatekeeperRecord.resourceUrl = description.url;
       gatekeeperRecord.hasSlashCommands = description.hasSlashCommands;
       // It may have changed hands while the connection was described.
-      this.#refuseWhileHandedOver();
+      this.refuseWhileHandedOver();
       this.storage.gatekeepers.put(gatekeeperRecord);
       options?.afterPublish?.(id);
     } catch (error) {
@@ -15118,14 +15118,14 @@ class OverseerImpl implements AgentHooks {
   #grantEndSends = new Map<string, Promise<void>>();
 
   async #deliverGrantEnds(): Promise<void> {
-    // A grant still being linked to its report is linked first: the store takes an end only of
-    // a grant it already holds.
-    await Promise.allSettled(this.grantLinks);
     let results = await Promise.allSettled(Array.from(this.storage.owedGrantEnds.list(), owed => {
       let {id, scope, expiresAt, revokedAt: endedAt} = owed.grant;
       let send = this.#grantEndSends.get(id);
       if (!send) {
         send = (async () => {
+          // A grant still being linked to its report is linked first: the store takes an end
+          // only of a grant it already holds. Another grant's link is not waited for.
+          await Promise.allSettled(this.#grantLinks.get(id) ?? []);
           if (Date.now() < expiresAt.getTime()) {
             await this.feedbackReports.getByName("").noteGrant(
                 owed.owner, {id, scope, expiresAt, endedAt, workspaceId: this.ctx.id.toString()});
@@ -15148,8 +15148,20 @@ class OverseerImpl implements AgentHooks {
   completedTransferId?: string;
 
   // The calls now linking the workspace's own grant to a feedback report (see
-  // OverseerClientInterface.grantAdminAccess()), which deliverGrantEnd() lets land first.
-  grantLinks = new Set<Promise<void>>();
+  // OverseerClientInterface.grantAdminAccess()), by grant id: deliverGrantEnd() lets those for a
+  // grant land before it tells the store of that grant's end.
+  #grantLinks = new Map<string, Set<Promise<void>>>();
+
+  // Keeps `link`, a call linking the grant with this id to a report, until it settles.
+  linkGrant(id: string, link: Promise<void>): void {
+    let links = this.#grantLinks.get(id) ?? new Set();
+    this.#grantLinks.set(id, links.add(link));
+    let settled = () => {
+      links.delete(link);
+      if (!links.size && this.#grantLinks.get(id) === links) this.#grantLinks.delete(id);
+    };
+    link.then(settled, settled);
+  }
 
   // Set once this instance has given the workspace to a new owner, until the restart replaces it.
   #handedOver = false;
@@ -15157,7 +15169,7 @@ class OverseerImpl implements AgentHooks {
   // No connection is published between a change of owner and the restart that follows it: the
   // sessions opened under the previous owner are live until then, and were never verified
   // against a connection that acts for the new one.
-  #refuseWhileHandedOver(): void {
+  refuseWhileHandedOver(): void {
     if (this.#handedOver) {
       throw new Error("This workspace has just changed owner and is restarting. Try again in a moment.");
     }
@@ -17304,9 +17316,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       return grant;
     }
     let link = this.#noteReportGrant(grant, reportId);
-    let links = this.impl.grantLinks;
-    links.add(link);
-    link.then(() => links.delete(link), () => links.delete(link));
+    this.impl.linkGrant(grant.id, link);
     try {
       await link;
     } catch (error) {
@@ -18871,6 +18881,9 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   // workspace. Each call is recorded as a `sharing/v1` `open` of the gadget.
   async getGadget(id: WorkpieceId, configureObservers?: RpcStub<ObserverConfigCallback>)
       : Promise<RpcStub<GadgetClient>> {
+    // This session was admitted under the owner the workspace has just left, and is ended by the
+    // restart that follows: until then it opens nothing, as `isOwner` no longer says who it is.
+    this.impl.refuseWhileHandedOver();
     let clientUser = this.impl.users.get(this.impl.users.idFromString(this.clientUserId));
     let open = new SharingOpen(this.impl, this.clientUserId, "gadget", {gadgetId: id});
     return await open.track(async (): Promise<RpcStub<GadgetClient>> => {
