@@ -40,11 +40,13 @@ import {
   shouldWithholdProviderErrorFromLogs,
 } from "@gadgets/gatekeeper-kit/confinement";
 import type { GatekeeperConfinementSpec } from "@gadgets/gatekeeper-kit/policy";
+import { applyResponseProjection } from "@gadgets/gatekeeper-kit/policy-l1";
 import { CF_OPERATIONS, CF_SLICES } from "./metadata/generated/cf-catalog.js";
 import { cfPolicyResolver } from "./metadata/evaluators.js";
 import {
   classifyCloudflareUpstreamError,
   isCloudflareChallengeHeader,
+  matchCloudflareOperationRoute,
   parseRateLimitResetSeconds,
   type ClassifiedCloudflareError,
 } from "./metadata/remediation.js";
@@ -636,10 +638,16 @@ export class CloudflareObservabilityApi {
           if (!response.ok || !isRecord(data) || data.success !== true) {
             throw toProviderError(data);
           }
-          if (!("result" in data) || data.result === undefined) {
+          const matchedRoute = matchCloudflareOperationRoute(method, normalizedPath);
+          const omitFields = matchedRoute
+            ? (CF_OPERATIONS[matchedRoute.key as keyof typeof CF_OPERATIONS]?.responseProjection?.omitFields ??
+              matchedRoute.responseProjection?.omitFields)
+            : undefined;
+          const projected = applyResponseProjection(data, omitFields);
+          if (!isRecord(projected) || !("result" in projected) || projected.result === undefined) {
             throw invalidResponse();
           }
-          return data.result;
+          return projected.result;
         }
       } catch (caught) {
         // A connection reset or DNS failure is not an `AbortError` and not a typed provider error, so

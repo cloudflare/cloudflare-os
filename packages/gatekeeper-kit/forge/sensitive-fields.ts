@@ -37,7 +37,7 @@ function forgeTypeContainsSensitive(type: Type | undefined, visited: Set<Model>)
   }
 }
 
-function collectSensitiveFieldsFromType(
+export function collectSensitiveFieldsFromType(
   type: Type | undefined,
   seenModels: ReadonlySet<Model>,
   out: Set<string>,
@@ -73,7 +73,20 @@ function collectSensitiveFieldsFromType(
   }
 }
 
-function resolveLocalRef(openApiDoc: RawOpenApiDocument, ref: unknown): unknown {
+export function assertNoUnsupportedDynamicRef(schema: Record<string, unknown>): void {
+  if (Object.hasOwn(schema, "$dynamicRef") && schema["$dynamicRef"] !== undefined) {
+    throw new Error(
+      `Unsupported OpenAPI $dynamicRef ${JSON.stringify(schema["$dynamicRef"])}: static sensitivity and response-projection analysis cannot verify dynamic schema references.`,
+    );
+  }
+  if (Object.hasOwn(schema, "$recursiveRef") && schema["$recursiveRef"] !== undefined) {
+    throw new Error(
+      `Unsupported OpenAPI $recursiveRef ${JSON.stringify(schema["$recursiveRef"])}: static sensitivity and response-projection analysis cannot verify recursive schema references.`,
+    );
+  }
+}
+
+export function resolveLocalRef(openApiDoc: RawOpenApiDocument, ref: unknown): unknown {
   if (typeof ref !== "string") throw new Error(`Invalid OpenAPI $ref value (${JSON.stringify(ref)}).`);
   if (!ref.startsWith("#/")) throw new Error(`Unsupported external OpenAPI $ref "${ref}".`);
   const target = resolveOpenApiJsonPointerValue(openApiDoc, ref);
@@ -92,6 +105,7 @@ function openApiSchemaContainsSensitive(
   visitedObjects: Set<object>,
 ): boolean {
   if (!isPlainRecord(schema) || visitedObjects.has(schema)) return false;
+  assertNoUnsupportedDynamicRef(schema);
   visitedObjects.add(schema);
   if (isSensitiveNode(schema)) return true;
   if (Object.hasOwn(schema, "$ref")) {
@@ -107,20 +121,31 @@ function openApiSchemaContainsSensitive(
       return true;
     }
   }
+  if (isPlainRecord(schema["dependentSchemas"]) && Object.values(schema["dependentSchemas"]).some((s) => openApiSchemaContainsSensitive(openApiDoc, s, visitedRefs, visitedObjects))) {
+    return true;
+  }
+  for (const key of ["if", "then", "else"] as const) {
+    if (isPlainRecord(schema[key]) && openApiSchemaContainsSensitive(openApiDoc, schema[key], visitedRefs, visitedObjects)) return true;
+  }
   if (isPlainRecord(schema["properties"]) && Object.values(schema["properties"]).some((p) => openApiSchemaContainsSensitive(openApiDoc, p, visitedRefs, visitedObjects))) {
     return true;
   }
-  if (schema["items"] !== undefined) {
-    const items = Array.isArray(schema["items"]) ? schema["items"] : [schema["items"]];
-    if (items.some((it) => openApiSchemaContainsSensitive(openApiDoc, it, visitedRefs, visitedObjects))) return true;
+  for (const key of ["items", "prefixItems"] as const) {
+    if (schema[key] !== undefined) {
+      const items = Array.isArray(schema[key]) ? schema[key] : [schema[key]];
+      if (items.some((it) => openApiSchemaContainsSensitive(openApiDoc, it, visitedRefs, visitedObjects))) return true;
+    }
   }
-  if (isPlainRecord(schema["additionalProperties"]) && openApiSchemaContainsSensitive(openApiDoc, schema["additionalProperties"], visitedRefs, visitedObjects)) {
+  for (const key of ["contains", "additionalItems", "unevaluatedItems", "additionalProperties", "unevaluatedProperties", "propertyNames"] as const) {
+    if (isPlainRecord(schema[key]) && openApiSchemaContainsSensitive(openApiDoc, schema[key], visitedRefs, visitedObjects)) return true;
+  }
+  if (isPlainRecord(schema["patternProperties"]) && Object.values(schema["patternProperties"]).some((p) => openApiSchemaContainsSensitive(openApiDoc, p, visitedRefs, visitedObjects))) {
     return true;
   }
   return false;
 }
 
-function collectOpenApiSchemaSensitiveFields(
+export function collectOpenApiSchemaSensitiveFields(
   openApiDoc: RawOpenApiDocument,
   schema: unknown,
   out: Set<string>,
@@ -128,6 +153,7 @@ function collectOpenApiSchemaSensitiveFields(
   seenRefs: ReadonlySet<string>,
 ): void {
   if (!isPlainRecord(schema)) return;
+  assertNoUnsupportedDynamicRef(schema);
   if (isSensitiveNode(schema)) out.add(prefix || "*");
   if (Object.hasOwn(schema, "$ref")) {
     const target = resolveLocalRef(openApiDoc, schema["$ref"]);
@@ -145,28 +171,47 @@ function collectOpenApiSchemaSensitiveFields(
       for (const branch of schema[key]) collectOpenApiSchemaSensitiveFields(openApiDoc, branch, out, prefix, seenRefs);
     }
   }
+  if (isPlainRecord(schema["dependentSchemas"])) {
+    for (const depSchema of Object.values(schema["dependentSchemas"])) {
+      collectOpenApiSchemaSensitiveFields(openApiDoc, depSchema, out, prefix, seenRefs);
+    }
+  }
+  for (const key of ["if", "then", "else"] as const) {
+    if (isPlainRecord(schema[key])) collectOpenApiSchemaSensitiveFields(openApiDoc, schema[key], out, prefix, seenRefs);
+  }
   if (isPlainRecord(schema["properties"])) {
     for (const [propName, propSchema] of Object.entries(schema["properties"])) {
       collectOpenApiSchemaSensitiveFields(openApiDoc, propSchema, out, formatSensitiveFieldPath(prefix, propName), seenRefs);
     }
   }
-  if (schema["items"] !== undefined) {
-    const items = Array.isArray(schema["items"]) ? schema["items"] : [schema["items"]];
-    const itemPrefix = `${prefix}[]`;
-    for (const it of items) collectOpenApiSchemaSensitiveFields(openApiDoc, it, out, itemPrefix, seenRefs);
+  const itemPrefix = `${prefix}[]`;
+  for (const key of ["items", "prefixItems"] as const) {
+    if (schema[key] !== undefined) {
+      const items = Array.isArray(schema[key]) ? schema[key] : [schema[key]];
+      for (const it of items) collectOpenApiSchemaSensitiveFields(openApiDoc, it, out, itemPrefix, seenRefs);
+    }
   }
-  if (isPlainRecord(schema["additionalProperties"])) {
-    collectOpenApiSchemaSensitiveFields(openApiDoc, schema["additionalProperties"], out, prefix ? `${prefix}.*` : "*", seenRefs);
+  for (const key of ["contains", "additionalItems", "unevaluatedItems"] as const) {
+    if (isPlainRecord(schema[key])) collectOpenApiSchemaSensitiveFields(openApiDoc, schema[key], out, itemPrefix, seenRefs);
+  }
+  const mapWildcard = prefix ? `${prefix}.*` : "*";
+  for (const key of ["additionalProperties", "unevaluatedProperties"] as const) {
+    if (isPlainRecord(schema[key])) collectOpenApiSchemaSensitiveFields(openApiDoc, schema[key], out, mapWildcard, seenRefs);
+  }
+  if (
+    isPlainRecord(schema["propertyNames"]) &&
+    openApiSchemaContainsSensitive(openApiDoc, schema["propertyNames"], new Set(seenRefs), new Set())
+  ) {
+    out.add(mapWildcard);
   }
   if (isPlainRecord(schema["patternProperties"])) {
-    const mapWildcard = prefix ? `${prefix}.*` : "*";
     for (const patSchema of Object.values(schema["patternProperties"])) {
       collectOpenApiSchemaSensitiveFields(openApiDoc, patSchema, out, mapWildcard, seenRefs);
     }
   }
 }
 
-function resolveOpenApiObjectOrRef(
+export function resolveOpenApiObjectOrRef(
   openApiDoc: RawOpenApiDocument,
   candidate: unknown,
   seenRefs: Set<string> = new Set(),

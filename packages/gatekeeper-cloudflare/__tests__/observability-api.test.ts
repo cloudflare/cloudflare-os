@@ -8,6 +8,7 @@ import {
   type ObservabilityFilter,
 } from "../src/observability-api";
 import type { GatekeeperConfinementSpec } from "@gadgets/gatekeeper-kit/policy";
+import { CF_OPERATIONS } from "../src/metadata/generated/cf-catalog";
 import { CloudflareObservabilityApiError } from "../src/observability-parse";
 
 const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
@@ -1118,4 +1119,50 @@ describe("account-wide telemetry access probe", () => {
     }
   });
 
+  it("applies compiled responseProjection omitFields at the observability API boundary (Pass 9 Finding 1)", async () => {
+    const queryKey = "POST /accounts/{account_id}/workers/observability/telemetry/query";
+    const op = CF_OPERATIONS[queryKey] as { responseProjection?: { readonly omitFields: readonly string[] } };
+    const originalProjection = op.responseProjection;
+    const api = new CloudflareObservabilityApi(async () => "observer-token", ACCOUNT_ID);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          success: true,
+          errors: [],
+          messages: [],
+          result: {
+            statistics: { elapsed: 1, rows_read: 1, bytes_read: 1 },
+            events: {
+              count: 1,
+              events: [
+                {
+                  dataset: "cloudflare-workers",
+                  timestamp: 1700000000000,
+                  $metadata: { id: "evt-1" },
+                  source: { keep: "visible", secret_field: "redacted-by-projection" },
+                },
+              ],
+            },
+          },
+        }),
+      ),
+    );
+    try {
+      op.responseProjection = { omitFields: ["result.events.events[].source.secret_field"] };
+      const page = await api.listEvents();
+      expect(page.events).toHaveLength(1);
+      expect(page.events[0]?.source).toEqual({ keep: "visible" });
+      expect(page.events[0]?.source).not.toHaveProperty("secret_field");
+
+      op.responseProjection = { omitFields: ["result"] };
+      await expect(api.listEvents()).rejects.toThrow(/invalid/i);
+    } finally {
+      if (originalProjection === undefined) {
+        delete op.responseProjection;
+      } else {
+        op.responseProjection = originalProjection;
+      }
+    }
+  });
 });

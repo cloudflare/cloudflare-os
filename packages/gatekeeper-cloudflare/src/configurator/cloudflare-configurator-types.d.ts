@@ -23,9 +23,9 @@ export type CloudflareWorkerConfiguratorValues = {
 export type CloudflareWorkerScriptConfiguratorValues = {
   accountId: string | null;
   scriptName: string | null;
-  notice?: string | null;
-  adminAccess?: AccessGrantStatus;
+  scriptAccess?: AccessGrantStatus;
   grantError?: string | null;
+  notice?: string | null;
 };
 
 export interface CloudflareAccountConfiguratorRpc {
@@ -41,7 +41,7 @@ export interface CloudflareWorkerConfiguratorRpc extends CloudflareAccountConfig
   hasWorkerObservabilityAccess(): Promise<boolean>;
 }
 
- export interface CloudflarePlatformConfiguratorRpc extends CloudflareAccountConfiguratorRpc {
-   listWorkerScripts(accountId: string, query: string): Promise<ConfiguratorUIOption[]>;
-   hasWorkerAdminAccess(): Promise<boolean>;
- }
+export interface CloudflarePlatformConfiguratorRpc extends CloudflareAccountConfiguratorRpc {
+  listWorkerScripts(accountId: string, query: string): Promise<ConfiguratorUIOption[]>;
+  hasWorkerScriptAccess(): Promise<boolean>;
+}

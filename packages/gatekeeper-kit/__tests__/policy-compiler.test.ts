@@ -3869,8 +3869,8 @@ describe("Pass 5 compiler & runtime invariants", () => {
           },
         },
         "/accounts/{account_id}/secrets/res": {
-          get: {
-            operationId: "getSensitiveRes",
+          post: {
+            operationId: "createSensitiveRes",
             "x-forge-group-name": "Secrets",
             parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }],
             responses: { "200": { $ref: "#/components/responses/SensitiveResponse" } },
@@ -3923,11 +3923,23 @@ describe("Pass 5 compiler & runtime invariants", () => {
           autoApprovable: false,
           executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
         },
-        "GET /accounts/{account_id}/secrets/res": {
+        "POST /accounts/{account_id}/secrets/res": {
           family: "Secrets",
           slice: "secrets",
-          methodName: "getSensitiveRes",
-          semantics: { access: "read", dataExposure: "content" },
+          methodName: "createSensitiveRes",
+          semantics: { access: "write", dataExposure: "content", responseCodecs: ["json"] },
+          actionKind: { tag: "secrets.res", label: "Create Secret Res" },
+          delivery: "await-decision",
+          risk: {
+            effect: "additive",
+            reversibility: "manual",
+            blastRadius: "item",
+            costImpact: "none",
+            permissionChange: false,
+            dataExposure: "content",
+          },
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
         },
         "POST /accounts/{account_id}/secrets/media": {
           family: "Secrets",
@@ -3952,8 +3964,46 @@ describe("Pass 5 compiler & runtime invariants", () => {
     });
     const compiled = compileWithForge(doc, policy, { forgePackageVersion: "0.4.0" });
     expect(compiled.operations["POST /accounts/{account_id}/secrets/req"]?.sensitiveFields).toContain("*");
-    expect(compiled.operations["GET /accounts/{account_id}/secrets/res"]?.sensitiveFields).toContain("*");
+    expect(compiled.operations["POST /accounts/{account_id}/secrets/res"]?.sensitiveFields).toContain("*");
     expect(compiled.operations["POST /accounts/{account_id}/secrets/media"]?.sensitiveFields).toContain("*");
+
+    // Pass 2 Finding 3: compileWithForge rejects read operations whose response/media type is sensitive even without a schema
+    for (const responseEntry of [
+      { description: "ok", "x-forge-sensitive": true, content: { "application/json": {} } },
+      { description: "ok", content: { "application/json": { "x-sensitive": true } } },
+    ]) {
+      const readDoc: RawOpenApiDocument = {
+        openapi: "3.1.0",
+        info: { title: "Schemaless Sensitive Read", version: "1.0.0" },
+        paths: {
+          "/accounts/{account_id}/secrets/raw": {
+            get: {
+              operationId: "getRawSecret",
+              "x-forge-group-name": "Secrets",
+              parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }],
+              responses: { "200": responseEntry },
+            },
+          },
+        },
+      };
+      const readPolicy = defineGatekeeperPolicy({
+        overlay: "1.0.0",
+        slices: {
+          secrets: { title: "Secrets", boundParams: ["account_id"], observerStrategy: "account-probe" },
+        },
+        operations: {
+          "GET /accounts/{account_id}/secrets/raw": {
+            family: "Secrets",
+            slice: "secrets",
+            methodName: "getRawSecret",
+            semantics: { access: "read", dataExposure: "content" },
+          },
+        },
+      });
+      expect(() => compileWithForge(readDoc, readPolicy, { forgePackageVersion: "0.4.0" })).toThrow(
+        /whole-response Forge-sensitive data/i,
+      );
+    }
   });
 
   it("rejects mismatched lifecycle.urlPattern and invalid incrementalGrant.grantPattern syntax", () => {
@@ -6283,6 +6333,7 @@ describe("Pass 5 compiler & runtime invariants", () => {
             slice: "secrets",
             methodName: "getSecret",
             semantics: { access: "read", dataExposure: "metadata" },
+            responseProjection: { omitFields: ["token"] },
           },
         },
       }),

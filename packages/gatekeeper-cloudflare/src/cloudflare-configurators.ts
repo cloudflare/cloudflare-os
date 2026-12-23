@@ -6,12 +6,19 @@ import {
   CloudflareObservabilityApi,
   deniesAccess,
 } from "./observability-api.js";
-import { CF_SLICES } from "./metadata/generated/cf-catalog.js";
 import { CloudflareUpstreamError } from "./metadata/remediation.js";
-import { createCloudflareClient, scopeTo, type AccessTokenOptions } from "./cloudflare-client.js";
+import {
+  CloudflareResponseBodyReadError,
+  createCloudflareClient,
+  orNullOnNotFound,
+  scopeTo,
+  type AccessTokenOptions,
+} from "./cloudflare-client.js";
+import { WORKER_READ_ONLY_SLICE, WORKER_SCRIPT_NAME_PATTERN } from "./resources.js";
 import type { ConfiguratorUIOption } from "@gadgets/configurator-ui";
 import type {
   CloudflareAccountConfiguratorRpc,
+  CloudflarePlatformConfiguratorRpc,
   CloudflareWorkerConfiguratorRpc,
 } from "./configurator/cloudflare-configurator-types.js";
 
@@ -38,7 +45,28 @@ function isConfirmedScriptsPermissionDenial(error: unknown): boolean {
 
 
 const OPTION_LIMIT = 100;
+
+function workerToOption(worker: {
+  readonly name?: unknown;
+  readonly updated_on?: unknown;
+  readonly created_on?: unknown;
+}): ConfiguratorUIOption | undefined {
+  if (typeof worker.name !== "string" || worker.name.length === 0) return undefined;
+  const subtitle =
+    typeof worker.updated_on === "string" && worker.updated_on.length > 0
+      ? worker.updated_on
+      : typeof worker.created_on === "string" && worker.created_on.length > 0
+        ? worker.created_on
+        : undefined;
+  return {
+    value: worker.name,
+    title: worker.name,
+    ...(subtitle ? { subtitle } : {}),
+  };
+}
 const DISCOVERY_LIMIT = 1000;
+const WORKERS_PER_PAGE = 25;
+const MAX_WORKER_PAGES = 200;
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000 - 60_000;
 /** Short wait budget for the slower lookup once either Worker source already has a match. */
 const SECONDARY_SOURCE_GRACE_MS = 1_500;
@@ -120,6 +148,7 @@ const tokenGetters = new WeakMap<
   (options?: AccessTokenOptions) => Promise<string | null>
 >();
 const workerObservabilityAccessCheckers = new WeakMap<object, () => Promise<boolean>>();
+const workerScriptAccessCheckers = new WeakMap<object, () => Promise<boolean>>();
 
 function tokenFor(target: object, options?: AccessTokenOptions): Promise<string | null> {
   const getToken = tokenGetters.get(target);
@@ -192,7 +221,7 @@ export class CloudflareWorkerConfiguratorUI
     const now = Date.now();
     const client = scopeTo(
       createCloudflareClient((opts) => requireTokenFor(this, opts), {
-        slice: CF_SLICES["worker-script"],
+        slice: WORKER_READ_ONLY_SLICE,
         boundValues: { account_id: accountId },
       }),
       { "/accounts/{account_id}": { account_id: accountId } },
@@ -273,5 +302,148 @@ export class CloudflareWorkerConfiguratorUI
       }
     }
     return matches;
+  }
+}
+
+/**
+ * RPC handler for the Cloudflare Worker script configurator UI (`worker-script`).
+ * Lists Cloudflare accounts and Workers using the bound account's OAuth token.
+ */
+@validateRpc()
+export class CloudflarePlatformConfiguratorUI
+  extends CloudflareAccountConfiguratorUI
+  implements CloudflarePlatformConfiguratorRpc
+{
+  constructor(
+    getToken: (options?: AccessTokenOptions) => Promise<string | null>,
+    hasWorkerScriptAccess: () => Promise<boolean>,
+  ) {
+    super(getToken);
+    workerScriptAccessCheckers.set(this, hasWorkerScriptAccess);
+  }
+
+  async hasWorkerScriptAccess(): Promise<boolean> {
+    const checker = workerScriptAccessCheckers.get(this);
+    return checker ? checker() : false;
+  }
+
+  async listWorkerScripts(accountId: string, query: string): Promise<ConfiguratorUIOption[]> {
+    const baseClient = createCloudflareClient(
+      (opts) => requireTokenFor(this, opts),
+      {
+        slice: WORKER_READ_ONLY_SLICE,
+        boundValues: { account_id: accountId },
+      },
+      { suppressNotFoundWarn: true },
+    );
+    const client = scopeTo(baseClient, {
+      "/accounts/{account_id}/workers/workers": { account_id: accountId },
+    });
+    const trimmed = query.trim();
+    const needle = trimmed.toLowerCase();
+    const byName = new Map<string, ConfiguratorUIOption>();
+    const seenNames = new Set<string>();
+    let exactMatch: ConfiguratorUIOption | undefined;
+    let overflowOption: ConfiguratorUIOption | undefined;
+
+    // Look up an exact Worker name directly so an exact match is never hidden behind
+    // 100+ substring matches or past MAX_WORKER_PAGES.
+    if (trimmed.length > 0 && WORKER_SCRIPT_NAME_PATTERN.test(trimmed)) {
+      const exactClient = scopeTo(baseClient, {
+        "/accounts/{account_id}/workers/workers/{worker_id}": {
+          account_id: accountId,
+          worker_id: trimmed,
+        },
+      });
+      try {
+        const exactResp = await orNullOnNotFound(() =>
+          exactClient.get("/accounts/{account_id}/workers/workers/{worker_id}"),
+        );
+        const exactOpt = exactResp?.result ? workerToOption(exactResp.result) : undefined;
+        if (exactOpt && exactOpt.value.toLowerCase() === needle) {
+          exactMatch = exactOpt;
+          byName.set(exactOpt.value, exactOpt);
+        }
+      } catch {
+        // Fall back to the paginated list scan below (which will also surface auth/upstream errors).
+      }
+    }
+
+    const finalize = (): ConfiguratorUIOption[] => {
+      const out: ConfiguratorUIOption[] = [];
+      if (exactMatch) out.push(exactMatch);
+      for (const opt of byName.values()) {
+        if (exactMatch && opt.value === exactMatch.value) continue;
+        if (out.length >= OPTION_LIMIT) break;
+        out.push(opt);
+      }
+      if (!exactMatch && overflowOption && out.length < OPTION_LIMIT && !byName.has(overflowOption.value)) {
+        out.push(overflowOption);
+      }
+      return out;
+    };
+
+    let perPage = WORKERS_PER_PAGE;
+    let page = 1;
+
+    for (let requests = 0; requests < MAX_WORKER_PAGES; requests++) {
+      let resp: ReturnType<typeof client.get<"/accounts/{account_id}/workers/workers">> extends Promise<
+        infer R
+      >
+        ? R
+        : never;
+      try {
+        resp = await client.get("/accounts/{account_id}/workers/workers", {
+          query: { page, per_page: perPage },
+        });
+      } catch (err) {
+        if (
+          err instanceof CloudflareResponseBodyReadError &&
+          err.failureKind === "body_too_large" &&
+          perPage > 1
+        ) {
+          const nextPerPage = Math.max(1, Math.floor(perPage / 2));
+          page = Math.floor(seenNames.size / nextPerPage) + 1;
+          perPage = nextPerPage;
+          continue;
+        }
+        if (exactMatch) return finalize();
+        throw err;
+      }
+      const raw = resp.data;
+      const list = Array.isArray(raw?.result) ? raw.result : [];
+      if (list.length === 0) break;
+      for (const worker of list) {
+        const opt = workerToOption(worker);
+        if (!opt) continue;
+        seenNames.add(opt.value);
+        if (byName.has(opt.value)) continue;
+        if (needle && !opt.value.toLowerCase().includes(needle)) continue;
+        const isExact = needle.length > 0 && opt.value.toLowerCase() === needle;
+        if (isExact) {
+          exactMatch = opt;
+          byName.set(opt.value, opt);
+          if (byName.size >= OPTION_LIMIT) return finalize();
+          continue;
+        }
+        // Reserve one slot for an exact match on a later page while searching with a non-empty query.
+        const maxNonExact = needle.length > 0 && !exactMatch ? OPTION_LIMIT - 1 : OPTION_LIMIT;
+        if (byName.size < maxNonExact) {
+          byName.set(opt.value, opt);
+          if ((!needle || exactMatch) && byName.size >= OPTION_LIMIT) return finalize();
+        } else if (!overflowOption) {
+          overflowOption = opt;
+        }
+      }
+      const info = raw?.result_info;
+      const totalPages = typeof info?.total_pages === "number" ? info.total_pages : undefined;
+      const totalCount = typeof info?.total_count === "number" ? info.total_count : undefined;
+      if (totalPages !== undefined && page >= totalPages) break;
+      if (totalCount !== undefined && seenNames.size >= totalCount) break;
+      // Without authoritative total_pages or total_count metadata, continue until
+      // an empty page or MAX_WORKER_PAGES instead of stopping on a short page.
+      page++;
+    }
+    return finalize();
   }
 }

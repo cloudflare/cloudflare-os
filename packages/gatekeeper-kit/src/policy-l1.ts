@@ -14,6 +14,7 @@ import type {
   GatekeeperConfinementSpec,
   GatekeeperExecutionOutcomeSpec,
   GatekeeperResponseFieldType,
+  GatekeeperResponseProjectionSpec,
   GatekeeperResponseResultShape,
   GatekeeperResponseShapeSpec,
 } from "./policy";
@@ -34,6 +35,7 @@ export interface CompiledOperationRouteMatcher extends RoutePathMatcher {
   readonly confinement?: GatekeeperConfinementSpec;
   readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
   readonly responseShape?: GatekeeperResponseShapeSpec;
+  readonly responseProjection?: GatekeeperResponseProjectionSpec;
   readonly requiredOAuthScopes?: readonly string[];
   readonly isPlatform?: true;
 }
@@ -150,22 +152,24 @@ export function buildOperationRouteMatchers(
       ...(op.confinement ? { confinement: op.confinement } : {}),
       ...(op.executionOutcome ? { executionOutcome: op.executionOutcome } : {}),
       ...(op.responseShape ? { responseShape: op.responseShape } : {}),
+      ...(op.responseProjection ? { responseProjection: op.responseProjection } : {}),
       ...(op.requiredOAuthScopes ? { requiredOAuthScopes: op.requiredOAuthScopes } : {}),
     });
   }
 
   for (const op of Object.values(catalog.platformOperations ?? {})) {
     const { segments, literalCount } = splitTemplateSegments(op.path);
-    matchers.push({
-      key: op.key,
-      httpMethod: op.httpMethod.toUpperCase(),
-      path: op.path,
-      segments,
-      literalCount,
-      access: "read",
-      ...(op.responseShape ? { responseShape: op.responseShape } : {}),
-      isPlatform: true,
-    });
+      matchers.push({
+        key: op.key,
+        httpMethod: op.httpMethod.toUpperCase(),
+        path: op.path,
+        segments,
+        literalCount,
+        access: "read",
+        ...(op.responseShape ? { responseShape: op.responseShape } : {}),
+        ...(op.responseProjection ? { responseProjection: op.responseProjection } : {}),
+        isPlatform: true,
+      });
   }
 
   return matchers.toSorted(
@@ -358,4 +362,93 @@ export function validateCompiledResponseResult(
   }
 
   return { ok: true };
+}
+
+/** Parsed segment of a `GatekeeperResponseProjectionSpec.omitFields` path. */
+export type ResponseProjectionSegment =
+  | { readonly kind: "prop"; readonly name: string }
+  | { readonly kind: "array" }
+  | { readonly kind: "wildcard" };
+
+const PROTOTYPE_SEGMENT_NAMES = new Set(["__proto__", "constructor", "prototype"]);
+
+/** Parses a dot-separated response projection path (`[]`, `*`, and backslash escapes), failing closed on malformed or prototype keys. */
+export function parseResponseProjectionPath(fieldPath: string): readonly ResponseProjectionSegment[] {
+  const fail = (reason: string): never => { throw new Error(`Invalid response projection path "${fieldPath}": ${reason}.`); };
+  if (fieldPath.trim().length === 0 || fieldPath.trim() !== fieldPath) fail("path must be non-empty and trimmed");
+  const segments: ResponseProjectionSegment[] = [];
+  for (let i = 0; i < fieldPath.length; ) {
+    let prop = "", hasEscaped = false, sawWildcard = false, arrayDepth = 0;
+    while (i < fieldPath.length) {
+      const ch = fieldPath[i]!;
+      if (ch === ".") { if (i === fieldPath.length - 1) fail("trailing dot"); i += 1; break; }
+      if (ch === "\\") {
+        if (arrayDepth > 0 || sawWildcard) fail("unexpected escape after wildcard or array suffix");
+        if (i + 1 >= fieldPath.length) fail("trailing backslash");
+        prop += fieldPath[i + 1]!; hasEscaped = true; i += 2; continue;
+      }
+      if (ch === "[") { if (fieldPath[i + 1] !== "]") fail("malformed array bracket"); arrayDepth += 1; i += 2; continue; }
+      if (ch === "]") fail("unmatched closing bracket");
+      if (arrayDepth > 0) fail('unexpected character after "[]"');
+      if (ch === "*") {
+        if (prop.length > 0 || hasEscaped || sawWildcard) fail('wildcard "*" must occupy its own segment');
+        sawWildcard = true; i += 1; continue;
+      }
+      if (sawWildcard) fail('wildcard "*" must occupy its own segment');
+      if (/\s/.test(ch)) fail("whitespace is not allowed in path segments");
+      prop += ch; i += 1;
+    }
+    if (sawWildcard) segments.push({ kind: "wildcard" });
+    else if (prop.length > 0) {
+      if (PROTOTYPE_SEGMENT_NAMES.has(prop)) fail(`forbidden prototype segment "${prop}"`);
+      segments.push({ kind: "prop", name: prop });
+    } else if (arrayDepth === 0) fail("empty path segment");
+    for (let d = 0; d < arrayDepth; d += 1) segments.push({ kind: "array" });
+  }
+  if (segments.length === 0) fail("empty path");
+  return segments;
+}
+
+function omitProjectionPath(current: unknown, segments: readonly ResponseProjectionSegment[], index: number): unknown {
+  if (current === null || current === undefined || index >= segments.length) return current;
+  const seg = segments[index]!;
+  const isLast = index === segments.length - 1;
+  if (seg.kind === "array") {
+    if (!Array.isArray(current)) return current;
+    if (isLast) return [];
+    let changed = false;
+    const next = current.map((item) => {
+      const updated = omitProjectionPath(item, segments, index + 1);
+      if (updated !== item) changed = true;
+      return updated;
+    });
+    return changed ? next : current;
+  }
+  if (typeof current !== "object" || Array.isArray(current)) return current;
+  const record = current as Record<string, unknown>;
+  if (seg.kind === "wildcard") {
+    if (isLast) return {};
+    let changed = false;
+    const copy: Record<string, unknown> = { ...record };
+    for (const key of Object.keys(record)) {
+      const updated = omitProjectionPath(record[key], segments, index + 1);
+      if (updated !== record[key]) { changed = true; copy[key] = updated; }
+    }
+    return changed ? copy : current;
+  }
+  if (!Object.hasOwn(record, seg.name)) return current;
+  if (isLast) { const copy = { ...record }; delete copy[seg.name]; return copy; }
+  const updated = omitProjectionPath(record[seg.name], segments, index + 1);
+  return updated === record[seg.name] ? current : { ...record, [seg.name]: updated };
+}
+
+/** Deterministically strips every field path in `omitFields` using copy-on-write cloning. */
+export function applyResponseProjection<T>(value: T, omitFields: readonly string[] | undefined): T {
+  if (!omitFields || omitFields.length === 0) return value;
+  let current: unknown = value;
+  for (const fieldPath of omitFields) {
+    const segments = parseResponseProjectionPath(fieldPath);
+    if (segments.length > 0) current = omitProjectionPath(current, segments, 0);
+  }
+  return current as T;
 }

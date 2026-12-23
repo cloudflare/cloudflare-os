@@ -89,7 +89,7 @@ function mockWorkerContentProbe(
       if (url.endsWith(`/workers/workers/${workerId}`)) {
         return cfOkJson({ id: workerId, name: scriptName });
       }
-      if (url.endsWith(`/workers/workers/${workerId}/versions/latest`)) {
+      if (url.endsWith(`/workers/workers/${workerId}/versions/latest?include=modules`)) {
         return versionResp();
       }
       return new Response("Unexpected", { status: 500 });
@@ -244,10 +244,10 @@ describe("platform-api helpers", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("verifies content-read permission for worker-content subresources via immutable Worker ID check + latest version detail without fetching modules", async () => {
+  it("verifies content-read permission for worker-content subresources via immutable Worker ID check + latest version modules probe", async () => {
     const expectedUrls = [
       `https://api.cloudflare.com/client/v4/accounts/${TEST_ACCT}/workers/workers/${TEST_WORKER_ID}`,
-      `https://api.cloudflare.com/client/v4/accounts/${TEST_ACCT}/workers/workers/${TEST_WORKER_ID}/versions/latest`,
+      `https://api.cloudflare.com/client/v4/accounts/${TEST_ACCT}/workers/workers/${TEST_WORKER_ID}/versions/latest?include=modules`,
     ];
 
     // 0. Metadata-only or omitted OAuth scopes fail closed for worker-content without calling upstream
@@ -261,11 +261,25 @@ describe("platform-api helpers", () => {
     ).toBe(false);
     expect(fetchMockNoScope).not.toHaveBeenCalled();
 
-    // 1. Upstream 403 on latest version detail -> deny even with a content-capable OAuth scope
+    // 1. Upstream 403 on latest version with include=modules -> deny even if metadata-only (without include=modules) returns 200
     const seenUrls1: string[] = [];
-    mockWorkerContentProbe(
-      () => Response.json({ success: false, errors: [{ code: 10000, message: "Forbidden" }] }, { status: 403 }),
-      { seenUrls: seenUrls1 },
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        seenUrls1.push(url);
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+          return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+        }
+        const parsed = new URL(url);
+        if (parsed.pathname.endsWith(`/workers/workers/${TEST_WORKER_ID}/versions/latest`)) {
+          if (parsed.searchParams.get("include") === "modules") {
+            return Response.json({ success: false, errors: [{ code: 10023, message: "Forbidden" }] }, { status: 403 });
+          }
+          return cfOkJson({ id: "00000001-0001-4000-8000-000000000001" });
+        }
+        return new Response("Unexpected", { status: 500 });
+      }),
     );
     expect(
       await probeCloudflareSubresourceAccess("tok", TEST_CONTENT_SUB, {
@@ -274,10 +288,11 @@ describe("platform-api helpers", () => {
     ).toBe(false);
     expect(seenUrls1).toEqual(expectedUrls);
 
-    // 2. Content-read grant: immutable latest version detail without modules allows assets-only versions
+    // 2. Content-read grant: immutable latest version modules probe accepts large (>1 MiB) module payloads
     const seenUrls2: string[] = [];
+    const largeModule = "a".repeat(1_200_000);
     mockWorkerContentProbe(
-      () => cfOkJson({ id: "00000001-0001-4000-8000-000000000001" }),
+      () => cfOkJson({ id: "00000001-0001-4000-8000-000000000001", modules: [{ name: "index.js", content_base64: largeModule }] }),
       { seenUrls: seenUrls2 },
     );
     expect(
@@ -286,7 +301,7 @@ describe("platform-api helpers", () => {
       }),
     ).toBe(true);
     expect(seenUrls2).toEqual(expectedUrls);
-    expect(seenUrls2.some((u) => u.includes("/workers/scripts/") || u.includes("include=modules"))).toBe(false);
+    expect(seenUrls2.some((u) => u.includes("/workers/scripts/"))).toBe(false);
 
     // 3. 0-version Worker: Worker lookup succeeds, latest version returns 404/10007 -> deny
     mockWorkerContentProbe(
@@ -1161,10 +1176,10 @@ describe("platform-api helpers", () => {
           if (req.url.endsWith(`/workers/workers/${workerId}`)) {
             return cfOkJson({ id: workerId, name: "billing-worker" });
           }
-          if (req.url.endsWith(`/workers/workers/${workerId}/versions/latest`)) {
+          if (req.url.endsWith(`/workers/workers/${workerId}/versions/latest?include=modules`)) {
             // Simulate concurrent refresh rotating token while Step 2 is in flight.
             activeToken = "tok-narrow";
-            return cfOkJson({ id: "ver-1" });
+            return cfOkJson({ id: "ver-1", modules: [] });
           }
         }
         if (auth === "Bearer tok-narrow") {
@@ -1194,7 +1209,7 @@ describe("platform-api helpers", () => {
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const req = input instanceof Request ? input : new Request(input, init);
         const auth = req.headers.get("authorization") ?? "";
-        const isStep2 = req.url.endsWith(`/workers/workers/${workerId}/versions/latest`);
+        const isStep2 = req.url.endsWith(`/workers/workers/${workerId}/versions/latest?include=modules`);
         stepLog.push({ auth, step: isStep2 ? "step2" : "step1" });
         if (!isStep2) {
           return cfOkJson({ id: workerId, name: "billing-worker" });
@@ -1205,7 +1220,7 @@ describe("platform-api helpers", () => {
             { status: 401 },
           );
         }
-        return cfOkJson({ id: "ver-1" });
+        return cfOkJson({ id: "ver-1", modules: [] });
       }),
     );
 
@@ -1295,7 +1310,7 @@ describe("platform-api helpers", () => {
           if (url.endsWith(`/workers/workers/${workerId}`)) {
             return cfOkJson({ id: workerId, name: "billing-worker" });
           }
-          if (url.endsWith(`/workers/workers/${workerId}/versions/latest`)) {
+          if (url.endsWith(`/workers/workers/${workerId}/versions/latest?include=modules`)) {
             return Response.json(
               { success: false, errors: [{ code: routingCode, message: "No route for the URI" }] },
               { status: 404 },
@@ -1319,7 +1334,7 @@ describe("platform-api helpers", () => {
         if (url.endsWith(`/workers/workers/${workerId}`)) {
           return cfOkJson({ id: workerId, name: "billing-worker" });
         }
-        if (url.endsWith(`/workers/workers/${workerId}/versions/latest`)) {
+        if (url.endsWith(`/workers/workers/${workerId}/versions/latest?include=modules`)) {
           return Response.json(
             { success: false, errors: [{ code: 10007, message: "Script not found" }] },
             { status: 404 },
@@ -1388,7 +1403,7 @@ describe("platform-api helpers", () => {
         if (url.endsWith(`/workers/workers/${workerId}`)) {
           return cfOkJson({ id: workerId, name: "edge" });
         }
-        if (url.endsWith(`/workers/workers/${workerId}/versions/latest`)) {
+        if (url.endsWith(`/workers/workers/${workerId}/versions/latest?include=modules`)) {
           return new Response("<html>challenge</html>", {
             status: 403,
             headers: { "content-type": "text/html", "cf-mitigated": "challenge" },
@@ -2051,11 +2066,11 @@ describe("platform-api helpers", () => {
         if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
           return cfOkJson({ id: TEST_WORKER_ID, name: "edge" });
         }
-        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}/versions/latest`)) {
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}/versions/latest?include=modules`)) {
           // Simulate concurrent refresh that narrows scopes to metadata-only while Step 2 is in flight.
           activeTok = "tok-meta-only";
           activeScopes = ["workers-scripts.metadata_read"];
-          return cfOkJson({ id: "00000001-0001-4000-8000-000000000001" });
+          return cfOkJson({ id: "00000001-0001-4000-8000-000000000001", modules: [] });
         }
         return new Response("Unexpected", { status: 500 });
       }),
@@ -2067,5 +2082,378 @@ describe("platform-api helpers", () => {
         getGrantedScopes: () => activeScopes,
       }),
     ).toBe(false);
+  });
+
+  it("rejects malformed module entries in parseVersionModulesContent", () => {
+    expect(() =>
+      parseVersionModulesContent({
+        scriptName: "W",
+        versionId: "v1",
+        modules: [{ name: "index.js" } as unknown as { name: string; content_base64: string }],
+      }),
+    ).toThrow(/malformed/i);
+  });
+
+  it("verifies durable worker-version and direct legacy-version subresource probes and rejects name-swap races", async () => {
+    const versionId = "00000001-0001-4000-8000-000000000001";
+    const versionSub = `account/${TEST_ACCT}/worker-version/${TEST_WORKER_ID}`;
+    const legacyVersionSub = `account/${TEST_ACCT}/worker/${TEST_WORKER_ID}/legacy-version/${versionId}`;
+
+    // Modern 3-fragment version-UUID subresource IDs and malformed legacy-version IDs are rejected before contacting Cloudflare.
+    const rejectFetch = vi.fn();
+    vi.stubGlobal("fetch", rejectFetch);
+    expect(
+      await probeCloudflareSubresourceAccess("tok", `account/${TEST_ACCT}/worker/${TEST_WORKER_ID}/version/${versionId}`),
+    ).toBe(false);
+    expect(
+      await probeCloudflareSubresourceAccess("tok", `account/${TEST_ACCT}/worker/${TEST_WORKER_ID}/legacy-version/not-a-uuid`),
+    ).toBe(false);
+    expect(rejectFetch).not.toHaveBeenCalled();
+
+    // 1. Modern worker-version probe checks GET /workers/workers/{worker_id}/versions/latest without include=modules.
+    const seenModernUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        seenModernUrls.push(url);
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+          return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+        }
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}/versions/latest`)) {
+          return cfOkJson({ id: versionId, number: 1 });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", versionSub)).toBe(true);
+    expect(seenModernUrls.some((u) => u.includes("include=modules"))).toBe(false);
+
+    // 2. Modern worker-version probe returns false when modern version GET returns 403.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+          return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+        }
+        return Response.json(
+          { success: false, errors: [{ code: 10023, message: "Forbidden" }], messages: [] },
+          { status: 403 },
+        );
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", versionSub)).toBe(false);
+
+    // 3. Legacy version probe checks the observed version UUID directly and re-checks immutable Worker identity + name after legacy read.
+    let workerGets = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const parsed = new URL(url);
+        if (parsed.pathname.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+          return cfOkJson({
+            id: TEST_WORKER_ID,
+            name: ++workerGets === 1 ? "billing-worker" : "renamed-worker",
+          });
+        }
+        if (parsed.pathname.endsWith(`/workers/scripts/billing-worker/versions/${versionId}`)) {
+          return cfOkJson({ id: versionId, number: 1 });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", legacyVersionSub)).toBe(false);
+
+    // 4. Legacy version probe succeeds directly without calling listVersions (so schema-valid items omitting `id` cannot cause false denials - Pass 10 Finding 1).
+    const directLegacyUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        directLegacyUrls.push(url);
+        const parsed = new URL(url);
+        if (parsed.pathname.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+          return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+        }
+        if (parsed.pathname.endsWith(`/workers/scripts/billing-worker/versions/${versionId}`)) {
+          return cfOkJson({ id: versionId, number: 1 });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", legacyVersionSub)).toBe(true);
+    expect(directLegacyUrls.some((u) => u.includes(`/workers/scripts/billing-worker/versions?`))).toBe(false);
+
+    // 4b. Expired historical legacy version (explicit 404) falls back to a live version UUID from listVersions (Pass 7 Finding 1).
+    const liveVersionId = "00000002-0002-4000-8000-000000000002";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const parsed = new URL(url);
+        if (parsed.pathname.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+          return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+        }
+        if (parsed.pathname.endsWith(`/workers/scripts/billing-worker/versions/${versionId}`)) {
+          return Response.json(
+            { success: false, errors: [{ code: 100146, message: "Version not found" }], messages: [] },
+            { status: 404 },
+          );
+        }
+        if (parsed.pathname.endsWith(`/workers/scripts/billing-worker/versions`)) {
+          return cfOkJson({ items: [{ number: 3 }, { id: liveVersionId, number: 2 }] });
+        }
+        if (parsed.pathname.endsWith(`/workers/scripts/billing-worker/versions/${liveVersionId}`)) {
+          return cfOkJson({ id: liveVersionId, number: 2 });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", legacyVersionSub)).toBe(true);
+
+    // 4c. 403 on observed legacy version denies directly without falling back to listVersions.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const parsed = new URL(url);
+        if (parsed.pathname.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+          return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+        }
+        if (parsed.pathname.endsWith(`/workers/scripts/billing-worker/versions/${versionId}`)) {
+          return Response.json(
+            { success: false, errors: [{ code: 10023, message: "Forbidden" }], messages: [] },
+            { status: 403 },
+          );
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", legacyVersionSub)).toBe(false);
+
+    // 4d. Indeterminate 404 (unrecognized Cloudflare code) propagates instead of falling back to listVersions (Pass 12 Finding 1).
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const parsed = new URL(url);
+        if (parsed.pathname.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+          return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+        }
+        if (parsed.pathname.endsWith(`/workers/scripts/billing-worker/versions/${versionId}`)) {
+          return Response.json(
+            { success: false, errors: [{ code: 99999, message: "Unrecognized not found" }], messages: [] },
+            { status: 404 },
+          );
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+    await expect(probeCloudflareSubresourceAccess("tok", legacyVersionSub)).rejects.toThrow(
+      /Indeterminate Cloudflare observer probe error/,
+    );
+
+    // 5. worker-content and worker-legacy-content probes verify version/raw content + scope check.
+    const legacyContentSub = `account/${TEST_ACCT}/worker-legacy-content/${TEST_WORKER_ID}`;
+    const seenUrls: string[] = [];
+    const jsResp = () =>
+      new Response('addEventListener("fetch", () => {});', {
+        status: 200,
+        headers: { "content-type": "application/javascript" },
+      });
+    const stubProbe = (handler: (url: string) => Response) =>
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => handler(input instanceof Request ? input.url : String(input))),
+      );
+    stubProbe((url) => {
+      seenUrls.push(url);
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+        return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+      }
+      if (parsed.pathname.endsWith(`/workers/workers/${TEST_WORKER_ID}/versions/latest`)) {
+        if (parsed.searchParams.get("include") === "modules") return cfOkJson({ id: versionId, number: 1, modules: [] });
+        return cfOkJson({ id: versionId, number: 1 });
+      }
+      if (parsed.pathname.endsWith(`/workers/scripts/billing-worker`)) return jsResp();
+      throw new Error(`Unexpected URL ${url}`);
+    });
+    const contentOpts = { grantedScopes: ["workers-scripts.content_read"] };
+    expect(await probeCloudflareSubresourceAccess("tok", TEST_CONTENT_SUB, contentOpts)).toBe(true);
+    expect(seenUrls.some((u) => u.endsWith(`/versions/latest?include=modules`))).toBe(true);
+    expect(await probeCloudflareSubresourceAccess("tok", legacyContentSub, contentOpts)).toBe(true);
+    expect(await probeCloudflareSubresourceAccess("tok", TEST_CONTENT_SUB, { grantedScopes: ["workers-scripts.metadata_read"] })).toBe(false);
+
+    // 5b. worker-content denies when include=modules returns 403 even if metadata-only succeeds (Pass 2 Finding 1)
+    stubProbe((url) => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+        return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+      }
+      if (parsed.pathname.endsWith(`/workers/workers/${TEST_WORKER_ID}/versions/latest`)) {
+        if (parsed.searchParams.get("include") === "modules") {
+          return Response.json({ success: false, errors: [{ code: 10023, message: "Forbidden" }] }, { status: 403 });
+        }
+        return cfOkJson({ id: versionId, number: 1 });
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    });
+    expect(await probeCloudflareSubresourceAccess("tok", versionSub, contentOpts)).toBe(true);
+    expect(await probeCloudflareSubresourceAccess("tok", TEST_CONTENT_SUB, contentOpts)).toBe(false);
+
+    // 5c. Metadata-only 200 payload (missing `modules` array) denies worker-content and legacy version-content (Pass 3 Finding 1)
+    const legacyVersionContentSub = `account/${TEST_ACCT}/worker-content/${TEST_WORKER_ID}/legacy-version/${versionId}`;
+    stubProbe((url) => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+        return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+      }
+      if (parsed.pathname.endsWith(`/workers/scripts/billing-worker/versions`)) {
+        return cfOkJson({ items: [{ id: versionId, number: 1 }] });
+      }
+      if (url.includes(`/versions/`)) {
+        return cfOkJson({ id: versionId, number: 1, main_module: "index.js" });
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    });
+    expect(await probeCloudflareSubresourceAccess("tok", TEST_CONTENT_SUB, contentOpts)).toBe(false);
+    expect(await probeCloudflareSubresourceAccess("tok", legacyVersionContentSub, contentOpts)).toBe(false);
+    // Metadata-only subresources still succeed on the same metadata-only response.
+    expect(await probeCloudflareSubresourceAccess("tok", versionSub, contentOpts)).toBe(true);
+    expect(await probeCloudflareSubresourceAccess("tok", legacyVersionSub, contentOpts)).toBe(true);
+
+    // 5d. Assets-only (`modules: []`, no `main_module`) succeeds, while empty `modules: []` with `main_module` set fails as indeterminate.
+    stubProbe((url) => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+        return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+      }
+      if (parsed.pathname.endsWith(`/workers/scripts/billing-worker/versions`)) {
+        return cfOkJson({ items: [{ id: versionId, number: 1 }] });
+      }
+      if (url.includes(`/versions/`)) {
+        return cfOkJson({ id: versionId, number: 1, modules: [] });
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    });
+    expect(await probeCloudflareSubresourceAccess("tok", TEST_CONTENT_SUB, contentOpts)).toBe(true);
+    expect(await probeCloudflareSubresourceAccess("tok", legacyVersionContentSub, contentOpts)).toBe(true);
+    expect(
+      await probeCloudflareSubresourceAccess("tok", legacyVersionContentSub, {
+        grantedScopes: ["workers-scripts.metadata_read"],
+      }),
+    ).toBe(false);
+
+    stubProbe((url) => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+        return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+      }
+      if (parsed.pathname.endsWith(`/workers/scripts/billing-worker/versions`)) {
+        return cfOkJson({ items: [{ id: versionId, number: 1 }] });
+      }
+      if (url.includes(`/versions/`)) {
+        return cfOkJson({ id: versionId, number: 1, main_module: "index.js", modules: [] });
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    });
+    await expect(probeCloudflareSubresourceAccess("tok", TEST_CONTENT_SUB, contentOpts)).rejects.toThrow(/Indeterminate/i);
+    await expect(probeCloudflareSubresourceAccess("tok", legacyVersionContentSub, contentOpts)).rejects.toThrow(/Indeterminate/i);
+
+    // 5e. Malformed base64 or oversized module bundles fail as indeterminate (Pass 4 Finding 1)
+    stubProbe((url) => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+        return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+      }
+      if (parsed.pathname.endsWith(`/workers/scripts/billing-worker/versions`)) {
+        return cfOkJson({ items: [{ id: versionId, number: 1 }] });
+      }
+      if (url.includes(`/versions/`)) {
+        return cfOkJson({
+          id: versionId,
+          number: 1,
+          main_module: "index.js",
+          modules: [{ name: "index.js", content_type: "application/javascript+module", content_base64: "!!!not-valid-base64!!!" }],
+        });
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    });
+    await expect(probeCloudflareSubresourceAccess("tok", TEST_CONTENT_SUB, contentOpts)).rejects.toThrow(/Indeterminate/i);
+    await expect(probeCloudflareSubresourceAccess("tok", legacyVersionContentSub, contentOpts)).rejects.toThrow(/Indeterminate/i);
+
+    // 6. Legacy content probe rejects 403 and name-swap races.
+    stubProbe((url) =>
+      url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)
+        ? cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" })
+        : Response.json(
+            { success: false, errors: [{ code: 10023, message: "Forbidden" }], messages: [] },
+            { status: 403 },
+          ),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", legacyContentSub, contentOpts)).toBe(false);
+
+    let legacyGets = 0;
+    stubProbe((url) => {
+      if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+        return cfOkJson({
+          id: TEST_WORKER_ID,
+          name: ++legacyGets === 1 ? "billing-worker" : "renamed-worker",
+        });
+      }
+      if (url.endsWith(`/workers/scripts/billing-worker`)) return jsResp();
+      throw new Error(`Unexpected URL ${url}`);
+    });
+    expect(await probeCloudflareSubresourceAccess("tok", legacyContentSub, contentOpts)).toBe(false);
+
+    // 7. Indeterminate raw script probe response fails closed with error.
+    stubProbe((url) =>
+      url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)
+        ? cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" })
+        : new Response("not-multipart", { status: 200, headers: { "content-type": "text/html" } }),
+    );
+    await expect(
+      probeCloudflareSubresourceAccess("tok", legacyContentSub, contentOpts),
+    ).rejects.toThrow(/Indeterminate Cloudflare observer probe error/);
+
+    // 8. Plain upstream 403 (observerIndeterminate: true) throws instead of returning false (Finding #2).
+    stubProbe(() => new Response("Forbidden by proxy", { status: 403 }));
+    await expect(probeCloudflareSubresourceAccess("tok", versionSub)).rejects.toThrow(
+      /Indeterminate Cloudflare observer probe error/,
+    );
+
+    // 9. Legacy version reply omitting optional `id` succeeds when pinned identity holds, while mismatched `id` returns false (Finding #5).
+    stubProbe((url) => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+        return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+      }
+      if (parsed.pathname.endsWith(`/workers/scripts/billing-worker/versions`)) {
+        return cfOkJson({ items: [{ id: versionId, number: 1 }] });
+      }
+      if (parsed.pathname.endsWith(`/workers/scripts/billing-worker/versions/${versionId}`)) {
+        return cfOkJson({ number: 1, resources: {} });
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    });
+    expect(await probeCloudflareSubresourceAccess("tok", legacyVersionSub)).toBe(true);
+
+    stubProbe((url) => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+        return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+      }
+      if (parsed.pathname.endsWith(`/workers/scripts/billing-worker/versions`)) {
+        return cfOkJson({ items: [{ id: versionId, number: 1 }] });
+      }
+      if (parsed.pathname.endsWith(`/workers/scripts/billing-worker/versions/${versionId}`)) {
+        return cfOkJson({ id: "00000002-0002-4000-8000-000000000002", number: 2 });
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    });
+    expect(await probeCloudflareSubresourceAccess("tok", legacyVersionSub)).toBe(false);
   });
 });

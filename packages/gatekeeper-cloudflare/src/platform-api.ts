@@ -11,11 +11,11 @@
  * so raw upstream messages are never leaked to agents or logs.
  */
 import { ActionApplyError, type ActionOutcomeUnknownError } from "@gadgets/gatekeeper-kit/actions";
-import { GLOBAL_SUBRESOURCE_ID, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 import type {
   GatekeeperExecutionOutcomeSpec,
   SliceMetadataSpec,
 } from "@gadgets/gatekeeper-kit/policy";
+import { applyResponseProjection } from "@gadgets/gatekeeper-kit/policy-l1";
 import {
   base64ToUint8Array,
   classifyPreDispatchToActionError,
@@ -38,7 +38,6 @@ import {
   classifyCloudflareTransportFailure,
   isConfirmedNotFound,
   MAX_VERSION_MODULES_RESPONSE_BYTES,
-  createCloudflareClient,
   isConfirmedPermissionRefusal,
   isStructuredCloudflareErrorEnvelope,
   readCloudflareErrorBodyJson,
@@ -52,57 +51,30 @@ import {
   validateCloudflareJsonEnvelope,
   type AccessTokenOptions,
 } from "./cloudflare-client.js";
-import { CF_OPERATIONS, CF_SLICES } from "./metadata/generated/cf-catalog.js";
+import { CF_OPERATIONS } from "./metadata/generated/cf-catalog.js";
+import { WORKER_READ_ONLY_SLICE } from "./resources.js";
 import {
   CLOUDFLARE_ROUTING_FAILURE_CODES,
   CloudflareUpstreamError,
   classifyCloudflareUpstreamError,
+  matchCloudflareOperationRoute,
   sanitizeCloudflareApiPathForError,
 } from "./metadata/remediation.js";
 import { VENDOR_ID } from "./vendor.js";
+export {
+  CloudflareGrantChangedError,
+  hasWorkerContentReadOAuthScope,
+  parseCloudflareProbeTarget,
+  probeCloudflareSubresourceAccess,
+  type ParsedCloudflareProbeTarget,
+  type ProbeCloudflareSubresourceAccessOptions,
+} from "./observer-probe.js";
 
-/** Decoded module entry returned by Worker script download parsers. */
-export interface WorkerScriptContentModule {
-  /** Module filename or form part name (for example, `"index.js"` or `"helper.mjs"`). */
-  filename: string;
-  /** Normalized media type for this module (for example, `"application/javascript+module"`). */
-  contentType: string;
-  /** Byte length of this module. */
-  sizeBytes: number;
-  /** UTF-8 source text; omitted when `isBinary` is `true` or when `contentOmitted` is `true`. */
-  content?: string;
-  /** True when the module is binary (for example, WebAssembly) and `content` is omitted. */
-  isBinary: boolean;
-  /** True when a text module's `content` was omitted because inline source output exceeded the inspection cap. */
-  contentOmitted?: boolean;
-}
-
-/** Decoded Worker script source content returned by download parsers. */
-export interface WorkerScriptContent {
-  /** Worker script name. */
-  scriptName: string;
-  /** Immutable version identifier for live reads, or staged version handle for pending uploads, when available. */
-  versionId?: string;
-  /** Entrypoint module filename when reported by version metadata. */
-  mainModule?: string;
-  /**
-   * Decoded source representation: `"multipart"` for multi-module bundles (including JSON
-   * version-module payloads), `"javascript"` for single-file script downloads, or `"empty"` when
-   * the response contains no source modules (which does not imply the Worker has no versions
-   * or is undeployed).
-   */
-  format: "multipart" | "javascript" | "empty";
-  /**
-   * Normalized top-level response media type without parameters (for example,
-   * `"multipart/form-data"`, `"application/json"`, or `"application/javascript"`); omitted when
-   * `format` is `"empty"`.
-   */
-  contentType?: string;
-  /** Total downloaded payload size in bytes. */
-  totalBytes: number;
-  /** Individual modules or single-file script entry extracted from the download. */
-  modules: WorkerScriptContentModule[];
-}
+import type {
+  WorkerScriptContent,
+  WorkerScriptContentModule,
+} from "./worker-script-types.js";
+export type { WorkerScriptContent, WorkerScriptContentModule };
 
 export { base64ToUint8Array, uint8ArrayToBase64 };
 export {
@@ -150,9 +122,6 @@ export const DEFAULT_NON_IDEMPOTENT_OUTCOME_SPEC =
   CF_OPERATIONS["POST /accounts/{account_id}/workers/scripts/{script_name}/versions"]
     .executionOutcome!;
 const DEFAULT_SCRIPT_FETCH_TIMEOUT_MS = DOWNLOAD_BLOB_SPEC.timeoutMs;
-const CANONICAL_ACCOUNT_ID_PATTERN = /^[a-f\d]{32}$/;
-const WORKER_VERSION_PATH =
-  "/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}";
 
 const logger = obsContext.createLogger({
   component: "gatekeeper.cloudflare.platform",
@@ -831,7 +800,12 @@ export async function cfApiFetch<T = unknown>(
   if (validated.kind === "no-body") {
     return null;
   }
-  const result = validated.parsed["result"];
+  const matchedRoute = matchCloudflareOperationRoute(method, path);
+  const projected = applyResponseProjection(
+    validated.parsed,
+    matchedRoute?.responseProjection?.omitFields,
+  );
+  const result = projected["result"];
   if (
     method.toUpperCase() === "POST" &&
     WORKER_SCRIPT_VERSIONS_UPLOAD_PATH_RE.test(path) &&
@@ -967,7 +941,7 @@ function throwUnexpectedScriptContentType(
     method: "GET",
     safePath: SCRIPT_DOWNLOAD_PATH,
     body: explicitEnvelopeFailure ? parsedBody : undefined,
-    slice: CF_SLICES["worker-script"],
+    slice: WORKER_READ_ONLY_SLICE,
     explicitEnvelopeFailure,
     logger,
     logMessage: "Cloudflare Worker script download returned unexpected content type",
@@ -998,7 +972,7 @@ export async function parseWorkerScriptContent(
       status,
       method: "GET",
       safePath: SCRIPT_DOWNLOAD_PATH,
-      slice: CF_SLICES["worker-script"],
+      slice: WORKER_READ_ONLY_SLICE,
       explicitEnvelopeFailure: false,
       logger,
       logMessage: "Cloudflare Worker script download returned unexpected status",
@@ -1454,11 +1428,7 @@ export function parseVersionModulesContent(params: {
   scriptName: string;
   versionId: string;
   mainModule?: string;
-  modules?: ReadonlyArray<{
-    name: string;
-    content_type?: string;
-    content_base64: string;
-  }>;
+  modules?: readonly unknown[];
 }): WorkerScriptContent {
   const mainModule =
     typeof params.mainModule === "string" && params.mainModule.trim().length > 0
@@ -1480,24 +1450,35 @@ export function parseVersionModulesContent(params: {
       modules: [],
     };
   }
-  for (const mod of rawModules) {
+  const validatedModules: Array<{
+    name: string;
+    content_type?: string;
+    content_base64: string;
+  }> = [];
+  for (const entry of rawModules) {
+    const mod = entry as Record<string, unknown> | null | undefined;
     if (
       !mod ||
       typeof mod !== "object" ||
-      typeof mod.name !== "string" ||
-      mod.name.length === 0 ||
-      typeof mod.content_base64 !== "string" ||
-      (mod.content_type !== undefined && typeof mod.content_type !== "string")
+      typeof mod["name"] !== "string" ||
+      mod["name"].length === 0 ||
+      typeof mod["content_base64"] !== "string" ||
+      (mod["content_type"] !== undefined && typeof mod["content_type"] !== "string")
     ) {
       throw new Error("Cloudflare returned a malformed Worker version module entry.");
     }
+    validatedModules.push({
+      name: mod["name"],
+      content_base64: mod["content_base64"],
+      ...(mod["content_type"] !== undefined ? { content_type: mod["content_type"] } : {}),
+    });
   }
-  if (mainModule && !rawModules.some((mod) => mod.name === mainModule)) {
+  if (mainModule && !validatedModules.some((mod) => mod.name === mainModule)) {
     throw new Error("Cloudflare returned a Worker version without its entrypoint module.");
   }
   let totalBytes = 0;
   const modules: WorkerScriptContentModule[] = [];
-  for (const mod of rawModules) {
+  for (const mod of validatedModules) {
     const estimatedBytes = Math.floor((mod.content_base64.length * 3) / 4);
     if (totalBytes + estimatedBytes > MAX_SCRIPT_CONTENT_BYTES + 4) {
       throw new Error(
@@ -1524,357 +1505,6 @@ export function parseVersionModulesContent(params: {
   };
 }
 
-export type ParsedCloudflareProbeTarget =
-  | { readonly kind: "account"; readonly accountId: string }
-  | { readonly kind: "worker"; readonly accountId: string; readonly workerId: string }
-  | { readonly kind: "worker-content"; readonly accountId: string; readonly workerId: string };
-
-/**
- * Strict parser for Cloudflare subresource IDs accepted by `probeCloudflareSubresourceAccess`.
- * Rejects `GLOBAL_SUBRESOURCE_ID`, namespaced IDs, extra segments, and any unknown or
- * malformed fragment.
- */
-export function parseCloudflareProbeTarget(
-  subresourceId: string,
-): ParsedCloudflareProbeTarget | null {
-  if (subresourceId === GLOBAL_SUBRESOURCE_ID) return null;
-  let parsed: ReturnType<typeof parseSubresourceId>;
-  try {
-    parsed = parseSubresourceId(subresourceId);
-  } catch {
-    return null;
-  }
-  if (parsed.namespace !== undefined) return null;
-  const [first, second, ...rest] = parsed.fragments;
-  if (rest.length > 0 || !first || first.name !== "account") return null;
-  if (!CANONICAL_ACCOUNT_ID_PATTERN.test(first.id)) return null;
-  if (!second) return { kind: "account", accountId: first.id };
-  if (second.name === "worker") {
-    return { kind: "worker", accountId: first.id, workerId: second.id };
-  }
-  if (second.name === "worker-content") {
-    return { kind: "worker-content", accountId: first.id, workerId: second.id };
-  }
-  return null;
-}
-
-/**
- * Probes whether a collaborator's token can read a single canonical Cloudflare subresource:
- * - `account/<accountId>` -> `GET /accounts/{account_id}`
- * - `account/<accountId>/worker/<workerId>` -> verifies the Worker exists and its immutable
- *   `result.id` matches `<workerId>` via `GET /accounts/{account_id}/workers/workers/{worker_id}`
- * - `account/<accountId>/worker-content/<workerId>` -> requires a source-capable OAuth scope
- *   (`workers-scripts.content_read`, `workers-scripts.read`, `workers-scripts.write`,
- *   `workers-scripts.edit`, or `workers-scripts.admin`, explicitly rejecting metadata-only
- *   grants), verifies immutable Worker identity via
- *   `GET /accounts/{account_id}/workers/workers/{worker_id}`, and verifies latest-version access
- *   on the same immutable Worker ID via
- *   `GET /accounts/{account_id}/workers/workers/{worker_id}/versions/latest` (without fetching
- *   unbounded module payloads).
- *
- * Pins a single access token across the entire probe: if a 401 refresh or concurrent OAuth
- * refresh rotates the token mid-probe, the probe discards the stale verdict and restarts under
- * the new token (or fails closed if the token keeps rotating or the grant changes).
- *
- * Returns `true` on valid 2xx, `false` on 403/404, confirmed 401 permission refusal, mismatched
- * immutable Worker ID, dead/disconnected grant, or unrecognized subresource, and THROWS on
- * post-refresh 401, unexpected 2xx payloads, or 5xx/transport errors so `verifyObserverAccess`
- * always fails closed on indeterminate failures.
- */
-class ProbeTokenRotatedError extends Error {}
-
-const WORKER_CONTENT_READ_OAUTH_SCOPES: ReadonlySet<string> = new Set([
-  "workers-scripts.content_read",
-  "workers-scripts.read",
-  "workers-scripts.write",
-  "workers-scripts.edit",
-  "workers-scripts.admin",
-]);
-
-/**
- * Whether the granted Cloudflare OAuth scopes include a scope authorized to read Worker script
- * source content (explicitly excluding `workers-scripts.metadata_read` and `workers-tail.read`).
- */
-export function hasWorkerContentReadOAuthScope(
-  scopes: readonly string[] | undefined,
-): boolean {
-  if (!scopes || scopes.length === 0) return false;
-  return scopes.some((scope) => WORKER_CONTENT_READ_OAUTH_SCOPES.has(scope));
-}
-
-/** Options for `probeCloudflareSubresourceAccess`. */
-export interface ProbeCloudflareSubresourceAccessOptions {
-  /**
-   * Grant-generation accessor (such as `UserAccount.#grantGeneration`).
-   * Mandatory when passing a refreshable token getter so a reconnect cannot span across
-   * a 401 refresh or multi-request probe; if the generation changes before, during, or
-   * after the probe, `probeCloudflareSubresourceAccess` throws `CloudflareGrantChangedError`
-   * so an old grant's response can never authorize or poison a reconnected session.
-   */
-  readonly getGrantGeneration: () => number | string;
-  /**
-   * Granted Cloudflare OAuth scopes for static-token `worker-content` probes.
-   * `GET /versions/latest` accepts `workers-scripts.metadata_read` in OpenAPI while Worker source
-   * downloads require a content-read scope (`workers-scripts.content_read`, `workers-scripts.read`,
-   * `workers-scripts.write`, `workers-scripts.edit`, or `workers-scripts.admin`).
-   * Fails closed (`false`) when omitted or metadata-only.
-   */
-  readonly grantedScopes?: readonly string[];
-  /**
-   * Live reader for the current connection's granted OAuth scopes.
-   * Required for `worker-content` probes when `tokenOrGetter` is a refreshable getter so
-   * mid-probe scope narrowing on token refresh is enforced before returning `true`.
-   */
-  readonly getGrantedScopes?: () => readonly string[] | undefined;
-}
-
-/**
- * Thrown by `probeCloudflareSubresourceAccess` when the Cloudflare grant changes (reconnected or
- * disconnected) while an observer probe is in flight.
- */
-export class CloudflareGrantChangedError extends Error {
-  constructor(
-    message = "This Cloudflare connection was reconnected while its access was being checked.",
-  ) {
-    super(message);
-    this.name = "CloudflareGrantChangedError";
-  }
-}
-
-export async function probeCloudflareSubresourceAccess(
-  token: string,
-  subresourceId: string,
-  options?: Partial<ProbeCloudflareSubresourceAccessOptions>,
-): Promise<boolean>;
-export async function probeCloudflareSubresourceAccess(
-  tokenGetter: (options?: AccessTokenOptions) => Promise<string | null>,
-  subresourceId: string,
-  options: ProbeCloudflareSubresourceAccessOptions,
-): Promise<boolean>;
-export async function probeCloudflareSubresourceAccess(
-  tokenOrGetter: string | ((options?: AccessTokenOptions) => Promise<string | null>),
-  subresourceId: string,
-  options?: Partial<ProbeCloudflareSubresourceAccessOptions>,
-): Promise<boolean> {
-  const getGrantGeneration = options?.getGrantGeneration;
-  if (typeof tokenOrGetter === "function" && typeof getGrantGeneration !== "function") {
-    throw new TypeError(
-      "probeCloudflareSubresourceAccess requires options.getGrantGeneration when given a refreshable token getter.",
-    );
-  }
-  const target = parseCloudflareProbeTarget(subresourceId);
-  if (!target) return false;
-  if (
-    target.kind === "worker-content" &&
-    typeof tokenOrGetter === "function" &&
-    typeof options?.getGrantedScopes !== "function"
-  ) {
-    throw new TypeError(
-      "probeCloudflareSubresourceAccess requires options.getGrantedScopes for worker-content probes when given a refreshable token getter.",
-    );
-  }
-  const initialGeneration = getGrantGeneration?.();
-  const assertSameGrant = (): void => {
-    if (getGrantGeneration && getGrantGeneration() !== initialGeneration) {
-      throw new CloudflareGrantChangedError();
-    }
-  };
-  const hasRequiredContentScope = (): boolean => {
-    if (target.kind !== "worker-content") return true;
-    const scopes =
-      typeof options?.getGrantedScopes === "function"
-        ? options.getGrantedScopes()
-        : options?.grantedScopes;
-    return hasWorkerContentReadOAuthScope(scopes);
-  };
-  const probeRouteTemplate =
-    target.kind === "account"
-      ? "/accounts/{account_id}"
-      : target.kind === "worker"
-        ? "/accounts/{account_id}/workers/workers/{worker_id}"
-        : WORKER_VERSION_PATH;
-
-  const runProbeWithToken = async (
-    attemptTokenOrGetter: string | ((options?: AccessTokenOptions) => Promise<string>),
-  ): Promise<boolean> => {
-    const sliceScope =
-      target.kind === "worker" || target.kind === "worker-content"
-        ? { slice: CF_SLICES["worker-script"], boundValues: { account_id: target.accountId } }
-        : undefined;
-    const client = createCloudflareClient(attemptTokenOrGetter, sliceScope, {
-      suppressNotFoundWarn: true,
-    });
-    if (target.kind === "account") {
-      const accountResp = await client.get("/accounts/{account_id}", {
-        path: { account_id: target.accountId },
-      });
-      const account = accountResp.data.result;
-      const verifiedAccountId =
-        typeof account?.id === "string" && account.id.length > 0 ? account.id : undefined;
-      assertSameGrant();
-      if (!verifiedAccountId) {
-        throw new Error(
-          "Indeterminate Cloudflare account probe response: missing account id",
-        );
-      }
-      return verifiedAccountId === target.accountId;
-    }
-
-    if (target.kind === "worker" || target.kind === "worker-content") {
-      // Step 1: Verify the Worker exists and that its immutable `result.id` matches the recorded
-      // subresource Worker ID (rejecting mutable script names or replaced Workers).
-      const workerResp = await client.get("/accounts/{account_id}/workers/workers/{worker_id}", {
-        path: { account_id: target.accountId, worker_id: target.workerId },
-      });
-      const worker = workerResp.data.result;
-      const verifiedId =
-        typeof worker?.id === "string" && worker.id.length > 0 ? worker.id : undefined;
-      assertSameGrant();
-      if (!verifiedId) {
-        throw new Error(
-          "Indeterminate Cloudflare worker probe response: missing worker id",
-        );
-      }
-      if (verifiedId !== target.workerId) {
-        return false;
-      }
-      if (target.kind === "worker") {
-        return true;
-      }
-
-      // Step 2 (worker-content): Verify content-read permission on the SAME immutable Worker ID
-      // via `GET /accounts/{account_id}/workers/workers/{worker_id}/versions/latest` without
-      // fetching modules (excludes metadata-only roles at the operation level and stays bounded).
-      const versionResp = await client.get(
-        "/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}",
-        {
-          path: {
-            account_id: target.accountId,
-            worker_id: target.workerId,
-            version_id: "latest",
-          },
-        },
-      );
-      assertSameGrant();
-      const version = versionResp.data.result as { readonly id?: unknown } | undefined;
-      const versionId =
-        typeof version?.id === "string" && version.id.length > 0 ? version.id : undefined;
-      if (!versionId) {
-        throw new Error(
-          "Indeterminate Cloudflare worker-content probe response: missing version id",
-        );
-      }
-      return hasRequiredContentScope();
-    }
-
-    return false;
-  };
-
-  const classifyProbeError = (err: unknown): boolean => {
-    if (err instanceof CloudflareGrantChangedError) throw err;
-    assertSameGrant();
-    if (err instanceof CloudflareUpstreamError) {
-      const { kind, observerIndeterminate } = err.classification;
-      if (
-        err.explicitEnvelopeFailure &&
-        !observerIndeterminate &&
-        (kind === "missing_permission" || kind === "resource_not_found")
-      ) {
-        assertSameGrant();
-        return false;
-      }
-      logger.warn("Indeterminate Cloudflare collaborator probe error", {
-        event: "cloudflare.observer.probe.indeterminate",
-        path: err.path ?? probeRouteTemplate,
-        ...err.toSafeTelemetry(),
-      });
-    }
-    throw new Error(
-      `Indeterminate Cloudflare observer probe error (${target.kind} ${probeRouteTemplate})`,
-      { cause: err },
-    );
-  };
-
-  if (typeof tokenOrGetter === "string") {
-    if (!hasRequiredContentScope()) return false;
-    try {
-      return await runProbeWithToken(tokenOrGetter);
-    } catch (err) {
-      return classifyProbeError(err);
-    }
-  }
-
-  let refreshedOn401 = false;
-  let restartedForConcurrentRotation = false;
-  assertSameGrant();
-  if (!hasRequiredContentScope()) return false;
-  let activeToken = await tokenOrGetter({ forceRefresh: false });
-  assertSameGrant();
-  if (!activeToken || !hasRequiredContentScope()) return false;
-
-  for (let attempt = 0; attempt < 3; attempt++) {
-    assertSameGrant();
-    if (!hasRequiredContentScope()) return false;
-    let rotatedOn401 = false;
-    let nextTokenAfter401: string | null = null;
-    const attemptTokenOrGetter: string | ((options?: AccessTokenOptions) => Promise<string>) =
-      refreshedOn401
-        ? activeToken
-        : async (tokenOpts?: AccessTokenOptions): Promise<string> => {
-            assertSameGrant();
-            if (!tokenOpts?.forceRefresh) {
-              return activeToken!;
-            }
-            const refreshed = await tokenOrGetter(tokenOpts);
-            assertSameGrant();
-            rotatedOn401 = true;
-            nextTokenAfter401 = refreshed;
-            // Abort the in-flight probe so the outer loop restarts every step from Step 1
-            // under the refreshed token instead of mixing pre-refresh and post-refresh responses.
-            throw new ProbeTokenRotatedError();
-          };
-
-    let verdict: boolean;
-    try {
-      verdict = await runProbeWithToken(attemptTokenOrGetter);
-    } catch (err) {
-      if (err instanceof CloudflareGrantChangedError) throw err;
-      assertSameGrant();
-      if (rotatedOn401 || err instanceof ProbeTokenRotatedError) {
-        if (!nextTokenAfter401) {
-          return false;
-        }
-        refreshedOn401 = true;
-        activeToken = nextTokenAfter401;
-        continue;
-      }
-      verdict = classifyProbeError(err);
-    }
-
-    // Post-probe token fence: if a normal OAuth refresh rotated the access token while this
-    // probe was in flight, discard the pre-rotation verdict and re-run under the current token.
-    assertSameGrant();
-    const postToken = await tokenOrGetter({ forceRefresh: false });
-    assertSameGrant();
-    if (!postToken) return false;
-    if (postToken !== activeToken) {
-      if (!restartedForConcurrentRotation) {
-        restartedForConcurrentRotation = true;
-        activeToken = postToken;
-        continue;
-      }
-      throw new Error(
-        `Cloudflare credentials changed while checking subresource access (${target.kind} ${probeRouteTemplate})`,
-      );
-    }
-    if (!hasRequiredContentScope()) return false;
-    return verdict;
-  }
-
-  throw new Error(
-    `Cloudflare credentials changed while checking subresource access (${target.kind} ${probeRouteTemplate})`,
-  );
-}
 const EXPLICIT_REFUSAL_KINDS = new Set<string>([
   "missing_permission",
   "authentication_failed",

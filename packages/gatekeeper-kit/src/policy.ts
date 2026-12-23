@@ -398,6 +398,16 @@ export const NON_IDEMPOTENT_WRITE_OUTCOME = Object.freeze({
 }) satisfies GatekeeperExecutionOutcomeSpec;
 
 /**
+ * Explicit response projection for a read/dynamic operation whose upstream response
+ * includes untyped binding-value or secret-bearing subtrees that must be omitted
+ * before surfacing observations or building before/after snapshots.
+ */
+export interface GatekeeperResponseProjectionSpec {
+  /** Dot-separated response field paths (supporting `[]` array wildcards and `*` map wildcards) omitted from decoded 2xx JSON responses. */
+  readonly omitFields: readonly string[];
+}
+
+/**
  * Vendor-agnostic Gatekeeper policy metadata carried as the `x-gatekeeper`
  * OpenAPI extension on each overlaid operation.
  */
@@ -425,6 +435,8 @@ export interface GatekeeperOperationExtension {
   readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
   /** Declarative 2xx response validation shape compiled into the catalog. */
   readonly responseShape?: GatekeeperResponseShapeSpec;
+  /** Explicit response-field omission policy enforced at L1 before returning decoded 2xx JSON responses. */
+  readonly responseProjection?: GatekeeperResponseProjectionSpec;
   readonly requiredOAuthScopes?: readonly string[];
   /**
    * Whether OpenAPI client type generation includes this operation in its client allowlist.
@@ -441,6 +453,7 @@ export interface GatekeeperOperationExtension {
 export interface PlatformClientOperationSpec {
   readonly key: string;
   readonly responseShape?: GatekeeperResponseShapeSpec;
+  readonly responseProjection?: GatekeeperResponseProjectionSpec;
 }
 
 /** Entry in `GatekeeperOverlayDocument.platformClientOperations`. */
@@ -452,6 +465,7 @@ export interface CompiledPlatformClientOperation {
   readonly httpMethod: string;
   readonly path: string;
   readonly responseShape?: GatekeeperResponseShapeSpec;
+  readonly responseProjection?: GatekeeperResponseProjectionSpec;
 }
 
 /** Root schema of a Gatekeeper policy config (`policy.config.ts`). */
@@ -527,6 +541,7 @@ export interface CompiledOperationMetadata {
   readonly blobTransport?: GatekeeperBlobTransportSpec;
   readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
   readonly responseShape?: GatekeeperResponseShapeSpec;
+  readonly responseProjection?: GatekeeperResponseProjectionSpec;
   readonly requiredOAuthScopes?: readonly string[];
 }
 

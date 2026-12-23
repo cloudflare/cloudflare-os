@@ -2,6 +2,7 @@
 // for every capability-scoped resource offered by the Cloudflare Gatekeeper.
 
 import type { SupportedResource } from "@gadgets/workshop-shared/gatekeeper";
+import type { SliceMetadataSpec, SliceRemediationMetadata } from "@gadgets/gatekeeper-kit/policy";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 import { CF_SLICES } from "./metadata/generated/cf-catalog.js";
 import {
@@ -33,10 +34,56 @@ export const WORKERS_METADATA_READ_SCOPE =
 export const OBSERVABILITY_SCOPES: readonly string[] = [
   ...new Set([OBSERVABILITY_SCOPE, WORKERS_METADATA_READ_SCOPE]),
 ];
-export const WORKER_SCRIPT_SCOPES = WORKER_SCRIPT_LIFECYCLE.baselineOAuthScopes;
+/** Read-only source/content scope covering every Workers GET endpoint in the read-only slice. */
+export const WORKERS_CONTENT_READ_SCOPE = "workers-scripts.content_read";
+export const WORKER_SCRIPT_SCOPES: readonly string[] = [
+  WORKERS_METADATA_READ_SCOPE,
+  WORKERS_CONTENT_READ_SCOPE,
+];
+const WORKER_SCRIPT_REMEDIATION = CF_SLICES["worker-script"].remediation!;
+const WORKER_READ_ONLY_REMEDIATION: SliceRemediationMetadata = {
+  ...WORKER_SCRIPT_REMEDIATION,
+  requiredPermissions: [
+    `Workers Metadata Read (${WORKERS_METADATA_READ_SCOPE})`,
+    `Workers Content Read (${WORKERS_CONTENT_READ_SCOPE})`,
+  ],
+  enablementSummary:
+    "Workers must be initialized on the account (workers.dev subdomain / Workers plan) and the token must have Workers Metadata Read and Workers Content Read permissions.",
+  enablementSteps: [
+    "Open Workers & Pages in the Cloudflare Dashboard for this account.",
+    "Confirm Workers is initialized on this account.",
+    `Reconnect Cloudflare with Workers Metadata Read (${WORKERS_METADATA_READ_SCOPE}) and Workers Content Read (${WORKERS_CONTENT_READ_SCOPE}) permissions.`,
+  ],
+  errorCodes: {
+    ...WORKER_SCRIPT_REMEDIATION.errorCodes,
+    "10023": {
+      kind: "missing_permission",
+      action: "reconnect_token",
+      summary:
+        "Cloudflare rejected the Worker read request because the credential is not authorized for this action (code 10023).",
+      steps: [
+        `Reconnect Cloudflare to grant Workers Metadata Read (${WORKERS_METADATA_READ_SCOPE}) and Workers Content Read (${WORKERS_CONTENT_READ_SCOPE}) permissions.`,
+        "Verify your Cloudflare user role has permission to read this Worker on the account.",
+      ],
+    },
+  },
+};
+const WORKER_READ_ONLY_LIFECYCLE = {
+  ...WORKER_SCRIPT_LIFECYCLE,
+  baselineOAuthScopes: WORKER_SCRIPT_SCOPES,
+};
+export const WORKER_READ_ONLY_SLICE: SliceMetadataSpec = {
+  ...CF_SLICES["worker-script"],
+  lifecycle: WORKER_READ_ONLY_LIFECYCLE,
+  remediation: WORKER_READ_ONLY_REMEDIATION,
+};
+const READ_ONLY_CF_SLICES = {
+  ...CF_SLICES,
+  "worker-script": WORKER_READ_ONLY_SLICE,
+};
 export const WORKER_ADMIN_SCOPE =
   WORKER_SCRIPT_LIFECYCLE.incrementalGrant?.scopes.find(
-    (s) => !WORKER_SCRIPT_SCOPES.includes(s),
+    (s) => !WORKER_SCRIPT_LIFECYCLE.baselineOAuthScopes.includes(s),
   ) ?? "workers-scripts.admin";
 export const WORKER_CREATION_SCOPES = [
   ...new Set([
@@ -65,6 +112,8 @@ export const ACCOUNT_ID_PATTERN = /^[a-f0-9]{32}$/i;
 export const CANONICAL_ACCOUNT_ID_PATTERN = /^[a-f0-9]{32}$/;
 /** Existing Cloudflare Worker name pattern matching OpenAPI `workers_script_name` (`^[a-z0-9_][a-z0-9-_]*$`, up to 255 chars). */
 export const WORKER_SCRIPT_NAME_PATTERN = /^[a-z0-9_][a-z0-9_-]{0,254}$/i;
+/** Canonical Worker subresource reference (immutable Worker UUID/ID or existing script name). */
+export const CANONICAL_WORKER_REF_PATTERN = /^[a-z0-9_][a-z0-9_-]{0,254}$/i;
 /** Stricter lowercase Worker name pattern accepted when creating a brand-new Worker via `POST /workers/workers`. */
 export const CREATABLE_WORKER_SCRIPT_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 // ---------------------------------------------------------------------------
@@ -94,12 +143,9 @@ export const WORKER_SCRIPT_RESOURCE: SupportedResource = {
   urlPattern: `${DASHBOARD_ORIGIN}/:accountId/workers/services/view/:scriptName`,
   title: "Cloudflare Worker Script",
   description:
-    "Upload versions, deploy traffic splits, inspect settings/deployments, and manage secrets for a single Worker script.",
+    "Inspect settings, versions, deployments, and source modules for a single Worker script.",
   grantable: true,
-  creatable: true,
-  creationConfigurator: true,
-  creationConfigurationDescription:
-    "a Cloudflare Dashboard account URL (e.g. https://dash.cloudflare.com/<accountId>/workers-and-pages)",
+  creatable: false,
 };
 
 export const OBSERVABILITY_RESOURCES: SupportedResource[] = [
@@ -139,6 +185,15 @@ export function assertWorkerScriptName(scriptName: string): string {
     throw new Error(`Invalid Cloudflare Worker script name "${scriptName}"`);
   }
   return scriptName;
+}
+
+/** Validates a Cloudflare Worker subresource reference (immutable Worker ID or script name). */
+export function assertWorkerRef(workerRef: string): string {
+  const trimmed = workerRef.trim();
+  if (!CANONICAL_WORKER_REF_PATTERN.test(trimmed)) {
+    throw new Error(`Invalid Cloudflare Worker identifier "${workerRef}"`);
+  }
+  return trimmed;
 }
 
 /** Validates a brand-new Cloudflare Worker script name passed to `createResource`. */
@@ -214,11 +269,107 @@ export function accountSubresourceId(accountId: string): string {
   });
 }
 
-/** Whether `id` names a Worker script (`account/<accountId>/worker/<workerId>`). */
+type WorkerSubresourceKind =
+  | "worker"
+  | "worker-version"
+  | "worker-content"
+  | "worker-legacy-content";
+
+export const CANONICAL_VERSION_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function assertVersionSubresourceId(versionId: string): string {
+  const trimmed = versionId.trim().toLowerCase();
+  if (!CANONICAL_VERSION_UUID_RE.test(trimmed)) {
+    throw new Error(`Invalid Cloudflare Worker version subresource ID "${versionId}"`);
+  }
+  return trimmed;
+}
+
+function formatWorkerSubresourceId(
+  accountId: string,
+  kind: WorkerSubresourceKind,
+  workerRef: string,
+  extra?: { readonly name: "legacy-version"; readonly id: string },
+): string {
+  return formatSubresourceId({
+    fragments: [
+      { name: ACCOUNT_FRAGMENT, id: assertCloudflareAccountId(accountId) },
+      { name: kind, id: assertWorkerRef(workerRef) },
+      ...(extra ? [extra] : []),
+    ],
+  });
+}
+
+/** Canonical subresource ID for Worker metadata reads (`account/<accountId>/worker/<workerRef>`). */
+export function workerScriptSubresourceId(accountId: string, workerRef: string): string {
+  return formatWorkerSubresourceId(accountId, "worker", workerRef);
+}
+
+/** Canonical subresource ID for modern Worker version-detail reads (`account/<accountId>/worker-version/<workerRef>`). */
+export function workerVersionSubresourceId(accountId: string, workerRef: string): string {
+  return formatWorkerSubresourceId(accountId, "worker-version", workerRef);
+}
+
+/** Canonical subresource ID for legacy Worker version-detail reads (`account/<accountId>/worker/<workerRef>/legacy-version/<versionId>`). */
+export function workerLegacyVersionSubresourceId(
+  accountId: string,
+  workerRef: string,
+  versionId: string,
+): string {
+  return formatWorkerSubresourceId(accountId, "worker", workerRef, {
+    name: "legacy-version",
+    id: assertVersionSubresourceId(versionId),
+  });
+}
+
+/** Canonical subresource ID for modern Worker source-content reads (`account/<accountId>/worker-content/<workerRef>`). */
+export function workerContentSubresourceId(accountId: string, workerRef: string): string {
+  return formatWorkerSubresourceId(accountId, "worker-content", workerRef);
+}
+
+/** Canonical subresource ID for legacy Worker version-source reads (`account/<accountId>/worker-content/<workerRef>/legacy-version/<versionId>`). */
+export function workerLegacyVersionContentSubresourceId(
+  accountId: string,
+  workerRef: string,
+  versionId: string,
+): string {
+  return formatWorkerSubresourceId(accountId, "worker-content", workerRef, {
+    name: "legacy-version",
+    id: assertVersionSubresourceId(versionId),
+  });
+}
+
+/** Canonical subresource ID for legacy raw script download reads (`account/<accountId>/worker-legacy-content/<workerRef>`). */
+export function workerLegacyContentSubresourceId(accountId: string, workerRef: string): string {
+  return formatWorkerSubresourceId(accountId, "worker-legacy-content", workerRef);
+}
+
+/** Whether `id` names a Worker metadata subresource (`account/<accountId>/worker/<workerId>`). */
 export function isWorkerScriptSubresourceId(id: string): boolean {
   const { namespace, fragments } = parseSubresourceId(id);
   return namespace === undefined && fragments.length === 2 && fragments[1]?.name === "worker";
 }
+
+/** Whether `id` names a Worker source-content subresource (`worker-content`, `worker-content/.../legacy-version/...`, or `worker-legacy-content`). */
+export function isWorkerContentSubresourceId(id: string): boolean {
+  const { namespace, fragments } = parseSubresourceId(id);
+  if (namespace !== undefined || fragments[0]?.name !== "account") {
+    return false;
+  }
+  if (fragments.length === 2) {
+    return (
+      fragments[1]?.name === "worker-content" ||
+      fragments[1]?.name === "worker-legacy-content"
+    );
+  }
+  return (
+    fragments.length === 3 &&
+    fragments[1]?.name === "worker-content" &&
+    fragments[2]?.name === "legacy-version"
+  );
+}
+
 
 // ---------------------------------------------------------------------------
 // Strict URL parsers
@@ -318,16 +469,14 @@ export function oauthScopesForResources(resourceUrlPatterns?: string[]): string[
   ) {
     throw new Error("Unsupported Cloudflare resource type.");
   }
-  if (resourceUrlPatterns === undefined) {
-    // Only observability resources are advertised before Worker-script support ships.
-    return [...OBSERVABILITY_SCOPES];
-  }
-  const scopes = computeOAuthScopesForResourcePatterns(CF_SLICES, resourceUrlPatterns, {
+  const effectivePatterns =
+    resourceUrlPatterns ?? ALL_CLOUDFLARE_RESOURCES.map((resource) => resource.urlPattern);
+  const scopes = computeOAuthScopesForResourcePatterns(READ_ONLY_CF_SLICES, effectivePatterns, {
     includePrivateGrants: true,
   });
   // Fresh consent for either observability granularity requests both scopes so
   // per-Worker IAM users work immediately and binding a Worker later needs no second consent.
-  if (resourceUrlPatterns.some((pattern) => OBSERVABILITY_PATTERNS.has(pattern))) {
+  if (effectivePatterns.some((pattern) => OBSERVABILITY_PATTERNS.has(pattern))) {
     return [...new Set([...OBSERVABILITY_SCOPES, ...scopes])];
   }
   return scopes;
@@ -335,7 +484,7 @@ export function oauthScopesForResources(resourceUrlPatterns?: string[]): string[
 
 /** Minimum OAuth scopes required to satisfy each requested resource URL pattern. */
 export function requiredOAuthScopesForResources(resourceUrlPatterns: readonly string[]): string[] {
-  return computeOAuthScopesForResourcePatterns(CF_SLICES, resourceUrlPatterns, {
+  return computeOAuthScopesForResourcePatterns(READ_ONLY_CF_SLICES, resourceUrlPatterns, {
     includePrivateGrants: true,
   });
 }
@@ -382,20 +531,26 @@ export function grantedObservabilityResourcePatterns(scopes: string[]): string[]
 
 /** All Cloudflare resource URL patterns granted by the given OAuth scopes. */
 export function grantedCloudflareResourcePatterns(scopes: string[]): string[] {
-  return computeGrantedResourcePatterns(
-    {
-      "account-observability": CF_SLICES["account-observability"],
-      "worker-observability": CF_SLICES["worker-observability"],
-      "worker-script": {
-        ...CF_SLICES["worker-script"],
-        lifecycle: {
-          ...WORKER_SCRIPT_LIFECYCLE,
-          incrementalGrant: undefined,
+  const patterns = new Set(
+    computeGrantedResourcePatterns(
+      {
+        "account-observability": CF_SLICES["account-observability"],
+        "worker-observability": CF_SLICES["worker-observability"],
+        "worker-script": {
+          ...READ_ONLY_CF_SLICES["worker-script"],
+          lifecycle: {
+            ...WORKER_READ_ONLY_LIFECYCLE,
+            incrementalGrant: undefined,
+          },
         },
       },
-    },
-    scopes,
+      scopes,
+    ),
   );
+  if (WORKER_SCRIPT_LIFECYCLE.baselineOAuthScopes.every((s) => scopes.includes(s))) {
+    patterns.add(WORKER_SCRIPT_RESOURCE.urlPattern);
+  }
+  return [...patterns];
 }
 
 /**
@@ -404,5 +559,12 @@ export function grantedCloudflareResourcePatterns(scopes: string[]): string[] {
  * elevation grants are neither re-prompted nor dropped on subsequent expansions.
  */
 export function grantedCloudflarePatternsWithPrivateGrants(scopes: string[]): string[] {
-  return computeGrantedResourcePatterns(CF_SLICES, scopes);
+  const patterns = new Set(grantedCloudflareResourcePatterns(scopes));
+  for (const p of computeGrantedResourcePatterns(READ_ONLY_CF_SLICES, scopes)) {
+    patterns.add(p);
+  }
+  for (const p of computeGrantedResourcePatterns(CF_SLICES, scopes)) {
+    patterns.add(p);
+  }
+  return [...patterns];
 }

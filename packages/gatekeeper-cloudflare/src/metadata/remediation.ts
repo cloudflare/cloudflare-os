@@ -79,7 +79,8 @@ const SAFE_READ_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const CLOUDFLARE_OAUTH_SCOPE_LABELS: Readonly<Record<string, string>> = {
   "workers-scripts.admin": "Workers Admin (workers-scripts.admin)",
   "workers-scripts.edit": "Workers Scripts Write (workers-scripts.edit)",
-  "workers-scripts.metadata_read": "Workers Scripts Read (workers-scripts.metadata_read)",
+  "workers-scripts.metadata_read": "Workers Metadata Read (workers-scripts.metadata_read)",
+  "workers-scripts.content_read": "Workers Content Read (workers-scripts.content_read)",
   "workers-observability.read": "Workers Observability Read (workers-observability.read)",
 };
 
@@ -265,7 +266,9 @@ export function classifyCloudflareUpstreamError(
     matchedRoute?.path ??
     (sanitizedPath !== UNRECOGNIZED_CLOUDFLARE_API_PATH ? sanitizedPath : undefined);
   const sliceRemediation =
-    input.remediation ?? getCloudflareSliceRemediation(input.slice?.id ?? matchedRoute?.slice);
+    input.remediation ??
+    input.slice?.remediation ??
+    getCloudflareSliceRemediation(input.slice?.id ?? matchedRoute?.slice);
   if (isCloudflareChallengeHeader(input.cfMitigatedHeader)) {
     const retryAfterSeconds = parseRetryAfterSeconds(
       input.retryAfterHeader,
