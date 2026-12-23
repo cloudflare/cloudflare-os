@@ -15070,6 +15070,7 @@ class OverseerImpl implements AgentHooks {
     this.#owner = undefined;
     this.#accountGrant = undefined;
     this.#handedOver = true;
+    this.handoffs++;
     // The workspace is its new owner's whatever comes of these: one that fails is logged, and
     // skips neither the rest nor the restart.
     for (let run of effects) {
@@ -15175,9 +15176,23 @@ class OverseerImpl implements AgentHooks {
   // Set once this instance has given the workspace to a new owner, until the restart replaces it.
   #handedOver = false;
 
+  // How many times this instance has given the workspace to a new owner. A session keeps the
+  // count as of its admission (see refuseStaleSession()).
+  handoffs = 0;
+
+  // Refuses a session admitted when the workspace had changed hands `admitted` times, if it has
+  // again since: its holder may have no access any more, or none that was verified, and the
+  // restart that follows a handoff has yet to end it.
+  refuseStaleSession(admitted: number): void {
+    if (admitted !== this.handoffs) {
+      throw new Error("This workspace has just changed owner and is restarting. Try again in a moment.");
+    }
+  }
+
   // No connection is published between a change of owner and the restart that follows it: the
   // sessions opened under the previous owner are live until then, and were never verified
-  // against a connection that acts for the new one.
+  // against a connection that acts for the new one. Nor do those sessions open a gadget, delete
+  // one, or do anything in their holder's name, who may have no access any more.
   refuseWhileHandedOver(): void {
     if (this.#handedOver) {
       throw new Error("This workspace has just changed owner and is restarting. Try again in a moment.");
@@ -16790,10 +16805,11 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
               // this so ambient providers are attached when possible.
                private slashCommandsReady: Promise<void>) {
     super();
+    this.#admitted = impl.handoffs;
     this.#leaveSession = this.isOwner
         ? () => {} : this.impl.joinSession({kind: "build", profileId: this.clientProfileId});
     this.#leavePresence = joinSessionPresence(
-        this.impl, this.clientProfileId, "build", () => this.#getClientProfile());
+        this.impl, this.clientProfileId, "build", () => this.#clientProfile());
     this.#leaveOutputsFanout = this.impl.joinOutputsFanout(this.clientUserId);
   }
 
@@ -16879,7 +16895,18 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     });
   }
 
+  // Who this session acts for, which everything it does in someone's name asks first. A session
+  // admitted before the workspace changed hands acts for no one: its holder may have no access
+  // any more, and the restart that follows the handoff has yet to end it.
   async #getClientProfile(): Promise<AiChatAuthorInfo> {
+    this.impl.refuseStaleSession(this.#admitted);
+    return await this.#clientProfile();
+  }
+
+  // How many times the workspace had changed hands as this session was admitted.
+  #admitted: number;
+
+  async #clientProfile(): Promise<AiChatAuthorInfo> {
     if (!this.#clientProfilePromise) {
       this.#clientProfilePromise = retryOnDoReset(
           () => this.#clientUser.whoami(), this.impl.logger)
@@ -18737,6 +18764,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 // whether "use" callers may invoke it.
 @validateRpc()
 class UseOverseerInterface extends RpcTarget implements Overseer {
+  // How many times the workspace had changed hands as this session was admitted.
+  #admitted: number;
+
   constructor(private impl: OverseerImpl,
               private clientProfileId: string,
               private clientUserId: string,
@@ -18745,6 +18775,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
               access: CollaboratorAccess,
               private onlyGadget?: WorkpieceId | null) {
     super();
+    this.#admitted = impl.handoffs;
     this.#holder = isOwner ? undefined : {kind: "use", profileId: this.clientProfileId};
     // A "use" collaborator's workspace shell can get any gadget their access includes; a link's
     // can open nothing before it gets its gadget (see OverseerImpl.joinSession()).
@@ -18904,9 +18935,9 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   // workspace. Each call is recorded as a `sharing/v1` `open` of the gadget.
   async getGadget(id: WorkpieceId, configureObservers?: RpcStub<ObserverConfigCallback>)
       : Promise<RpcStub<GadgetClient>> {
-    // This session was admitted under the owner the workspace has just left, and is ended by the
-    // restart that follows: until then it opens nothing, as `isOwner` no longer says who it is.
-    this.impl.refuseWhileHandedOver();
+    // A session admitted under the owner the workspace has since left is ended by the restart
+    // that follows: until then it opens nothing, as `isOwner` no longer says who it is.
+    this.impl.refuseStaleSession(this.#admitted);
     let clientUser = this.impl.users.get(this.impl.users.idFromString(this.clientUserId));
     let open = new SharingOpen(this.impl, this.clientUserId, "gadget", {gadgetId: id});
     return await open.track(async (): Promise<RpcStub<GadgetClient>> => {
@@ -19772,6 +19803,8 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
   }
 
   async remove(): Promise<void> {
+    // Not on the word of a session admitted before the workspace changed hands.
+    this.impl.refuseWhileHandedOver();
     return this.impl.removeWorkpiece(this.id);
   }
 

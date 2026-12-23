@@ -874,21 +874,36 @@ describe("a workspace that is deleted", () => {
     });
   }));
 
-  it("opens no gadget for a session admitted before the workspace changed hands",
+  it("deletes no chat for a build session admitted before the workspace changed hands",
       () => withWorkspace(async ws => {
     setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
-    let carol = { type: "user", id: "carol@example.test", name: "Carol" };
     ws.impl.storage.pendingTransfer.put({
-      requestId: crypto.randomUUID(), from: OWNER, to: carol, keepPreviousOwner: false,
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: false,
       expiresAt: new Date(Date.now() + 3600_000),
     });
-    expect(await ws.impl.completeTransfer(carol.id)).toBe(true);
-    // Until the restart that follows ends it, a session that only uses gadgets gets none.
+    let cancelled = vi.spyOn(ws.impl, "cancelAgent");
+    await asOwner(ws, async client => {
+      expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
+      // The previous owner's session is live until the restart, and acts for no one.
+      await expect(client.deleteChat(1)).rejects.toThrow("has just changed owner and is restarting");
+    });
+    expect(cancelled).not.toHaveBeenCalled();
+    expect(ws.impl.deletionsInProgress).toBe(0);
+  }));
+
+  it("opens no gadget for a session admitted before the workspace changed hands",
+      () => withWorkspace(async ws => {
     let authorized = vi.spyOn(ws.impl, "authorizeGadget");
     await asCollaborator(ws, "use", async client => {
+      // As a handoff counts itself: until the restart that follows ends it, the session gets none.
+      ws.impl.handoffs++;
       await expect(client.getGadget(1)).rejects.toThrow("has just changed owner and is restarting");
     });
     expect(authorized).not.toHaveBeenCalled();
+    // One admitted since is asked about as any is.
+    await asCollaborator(ws, "use", async client => {
+      await expect(client.getGadget(1)).rejects.toThrow("No such gadget");
+    });
   }));
 
   it("publishes no connection that was being described as the workspace changed hands",
