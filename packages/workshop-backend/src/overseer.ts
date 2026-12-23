@@ -15107,28 +15107,38 @@ class OverseerImpl implements AgentHooks {
     }
     if ([...this.storage.owedGrantEnds.list({limit: 1})].length === 0) return;
     // A store that does not answer fails the call rather than hold it, and with it the alarm's
-    // other work, open: what is owed stays owed. The pass itself goes on, and a later call
-    // waits on it rather than start another, so the store is never asked twice at once.
-    this.#grantEndPass ??= this.#deliverGrantEnds().finally(() => { this.#grantEndPass = undefined; });
-    await withTimeout(this.#grantEndPass, GRANT_END_TIMEOUT_MS, "Feedback report update timed out.");
+    // other work, open: what is owed stays owed.
+    await withTimeout(this.#deliverGrantEnds(), GRANT_END_TIMEOUT_MS,
+        "Feedback report update timed out.");
   }
 
-  // The pass now telling the store what it is owed (see deliverGrantEnd()).
-  #grantEndPass?: Promise<void>;
+  // The calls now telling the store of an end, by grant id. A pass waits on the one out for a
+  // grant rather than make another, and makes its own for every other, so one the store never
+  // answers holds up no end but its own.
+  #grantEndSends = new Map<string, Promise<void>>();
 
   async #deliverGrantEnds(): Promise<void> {
     // A grant still being linked to its report is linked first: the store takes an end only of
     // a grant it already holds.
     await Promise.allSettled(this.grantLinks);
-    // Taken whole first, since the loop deletes from what it lists. One that fails leaves the
-    // rest for the next call.
-    for (let owed of Array.from(this.storage.owedGrantEnds.list())) {
+    let results = await Promise.allSettled(Array.from(this.storage.owedGrantEnds.list(), owed => {
       let {id, scope, expiresAt, revokedAt: endedAt} = owed.grant;
-      if (Date.now() < expiresAt.getTime()) {
-        await this.feedbackReports.getByName("").noteGrant(
-            owed.owner, {id, scope, expiresAt, endedAt, workspaceId: this.ctx.id.toString()});
+      let send = this.#grantEndSends.get(id);
+      if (!send) {
+        send = (async () => {
+          if (Date.now() < expiresAt.getTime()) {
+            await this.feedbackReports.getByName("").noteGrant(
+                owed.owner, {id, scope, expiresAt, endedAt, workspaceId: this.ctx.id.toString()});
+          }
+          this.storage.owedGrantEnds.delete(id);
+        })().finally(() => { this.#grantEndSends.delete(id); });
+        this.#grantEndSends.set(id, send);
       }
-      this.storage.owedGrantEnds.delete(id);
+      return send;
+    }));
+    // One that fails leaves the others told, and is owed still.
+    for (let result of results) {
+      if (result.status === "rejected") throw result.reason;
     }
   }
 

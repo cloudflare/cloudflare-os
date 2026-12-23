@@ -943,11 +943,22 @@ describe("a workspace that is deleted", () => {
       expect(await next).toStrictEqual(new Error("Feedback report update timed out."));
       expect(noted).toHaveBeenCalledTimes(1);
 
+      // Another grant's end, owed since, is told with that call still out, which is not made again.
+      let other = grantOf({ reportId: "report-2", revokedAt: new Date() });
+      ws.impl.storage.owedGrantEnds.put({ id: other.id, owner: OWNER.id, grant: other });
+      noted.mockImplementationOnce(async () => {});
+      let third = ws.impl.deliverGrantEnd().then(() => undefined, (err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await third).toStrictEqual(new Error("Feedback report update timed out."));
+      expect(noted).toHaveBeenCalledTimes(2);
+      expect(ws.impl.storage.owedGrantEnds.get(other.id)).toBeUndefined();
+      expect(ws.impl.storage.owedGrantEnds.get(grant.id)).toBeDefined();
+
       // Once the grant has run out it is owed no longer, with that call still out.
       await vi.advanceTimersByTimeAsync(HOUR_MS);
       await ws.impl.deliverGrantEnd();
       expect(ws.impl.storage.owedGrantEnds.get(grant.id)).toBeUndefined();
-      expect(noted).toHaveBeenCalledTimes(1);
+      expect(noted).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }
