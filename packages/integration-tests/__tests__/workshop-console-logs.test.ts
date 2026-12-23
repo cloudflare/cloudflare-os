@@ -267,3 +267,21 @@ it.concurrent("a stub off the gadget's branch fails as the move there fails call
         { message: "Gadget restarted to test proposed changes.", gadgetRestart: true });
   });
 });
+
+it.concurrent("a stub opened on a chat's branch does not go on to reach the gadget outside it", async () => {
+  await withLoggingGadget(async ({ ws, gadget }) => {
+    type Methods = { greet(name: string): string };
+    const fork = await ws.newChat("Fork", null, "fork");
+    using inChat = await gadget.connectToGadget(fork) as RpcStub<Methods>;
+    await inChat.greet("on the branch");
+
+    // The chat is forked no longer, so its gadgets run outside it, and a connection there moves
+    // this one back.
+    await ws.setChatMode(fork, "review");
+    using outside = await gadget.connectToGadget() as RpcStub<Methods>;
+    await outside.greet("back");
+
+    await expect(inChat.greet("off the branch")).rejects.toMatchObject(
+        { message: "Gadget restarted to switch back to main version.", gadgetRestart: true });
+  });
+});

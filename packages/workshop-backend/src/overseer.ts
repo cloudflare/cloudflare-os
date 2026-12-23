@@ -6961,14 +6961,18 @@ class OverseerImpl implements AgentHooks {
 
   // The stub connectToGadget() hands a client: getGadgetFacet()'s, except that it outlives the
   // gadget's restarts. A restart leaves a facet stub dead, so each call is made on one minted since
-  // the gadget last restarted. Only while the gadget runs as `chatId` has it, though: minting a
-  // stub for the other variant restarts the gadget for whoever is using the one that runs (see
-  // #getGadgetFacetRaw), which stays the act of a client that connects. Until one does, the calls
-  // fail as the move to that variant failed those in flight. Everything else keeps
-  // getGadgetFacet()'s stub, which dies with the facet: an export goes on with the code it started
-  // with, or not at all.
+  // the gadget last restarted. Only while the gadget runs the variant the stub was opened on,
+  // though. Minting a stub for the other variant restarts the gadget for whoever is using the one
+  // that runs (see #getGadgetFacetRaw), which stays the act of a client that connects. And
+  // `chatId` comes to mean main once its chat leaves its branch or is deleted, where a client
+  // that opened the gadget to try the chat's changes must not go on to act. Until a client
+  // connects, the calls fail as the move to the variant that runs failed those in flight.
+  // Everything else keeps getGadgetFacet()'s stub, which dies with the facet: an export goes on
+  // with the code it started with, or not at all.
   async connectToGadget(gadgetId: WorkpieceId, chatId: number | undefined, joinAs?: SessionHolder)
       : Promise<RpcStub<any>> {
+    let variant = () => this.#resolveGadgetChatId(gadgetId, chatId) ?? null;
+    let opened = variant();
     let restartsOf = () => this.#gadgetRestarts.get(gadgetId) ?? 0;
     // A facet stub, with how many times the gadget had restarted when it was bound: it is good
     // until the next. The count is read as soon as the stub is asked for, by when [restore]() has
@@ -6989,7 +6993,7 @@ class OverseerImpl implements AgentHooks {
     let current = async () => {
       if (minted.restarts !== restartsOf()) {
         let running = this.#runningChatIds.get(gadgetId);
-        if (running === (this.#resolveGadgetChatId(gadgetId, chatId) ?? null)) {
+        if (running === opened && variant() === opened) {
           await (reminting ??= mint().then(next => {
             disposeMinted();
             minted = next;
