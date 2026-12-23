@@ -6962,24 +6962,27 @@ class OverseerImpl implements AgentHooks {
   // The stub connectToGadget() hands a client: getGadgetFacet()'s, except that it outlives the
   // gadget's restarts. A restart leaves a facet stub dead, so each call is made on one minted since
   // the gadget last restarted. Only while the gadget runs the variant the stub was opened on,
-  // though. Minting a stub for the other variant restarts the gadget for whoever is using the one
-  // that runs (see #getGadgetFacetRaw), which stays the act of a client that connects. And
-  // `chatId` comes to mean main once its chat leaves its branch or is deleted, where a client
-  // that opened the gadget to try the chat's changes must not go on to act. Until a client
-  // connects, the calls fail as the move to the variant that runs failed those in flight.
-  // Everything else keeps getGadgetFacet()'s stub, which dies with the facet: an export goes on
-  // with the code it started with, or not at all.
+  // though: main, or the branch of the chat `chatId` if the gadget ran there then. Minting a stub
+  // for the other variant restarts the gadget for whoever is using the one that runs (see
+  // #getGadgetFacetRaw), which stays the act of a client that connects. And which variant
+  // `chatId` means changes as its chat forks, leaves its branch or is deleted, while a client
+  // that opened the gadget to try the chat's changes must not go on to act outside them, nor one
+  // that opened it outside them go on to act among them. Until a client connects, the calls fail
+  // as the move to the variant that runs failed those in flight. Everything else keeps
+  // getGadgetFacet()'s stub, which dies with the facet: an export goes on with the code it
+  // started with, or not at all.
   async connectToGadget(gadgetId: WorkpieceId, chatId: number | undefined, joinAs?: SessionHolder)
       : Promise<RpcStub<any>> {
-    let variant = () => this.#resolveGadgetChatId(gadgetId, chatId) ?? null;
-    let opened = variant();
+    let opened = this.#resolveGadgetChatId(gadgetId, chatId) ?? null;
+    // Whether a stub minted now would be to the variant opened: main always is there to mint.
+    let mintable = () => opened === null || this.#resolveGadgetChatId(gadgetId, opened) === opened;
     let restartsOf = () => this.#gadgetRestarts.get(gadgetId) ?? 0;
     // A facet stub, with how many times the gadget had restarted when it was bound: it is good
     // until the next. The count is read as soon as the stub is asked for, by when [restore]() has
     // run and done any restarting of its own. Read once the stub arrives, it could count a restart
     // that had killed the stub meanwhile.
     let mint = async () => {
-      let facet = this.getGadgetFacetFetcher(gadgetId, chatId);
+      let facet = this.getGadgetFacetFetcher(gadgetId, opened ?? undefined);
       let restarts = restartsOf();
       return {facet: await facet, restarts};
     };
@@ -6993,7 +6996,7 @@ class OverseerImpl implements AgentHooks {
     let current = async () => {
       if (minted.restarts !== restartsOf()) {
         let running = this.#runningChatIds.get(gadgetId);
-        if (running === opened && variant() === opened) {
+        if (running === opened && mintable()) {
           await (reminting ??= mint().then(next => {
             disposeMinted();
             minted = next;

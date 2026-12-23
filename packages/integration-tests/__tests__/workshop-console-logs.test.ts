@@ -285,3 +285,24 @@ it.concurrent("a stub opened on a chat's branch does not go on to reach the gadg
         { message: "Gadget restarted to switch back to main version.", gadgetRestart: true });
   });
 });
+
+it.concurrent("a stub opened outside any branch, through a chat that forks later, reaches the gadget once it is back",
+    async () => {
+  await withLoggingGadget(async ({ ws, gadget }) => {
+    type Methods = { greet(name: string): string };
+    // A chat with nothing to accept runs its gadgets outside it.
+    const chat = await ws.newChat("Review", null, "review");
+    using viaChat = await gadget.connectToGadget(chat) as RpcStub<Methods>;
+    await viaChat.greet("ready");
+
+    await ws.setChatMode(chat, "fork");
+    using inChat = await gadget.connectToGadget(chat) as RpcStub<Methods>;
+    await inChat.greet("on the branch");
+    await expect(viaChat.greet("cut off")).rejects.toMatchObject(
+        { message: "Gadget restarted to test proposed changes.", gadgetRestart: true });
+
+    using outside = await gadget.connectToGadget() as RpcStub<Methods>;
+    await outside.greet("back");
+    expect(await viaChat.greet("back too")).toBe("back too");
+  });
+});
