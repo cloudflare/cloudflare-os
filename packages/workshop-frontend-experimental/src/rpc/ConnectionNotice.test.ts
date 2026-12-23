@@ -124,6 +124,25 @@ describe('ConnectionNotice', () => {
     expect(notice.getSnapshot()).toEqual({ status: 'reconnected', signedIn: true })
   })
 
+  it('says the viewer is signed out at once, and though the drop was put away', () => {
+    const early = new ConnectionNotice()
+    early.lost()
+    early.setSignedOut(true)
+    expect(early.getSnapshot()).toMatchObject({ status: 'reconnecting', signedOut: true })
+
+    const putAway = new ConnectionNotice()
+    putAway.lost()
+    vi.advanceTimersByTime(SHOW_AFTER)
+    putAway.dismiss()
+    putAway.setSignedOut(true)
+    expect(putAway.getSnapshot()).toMatchObject({ status: 'reconnecting', signedOut: true })
+
+    // Put away again, it stays away like any other.
+    putAway.dismiss()
+    vi.advanceTimersByTime(LONG_AFTER)
+    expect(status(putAway)).toBe('hidden')
+  })
+
   it('says only that it is back after a drop the viewer was signed in for, though signed out for the one before', () => {
     const notice = new ConnectionNotice()
     notice.lost()

@@ -40,7 +40,8 @@ const SIGNED_IN: ConnectionNoticeSnapshot = { status: 'reconnected', signedIn: t
  * something asked for cannot be done for it (`blocked`), which brings it back as a fresh alarm.
  * Once the connection is back that is said, briefly, if it was showing or if anything was asked
  * for meanwhile; a drop nobody noticed ends as quietly as it began. One the viewer was signed out
- * for (`setSignedOut`) says so instead, and that they are signed in once it is back.
+ * for (`setSignedOut`) says so instead, at once and though put away, and that they are signed in
+ * once it is back.
  */
 export class ConnectionNotice {
   #snapshot: ConnectionNoticeSnapshot = HIDDEN
@@ -112,8 +113,11 @@ export class ConnectionNotice {
   setSignedOut(signedOut: boolean) {
     if (signedOut === this.#signedOut) return
     this.#signedOut = signedOut
-    if (signedOut) this.#wasSignedOut = true
-    this.#update()
+    if (!signedOut || !this.#down) return this.#update()
+    // Only the viewer can end this, so it is said now: before a drop would be, and though put away.
+    this.#wasSignedOut = true
+    this.#dismissed = false
+    this.#publish(this.#reconnecting())
   }
 
   /** Puts it away: while still down, until something cannot be done for it. */
