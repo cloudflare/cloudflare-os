@@ -4519,7 +4519,9 @@ export type AdminObserver = {
   /** What refused their latest open: the connections that failed it, whether it ended refused
    * there or on a prompt to repair an account that they left unanswered. Absent for one never
    * refused so, and once an open of what was refused is admitted. Only their opens keep or clear
-   * it: a turn of theirs that the workspace resumes is verified too, and changes nothing here. */
+   * it: a turn of theirs that the workspace resumes is verified too, and changes nothing here.
+   * Left out once they can no longer open what was refused live, as when that gadget is taken
+   * from them or made view-only: nothing they open would clear it then. */
   lastRefusal?: AdminObserverRefusal;
 };
 

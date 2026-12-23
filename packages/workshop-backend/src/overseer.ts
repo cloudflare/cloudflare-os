@@ -1136,6 +1136,14 @@ function lookName(name: string | undefined): string | undefined {
   return name;
 }
 
+// Whether `access` lets its holder open the workspace itself (`gadgetId` undefined) or that gadget
+// live, which is what an observer is verified for: a gadget they may only view opens as a snapshot.
+function opensLive(access: CollaboratorAccess, gadgetId: number | undefined): boolean {
+  if (access.role === "build") return true;
+  return gadgetId !== undefined && access.gadgetIds.includes(gadgetId) &&
+      !access.viewOnly?.includes(gadgetId);
+}
+
 // `record` without what refused an earlier open of `grant` (see ObserverRecord.lastRefusal), which
 // no longer stands once an open of it is admitted. A refusal of another grant's open is kept, and
 // so is the record itself where it holds none to drop.
@@ -1225,12 +1233,13 @@ class OverseerImpl implements AgentHooks {
   // budget lives on that row, since another concern can reschedule the shared alarm.
   #resumeErrors = new Map<number, unknown>();
 
-  // How many opens of each grant each profile has been admitted to while this object has been
-  // up, by grant and profile. A verification pass that began before a later open of the same
-  // thing was admitted keeps nothing of what refused it (see ensureObserver): the open that got
-  // in is the newer, and an admission to a gadget can leave every account choice as it was,
-  // which is all the pass would otherwise notice by.
-  #observerAdmissions = new Map<string, number>();
+  // The opens of each grant by each profile that are being verified now, by grant and profile,
+  // with how many opens of it have been admitted since the first of them began. An open keeps
+  // nothing of what refused it once a later open of the same thing has been admitted (see
+  // ensureObserver): that one is the newer, and an admission to a gadget can leave every account
+  // choice as it was, which is all the open would otherwise notice by. Kept only while one is
+  // being verified, as only then is there a refusal still to come.
+  #observerOpens = new Map<string, {verifying: number, admitted: number}>();
 
   // Ambient connections whose getAgentCatalog() answered null, which the contract makes permanent
   // for the connection. Held in memory only: a gatekeeper that gains a catalog in a later version
@@ -14231,15 +14240,15 @@ class OverseerImpl implements AgentHooks {
     //    record is needed (built-in gatekeepers never name observers in excludeObservers).
     let scope = this.#observerScope(grant);
     open?.scoped(scope);
-    // The opens of this grant the profile has been admitted to (see #observerAdmissions).
-    let admissionKey = `${grant === "workspace" ? "" : grant.gadgetId} ${profileId}`;
-    let admissions = () => this.#observerAdmissions.get(admissionKey) ?? 0;
+    let opensKey = `${grant === "workspace" ? "" : grant.gadgetId} ${profileId}`;
     if (scope.gatekeepers.length === 0) {
       // Nothing refuses this open, so what refused an earlier one of it no longer stands.
       let kept = open && this.storage.observers.get(profileId);
       let admitted = kept && withoutRefusalOf(kept, grant);
       if (admitted && admitted !== kept) this.storage.observers.put(admitted);
-      if (open) this.#observerAdmissions.set(admissionKey, admissions() + 1);
+      // Admitted, which an open of it that is still being verified is told (see #observerOpens).
+      let verifying = open && this.#observerOpens.get(opensKey);
+      if (verifying) verifying.admitted++;
       return;
     }
 
@@ -14294,10 +14303,16 @@ class OverseerImpl implements AgentHooks {
     };
     let choicesSeen = readChoices(scope);
 
+    // Counted as being verified until it settles, with how many opens of the same thing had been
+    // admitted when it began: once, so that a pass run again counts as this open's too.
+    let opens = this.#observerOpens.get(opensKey) ?? {verifying: 0, admitted: 0};
+    this.#observerOpens.set(opensKey, opens);
+    opens.verifying++;
+    let admittedBefore = opens.admitted;
+
     try {
       while (true) {
         let inScope = scope.gatekeepers;
-        let admittedBefore = admissions();
 
         // 3. Determine uncovered bindings: in-scope gatekeepers with no account choice yet. Ambient
         //    bindings use the collaborator's matching provided account automatically; unlike an
@@ -14526,7 +14541,7 @@ class OverseerImpl implements AgentHooks {
           endBackgroundReads();
           // Kept before anything more is awaited, as the account refusals below are: another
           // admission of theirs may publish while the labels are read, and must not be written over.
-          if (open && admissions() === admittedBefore) {
+          if (open && opens.admitted === admittedBefore) {
             this.#recordObserverRefusal(
                 profileId, observerId, grant, new Map([...failures, ...refused]));
           }
@@ -14555,8 +14570,8 @@ class OverseerImpl implements AgentHooks {
 
           // Kept before the user is asked to repair it, so that it stands however the open then
           // ends, a prompt nobody answers included. An admitted repair clears it (step 7). Not
-          // kept where another open of the same thing got in while this pass ran: that is the newer.
-          if (open && admissions() === admittedBefore) {
+          // kept where another open of the same thing got in since this one began: that is the newer.
+          if (open && opens.admitted === admittedBefore) {
             this.#recordObserverRefusal(profileId, observerId, grant, failures);
           }
 
@@ -14610,7 +14625,7 @@ class OverseerImpl implements AgentHooks {
       }
       this.storage.observers.put(
           {...(open ? withoutRefusalOf(latest, grant) : latest), accountChoices: published});
-      if (open) this.#observerAdmissions.set(admissionKey, admissions() + 1);
+      if (open) opens.admitted++;
     } catch (err) {
       // An admission whose record was deleted or replaced while it awaited, whether refused in
       // step 7 or failed before it, de-registers its id as tearDownLostObservers does:
@@ -14623,6 +14638,8 @@ class OverseerImpl implements AgentHooks {
             observerId, [...this.storage.gatekeepers.list()].map(gk => gk.id));
       }
       throw err;
+    } finally {
+      if (--opens.verifying === 0) this.#observerOpens.delete(opensKey);
     }
   }
 
@@ -19058,30 +19075,37 @@ class AdminWorkspaceViewImpl extends RpcTarget implements AdminWorkspaceView {
   // is made of the id alone, as a share link's creator's is. Choices come in connection id
   // order, as an object lists integer keys, and one outlives its connection, which then gives it
   // no vendor, as does a refusal's connection. A connection whose verifier the Workshop mints has
-  // no account chosen, so its null entry is left out. The listing is read to its end before the
-  // connections are read.
+  // no account chosen, so its null entry is left out. What refused an open is left out once its
+  // holder can no longer open that live, as when the gadget is taken from them or made view-only:
+  // no open of theirs would clear it then. The listing is read to its end before the connections
+  // are read.
   async listObservers(): Promise<AdminObserver[]> {
     return this.#call("listObservers", {}, async () => {
       let storage = this.#impl.storage;
       let sharing = await this.#impl.getSharingManager();
-      return [...storage.observers.list()].map((record): AdminObserver => ({
-        profile: sharing.getCreatorProfile(record.profileId) ??
-            {type: "user", id: record.profileId, name: record.profileId},
-        accountChoices: Object.entries(record.accountChoices).flatMap(([id, {accountId}]) =>
-          accountId === null ? [] : [{
-            gatekeeperId: Number(id),
-            accountId,
-            vendorId: gatekeeperVendorId(storage.gatekeepers.get(Number(id))),
-          }]),
-        ...(record.lastRefusal && {lastRefusal: {
-          at: record.lastRefusal.at,
-          ...(record.lastRefusal.gadgetId !== undefined && {gadgetId: record.lastRefusal.gadgetId}),
-          connections: record.lastRefusal.connections.map(({gatekeeperId, cause}) => ({
-            gatekeeperId, cause,
-            vendorId: gatekeeperVendorId(storage.gatekeepers.get(gatekeeperId)),
-          })),
-        }}),
-      }));
+      return [...storage.observers.list()].map((record): AdminObserver => {
+        let access = sharing.getEffectiveAccess(record.profileId);
+        let refusal = access && record.lastRefusal &&
+            opensLive(access, record.lastRefusal.gadgetId) ? record.lastRefusal : undefined;
+        return {
+          profile: sharing.getCreatorProfile(record.profileId) ??
+              {type: "user", id: record.profileId, name: record.profileId},
+          accountChoices: Object.entries(record.accountChoices).flatMap(([id, {accountId}]) =>
+            accountId === null ? [] : [{
+              gatekeeperId: Number(id),
+              accountId,
+              vendorId: gatekeeperVendorId(storage.gatekeepers.get(Number(id))),
+            }]),
+          ...(refusal && {lastRefusal: {
+            at: refusal.at,
+            ...(refusal.gadgetId !== undefined && {gadgetId: refusal.gadgetId}),
+            connections: refusal.connections.map(({gatekeeperId, cause}) => ({
+              gatekeeperId, cause,
+              vendorId: gatekeeperVendorId(storage.gatekeepers.get(gatekeeperId)),
+            })),
+          }}),
+        };
+      });
     });
   }
 

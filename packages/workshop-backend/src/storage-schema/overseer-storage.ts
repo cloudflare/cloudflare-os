@@ -1320,7 +1320,9 @@ export type ObserverRecord = {
    * clears it, a repair within the same open and one with nothing left to verify included: an
    * open of another gadget they hold does not, as each is verified apart. Only an open keeps or
    * clears it: a turn of theirs that is resumed is verified the same way, and leaves it as it
-   * is. It says what that open found, not what the next will.
+   * is. An admin is not told it once they can no longer open what was refused live, as when that
+   * gadget is taken from them or made view-only (AdminWorkspaceView.listObservers()). It says
+   * what that open found, not what the next will.
    */
   lastRefusal?: ObserverRefusal;
 };

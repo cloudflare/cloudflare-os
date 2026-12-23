@@ -1968,6 +1968,31 @@ describe("sharing reads", () => {
 
     let view = await open(ws);
     expect(await view.listObservers()).toStrictEqual(observers);
+
+    // Erin was given two gadgets to use, and was refused when she opened each. One is hers to
+    // view only now, which she opens as a snapshot that nothing verifies, and the other is still
+    // hers to use: what refused her is given for the one an open of hers could still clear.
+    let erin = "erin@example.test";
+    let sharing = await ws.impl.getSharingManager();
+    let effective = sharing.getEffectiveAccess.bind(sharing);
+    sharing.getEffectiveAccess = (id: string) =>
+        id === erin ? { role: "use", gadgetIds: [5, 6], viewOnly: [6] } : effective(id);
+    ws.impl.getSharingManager = async () => sharing;
+    let refusedOf = (gadgetId: number) => ({
+      profileId: erin, observerId: "observer-erin", accountChoices: {},
+      lastRefusal: { at: refusedAt, gadgetId, connections: [
+        { gatekeeperId: GATEKEEPER_ID, cause: "requirements_denied" as const },
+      ] },
+    });
+    let erins = async () => (await view.listObservers()).find(({ profile }) => profile.id === erin);
+    storage.observers.put(refusedOf(5));
+    expect((await erins())?.lastRefusal?.gadgetId).toBe(5);
+    storage.observers.put(refusedOf(6));
+    expect(await erins()).toStrictEqual({ profile: { type: "user", id: erin, name: erin }, accountChoices: [] });
+    // Nor for a gadget that is no longer hers at all.
+    storage.observers.put(refusedOf(7));
+    expect((await erins())?.lastRefusal).toBeUndefined();
+    storage.observers.delete(erin);
     // An ambient connection has a vendor, so a collaborator needs an account for it too. The
     // gadget reaches only the connection it binds. The vendor is spelled as the connection's
     // creationSpec spells it, where listObservers() and listGatekeepers() give it in lower case.
