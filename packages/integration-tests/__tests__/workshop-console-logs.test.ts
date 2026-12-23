@@ -244,3 +244,26 @@ it.concurrent("a stub fails while the gadget runs on another chat's branch, with
         { message: "Gadget restarted to switch back to main version.", gadgetRestart: true });
   });
 });
+
+it.concurrent("a stub off the gadget's branch fails as the move there fails calls, whatever restarted it first",
+    async () => {
+  await withLoggingGadget(async ({ ws, gadget, gadgetId, head }) => {
+    type Methods = { greet(name: string): string };
+    using outside = await gadget.connectToGadget() as RpcStub<Methods>;
+    await outside.greet("ready");
+
+    // A code update restarts the gadget, and then a chat in Fork takes it onto its branch.
+    const update = await ws.newChat("Update", null, "auto");
+    await ws.submitCodeChange(update, {
+      generation: 0, revision: 0, clientId: "update", seq: 1, pins: [{ gadgetId, baseCommit: head }],
+      change: diffFiles(files(gadgetId, MAINLINE), files(gadgetId, server("updated", "log"))),
+    });
+    expect(await ws.mergeChanges(update)).toEqual({ outcome: "merged" });
+    const fork = await ws.newChat("Fork", null, "fork");
+    using inChat = await gadget.connectToGadget(fork) as RpcStub<Methods>;
+    await inChat.greet("on the branch");
+
+    await expect(outside.greet("cut off")).rejects.toMatchObject(
+        { message: "Gadget restarted to test proposed changes.", gadgetRestart: true });
+  });
+});
