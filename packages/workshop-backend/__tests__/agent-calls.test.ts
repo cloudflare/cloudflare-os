@@ -423,6 +423,38 @@ describe("durable agent calls", () => {
     expect(started).toHaveLength(1);
   }));
 
+  // The calls a turn was handling are found from the end of the log: past what the turn wrote
+  // and the steers it read, which a member sent it while it ran, and no further than a prompt.
+  it("the calls a turn was handling are held past its steers, and not past a prompt",
+      () => freshImpl(async impl => {
+    seedChat(impl);
+    let put = (message: object) => impl.storage.chats.put({
+      chatId: CHAT_ID, sequence: impl.nextChatSequence(CHAT_ID), timestamp: impl.getChatTimestamp(),
+      ...message,
+    });
+    let held = () => messages(impl)
+        .flatMap(msg => msg.type === "agentCallback" && msg.held ? [msg.methodName] : []);
+    let callback = (methodName: string) => put({
+      author: OWNER, type: "agentCallback", methodName, argsSummary: "",
+      bindingName: `${methodName}_ARGS`,
+    });
+    callback("answered");
+    put({ author: MODEL, type: "message", message: "Done." });
+    put({ author: OWNER, type: "message", message: "Now the report." });
+    put({ author: MODEL, type: "message", message: "Working on it." });
+
+    // A member's prompt started the turn under way: no call is its to hold.
+    expect(impl.holdAgentCalls(CHAT_ID)).toBe(0);
+
+    callback("composeEmail");
+    put({ author: MODEL, type: "message", message: "Drafting." });
+    put({ author: OWNER, type: "message", message: "Keep it short.", steered: true });
+    put({ author: MODEL, type: "message", message: "Shortening." });
+
+    expect(impl.holdAgentCalls(CHAT_ID)).toBe(1);
+    expect(held()).toEqual(["composeEmail"]);
+  }));
+
   // A member's Retry hands over the held calls that end the log, under the error that offers it.
   it("held calls are released while they end the log, and stay held once anything follows",
       () => freshImpl(async impl => {

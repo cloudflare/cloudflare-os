@@ -11946,16 +11946,16 @@ class OverseerImpl implements AgentHooks {
   }
 
   // The calls to the chat's agent nearest the end of its log that are held, or that are not:
-  // one batch of them, with no message from a member or a gadget and no call of the other kind
-  // after it. What follows it is then the turn that handled them, if any, and the error that
-  // ended it or stands for it.
+  // one batch of them, with no prompt and no call of the other kind after it. What follows it
+  // is then the turn that handled them, if any, and the error that ended it or stands for it.
+  // A steer is no prompt: it is read by the turn that is running, which the calls may have
+  // started.
   #lastAgentCalls(chatId: number, held: boolean) {
     let calls: Extract<StoredChatMessage, {type: "agentCallback"}>[] = [];
     for (let msg of this.storage.chats.list({prefix: chatKeyPrefix(chatId), reverse: true})) {
       if (msg.type === "agentCallback" && !msg.held === !held) {
         calls.push(msg);
-      } else if (calls.length > 0 || msg.type === "agentCallback" ||
-                 (msg.type === "message" && msg.author.type !== "agent")) {
+      } else if (calls.length > 0 || msg.type === "agentCallback" || isTurnPrompt(msg)) {
         break;
       }
     }
