@@ -101,4 +101,17 @@ describe('useOpenedFromReport', () => {
     expect(seen.at(-1)).toMatchObject({ report: report('r-1'), settled: true, failure: undefined })
     expect(getFeedbackReport).toHaveBeenCalledTimes(2)
   })
+
+  it('reads the report in hand again when asked, for its grant as it is now', async () => {
+    const renewed = { ...report('r-1'), grant: { id: 'g-1', scope: 'account' as const, expiresAt: new Date('2026-12-30T00:00:00Z') } }
+    const { admin, getFeedbackReport } = adminReading(async () => renewed)
+    const known = report('r-1')
+    const seen = await render(admin, 'r-1', known)
+    expect(seen.at(-1)?.report).toBe(known)
+    expect(getFeedbackReport).not.toHaveBeenCalled()
+
+    await act(async () => seen.at(-1)!.retry())
+    expect(seen.at(-1)?.report).toEqual(renewed)
+    expect(getFeedbackReport).toHaveBeenCalledExactlyOnceWith('r-1')
+  })
 })

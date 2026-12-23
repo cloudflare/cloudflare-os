@@ -13,8 +13,8 @@ describe('transcriptLines', () => {
       entry(1, { type: 'message', author: rita, message: 'Connect the Q3 sheet.', attachments: [{}] }),
       entry(2, { type: 'message', message: 'Done.', toolCalls: [{}, {}], reasoning: 'The sheet is…' }),
     ])).toEqual([
-      { kind: 'words', sequence: 1, author: 'Rita', agent: false, at, text: 'Connect the Q3 sheet.', also: ['1 attachment'] },
-      { kind: 'words', sequence: 2, author: 'Claude', agent: true, at, text: 'Done.', also: ['2 tool calls', 'reasoning'] },
+      { kind: 'words', sequence: 1, author: 'Rita', by: 'user', at, text: 'Connect the Q3 sheet.', also: ['1 attachment'] },
+      { kind: 'words', sequence: 2, author: 'Claude', by: 'agent', at, text: 'Done.', also: ['2 tool calls', 'reasoning'] },
     ])
   })
 
@@ -22,7 +22,7 @@ describe('transcriptLines', () => {
     expect(transcriptLines([
       entry(1, { type: 'message', message: '', toolCalls: [{}] }),
       entry(2, { type: 'message', message: '  ' }),
-    ])).toEqual([{ kind: 'words', sequence: 1, author: 'Claude', agent: true, at, text: '', also: ['1 tool call'] }])
+    ])).toEqual([{ kind: 'words', sequence: 1, author: 'Claude', by: 'agent', at, text: '', also: ['1 tool call'] }])
   })
 
   it('says what happened in place of an entry that is nobody’s words, and nothing for what a chat hides', () => {
@@ -70,12 +70,22 @@ describe('what a transcript says of an action and of a stop', () => {
   })
 })
 
+describe('whose words a transcript says they are', () => {
+  it('tells a gadget’s prompt, which starts a run, from the agent’s reply to it', () => {
+    const gadget = { type: 'gadget', id: 'inbox', name: 'Inbox' } as const
+    expect(transcriptLines([
+      entry(1, { type: 'message', author: gadget, message: 'An email arrived from a customer.' }),
+      entry(2, { type: 'message', message: 'I filed it under Billing.' }),
+    ]).map((line) => line.kind === 'words' && [line.author, line.by])).toEqual([['Inbox', 'gadget'], ['Claude', 'agent']])
+  })
+})
+
 describe('what a transcript says of a command', () => {
   const command = (request: object, more: object = {}) => entry(1, { type: 'slashCommand', author: rita, request, ...more })
 
   it('gives the command as its sender typed it, its name back where it was among their words', () => {
     expect(transcriptLines([command({ id: { gatekeeperId: 3, commandId: 'c-1' }, args: 'the Q3 numbers', commandPosition: 0 }, { skillName: 'chart' })]))
-      .toEqual([{ kind: 'words', sequence: 1, author: 'Rita', agent: false, at, text: '/chart the Q3 numbers', also: [] }])
+      .toEqual([{ kind: 'words', sequence: 1, author: 'Rita', by: 'user', at, text: '/chart the Q3 numbers', also: [] }])
     expect(transcriptLines([command({ id: { gatekeeperId: 3, commandId: 'c-1' }, args: 'Please the Q3 numbers', commandPosition: 6 }, { skillName: 'chart' })])[0])
       .toMatchObject({ text: 'Please /chart the Q3 numbers' })
     expect(transcriptLines([command({ id: { builtin: true, commandId: 'compact' }, args: '' })])[0]).toMatchObject({ text: '/compact' })

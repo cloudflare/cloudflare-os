@@ -51,7 +51,7 @@ const commandSaid = ({ request, skillName }: Extract<AiChatMessage, { type: 'sla
 
 /** One line of a chat as an admin reads it: someone's words, or what happened in their place. */
 export type TranscriptLine =
-  | { kind: 'words'; sequence: number; author: string; agent: boolean; at: Date; text: string; also: string[] }
+  | { kind: 'words'; sequence: number; author: string; by: AiChatMessage['author']['type']; at: Date; text: string; also: string[] }
   | { kind: 'event'; sequence: number; at: Date; text: string }
 
 const counted = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`
@@ -77,11 +77,12 @@ export const transcriptLines = (messages: AiChatMessage[]): TranscriptLine[] =>
       ]
       // A message with no words and nothing else is a turn's empty end.
       if (message.message.trim() === '' && also.length === 0) return []
-      return [{ kind: 'words', sequence, author: message.author.name, agent: message.author.type !== 'user', at, text: message.message, also }]
+      // Whose words they are, by what wrote them: a gadget's prompt starts a run, and is not the agent's reply to it.
+      return [{ kind: 'words', sequence, author: message.author.name, by: message.author.type, at, text: message.message, also }]
     }
     if (message.type === 'action') return [{ kind: 'event', sequence, at, text: actionSaid(message.actionLog) }]
     if (message.type === 'slashCommand') {
-      return [{ kind: 'words', sequence, author: message.author.name, agent: message.author.type !== 'user', at, text: commandSaid(message), also: [] }]
+      return [{ kind: 'words', sequence, author: message.author.name, by: message.author.type, at, text: commandSaid(message), also: [] }]
     }
     // A turn someone stopped is not one that failed, which is how its entry is otherwise read.
     if (message.type === 'error' && message.code === 'stopped') return [{ kind: 'event', sequence, at, text: 'The agent’s turn was stopped' }]

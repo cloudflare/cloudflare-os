@@ -25,7 +25,7 @@ export const ChatTranscript = ({ messages }: { messages: AiChatMessage[] }) => {
             <li key={line.sequence} className="flex flex-col gap-1 border-t border-kumo-line py-3 first:border-t-0">
               <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-kumo-subtle">
                 <span className="font-medium text-kumo-default">{line.author}</span>
-                {line.agent && <Tag>Agent</Tag>}
+                {line.by !== 'user' && <Tag>{line.by === 'gadget' ? 'Gadget' : 'Agent'}</Tag>}
                 <time dateTime={line.at.toISOString()}>{TIME.format(line.at)}</time>
               </p>
               {line.text && <p className="wrap-anywhere whitespace-pre-wrap text-kumo-default">{line.text}</p>}

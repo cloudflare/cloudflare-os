@@ -132,6 +132,8 @@ export type WorkspaceInspectionProps = {
   paused?: boolean
   /** The deployment turned out not to be at the level `settings` say, as when another admin lowered it since: they should be read again. */
   onSettingsStale?: () => void
+  /** Reads `report` again, for its grant as it is now: one for all the reporter's workspaces is renewed without the workspace listing it. */
+  onRefreshReport?: () => void
   /** Opens an account, by the name it is known by here. */
   onOpen: (target: InspectTarget, name?: string) => void
   targetHref?: (target: InspectTarget) => string
@@ -155,7 +157,7 @@ export type WorkspaceInspectionProps = {
  * restarted from the summary (`WorkspaceChanges`), each for a reason. Whoever renders this keys
  * it by the workspace.
  */
-export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, settings, report, paused, onSettingsStale, onOpen, targetHref, onShowWorkspaceAudit, workspaceAuditHref }: WorkspaceInspectionProps) => {
+export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, settings, report, paused, onSettingsStale, onRefreshReport, onOpen, targetHref, onShowWorkspaceAudit, workspaceAuditHref }: WorkspaceInspectionProps) => {
   const now = useNow()
   const { view, ended, shown, reopen } = useInspection(admin, openWorkspace, workspaceId, reason, paused)
   const [tab, setTab] = useState<Tab>('summary')
@@ -264,6 +266,8 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                               onConfirm={async (why) => {
                                 await admin.endWorkspaceGrant(workspaceId, approved.id, why)
                                 setReading(undefined)
+                                // What came of asking for it is done with: it can be asked for again.
+                                setAsked(undefined)
                                 description.retry()
                               }}
                             />
@@ -310,6 +314,7 @@ export const WorkspaceInspection = ({ admin, workspaceId, reason, knownTitle, se
                       chats.retry()
                       description.retry()
                       setReportGrantRefused(false)
+                      onRefreshReport?.()
                     }}
                   />
                 )}

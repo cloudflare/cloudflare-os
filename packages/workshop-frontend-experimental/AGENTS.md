@@ -1584,8 +1584,9 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   in the address (`?report=` beside the target), so that another tab or a reload opens it for
   the report too: `useOpenedFromReport` reads the report where the page has not got it, and it
   counts only for what it is about. One the deployment says is gone is none; one that could not
-  be read says why, with the way to read it again, and what it was opened from can be looked
-  into meanwhile. Each call on a view is a record in the audit log, so a tab
+  be read says why, with the way to read it again or to go on without it, which is chosen before
+  the reason is asked for, as nothing behind that question can be reached. It is read again on
+  the Chats tab's Refresh though it is in hand, for a grant renewed since. Each call on a view is a record in the audit log, so a tab
   reads only what it shows, as it is shown. A workspace is opened for its metadata alone; where
   the deployment allows content, an admin asks for it from the workspace's chats
   (`requestContentAccess`), which is said as asking for a grant of the admins' own, as only
@@ -1612,14 +1613,16 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   admins read content, when the settings are read again too. The transcript says an entry
   of the action log by what its record says it was and whose (a read as made, an action as
   asked for until it was applied), a turn someone stopped as stopped, and a command as its
-  sender typed it, leaving out what it was made into for the agent. The chats are listed again
+  sender typed it, leaving out what it was made into for the agent; words a gadget wrote, as
+  the prompt that starts a run, are marked as a gadget's and not as the agent's. The chats are listed again
   when asked (Refresh, which reads the description again too, for a grant given since, and goes
   by the report's grant again: two more records in the audit log), which is how a turn that
   started since shows, to be stopped. A grant the admins
   approved is ended from the summary, whether or not one from the workspace's side outlasts it:
   it is said as ending theirs, never as stopping every read, with how long another grant goes on
-  letting admins read where one is known and the deployment is at Content. A request approved as it is made has the description
-  read again for the grant it gave. Who a
+  letting admins read where one is known and the deployment is at Content; what came of asking
+  for it is forgotten then, so that it can be asked for again. A request approved as it is made
+  has the description read again for the grant it gave. Who a
   workspace is shared with says how each stands with its connections (`sharingStanding.ts`,
   plain and tested, from `listObservers()`): refused when they last tried to open it, by which
   connection and why, or admitted before, which is all that what was verified says: an open

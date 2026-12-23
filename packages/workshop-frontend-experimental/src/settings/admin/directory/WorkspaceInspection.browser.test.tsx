@@ -114,8 +114,11 @@ const fakeAdmin = ({ grants = [], observers = async () => [], connections = asyn
 // Shown at Content unless another level's settings are given, or none (null), as before they are read.
 // Told when the page finds the settings it was given are no longer how the deployment is.
 const settingsStale = vi.fn<() => void>()
+// Told when the page asks for the report it was opened from to be read again.
+const refreshReport = vi.fn<() => void>()
 const render = (admin: AdminCapability, settings: AdminSettingsView | null, report?: InspectionReport) => act(async () => root.render(
-  <WorkspaceInspection admin={admin} workspaceId="ws-1" reason="Feedback report r-1" settings={settings ?? undefined} report={report} onSettingsStale={settingsStale} onOpen={() => {}} />,
+  <WorkspaceInspection admin={admin} workspaceId="ws-1" reason="Feedback report r-1" settings={settings ?? undefined} report={report}
+    onSettingsStale={settingsStale} onRefreshReport={refreshReport} onOpen={() => {}} />,
 ))
 const show = async (admin: AdminCapability, settings: AdminSettingsView | null = settingsAt('content'), report?: InspectionReport) => {
   await render(admin, settings, report)
@@ -604,5 +607,30 @@ it('puts the chat away and has the settings read again when a read is refused be
   await vi.waitFor(() => expect(settingsStale).toHaveBeenCalledTimes(1))
   expect(container.textContent).not.toContain('Can it follow the data wherever it starts?')
   expect(named('button', 'Open again')).toBeUndefined()
+})
+
+it('has the report it was opened from read again on Refresh, for a grant renewed since', async () => {
+  const until = new Date(Date.now() + 40 * HOUR)
+  await show(fakeAdmin().admin, settingsAt('content'), { id: 'r-1', grant: { scope: 'account', expiresAt: until } })
+  await click('tab', 'Chats')
+  await click('button', 'Refresh')
+  expect(refreshReport).toHaveBeenCalledTimes(1)
+})
+
+it('offers to ask again once the grant a request gave has been ended', async () => {
+  const { admin } = fakeAdmin({ approves: grant('admins-1', 'admins', 24) })
+  await show(admin, settingsAt('content', true))
+  await click('tab', 'Chats')
+  await click('button', 'Let admins read content')
+  await click('button', 'Let admins read')
+  await vi.waitFor(() => expect(named('button', 'Read')).toBeDefined())
+
+  await click('tab', 'Summary')
+  await click('button', 'End admins’ grant')
+  await click('button', 'End grant')
+  await click('tab', 'Chats')
+  // What came of the request no longer stands in the way of another.
+  await vi.waitFor(() => expect(named('button', 'Let admins read content')).toBeDefined())
+  expect(named('button', 'Read')).toBeUndefined()
 })
 

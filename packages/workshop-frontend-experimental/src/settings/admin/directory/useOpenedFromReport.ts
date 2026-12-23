@@ -15,9 +15,11 @@ export const reportIsAbout = (report: AdminFeedbackReport, target: InspectTarget
  * `settled` once there is no more to wait for. A report the deployment says is not there, as
  * one deleted since, is none. One that could not be read for another reason is none either, so
  * that what it was opened from can still be looked into, but says why (`failure`) with the way
- * to read it again (`retry`): it may hold the only grant to read under. While `paused`, which is
- * between connections, nothing is read: what was read stays, and the next connection's
- * capability reads it again.
+ * to read it again (`retry`): it may hold the only grant to read under. `retry` reads it again
+ * though it is in hand too, for the grant it shows as it is now: one for all the reporter's
+ * workspaces is renewed without the workspace hearing of it. While `paused`, which is between
+ * connections, nothing is read: what was read stays, and the next connection's capability reads
+ * it again.
  */
 export const useOpenedFromReport = (
   admin: AdminCapability, reportId: string | undefined, known: AdminFeedbackReport | undefined, paused = false,
@@ -28,7 +30,8 @@ export const useOpenedFromReport = (
   const retry = () => setAttempts((count) => count + 1)
 
   useEffect(() => {
-    if (reportId === undefined || held || paused) return
+    // The one in hand does until it is asked for again.
+    if (reportId === undefined || (held && attempts === 0) || paused) return
     let current = true
     admin.getFeedbackReport(reportId).then(
       (report) => {
@@ -47,6 +50,7 @@ export const useOpenedFromReport = (
   }, [admin, reportId, held, paused, attempts])
 
   if (reportId === undefined) return { settled: true, retry }
-  if (held) return { report: held, settled: true, retry }
-  return read?.id === reportId ? { report: read.report, settled: true, failure: read.failure, retry } : { settled: false, retry }
+  // What was read since stands over the one in hand, which is what it was when it was last shown.
+  if (read?.id === reportId) return { report: read.report ?? (read.failure === undefined ? undefined : held), settled: true, failure: read.failure, retry }
+  return held ? { report: held, settled: true, retry } : { settled: false, retry }
 }

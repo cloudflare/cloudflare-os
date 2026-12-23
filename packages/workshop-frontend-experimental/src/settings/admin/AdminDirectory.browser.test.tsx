@@ -10,7 +10,7 @@ import type { AdminUserRecord, AdminWorkspaceDescription, AdminWorkspaceRecord, 
 import { ApiContext, type ApiSession } from '@/rpc/ApiContext'
 import { AdminProvider, type AdminCapability } from './AdminContext'
 import { AdminDirectory, type DirectoryList } from './AdminDirectory'
-import { targetKey, type InspectTarget } from './directory/inspectTarget'
+import { reasonKey, targetKey, type InspectTarget } from './directory/inspectTarget'
 import '@/styles.css'
 
 let container: HTMLDivElement
@@ -48,15 +48,15 @@ const connection = () => {
   return { session, listUsers, inspectWorkspace }
 }
 
-const Harness = ({ session, start }: { session: ApiSession; start?: InspectTarget }) => {
+const Harness = ({ session, start, reportId }: { session: ApiSession; start?: InspectTarget; reportId?: string }) => {
   const [list, setList] = useState<DirectoryList>('people')
   const [target, setTarget] = useState(start)
   const [reasons, setReasons] = useState<ReadonlyMap<string, string>>(new Map(start ? [[targetKey(start), 'Looking into a report']] : []))
   return (
     <ApiContext value={session}>
       <AdminProvider enabled>
-        <AdminDirectory list={list} onListChange={setList} target={target} onOpen={setTarget} reasons={reasons}
-          onReason={(opened, reason) => setReasons((given) => new Map(given).set(targetKey(opened), reason))} />
+        <AdminDirectory list={list} onListChange={setList} target={target} onOpen={setTarget} reasons={reasons} reportId={reportId}
+          onReason={(opened, reason) => setReasons((given) => new Map(given).set(reasonKey(opened, reportId), reason))} />
       </AdminProvider>
     </ApiContext>
   )
@@ -116,3 +116,29 @@ it('keeps the tab a workspace is open on across a reconnect, and opens it again 
   expect(tab('Chats')?.getAttribute('aria-selected')).toBe('true')
   expect(container.textContent).toContain('Chart from the Q3 sheet')
 })
+
+it('asks whether to go on without a report that could not be read before it asks why', async () => {
+  const first = connection()
+  // The report the workspace was opened from cannot be read.
+  const session = { ...first.session, api: { getAdminApi: () => ({ ...(first.session.api as unknown as { getAdminApi: () => object }).getAdminApi(), getFeedbackReport: async () => { throw new Error('The connection was lost.') } }) } } as unknown as ApiSession
+  const Opened = () => {
+    const [target, setTarget] = useState<InspectTarget | undefined>({ workspace: 'ws-1' })
+    return (
+      <ApiContext value={session}>
+        <AdminProvider enabled>
+          <AdminDirectory list="people" onListChange={() => {}} target={target} onOpen={setTarget} reasons={new Map()} reportId="r-1" onReason={() => {}} />
+        </AdminProvider>
+      </ApiContext>
+    )
+  }
+  await act(async () => root.render(<Opened />))
+  await vi.waitFor(() => expect(container.textContent).toContain('Couldn’t read the feedback report this was opened from: The connection was lost.'))
+  // No question is open over the way to read it again.
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  const button = (name: string) => [...container.querySelectorAll('button')].find((element) => element.textContent === name)
+  expect(button('Try again')).toBeDefined()
+
+  await act(async () => button('Go on without it')!.click())
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull())
+})
+
