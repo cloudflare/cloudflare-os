@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { AdminContentRequest } from '@gadgets/workshop-shared/api'
 import { Button, LinkButton, SettingsCard, SettingsGroup, Tag } from '@gadgets/ui'
 import { useApi } from '@/rpc/ApiContext'
@@ -13,10 +13,8 @@ const TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
 // The answer to one load of the requests, for the load it answered.
 type Answer = { loads: number } & ({ requests: AdminContentRequest[] } | { failed: string })
 
-// How long after an approval its grant is still looked for, in milliseconds: past when the
-// deployment gives up on a workspace that never answered, which it does as the requests are read
-// (a quarter of an hour). Often at first, as most settle within moments, and then seldom.
-const CONFIRMING_FOR = 16 * 60_000
+// How often an approval's grant is looked for, in milliseconds: often while it is new to this
+// page, as most settle within moments, and then seldom.
 const CONFIRMING_SOON = 60_000
 const CONFIRMING_EVERY = { soon: 3_000, later: 30_000 }
 
@@ -70,16 +68,21 @@ export const ContentRequests = ({ admin, contentLevel, superAdmin, onOpenWorkspa
   }, [admin, loads])
 
   // An approval whose grant the workspace has not confirmed settles one way or the other, so the
-  // requests are read again while one is so, for as long as the deployment may yet settle it. Not
-  // over a lost connection, which could only fail: the next one's capability reads them again.
+  // requests are read again for as long as the deployment says one is so: it gives up on a
+  // workspace that never answered as they are read, by its own clock, which this browser's need
+  // not agree with. How long each has been watched is therefore counted from when it was first
+  // seen here. Not over a lost connection, which could only fail: the next one's capability reads
+  // them again.
+  const watchedSince = useRef(new Map<string, number>())
   useEffect(() => {
     if (reconnecting || !answer || !('requests' in answer)) return
-    const ages = answer.requests
-      .filter((request) => requestOutcome(request).confirming && request.resolvedAt !== undefined)
-      .map((request) => Date.now() - request.resolvedAt!.getTime())
-      .filter((age) => age < CONFIRMING_FOR)
-    if (ages.length === 0) return
-    const again = setTimeout(() => setLoads((count) => count + 1), Math.min(...ages) < CONFIRMING_SOON ? CONFIRMING_EVERY.soon : CONFIRMING_EVERY.later)
+    const now = Date.now()
+    const since = new Map(answer.requests
+      .filter((request) => requestOutcome(request).confirming)
+      .map(({ id }) => [id, watchedSince.current.get(id) ?? now]))
+    watchedSince.current = since
+    if (since.size === 0) return
+    const again = setTimeout(() => setLoads((count) => count + 1), now - Math.max(...since.values()) < CONFIRMING_SOON ? CONFIRMING_EVERY.soon : CONFIRMING_EVERY.later)
     return () => clearTimeout(again)
   }, [answer, reconnecting])
 

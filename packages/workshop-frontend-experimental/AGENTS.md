@@ -1674,8 +1674,8 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   (`ContentRequests`: those that wait, each with who asked, of whose workspace and why, and its
   `RequestDecision`, then those decided in the last day, `contentRequestText.ts`; an approval
   the workspace has not confirmed with a grant is said as being confirmed, and read again, often
-  at first and then seldom, for as long as the deployment may yet settle it, but never over a
-  lost connection); how far an
+  at first and then seldom, until the deployment settles it, which only its own clock decides,
+  but never over a lost connection); how far an
   admin may look, a line to the setting and what each level shows opened from under it; and how
   long audit records and feedback reports are kept.
 - Updates: the release, Check now and the way to the deploy flow, after the backend is told the
