@@ -68,11 +68,15 @@ export type OAuthCompletionOutcome<Grant, Extra extends OAuthStageExtra = Record
     /**
      * Synchronous companion writes (for example pinned identity) executed in the same storage turn
      * as `creds.connect()` on first connect. Must not throw: the grant is already installed, and a
-     * throw does not undo that.
+     * throw does not undo that. Typed `undefined`, not `void`, to reject an async function, which
+     * would not be awaited.
      */
-    writeMetadata?(): void;
-    /** Synchronous companion cleanup executed if `callback.complete()` fails and rolls back. */
-    clearMetadata?(): void;
+    writeMetadata?(): undefined;
+    /**
+     * Synchronous companion cleanup executed if `callback.complete()` fails and rolls back. Like
+     * `writeMetadata`, it cannot be async.
+     */
+    clearMetadata?(): undefined;
   } & ({} extends Extra ? {
     /**
      * Fields stored beside the grant if this is a reconnect, for `commitOAuthReconnect` to write.
@@ -168,8 +172,9 @@ export type CommitOAuthReconnectOptions<Grant, Extra extends OAuthStageExtra = R
   /**
    * Writes the stage's extra fields after install. Must not throw; the stage is consumed. They come
    * from storage unchecked, so name the same `Extra` type here as in {@link completeOAuthAttempt}.
+   * Typed `undefined`, not `void`, to reject an async function, which would not be awaited.
    */
-  writeMetadata?: (extra: Extra) => void;
+  writeMetadata?: (extra: Extra) => undefined;
   /** Optional provider disposal when a staged grant was overtaken before commit. */
   dispose?(grant: Grant, reason: "superseded"): Promise<void>;
   /** Provider-facing error messages for missing or overtaken stages. */

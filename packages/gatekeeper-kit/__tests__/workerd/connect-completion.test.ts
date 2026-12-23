@@ -451,7 +451,7 @@ describe("completeOAuthAttempt", () => {
     }, 1_005);
     const options = {
       kv, creds, now: 1_010, dispose, messages: MESSAGES,
-      writeMetadata: ({ identity }: Extra) => { kv.put("identity", identity); },
+      writeMetadata: ({ identity }: Extra): undefined => { kv.put("identity", identity); },
     };
 
     await expect(commitOAuthReconnect({ ...options, stageId: "other-stage" })).rejects.toThrow(
