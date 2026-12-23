@@ -19,7 +19,8 @@ export const reportIsAbout = (report: AdminFeedbackReport, target: InspectTarget
  * though it is in hand too, for the grant it shows as it is now: one for all the reporter's
  * workspaces is renewed without the workspace hearing of it. A read again that fails so leaves
  * the report as it was last read, beside why: what is being read under it is not put away for a
- * failure that may pass, and the server checks the grant on each read. While `paused`, which is
+ * failure that may pass, and the server checks the grant on each read. One the deployment has
+ * said is gone stays none through such a failure, in hand or not. While `paused`, which is
  * between connections, nothing is read: what was read stays, and the next connection's
  * capability reads it again.
  */
@@ -43,7 +44,9 @@ export const useOpenedFromReport = (
         if (!current) return
         const code = getFeedbackReportErrorCode(error)
         const gone = code === FEEDBACK_REPORT_ERROR_CODES.notFound || code === FEEDBACK_REPORT_ERROR_CODES.off
-        setRead((last) => ({ id: reportId, ...(!gone && { failure: messageOf(error), report: last?.id === reportId ? last.report : undefined }) }))
+        // A failure that may pass leaves the report as it last stood: as the server last said
+        // of it, none included, and as the one in hand only until the server has said anything.
+        setRead((last) => ({ id: reportId, ...(!gone && { failure: messageOf(error), report: last?.id === reportId ? last.report : held }) }))
       },
     )
     return () => {
@@ -53,6 +56,6 @@ export const useOpenedFromReport = (
 
   if (reportId === undefined) return { settled: true, retry }
   // What was read since stands over the one in hand, which is what it was when it was last shown.
-  if (read?.id === reportId) return { report: read.report ?? (read.failure === undefined ? undefined : held), settled: true, failure: read.failure, retry }
+  if (read?.id === reportId) return { report: read.report, settled: true, failure: read.failure, retry }
   return held ? { report: held, settled: true, retry } : { settled: false, retry }
 }

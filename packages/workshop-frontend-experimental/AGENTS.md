@@ -1591,7 +1591,8 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   out of the address: the reason then given is for looking into it without the report, and no
   grant the report is later found to hold is read under it. It is read again on
   the Chats tab's Refresh though it is in hand, for a grant renewed since; a read again that
-  fails leaves the report as it was last read, beside why. Each call on a view is a record in the audit log, so a tab
+  fails leaves the report as it was last read, beside why, and one the deployment has said is
+  gone as none. Each call on a view is a record in the audit log, so a tab
   reads only what it shows, as it is shown. A workspace is opened for its metadata alone; where
   the deployment allows content, an admin asks for it from the workspace's chats
   (`requestContentAccess`), which is said as asking for a grant of the admins' own, as only

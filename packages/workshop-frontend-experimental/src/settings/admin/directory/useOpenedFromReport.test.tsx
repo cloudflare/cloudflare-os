@@ -122,6 +122,32 @@ describe('useOpenedFromReport', () => {
     expect(seen.at(-1)?.report).toBeUndefined()
   })
 
+  it('keeps a report the deployment said is gone as none when reading it again then fails, though it was in hand', async () => {
+    let fails: Error | undefined
+    const { admin } = adminReading(async (id) => {
+      if (fails) throw fails
+      return report(id)
+    })
+    const known = report('r-1')
+    const seen = await render(admin, 'r-1', known)
+    expect(seen.at(-1)?.report).toBe(known)
+
+    // A failure before the server has said anything of it leaves the one in hand.
+    fails = new Error('The connection was lost.')
+    await act(async () => seen.at(-1)!.retry())
+    expect(seen.at(-1)).toMatchObject({ report: known, failure: 'The connection was lost.' })
+
+    fails = createFeedbackReportError(FEEDBACK_REPORT_ERROR_CODES.notFound)
+    await act(async () => seen.at(-1)!.retry())
+    expect(seen.at(-1)?.report).toBeUndefined()
+
+    // The one in hand does not come back with a failure that may pass.
+    fails = new Error('The connection was lost.')
+    await act(async () => seen.at(-1)!.retry())
+    expect(seen.at(-1)).toMatchObject({ settled: true, failure: 'The connection was lost.' })
+    expect(seen.at(-1)?.report).toBeUndefined()
+  })
+
   it('reads the report in hand again when asked, for its grant as it is now', async () => {
     const renewed = { ...report('r-1'), grant: { id: 'g-1', scope: 'account' as const, expiresAt: new Date('2026-12-30T00:00:00Z') } }
     const { admin, getFeedbackReport } = adminReading(async () => renewed)
