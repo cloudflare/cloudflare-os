@@ -3747,12 +3747,19 @@ class OverseerImpl implements AgentHooks {
       throw new Error(`No such workpiece: ${id}`);
     }
 
-    // Disable and delete hooks that wake this gadget.
-    let def = this.defaultGadgetId;
-    for (let hook of Array.from(this.storage.boundHooks.list())) {
-      if ((hook.gadgetId ?? def) === id) {
-        await this.deleteHook(hook.id);
+    // Disable and delete hooks that wake this gadget. The workspace does not change hands
+    // meanwhile (see completeTransfer()): what follows would otherwise delete a gadget of its
+    // new owner's on the word of one who no longer has it.
+    this.deletionsInProgress++;
+    try {
+      let def = this.defaultGadgetId;
+      for (let hook of Array.from(this.storage.boundHooks.list())) {
+        if ((hook.gadgetId ?? def) === id) {
+          await this.deleteHook(hook.id);
+        }
       }
+    } finally {
+      this.deletionsInProgress--;
     }
 
     let affectedChats = this.#chatsProposing(id);
@@ -14990,7 +14997,8 @@ class OverseerImpl implements AgentHooks {
     let previousUserId = this.ownerId;
     if (!transfer || !previousUserId || transfer.to.id !== profileId) return false;
     // The owner's deletion is disabling hooks (see deleteSelf()): a workspace that changed hands
-    // now would be refused its deletion and keep the hooks disabled. It stays held.
+    // now would be refused its deletion and keep the hooks disabled. A gadget's removal waiting
+    // on its hooks (see removeWorkpiece()) would go on to delete it. It stays held.
     if (this.deletionsInProgress) return false;
     let {from, to, keepPreviousOwner} = transfer;
     let userId = this.users.idFromName(to.id).toString();
@@ -15175,8 +15183,9 @@ class OverseerImpl implements AgentHooks {
     }
   }
 
-  // The deleteSelf() calls now between their owner check and beginDeletion(), during which the
-  // workspace does not change hands (see completeTransfer()).
+  // The deleteSelf() calls now between their owner check and beginDeletion(), and the gadget
+  // removals now waiting on their hooks (see removeWorkpiece()), during which the workspace
+  // does not change hands (see completeTransfer()).
   deletionsInProgress = 0;
 
   // The workspace's active share links (see Overseer.listShareLinks()). `ownerProfile` reads the
