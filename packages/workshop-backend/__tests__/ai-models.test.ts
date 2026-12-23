@@ -1062,6 +1062,72 @@ describe("gateway model reasoning levels", () => {
     // The 2.5 models take a token budget.
     expect(await googleThinking("gemini-2.5-flash")).toBeUndefined();
     expect(await googleThinking("gemini-2.5-flash", "off")).toEqual({ thinkingBudget: 0 });
+
+    // Versionless Gemini models rely on catalog compat.thinkingConfig rather than model-ID regexes.
+    expect(await googleThinking("gemini-helium", "low"))
+        .toEqual({ includeThoughts: true, thinkingLevel: "LOW" });
+    expect(await googleThinking("gemini-custom", "low", "gemini-helium"))
+        .toEqual({ includeThoughts: true, thinkingLevel: "LOW" });
+  });
+
+  it("preserves Google catalog compat flags (including tool call IDs) on gateway and direct routes",
+      async () => {
+    const messages: Message[] = [
+      { role: "user", content: "check weather", timestamp: 0 },
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "call-1", name: "weather", arguments: { city: "SF" } }],
+        api: "google-generative-ai",
+        provider: "google",
+        model: "gemini-helium",
+        usage: zeroUsage(),
+        stopReason: "toolUse",
+        timestamp: 1,
+      },
+      {
+        role: "toolResult",
+        toolCallId: "call-1",
+        toolName: "weather",
+        content: [{ type: "text", text: "sunny" }],
+        isError: false,
+        timestamp: 2,
+      },
+    ];
+    const routes = [
+      getModel(gatewayEnv, { provider: "google", model: "gemini-helium", apiToken: "" }, INITIATOR),
+      getModel(env({ CF_AI_GATEWAY: undefined }),
+          { provider: "google", model: "gemini-helium", apiToken: "direct-key" }, INITIATOR),
+    ];
+    for (const handle of routes) {
+      expect(handle.model.compat).toMatchObject({
+        thinkingConfig: "level",
+        requiresToolCallId: true,
+        supportsStrictMode: true,
+      });
+      let captured: unknown;
+      const stream = handle.stream(handle.model, { messages }, {
+        maxRetries: 0,
+        onPayload: (payload) => {
+          captured = payload;
+          throw new Error("captured");
+        },
+      });
+      expect((await stream.result()).errorMessage).toContain("captured");
+      const contents = typeof captured === "object" && captured !== null && "contents" in captured
+          ? captured.contents : undefined;
+      expect(contents).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          parts: expect.arrayContaining([
+            expect.objectContaining({ functionCall: expect.objectContaining({ id: "call-1" }) }),
+          ]),
+        }),
+        expect.objectContaining({
+          parts: expect.arrayContaining([
+            expect.objectContaining({ functionResponse: expect.objectContaining({ id: "call-1" }) }),
+          ]),
+        }),
+      ]));
+    }
   });
 
   it.each([

@@ -366,6 +366,7 @@ function gatewayNativeModel(config: AiModelConfig, gatewayUrl: string): Model<Ap
         cost: catalog?.cost ?? ZERO_COST,
         ...window,
         thinkingLevelMap: catalog?.thinkingLevelMap,
+        compat: catalog?.compat,
       };
     case "cloudflare":
       // Workers AI's own OpenAI-compatible endpoint, exposed through the gateway's workers-ai
@@ -1076,6 +1077,7 @@ function getModelDirect(config: AiModelConfig, sessionAffinity?: string): ModelH
           cost: catalog?.cost ?? ZERO_COST,
           ...window,
           thinkingLevelMap: catalog?.thinkingLevelMap,
+          compat: catalog?.compat,
         },
         // Not directAuth: pi's Google API requires a key, and @google/genai adds `x-goog-api-key`
         // with no way to suppress it (an extra header of that name replaces it, though).
