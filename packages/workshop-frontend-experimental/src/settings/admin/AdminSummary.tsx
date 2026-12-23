@@ -49,9 +49,10 @@ type Held = {
   /**
    * Lays a change a part made to the settings over what the summary holds of them, by the
    * fields it changed alone: the rest of what that part shows may be older than what the summary
-   * has, and is not told. It counts as told now, so a read that started before it puts nothing
-   * back. Where the summary holds no settings yet there is nothing to lay it over, and the read
-   * on its way brings them.
+   * has, and is not told. Those fields count as told now, so a read that started before the
+   * change does not put them back, while what it answers of every other field is still taken:
+   * it may hold what another part saved meanwhile. Where the summary holds no settings yet there
+   * is nothing to lay it over, and the read on its way brings them.
    */
   changed: (fields: Partial<AdminSettingsView>) => void
 }
@@ -75,20 +76,31 @@ export const AdminSummaryProvider = ({ children }: { children: ReactNode }) => {
   // The order the reads of the settings and the update status start in, here and in the parts,
   // and which of them each was last told by: one that started before that is the older.
   const order = useRef({ started: 0, settings: 0, update: 0 })
-  // Whether the summary holds the settings yet, for a change to be laid over.
+  // Whether the summary holds the settings yet, for a change to be laid over, and when each
+  // setting a part changed was last changed, in the same order: a read that started before then
+  // answers with that setting as it was, and with the rest as they are.
   const settingsHeld = useRef(false)
+  const changedAt = useRef(new Map<string, number>())
   const [reading] = useState(() => <Field extends 'settings' | 'update'>(field: Field) => {
     const started = ++order.current.started
     return (value: AdminSummary[Field]) => {
       if (started < order.current[field]) return
       order.current[field] = started
-      if (field === 'settings') settingsHeld.current = true
-      setSummary((held) => ({ ...held, [field]: value }))
+      if (field !== 'settings') return setSummary((held) => ({ ...held, [field]: value }))
+      settingsHeld.current = true
+      // The field is the settings, which the type of what any field answers does not say.
+      const read = value as AdminSettingsView
+      const since = [...changedAt.current].filter(([, at]) => at > started).map(([setting]) => setting)
+      setSummary((held) => ({
+        ...held,
+        settings: held.settings ? { ...read, ...Object.fromEntries(since.map((setting) => [setting, (held.settings as Record<string, unknown>)[setting]])) } : read,
+      }))
     }
   })
   const [changed] = useState(() => (fields: Partial<AdminSettingsView>) => {
     if (!settingsHeld.current) return
-    order.current.settings = ++order.current.started
+    const at = ++order.current.started
+    for (const setting of Object.keys(fields)) changedAt.current.set(setting, at)
     setSummary((held) => (held.settings ? { ...held, settings: { ...held.settings, ...fields } } : held))
   })
 

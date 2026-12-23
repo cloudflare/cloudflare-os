@@ -149,3 +149,18 @@ it('takes a change a part shows by the fields it changed, leaving what another p
   expect(seen.at(-1)!.summary.settings).toMatchObject({ siteName: 'Studio', signupsEnabled: true })
 })
 
+it('takes what a read that started before a change answers of every setting but the one changed', async () => {
+  const seen = await render(fakeAdmin([], { siteName: 'Workshop', signupsEnabled: false }).admin)
+  // Another part saved sign-ups and reads the settings again, which is slow to answer.
+  const reload = seenSummary().reading('settings')
+  // Meanwhile this part saves the site name.
+  await act(async () => seen.at(-1)!.settings.change((shown) => ({ ...shown, siteName: 'Studio' }), (admin) => admin.setSiteName('Studio')))
+  // The reload answers: it started before the name was saved, and after sign-ups were.
+  await act(async () => reload({ siteName: 'Workshop', signupsEnabled: true } as AdminSettingsView))
+  expect(seen.at(-1)!.summary.settings).toMatchObject({ siteName: 'Studio', signupsEnabled: true })
+
+  // A read that starts after the change is taken whole.
+  await act(async () => seenSummary().reading('settings')({ siteName: 'Atelier', signupsEnabled: true } as AdminSettingsView))
+  expect(seen.at(-1)!.summary.settings?.siteName).toBe('Atelier')
+})
+
