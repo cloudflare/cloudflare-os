@@ -1531,7 +1531,9 @@ the sidebar and a workspace opened next go by: the summary's is a copy, not the 
 read says when it starts, here and in the parts, and what it answers is taken only where nothing
 that started later has been told, so a read that answers late, as one made by a part since left
 can, puts nothing older back. A change a part shows as it makes it is told by the fields it
-changed alone (`changed`), as the rest of what that part shows may be older than the summary's. What is written at length is saved or discarded by hand
+changed alone (`changed`), as the rest of what that part shows may be older than the summary's,
+and it is those fields alone that a read which started before the change does not put back:
+what it answers of the others is taken, as another part may have saved them meanwhile. What is written at length is saved or discarded by hand
 (`SettingText`), as Enter is a new line there. A change that breaks what is in use is asked
 first (`ConfirmChangeDialog`): a model disabled or removed, view-only sharing turned off.
 
