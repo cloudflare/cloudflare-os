@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { RpcStub } from 'capnweb'
 import type { PublicApi } from '@gadgets/workshop-shared/api'
+import { accessSessionExpired, signInAgain } from './accessSession'
 import type { Connection } from './Connection'
 import { PageUpdates, StaleBackend } from './staleSession'
 import { useSessionCheck } from './useSessionCheck'
@@ -46,6 +47,45 @@ export const useStaleBackendReconnect = (connection: Connection) => {
       if (current.current === at && stale.leave(at, backend)) connection.reconnect()
     })
   })
+}
+
+/** How often, while the connection is down, Access is asked whether its session ran out. */
+export const ACCESS_CHECK_INTERVAL_MS = 5_000
+
+/**
+ * Goes to sign in again once the Cloudflare Access session ran out, where the deployment is behind
+ * it (`access`): `connection` cannot be made again then, and nothing says why (`accessSessionExpired`),
+ * so while it is down Access is asked, at once, as the tab is shown or the network comes back, and
+ * every few seconds, and the page is loaded again when it says so (`signInAgain`). Only in a tab
+ * that is shown: one left in the background goes when it is next looked at.
+ */
+export const useAccessSignIn = (connection: Connection, access: boolean) => {
+  const { publicApi } = useSyncExternalStore(connection.subscribe, connection.getSnapshot)
+  const down = publicApi === null
+
+  useEffect(() => {
+    if (!down || !access) return
+    let cancelled = false
+    let checking = false
+    const check = () => {
+      if (checking || document.visibilityState !== 'visible') return
+      checking = true
+      void accessSessionExpired().then((expired) => {
+        checking = false
+        if (!cancelled && expired) signInAgain()
+      })
+    }
+    check()
+    document.addEventListener('visibilitychange', check)
+    window.addEventListener('online', check)
+    const interval = setInterval(check, ACCESS_CHECK_INTERVAL_MS)
+    return () => {
+      cancelled = true
+      document.removeEventListener('visibilitychange', check)
+      window.removeEventListener('online', check)
+      clearInterval(interval)
+    }
+  }, [down, access])
 }
 
 /**

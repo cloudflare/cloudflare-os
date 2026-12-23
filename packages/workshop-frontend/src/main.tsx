@@ -14,6 +14,7 @@ import FrontendErrorBoundary from './FrontendErrorBoundary'
 import { installWorkshopErrorReporting, reportIssue } from './errorReporting'
 import { applySiteFavicon, cacheBustSiteLogoUrl } from './siteLogoUtils'
 import { getBackendHost } from './connectHandoff';
+import { useAccessSignIn } from './features/stale-session/useAccessSignIn'
 import { useStaleBackendReconnect } from './features/stale-session/useStaleBackendReconnect'
 
 // ---------------------------------------------------------------------------
@@ -259,6 +260,8 @@ function AppWithConnection() {
 
   useStaleBackendReconnect(
       socketVersion?.stub === rpcState.stub ? socketVersion.version : undefined, reconnectNow);
+  // While the connection is lost, `serverConfig` is still what the last one answered.
+  useAccessSignIn(rpcState.connectionLost, serverConfig?.authMode === 'cfAccess');
 
   return (
     <ThemeProvider>
