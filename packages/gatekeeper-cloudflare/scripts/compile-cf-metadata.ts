@@ -1,3 +1,4 @@
+import { WRITE_ONLY_SECRET_DEFAULTS } from "@gadgets/gatekeeper-kit/policy";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
@@ -407,6 +408,10 @@ export function scaffoldPolicyBlanksFromDocument(options: {
                 label: POLICY_TODO,
               },
             }
+          : {}),
+        // Field names come from the untrusted document; keep only the need for a spec.
+        ...(blank.policy["writeOnlyRedaction"]
+          ? { writeOnlyRedaction: { ...WRITE_ONLY_SECRET_DEFAULTS, fields: [POLICY_TODO] } }
           : {}),
       };
       return {

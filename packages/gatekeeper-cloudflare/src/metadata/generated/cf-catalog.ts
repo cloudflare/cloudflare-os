@@ -16,8 +16,8 @@ export const FORGE_PROVENANCE: ForgeCatalogProvenance = {
   "openApiVersion": "4.0.0",
   "openApiUrl": "https://raw.githubusercontent.com/cloudflare/api-schemas/53f3f8467d4b2ee87fd90479a478735f4d287459/openapi.json",
   "openApiSha256": "016897ec570c50ceca9368032d581f16aa2284ecf43b0ea1bd6aa598ff3232cc",
-  "overlaySha256": "d7ab8c1d2baf73598c4f923f0bb5793357fbdce35b231adcbdc55c4aa6da8caf",
-  "compilerSha256": "eed269ea1fd99a4a687867cbd4b3260d9984d2f4d8ec2967bd5efc802beb7c7c",
+  "overlaySha256": "347d01453be8de4b2bdb646d6185cd88b0b18211419b0444f09a3482adb599c3",
+  "compilerSha256": "b84c28d22541b13cc53e27aa1b51fb18f2cf21047d3eaffd00a5c1a10a9b8f13",
   "totalForgeGroups": 1277,
   "totalForgeMethods": 3205,
   "totalHiddenMethods": 1,
@@ -330,8 +330,8 @@ export const CF_SLICES: Readonly<Record<string, SliceMetadataSpec>> = {
           "action": "check_input",
           "summary": "Secrets cannot be modified at the script level while a partial traffic split or undeployed newer Worker version exists (code 10214).",
           "steps": [
-            "Deploy the latest uploaded Worker version to 100% traffic with deployVersion before using putSecret or deleteSecret, or upload a new version with secret_text bindings via uploadVersion to avoid promoting an unrelated staged version.",
-            "Reject any failed secret action and propose a fresh putSecret or deleteSecret after 100% rollout."
+            "If the latest uploaded version is already meant for production, deploy it to 100% with deployVersion, then use deleteSecret. Otherwise do not promote it just for this: ask the user to change the secret in the Cloudflare dashboard.",
+            "Reject any failed secret action and propose a fresh deleteSecret after 100% rollout."
           ],
           "dashboardPath": "/{account_id}/workers-and-pages"
         },
@@ -340,8 +340,8 @@ export const CF_SLICES: Readonly<Record<string, SliceMetadataSpec>> = {
           "action": "check_input",
           "summary": "Secrets cannot be modified at the script level while an undeployed newer Worker version or partial traffic split exists (code 10215).",
           "steps": [
-            "Deploy the latest uploaded Worker version to 100% traffic with deployVersion before using putSecret or deleteSecret, or upload a new version with secret_text bindings via uploadVersion to avoid promoting an unrelated staged version.",
-            "Reject any failed secret action and propose a fresh putSecret or deleteSecret after 100% rollout."
+            "If the latest uploaded version is already meant for production, deploy it to 100% with deployVersion, then use deleteSecret. Otherwise do not promote it just for this: ask the user to change the secret in the Cloudflare dashboard.",
+            "Reject any failed secret action and propose a fresh deleteSecret after 100% rollout."
           ],
           "dashboardPath": "/{account_id}/workers-and-pages"
         },
@@ -1985,6 +1985,18 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
       ],
       "timeoutMs": 60000
     },
+    "writeOnlyRedaction": {
+      "fields": [
+        "metadata.assets.jwt",
+        "metadata.bindings[].key_base64",
+        "metadata.bindings[].key_jwk",
+        "metadata.bindings[].text"
+      ],
+      "redactedFormat": "length-only",
+      "redactInApprovalCard": true,
+      "redactInLogsAndErrors": true,
+      "neverReadBack": true
+    },
     "responseShape": {
       "resultPresence": "required",
       "resultShape": {
@@ -2051,6 +2063,15 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
         429
       ],
       "timeoutMs": 30000
+    },
+    "writeOnlyRedaction": {
+      "fields": [
+        "previews_base_config.env"
+      ],
+      "redactedFormat": "length-only",
+      "redactInApprovalCard": true,
+      "redactInLogsAndErrors": true,
+      "neverReadBack": true
     },
     "responseShape": {
       "resultPresence": "required",
@@ -2534,6 +2555,19 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
       ],
       "timeoutMs": 60000
     },
+    "writeOnlyRedaction": {
+      "fields": [
+        "assets.jwt",
+        "bindings[].key_base64",
+        "bindings[].key_jwk",
+        "bindings[].text",
+        "env"
+      ],
+      "redactedFormat": "length-only",
+      "redactInApprovalCard": true,
+      "redactInLogsAndErrors": true,
+      "neverReadBack": true
+    },
     "responseShape": {
       "resultPresence": "required",
       "resultShape": {
@@ -2607,6 +2641,17 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
         429
       ],
       "timeoutMs": 30000
+    },
+    "writeOnlyRedaction": {
+      "fields": [
+        "key_base64",
+        "key_jwk",
+        "text"
+      ],
+      "redactedFormat": "length-only",
+      "redactInApprovalCard": true,
+      "redactInLogsAndErrors": true,
+      "neverReadBack": true
     },
     "responseShape": {
       "resultPresence": "optional",
@@ -4044,7 +4089,7 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
     "label": "Delete Worker secret",
     "operationKey": "DELETE /accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}",
     "slice": "worker-script",
-    "delivery": "continue-with-simulation",
+    "delivery": "await-decision",
     "autoApprovable": false,
     "policyHints": {
       "effect": "destructive",

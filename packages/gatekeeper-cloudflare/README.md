@@ -112,6 +112,14 @@ at all, so the error records separately whether the message is *its* or *ours*, 
 logged. A provider failure carrying no codes is therefore logged as a bare status, which is the
 fail-closed answer: the status still says what happened without quoting anyone's filter back.
 
+### Why deleting a Worker secret needs a finished rollout
+
+Cloudflare's script-level secret endpoint deploys a copy of the latest version at 100%. During a
+gradual rollout, or with an undeployed upload, that would ship code nobody chose to ship.
+`deleteSecret` therefore refuses unless the latest version is the only one deployed, and checks again
+when applied. Agents cannot set a secret, because the value would stay in chat history; use the
+Cloudflare dashboard.
+
 ### Listing accounts is a walk, not a request
 
 `/accounts` is paginated and defaults to **20** per page, so a single GET silently returns a truncated

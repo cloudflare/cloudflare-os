@@ -17616,6 +17616,154 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     };
   }
 
+  async runWorkerSecretScenario(adminUserId: string, ids: { accountId: string; scriptName: string }) {
+    const v2 = "22222222-2222-4222-8222-222222222801";
+    const deletes: string[] = [];
+    const mk = (suffix: string, n: number, extra: Partial<MockWorkerConfig> = {}) =>
+      baseMockWorker(`${ids.scriptName}-${suffix}`, { workerId: `88888888-8888-4888-8888-8888888888${n}`, ...extra });
+    const main = mk("ws-main", 11, {
+      onDeleteSecret: (_ctx, name) => {
+        deletes.push(name);
+        return cfOk(null);
+      },
+    });
+    const omitted = mk("ws-omitted", 12, { onGetSecrets: () => cfOk(undefined) });
+    const empty = mk("ws-empty", 13, { secrets: [] });
+    const v2State = {
+      versions: [{ id: v2, number: 2 }, { id: V1_UUID, number: 1 }],
+      versionDetails: { [v2]: { id: v2, number: 2, compatibility_date: "2026-01-15", bindings: [{ name: "STRIPE_API_KEY", type: "secret_text" }] } },
+    };
+    const deployed = (versions: { version_id: string; percentage: number }[], id = "dep-s") => ({ deployments: [{ id, created_on: "2026-01-15T00:00:00Z", versions }] });
+    const split = mk("ws-split", 14, { ...v2State, ...deployed([{ version_id: V1_UUID, percentage: 90 }, { version_id: v2, percentage: 10 }]) });
+    // Only the legacy version API knows this Worker.
+    const legacyOnly = mk("ws-legacy", 25, {
+      onGetVersions: (_ctx, isModern) => (isModern ? cfNotFound() : undefined),
+      onGetVersion: (_ctx, _versionId, isModern) => (isModern ? cfNotFound() : undefined),
+    });
+    const mismatched = mk("ws-mismatch", 26, {
+      onGetVersions: (_ctx, isModern) => (isModern ? cfNotFound() : undefined),
+      onGetVersion: (_ctx, _versionId, isModern) => (isModern ? cfNotFound() : cfOk({ id: v2, number: 2 })),
+    });
+    const failing = (match: (pathname: string) => boolean): Partial<MockWorkerConfig> => ({
+      onGetVersion: (ctx, _versionId, isModern) => (isModern && match(ctx.pathname) ? cfErr(500, "version read failed", 10000) : undefined),
+    });
+    const pinnedFails = mk("ws-pinned-fails", 28, failing((path) => !path.endsWith("/latest")));
+    const latestFails = mk("ws-latest-fails", 29, failing((path) => path.endsWith("/latest")));
+    const settingsFail = mk("ws-settings-fail", 30, { onGetSettings: () => cfErr(500, "settings read failed", 10000) });
+    // `latest` names a version that neither lookup by ID returns.
+    const detailMissing = mk("ws-no-detail", 31, { onGetVersion: (_ctx, versionId) => (versionId === "latest" ? undefined : cfNotFound()) });
+    const historyDown = (ctx: { req: Request }) => (ctx.req.url.includes("deployable=true") ? cfErr(500, "history read failed", 10000) : undefined);
+    const historyFails = mk("ws-history-fails", 32, { onGetVersions: historyDown });
+    const undeployedHistoryFails = mk("ws-undep-history", 33, { ...v2State, ...deployed([{ version_id: V1_UUID, percentage: 100 }]), onGetVersions: historyDown });
+    const undeployed = mk("ws-undep", 15, { ...v2State, ...deployed([{ version_id: V1_UUID, percentage: 100 }]) });
+    const noDeploymentId = mk("ws-noid", 16, deployed([{ version_id: V1_UUID, percentage: 100 }], ""));
+    // Both allocations keep one usable version ID, so only the raw rows reveal the split.
+    const partial = mk("ws-partial", 18, deployed([{ version_id: V1_UUID, percentage: 90 }]));
+    const malformed = mk("ws-malformed", 19, deployed([{ version_id: V1_UUID, percentage: 100 }, { version_id: "", percentage: 0 }]));
+    const reshaped = mk("ws-reshaped", 20), drift = mk("ws-drift", 17);
+    const oldVersions = Array.from({ length: 100 }, (_, i) => ({ id: `77777777-7777-4777-8777-${777777770000 + i}`, number: 100 - i }));
+    const windowDeletes: string[] = [];
+    const fullWindow = (suffix: string, n: number) => mk(suffix, n, { onDeleteSecret: () => { windowDeletes.push(suffix); return cfOk(null); }, versions: [{ id: V1_UUID, number: 101 }, ...oldVersions.slice(0, 99)], ...deployed([{ version_id: V1_UUID, percentage: 100 }]) });
+    // A deployment lands while apply reads the version windows, which still have room.
+    let raceArmed = false;
+    const raced: MockWorkerConfig = mk("ws-raced", 23, {
+      onDeleteSecret: () => { windowDeletes.push("ws-raced"); return cfOk(null); },
+      onGetVersions: (ctx) => {
+        if (raceArmed && ctx.req.url.includes("deployable=true")) Object.assign(raced, v2State, deployed([{ version_id: v2, percentage: 100 }], "dep-ci"));
+        return undefined;
+      },
+    });
+    // Only the version binds STORE_KEY; the script-level endpoint does not list it.
+    const store = mk("ws-store", 24, { versionDetails: { [V1_UUID]: { id: V1_UUID, number: 1, compatibility_date: "2026-01-15", bindings: [{ name: "STRIPE_API_KEY", type: "secret_text" }, { name: "STORE_KEY", type: "secrets_store_secret" }] } } });
+    const full = fullWindow("ws-full", 21), shifted = fullWindow("ws-shifted", 22);
+    const fullUndeployed = Object.assign(fullWindow("ws-full-undep", 27), deployed([{ version_id: oldVersions[0]!.id, percentage: 100 }]));
+    const errorOf = async (fn: () => Promise<unknown>): Promise<string | null> => {
+      try {
+        await fn();
+        return null;
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err);
+      }
+    };
+    const open = (worker: MockWorkerConfig, facet: string) => ({
+      gk: this.#workerGatekeeper(facet, { userObjectId: adminUserId, accountId: ids.accountId, scriptName: worker.scriptName, workerId: worker.workerId, access: "admin" }),
+      queue: new RecordingApprovalQueue(),
+    });
+    return await withMockWorkers({ workers: [main, omitted, empty, split, undeployed, noDeploymentId, drift, partial, malformed, reshaped, full, shifted, raced, store, legacyOnly, mismatched, fullUndeployed, pinnedFails, latestFails, settingsFail, detailMissing, historyFails, undeployedHistoryFails] }, async () => {
+      const m = open(main, "ws-main");
+      const listed = await openWorkerSession(m.gk, m.queue, (s) => s.listSecrets());
+      const missing = await openWorkerSession(m.gk, m.queue, (s) => errorOf(() => s.deleteSecret("NOPE")));
+      const blank = await openWorkerSession(m.gk, m.queue, (s) => errorOf(() => s.deleteSecret("  ")));
+      const stagedBefore = m.queue.actions.length;
+      const submitted = await openWorkerSession(m.gk, m.queue, (s) => s.deleteSecret("STRIPE_API_KEY"));
+      const deletesWhilePending = deletes.length;
+      await m.gk.applyAction(m.queue.actions.at(-1)!.id, new RpcStub(new TestGitCache()));
+
+      const refusals: Record<string, string | null> = {};
+      for (const [key, worker] of Object.entries({ omitted, split, undeployed, noDeploymentId, partial, malformed })) {
+        const t = open(worker, `ws-${key}`);
+        refusals[key] = await openWorkerSession(t.gk, t.queue, (s) => errorOf(() => s.deleteSecret("STRIPE_API_KEY")));
+        if (t.queue.actions.length > 0) refusals[key] = "staged";
+      }
+      const o = open(omitted, "ws-omitted-list"), e = open(empty, "ws-empty");
+      const omittedList = await openWorkerSession(o.gk, o.queue, (s) => errorOf(() => s.listSecrets()));
+      const emptyList = await openWorkerSession(e.gk, e.queue, (s) => s.listSecrets());
+
+      const d = open(drift, "ws-drift");
+      await openWorkerSession(d.gk, d.queue, (s) => s.deleteSecret("STRIPE_API_KEY"));
+      Object.assign(drift, deployed([{ version_id: V1_UUID, percentage: 100 }], "dep-other"), { versions: v2State.versions });
+      const driftErr = await errorOf(() => d.gk.applyAction(d.queue.actions.at(-1)!.id, new RpcStub(new TestGitCache())));
+      // Same deployment and version IDs, but the allocation drops below 100% after staging.
+      const r = open(reshaped, "ws-reshaped");
+      await openWorkerSession(r.gk, r.queue, (s) => s.deleteSecret("STRIPE_API_KEY"));
+      Object.assign(reshaped, deployed([{ version_id: V1_UUID, percentage: 60 }], "dep-1"));
+      const reshapedErr = await errorOf(() => r.gk.applyAction(r.queue.actions.at(-1)!.id, new RpcStub(new TestGitCache())));
+      const f = open(full, "ws-full"), h = open(shifted, "ws-shifted");
+      const denied = new RecordingApprovalQueue(undefined, async (d) => {
+        if (d.subresources?.some((sub) => sub.includes("/legacy-version-exact/"))) throw new Error("version history denied");
+      });
+      const historyErr = await errorOf(() => openWorkerSession(f.gk, denied, (s) => s.deleteSecret("STRIPE_API_KEY")));
+      const stagedWithoutHistory = denied.actions.length;
+      for (const t of [f, h]) await openWorkerSession(t.gk, t.queue, (s) => s.deleteSecret("STRIPE_API_KEY"));
+      const fullCard = JSON.stringify(f.queue.actions.at(-1)!.description), roomyCard = JSON.stringify(m.queue.actions.at(-1)!.description);
+      const fullErr = await errorOf(() => f.gk.applyAction(f.queue.actions.at(-1)!.id, new RpcStub(new TestGitCache())));
+      // The latest version and deployment stay the same; only the oldest version differs.
+      shifted.versions = [{ id: V1_UUID, number: 101 }, ...oldVersions.slice(1)];
+      const shiftedErr = await errorOf(() => h.gk.applyAction(h.queue.actions.at(-1)!.id, new RpcStub(new TestGitCache())));
+      const c = open(raced, "ws-raced"), k = open(store, "ws-store");
+      await openWorkerSession(c.gk, c.queue, (s) => s.deleteSecret("STRIPE_API_KEY"));
+      raceArmed = true;
+      const racedErr = await errorOf(() => c.gk.applyAction(c.queue.actions.at(-1)!.id, new RpcStub(new TestGitCache())));
+      const storeErr = await errorOf(() => openWorkerSession(k.gk, k.queue, (s) => s.deleteSecret("STORE_KEY")));
+      const u = open(undeployed, "ws-undep-denied");
+      const denying = (...parts: string[]) => new RecordingApprovalQueue(undefined, async (d) => {
+        if (d.subresources?.some((sub) => parts.some((part) => sub.includes(part)))) throw new Error("version read denied");
+      });
+      const attempt = async (t: ReturnType<typeof open>, queue: RecordingApprovalQueue) => ({
+        err: await errorOf(() => openWorkerSession(t.gk, queue, (s) => s.deleteSecret("STRIPE_API_KEY"))),
+        staged: queue.actions.length,
+      });
+      const l = open(legacyOnly, "ws-legacy");
+      const access = {
+        listOnly: await attempt(u, denying("/version/")),
+        detailOnly: await attempt(u, denying("/worker-versions/")),
+        legacyWithoutModern: await attempt(l, denying("/version/", "/worker-versions/", "/worker-version/")),
+        errorWithDetail: await attempt(open(mismatched, "ws-mismatch"), denying("/worker-versions/")),
+        errorWithoutDetail: await attempt(open(mismatched, "ws-mismatch-denied"), denying("/legacy-version-exact/")),
+        refusalWithoutHistory: await attempt(open(fullUndeployed, "ws-full-undep"), denying("/legacy-version-exact/")),
+        pinnedErrorWithDetail: await attempt(open(pinnedFails, "ws-pinned-fails"), denying("/worker-versions/", "/worker-version/")),
+        pinnedErrorWithoutDetail: await attempt(open(pinnedFails, "ws-pinned-denied"), denying("/version/")),
+        latestErrorWithoutDetail: await attempt(open(latestFails, "ws-latest-denied"), denying("/worker-version/")),
+        settingsErrorWithoutVersions: await attempt(open(settingsFail, "ws-settings-fail"), denying("/version/", "/worker-versions/", "/worker-version/")),
+        missingDetail: await attempt(open(detailMissing, "ws-no-detail"), denying("/version/", "/worker-versions/", "/worker-version/")),
+        historyError: await attempt(open(historyFails, "ws-history"), denying("/worker-versions/", "/legacy-version-exact/")),
+        refusalDespiteHistoryError: await attempt(open(undeployedHistoryFails, "ws-undep-history"), denying("/worker-versions/")),
+        legacyWithoutDetail: await attempt(open(legacyOnly, "ws-legacy-denied"), denying("/legacy-version-exact/")),
+      };
+      return { access, racedErr, storeErr, fullCard, roomyCard, oldest: oldVersions[98]!.id, fullErr, shiftedErr, windowDeletes, historyErr, stagedWithoutHistory, listed, missing, blank, stagedBefore, submitted, deletesWhilePending, deletes, refusals, omittedList, emptyList, driftErr, reshapedErr };
+    });
+  }
+
   async runUploadSecretReplacementApprovalCardScenario(
     adminUserId: string,
     ids: { accountId: string; scriptName: string },

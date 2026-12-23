@@ -314,7 +314,8 @@ describe("CloudflareWorkerScriptGatekeeper action table & 3-outcome contract", (
     const readOnlyBody = WORKER_SCRIPT_TYPES_CODE
       .split("export interface CloudflareWorkerScriptSession")[1]!
       .split("export interface CloudflareWorkerScriptEditorSession")[0]!;
-    expect(readOnlyBody).not.toMatch(/\b(uploadVersion|deployVersion|rollbackDeployment|setSubdomain|deleteScript)\s*\(/);
+    expect(readOnlyBody).not.toMatch(/\b(uploadVersion|deployVersion|rollbackDeployment|setSubdomain|deleteScript|deleteSecret)\s*\(/);
+    expect(beforeAdmin).not.toMatch(/^ +deleteSecret\(/m);
     expect(WORKER_SCRIPT_TYPES_CODE).toContain("?access=read");
     expect(WORKER_SCRIPT_TYPES_CODE).toContain("?access=edit");
     expect(WORKER_SCRIPT_TYPES_CODE).toContain("?access=admin");

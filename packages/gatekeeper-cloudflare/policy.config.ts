@@ -14,6 +14,7 @@
 import {
   defineGatekeeperPolicy,
   NON_IDEMPOTENT_WRITE_OUTCOME,
+  WRITE_ONLY_SECRET_DEFAULTS,
   type GatekeeperConfinementSpec,
   type GatekeeperProvisionalIdSpec,
   type GatekeeperResponseShapeSpec,
@@ -114,6 +115,11 @@ const MULTIPART_UPLOAD_VERIFIED_SPEC_OMISSIONS = {
       "POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
   },
 } as const;
+
+/** Request fields that carry secret binding material under one binding object. */
+function bindingSecretFields(prefix: string): readonly string[] {
+  return [`${prefix}text`, `${prefix}key_base64`, `${prefix}key_jwk`];
+}
 
 function omitBindingSecrets(prefix: string): readonly string[] {
   return [`${prefix}.text`, `${prefix}.json`, `${prefix}.key_base64`, `${prefix}.key_jwk`];
@@ -725,8 +731,8 @@ export default defineGatekeeperPolicy({
             action: "check_input",
             summary: "Secrets cannot be modified at the script level while a partial traffic split or undeployed newer Worker version exists (code 10214).",
             steps: [
-              "Deploy the latest uploaded Worker version to 100% traffic with deployVersion before using putSecret or deleteSecret, or upload a new version with secret_text bindings via uploadVersion to avoid promoting an unrelated staged version.",
-              "Reject any failed secret action and propose a fresh putSecret or deleteSecret after 100% rollout.",
+              "If the latest uploaded version is already meant for production, deploy it to 100% with deployVersion, then use deleteSecret. Otherwise do not promote it just for this: ask the user to change the secret in the Cloudflare dashboard.",
+              "Reject any failed secret action and propose a fresh deleteSecret after 100% rollout.",
             ],
             dashboardPath: "/{account_id}/workers-and-pages",
           },
@@ -735,8 +741,8 @@ export default defineGatekeeperPolicy({
             action: "check_input",
             summary: "Secrets cannot be modified at the script level while an undeployed newer Worker version or partial traffic split exists (code 10215).",
             steps: [
-              "Deploy the latest uploaded Worker version to 100% traffic with deployVersion before using putSecret or deleteSecret, or upload a new version with secret_text bindings via uploadVersion to avoid promoting an unrelated staged version.",
-              "Reject any failed secret action and propose a fresh putSecret or deleteSecret after 100% rollout.",
+              "If the latest uploaded version is already meant for production, deploy it to 100% with deployVersion, then use deleteSecret. Otherwise do not promote it just for this: ask the user to change the secret in the Cloudflare dashboard.",
+              "Reject any failed secret action and propose a fresh deleteSecret after 100% rollout.",
             ],
             dashboardPath: "/{account_id}/workers-and-pages",
           },
@@ -1061,6 +1067,7 @@ export default defineGatekeeperPolicy({
         },
       },
       executionOutcome: WORKER_LONG_WRITE_OUTCOME,
+      writeOnlyRedaction: { fields: ["metadata.assets.jwt", ...bindingSecretFields("metadata.bindings[].")], ...WRITE_ONLY_SECRET_DEFAULTS },
       requiredOAuthScopes: [...WORKER_EDITOR_SCOPES],
       responseShape: VERSION_UPLOAD_RESPONSE_SHAPE,
     },
@@ -1156,6 +1163,7 @@ export default defineGatekeeperPolicy({
       },
       autoApprovable: false,
       executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+      writeOnlyRedaction: { fields: [...bindingSecretFields("")], ...WRITE_ONLY_SECRET_DEFAULTS },
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
       responseShape: {
         resultPresence: "optional",
@@ -1174,7 +1182,7 @@ export default defineGatekeeperPolicy({
       methodName: "deleteSecret",
       semantics: { access: "write", dataExposure: "none" },
       actionKind: { tag: "worker.secret.delete", label: "Delete Worker secret" },
-      delivery: "continue-with-simulation",
+      delivery: "await-decision",
       risk: {
         effect: "destructive",
         reversibility: "manual",
@@ -1183,6 +1191,7 @@ export default defineGatekeeperPolicy({
         permissionChange: true,
         dataExposure: "none",
       },
+      // Deletes a value that cannot be read back or restored -> always requires approval.
       autoApprovable: false,
       executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
@@ -1205,6 +1214,7 @@ export default defineGatekeeperPolicy({
       },
       autoApprovable: false,
       executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+      writeOnlyRedaction: { fields: ["previews_base_config.env"], ...WRITE_ONLY_SECRET_DEFAULTS },
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
       responseShape: WORKER_ID_RESPONSE_SHAPE,
     },
@@ -1323,6 +1333,7 @@ export default defineGatekeeperPolicy({
         ],
       },
       executionOutcome: WORKER_LONG_WRITE_OUTCOME,
+      writeOnlyRedaction: { fields: ["assets.jwt", ...bindingSecretFields("bindings[]."), "env"], ...WRITE_ONLY_SECRET_DEFAULTS },
       requiredOAuthScopes: [...WORKER_EDITOR_SCOPES],
       responseShape: VERSION_UPLOAD_RESPONSE_SHAPE,
     },

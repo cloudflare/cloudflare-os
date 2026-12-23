@@ -366,6 +366,29 @@ export interface GatekeeperBlobTransportSpec {
   readonly download?: GatekeeperBlobDownloadSpec;
 }
 
+/** How a redacted write-only value is displayed. */
+export type GatekeeperWriteOnlyRedactionFormat = "length-only" | "constant";
+/**
+ * Request fields that carry secrets, and how a caller must treat them. This is
+ * compile-time metadata: the flags do not hide anything by themselves, so an
+ * action that accepts one of these fields has to redact it before staging.
+ */
+export interface GatekeeperWriteOnlyRedactionSpec {
+  /** Dotted payload paths; `[]` matches array items and `*` matches any key. */
+  readonly fields: readonly string[];
+  readonly redactedFormat: GatekeeperWriteOnlyRedactionFormat;
+  readonly redactInApprovalCard: true;
+  readonly redactInLogsAndErrors: true;
+  readonly neverReadBack: true;
+}
+/** The only accepted `writeOnlyRedaction` flags, with length-only previews. */
+export const WRITE_ONLY_SECRET_DEFAULTS = Object.freeze({
+  redactedFormat: "length-only",
+  redactInApprovalCard: true,
+  redactInLogsAndErrors: true,
+  neverReadBack: true,
+} as const) satisfies Omit<GatekeeperWriteOnlyRedactionSpec, "fields">;
+
 /**
  * Declarative 3-outcome execution and retry policy for mutating operations under
  * `@gadgets/gatekeeper-kit/actions` (`ActionApplyError` vs retryable `Error` vs
@@ -539,6 +562,8 @@ export interface GatekeeperOperationExtension {
   readonly blobTransport?: GatekeeperBlobTransportSpec;
   /** Declarative 3-outcome execution and retry policy for write/dynamic operations. */
   readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
+  /** Secret request fields, declared so none goes unnoticed. The compiler checks this; nothing redacts them at runtime. */
+  readonly writeOnlyRedaction?: GatekeeperWriteOnlyRedactionSpec;
   /** Declarative 2xx response validation shape compiled into the catalog. */
   readonly responseShape?: GatekeeperResponseShapeSpec;
   /** Explicit response-field omission policy enforced at L1 before returning decoded 2xx JSON responses. */
@@ -648,6 +673,8 @@ export interface CompiledOperationMetadata {
   readonly confinement?: GatekeeperConfinementSpec;
   readonly blobTransport?: GatekeeperBlobTransportSpec;
   readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
+  /** Secret request fields, declared so none goes unnoticed. The compiler checks this; nothing redacts them at runtime. */
+  readonly writeOnlyRedaction?: GatekeeperWriteOnlyRedactionSpec;
   readonly responseShape?: GatekeeperResponseShapeSpec;
   readonly responseProjection?: GatekeeperResponseProjectionSpec;
   readonly requiredOAuthScopes?: readonly string[];

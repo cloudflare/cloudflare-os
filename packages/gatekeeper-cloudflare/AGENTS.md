@@ -48,6 +48,10 @@ grant.
   can narrow them); a check a reconnect overtakes throws, and failures are never cached.
   `addObserver` keeps its earlier, uncached checks (`hasObservabilityAccess`) for reads made before
   they reported a subresource.
+- Worker secrets: there is no `putSecret`, because a value passed as a tool argument stays in chat
+  history. Adding one needs a flow where the user enters the value outside the chat. Upload
+  cards show only the length of a `plain_text` binding, and upload validation rejects secret-typed
+  bindings; allowing one there needs the same treatment on the card first.
 
 ## Tests and configurators
 

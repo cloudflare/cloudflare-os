@@ -30,7 +30,8 @@ export function formatResponseProjectionPath(segments: readonly ResponseProjecti
   return out || "<root>";
 }
 
-function parseSensitiveFieldPath(raw: string): ResponseProjectionSegment[] {
+/** Parses a path emitted by the sensitive-field collectors. */
+export function parseSensitiveFieldPath(raw: string): ResponseProjectionSegment[] {
   const out: ResponseProjectionSegment[] = [];
   for (let i = 0; i < raw.length; ) {
     if (raw[i] === ".") { i += 1; continue; }

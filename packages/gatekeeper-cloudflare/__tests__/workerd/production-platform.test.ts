@@ -4378,6 +4378,65 @@ describe("Cloudflare production platform gatekeepers (workerd) — responseProje
     expect(secDone.resubmitStatus).toBe("no_staged");
   });
 
+  it("lists Worker secrets, deletes one after approval, and refuses unsafe deployment states", async () => {
+    const adminUserId = await seedOAuthUser("worker-secret-admin", [
+      "offline_access",
+      "workers-scripts.metadata_read",
+      "workers-scripts.content_read",
+      "workers-scripts.edit",
+      "workers-scripts.admin",
+    ]);
+    const res = await env.TEST_HOOKS.getByName("worker-secrets").runWorkerSecretScenario(adminUserId, { accountId: ACCOUNT_ID, scriptName: SCRIPT_NAME });
+    expect(res.listed).toEqual([{ name: "STRIPE_API_KEY", type: "secret_text" }]);
+    expect(res.missing).toMatch(/no such secret exists/);
+    expect(res.blank).toMatch(/must be non-empty/);
+    expect(res.stagedBefore).toBe(0);
+    expect(res.submitted).toEqual({ scriptName: expect.any(String), name: "STRIPE_API_KEY", status: "submitted" });
+    expect(res.deletesWhilePending).toBe(0);
+    expect(res.deletes).toEqual(["STRIPE_API_KEY"]);
+    expect(res.refusals["omitted"]).toMatch(/could not be verified/);
+    expect(res.refusals["undeployed"]).toMatch(/latest version is not the deployed one/);
+    expect(res.refusals["noDeploymentId"]).toMatch(/deployment/);
+    for (const key of ["split", "partial", "malformed"]) expect(res.refusals[key]).toMatch(/gradual deployment is active/);
+    expect(res.omittedList).toMatch(/Retry listSecrets once/);
+    expect(res.emptyList).toEqual([]);
+    expect(res.driftErr).toMatch(/changed after approval/);
+    expect(res.reshapedErr).toMatch(/changed after approval: a gradual deployment/);
+    expect(res.fullCard).toContain(`version ${res.oldest} can no longer be rolled back to`);
+    expect(res.roomyCard).not.toContain("Rollback window");
+    expect(res.fullErr).toBeNull();
+    expect(res.shiftedErr).toMatch(/would now displace a different old version/);
+    expect(res.windowDeletes).toEqual(["ws-full"]);
+    // A refusal needs access to the version details it came from. Listing versions
+    // is a separate permission, neither sufficient nor required here.
+    expect(res.access.listOnly).toEqual({ err: expect.stringMatching(/version read denied/), staged: 0 });
+    expect(res.access.detailOnly).toEqual({ err: expect.stringMatching(/latest version is not the deployed one/), staged: 0 });
+    expect(res.access.legacyWithoutModern).toEqual({ err: null, staged: 1 });
+    expect(res.access.legacyWithoutDetail).toEqual({ err: expect.stringMatching(/version read denied/), staged: 0 });
+    // An error raised by a version read needs the same access as a refusal.
+    expect.soft(res.access.errorWithDetail).toEqual({ err: expect.stringMatching(/mismatched legacy version ID/), staged: 0 });
+    expect.soft(res.access.errorWithoutDetail).toEqual({ err: expect.stringMatching(/version read denied/), staged: 0 });
+    expect.soft(res.access.pinnedErrorWithDetail).toEqual({ err: expect.stringMatching(/HTTP 500/), staged: 0 });
+    expect.soft(res.access.pinnedErrorWithoutDetail).toEqual({ err: expect.stringMatching(/version read denied/), staged: 0 });
+    expect.soft(res.access.latestErrorWithoutDetail).toEqual({ err: expect.stringMatching(/version read denied/), staged: 0 });
+    // Neither failure says anything about a version, so neither may record access
+    // to one: a missing version can never be verified for later collaborators.
+    expect.soft(res.access.missingDetail).toEqual({ err: expect.stringMatching(/could not be verified/), staged: 0 });
+    expect.soft(res.access.historyError).toEqual({ err: expect.stringMatching(/could not be verified/), staged: 0 });
+    // Old versions are read last, so their failure cannot hide a refusal.
+    expect.soft(res.access.refusalDespiteHistoryError).toEqual({ err: expect.stringMatching(/latest version is not the deployed one/), staged: 0 });
+    // A failed settings read says nothing about versions, so it needs no version access.
+    expect.soft(res.access.settingsErrorWithoutVersions).toEqual({ err: expect.stringMatching(/HTTP 500/), staged: 0 });
+    // This refusal says nothing about old versions, so it must not depend on access to them.
+    expect.soft(res.access.refusalWithoutHistory).toEqual({ err: expect.stringMatching(/latest version is not the deployed one/), staged: 0 });
+    expect.soft(res.racedErr).toMatch(/changed after approval/);
+    expect.soft(res.storeErr).toMatch(/no such secret exists/);
+    expect(res.historyErr).toMatch(/version history denied/);
+    expect(res.stagedWithoutHistory).toBe(0);
+    expect(res.missing).not.toContain("NOPE");
+    for (const key of ["split", "undeployed"]) expect(res.refusals[key]).toMatch(/do not promote it just for this/);
+  });
+
   it("warns approvers when uploadVersion replaces or removes secrets and authorizes observer on sourceSubresources", async () => {
     const adminUserId = await seedOAuthUser("sec-card-admin", [
       "offline_access",
