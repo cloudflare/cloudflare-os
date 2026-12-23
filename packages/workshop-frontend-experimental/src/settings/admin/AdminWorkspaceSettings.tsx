@@ -30,6 +30,8 @@ const TIME = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'sh
 
 const OWNER_CHANGED = 'Not attempted: what is waiting on these workspaces, or who owns them, changed while the others were asked for. Check them, then ask again.'
 
+const UNCONFIRMED_BEFORE = 'Not attempted: the transfer asked for before these was not confirmed. Check it, then ask again.'
+
 const LOST_REPLY = 'Not confirmed: the reply never came, so it may have gone through. Check this workspace here or in the Audit part before trying again.'
 
 // What is said above the list of the last thing done, as there are no toasts.
@@ -428,6 +430,12 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
         // Naming the owner the dialog showed: one that changed hands meanwhile is refused.
         const request = await admin.requestOwnershipTransfer(workspace.id, newOwner, keepPreviousOwner, reason, workspace.owner.id)
         came.push({ ...resultOf(workspace, request, window.location.origin), at: decidedAt(request) })
+        // An approval the workspace refused, or never answered, may be one it changed hands
+        // under: the rest are left, to be looked at and asked for again.
+        if (request.state === 'failed') {
+          unattempted = UNCONFIRMED_BEFORE
+          break
+        }
       } catch (error) {
         const code = getAdminGrantErrorCode(error) ?? getAdminAccessErrorCode(error)
         if (code === ADMIN_GRANT_ERROR_CODES.newOwnerNotFound && came.length === 0) {

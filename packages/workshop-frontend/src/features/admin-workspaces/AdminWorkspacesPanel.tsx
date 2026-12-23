@@ -158,6 +158,8 @@ const decidedAt = (request: AdminContentRequest) => (request.resolvedAt ?? reque
 
 const OWNER_CHANGED = 'Not attempted: what is waiting on these workspaces, or who owns them, changed while the others were asked for. Check them, then ask again.'
 
+const UNCONFIRMED_BEFORE = 'Not attempted: the transfer asked for before these was not confirmed. Check it, then ask again.'
+
 const LOST_REPLY = 'Not confirmed: the reply never came, so it may have gone through. Check this ' +
   'workspace here or in the Audit tab before trying again.'
 
@@ -679,6 +681,12 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
           workspace.id, newOwner, keepPreviousOwner, reason, workspace.owner.id)
         came.push(resultOf(workspace, request, request.transfer?.newOwner ?? newOwner))
         approvedAt[workspace.id] = decidedAt(request)
+        // An approval the workspace refused, or never answered, may be one it changed hands
+        // under: the rest are left, to be looked at and asked for again.
+        if (request.state === 'failed') {
+          unattempted = UNCONFIRMED_BEFORE
+          break
+        }
       } catch (err) {
         const code = getAdminGrantErrorCode(err) ?? getAdminAccessErrorCode(err)
         if (code === ADMIN_GRANT_ERROR_CODES.newOwnerNotFound && came.length === 0 && err instanceof Error) {

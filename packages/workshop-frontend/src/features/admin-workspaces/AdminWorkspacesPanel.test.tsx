@@ -766,6 +766,28 @@ describe('AdminWorkspacesPanel', () => {
     expect(card('Last transfer').textContent).toContain('Not attempted: what is waiting on these workspaces, or who owns them, changed')
   })
 
+  it('asks for none after an approval of one of a batch comes back refused by its workspace', async () => {
+    const admin = fakeAdmin([LAUNCH, STANDUP, workspace('ws-zebra', 'Zebra plan')])
+    admin.requestOwnershipTransfer
+      .mockResolvedValueOnce(transferRequest({
+        id: 'request-ws-launch', state: 'approved', transfer: { newOwner: 'bob@example.test', keepPreviousOwner: true, completed: true },
+      }))
+      // Taken and approved, then refused by the workspace, which had changed hands.
+      .mockResolvedValueOnce(transferRequest({
+        id: 'request-ws-standup', workspaceId: STANDUP.id, state: 'failed', error: 'The workspace has changed owner.',
+        transfer: { newOwner: 'bob@example.test', keepPreviousOwner: true },
+      }))
+    await render(admin)
+    await click(checkbox('Select every workspace shown'))
+    await click(button('Transfer 3 selected'))
+    await ask('bob@example.test')
+
+    expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(2)
+    const results = card('Last transfer').textContent
+    expect(results).toContain('Not confirmed: The workspace has changed owner.')
+    expect(results).toContain('Not attempted: the transfer asked for before these was not confirmed.')
+  })
+
   it('says, beside Approve, who the workspace is already held for', async () => {
     await render(fakeAdmin([LAUNCH], [
       transferRequest({
