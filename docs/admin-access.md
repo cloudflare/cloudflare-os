@@ -1016,9 +1016,11 @@ restore:
   reads as read, and a muted chat is unmuted. The workspace's own list of updates still to
   send (`dirtyChats`) comes back with it, as it stood at `to`: an update there is of messages
   from before the rollback, which an account that has dropped everything would count unread
-  and alert for a second time. The first instance after the restore cuts each down to what
-  was put in its chat since, by the messages' times, or drops it
-  (`#retireRestoredFanout()`), and an update that waited as an instance started is not sent
+  and alert for a second time. The first instance after the restore cuts the messages each
+  names down to those put in its chat since, by their times, and counts from the first of
+  them that is a message (`#retireRestoredFanout()`). What else an update says is kept,
+  since it may have been said since: that the chat is gone, or renamed. An update that
+  waited as an instance started is not sent
   until the owner's account has said whether the workspace was rolled back. A notification
   still being delivered is of a
   message about to be discarded, so the account also ends what it began under the listing, as
@@ -1069,8 +1071,13 @@ everything else since `to`.
   them to it, so that no turn a later call starts is given them, and that retry hands them
   back. A turn that waited on a decision
   at `to` ends the same way when the decision is made: making it does not make the turn newer.
-  A call made since ends its wait sooner, and starts a turn that reads the whole chat, so the
-  calls the waiting turn was handling are held before that call is delivered.
+  A call made since ends its wait sooner, as a refusal or a stop does, and starts a turn that
+  reads the whole chat. So the calls are not left for the turn's own end to hold: the first
+  instance after the restore holds, in every chat, the calls that had no answer at `to`
+  (`#holdRestoredCalls()`, in the write that keeps the restore), and no call is delivered
+  before the instance knows whether there was one. A checkpoint made over a call that is
+  held is dropped with it, and one made past it while it was held is dropped when it is
+  handed over, since a checkpoint's summary and bindings are of the log as it read then.
   A turn that began since the instance started came back with no rollback, and the account is
   not asked. While the owner's account cannot say, no older turn is resumed, and the calls
   of one that then ends are held as if it had come back. The account is asked apart from the
@@ -1087,7 +1094,7 @@ everything else since `to`.
   (`isDecisionBoundary()`). A call made since starts the agent as ever, for itself alone:
   where both wait, those made since are delivered first, under the model of whoever made
   them, and the others are held once that turn ends. A Retry hands over the held calls
-  nearest the end of the log; once a prompt or a delivered call has started a turn after
+  nearest the end of the log; once a prompt, a final answer or a delivered call follows
   them, they stay held.
 - **What the owner's account lists of the workspace** (its title, outputs, hooks, what needs
   attention, unpublished changes and last activity) keeps its newer value until that part next

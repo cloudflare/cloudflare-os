@@ -8498,7 +8498,7 @@ export type AiChatMessageBody = {
    * in the chat and kept from the agent, which is given neither the call nor its arguments, and
    * it activates no agent. The "workspace_restored" error that follows it offers a Retry:
    * `retryAgent()` then hands the agent the held calls nearest the end of the log, and clears
-   * this. Once a prompt or a delivered call has started a turn after them, they stay held.
+   * this. Once a prompt, a final answer or a delivered call follows them, they stay held.
    */
   held?: true;
 } | {

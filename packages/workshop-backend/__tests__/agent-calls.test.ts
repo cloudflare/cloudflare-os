@@ -387,41 +387,117 @@ describe("durable agent calls", () => {
     expect(started[0]).toMatchObject([CHAT_ID, { profile: MODEL }, expect.anything(), OWNER_USER_ID, true]);
   }));
 
-  // A turn that waited on a decision at the instant restored is stopped once that decision is
-  // made. A call made since ends its wait sooner, and starts a turn that reads the whole chat.
-  it.each([
-    ["holds the calls of a turn that came back with a rollback and waits on a decision", -60_000, true],
-    ["leaves those of a turn that began since the rollback", -10_000, undefined],
-  ] as const)("a call made since %s, before its own turn starts", (_name, began, held) =>
-      freshImpl(async impl => {
-    seedChat(impl);
-    fakeUsers(impl);
-    let started: unknown[][] = [];
-    impl.startAgent = (...args: unknown[]) => { started.push(args); };
-    vi.spyOn(impl, "rolledBackAt").mockResolvedValue(impl.streamGeneration - 30_000);
-    let put = (message: object) => impl.storage.chats.put({
-      chatId: CHAT_ID, sequence: impl.nextChatSequence(CHAT_ID), timestamp: impl.getChatTimestamp(),
-      ...message,
+  // What the first instance after a restore does once (restoredSince()): in every chat, the
+  // calls the agent had not finished with at the instant restored are held, whatever then
+  // becomes of the turn that was handling them. The next call's turn reads the whole chat.
+  describe("the calls that had no answer at the instant restored", () => {
+    // A chat as it was restored: `log` oldest first, each record a second after the last, all
+    // from before the rollback but those marked `since`.
+    function restored(impl: any, log: (object & { since?: true })[]) {
+      seedChat(impl);
+      fakeUsers(impl);
+      let rolledBackAt = impl.streamGeneration - 30_000;
+      vi.spyOn(impl, "rolledBackAt").mockResolvedValue(rolledBackAt);
+      log.forEach(({ since, ...message }, index) => impl.storage.chats.put({
+        chatId: CHAT_ID, sequence: impl.nextChatSequence(CHAT_ID), author: MODEL,
+        timestamp: new Date(since ? Date.now() + index : rolledBackAt - 60_000 + index * 1_000),
+        ...message,
+      }));
+    }
+    let call = (methodName: string, more: object = {}) => ({
+      author: OWNER, type: "agentCallback", methodName, argsSummary: "",
+      bindingName: `${methodName}_ARGS`, ...more,
     });
-    put({ author: OWNER, type: "agentCallback", methodName: "composeEmail", argsSummary: "",
-          bindingName: "composeEmail_ARGS" });
-    put({ author: MODEL, type: "connectionRequest", requestId: "1:connection", vendorId: "mail",
-          vendorName: "Mail", reason: "To send it", state: "pending" });
-    impl.storage.activeAgents.put({
-      chatId: CHAT_ID, modelId: MODEL.id, initiatorUserId: OWNER_USER_ID, initiator: OWNER,
-      callbackInitiated: true, startedAt: impl.streamGeneration + began,
-    });
+    let step = { type: "message", message: "", toolCalls: [{ toolCallId: "t", toolName: "readFile", input: {} }] };
+    let answer = { type: "message", message: "Done." };
+    let request = { type: "connectionRequest", requestId: "1:connection", vendorId: "mail",
+                    vendorName: "Mail", reason: "To send it", state: "pending" };
+    let held = (impl: any) => messages(impl)
+        .flatMap(msg => msg.type === "agentCallback" && msg.held ? [msg.methodName] : []);
 
-    await deliver(impl, "refresh", []);
-    await waitFor(() => started.length > 0);
+    it("are held when the restore is detected, and a call made since is then handled alone",
+        () => freshImpl(async impl => {
+      restored(impl, [call("composeEmail"), step, request]);
+      let started: unknown[][] = [];
+      impl.startAgent = (...args: unknown[]) => { started.push(args); };
 
-    let [old, since] = messages(impl).filter(msg => msg.type === "agentCallback");
-    expect(old).toMatchObject({ methodName: "composeEmail" });
-    expect((old as { held?: true }).held).toBe(held);
-    expect(since).toMatchObject({ methodName: "refresh" });
-    expect(since).not.toHaveProperty("held");
-    expect(started).toHaveLength(1);
-  }));
+      await impl.restoredSince();
+
+      expect(held(impl)).toEqual(["composeEmail"]);
+      // No turn is left to say so when it is stopped: an error does, which offers the Retry.
+      expect(messages(impl).at(-1)).toMatchObject({ type: "error", code: "workspace_restored" });
+
+      await deliver(impl, "refresh", []);
+      await waitFor(() => started.length > 0);
+      expect(held(impl)).toEqual(["composeEmail"]);
+      expect(messages(impl).at(-1)).toMatchObject({ type: "agentCallback", methodName: "refresh" });
+      expect(messages(impl).at(-1)).not.toHaveProperty("held");
+    }));
+
+    it.each<[string, object[], string[]]>([
+      ["a turn that was under way, whose record says so when it is stopped",
+        [call("composeEmail"), step], ["composeEmail"]],
+      ["a turn that waited where held calls had since been put under its request",
+        [call("composeEmail"), step, request, call("older", { held: true }),
+          { type: "error", message: "Held.", code: "workspace_restored" }], ["composeEmail", "older"]],
+      ["a turn that had failed", [call("composeEmail"), step, { type: "error", message: "Failed." }],
+        ["composeEmail"]],
+      ["none once the agent had answered", [call("composeEmail"), step, answer], []],
+      ["none once it had answered, though a steer set it going again",
+        [call("composeEmail"), answer, { author: OWNER, type: "message", message: "And?", steered: true }, step], []],
+      ["none under a member's prompt",
+        [call("composeEmail"), answer, { author: OWNER, type: "message", message: "Go on." }, step], []],
+      ["none made since", [{ ...call("composeEmail"), since: true }, { ...step, since: true }], []],
+    ])("are those of %s", (_name, log, expected) => freshImpl(async impl => {
+      restored(impl, log);
+      impl.storage.activeAgents.put({
+        chatId: CHAT_ID, modelId: MODEL.id, initiatorUserId: OWNER_USER_ID, initiator: OWNER,
+        callbackInitiated: true, startedAt: impl.streamGeneration - 90_000,
+      });
+      let before = messages(impl).length;
+
+      await impl.restoredSince();
+
+      expect(held(impl).toSorted()).toEqual(expected.toSorted());
+      // The turn's own stop says so.
+      expect(messages(impl)).toHaveLength(before);
+      // Once: an instance that already keeps the restore holds nothing more.
+      for (let msg of messages(impl)) {
+        if (msg.type === "agentCallback" && msg.methodName === "composeEmail") {
+          let { held: _, ...released } = msg;
+          impl.storage.chats.put(released);
+        }
+      }
+      await impl.restoredSince();
+      expect(held(impl)).not.toContain("composeEmail");
+    }));
+
+    // A checkpoint's summary and bindings were made of the log as it read then.
+    it("drop the checkpoints made over them, and those made past them when they are handed over",
+        () => freshImpl(async impl => {
+      restored(impl, [answer, call("composeEmail"), step, step]);
+      let checkpoint = (compactedTo: number) => impl.storage.chatCompactions.put(
+          { chatId: CHAT_ID, compactedTo, summary: "", chatBindings: [], nextChangeId: 0 });
+      let compactedTo = () => impl.storage.chatMeta.get(CHAT_ID).compactedTo;
+      let point = (to: number) => impl.storage.chatMeta.put(
+          { ...impl.storage.chatMeta.get(CHAT_ID), compactedTo: to, totalTokens: 9_000 });
+      // One before the call, at sequence 1, and one past it.
+      checkpoint(1); checkpoint(3); point(3);
+
+      await impl.restoredSince();
+
+      expect(held(impl)).toEqual(["composeEmail"]);
+      expect([...impl.storage.chatCompactions.list()].map(c => c.compactedTo)).toEqual([1]);
+      expect(compactedTo()).toBe(1);
+      expect(impl.storage.chatMeta.get(CHAT_ID)).not.toHaveProperty("totalTokens");
+
+      // Compacted past it while it was held, which left it out.
+      checkpoint(4); point(4);
+      impl.releaseHeldAgentCalls(CHAT_ID);
+      expect(held(impl)).toEqual([]);
+      expect(compactedTo()).toBe(1);
+    }));
+  });
 
   // The calls a turn was handling are found from the end of the log: past what the turn wrote
   // and the steers it read, which a member sent it while it ran, and no further than a prompt.
@@ -438,20 +514,22 @@ describe("durable agent calls", () => {
       author: OWNER, type: "agentCallback", methodName, argsSummary: "",
       bindingName: `${methodName}_ARGS`,
     });
+    let step = () => put({ author: MODEL, type: "message", message: "",
+      toolCalls: [{ toolCallId: "t", toolName: "readFile", input: {} }] });
     callback("answered");
     put({ author: MODEL, type: "message", message: "Done." });
     put({ author: OWNER, type: "message", message: "Now the report." });
-    put({ author: MODEL, type: "message", message: "Working on it." });
+    step();
 
     // A member's prompt started the turn under way: no call is its to hold.
-    expect(impl.holdAgentCalls(CHAT_ID)).toBe(0);
+    expect(impl.holdAgentCalls(CHAT_ID)).toHaveLength(0);
 
     callback("composeEmail");
-    put({ author: MODEL, type: "message", message: "Drafting." });
+    step();
     put({ author: OWNER, type: "message", message: "Keep it short.", steered: true });
-    put({ author: MODEL, type: "message", message: "Shortening." });
+    step();
 
-    expect(impl.holdAgentCalls(CHAT_ID)).toBe(1);
+    expect(impl.holdAgentCalls(CHAT_ID)).toHaveLength(1);
     expect(held()).toEqual(["composeEmail"]);
   }));
 

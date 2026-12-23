@@ -850,6 +850,24 @@ describe("a rollback", () => {
     expect(events.flatMap(([step, id]) => step === "hook off" ? [id] : [])).toStrictEqual([2, 3, 4, 5]);
   }));
 
+  // A member can delete a hook while the others are being turned off: deleting it turns it off
+  // at its service and takes its record away.
+  it("passes over a hook deleted while the others were being turned off", () => withWorkspace(async ws => {
+    madeHoursAgo(ws, 48);
+    putHook(ws, 1, true, 30);
+    putHook(ws, 2, true, 30);
+    let off: number[] = [];
+    vi.spyOn(ws.impl, "disableHook").mockImplementation(async (id: unknown) => {
+      off.push(id as number);
+      ws.impl.storage.boundHooks.delete(2);
+    });
+    recordRollback(ws);
+
+    await rollback(ws);
+
+    expect(off).toStrictEqual([1]);
+  }));
+
   // Deleting a gadget takes its address out of URL_IDS, and what is restored holds the gadget
   // again without listing its address as one to write.
   describe("the addresses of gadgets deleted since the instant", () => {
