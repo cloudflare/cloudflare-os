@@ -119,6 +119,15 @@ it('takes what was said of a batch away with its results, and writes out an addr
   expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(2)
 })
 
+it('takes whether the admin is a super admin from the settings this connection already read', async () => {
+  const admin = fakeAdmin()
+  // Read once, as the part opens: a second read that fails is not what the role waits on.
+  admin.getSettings.mockResolvedValueOnce({ superAdmin: true } as AdminSettingsView).mockRejectedValue(new Error('unreachable'))
+  await show(admin)
+  expect(admin.getSettings).toHaveBeenCalledTimes(1)
+  expect(container.textContent).not.toContain('Couldn’t check whether you are a super admin')
+})
+
 it('approves a waiting transfer after asking, and holds the workspace out of another while the directory lags', async () => {
   const admin = fakeAdmin()
   admin.listContentAccessRequests.mockResolvedValueOnce([request()])

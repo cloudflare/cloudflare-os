@@ -67,20 +67,24 @@ type WorkspacePartsProps = {
   admin: AdminCapability
   /** Whether `admin` is the connection's own: between connections it is the last one's, kept so that what is drafted here stays, and nothing can be asked of it. */
   connected: boolean
-  /** Whether the signed-in admin is a super admin, as the capability the part opened with said; undefined from a backend that does not say. */
+  /** Whether the signed-in admin is a super admin, as the settings last read said; undefined from a backend that does not say. */
   superAdmin: boolean | undefined
+  /** The capability those settings were read through, which their answer is the role of. */
+  settingsOf: AdminCapability | undefined
 }
 
-const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: WorkspacePartsProps) => {
-  // Whether the admin is a super admin, with the capability that said so. Each capability is
-  // asked, the first included, as what the settings last read may be an earlier connection's:
-  // the server approves a transfer by the role it has for them now, and nothing is asked for
-  // until it has answered.
+const WorkspaceParts = ({ admin, connected, superAdmin: settingsSuperAdmin, settingsOf }: WorkspacePartsProps) => {
+  // Whether the admin is a super admin, with the capability that said so: the server approves a
+  // transfer by the role it has for them now, and nothing is asked for until this connection
+  // has answered. The settings the part opened under say it where this capability read them, as
+  // on first opening it; after a reconnect they may be an earlier connection's, and the new
+  // capability is asked.
   const [role, setRole] = useState<{ of: AdminCapability | undefined; superAdmin: boolean | undefined }>(
-    () => ({ of: undefined, superAdmin: firstSuperAdmin }))
+    () => ({ of: undefined, superAdmin: settingsSuperAdmin }))
   const [roleFailed, setRoleFailed] = useState(false)
-  const roleKnown = role.of === admin
-  const superAdmin = role.superAdmin
+  const fromSettings = settingsOf === admin
+  const roleKnown = fromSettings || role.of === admin
+  const superAdmin = fromSettings ? settingsSuperAdmin : role.superAdmin
   const { user } = useApi()
   const notice = useConnectionNotice()
   const [outcomes, setOutcomes] = useTransferOutcomes()
@@ -213,7 +217,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
   }, [admin, connected, filter, loads, settled])
 
   useEffect(() => {
-    if (!connected || role.of === admin) return
+    if (!connected || fromSettings || role.of === admin) return
     let stale = false
     setRoleFailed(false)
     admin.getSettings().then(
@@ -228,7 +232,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
       stale = true
     }
     // Asked again with the lists, which is what the dialog's Try again reads again.
-  }, [admin, connected, loads])
+  }, [admin, connected, fromSettings, loads])
 
   // Once both lists have answered, a guard on a workspace a later transfer gave back to the
   // owner listed is taken out for good. Where that transfer is only held for them, the request
@@ -572,7 +576,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
         </p>
       )}
 
-      {roleFailed && connected && (
+      {roleFailed && connected && !roleKnown && (
         <p role="alert" className="flex flex-wrap items-center gap-3 px-5 text-base text-kumo-danger">
           Couldn’t check whether you are a super admin, so no transfer can be asked for here until that loads.
           <Button
@@ -804,7 +808,7 @@ export const AdminWorkspaceSettings = () => {
         // Until the first connection's capability is there.
         if (!shown) return <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading…</p>
         // A lost connection's capability is still offered until the next connection is up.
-        return <WorkspaceParts admin={shown} connected={admin !== null && !reconnecting} superAdmin={view.superAdmin} />
+        return <WorkspaceParts admin={shown} connected={admin !== null && !reconnecting} superAdmin={view.superAdmin} settingsOf={state.status === 'ready' ? state.of : undefined} />
       }}
     </AdminSettingsStatus>
   )
