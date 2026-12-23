@@ -144,60 +144,6 @@ gadget.cutShort().catch(error => {
   expect(logs).toEqual(['caught: Gadget restarted due to code update.', 'done'])
 })
 
-it('connects the gadget again once a restart has cut it off and someone uses the frame', async () => {
-  // Each connection is to the gadget as it runs then: the first is cut off by a restart.
-  class Connection extends RpcTarget {
-    cutOff = false
-
-    constructor(private readonly name: string) {
-      super()
-    }
-
-    read() {
-      if (this.cutOff) throw Object.assign(new Error('Gadget restarted to test proposed changes.'), { gadgetRestart: true })
-      return this.name
-    }
-  }
-  const connections: Connection[] = []
-  const logs: string[] = []
-  const gadget = {
-    getUiBundle: async () => ({
-      jsCode: `addEventListener("message", async (event) => {
-  if (event.data !== "read") return;
-  try { console.log("read:", await gadget.read()); }
-  catch (error) { console.log("failed:", error.message); }
-});
-console.log("ready");`,
-    }),
-    connectToGadget: async () => {
-      connections.push(new Connection(`connection ${connections.length}`))
-      return new RpcStub(connections.at(-1)!)
-    },
-  } as unknown as RpcStub<GadgetClient>
-  await act(async () => {
-    root.render(<GadgetUI gadget={gadget} height="100px" onConsoleLog={log => logs.push(log.message.join(' '))} />)
-  })
-  const tell = (message: string) => container.querySelector('iframe')!.contentWindow!.postMessage(message, '*')
-  await expect.poll(() => logs).toContain('ready')
-  tell('read')
-  await expect.poll(() => logs).toContain('read: connection 0')
-
-  connections[0]!.cutOff = true
-  tell('read')
-  await expect.poll(() => logs).toHaveLength(3)
-  // Left alone, the frame goes on failing: its code may call on its own, and connecting again
-  // would restart the gadget for whatever else is running it.
-  tell('read')
-  await expect.poll(() => logs).toHaveLength(4)
-  expect(connections).toHaveLength(1)
-
-  await userEvent.click(container.querySelector('iframe')!)
-  tell('read')
-  await expect.poll(() => logs).toContain('read: connection 1')
-  const failed = 'failed: Gadget restarted to test proposed changes.'
-  expect(logs).toEqual(['ready', 'read: connection 0', failed, failed, 'read: connection 1'])
-})
-
 it('forwards Escape pressed in the frame to the page', async () => {
   let escapes = 0
   await run({

@@ -13,7 +13,6 @@ import {
 } from '@gadgets/workshop-shared/api'
 import { prepareUiPage, uiModuleKey, type UiPage } from '@gadgets/workshop-shared/ui-page'
 import { CAPNWEB_MODULE_URL, SANDBOX_HEAD } from './sandboxDocument'
-import { later, relayed } from './gadgetRelay'
 
 // Unfortunately, we will have to embed the code as a data: URL, because our iframe is totally
 // sandboxed. Even more unfortunately, since it's a module which we need to import from, we can't
@@ -51,9 +50,9 @@ globalThis.RpcTarget = RpcTarget;
 globalThis.RpcStub = RpcStub;
 `}
 
-// A call the gadget's restart cut short fails with an error marked gadgetRestart. It says nothing
-// about the gadget's code, so it isn't reported: the page sees the error on its way here, and
-// connects the gadget again.
+// A call the gadget's restart cut short fails with an error marked gadgetRestart (see
+// gadgetRestartError() in workshop-backend's overseer.ts). It says nothing about the gadget's
+// code, so it isn't reported.
 let restarted = value => value instanceof Error && value.gadgetRestart === true;
 
 // Monkey-patch console to forward logs to the page.
@@ -92,11 +91,6 @@ try {
 window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') notify(root.escape());
 }, true);
-
-// Say when someone uses the UI, which the calls its code makes cannot: it may call on its own.
-for (let type of ['pointerdown', 'keydown']) {
-  window.addEventListener(type, () => notify(root.used()), true);
-}
 
 window.addEventListener('click', (event) => {
   if (!(event.target instanceof Element)) {
@@ -252,8 +246,6 @@ type ConsoleLocation = { url?: string; line?: number; column?: number }
 type FrameEvents = {
   reportConsole(level: ConsoleLogEvent['level'], message: string[], at?: ConsoleLocation): void
   escape(): void
-  // Someone used the frame: a press of the pointer, or of a key.
-  used(): void
 }
 
 // The main object of the frame's RPC session. The frame reaches the gadget's server and the host
@@ -285,10 +277,6 @@ class GadgetFrameRoot extends RpcTarget {
 
   escape() {
     this.#events.escape()
-  }
-
-  used() {
-    this.#events.used()
   }
 }
 
@@ -350,7 +338,8 @@ interface GadgetUIProps {
   height: string
   reloadTrigger?: number
   // The commit the gadget's code is at, for a view of the gadget as it is outside any chat. The
-  // frame is loaded again when it moves, as when another chat's changes are accepted.
+  // frame is loaded again when it moves, as when another chat's changes are accepted: the gadget
+  // restarts then, which leaves the frame's connection to it dead.
   head?: string
   // Each change posts `{type: 'refresh'}` into the frame, for code that redraws without reloading.
   refreshSignal?: number
@@ -377,19 +366,6 @@ interface GadgetUIProps {
 // budget: the point at which we conclude the reply is never coming.
 const UI_BUNDLE_LOAD_TIMEOUT_MS = 20_000
 const RECONNECT_TIMEOUT_MS = 5_000
-// A stub a restart cut off is replaced as the frame next calls it, while someone is using the
-// frame: at once the first time, and after these, doubling, when the replacement is cut off again
-// within `quiet` of being made. Cut off that soon, something else is running the gadget another
-// way (an agent in another chat, say) and each connection restarts it for the other, so waiting
-// leaves the other time to finish.
-const RESTART_RETRY_MS = { first: 1000, most: 10_000, quiet: 30_000 }
-// How long after a press of the pointer or a key in the frame someone is taken to be using it.
-const IN_USE_MS = 10_000
-
-// Whether `error` is what the kernel fails a gadget's calls with as it restarts the gadget (see
-// gadgetRestartError() in workshop-backend's overseer.ts). The stub they were made on stays dead.
-const isGadgetRestart = (error: unknown) =>
-  error instanceof Error && (error as Error & { gadgetRestart?: unknown }).gadgetRestart === true
 
 export default function GadgetUI(props: GadgetUIProps) {
   return <GadgetUISession key={props.chatId} {...props} />
@@ -423,17 +399,6 @@ function GadgetUISession({ gadget, height, reloadTrigger, head, refreshSignal, i
     resolve: (stub: any) => void
     reject: (reason: unknown) => void
   } | null>(null)
-  // What the frame's calls go to: the stub connected, or the one to come, behind a session of its
-  // own (see relayed), where the errors that come out of it are told from another's. And the one
-  // before it, kept until the next takes its place too, for what it still has in flight.
-  const relayRef = useRef<(Disposable & Record<string, unknown>) | null>(null)
-  const previousRelayRef = useRef<Disposable | null>(null)
-  // The relay whose stub a restart cut off (see isGadgetRestart), when it may be replaced, how
-  // long that waited, and when the last one was replaced.
-  const restartRef = useRef<{ relay: unknown; notBefore: number; wait: number; replacedAt: number }>(
-    { relay: null, notBefore: 0, wait: 0, replacedAt: -Infinity })
-  // When someone last used the frame (see FrameEvents.used).
-  const usedAtRef = useRef(-Infinity)
   const rpcSessionRef = useRef<any>(null)
   // Aborted when rpcSessionRef's session ends, dropping the host requests it made.
   const rpcSessionAbortRef = useRef<AbortController | null>(null)
@@ -571,17 +536,6 @@ function GadgetUISession({ gadget, height, reloadTrigger, head, refreshSignal, i
     return () => onNoUiChangeRef.current?.(false)
   }, [showsNoUi])
 
-  // Sends the frame's calls to `target` from now on: a stub, or one still to come (see later).
-  const relayTo = (target: unknown) => {
-    const relay = relayed(target, sent => {
-      if (isGadgetRestart(sent)) noteGadgetRestart(relay)
-    }) as Disposable & Record<string, unknown>
-    previousRelayRef.current?.[Symbol.dispose]()
-    previousRelayRef.current = relayRef.current
-    relayRef.current = relay
-  }
-
-  // The frame's calls wait, from now on, for the stub that is to replace the one connected.
   const suspendGadgetCalls = () => {
     if (!pendingGadgetStubRef.current) {
       let resolve!: (stub: any) => void
@@ -592,7 +546,6 @@ function GadgetUISession({ gadget, height, reloadTrigger, head, refreshSignal, i
       })
       void promise.catch(() => {})
       pendingGadgetStubRef.current = { promise, resolve, reject }
-      relayTo(later(promise))
     }
     return pendingGadgetStubRef.current
   }
@@ -610,10 +563,6 @@ function GadgetUISession({ gadget, height, reloadTrigger, head, refreshSignal, i
     handshakePendingRef.current = null
     pendingGadgetStubRef.current?.reject(reason)
     pendingGadgetStubRef.current = null
-    previousRelayRef.current?.[Symbol.dispose]()
-    previousRelayRef.current = null
-    relayRef.current?.[Symbol.dispose]()
-    relayRef.current = null
     gadgetStubRef.current?.[Symbol.dispose]?.()
     gadgetStubRef.current = null
     rpcSessionRef.current?.[Symbol.dispose]?.()
@@ -627,13 +576,18 @@ function GadgetUISession({ gadget, height, reloadTrigger, head, refreshSignal, i
     setIframeGeneration(generation => generation + 1)
   }
 
-  // Connects to the gadget again through `client`, holding the frame's calls until the new stub
-  // takes the old one's place. The frame is reloaded if none comes.
-  const replaceGadgetStub = (client: GadgetUiSource) => {
+  useEffect(() => {
+    if (!rpcSessionRef.current) {
+      if (handshakePendingRef.current !== null) {
+        reloadIframe(new Error('Gadget changed during RPC handshake.'))
+      }
+      return
+    }
+
     const generation = ++connectionGenerationRef.current
     const isCurrent = () => generation === connectionGenerationRef.current
     const pendingStub = suspendGadgetCalls()
-    const replacementPromise = Promise.resolve().then(() => client.connectToGadget(chatId))
+    const replacementPromise = Promise.resolve().then(() => gadget.connectToGadget(chatId))
     void replacementPromise.then(stub => {
       if (!isCurrent()) stub[Symbol.dispose]?.()
     }, () => {})
@@ -643,7 +597,7 @@ function GadgetUISession({ gadget, height, reloadTrigger, head, refreshSignal, i
       try {
         // A pipelined client resolves only once the connection is back and the workspace reopened.
         // The budget is for the gadget's own answer, not for the outage before it.
-        await client
+        await gadget
         const replacementStub = await Promise.race([
           replacementPromise,
           new Promise<never>((_, reject) => {
@@ -663,43 +617,6 @@ function GadgetUISession({ gadget, height, reloadTrigger, head, refreshSignal, i
       }
     }
     void reconnect()
-  }
-
-  // A restart cut off the stub behind `relay`. One already replaced is done with, whatever its
-  // calls still in flight come to.
-  const noteGadgetRestart = (relay: unknown) => {
-    const restart = restartRef.current
-    if (relay !== relayRef.current || restart.relay === relay) return
-    const now = Date.now()
-    const wait = now - restart.replacedAt < RESTART_RETRY_MS.quiet
-      ? Math.min(restart.wait ? restart.wait * 2 : RESTART_RETRY_MS.first, RESTART_RETRY_MS.most)
-      : 0
-    restartRef.current = { ...restart, relay, wait, notBefore: now + wait }
-  }
-
-  // Replaces a stub a restart cut off, as the frame calls it while someone is using it. Connecting
-  // restarts the gadget for whatever else is running it (see RESTART_RETRY_MS), which a frame left
-  // open has no call to do, though its code may call on its own. Until then, and until
-  // `notBefore`, its calls go on failing.
-  const replaceRestartedStub = () => {
-    const restart = restartRef.current
-    const now = Date.now()
-    if (pendingGadgetStubRef.current || !restart.relay || restart.relay !== relayRef.current ||
-        now < restart.notBefore || now - usedAtRef.current >= IN_USE_MS) {
-      return
-    }
-    restart.replacedAt = now
-    replaceGadgetStub(gadgetRef.current)
-  }
-
-  useEffect(() => {
-    if (!rpcSessionRef.current) {
-      if (handshakePendingRef.current !== null) {
-        reloadIframe(new Error('Gadget changed during RPC handshake.'))
-      }
-      return
-    }
-    replaceGadgetStub(gadget)
   }, [gadget, chatId])
 
   // Effect to handle reloadTrigger and head changes (code changes)
@@ -809,7 +726,6 @@ function GadgetUISession({ gadget, height, reloadTrigger, head, refreshSignal, i
       })
     },
     escape: () => onIframeEscapeRef.current?.(),
-    used: () => { usedAtRef.current = Date.now() },
   }
 
   // Effect to handle iframe RPC handshake
@@ -844,18 +760,17 @@ function GadgetUISession({ gadget, height, reloadTrigger, head, refreshSignal, i
             port.close()
             return
           }
-          // Before the stub is installed, which suspends the calls at once if it is broken already.
-          relayTo(gadgetStub)
           installGadgetStub(gadgetStub)
-          // Redirectable target: each call goes to the relay there is then, so a new stub
-          // reconnects the frame's calls without reloading it.
+          // Redirectable target: swapping gadgetStubRef reconnects top-level calls without reloading.
           const forwardingTarget = new Proxy(new RpcTarget() as any, {
             get: (target, property, receiver) => {
               if (typeof property === 'symbol' || property in target) {
                 return Reflect.get(target, property, receiver)
               }
-              replaceRestartedStub()
-              return relayRef.current?.[property]
+              const pending = pendingGadgetStubRef.current
+              return pending
+                ? (...args: any[]) => pending.promise.then(stub => stub[property](...args))
+                : gadgetStubRef.current[property]
             },
           })
           const frame: FrameFocus = { navigate: null, navigating: Promise.resolve(), targets: 0, running: false, waiting: false }

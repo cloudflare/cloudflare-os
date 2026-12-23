@@ -20,7 +20,6 @@ import {
 } from '@gadgets/workshop-shared/api'
 import type { CodeChange } from '@gadgets/workshop-shared/code-change'
 import { FocusRelay, type FocusKeeper } from './FocusRelay'
-import { GadgetServer } from './GadgetServer'
 import { GadgetFrameRoot, HANDSHAKE_MESSAGE, WorkshopGadgetHost, gadgetPage, logLocation } from './gadgetSandbox'
 
 /** A gadget's UI, as far as it has got. */
@@ -259,7 +258,7 @@ export class GadgetConnection {
   // `connectToGadget()` was called with (`undefined` for a chat-neutral mainline link), and `load`
   // is the `#loads` counter it belongs to so an already-in-flight reload is not duplicated.
   #handshakes = 0
-  #link: { session: Disposable; server: GadgetServer<Disposable>; gone: AbortController; chatId: number | undefined; load: number } | undefined
+  #link: { session: Disposable; server: Disposable; gone: AbortController; chatId: number | undefined; load: number } | undefined
   // The modules of the page shown, by the data: URL each is loaded from, to name where a log came from.
   #pathsByUrl: ReadonlyMap<string, string> = new Map()
   #frame: () => Window | null | undefined = () => undefined
@@ -469,8 +468,6 @@ export class GadgetConnection {
   /** The code shown changed: it is loaded again once the changes have stopped coming for a moment. */
   #changed(run: number) {
     if (run !== this.#run) return
-    // From now, though the load waits: the page shown was written for the code as it was.
-    this.#link?.server.retire()
     clearTimeout(this.#refresh)
     this.#refresh = setTimeout(() => void this.#load(run, true), REFRESH_DELAY)
   }
@@ -606,8 +603,6 @@ export class GadgetConnection {
   async #load(run: number, quietly = false) {
     const load = ++this.#loads
     const current = () => run === this.#run && load === this.#loads
-    // The page shown stays only until the new one takes its place, which connects for itself.
-    this.#link?.server.retire()
     if (!quietly) {
       this.#unlink()
       this.#published = undefined
@@ -693,29 +688,19 @@ export class GadgetConnection {
     // page makes them rather than a round trip later. A page known to be on mainline connects
     // chat-neutrally so server-side errors follow whichever chat shows the retained frame.
     const connectChat = target.branch === null ? undefined : target.chat
-    const gadget = this.#gadget!
-    const connect = () => {
-      const stub = gadget.connectToGadget(connectChat)
-      let connected = false
-      stub.then(
-        () => {
-          connected = true
-        },
-        (error: unknown) => {
-          if (handshake !== this.#handshakes) return
-          this.#unlink()
-          port.close()
-          this.#publish({ ui: { status: 'failed', message: `Couldn’t connect to the gadget: ${messageOf(error)}` } })
-        },
-      )
-      // The page's calls go to the gadget's server side, which can go without the rest. One that
-      // never connected says so instead.
-      stub.onRpcBroken(() => {
-        if (connected && this.#link?.server.stub === stub) this.#lost(run)
-      })
-      return stub
-    }
-    const server = new GadgetServer(connect)
+    const server = this.#gadget!.connectToGadget(connectChat)
+    let connected = false
+    server.then(
+      () => {
+        connected = true
+      },
+      (error: unknown) => {
+        if (handshake !== this.#handshakes) return
+        this.#unlink()
+        port.close()
+        this.#publish({ ui: { status: 'failed', message: `Couldn’t connect to the gadget: ${messageOf(error)}` } })
+      },
+    )
     const gone = new AbortController()
     const host = new WorkshopGadgetHost({
       ...this.#focus.connect(),
@@ -724,16 +709,20 @@ export class GadgetConnection {
         await this.options.onOpenAgentChat?.(chatToken, gone.signal)
       },
     })
-    const root = new GadgetFrameRoot(server.target, host, {
+    const root = new GadgetFrameRoot(server, host, {
       reportConsole: (level, message, at) => {
         const where = logLocation(at, this.#pathsByUrl)
         this.options.onConsoleLog?.({ timestamp: new Date(), level, message: where ? [...message, `at ${where}`] : message }, this.#chatId)
       },
       escape: () => this.options.onEscape?.(),
       pointerAt: (y) => this.options.onPointerAt?.(y),
-      used: () => server.used(),
     })
     this.#link = { server, session: newMessagePortRpcSession(port, root), gone, chatId: connectChat, load: target.load }
+    // The page's calls go to the gadget's server side, which can go without the rest. One that
+    // never connected says so instead.
+    server.onRpcBroken(() => {
+      if (connected && this.#link?.server === server) this.#lost(run)
+    })
   }
 
   #unlink(stopping = false) {

@@ -42,7 +42,6 @@ interface TestFrameRoot {
   reportConsole(level: ConsoleLogEvent['level'], message: string[],
                 at?: { url?: string; line?: number; column?: number }): void
   escape(): void
-  used(): void
 }
 
 interface TestChild {
@@ -110,48 +109,6 @@ class TestGadgetTarget extends RpcTarget implements TestGadget {
     for (const subscriber of this.subscribers) subscriber[Symbol.dispose]()
     this.subscribers.clear()
     this.onDispose?.()
-  }
-}
-
-// As the kernel fails a call when it restarts the gadget.
-const restartError = () =>
-  Object.assign(new Error('Gadget restarted to test proposed changes.'), { gadgetRestart: true })
-
-// A gadget the kernel can restart: from then on, a call on a stub made before fails as the kernel
-// fails it.
-class RestartableGadgetTarget extends TestGadgetTarget {
-  restarted = false
-  // Settles a call that was in flight when the gadget restarted.
-  readonly inFlight = deferred<string>()
-
-  read() {
-    if (this.restarted) throw restartError()
-    return super.read()
-  }
-
-  slow() {
-    return this.inFlight.promise
-  }
-
-  about() {
-    return { name: this.read() }
-  }
-
-  async slowAbout() {
-    await this.inFlight.promise
-    return { name: this.read() }
-  }
-
-  // A result one of whose fields is still to come, and fails.
-  split() {
-    const unrelated = new RpcStub(new FailingChildTarget())
-    return { label: this.read(), broken: unrelated.read() }
-  }
-}
-
-class FailingChildTarget extends RpcTarget implements TestChild {
-  read(): string {
-    throw new Error('An unrelated failure.')
   }
 }
 
@@ -234,10 +191,6 @@ function loadedCode(container: HTMLElement): string {
     return new TextDecoder().decode(Uint8Array.from(binary, c => c.charCodeAt(0)))
   }).join('\n')
 }
-
-// A call awaited as the frame's code awaits it. A Cap'n Web promise is callable, and `rejects`
-// calls what is callable, which would be a call on the result rather than a wait for it.
-const failing = (call: PromiseLike<unknown>) => Promise.resolve(call)
 
 describe('GadgetUI RPC recovery', () => {
   let container: HTMLDivElement
@@ -659,163 +612,6 @@ describe('GadgetUI RPC recovery', () => {
     await expect(reloadedChild.read()).resolves.toBe('reloaded')
   })
 
-  // Renders a gadget whose connections are `targets` in turn, all reached over one session as the
-  // backend's gadgets are, so that what they throw arrives as Cap'n Web carries it. Returns its
-  // frame's `gadget`.
-  async function connectInTurn(targets: TestGadgetTarget[]) {
-    class Backend extends RpcTarget {
-      connect() {
-        return targets.shift()!
-      }
-    }
-    const { port1, port2 } = new MessageChannel()
-    const served = newMessagePortRpcSession(port1, new Backend())
-    const backend = newMessagePortRpcSession<{ connect(): TestGadget }>(port2)
-    childSessions.push(served as unknown as RpcStub<TestFrameRoot>, backend as unknown as RpcStub<TestFrameRoot>)
-    const connectToGadget = vi.fn<() => Promise<RpcStub<TestGadget>>>(
-      async () => await backend.connect() as unknown as RpcStub<TestGadget>,
-    )
-    const gadget = fakeGadget('unused', 'document.body.textContent = "restartable"', connectToGadget)
-    await act(async () => {
-      root.render(<GadgetUI gadget={gadget.stub} height="100px" />)
-    })
-    await vi.waitFor(() => expect(container.querySelector('iframe')).not.toBeNull())
-    const iframe = container.querySelector('iframe')!
-    const child = connectIframe(iframe)
-    // As the frame's runtime says that someone pressed the pointer or a key in it.
-    const use = () => (childSessions.at(-1) as RpcStub<TestFrameRoot>).used()
-    return { child, connectToGadget, iframe, use }
-  }
-
-  const RESTARTED = { message: 'Gadget restarted to test proposed changes.', gadgetRestart: true }
-
-  it('connects again as the frame next calls, once a restart has cut the gadget off', async () => {
-    const first = new RestartableGadgetTarget('first')
-    const { child, connectToGadget, iframe, use } = await connectInTurn([first, new TestGadgetTarget('second')])
-    await use()
-    await expect(child.read()).resolves.toBe('first')
-
-    first.restarted = true
-    // The call that finds the stub dead fails, as the frame's code is told.
-    await expect(failing(child.read())).rejects.toMatchObject(RESTARTED)
-    expect(connectToGadget).toHaveBeenCalledOnce()
-
-    await expect(child.read()).resolves.toBe('second')
-    expect(connectToGadget).toHaveBeenCalledTimes(2)
-    expect(container.querySelector('iframe')).toBe(iframe)
-  })
-
-  it('leaves a frame nobody is using cut off, though its code goes on calling', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    const first = new RestartableGadgetTarget('first')
-    const { child, connectToGadget, use } = await connectInTurn([first, new TestGadgetTarget('second')])
-    first.restarted = true
-    await expect(failing(child.read())).rejects.toMatchObject(RESTARTED)
-    await expect(failing(child.read())).rejects.toMatchObject(RESTARTED)
-    expect(connectToGadget).toHaveBeenCalledOnce()
-
-    // Used ten seconds ago is no longer in use.
-    await use()
-    vi.setSystemTime(Date.now() + 10_000)
-    await expect(failing(child.read())).rejects.toMatchObject(RESTARTED)
-    expect(connectToGadget).toHaveBeenCalledOnce()
-
-    await use()
-    await expect(child.read()).resolves.toBe('second')
-  })
-
-  it('waits before connecting again when the replacement is cut off soon after', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    const first = new RestartableGadgetTarget('first')
-    const second = new RestartableGadgetTarget('second')
-    const { child, connectToGadget, use } = await connectInTurn([first, second, new TestGadgetTarget('third')])
-    await use()
-    first.restarted = true
-    await expect(failing(child.read())).rejects.toMatchObject(RESTARTED)
-    await expect(child.read()).resolves.toBe('second')
-
-    second.restarted = true
-    await expect(failing(child.read())).rejects.toMatchObject(RESTARTED)
-    await expect(failing(child.read())).rejects.toMatchObject(RESTARTED)
-    expect(connectToGadget).toHaveBeenCalledTimes(2)
-
-    vi.setSystemTime(Date.now() + 1_000)
-    await expect(child.read()).resolves.toBe('third')
-    expect(connectToGadget).toHaveBeenCalledTimes(3)
-  })
-
-  it('keeps the replacement when a call still in flight on the old stub fails after it', async () => {
-    const first = new RestartableGadgetTarget('first')
-    const { child, connectToGadget, use } = await connectInTurn([first, new TestGadgetTarget('second')])
-    await use()
-    const slow = (child as unknown as { slow(): Promise<string> }).slow()
-    await expect(child.read()).resolves.toBe('first')
-
-    first.restarted = true
-    await expect(failing(child.read())).rejects.toMatchObject(RESTARTED)
-    await expect(child.read()).resolves.toBe('second')
-
-    first.inFlight.reject(restartError())
-    await expect(failing(slow)).rejects.toMatchObject(RESTARTED)
-    await expect(child.read()).resolves.toBe('second')
-    expect(connectToGadget).toHaveBeenCalledTimes(2)
-  })
-
-  it('connects again though the frame only reads one field of each call\'s result', async () => {
-    const first = new RestartableGadgetTarget('first')
-    const { child, connectToGadget, use } = await connectInTurn([first, new RestartableGadgetTarget('second')])
-    // The call itself is never waited for, so it never fails: only the read of its field does.
-    const name = () => failing((child as unknown as { about(): { name: Promise<string> } }).about().name)
-    await use()
-    await expect(name()).resolves.toBe('first')
-
-    first.restarted = true
-    await expect(name()).rejects.toMatchObject(RESTARTED)
-    await expect(name()).resolves.toBe('second')
-    expect(connectToGadget).toHaveBeenCalledTimes(2)
-  })
-
-  it('keeps the replacement when a read still in flight on the old stub fails after the frame has called it', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    const first = new RestartableGadgetTarget('first')
-    const { child, connectToGadget, use } = await connectInTurn([first, new TestGadgetTarget('second')])
-    await use()
-    // Only its field is waited for, so the call itself never fails.
-    const slow = failing((child as unknown as { slowAbout(): { name: Promise<string> } }).slowAbout().name)
-    await expect(child.read()).resolves.toBe('first')
-
-    first.restarted = true
-    await expect(failing(child.read())).rejects.toMatchObject(RESTARTED)
-    await expect(child.read()).resolves.toBe('second')
-
-    first.inFlight.resolve('late')
-    await expect(slow).rejects.toMatchObject(RESTARTED)
-    // However long after, with someone using the frame: the replacement was never cut off.
-    vi.setSystemTime(Date.now() + 10_000)
-    await use()
-    await expect(child.read()).resolves.toBe('second')
-    expect(connectToGadget).toHaveBeenCalledTimes(2)
-  })
-
-  it('lets the call that connects again read one field of its result, though another fails', async () => {
-    const first = new RestartableGadgetTarget('first')
-    const { child, connectToGadget, use } = await connectInTurn([first, new RestartableGadgetTarget('second')])
-    const label = () => failing((child as unknown as { split(): { label: Promise<string> } }).split().label)
-    await use()
-    first.restarted = true
-    await expect(label()).rejects.toMatchObject(RESTARTED)
-    // This call is the one that connects again, and waits for the new stub.
-    await expect(label()).resolves.toBe('second')
-    expect(connectToGadget).toHaveBeenCalledTimes(2)
-  })
-
-  it('passes each result on as it is, so a field can be read though another fails', async () => {
-    const { child } = await connectInTurn([new RestartableGadgetTarget('first')])
-    const split = () => (child as unknown as { split(): { label: Promise<string> } & Promise<unknown> }).split()
-    await expect(split().label).resolves.toBe('first')
-    await expect(failing(split())).rejects.toThrow('An unrelated failure.')
-  })
-
   it('loads the frame again when the head of the gadget shown moves', async () => {
     const gadget = fakeGadget('first', 'document.body.textContent = "first"')
     await act(async () => {
@@ -831,18 +627,6 @@ describe('GadgetUI RPC recovery', () => {
     })
     await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenCalledTimes(2))
     expect(container.querySelector('iframe')).not.toBe(iframe)
-  })
-
-  it('stays connected when a call fails for another reason', async () => {
-    class FailingGadgetTarget extends TestGadgetTarget {
-      read(): string {
-        throw new Error('The gadget failed.')
-      }
-    }
-    const { child, connectToGadget } = await connectInTurn([new FailingGadgetTarget('first')])
-    await expect(failing(child.read())).rejects.toThrow('The gadget failed.')
-    await expect(failing(child.read())).rejects.toThrow('The gadget failed.')
-    expect(connectToGadget).toHaveBeenCalledOnce()
   })
 })
 
