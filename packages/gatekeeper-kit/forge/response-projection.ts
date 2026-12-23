@@ -63,10 +63,10 @@ function resolveSuccessResponses(doc: RawOpenApiDocument, opKey: string, context
   const opObj = lookupOpenApiOperation(doc, opKey, context);
   const responses = isPlainRecord(opObj["responses"]) ? opObj["responses"] : undefined;
   if (!responses) return [];
-  const has2xx = Object.keys(responses).some(isSuccessStatus);
+  const hasAll2xx = Object.keys(responses).some((s) => s.toUpperCase() === "2XX");
   const out: Array<{ status: string; resp: Record<string, unknown> }> = [];
   for (const [status, rawResp] of Object.entries(responses)) {
-    if (!isSuccessStatus(status) && !(status.toLowerCase() === "default" && !has2xx)) continue;
+    if (!isSuccessStatus(status) && !(status.toLowerCase() === "default" && !hasAll2xx)) continue;
     const resp = resolveOpenApiObjectOrRef(doc, rawResp);
     if (resp) out.push({ status, resp });
   }

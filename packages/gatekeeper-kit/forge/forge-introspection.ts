@@ -140,7 +140,7 @@ function collectParameterFields(type: Type | undefined, method: Method, seen: Se
   }
 }
 
-function selectRequestMediaTypeForCodec(
+export function selectRequestMediaTypeForCodec(
   mediaTypes: readonly string[],
   opKey: string,
   context: string,

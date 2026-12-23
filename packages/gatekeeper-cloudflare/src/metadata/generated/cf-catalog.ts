@@ -16,14 +16,14 @@ export const FORGE_PROVENANCE: ForgeCatalogProvenance = {
   "openApiVersion": "4.0.0",
   "openApiUrl": "https://raw.githubusercontent.com/cloudflare/api-schemas/53f3f8467d4b2ee87fd90479a478735f4d287459/openapi.json",
   "openApiSha256": "016897ec570c50ceca9368032d581f16aa2284ecf43b0ea1bd6aa598ff3232cc",
-  "overlaySha256": "0428715d7e5890261a581809585b5091548ebf5e23b0b02897d4bba151c2b77c",
-  "compilerSha256": "f1cb485f9dd69da3882a9af7272250fd31e9d3c6c3df0a3433d197ffa58dbcab",
+  "overlaySha256": "d7ab8c1d2baf73598c4f923f0bb5793357fbdce35b231adcbdc55c4aa6da8caf",
+  "compilerSha256": "eed269ea1fd99a4a687867cbd4b3260d9984d2f4d8ec2967bd5efc802beb7c7c",
   "totalForgeGroups": 1277,
   "totalForgeMethods": 3205,
   "totalHiddenMethods": 1,
   "totalConfirmationMethods": 240,
   "overlaidOperations": 22,
-  "compiledActions": 10,
+  "compiledActions": 16,
   "compiledSlices": 3
 };
 
@@ -194,9 +194,13 @@ export const CF_SLICES: Readonly<Record<string, SliceMetadataSpec>> = {
       "idParam": "worker_id",
       "oauthScopes": [
         "workers-scripts.metadata_read",
-        "workers-scripts.edit"
+        "workers-scripts.content_read"
       ],
       "oauthAnyOf": [
+        [
+          "workers-scripts.metadata_read",
+          "workers-scripts.content_read"
+        ],
         [
           "workers-scripts.metadata_read",
           "workers-scripts.edit"
@@ -229,13 +233,13 @@ export const CF_SLICES: Readonly<Record<string, SliceMetadataSpec>> = {
       "requiredPermissions": [
         "Account: Workers Scripts: Read",
         "Account: Workers Scripts: Edit",
-        "Account: Workers Admin (for creating or deleting Workers, or writing Worker secrets)"
+        "Account: Workers Admin (for creating or deleting Workers, or replacing/clearing existing secret bindings during upload)"
       ],
-      "enablementSummary": "Workers must be initialized on the account (workers.dev subdomain / Workers plan) and the token must have Workers Scripts permissions (plus Workers Admin when creating or deleting a Worker, or writing Worker secrets).",
+      "enablementSummary": "Workers must be initialized on the account (workers.dev subdomain / Workers plan) and the token must have Workers Scripts permissions (plus Workers Admin when creating or deleting a Worker, or replacing/clearing existing secret bindings during upload).",
       "enablementSteps": [
         "Open Workers & Pages in the Cloudflare Dashboard for this account.",
         "Confirm Workers is initialized and within your plan's script limit.",
-        "Reconnect Cloudflare with Workers Scripts Read/Edit permissions (and Workers Admin when creating or deleting Workers, or managing secrets)."
+        "Reconnect Cloudflare with Workers Scripts Read/Edit permissions (and Workers Admin when creating or deleting Workers, or replacing/clearing existing secret bindings during upload)."
       ],
       "errorCodes": {
         "10007": {
@@ -270,7 +274,7 @@ export const CF_SLICES: Readonly<Record<string, SliceMetadataSpec>> = {
           "action": "reconnect_token",
           "summary": "Cloudflare rejected the Worker request because the credential is not authorized for this action (code 10023).",
           "steps": [
-            "Reconnect Cloudflare to grant Workers Scripts Read and Write permissions (and Workers Admin when creating or deleting Workers, or managing Worker secrets).",
+            "Reconnect Cloudflare to grant Workers Scripts Read and Write permissions (and Workers Admin when creating or deleting Workers, or replacing/clearing existing secret bindings during upload).",
             "Verify your Cloudflare user role permits managing Workers on this account."
           ],
           "dashboardPath": "/{account_id}/workers-and-pages"
@@ -409,12 +413,13 @@ export const CF_SLICES: Readonly<Record<string, SliceMetadataSpec>> = {
       ],
       "baselineOAuthScopes": [
         "workers-scripts.metadata_read",
-        "workers-scripts.edit"
+        "workers-scripts.content_read"
       ],
       "incrementalGrant": {
         "id": "worker-admin",
         "grantPattern": "https://dash.cloudflare.com/workers-and-pages/admin",
         "scopes": [
+          "workers-scripts.edit",
           "workers-scripts.admin"
         ],
         "requiredForCreate": true,
@@ -453,7 +458,7 @@ export const CF_SLICES: Readonly<Record<string, SliceMetadataSpec>> = {
       }
     },
     "resourceDescriptor": {
-      "description": "Upload versions, deploy traffic splits, inspect settings/deployments, and manage secrets for a single Worker script.",
+      "description": "Upload versions, deploy traffic splits, and inspect settings/deployments for a single Worker script.",
       "grantable": true,
       "creationConfigurator": true,
       "creationConfigurationDescription": "A Cloudflare Dashboard account URL (https://dash.cloudflare.com/<accountId>/workers-and-pages)."
@@ -488,8 +493,12 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "access": "write",
     "dataExposure": "none",
     "actionTags": [
-      "worker.script.delete"
+      "worker.script.delete",
+      "worker.script.force_delete"
     ],
+    "quirks": {
+      "dynamicEvaluator": "worker-script-delete"
+    },
     "executionOutcome": {
       "claimBeforeApply": true,
       "retryableHttpStatuses": [
@@ -596,8 +605,12 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "access": "write",
     "dataExposure": "none",
     "actionTags": [
-      "worker.resource.delete"
+      "worker.resource.delete",
+      "worker.resource.force_delete"
     ],
+    "quirks": {
+      "dynamicEvaluator": "worker-script-delete"
+    },
     "executionOutcome": {
       "claimBeforeApply": true,
       "retryableHttpStatuses": [
@@ -664,6 +677,8 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
         "multipart/form-data",
         "application/javascript",
         "application/javascript+module",
+        "text/javascript",
+        "text/javascript+module",
         "application/octet-stream"
       ],
       "maxBytes": 2097152,
@@ -820,6 +835,14 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "access": "read",
     "dataExposure": "content",
     "actionTags": [],
+    "responseShape": {
+      "resultPresence": "required",
+      "resultShape": {
+        "kind": "object"
+      },
+      "invalidEvent": "cloudflare.api.invalid_settings_result",
+      "invalidLogMessage": "Cloudflare Worker settings response missing object result"
+    },
     "responseProjection": {
       "omitFields": [
         "result.bindings[].json",
@@ -1344,7 +1367,8 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "dataExposure": "none",
     "requestCodec": "json",
     "actionTags": [
-      "worker.deployment.deploy"
+      "worker.deployment.deploy",
+      "worker.deployment.rollback"
     ],
     "executionOutcome": {
       "claimBeforeApply": true,
@@ -1377,7 +1401,10 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
       },
       "invalidEvent": "cloudflare.api.invalid_deployment_result",
       "invalidLogMessage": "Cloudflare deployment creation response missing valid deployment UUID"
-    }
+    },
+    "requiredOAuthScopes": [
+      "workers-scripts.edit"
+    ]
   },
   "POST /accounts/{account_id}/workers/scripts/{script_name}/subdomain": {
     "key": "POST /accounts/{account_id}/workers/scripts/{script_name}/subdomain",
@@ -1443,7 +1470,10 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
       },
       "invalidEvent": "cloudflare.api.invalid_subdomain_result",
       "invalidLogMessage": "Cloudflare Worker subdomain response missing required boolean flags"
-    }
+    },
+    "requiredOAuthScopes": [
+      "workers-scripts.edit"
+    ]
   },
   "POST /accounts/{account_id}/workers/scripts/{script_name}/versions": {
     "key": "POST /accounts/{account_id}/workers/scripts/{script_name}/versions",
@@ -1482,10 +1512,438 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "dataExposure": "content",
     "requestCodec": "multipart",
     "actionTags": [
-      "worker.version.upload"
+      "worker.version.upload",
+      "worker.version.upload_config"
     ],
     "quirks": {
       "dynamicEvaluator": "worker-version-upload"
+    },
+    "stateMapping": {
+      "provisionalId": {
+        "prefix": "prov:ver:"
+      },
+      "fullReplace": {
+        "readOperation": "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}",
+        "writePropertyPath": "metadata",
+        "managedFields": [
+          "annotations",
+          "assets",
+          "bindings",
+          "containers",
+          "exports",
+          "keep_bindings",
+          "main_module",
+          "migrations",
+          "modules",
+          "package_dependencies"
+        ],
+        "verifiedSpecOmissions": {
+          "limits": {
+            "reason": "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+            "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+          },
+          "placement": {
+            "reason": "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+            "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+          }
+        },
+        "ignoredReadFields": {
+          "author_email": "Read-only Cloudflare version author email metadata; not an upload input.",
+          "author_id": "Read-only Cloudflare version author identifier metadata; not an upload input.",
+          "created_on": "Read-only Cloudflare version creation timestamp; not an upload input.",
+          "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+          "id": "Read-only Cloudflare version UUID assigned by Cloudflare; not an upload input.",
+          "migration_tag": "Read-only Cloudflare migration tag metadata; not an upload input.",
+          "number": "Read-only monotonic Cloudflare version number; not an upload input.",
+          "source": "Read-only Cloudflare version upload source metadata; not an upload input.",
+          "startup_time_ms": "Read-only Cloudflare version startup timing metadata; not an upload input.",
+          "urls": "Read-only Cloudflare version preview URL list; not an upload input."
+        }
+      },
+      "fallbackFullReplace": [
+        {
+          "readOperation": "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+          "writePropertyPath": "metadata",
+          "managedFields": [
+            "annotations",
+            "bindings",
+            "keep_bindings",
+            "main_module"
+          ],
+          "verifiedSpecOmissions": {
+            "limits": {
+              "reason": "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+              "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+            },
+            "placement": {
+              "reason": "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+              "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+            }
+          },
+          "ignoredReadFields": {
+            "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+            "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+            "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+            "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+            "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+          }
+        }
+      ],
+      "fullReplaceProjection": {
+        "autoCarryFields": [
+          "cache_options",
+          "compatibility_date",
+          "compatibility_flags",
+          "limits",
+          "placement",
+          "usage_model"
+        ],
+        "managedFields": [
+          "annotations",
+          "assets",
+          "bindings",
+          "containers",
+          "exports",
+          "keep_bindings",
+          "main_module",
+          "migrations",
+          "modules",
+          "package_dependencies"
+        ],
+        "ignoredReadFields": [
+          "author_email",
+          "author_id",
+          "created_on",
+          "exports_reconciliation",
+          "id",
+          "migration_tag",
+          "number",
+          "source",
+          "startup_time_ms",
+          "urls"
+        ],
+        "unreadableWriteFields": [],
+        "fieldRules": {
+          "cache_options": {
+            "allowedSubkeys": [
+              "cross_version_cache",
+              "enabled"
+            ],
+            "requiredSubkeys": [
+              "enabled"
+            ],
+            "omitEmptyObject": true
+          },
+          "compatibility_flags": {
+            "isSetArray": true
+          },
+          "limits": {
+            "nonNullableSubkeys": [
+              "cpu_ms",
+              "subrequests"
+            ],
+            "preserveNullSubkeys": true
+          },
+          "placement": {
+            "allowedSubkeys": [
+              "host",
+              "hostname",
+              "mode",
+              "region",
+              "target"
+            ],
+            "objectBranches": [
+              {
+                "allowedSubkeys": [
+                  "host",
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "host",
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "host"
+                ],
+                "requiredSubkeys": [
+                  "host"
+                ]
+              },
+              {
+                "allowedSubkeys": [
+                  "hostname",
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "hostname",
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "hostname"
+                ],
+                "requiredSubkeys": [
+                  "hostname"
+                ]
+              },
+              {
+                "allowedSubkeys": [
+                  "mode",
+                  "region"
+                ],
+                "requiredSubkeys": [
+                  "mode",
+                  "region"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "mode",
+                  "target"
+                ],
+                "requiredSubkeys": [
+                  "mode",
+                  "target"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "smart"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "region"
+                ],
+                "requiredSubkeys": [
+                  "region"
+                ]
+              }
+            ],
+            "omitEmptyObject": true
+          }
+        },
+        "verifiedSpecOmissions": {
+          "limits": "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+          "placement": "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+        },
+        "documentedIgnoredReadFields": {
+          "author_email": "Read-only Cloudflare version author email metadata; not an upload input.",
+          "author_id": "Read-only Cloudflare version author identifier metadata; not an upload input.",
+          "created_on": "Read-only Cloudflare version creation timestamp; not an upload input.",
+          "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+          "id": "Read-only Cloudflare version UUID assigned by Cloudflare; not an upload input.",
+          "migration_tag": "Read-only Cloudflare migration tag metadata; not an upload input.",
+          "number": "Read-only monotonic Cloudflare version number; not an upload input.",
+          "source": "Read-only Cloudflare version upload source metadata; not an upload input.",
+          "startup_time_ms": "Read-only Cloudflare version startup timing metadata; not an upload input.",
+          "urls": "Read-only Cloudflare version preview URL list; not an upload input."
+        }
+      },
+      "fallbackFullReplaceProjections": [
+        {
+          "autoCarryFields": [
+            "cache_options",
+            "compatibility_date",
+            "compatibility_flags",
+            "limits",
+            "placement",
+            "usage_model"
+          ],
+          "managedFields": [
+            "annotations",
+            "bindings",
+            "keep_bindings",
+            "main_module"
+          ],
+          "ignoredReadFields": [
+            "exports_reconciliation",
+            "logpush",
+            "observability",
+            "tags",
+            "tail_consumers"
+          ],
+          "unreadableWriteFields": [
+            "assets",
+            "exports",
+            "migrations",
+            "package_dependencies"
+          ],
+          "fieldRules": {
+            "cache_options": {
+              "allowedSubkeys": [
+                "cross_version_cache",
+                "enabled"
+              ],
+              "requiredSubkeys": [
+                "enabled"
+              ],
+              "omitEmptyObject": true
+            },
+            "compatibility_flags": {
+              "isSetArray": true
+            },
+            "limits": {
+              "nonNullableSubkeys": [
+                "cpu_ms",
+                "subrequests"
+              ],
+              "preserveNullSubkeys": true
+            },
+            "placement": {
+              "allowedSubkeys": [
+                "host",
+                "hostname",
+                "mode",
+                "region",
+                "target"
+              ],
+              "objectBranches": [
+                {
+                  "allowedSubkeys": [
+                    "host",
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "host",
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "host"
+                  ],
+                  "requiredSubkeys": [
+                    "host"
+                  ]
+                },
+                {
+                  "allowedSubkeys": [
+                    "hostname",
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "hostname",
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "hostname"
+                  ],
+                  "requiredSubkeys": [
+                    "hostname"
+                  ]
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode",
+                    "region"
+                  ],
+                  "requiredSubkeys": [
+                    "mode",
+                    "region"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode",
+                    "target"
+                  ],
+                  "requiredSubkeys": [
+                    "mode",
+                    "target"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "smart"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "region"
+                  ],
+                  "requiredSubkeys": [
+                    "region"
+                  ]
+                }
+              ],
+              "omitEmptyObject": true
+            }
+          },
+          "verifiedSpecOmissions": {
+            "limits": "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+            "placement": "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+          },
+          "documentedIgnoredReadFields": {
+            "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+            "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+            "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+            "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+            "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+          }
+        }
+      ]
     },
     "blobTransport": {
       "direction": "upload",
@@ -1540,7 +1998,10 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
       },
       "invalidEvent": "cloudflare.api.invalid_upload_result",
       "invalidLogMessage": "Cloudflare version upload response missing valid version UUID"
-    }
+    },
+    "requiredOAuthScopes": [
+      "workers-scripts.edit"
+    ]
   },
   "POST /accounts/{account_id}/workers/workers": {
     "key": "POST /accounts/{account_id}/workers/workers",
@@ -1649,10 +2110,411 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "dataExposure": "content",
     "requestCodec": "json",
     "actionTags": [
-      "worker.resource.version.create"
+      "worker.resource.version.create",
+      "worker.resource.version.create_config",
+      "worker.resource.version.deploy"
     ],
     "quirks": {
       "dynamicEvaluator": "worker-version-upload"
+    },
+    "stateMapping": {
+      "provisionalId": {
+        "prefix": "prov:ver:"
+      },
+      "fullReplace": {
+        "readOperation": "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}",
+        "managedFields": [
+          "annotations",
+          "assets",
+          "bindings",
+          "containers",
+          "exports",
+          "main_module",
+          "migrations",
+          "modules",
+          "package_dependencies"
+        ],
+        "ignoredReadFields": {
+          "author_email": "Read-only Cloudflare version author email metadata; not an upload input.",
+          "author_id": "Read-only Cloudflare version author identifier metadata; not an upload input.",
+          "created_on": "Read-only Cloudflare version creation timestamp; not an upload input.",
+          "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+          "id": "Read-only Cloudflare version UUID assigned by Cloudflare; not an upload input.",
+          "migration_tag": "Read-only Cloudflare migration tag metadata; not an upload input.",
+          "number": "Read-only monotonic Cloudflare version number; not an upload input.",
+          "source": "Read-only Cloudflare version upload source metadata; not an upload input.",
+          "startup_time_ms": "Read-only Cloudflare version startup timing metadata; not an upload input.",
+          "urls": "Read-only Cloudflare version preview URL list; not an upload input."
+        }
+      },
+      "fallbackFullReplace": [
+        {
+          "readOperation": "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+          "managedFields": [
+            "annotations",
+            "bindings",
+            "main_module",
+            "modules"
+          ],
+          "ignoredReadFields": {
+            "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+            "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+            "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+            "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+            "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+          }
+        }
+      ],
+      "fullReplaceProjection": {
+        "autoCarryFields": [
+          "cache_options",
+          "compatibility_date",
+          "compatibility_flags",
+          "limits",
+          "placement",
+          "usage_model"
+        ],
+        "managedFields": [
+          "annotations",
+          "assets",
+          "bindings",
+          "containers",
+          "exports",
+          "main_module",
+          "migrations",
+          "modules",
+          "package_dependencies"
+        ],
+        "ignoredReadFields": [
+          "author_email",
+          "author_id",
+          "created_on",
+          "exports_reconciliation",
+          "id",
+          "migration_tag",
+          "number",
+          "source",
+          "startup_time_ms",
+          "urls"
+        ],
+        "unreadableWriteFields": [
+          "env"
+        ],
+        "fieldRules": {
+          "cache_options": {
+            "allowedSubkeys": [
+              "cross_version_cache",
+              "enabled"
+            ],
+            "requiredSubkeys": [
+              "enabled"
+            ],
+            "omitEmptyObject": true
+          },
+          "compatibility_flags": {
+            "isSetArray": true
+          },
+          "limits": {
+            "nonNullableSubkeys": [
+              "cpu_ms",
+              "subrequests"
+            ],
+            "preserveNullSubkeys": true
+          },
+          "placement": {
+            "allowedSubkeys": [
+              "host",
+              "hostname",
+              "mode",
+              "region",
+              "target"
+            ],
+            "objectBranches": [
+              {
+                "allowedSubkeys": [
+                  "host",
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "host",
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "host"
+                ],
+                "requiredSubkeys": [
+                  "host"
+                ]
+              },
+              {
+                "allowedSubkeys": [
+                  "hostname",
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "hostname",
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "hostname"
+                ],
+                "requiredSubkeys": [
+                  "hostname"
+                ]
+              },
+              {
+                "allowedSubkeys": [
+                  "mode",
+                  "region"
+                ],
+                "requiredSubkeys": [
+                  "mode",
+                  "region"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "mode",
+                  "target"
+                ],
+                "requiredSubkeys": [
+                  "mode",
+                  "target"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "smart"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "region"
+                ],
+                "requiredSubkeys": [
+                  "region"
+                ]
+              }
+            ],
+            "omitEmptyObject": true
+          }
+        },
+        "documentedIgnoredReadFields": {
+          "author_email": "Read-only Cloudflare version author email metadata; not an upload input.",
+          "author_id": "Read-only Cloudflare version author identifier metadata; not an upload input.",
+          "created_on": "Read-only Cloudflare version creation timestamp; not an upload input.",
+          "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+          "id": "Read-only Cloudflare version UUID assigned by Cloudflare; not an upload input.",
+          "migration_tag": "Read-only Cloudflare migration tag metadata; not an upload input.",
+          "number": "Read-only monotonic Cloudflare version number; not an upload input.",
+          "source": "Read-only Cloudflare version upload source metadata; not an upload input.",
+          "startup_time_ms": "Read-only Cloudflare version startup timing metadata; not an upload input.",
+          "urls": "Read-only Cloudflare version preview URL list; not an upload input."
+        }
+      },
+      "fallbackFullReplaceProjections": [
+        {
+          "autoCarryFields": [
+            "cache_options",
+            "compatibility_date",
+            "compatibility_flags",
+            "limits",
+            "placement",
+            "usage_model"
+          ],
+          "managedFields": [
+            "annotations",
+            "bindings",
+            "main_module",
+            "modules"
+          ],
+          "ignoredReadFields": [
+            "exports_reconciliation",
+            "logpush",
+            "observability",
+            "tags",
+            "tail_consumers"
+          ],
+          "unreadableWriteFields": [
+            "assets",
+            "containers",
+            "env",
+            "exports",
+            "migrations",
+            "package_dependencies"
+          ],
+          "fieldRules": {
+            "cache_options": {
+              "allowedSubkeys": [
+                "cross_version_cache",
+                "enabled"
+              ],
+              "requiredSubkeys": [
+                "enabled"
+              ],
+              "omitEmptyObject": true
+            },
+            "compatibility_flags": {
+              "isSetArray": true
+            },
+            "limits": {
+              "nonNullableSubkeys": [
+                "cpu_ms",
+                "subrequests"
+              ],
+              "preserveNullSubkeys": true
+            },
+            "placement": {
+              "allowedSubkeys": [
+                "host",
+                "hostname",
+                "mode",
+                "region",
+                "target"
+              ],
+              "objectBranches": [
+                {
+                  "allowedSubkeys": [
+                    "host",
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "host",
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "host"
+                  ],
+                  "requiredSubkeys": [
+                    "host"
+                  ]
+                },
+                {
+                  "allowedSubkeys": [
+                    "hostname",
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "hostname",
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "hostname"
+                  ],
+                  "requiredSubkeys": [
+                    "hostname"
+                  ]
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode",
+                    "region"
+                  ],
+                  "requiredSubkeys": [
+                    "mode",
+                    "region"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode",
+                    "target"
+                  ],
+                  "requiredSubkeys": [
+                    "mode",
+                    "target"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "smart"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "region"
+                  ],
+                  "requiredSubkeys": [
+                    "region"
+                  ]
+                }
+              ],
+              "omitEmptyObject": true
+            }
+          },
+          "documentedIgnoredReadFields": {
+            "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+            "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+            "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+            "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+            "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+          }
+        }
+      ]
     },
     "executionOutcome": {
       "claimBeforeApply": true,
@@ -1685,7 +2547,10 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
       },
       "invalidEvent": "cloudflare.api.invalid_upload_result",
       "invalidLogMessage": "Cloudflare version upload response missing valid version UUID"
-    }
+    },
+    "requiredOAuthScopes": [
+      "workers-scripts.edit"
+    ]
   },
   "PUT /accounts/{account_id}/workers/scripts/{script_name}/secrets": {
     "key": "PUT /accounts/{account_id}/workers/scripts/{script_name}/secrets",
@@ -1791,13 +2656,31 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
     "label": "Deploy Worker version",
     "operationKey": "POST /accounts/{account_id}/workers/scripts/{script_name}/deployments",
     "slice": "worker-script",
-    "delivery": "continue-with-simulation",
+    "delivery": "await-decision",
     "autoApprovable": false,
     "policyHints": {
       "effect": "modify",
       "reversibility": "manual",
       "blastRadius": "resource",
       "costImpact": "metered",
+      "permissionChange": false,
+      "dataExposure": "none"
+    },
+    "forgeRequiresConfirmation": false,
+    "clampedByForgeConfirmation": false
+  },
+  "worker.deployment.rollback": {
+    "tag": "worker.deployment.rollback",
+    "label": "Rollback Worker deployment",
+    "operationKey": "POST /accounts/{account_id}/workers/scripts/{script_name}/deployments",
+    "slice": "worker-script",
+    "delivery": "await-decision",
+    "autoApprovable": false,
+    "policyHints": {
+      "effect": "modify",
+      "reversibility": "manual",
+      "blastRadius": "resource",
+      "costImpact": "none",
       "permissionChange": false,
       "dataExposure": "none"
     },
@@ -1821,7 +2704,28 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
     },
     "forgeRequiresConfirmation": true,
     "forgeConfirmationText": "This will permanently delete the Worker and its associated versions and deployments.",
-    "clampedByForgeConfirmation": false
+    "clampedByForgeConfirmation": false,
+    "dynamicEvaluator": "worker-script-delete"
+  },
+  "worker.resource.force_delete": {
+    "tag": "worker.resource.force_delete",
+    "label": "Force-delete Worker",
+    "operationKey": "DELETE /accounts/{account_id}/workers/workers/{worker_id}",
+    "slice": "worker-script",
+    "delivery": "await-decision",
+    "autoApprovable": false,
+    "policyHints": {
+      "effect": "destructive",
+      "reversibility": "irreversible",
+      "blastRadius": "account",
+      "costImpact": "none",
+      "permissionChange": false,
+      "dataExposure": "none"
+    },
+    "forgeRequiresConfirmation": true,
+    "forgeConfirmationText": "This will permanently delete the Worker and its associated versions and deployments.",
+    "clampedByForgeConfirmation": false,
+    "dynamicEvaluator": "worker-script-delete"
   },
   "worker.resource.version.create": {
     "tag": "worker.resource.version.create",
@@ -1840,7 +2744,1242 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
     },
     "forgeRequiresConfirmation": false,
     "clampedByForgeConfirmation": false,
-    "dynamicEvaluator": "worker-version-upload"
+    "dynamicEvaluator": "worker-version-upload",
+    "stateMapping": {
+      "provisionalId": {
+        "prefix": "prov:ver:"
+      },
+      "fullReplace": {
+        "readOperation": "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}",
+        "managedFields": [
+          "annotations",
+          "assets",
+          "bindings",
+          "containers",
+          "exports",
+          "main_module",
+          "migrations",
+          "modules",
+          "package_dependencies"
+        ],
+        "ignoredReadFields": {
+          "author_email": "Read-only Cloudflare version author email metadata; not an upload input.",
+          "author_id": "Read-only Cloudflare version author identifier metadata; not an upload input.",
+          "created_on": "Read-only Cloudflare version creation timestamp; not an upload input.",
+          "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+          "id": "Read-only Cloudflare version UUID assigned by Cloudflare; not an upload input.",
+          "migration_tag": "Read-only Cloudflare migration tag metadata; not an upload input.",
+          "number": "Read-only monotonic Cloudflare version number; not an upload input.",
+          "source": "Read-only Cloudflare version upload source metadata; not an upload input.",
+          "startup_time_ms": "Read-only Cloudflare version startup timing metadata; not an upload input.",
+          "urls": "Read-only Cloudflare version preview URL list; not an upload input."
+        }
+      },
+      "fallbackFullReplace": [
+        {
+          "readOperation": "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+          "managedFields": [
+            "annotations",
+            "bindings",
+            "main_module",
+            "modules"
+          ],
+          "ignoredReadFields": {
+            "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+            "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+            "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+            "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+            "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+          }
+        }
+      ],
+      "fullReplaceProjection": {
+        "autoCarryFields": [
+          "cache_options",
+          "compatibility_date",
+          "compatibility_flags",
+          "limits",
+          "placement",
+          "usage_model"
+        ],
+        "managedFields": [
+          "annotations",
+          "assets",
+          "bindings",
+          "containers",
+          "exports",
+          "main_module",
+          "migrations",
+          "modules",
+          "package_dependencies"
+        ],
+        "ignoredReadFields": [
+          "author_email",
+          "author_id",
+          "created_on",
+          "exports_reconciliation",
+          "id",
+          "migration_tag",
+          "number",
+          "source",
+          "startup_time_ms",
+          "urls"
+        ],
+        "unreadableWriteFields": [
+          "env"
+        ],
+        "fieldRules": {
+          "cache_options": {
+            "allowedSubkeys": [
+              "cross_version_cache",
+              "enabled"
+            ],
+            "requiredSubkeys": [
+              "enabled"
+            ],
+            "omitEmptyObject": true
+          },
+          "compatibility_flags": {
+            "isSetArray": true
+          },
+          "limits": {
+            "nonNullableSubkeys": [
+              "cpu_ms",
+              "subrequests"
+            ],
+            "preserveNullSubkeys": true
+          },
+          "placement": {
+            "allowedSubkeys": [
+              "host",
+              "hostname",
+              "mode",
+              "region",
+              "target"
+            ],
+            "objectBranches": [
+              {
+                "allowedSubkeys": [
+                  "host",
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "host",
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "host"
+                ],
+                "requiredSubkeys": [
+                  "host"
+                ]
+              },
+              {
+                "allowedSubkeys": [
+                  "hostname",
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "hostname",
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "hostname"
+                ],
+                "requiredSubkeys": [
+                  "hostname"
+                ]
+              },
+              {
+                "allowedSubkeys": [
+                  "mode",
+                  "region"
+                ],
+                "requiredSubkeys": [
+                  "mode",
+                  "region"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "mode",
+                  "target"
+                ],
+                "requiredSubkeys": [
+                  "mode",
+                  "target"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "smart"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "region"
+                ],
+                "requiredSubkeys": [
+                  "region"
+                ]
+              }
+            ],
+            "omitEmptyObject": true
+          }
+        },
+        "documentedIgnoredReadFields": {
+          "author_email": "Read-only Cloudflare version author email metadata; not an upload input.",
+          "author_id": "Read-only Cloudflare version author identifier metadata; not an upload input.",
+          "created_on": "Read-only Cloudflare version creation timestamp; not an upload input.",
+          "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+          "id": "Read-only Cloudflare version UUID assigned by Cloudflare; not an upload input.",
+          "migration_tag": "Read-only Cloudflare migration tag metadata; not an upload input.",
+          "number": "Read-only monotonic Cloudflare version number; not an upload input.",
+          "source": "Read-only Cloudflare version upload source metadata; not an upload input.",
+          "startup_time_ms": "Read-only Cloudflare version startup timing metadata; not an upload input.",
+          "urls": "Read-only Cloudflare version preview URL list; not an upload input."
+        }
+      },
+      "fallbackFullReplaceProjections": [
+        {
+          "autoCarryFields": [
+            "cache_options",
+            "compatibility_date",
+            "compatibility_flags",
+            "limits",
+            "placement",
+            "usage_model"
+          ],
+          "managedFields": [
+            "annotations",
+            "bindings",
+            "main_module",
+            "modules"
+          ],
+          "ignoredReadFields": [
+            "exports_reconciliation",
+            "logpush",
+            "observability",
+            "tags",
+            "tail_consumers"
+          ],
+          "unreadableWriteFields": [
+            "assets",
+            "containers",
+            "env",
+            "exports",
+            "migrations",
+            "package_dependencies"
+          ],
+          "fieldRules": {
+            "cache_options": {
+              "allowedSubkeys": [
+                "cross_version_cache",
+                "enabled"
+              ],
+              "requiredSubkeys": [
+                "enabled"
+              ],
+              "omitEmptyObject": true
+            },
+            "compatibility_flags": {
+              "isSetArray": true
+            },
+            "limits": {
+              "nonNullableSubkeys": [
+                "cpu_ms",
+                "subrequests"
+              ],
+              "preserveNullSubkeys": true
+            },
+            "placement": {
+              "allowedSubkeys": [
+                "host",
+                "hostname",
+                "mode",
+                "region",
+                "target"
+              ],
+              "objectBranches": [
+                {
+                  "allowedSubkeys": [
+                    "host",
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "host",
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "host"
+                  ],
+                  "requiredSubkeys": [
+                    "host"
+                  ]
+                },
+                {
+                  "allowedSubkeys": [
+                    "hostname",
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "hostname",
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "hostname"
+                  ],
+                  "requiredSubkeys": [
+                    "hostname"
+                  ]
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode",
+                    "region"
+                  ],
+                  "requiredSubkeys": [
+                    "mode",
+                    "region"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode",
+                    "target"
+                  ],
+                  "requiredSubkeys": [
+                    "mode",
+                    "target"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "smart"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "region"
+                  ],
+                  "requiredSubkeys": [
+                    "region"
+                  ]
+                }
+              ],
+              "omitEmptyObject": true
+            }
+          },
+          "documentedIgnoredReadFields": {
+            "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+            "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+            "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+            "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+            "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+          }
+        }
+      ]
+    }
+  },
+  "worker.resource.version.create_config": {
+    "tag": "worker.resource.version.create_config",
+    "label": "Create Worker version (config change)",
+    "operationKey": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+    "slice": "worker-script",
+    "delivery": "continue-with-simulation",
+    "autoApprovable": false,
+    "policyHints": {
+      "effect": "modify",
+      "reversibility": "manual",
+      "blastRadius": "resource",
+      "costImpact": "none",
+      "permissionChange": true,
+      "dataExposure": "content"
+    },
+    "forgeRequiresConfirmation": false,
+    "clampedByForgeConfirmation": false,
+    "dynamicEvaluator": "worker-version-upload",
+    "stateMapping": {
+      "provisionalId": {
+        "prefix": "prov:ver:"
+      },
+      "fullReplace": {
+        "readOperation": "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}",
+        "managedFields": [
+          "annotations",
+          "assets",
+          "bindings",
+          "containers",
+          "exports",
+          "main_module",
+          "migrations",
+          "modules",
+          "package_dependencies"
+        ],
+        "ignoredReadFields": {
+          "author_email": "Read-only Cloudflare version author email metadata; not an upload input.",
+          "author_id": "Read-only Cloudflare version author identifier metadata; not an upload input.",
+          "created_on": "Read-only Cloudflare version creation timestamp; not an upload input.",
+          "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+          "id": "Read-only Cloudflare version UUID assigned by Cloudflare; not an upload input.",
+          "migration_tag": "Read-only Cloudflare migration tag metadata; not an upload input.",
+          "number": "Read-only monotonic Cloudflare version number; not an upload input.",
+          "source": "Read-only Cloudflare version upload source metadata; not an upload input.",
+          "startup_time_ms": "Read-only Cloudflare version startup timing metadata; not an upload input.",
+          "urls": "Read-only Cloudflare version preview URL list; not an upload input."
+        }
+      },
+      "fallbackFullReplace": [
+        {
+          "readOperation": "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+          "managedFields": [
+            "annotations",
+            "bindings",
+            "main_module",
+            "modules"
+          ],
+          "ignoredReadFields": {
+            "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+            "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+            "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+            "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+            "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+          }
+        }
+      ],
+      "fullReplaceProjection": {
+        "autoCarryFields": [
+          "cache_options",
+          "compatibility_date",
+          "compatibility_flags",
+          "limits",
+          "placement",
+          "usage_model"
+        ],
+        "managedFields": [
+          "annotations",
+          "assets",
+          "bindings",
+          "containers",
+          "exports",
+          "main_module",
+          "migrations",
+          "modules",
+          "package_dependencies"
+        ],
+        "ignoredReadFields": [
+          "author_email",
+          "author_id",
+          "created_on",
+          "exports_reconciliation",
+          "id",
+          "migration_tag",
+          "number",
+          "source",
+          "startup_time_ms",
+          "urls"
+        ],
+        "unreadableWriteFields": [
+          "env"
+        ],
+        "fieldRules": {
+          "cache_options": {
+            "allowedSubkeys": [
+              "cross_version_cache",
+              "enabled"
+            ],
+            "requiredSubkeys": [
+              "enabled"
+            ],
+            "omitEmptyObject": true
+          },
+          "compatibility_flags": {
+            "isSetArray": true
+          },
+          "limits": {
+            "nonNullableSubkeys": [
+              "cpu_ms",
+              "subrequests"
+            ],
+            "preserveNullSubkeys": true
+          },
+          "placement": {
+            "allowedSubkeys": [
+              "host",
+              "hostname",
+              "mode",
+              "region",
+              "target"
+            ],
+            "objectBranches": [
+              {
+                "allowedSubkeys": [
+                  "host",
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "host",
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "host"
+                ],
+                "requiredSubkeys": [
+                  "host"
+                ]
+              },
+              {
+                "allowedSubkeys": [
+                  "hostname",
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "hostname",
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "hostname"
+                ],
+                "requiredSubkeys": [
+                  "hostname"
+                ]
+              },
+              {
+                "allowedSubkeys": [
+                  "mode",
+                  "region"
+                ],
+                "requiredSubkeys": [
+                  "mode",
+                  "region"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "mode",
+                  "target"
+                ],
+                "requiredSubkeys": [
+                  "mode",
+                  "target"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "smart"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "region"
+                ],
+                "requiredSubkeys": [
+                  "region"
+                ]
+              }
+            ],
+            "omitEmptyObject": true
+          }
+        },
+        "documentedIgnoredReadFields": {
+          "author_email": "Read-only Cloudflare version author email metadata; not an upload input.",
+          "author_id": "Read-only Cloudflare version author identifier metadata; not an upload input.",
+          "created_on": "Read-only Cloudflare version creation timestamp; not an upload input.",
+          "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+          "id": "Read-only Cloudflare version UUID assigned by Cloudflare; not an upload input.",
+          "migration_tag": "Read-only Cloudflare migration tag metadata; not an upload input.",
+          "number": "Read-only monotonic Cloudflare version number; not an upload input.",
+          "source": "Read-only Cloudflare version upload source metadata; not an upload input.",
+          "startup_time_ms": "Read-only Cloudflare version startup timing metadata; not an upload input.",
+          "urls": "Read-only Cloudflare version preview URL list; not an upload input."
+        }
+      },
+      "fallbackFullReplaceProjections": [
+        {
+          "autoCarryFields": [
+            "cache_options",
+            "compatibility_date",
+            "compatibility_flags",
+            "limits",
+            "placement",
+            "usage_model"
+          ],
+          "managedFields": [
+            "annotations",
+            "bindings",
+            "main_module",
+            "modules"
+          ],
+          "ignoredReadFields": [
+            "exports_reconciliation",
+            "logpush",
+            "observability",
+            "tags",
+            "tail_consumers"
+          ],
+          "unreadableWriteFields": [
+            "assets",
+            "containers",
+            "env",
+            "exports",
+            "migrations",
+            "package_dependencies"
+          ],
+          "fieldRules": {
+            "cache_options": {
+              "allowedSubkeys": [
+                "cross_version_cache",
+                "enabled"
+              ],
+              "requiredSubkeys": [
+                "enabled"
+              ],
+              "omitEmptyObject": true
+            },
+            "compatibility_flags": {
+              "isSetArray": true
+            },
+            "limits": {
+              "nonNullableSubkeys": [
+                "cpu_ms",
+                "subrequests"
+              ],
+              "preserveNullSubkeys": true
+            },
+            "placement": {
+              "allowedSubkeys": [
+                "host",
+                "hostname",
+                "mode",
+                "region",
+                "target"
+              ],
+              "objectBranches": [
+                {
+                  "allowedSubkeys": [
+                    "host",
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "host",
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "host"
+                  ],
+                  "requiredSubkeys": [
+                    "host"
+                  ]
+                },
+                {
+                  "allowedSubkeys": [
+                    "hostname",
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "hostname",
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "hostname"
+                  ],
+                  "requiredSubkeys": [
+                    "hostname"
+                  ]
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode",
+                    "region"
+                  ],
+                  "requiredSubkeys": [
+                    "mode",
+                    "region"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode",
+                    "target"
+                  ],
+                  "requiredSubkeys": [
+                    "mode",
+                    "target"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "smart"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "region"
+                  ],
+                  "requiredSubkeys": [
+                    "region"
+                  ]
+                }
+              ],
+              "omitEmptyObject": true
+            }
+          },
+          "documentedIgnoredReadFields": {
+            "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+            "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+            "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+            "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+            "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+          }
+        }
+      ]
+    }
+  },
+  "worker.resource.version.deploy": {
+    "tag": "worker.resource.version.deploy",
+    "label": "Create and deploy Worker version",
+    "operationKey": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+    "slice": "worker-script",
+    "delivery": "await-decision",
+    "autoApprovable": false,
+    "policyHints": {
+      "effect": "modify",
+      "reversibility": "manual",
+      "blastRadius": "resource",
+      "costImpact": "metered",
+      "permissionChange": false,
+      "dataExposure": "public"
+    },
+    "forgeRequiresConfirmation": false,
+    "clampedByForgeConfirmation": false,
+    "dynamicEvaluator": "worker-version-upload",
+    "stateMapping": {
+      "provisionalId": {
+        "prefix": "prov:ver:"
+      },
+      "fullReplace": {
+        "readOperation": "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}",
+        "managedFields": [
+          "annotations",
+          "assets",
+          "bindings",
+          "containers",
+          "exports",
+          "main_module",
+          "migrations",
+          "modules",
+          "package_dependencies"
+        ],
+        "ignoredReadFields": {
+          "author_email": "Read-only Cloudflare version author email metadata; not an upload input.",
+          "author_id": "Read-only Cloudflare version author identifier metadata; not an upload input.",
+          "created_on": "Read-only Cloudflare version creation timestamp; not an upload input.",
+          "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+          "id": "Read-only Cloudflare version UUID assigned by Cloudflare; not an upload input.",
+          "migration_tag": "Read-only Cloudflare migration tag metadata; not an upload input.",
+          "number": "Read-only monotonic Cloudflare version number; not an upload input.",
+          "source": "Read-only Cloudflare version upload source metadata; not an upload input.",
+          "startup_time_ms": "Read-only Cloudflare version startup timing metadata; not an upload input.",
+          "urls": "Read-only Cloudflare version preview URL list; not an upload input."
+        }
+      },
+      "fallbackFullReplace": [
+        {
+          "readOperation": "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+          "managedFields": [
+            "annotations",
+            "bindings",
+            "main_module",
+            "modules"
+          ],
+          "ignoredReadFields": {
+            "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+            "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+            "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+            "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+            "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+          }
+        }
+      ],
+      "fullReplaceProjection": {
+        "autoCarryFields": [
+          "cache_options",
+          "compatibility_date",
+          "compatibility_flags",
+          "limits",
+          "placement",
+          "usage_model"
+        ],
+        "managedFields": [
+          "annotations",
+          "assets",
+          "bindings",
+          "containers",
+          "exports",
+          "main_module",
+          "migrations",
+          "modules",
+          "package_dependencies"
+        ],
+        "ignoredReadFields": [
+          "author_email",
+          "author_id",
+          "created_on",
+          "exports_reconciliation",
+          "id",
+          "migration_tag",
+          "number",
+          "source",
+          "startup_time_ms",
+          "urls"
+        ],
+        "unreadableWriteFields": [
+          "env"
+        ],
+        "fieldRules": {
+          "cache_options": {
+            "allowedSubkeys": [
+              "cross_version_cache",
+              "enabled"
+            ],
+            "requiredSubkeys": [
+              "enabled"
+            ],
+            "omitEmptyObject": true
+          },
+          "compatibility_flags": {
+            "isSetArray": true
+          },
+          "limits": {
+            "nonNullableSubkeys": [
+              "cpu_ms",
+              "subrequests"
+            ],
+            "preserveNullSubkeys": true
+          },
+          "placement": {
+            "allowedSubkeys": [
+              "host",
+              "hostname",
+              "mode",
+              "region",
+              "target"
+            ],
+            "objectBranches": [
+              {
+                "allowedSubkeys": [
+                  "host",
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "host",
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "host"
+                ],
+                "requiredSubkeys": [
+                  "host"
+                ]
+              },
+              {
+                "allowedSubkeys": [
+                  "hostname",
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "hostname",
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "hostname"
+                ],
+                "requiredSubkeys": [
+                  "hostname"
+                ]
+              },
+              {
+                "allowedSubkeys": [
+                  "mode",
+                  "region"
+                ],
+                "requiredSubkeys": [
+                  "mode",
+                  "region"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "mode",
+                  "target"
+                ],
+                "requiredSubkeys": [
+                  "mode",
+                  "target"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "smart"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "region"
+                ],
+                "requiredSubkeys": [
+                  "region"
+                ]
+              }
+            ],
+            "omitEmptyObject": true
+          }
+        },
+        "documentedIgnoredReadFields": {
+          "author_email": "Read-only Cloudflare version author email metadata; not an upload input.",
+          "author_id": "Read-only Cloudflare version author identifier metadata; not an upload input.",
+          "created_on": "Read-only Cloudflare version creation timestamp; not an upload input.",
+          "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+          "id": "Read-only Cloudflare version UUID assigned by Cloudflare; not an upload input.",
+          "migration_tag": "Read-only Cloudflare migration tag metadata; not an upload input.",
+          "number": "Read-only monotonic Cloudflare version number; not an upload input.",
+          "source": "Read-only Cloudflare version upload source metadata; not an upload input.",
+          "startup_time_ms": "Read-only Cloudflare version startup timing metadata; not an upload input.",
+          "urls": "Read-only Cloudflare version preview URL list; not an upload input."
+        }
+      },
+      "fallbackFullReplaceProjections": [
+        {
+          "autoCarryFields": [
+            "cache_options",
+            "compatibility_date",
+            "compatibility_flags",
+            "limits",
+            "placement",
+            "usage_model"
+          ],
+          "managedFields": [
+            "annotations",
+            "bindings",
+            "main_module",
+            "modules"
+          ],
+          "ignoredReadFields": [
+            "exports_reconciliation",
+            "logpush",
+            "observability",
+            "tags",
+            "tail_consumers"
+          ],
+          "unreadableWriteFields": [
+            "assets",
+            "containers",
+            "env",
+            "exports",
+            "migrations",
+            "package_dependencies"
+          ],
+          "fieldRules": {
+            "cache_options": {
+              "allowedSubkeys": [
+                "cross_version_cache",
+                "enabled"
+              ],
+              "requiredSubkeys": [
+                "enabled"
+              ],
+              "omitEmptyObject": true
+            },
+            "compatibility_flags": {
+              "isSetArray": true
+            },
+            "limits": {
+              "nonNullableSubkeys": [
+                "cpu_ms",
+                "subrequests"
+              ],
+              "preserveNullSubkeys": true
+            },
+            "placement": {
+              "allowedSubkeys": [
+                "host",
+                "hostname",
+                "mode",
+                "region",
+                "target"
+              ],
+              "objectBranches": [
+                {
+                  "allowedSubkeys": [
+                    "host",
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "host",
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "host"
+                  ],
+                  "requiredSubkeys": [
+                    "host"
+                  ]
+                },
+                {
+                  "allowedSubkeys": [
+                    "hostname",
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "hostname",
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "hostname"
+                  ],
+                  "requiredSubkeys": [
+                    "hostname"
+                  ]
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode",
+                    "region"
+                  ],
+                  "requiredSubkeys": [
+                    "mode",
+                    "region"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode",
+                    "target"
+                  ],
+                  "requiredSubkeys": [
+                    "mode",
+                    "target"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "smart"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "region"
+                  ],
+                  "requiredSubkeys": [
+                    "region"
+                  ]
+                }
+              ],
+              "omitEmptyObject": true
+            }
+          },
+          "documentedIgnoredReadFields": {
+            "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+            "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+            "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+            "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+            "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+          }
+        }
+      ]
+    }
   },
   "worker.script.create": {
     "tag": "worker.script.create",
@@ -1877,7 +4016,28 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
     },
     "forgeRequiresConfirmation": true,
     "forgeConfirmationText": "This will permanently delete the Worker script.",
-    "clampedByForgeConfirmation": false
+    "clampedByForgeConfirmation": false,
+    "dynamicEvaluator": "worker-script-delete"
+  },
+  "worker.script.force_delete": {
+    "tag": "worker.script.force_delete",
+    "label": "Force-delete Worker",
+    "operationKey": "DELETE /accounts/{account_id}/workers/scripts/{script_name}",
+    "slice": "worker-script",
+    "delivery": "await-decision",
+    "autoApprovable": false,
+    "policyHints": {
+      "effect": "destructive",
+      "reversibility": "irreversible",
+      "blastRadius": "account",
+      "costImpact": "none",
+      "permissionChange": false,
+      "dataExposure": "none"
+    },
+    "forgeRequiresConfirmation": true,
+    "forgeConfirmationText": "This will permanently delete the Worker script.",
+    "clampedByForgeConfirmation": false,
+    "dynamicEvaluator": "worker-script-delete"
   },
   "worker.secret.delete": {
     "tag": "worker.secret.delete",
@@ -1921,7 +4081,7 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
     "label": "Update Worker subdomain",
     "operationKey": "POST /accounts/{account_id}/workers/scripts/{script_name}/subdomain",
     "slice": "worker-script",
-    "delivery": "continue-with-simulation",
+    "delivery": "await-decision",
     "autoApprovable": false,
     "policyHints": {
       "effect": "modify",
@@ -1951,7 +4111,880 @@ export const CF_ACTIONS: Readonly<Record<string, CompiledActionPolicy>> = {
     },
     "forgeRequiresConfirmation": false,
     "clampedByForgeConfirmation": false,
-    "dynamicEvaluator": "worker-version-upload"
+    "dynamicEvaluator": "worker-version-upload",
+    "stateMapping": {
+      "provisionalId": {
+        "prefix": "prov:ver:"
+      },
+      "fullReplace": {
+        "readOperation": "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}",
+        "writePropertyPath": "metadata",
+        "managedFields": [
+          "annotations",
+          "assets",
+          "bindings",
+          "containers",
+          "exports",
+          "keep_bindings",
+          "main_module",
+          "migrations",
+          "modules",
+          "package_dependencies"
+        ],
+        "verifiedSpecOmissions": {
+          "limits": {
+            "reason": "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+            "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+          },
+          "placement": {
+            "reason": "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+            "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+          }
+        },
+        "ignoredReadFields": {
+          "author_email": "Read-only Cloudflare version author email metadata; not an upload input.",
+          "author_id": "Read-only Cloudflare version author identifier metadata; not an upload input.",
+          "created_on": "Read-only Cloudflare version creation timestamp; not an upload input.",
+          "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+          "id": "Read-only Cloudflare version UUID assigned by Cloudflare; not an upload input.",
+          "migration_tag": "Read-only Cloudflare migration tag metadata; not an upload input.",
+          "number": "Read-only monotonic Cloudflare version number; not an upload input.",
+          "source": "Read-only Cloudflare version upload source metadata; not an upload input.",
+          "startup_time_ms": "Read-only Cloudflare version startup timing metadata; not an upload input.",
+          "urls": "Read-only Cloudflare version preview URL list; not an upload input."
+        }
+      },
+      "fallbackFullReplace": [
+        {
+          "readOperation": "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+          "writePropertyPath": "metadata",
+          "managedFields": [
+            "annotations",
+            "bindings",
+            "keep_bindings",
+            "main_module"
+          ],
+          "verifiedSpecOmissions": {
+            "limits": {
+              "reason": "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+              "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+            },
+            "placement": {
+              "reason": "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+              "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+            }
+          },
+          "ignoredReadFields": {
+            "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+            "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+            "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+            "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+            "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+          }
+        }
+      ],
+      "fullReplaceProjection": {
+        "autoCarryFields": [
+          "cache_options",
+          "compatibility_date",
+          "compatibility_flags",
+          "limits",
+          "placement",
+          "usage_model"
+        ],
+        "managedFields": [
+          "annotations",
+          "assets",
+          "bindings",
+          "containers",
+          "exports",
+          "keep_bindings",
+          "main_module",
+          "migrations",
+          "modules",
+          "package_dependencies"
+        ],
+        "ignoredReadFields": [
+          "author_email",
+          "author_id",
+          "created_on",
+          "exports_reconciliation",
+          "id",
+          "migration_tag",
+          "number",
+          "source",
+          "startup_time_ms",
+          "urls"
+        ],
+        "unreadableWriteFields": [],
+        "fieldRules": {
+          "cache_options": {
+            "allowedSubkeys": [
+              "cross_version_cache",
+              "enabled"
+            ],
+            "requiredSubkeys": [
+              "enabled"
+            ],
+            "omitEmptyObject": true
+          },
+          "compatibility_flags": {
+            "isSetArray": true
+          },
+          "limits": {
+            "nonNullableSubkeys": [
+              "cpu_ms",
+              "subrequests"
+            ],
+            "preserveNullSubkeys": true
+          },
+          "placement": {
+            "allowedSubkeys": [
+              "host",
+              "hostname",
+              "mode",
+              "region",
+              "target"
+            ],
+            "objectBranches": [
+              {
+                "allowedSubkeys": [
+                  "host",
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "host",
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "host"
+                ],
+                "requiredSubkeys": [
+                  "host"
+                ]
+              },
+              {
+                "allowedSubkeys": [
+                  "hostname",
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "hostname",
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "hostname"
+                ],
+                "requiredSubkeys": [
+                  "hostname"
+                ]
+              },
+              {
+                "allowedSubkeys": [
+                  "mode",
+                  "region"
+                ],
+                "requiredSubkeys": [
+                  "mode",
+                  "region"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "mode",
+                  "target"
+                ],
+                "requiredSubkeys": [
+                  "mode",
+                  "target"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "smart"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "region"
+                ],
+                "requiredSubkeys": [
+                  "region"
+                ]
+              }
+            ],
+            "omitEmptyObject": true
+          }
+        },
+        "verifiedSpecOmissions": {
+          "limits": "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+          "placement": "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+        },
+        "documentedIgnoredReadFields": {
+          "author_email": "Read-only Cloudflare version author email metadata; not an upload input.",
+          "author_id": "Read-only Cloudflare version author identifier metadata; not an upload input.",
+          "created_on": "Read-only Cloudflare version creation timestamp; not an upload input.",
+          "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+          "id": "Read-only Cloudflare version UUID assigned by Cloudflare; not an upload input.",
+          "migration_tag": "Read-only Cloudflare migration tag metadata; not an upload input.",
+          "number": "Read-only monotonic Cloudflare version number; not an upload input.",
+          "source": "Read-only Cloudflare version upload source metadata; not an upload input.",
+          "startup_time_ms": "Read-only Cloudflare version startup timing metadata; not an upload input.",
+          "urls": "Read-only Cloudflare version preview URL list; not an upload input."
+        }
+      },
+      "fallbackFullReplaceProjections": [
+        {
+          "autoCarryFields": [
+            "cache_options",
+            "compatibility_date",
+            "compatibility_flags",
+            "limits",
+            "placement",
+            "usage_model"
+          ],
+          "managedFields": [
+            "annotations",
+            "bindings",
+            "keep_bindings",
+            "main_module"
+          ],
+          "ignoredReadFields": [
+            "exports_reconciliation",
+            "logpush",
+            "observability",
+            "tags",
+            "tail_consumers"
+          ],
+          "unreadableWriteFields": [
+            "assets",
+            "exports",
+            "migrations",
+            "package_dependencies"
+          ],
+          "fieldRules": {
+            "cache_options": {
+              "allowedSubkeys": [
+                "cross_version_cache",
+                "enabled"
+              ],
+              "requiredSubkeys": [
+                "enabled"
+              ],
+              "omitEmptyObject": true
+            },
+            "compatibility_flags": {
+              "isSetArray": true
+            },
+            "limits": {
+              "nonNullableSubkeys": [
+                "cpu_ms",
+                "subrequests"
+              ],
+              "preserveNullSubkeys": true
+            },
+            "placement": {
+              "allowedSubkeys": [
+                "host",
+                "hostname",
+                "mode",
+                "region",
+                "target"
+              ],
+              "objectBranches": [
+                {
+                  "allowedSubkeys": [
+                    "host",
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "host",
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "host"
+                  ],
+                  "requiredSubkeys": [
+                    "host"
+                  ]
+                },
+                {
+                  "allowedSubkeys": [
+                    "hostname",
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "hostname",
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "hostname"
+                  ],
+                  "requiredSubkeys": [
+                    "hostname"
+                  ]
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode",
+                    "region"
+                  ],
+                  "requiredSubkeys": [
+                    "mode",
+                    "region"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode",
+                    "target"
+                  ],
+                  "requiredSubkeys": [
+                    "mode",
+                    "target"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "smart"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "region"
+                  ],
+                  "requiredSubkeys": [
+                    "region"
+                  ]
+                }
+              ],
+              "omitEmptyObject": true
+            }
+          },
+          "verifiedSpecOmissions": {
+            "limits": "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+            "placement": "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+          },
+          "documentedIgnoredReadFields": {
+            "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+            "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+            "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+            "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+            "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+          }
+        }
+      ]
+    }
+  },
+  "worker.version.upload_config": {
+    "tag": "worker.version.upload_config",
+    "label": "Upload Worker version (config change)",
+    "operationKey": "POST /accounts/{account_id}/workers/scripts/{script_name}/versions",
+    "slice": "worker-script",
+    "delivery": "continue-with-simulation",
+    "autoApprovable": false,
+    "policyHints": {
+      "effect": "modify",
+      "reversibility": "manual",
+      "blastRadius": "resource",
+      "costImpact": "none",
+      "permissionChange": true,
+      "dataExposure": "content"
+    },
+    "forgeRequiresConfirmation": false,
+    "clampedByForgeConfirmation": false,
+    "dynamicEvaluator": "worker-version-upload",
+    "stateMapping": {
+      "provisionalId": {
+        "prefix": "prov:ver:"
+      },
+      "fullReplace": {
+        "readOperation": "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}",
+        "writePropertyPath": "metadata",
+        "managedFields": [
+          "annotations",
+          "assets",
+          "bindings",
+          "containers",
+          "exports",
+          "keep_bindings",
+          "main_module",
+          "migrations",
+          "modules",
+          "package_dependencies"
+        ],
+        "verifiedSpecOmissions": {
+          "limits": {
+            "reason": "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+            "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+          },
+          "placement": {
+            "reason": "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+            "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+          }
+        },
+        "ignoredReadFields": {
+          "author_email": "Read-only Cloudflare version author email metadata; not an upload input.",
+          "author_id": "Read-only Cloudflare version author identifier metadata; not an upload input.",
+          "created_on": "Read-only Cloudflare version creation timestamp; not an upload input.",
+          "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+          "id": "Read-only Cloudflare version UUID assigned by Cloudflare; not an upload input.",
+          "migration_tag": "Read-only Cloudflare migration tag metadata; not an upload input.",
+          "number": "Read-only monotonic Cloudflare version number; not an upload input.",
+          "source": "Read-only Cloudflare version upload source metadata; not an upload input.",
+          "startup_time_ms": "Read-only Cloudflare version startup timing metadata; not an upload input.",
+          "urls": "Read-only Cloudflare version preview URL list; not an upload input."
+        }
+      },
+      "fallbackFullReplace": [
+        {
+          "readOperation": "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+          "writePropertyPath": "metadata",
+          "managedFields": [
+            "annotations",
+            "bindings",
+            "keep_bindings",
+            "main_module"
+          ],
+          "verifiedSpecOmissions": {
+            "limits": {
+              "reason": "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+              "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+            },
+            "placement": {
+              "reason": "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+              "schemaFromWriteOperation": "POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+            }
+          },
+          "ignoredReadFields": {
+            "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+            "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+            "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+            "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+            "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+          }
+        }
+      ],
+      "fullReplaceProjection": {
+        "autoCarryFields": [
+          "cache_options",
+          "compatibility_date",
+          "compatibility_flags",
+          "limits",
+          "placement",
+          "usage_model"
+        ],
+        "managedFields": [
+          "annotations",
+          "assets",
+          "bindings",
+          "containers",
+          "exports",
+          "keep_bindings",
+          "main_module",
+          "migrations",
+          "modules",
+          "package_dependencies"
+        ],
+        "ignoredReadFields": [
+          "author_email",
+          "author_id",
+          "created_on",
+          "exports_reconciliation",
+          "id",
+          "migration_tag",
+          "number",
+          "source",
+          "startup_time_ms",
+          "urls"
+        ],
+        "unreadableWriteFields": [],
+        "fieldRules": {
+          "cache_options": {
+            "allowedSubkeys": [
+              "cross_version_cache",
+              "enabled"
+            ],
+            "requiredSubkeys": [
+              "enabled"
+            ],
+            "omitEmptyObject": true
+          },
+          "compatibility_flags": {
+            "isSetArray": true
+          },
+          "limits": {
+            "nonNullableSubkeys": [
+              "cpu_ms",
+              "subrequests"
+            ],
+            "preserveNullSubkeys": true
+          },
+          "placement": {
+            "allowedSubkeys": [
+              "host",
+              "hostname",
+              "mode",
+              "region",
+              "target"
+            ],
+            "objectBranches": [
+              {
+                "allowedSubkeys": [
+                  "host",
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "host",
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "host"
+                ],
+                "requiredSubkeys": [
+                  "host"
+                ]
+              },
+              {
+                "allowedSubkeys": [
+                  "hostname",
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "hostname",
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "hostname"
+                ],
+                "requiredSubkeys": [
+                  "hostname"
+                ]
+              },
+              {
+                "allowedSubkeys": [
+                  "mode",
+                  "region"
+                ],
+                "requiredSubkeys": [
+                  "mode",
+                  "region"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "mode",
+                  "target"
+                ],
+                "requiredSubkeys": [
+                  "mode",
+                  "target"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "targeted"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "mode"
+                ],
+                "requiredSubkeys": [
+                  "mode"
+                ],
+                "subkeyValues": {
+                  "mode": [
+                    "smart"
+                  ]
+                }
+              },
+              {
+                "allowedSubkeys": [
+                  "region"
+                ],
+                "requiredSubkeys": [
+                  "region"
+                ]
+              }
+            ],
+            "omitEmptyObject": true
+          }
+        },
+        "verifiedSpecOmissions": {
+          "limits": "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+          "placement": "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+        },
+        "documentedIgnoredReadFields": {
+          "author_email": "Read-only Cloudflare version author email metadata; not an upload input.",
+          "author_id": "Read-only Cloudflare version author identifier metadata; not an upload input.",
+          "created_on": "Read-only Cloudflare version creation timestamp; not an upload input.",
+          "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+          "id": "Read-only Cloudflare version UUID assigned by Cloudflare; not an upload input.",
+          "migration_tag": "Read-only Cloudflare migration tag metadata; not an upload input.",
+          "number": "Read-only monotonic Cloudflare version number; not an upload input.",
+          "source": "Read-only Cloudflare version upload source metadata; not an upload input.",
+          "startup_time_ms": "Read-only Cloudflare version startup timing metadata; not an upload input.",
+          "urls": "Read-only Cloudflare version preview URL list; not an upload input."
+        }
+      },
+      "fallbackFullReplaceProjections": [
+        {
+          "autoCarryFields": [
+            "cache_options",
+            "compatibility_date",
+            "compatibility_flags",
+            "limits",
+            "placement",
+            "usage_model"
+          ],
+          "managedFields": [
+            "annotations",
+            "bindings",
+            "keep_bindings",
+            "main_module"
+          ],
+          "ignoredReadFields": [
+            "exports_reconciliation",
+            "logpush",
+            "observability",
+            "tags",
+            "tail_consumers"
+          ],
+          "unreadableWriteFields": [
+            "assets",
+            "exports",
+            "migrations",
+            "package_dependencies"
+          ],
+          "fieldRules": {
+            "cache_options": {
+              "allowedSubkeys": [
+                "cross_version_cache",
+                "enabled"
+              ],
+              "requiredSubkeys": [
+                "enabled"
+              ],
+              "omitEmptyObject": true
+            },
+            "compatibility_flags": {
+              "isSetArray": true
+            },
+            "limits": {
+              "nonNullableSubkeys": [
+                "cpu_ms",
+                "subrequests"
+              ],
+              "preserveNullSubkeys": true
+            },
+            "placement": {
+              "allowedSubkeys": [
+                "host",
+                "hostname",
+                "mode",
+                "region",
+                "target"
+              ],
+              "objectBranches": [
+                {
+                  "allowedSubkeys": [
+                    "host",
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "host",
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "host"
+                  ],
+                  "requiredSubkeys": [
+                    "host"
+                  ]
+                },
+                {
+                  "allowedSubkeys": [
+                    "hostname",
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "hostname",
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "hostname"
+                  ],
+                  "requiredSubkeys": [
+                    "hostname"
+                  ]
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode",
+                    "region"
+                  ],
+                  "requiredSubkeys": [
+                    "mode",
+                    "region"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode",
+                    "target"
+                  ],
+                  "requiredSubkeys": [
+                    "mode",
+                    "target"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "targeted"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "mode"
+                  ],
+                  "requiredSubkeys": [
+                    "mode"
+                  ],
+                  "subkeyValues": {
+                    "mode": [
+                      "smart"
+                    ]
+                  }
+                },
+                {
+                  "allowedSubkeys": [
+                    "region"
+                  ],
+                  "requiredSubkeys": [
+                    "region"
+                  ]
+                }
+              ],
+              "omitEmptyObject": true
+            }
+          },
+          "verifiedSpecOmissions": {
+            "limits": "Wrangler createWorkerUploadForm sends limits in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+            "placement": "Wrangler createWorkerUploadForm sends placement in multipart metadata on POST /workers/scripts/{script_name}/versions; omitted from the multipart OpenAPI schema but typed on POST /accounts/{account_id}/workers/workers/{worker_id}/versions"
+          },
+          "documentedIgnoredReadFields": {
+            "exports_reconciliation": "Response-only Durable Object export reconciliation status whose readOnly flag is cleared by schemaTransforms; version uploads do not accept or overwrite it.",
+            "logpush": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level logpush.",
+            "observability": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level observability.",
+            "tags": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tags.",
+            "tail_consumers": "Script-level setting configured via PATCH /workers/scripts/{script_name}/script-settings; version uploads do not accept or overwrite script-level tail_consumers."
+          }
+        }
+      ]
+    }
   }
 };
 

@@ -2,6 +2,7 @@ import { ActionApplyError, ActionOutcomeUnknownError } from "@gadgets/gatekeeper
 import { GLOBAL_SUBRESOURCE_ID } from "@gadgets/gatekeeper-kit/subresource-ids";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  ALLOWED_WORKER_UPLOAD_MODULE_MEDIA_TYPES,
   buildWorkerVersionUploadBody,
   cfApiFetch,
   cfApiFetchRawBytes,
@@ -10,6 +11,9 @@ import {
   CloudflarePreDispatchAbortError,
   CloudflareResponseBodyReadError,
   CloudflareTransportError,
+  fetchPaginatedPageWithBackoff,
+  createVersionModulesCompactOptions,
+  hasSourcemapCrowdedOutSource,
   hasWorkerContentReadOAuthScope,
   MAX_SCRIPT_CONTENT_BYTES,
   MAX_VERSION_MODULES_RESPONSE_BYTES as PLATFORM_MAX_VERSION_MODULES_RESPONSE_BYTES,
@@ -24,6 +28,7 @@ import {
   MAX_VERSION_MODULES_RESPONSE_BYTES,
 } from "../src/cloudflare-client.js";
 import { CF_OPERATIONS, CF_SLICES } from "../src/metadata/generated/cf-catalog.js";
+import { inferModuleContentType } from "../src/worker-script-actions.js";
 import {
   CloudflareUpstreamError,
   classifyCloudflareUpstreamError,
@@ -838,7 +843,7 @@ describe("platform-api helpers", () => {
     ]);
   });
 
-  it("parseVersionModulesContent decodes base64 ES/JSON/binary modules and enforces MAX_SCRIPT_CONTENT_BYTES", () => {
+  it("parseVersionModulesContent decodes base64 ES/JSON/binary modules and omits oversized text or compacted payloads (Pass 44 Finding 2)", async () => {
     const jsBytes = new TextEncoder().encode(
       "export default { fetch() { return new Response('v1'); } };",
     );
@@ -880,21 +885,520 @@ describe("platform-api helpers", () => {
       },
     ]);
 
-    const hugeBase64 = "A".repeat(Math.ceil(((MAX_SCRIPT_CONTENT_BYTES + 128) * 4) / 3));
-    expect(() =>
-      parseVersionModulesContent({
+    const hugeBytes = MAX_SCRIPT_CONTENT_BYTES + 127; // exact multiple of 3 for clean base64 encoding
+    const hugeBase64 = "A".repeat((hugeBytes / 3) * 4);
+    const parsedHuge = parseVersionModulesContent({
+      scriptName: "edge",
+      versionId: "ver-huge",
+      mainModule: "index.js",
+      modules: [
+        { name: "index.js", content_type: "application/javascript+module", content_base64: uint8ArrayToBase64(jsBytes) },
+        { name: "big.js", content_type: "application/javascript+module", content_base64: hugeBase64 },
+      ],
+    });
+    expect(parsedHuge.totalBytes).toBe(jsBytes.byteLength + hugeBytes);
+    expect(parsedHuge.modules).toEqual([
+      { filename: "index.js", contentType: "application/javascript+module", sizeBytes: jsBytes.byteLength, content: "export default { fetch() { return new Response('v1'); } };", isBinary: false },
+      { filename: "big.js", contentType: "application/javascript+module", sizeBytes: hugeBytes, isBinary: false, contentOmitted: true },
+    ]);
+
+    // Streaming base64 compaction across chunks: keeps small modules inline, compacts oversized binary/text modules, and rejects invalid compacted base64
+    const tinyBytes = new TextEncoder().encode("export default 1;");
+    const compactOpts = { maxWireBytes: 1024 * 1024, maxInlineBytes: 32, omittedPrefix: "__test_omit_" };
+    const bigB64 = `${"Pz8\\/".repeat(12)}`; // 48 base64 chars with JSON-escaped \/ -> 36 decoded valid UTF-8 bytes
+    const validJson = `{"success":true,"errors":[],"messages":[],"result":{"id":"ver-c","main_module":"tiny.js","modules":[{"name":"tiny.js","content_type":"application/javascript+module","content_base64":"${uint8ArrayToBase64(tinyBytes)}"},{"name":"helper.wasm","content_type":"application/wasm","content_base64":"${"AAAA".repeat(24)}"},{"name":"huge.js","content_type":"application/javascript+module","content_base64":"${bigB64}"}]}}`;
+    const enc = new TextEncoder().encode(validJson);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+      start(c) { for (let i = 0; i < enc.byteLength; i += 7) c.enqueue(enc.subarray(i, i + 7)); c.close(); },
+    }), { status: 200, headers: { "content-type": "application/json" } })));
+    const client = createCloudflareClient(async () => "tok", {}, { maxResponseBytes: 4096, compactBase64: compactOpts });
+    const resp = await client.get("/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}", {
+      path: { account_id: "0123456789abcdef0123456789abcdef", worker_id: "w-1", version_id: "ver-c" },
+      query: { include: "modules" },
+    });
+    const resObj = (resp.data as { result: { main_module: string; modules: readonly unknown[] } }).result;
+    const compacted = parseVersionModulesContent({
+      scriptName: "edge",
+      versionId: "ver-c",
+      mainModule: resObj.main_module,
+      modules: resObj.modules,
+      omittedPrefix: compactOpts.omittedPrefix,
+    });
+    expect(compacted.modules).toEqual([
+      { filename: "tiny.js", contentType: "application/javascript+module", sizeBytes: tinyBytes.byteLength, content: "export default 1;", isBinary: false },
+      { filename: "helper.wasm", contentType: "application/wasm", sizeBytes: 72, isBinary: true },
+      { filename: "huge.js", contentType: "application/javascript+module", sizeBytes: 36, isBinary: false, contentOmitted: true },
+    ]);
+
+    for (const badPayload of [`${"AAAA".repeat(16)}!`, "!".repeat(5000)]) {
+      const badJson = `{"success":true,"errors":[],"messages":[],"result":{"id":"ver-bad","main_module":"index.js","modules":[{"name":"index.js","content_type":"application/javascript+module","content_base64":"${badPayload}"}]}}`;
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(badJson, { status: 200, headers: { "content-type": "application/json" } })));
+      const badResp = await client.get("/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}", {
+        path: { account_id: "0123456789abcdef0123456789abcdef", worker_id: "w-1", version_id: "ver-bad" },
+        query: { include: "modules" },
+      });
+      const badObj = (badResp.data as { result: { main_module: string; modules: readonly unknown[] } }).result;
+      expect(() => parseVersionModulesContent({
         scriptName: "edge",
-        versionId: "ver-huge",
+        versionId: "ver-bad",
+        mainModule: badObj.main_module,
+        modules: badObj.modules,
+        omittedPrefix: compactOpts.omittedPrefix,
+      })).toThrow(/invalid base64/i);
+    }
+
+    // Pass 45 Finding 1: binary modules under maxInlineBytes compact to markers (in both normal and reversed key order, including extension-only binaries) so they cannot crowd out readable text modules, while text/plain overrides on .bin stay inline
+    const prodCompact = createVersionModulesCompactOptions();
+    const prodClient = createCloudflareClient(async () => "tok", {}, { maxResponseBytes: MAX_VERSION_MODULES_RESPONSE_BYTES, compactBase64: prodCompact });
+    const subBinBytes = 1_572_864; // 1.5 MiB each (< 2 MiB inline threshold); 2x base64 = 4 MiB > MAX_VERSION_MODULES_RESPONSE_BYTES (~3.16 MiB)
+    const subBinB64 = "AAAA".repeat(subBinBytes / 3);
+    const binTextOverride = new TextEncoder().encode("wrangler text rule on .bin");
+    const trailingJs = new TextEncoder().encode("export default { fetch() { return new Response('readable'); } };");
+    const binaryCrowdJson = `{"success":true,"errors":[],"messages":[],"result":{"id":"ver-bin","main_module":"index.js","modules":[`
+      + `{"name":"sub1.wasm","content_type":"application/wasm","content_base64":"${subBinB64}"},`
+      + `{"content_base64":"${subBinB64}","name":"sub2.wasm","content_type":"application/wasm"},`
+      + `{"content_base64":"${subBinB64}","name":"ext-only.bin"},`
+      + `{"name":"message.bin","content_type":"text/plain","content_base64":"${uint8ArrayToBase64(binTextOverride)}"},`
+      + `{"name":"index.js","content_type":"application/javascript+module","content_base64":"${uint8ArrayToBase64(trailingJs)}"}`
+      + `]}}`;
+    const crowdEnc = new TextEncoder().encode(binaryCrowdJson);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+      start(c) { for (let i = 0; i < crowdEnc.byteLength; i += 65_536) c.enqueue(crowdEnc.subarray(i, i + 65_536)); c.close(); },
+    }), { status: 200, headers: { "content-type": "application/json" } })));
+    const crowdResp = await prodClient.get("/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}", {
+      path: { account_id: "0123456789abcdef0123456789abcdef", worker_id: "w-1", version_id: "ver-bin" },
+      query: { include: "modules" },
+    });
+    const crowdObj = (crowdResp.data as { result: { main_module: string; modules: readonly unknown[] } }).result;
+    const crowdParsed = parseVersionModulesContent({
+      scriptName: "edge", versionId: "ver-bin", mainModule: crowdObj.main_module, modules: crowdObj.modules, omittedPrefix: prodCompact.omittedPrefix,
+    });
+    expect(crowdParsed.totalBytes).toBe(subBinBytes * 3 + binTextOverride.byteLength + trailingJs.byteLength);
+    expect(crowdParsed.modules).toEqual([
+      { filename: "sub1.wasm", contentType: "application/wasm", sizeBytes: subBinBytes, isBinary: true },
+      { filename: "sub2.wasm", contentType: "application/wasm", sizeBytes: subBinBytes, isBinary: true },
+      { filename: "ext-only.bin", contentType: "application/octet-stream", sizeBytes: subBinBytes, isBinary: true },
+      { filename: "message.bin", contentType: "text/plain", sizeBytes: binTextOverride.byteLength, content: "wrangler text rule on .bin", isBinary: false },
+      { filename: "index.js", contentType: "application/javascript+module", sizeBytes: trailingJs.byteLength, content: "export default { fetch() { return new Response('readable'); } };", isBinary: false },
+    ]);
+
+    // Pass 131 Finding 1: detect when an inlined .map crowded out a source module, and prefer executable source over .map in parseVersionModulesContent.
+    const prefix = "__omitted_test__";
+    const bigMapB64 = uint8ArrayToBase64(new Uint8Array(2_000_000).fill(0x6d));
+    const smallMapB64 = uint8ArrayToBase64(new Uint8Array(16 * 1024).fill(0x73));
+    const midJsB64 = uint8ArrayToBase64(new Uint8Array(120 * 1024).fill(0x6a));
+    expect(hasSourcemapCrowdedOutSource([
+      { name: "index.js.map", content_type: "application/source-map", content_base64: bigMapB64 },
+      { name: "index.js", content_type: "application/javascript+module", content_base64: `${prefix}${100 * 1024}` },
+    ], prefix)).toBe(true);
+    expect(hasSourcemapCrowdedOutSource([
+      { name: "index.js.map", content_type: "application/source-map", content_base64: smallMapB64 },
+      { name: "index.js", content_type: "application/javascript+module", content_base64: `${prefix}${2_200_000}` },
+    ], prefix)).toBe(false);
+    expect(hasSourcemapCrowdedOutSource([
+      { name: "index.js.map", content_type: "application/source-map", content_base64: smallMapB64 },
+      { name: "index.js", content_type: "application/javascript+module", content_base64: midJsB64 },
+    ], prefix)).toBe(false);
+    const mapPrioritized = parseVersionModulesContent({
+      scriptName: "edge",
+      versionId: "ver-map-first",
+      mainModule: "index.js",
+      modules: [
+        { name: "index.js.map", content_type: "application/source-map", content_base64: bigMapB64 },
+        { name: "index.js", content_type: "application/javascript+module", content_base64: midJsB64 },
+      ],
+    });
+    expect(mapPrioritized.modules.map((m) => m.filename)).toEqual(["index.js.map", "index.js"]);
+    expect(mapPrioritized.modules[0]).toMatchObject({ filename: "index.js.map", contentOmitted: true });
+    expect(mapPrioritized.modules[1]).toMatchObject({ filename: "index.js", isBinary: false });
+    expect(mapPrioritized.modules[1]?.contentOmitted).toBeUndefined();
+    expect(mapPrioritized.modules[1]?.content?.length).toBe(120 * 1024);
+
+    // Pass 116 Finding 2: escaped JSON property keys (e.g. "content\u005fbase64", "\u0072esult", "mod\u0075les", "content\u005ftype") match decoded keys for streaming compaction.
+    const hugeEscapedBytes = 4 * 1024 * 1024; // > MAX_VERSION_MODULES_RESPONSE_BYTES (~3.16 MiB), raw base64 ~5.33 MiB
+    const hugeEscapedB64 = "AAAA".repeat(hugeEscapedBytes / 3);
+    const hugeEscapedDecodedBytes = Math.floor((hugeEscapedB64.length * 3) / 4);
+    const escapedJson = `{"success":true,"errors":[],"messages":[],"\\u0072esult":{"id":"ver-esc","main_module":"index.js","mod\\u0075les":[`
+      + `{"n\\u0061me":"huge.js","content\\u005ftype":"application/javascript+module","content\\u005fbase64":"${hugeEscapedB64}"},`
+      + `{"content\\u005fbase64":"${subBinB64}","content\\u005ftype":"application\\u002fwasm","n\\u0061me":"rev.wasm"},`
+      + `{"n\\u0061me":"index.js","content\\u005ftype":"application/javascript+module","content\\u005fbase64":"${uint8ArrayToBase64(trailingJs)}"}`
+      + `]}}`;
+    const escapedEnc = new TextEncoder().encode(escapedJson);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+      start(c) {
+        // Split across small chunks at the start so \u005f and other key escapes cross chunk boundaries, then stream remaining payload.
+        let pos = 0;
+        while (pos < Math.min(256, escapedEnc.byteLength)) { c.enqueue(escapedEnc.subarray(pos, pos + 3)); pos += 3; }
+        while (pos < escapedEnc.byteLength) { c.enqueue(escapedEnc.subarray(pos, pos + 65_536)); pos += 65_536; }
+        c.close();
+      },
+    }), { status: 200, headers: { "content-type": "application/json" } })));
+    const escapedResp = await prodClient.get("/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}", {
+      path: { account_id: "0123456789abcdef0123456789abcdef", worker_id: "w-1", version_id: "ver-esc" },
+      query: { include: "modules" },
+    });
+    const escapedObj = (escapedResp.data as { result: { main_module: string; modules: readonly unknown[] } }).result;
+    const escapedParsed = parseVersionModulesContent({
+      scriptName: "edge", versionId: "ver-esc", mainModule: escapedObj.main_module, modules: escapedObj.modules, omittedPrefix: prodCompact.omittedPrefix,
+    });
+    expect(escapedParsed.totalBytes).toBe(hugeEscapedDecodedBytes + subBinBytes + trailingJs.byteLength);
+    expect(escapedParsed.modules).toEqual([
+      { filename: "huge.js", contentType: "application/javascript+module", sizeBytes: hugeEscapedDecodedBytes, isBinary: false, contentOmitted: true },
+      { filename: "rev.wasm", contentType: "application/wasm", sizeBytes: subBinBytes, isBinary: true },
+      { filename: "index.js", contentType: "application/javascript+module", sizeBytes: trailingJs.byteLength, content: "export default { fetch() { return new Response('readable'); } };", isBinary: false },
+    ]);
+
+    // Pass 45 Finding 2: crossing maxWireBytes or maxOutputBytes mid-stream cancels the body stream and releases the reader lock
+    for (const [label, maxResponseBytes, maxWireBytes] of [["wire", 4096, 64], ["output", 64, 4096]] as const) {
+      let canceled = false;
+      let pulled = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(c) {
+          pulled++;
+          c.enqueue(new TextEncoder().encode(pulled === 1 ? `{"result":{"x":"${"a".repeat(80)}` : `${"b".repeat(80)}"}}`));
+        },
+        cancel() { canceled = true; },
+      });
+      const streamedResp = new Response(stream, { status: 200, headers: { "content-type": "application/json" } });
+      const cappedClient = createCloudflareClient(async () => "tok", {}, { maxResponseBytes, compactBase64: { ...compactOpts, maxWireBytes } });
+      vi.stubGlobal("fetch", vi.fn(async () => streamedResp));
+      await expect(cappedClient.get("/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}", {
+        path: { account_id: "0123456789abcdef0123456789abcdef", worker_id: "w-1", version_id: `ver-cap-${label}` },
+        query: { include: "modules" },
+      })).rejects.toThrow(/body_too_large/);
+      expect(canceled).toBe(true);
+      expect(streamedResp.body?.locked).toBe(false);
+    }
+
+    // Pass 46 Finding 2: JSON-escaped slashes (`\/`) count decoded bytes toward maxInlineBytes, not raw escaped string length
+    // 1,980,000 bytes of `???` encodes to base64 `Pz8/` (25% `/` chars -> +660,000 raw bytes when escaped as `\/`: 3,300,000 raw JSON chars > ceil(2MiB * 4 / 3) + 4 = 2,796,207, while decoded 1,980,000 <= 2,097,152 and total JSON < MAX_VERSION_MODULES_RESPONSE_BYTES)
+    const slashText = "???".repeat(660_000);
+    const slashB64 = uint8ArrayToBase64(new TextEncoder().encode(slashText));
+    const escapedSlashB64 = slashB64.replaceAll("/", "\\/");
+    expect(slashText.length).toBe(1_980_000);
+    expect(escapedSlashB64.length).toBeGreaterThan(Math.ceil((MAX_SCRIPT_CONTENT_BYTES * 4) / 3) + 4);
+    for (const [label, b64] of [["plain", slashB64], ["escaped", escapedSlashB64]] as const) {
+      const json = `{"success":true,"errors":[],"messages":[],"result":{"id":"ver-${label}","main_module":"index.js","modules":[{"name":"index.js","content_type":"application/javascript+module","content_base64":"${b64}"}]}}`;
+      expect(json.length).toBeLessThan(MAX_VERSION_MODULES_RESPONSE_BYTES);
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(json, { status: 200, headers: { "content-type": "application/json" } })));
+      const resp = await prodClient.get("/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}", {
+        path: { account_id: "0123456789abcdef0123456789abcdef", worker_id: "w-1", version_id: `ver-${label}` }, query: { include: "modules" },
+      });
+      const obj = (resp.data as { result: { main_module: string; modules: readonly unknown[] } }).result;
+      const parsed = parseVersionModulesContent({
+        scriptName: "edge", versionId: `ver-${label}`, mainModule: obj.main_module, modules: obj.modules, omittedPrefix: prodCompact.omittedPrefix,
+      });
+      expect(parsed.modules).toEqual([{
+        filename: "index.js", contentType: "application/javascript+module", sizeBytes: 1_980_000, content: slashText, isBinary: false,
+      }]);
+    }
+    // Separate raw output cap still spills when escaped payload exceeds maxOutputBytes
+    const smallCapClient = createCloudflareClient(async () => "tok", {}, { maxResponseBytes: 4096, compactBase64: { ...compactOpts, maxInlineBytes: 4096 } });
+    const rawSpillB64 = "Pz8\\/".repeat(1200); // 3,600 decoded bytes <= 4096 inline cap, 6,000 raw bytes > 4096 output cap
+    const rawSpillJson = `{"success":true,"errors":[],"messages":[],"result":{"id":"ver-raw-spill","main_module":"index.js","modules":[{"name":"index.js","content_type":"application/javascript+module","content_base64":"${rawSpillB64}"}]}}`;
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(rawSpillJson, { status: 200, headers: { "content-type": "application/json" } })));
+    const rawSpillResp = await smallCapClient.get("/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}", {
+      path: { account_id: "0123456789abcdef0123456789abcdef", worker_id: "w-1", version_id: "ver-raw-spill" }, query: { include: "modules" },
+    });
+    const rawSpillObj = (rawSpillResp.data as { result: { main_module: string; modules: readonly unknown[] } }).result;
+    const rawSpillParsed = parseVersionModulesContent({
+      scriptName: "edge", versionId: "ver-raw-spill", mainModule: rawSpillObj.main_module, modules: rawSpillObj.modules, omittedPrefix: compactOpts.omittedPrefix,
+    });
+      expect(rawSpillParsed.modules).toEqual([{
+        filename: "index.js", contentType: "application/javascript+module", sizeBytes: 3600, isBinary: false, contentOmitted: true,
+      }]);
+
+      // Pass 48 Finding 1: omitted text modules (over shared 2 MiB inline budget) must spill immediately in the streaming compactor
+      // so they do not crowd out smaller subsequent text modules that still fit the 2 MiB budget (matching parser-alone behavior).
+      const mod1Bytes = 1536 * 1024;
+      const mod2Bytes = 768 * 1024;
+      const mod3Bytes = 448 * 1024;
+      const mod1Text = "a".repeat(mod1Bytes);
+      const mod2Text = "b".repeat(mod2Bytes);
+      const mod3Text = "c".repeat(mod3Bytes);
+      const mod1B64 = uint8ArrayToBase64(new TextEncoder().encode(mod1Text));
+      const mod2B64 = uint8ArrayToBase64(new TextEncoder().encode(mod2Text));
+      const mod3B64 = uint8ArrayToBase64(new TextEncoder().encode(mod3Text));
+      const threeModResult = {
+        id: "ver-p48-budget",
+        main_module: "a.js",
         modules: [
-          {
-            name: "index.js",
-            content_type: "application/javascript+module",
-            content_base64: hugeBase64,
-          },
+          { name: "a.js", content_type: "application/javascript+module", content_base64: mod1B64 },
+          { name: "b.js", content_type: "application/javascript+module", content_base64: mod2B64 },
+          { name: "c.js", content_type: "application/javascript+module", content_base64: mod3B64 },
         ],
-      }),
-    ).toThrow(/exceeded .* byte limit/);
-  });
+      };
+      const parserAlone = parseVersionModulesContent({
+        scriptName: "edge",
+        versionId: "ver-p48-budget",
+        mainModule: threeModResult.main_module,
+        modules: threeModResult.modules,
+      });
+      const threeModJson = JSON.stringify({ success: true, errors: [], messages: [], result: threeModResult });
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(threeModJson, { status: 200, headers: { "content-type": "application/json" } })));
+      const threeModResp = await prodClient.get("/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}", {
+        path: { account_id: "0123456789abcdef0123456789abcdef", worker_id: "W-1", version_id: "ver-p48-budget" },
+        query: { include: "modules" },
+      });
+      const threeModObj = threeModResp.data as { result: { main_module: string; modules: readonly unknown[] } };
+      const compactedThreeMod = parseVersionModulesContent({
+        scriptName: "edge",
+        versionId: "ver-p48-budget",
+        mainModule: threeModObj.result.main_module,
+        modules: threeModObj.result.modules,
+        omittedPrefix: prodCompact.omittedPrefix,
+      });
+      expect(compactedThreeMod).toEqual(parserAlone);
+      expect(compactedThreeMod.modules).toEqual([
+        { filename: "a.js", contentType: "application/javascript+module", sizeBytes: mod1Bytes, content: mod1Text, isBinary: false },
+        { filename: "b.js", contentType: "application/javascript+module", sizeBytes: mod2Bytes, isBinary: false, contentOmitted: true },
+        { filename: "c.js", contentType: "application/javascript+module", sizeBytes: mod3Bytes, content: mod3Text, isBinary: false },
+      ]);
+
+      // Reversed-key-order binary module (`content_base64` before `name`/`content_type`) refunds inlineBytes on `}` so subsequent text fits
+      const revBinBytes = 512 * 1024;
+      const revBinB64 = uint8ArrayToBase64(new Uint8Array(revBinBytes).fill(0x42));
+      const revBinJson = `{"success":true,"errors":[],"messages":[],"result":{"id":"ver-p48-revbin","main_module":"a.js","modules":[{"content_base64":"${revBinB64}","name":"helper.wasm","content_type":"application/wasm"},{"name":"a.js","content_type":"application/javascript+module","content_base64":"${mod1B64}"},{"name":"c.js","content_type":"application/javascript+module","content_base64":"${mod3B64}"}]}}`;
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(revBinJson, { status: 200, headers: { "content-type": "application/json" } })));
+      const revBinResp = await prodClient.get("/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}", {
+        path: { account_id: "0123456789abcdef0123456789abcdef", worker_id: "W-1", version_id: "ver-p48-revbin" },
+        query: { include: "modules" },
+      });
+      const revBinObj = revBinResp.data as { result: { main_module: string; modules: readonly unknown[] } };
+      const revBinParsed = parseVersionModulesContent({
+        scriptName: "edge",
+        versionId: "ver-p48-revbin",
+        mainModule: revBinObj.result.main_module,
+        modules: revBinObj.result.modules,
+        omittedPrefix: prodCompact.omittedPrefix,
+      });
+      expect(revBinParsed.modules).toEqual([
+        { filename: "helper.wasm", contentType: "application/wasm", sizeBytes: revBinBytes, isBinary: true },
+        { filename: "a.js", contentType: "application/javascript+module", sizeBytes: mod1Bytes, content: mod1Text, isBinary: false },
+        { filename: "c.js", contentType: "application/javascript+module", sizeBytes: mod3Bytes, content: mod3Text, isBinary: false },
+      ]);
+
+      // Pass 51 Finding 3: `content_base64` fields outside `result.modules[*]` (e.g. non-module result metadata or
+      // nested sub-objects) are never compacted and never consume the 2 MiB `maxInlineBytes` budget for real modules
+      // (128 KiB non-module + 1536 KiB a.js + 448 KiB c.js > 2048 KiB, yet both real modules stay inline).
+      const nonModB64 = uint8ArrayToBase64(new Uint8Array(128 * 1024).fill(0x5a));
+      const nestedModB64 = uint8ArrayToBase64(new TextEncoder().encode("nested-untouched"));
+      const scopedJson = `{"success":true,"errors":[],"messages":[],"result":{"id":"ver-p51-scoped","main_module":"a.js","custom_meta":{"content_base64":"${nonModB64}","result":{"modules":[{"name":"fake.wasm","content_type":"application/wasm","content_base64":"${nestedModB64}"}]}},"modules":[{"name":"a.js","content_type":"application/javascript+module","extra":{"name":"fake.wasm","content_type":"application/wasm","content_base64":"${nestedModB64}"},"content_base64":"${mod1B64}"},{"name":"c.js","content_type":"application/javascript+module","content_base64":"${mod3B64}"}]}}`;
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(scopedJson, { status: 200, headers: { "content-type": "application/json" } })));
+      const scopedResp = await prodClient.get("/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}", {
+        path: { account_id: "0123456789abcdef0123456789abcdef", worker_id: "W-1", version_id: "ver-p51-scoped" },
+        query: { include: "modules" },
+      });
+      const scopedObj = scopedResp.data as unknown as {
+        result: {
+          main_module: string;
+          custom_meta: { content_base64: string; result: { modules: Array<{ content_base64: string }> } };
+          modules: Array<{ extra?: { content_base64: string } }>;
+        };
+      };
+      expect(scopedObj.result.custom_meta.content_base64).toBe(nonModB64);
+      expect(scopedObj.result.custom_meta.result.modules[0]?.content_base64).toBe(nestedModB64);
+      expect(scopedObj.result.modules[0]?.extra?.content_base64).toBe(nestedModB64);
+      const scopedParsed = parseVersionModulesContent({
+        scriptName: "edge",
+        versionId: "ver-p51-scoped",
+        mainModule: scopedObj.result.main_module,
+        modules: scopedObj.result.modules,
+        omittedPrefix: prodCompact.omittedPrefix,
+      });
+      expect(scopedParsed.modules).toEqual([
+        { filename: "a.js", contentType: "application/javascript+module", sizeBytes: mod1Bytes, content: mod1Text, isBinary: false },
+        { filename: "c.js", contentType: "application/javascript+module", sizeBytes: mod3Bytes, content: mod3Text, isBinary: false },
+      ]);
+
+      // Pass 55 Finding 3: JSON `\uXXXX` escapes inside compacted `content_base64` decode across chunk boundaries
+      // before base64 validation and byte counting, while invalid/truncated escapes still fail closed.
+      const escapedWasmB64 = String.raw`\u0041\u002b\u002f\u0041\u0020\u000a\u000d\u0009\u000c\f\n\r\tQUJDRA\u003d\u003d`;
+      const escapedWasmJson = `{"success":true,"errors":[],"messages":[],"result":{"id":"ver-p55-uesc","main_module":"helper.wasm","modules":[{"name":"helper.wasm","content_type":"application/wasm","content_base64":"${escapedWasmB64}"}]}}`;
+      const escapedWasmEnc = new TextEncoder().encode(escapedWasmJson);
+      for (const step of [1, 3]) {
+        vi.stubGlobal("fetch", vi.fn(async () => new Response(
+          new ReadableStream<Uint8Array>({
+            start(c) { for (let i = 0; i < escapedWasmEnc.byteLength; i += step) c.enqueue(escapedWasmEnc.subarray(i, i + step)); c.close(); },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )));
+        const uescResp = await prodClient.get("/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}", {
+          path: { account_id: "0123456789abcdef0123456789abcdef", worker_id: "W-1", version_id: "ver-p55-uesc" },
+          query: { include: "modules" },
+        });
+        const uescObj = uescResp.data as { result: { main_module: string; modules: readonly unknown[] } };
+        const uescParsed = parseVersionModulesContent({
+          scriptName: "edge",
+          versionId: "ver-p55-uesc",
+          mainModule: uescObj.result.main_module,
+          modules: uescObj.result.modules,
+          omittedPrefix: prodCompact.omittedPrefix,
+        });
+        // 4 + 6 = 10 base64 data chars (+ 2 `=` padding) -> Math.floor((10 * 3) / 4) = 7 decoded bytes
+        expect(uescParsed.modules).toEqual([
+          { filename: "helper.wasm", contentType: "application/wasm", sizeBytes: 7, isBinary: true },
+        ]);
+      }
+      // Invalid `\uXXXX` and non-base64 escapes inside compacted `content_base64` must still mark invalid
+      for (const badEsc of [
+        String.raw`AAAA\u0021`,
+        String.raw`AAAA\uD83D`,
+        String.raw`QUJ\u003dA`,
+        String.raw`A\u003d\u003d\u003d`,
+        String.raw`AAAA\b`,
+        String.raw`AAAA\\`,
+        String.raw`AAAA\"`,
+      ]) {
+        const badEscJson = `{"success":true,"errors":[],"messages":[],"result":{"id":"ver-p55-bad","main_module":"helper.wasm","modules":[{"name":"helper.wasm","content_type":"application/wasm","content_base64":"${badEsc}"}]}}`;
+        vi.stubGlobal("fetch", vi.fn(async () => new Response(badEscJson, { status: 200, headers: { "content-type": "application/json" } })));
+        const badEscResp = await prodClient.get("/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}", {
+          path: { account_id: "0123456789abcdef0123456789abcdef", worker_id: "W-1", version_id: "ver-p55-bad" },
+          query: { include: "modules" },
+        });
+        const badEscObj = badEscResp.data as { result: { main_module: string; modules: readonly unknown[] } };
+        expect(() => parseVersionModulesContent({
+          scriptName: "edge",
+          versionId: "ver-p55-bad",
+          mainModule: badEscObj.result.main_module,
+          modules: badEscObj.result.modules,
+          omittedPrefix: prodCompact.omittedPrefix,
+        })).toThrow(/invalid base64/i);
+      }
+      // Incomplete `\u12` or non-hex `\u123g` inside compacted `content_base64` produces invalid marker (never throws silently as valid)
+      for (const badHex of [String.raw`AAAA\u12`, String.raw`AAAA\u123g`]) {
+        const badHexJson = `{"success":true,"errors":[],"messages":[],"result":{"id":"ver-p55-badhex","main_module":"helper.wasm","modules":[{"name":"helper.wasm","content_type":"application/wasm","content_base64":"${badHex}"}]}}`;
+
+        const badHexEnc = new TextEncoder().encode(badHexJson);
+        vi.stubGlobal("fetch", vi.fn(async () => new Response(
+          new ReadableStream<Uint8Array>({ start(c) { for (let i = 0; i < badHexEnc.byteLength; i++) c.enqueue(badHexEnc.subarray(i, i + 1)); c.close(); } }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )));
+        const badHexResp = await prodClient.get("/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}", {
+          path: { account_id: "0123456789abcdef0123456789abcdef", worker_id: "W-1", version_id: "ver-p55-badhex" },
+          query: { include: "modules" },
+        });
+        const badHexObj = badHexResp.data as { result: { main_module: string; modules: readonly unknown[] } };
+        expect(() => parseVersionModulesContent({
+          scriptName: "edge",
+          versionId: "ver-p55-badhex",
+          mainModule: badHexObj.result.main_module,
+          modules: badHexObj.result.modules,
+          omittedPrefix: prodCompact.omittedPrefix,
+        })).toThrow(/invalid base64/i);
+      }
+
+      // Pass 77 Finding 2: a 2 MiB `text/plain` module containing non-UTF-8 bytes (at start, end, or truncated EOF)
+      // is classified as binary without charging the inline text budget, so a following `index.js` stays inline.
+      const entryJs = "export default 1;\n";
+      const entryJsBytes = new TextEncoder().encode(entryJs);
+      const entryJsB64 = uint8ArrayToBase64(entryJsBytes);
+      for (const [label, makeNonUtf8] of [
+        ["leading-non-utf8", () => { const b = new Uint8Array(MAX_SCRIPT_CONTENT_BYTES).fill(0x61); b[0] = 0xff; return b; }],
+        ["trailing-non-utf8", () => { const b = new Uint8Array(MAX_SCRIPT_CONTENT_BYTES).fill(0x61); b[b.byteLength - 1] = 0xfe; return b; }],
+        ["truncated-multibyte-eof", () => { const b = new Uint8Array(MAX_SCRIPT_CONTENT_BYTES).fill(0x61); b[b.byteLength - 3] = 0xf0; b[b.byteLength - 2] = 0x9f; b[b.byteLength - 1] = 0x98; return b; }],
+      ] as const) {
+        const rawBinText = makeNonUtf8();
+        const binTextB64 = uint8ArrayToBase64(rawBinText);
+        const modPayload = {
+          id: `ver-p77-${label}`,
+          main_module: "index.js",
+          modules: [
+            { name: "blob.txt", content_type: "text/plain", content_base64: binTextB64 },
+            { name: "index.js", content_type: "application/javascript+module", content_base64: entryJsB64 },
+          ],
+        };
+        const expected = parseVersionModulesContent({
+          scriptName: "edge",
+          versionId: modPayload.id,
+          mainModule: modPayload.main_module,
+          modules: modPayload.modules,
+        });
+        expect(expected.modules).toEqual([
+          { filename: "blob.txt", contentType: "text/plain", sizeBytes: MAX_SCRIPT_CONTENT_BYTES, isBinary: true },
+          { filename: "index.js", contentType: "application/javascript+module", sizeBytes: entryJsBytes.byteLength, content: entryJs, isBinary: false },
+        ]);
+        const rawJson = JSON.stringify({ success: true, errors: [], messages: [], result: modPayload });
+        const rawEnc = new TextEncoder().encode(rawJson);
+        vi.stubGlobal("fetch", vi.fn(async () => new Response(
+          new ReadableStream<Uint8Array>({
+            start(c) { for (let i = 0; i < rawEnc.byteLength; i += 65_537) c.enqueue(rawEnc.subarray(i, i + 65_537)); c.close(); },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )));
+        const resp = await prodClient.get("/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}", {
+          path: { account_id: "0123456789abcdef0123456789abcdef", worker_id: "W-1", version_id: modPayload.id },
+          query: { include: "modules" },
+        });
+        const respObj = resp.data as { result: { main_module: string; modules: readonly unknown[] } };
+        const parsed = parseVersionModulesContent({
+          scriptName: "edge",
+          versionId: modPayload.id,
+          mainModule: respObj.result.main_module,
+          modules: respObj.result.modules,
+          omittedPrefix: prodCompact.omittedPrefix,
+        });
+        expect(parsed).toEqual(expected);
+      }
+
+      // Pass 77 Finding 2 (UTF-8 edge cases): valid multi-byte UTF-8 (2/3/4-byte) stays inline, while invalid UTF-8
+      // sequences (overlong, surrogate, >U+10FFFF) compact as binary without charging inlineBytes.
+      // Includes 'A' (0), 'a' (26), '0' (52) base64 alphabet boundary chars ("acKA" -> "i\u0080", "0YAA" -> "\u0440\u0000").
+      const validUtf8 = "i\u0080\u0440\u0000 café 日本語 \u{1F680}";
+      const validUtf8Bytes = new TextEncoder().encode(validUtf8);
+      const validUtf8B64 = uint8ArrayToBase64(validUtf8Bytes);
+      for (const [label, badBytes] of [
+        ["overlong", new Uint8Array([0xc0, 0x80])],
+        ["surrogate", new Uint8Array([0xed, 0xa0, 0x80])],
+        ["above-max", new Uint8Array([0xf4, 0x90, 0x80, 0x80])],
+      ] as const) {
+        const edgeJson = JSON.stringify({
+          success: true, errors: [], messages: [],
+          result: {
+            id: `ver-p77-utf8-${label}`,
+            main_module: "index.js",
+            modules: [
+              { name: `${label}.txt`, content_type: "text/plain", content_base64: uint8ArrayToBase64(badBytes) },
+              { name: "index.js", content_type: "application/javascript+module", content_base64: validUtf8B64 },
+            ],
+          },
+        });
+        vi.stubGlobal("fetch", vi.fn(async () => new Response(edgeJson, { status: 200, headers: { "content-type": "application/json" } })));
+        const edgeResp = await prodClient.get("/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}", {
+          path: { account_id: "0123456789abcdef0123456789abcdef", worker_id: "W-1", version_id: `ver-p77-utf8-${label}` },
+          query: { include: "modules" },
+        });
+        const edgeObj = edgeResp.data as { result: { main_module: string; modules: readonly unknown[] } };
+        const edgeParsed = parseVersionModulesContent({
+          scriptName: "edge",
+          versionId: `ver-p77-utf8-${label}`,
+          mainModule: edgeObj.result.main_module,
+          modules: edgeObj.result.modules,
+          omittedPrefix: prodCompact.omittedPrefix,
+        });
+        expect(edgeParsed.modules).toEqual([
+          { filename: `${label}.txt`, contentType: "text/plain", sizeBytes: badBytes.byteLength, isBinary: true },
+          { filename: "index.js", contentType: "application/javascript+module", sizeBytes: validUtf8Bytes.byteLength, content: validUtf8, isBinary: false },
+        ]);
+      }
+
+      // Pass 77 Finding 2 (invalid base64 after non-UTF-8 bytes still fails closed)
+      const badAfterBinJson = `{"success":true,"errors":[],"messages":[],"result":{"id":"ver-p77-badb64","main_module":"blob.txt","modules":[{"name":"blob.txt","content_type":"text/plain","content_base64":"////!"}]}}`;
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(badAfterBinJson, { status: 200, headers: { "content-type": "application/json" } })));
+      const badAfterBinResp = await prodClient.get("/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}", {
+        path: { account_id: "0123456789abcdef0123456789abcdef", worker_id: "W-1", version_id: "ver-p77-badb64" },
+        query: { include: "modules" },
+      });
+      const badAfterBinObj = badAfterBinResp.data as { result: { main_module: string; modules: readonly unknown[] } };
+      expect(() => parseVersionModulesContent({
+        scriptName: "edge",
+        versionId: "ver-p77-badb64",
+        mainModule: badAfterBinObj.result.main_module,
+        modules: badAfterBinObj.result.modules,
+        omittedPrefix: prodCompact.omittedPrefix,
+      })).toThrow(/invalid base64/i);
+    });
+
   it("handles HTTP 200 explicit envelope failures, rate limits, and outcome-unknown 202/303/408 in classifier and runCloudflareMutation", async () => {
     const mkSecretErr = (status: number, code: number, message: string) =>
       new CloudflareUpstreamError(
@@ -2033,6 +2537,63 @@ describe("platform-api helpers", () => {
     expect(res).toEqual({ id: "00000001-0001-4000-8000-000000000123" });
     expect(seenMetaType).toBe("application/json");
     expect(seenModuleType).toBe("application/javascript+module");
+
+    // Pass 49 Finding 3: text/javascript+module round-trips cleanly across download, version modules, inference, and upload.
+    expect(ALLOWED_WORKER_UPLOAD_MODULE_MEDIA_TYPES.has("text/javascript+module")).toBe(true);
+    expect(inferModuleContentType({ filename: "index.mjs", contentType: "text/javascript+module" })).toBe(
+      "text/javascript+module",
+    );
+    const rawTextJsMod = new TextEncoder().encode("export default { fetch() { return new Response('ok'); } };");
+    const parsedDownload = await parseWorkerScriptContent("edge", "text/javascript+module; charset=utf-8", rawTextJsMod, 200);
+    expect(parsedDownload.modules[0]).toMatchObject({
+      filename: "edge.js",
+      contentType: "text/javascript+module",
+      isBinary: false,
+      content: "export default { fetch() { return new Response('ok'); } };",
+    });
+    const parsedVersion = parseVersionModulesContent({
+      scriptName: "edge",
+      versionId: "ver-text-esm",
+      mainModule: "index.mjs",
+      modules: [
+        {
+          name: "index.mjs",
+          content_type: "text/javascript+module",
+          content_base64: uint8ArrayToBase64(rawTextJsMod),
+        },
+      ],
+    });
+    expect(parsedVersion.modules[0]).toMatchObject({
+      filename: "index.mjs",
+      contentType: "text/javascript+module",
+      isBinary: false,
+    });
+    let roundTripModuleType: string | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        const form = await req.formData();
+        const modPart = form.get("index.mjs");
+        roundTripModuleType = modPart instanceof Blob ? modPart.type : null;
+        return cfOkJson({ id: "00000001-0001-4000-8000-000000000124" });
+      }),
+    );
+    const roundTripRes = await cfApiFetch("tok", "POST", VERSIONS_PATH, {
+      body: () =>
+        buildWorkerVersionUploadBody({
+          metadata: { main_module: "index.mjs" },
+          modules: [
+            {
+              filename: "index.mjs",
+              contentType: "text/javascript+module",
+              bytes: rawTextJsMod,
+            },
+          ],
+        }),
+    });
+    expect(roundTripRes).toEqual({ id: "00000001-0001-4000-8000-000000000124" });
+    expect(roundTripModuleType).toBe("text/javascript+module");
   });
 
   it("requires a source-capable OAuth scope for worker-content probes and enforces scope narrowing on refresh", async () => {
@@ -2099,16 +2660,82 @@ describe("platform-api helpers", () => {
     const versionSub = `account/${TEST_ACCT}/worker-version/${TEST_WORKER_ID}`;
     const legacyVersionSub = `account/${TEST_ACCT}/worker/${TEST_WORKER_ID}/legacy-version/${versionId}`;
 
-    // Modern 3-fragment version-UUID subresource IDs and malformed legacy-version IDs are rejected before contacting Cloudflare.
+    // Malformed version and legacy-version UUID subresource IDs are rejected before contacting Cloudflare.
     const rejectFetch = vi.fn();
     vi.stubGlobal("fetch", rejectFetch);
     expect(
-      await probeCloudflareSubresourceAccess("tok", `account/${TEST_ACCT}/worker/${TEST_WORKER_ID}/version/${versionId}`),
+      await probeCloudflareSubresourceAccess("tok", `account/${TEST_ACCT}/worker/${TEST_WORKER_ID}/version/not-a-uuid`),
     ).toBe(false);
     expect(
       await probeCloudflareSubresourceAccess("tok", `account/${TEST_ACCT}/worker/${TEST_WORKER_ID}/legacy-version/not-a-uuid`),
     ).toBe(false);
     expect(rejectFetch).not.toHaveBeenCalled();
+
+    // 0. Pinned modern /version/<uuid> metadata and content subresource IDs verify the exact UUID without cross-version fallback.
+    const histMetaSub = `account/${TEST_ACCT}/worker/${TEST_WORKER_ID}/version/${versionId}`;
+    const histContentSub = `account/${TEST_ACCT}/worker-content/${TEST_WORKER_ID}/version/${versionId}`;
+    expect(await probeCloudflareSubresourceAccess("tok", histContentSub, { grantedScopes: ["workers-scripts.metadata_read"] })).toBe(false);
+    expect(rejectFetch).not.toHaveBeenCalled();
+    const seenHistUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        seenHistUrls.push(url);
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}/versions/${versionId}`)) return cfOkJson({ id: versionId, number: 1 });
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}/versions/${versionId}?include=modules`)) {
+          return cfOkJson({
+            id: versionId,
+            main_module: "index.js",
+            modules: [{ name: "index.js", content_type: "application/javascript+module", content_base64: Buffer.from("export default {};").toString("base64") }],
+          });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", histMetaSub)).toBe(true);
+    expect(await probeCloudflareSubresourceAccess("tok", histContentSub, { grantedScopes: ["workers-scripts.content_read"] })).toBe(true);
+    expect(seenHistUrls.some((u) => u.endsWith(`/versions/${versionId}`))).toBe(true);
+    expect(seenHistUrls.some((u) => u.endsWith(`/versions/${versionId}?include=modules`))).toBe(true);
+    // Explicit 404 on a pinned modern UUID returns false without falling back to /versions/latest or /versions; 403 also fails closed.
+    const seenPinned404Urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        seenPinned404Urls.push(url);
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+        if (url.includes(`/versions/${versionId}`)) {
+          return Response.json({ success: false, errors: [{ code: 10007, message: "Version not found" }], messages: [] }, { status: 404 });
+        }
+        if (url.endsWith(`/versions/latest`)) return cfOkJson({ id: "00000002-0002-4000-8000-000000000002", number: 2 });
+        if (url.endsWith(`/versions/latest?include=modules`)) {
+          return cfOkJson({
+            id: "00000002-0002-4000-8000-000000000002",
+            main_module: "index.js",
+            modules: [{ name: "index.js", content_type: "application/javascript+module", content_base64: Buffer.from("export default {};").toString("base64") }],
+          });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", histMetaSub)).toBe(false);
+    expect(await probeCloudflareSubresourceAccess("tok", histContentSub, { grantedScopes: ["workers-scripts.content_read"] })).toBe(false);
+    expect(seenPinned404Urls.some((u) => u.includes("/versions/latest"))).toBe(false);
+    expect(seenPinned404Urls.some((u) => u.includes("/versions?"))).toBe(false);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+        if (url.includes(`/versions/${versionId}`)) {
+          return Response.json({ success: false, errors: [{ code: 10023, message: "Forbidden" }], messages: [] }, { status: 403 });
+        }
+        throw new Error(`Unexpected fallback URL ${url}`);
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", histMetaSub)).toBe(false);
 
     // 1. Modern worker-version probe checks GET /workers/workers/{worker_id}/versions/latest without include=modules.
     const seenModernUrls: string[] = [];
@@ -2144,6 +2771,146 @@ describe("platform-api helpers", () => {
       }),
     );
     expect(await probeCloudflareSubresourceAccess("tok", versionSub)).toBe(false);
+
+    // 2b. Modern worker-version probe falls back to versions list when /versions/latest returns 404.
+    // Empty versions list passes worker-versions, but worker-version requires a successful detail probe.
+    const emptyVersionsListSub = `account/${TEST_ACCT}/worker-versions/${TEST_WORKER_ID}`;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+          return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+        }
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}/versions/latest`)) {
+          return Response.json(
+            { success: false, errors: [{ code: 10007, message: "Not found" }], messages: [] },
+            { status: 404 },
+          );
+        }
+        if (url.includes(`/workers/workers/${TEST_WORKER_ID}/versions?`)) {
+          return cfOkJson([]);
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", emptyVersionsListSub)).toBe(true);
+    expect(await probeCloudflareSubresourceAccess("tok", versionSub)).toBe(false);
+
+    // When /versions/latest returns 404 and the list has a version, worker-version probes that version's detail endpoint.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+          return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+        }
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}/versions/latest`)) {
+          return Response.json(
+            { success: false, errors: [{ code: 10007, message: "Not found" }], messages: [] },
+            { status: 404 },
+          );
+        }
+        if (url.includes(`/workers/workers/${TEST_WORKER_ID}/versions?`)) {
+          return cfOkJson([{ id: versionId, number: 1 }]);
+        }
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}/versions/${versionId}`)) {
+          return cfOkJson({ id: versionId, number: 1 });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", versionSub)).toBe(true);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+          return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+        }
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}/versions/latest`)) {
+          return Response.json(
+            { success: false, errors: [{ code: 10007, message: "Not found" }], messages: [] },
+            { status: 404 },
+          );
+        }
+        if (url.includes(`/workers/workers/${TEST_WORKER_ID}/versions?`)) {
+          return Response.json(
+            { success: false, errors: [{ code: 10023, message: "Forbidden" }], messages: [] },
+            { status: 403 },
+          );
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", versionSub)).toBe(false);
+
+    // 2c. Modern worker-versions list probe checks GET /workers/workers/{worker_id}/versions?page=1&per_page=1 directly
+    // without touching /versions/latest or /versions/{version_id} (Pass 108 Finding 1).
+    const versionsListSub = `account/${TEST_ACCT}/worker-versions/${TEST_WORKER_ID}`;
+    const seenListUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        seenListUrls.push(url);
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+          return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+        }
+        if (url.includes(`/workers/workers/${TEST_WORKER_ID}/versions?`)) {
+          return cfOkJson([{ id: versionId, number: 1 }]);
+        }
+        if (url.includes(`/workers/workers/${TEST_WORKER_ID}/versions/`)) {
+          return Response.json(
+            { success: false, errors: [{ code: 10023, message: "Forbidden" }], messages: [] },
+            { status: 403 },
+          );
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", versionsListSub)).toBe(true);
+    expect(seenListUrls.some((u) => u.includes(`/workers/workers/${TEST_WORKER_ID}/versions?`))).toBe(true);
+    expect(seenListUrls.some((u) => u.includes("/versions/latest"))).toBe(false);
+    // Same token is denied on version detail subresource because /versions/latest returns 403.
+    expect(await probeCloudflareSubresourceAccess("tok", versionSub)).toBe(false);
+
+    // 403 on modern versions list denies worker-versions probe; malformed payload throws indeterminate.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+          return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+        }
+        if (url.includes(`/workers/workers/${TEST_WORKER_ID}/versions?`)) {
+          return Response.json(
+            { success: false, errors: [{ code: 10023, message: "Forbidden" }], messages: [] },
+            { status: 403 },
+          );
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", versionsListSub)).toBe(false);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+          return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
+        }
+        if (url.includes(`/workers/workers/${TEST_WORKER_ID}/versions?`)) {
+          return cfOkJson({ notAnArray: true });
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+    await expect(probeCloudflareSubresourceAccess("tok", versionsListSub)).rejects.toThrow(
+      /Indeterminate Cloudflare observer probe error \(worker-versions/,
+    );
 
     // 3. Legacy version probe checks the observed version UUID directly and re-checks immutable Worker identity + name after legacy read.
     let workerGets = 0;
@@ -2186,12 +2953,15 @@ describe("platform-api helpers", () => {
     expect(await probeCloudflareSubresourceAccess("tok", legacyVersionSub)).toBe(true);
     expect(directLegacyUrls.some((u) => u.includes(`/workers/scripts/billing-worker/versions?`))).toBe(false);
 
-    // 4b. Expired historical legacy version (explicit 404) falls back to a live version UUID from listVersions (Pass 7 Finding 1).
+    // 4b. Historical legacy-version/<uuid> falls back to a live version UUID of the same pinned Worker on 404,
+    //     while legacy-version-exact/<uuid> fails closed on 404 without calling listVersions.
     const liveVersionId = "00000002-0002-4000-8000-000000000002";
+    const legacy404Urls: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = input instanceof Request ? input.url : String(input);
+        legacy404Urls.push(url);
         const parsed = new URL(url);
         if (parsed.pathname.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
           return cfOkJson({ id: TEST_WORKER_ID, name: "billing-worker" });
@@ -2206,12 +2976,43 @@ describe("platform-api helpers", () => {
           return cfOkJson({ items: [{ number: 3 }, { id: liveVersionId, number: 2 }] });
         }
         if (parsed.pathname.endsWith(`/workers/scripts/billing-worker/versions/${liveVersionId}`)) {
-          return cfOkJson({ id: liveVersionId, number: 2 });
+          return cfOkJson({
+            id: liveVersionId,
+            number: 2,
+            main_module: "index.js",
+            modules: [{ name: "index.js", content_type: "application/javascript+module", content_base64: btoa("export default {};") }],
+          });
         }
         throw new Error(`Unexpected URL ${url}`);
       }),
     );
     expect(await probeCloudflareSubresourceAccess("tok", legacyVersionSub)).toBe(true);
+    expect(
+      await probeCloudflareSubresourceAccess(
+        "tok",
+        `account/${TEST_ACCT}/worker-content/${TEST_WORKER_ID}/legacy-version/${versionId}`,
+        { grantedScopes: ["workers-scripts.content_read"] },
+      ),
+    ).toBe(true);
+    expect(legacy404Urls.some((u) => u.includes("/workers/scripts/billing-worker/versions?"))).toBe(true);
+    expect(legacy404Urls.some((u) => u.includes(liveVersionId))).toBe(true);
+
+    legacy404Urls.length = 0;
+    expect(
+      await probeCloudflareSubresourceAccess(
+        "tok",
+        `account/${TEST_ACCT}/worker/${TEST_WORKER_ID}/legacy-version-exact/${versionId}`,
+      ),
+    ).toBe(false);
+    expect(
+      await probeCloudflareSubresourceAccess(
+        "tok",
+        `account/${TEST_ACCT}/worker-content/${TEST_WORKER_ID}/legacy-version-exact/${versionId}`,
+        { grantedScopes: ["workers-scripts.content_read"] },
+      ),
+    ).toBe(false);
+    expect(legacy404Urls.some((u) => u.includes("/workers/scripts/billing-worker/versions?"))).toBe(false);
+    expect(legacy404Urls.some((u) => u.includes(liveVersionId))).toBe(false);
 
     // 4c. 403 on observed legacy version denies directly without falling back to listVersions.
     vi.stubGlobal(
@@ -2455,5 +3256,572 @@ describe("platform-api helpers", () => {
       throw new Error(`Unexpected URL ${url}`);
     });
     expect(await probeCloudflareSubresourceAccess("tok", legacyVersionSub)).toBe(false);
+  });
+
+  it("fetchPaginatedPageWithBackoff halves per_page on body_too_large and stitches exact logical pages", async () => {
+    const tooLargeErr = new CloudflareResponseBodyReadError(200, "GET", "/versions", "response exceeded cap", "body_too_large");
+    const tooLarge = () => tooLargeErr;
+    const allItems = Array.from({ length: 22 }, (_, i) => ({ id: `v-${i + 1}` }));
+
+    // 1. No backoff: single call returns items as-is when totalPages confirms end
+    const singleCalls: Array<{ page: number; perPage: number }> = [];
+    const singleRes = await fetchPaginatedPageWithBackoff(async (page, perPage) => {
+      singleCalls.push({ page, perPage });
+      return { items: allItems.slice(0, 5), perPage, totalPages: 1 };
+    }, { page: 1, perPage: 20, getId: (i) => i.id });
+    expect(singleRes).toEqual(allItems.slice(0, 5));
+    expect(singleCalls).toEqual([{ page: 1, perPage: 20 }]);
+
+    // 2. Page 1 backoff (20 -> 10 -> 5) stitches all 14 items across 3 sub-pages
+    const p1Items = allItems.slice(0, 14);
+    const p1Calls: Array<{ page: number; perPage: number }> = [];
+    const p1Res = await fetchPaginatedPageWithBackoff(async (page, perPage) => {
+      p1Calls.push({ page, perPage });
+      if (perPage > 5) throw tooLarge();
+      const start = (page - 1) * perPage;
+      return { items: p1Items.slice(start, start + perPage), perPage, totalCount: p1Items.length };
+    }, { page: 1, perPage: 20, getId: (i) => i.id });
+    expect(p1Res).toEqual(p1Items);
+    expect(p1Calls).toEqual([
+      { page: 1, perPage: 20 }, { page: 1, perPage: 10 }, { page: 1, perPage: 5 },
+      { page: 2, perPage: 5 }, { page: 3, perPage: 5 },
+    ]);
+
+    // 3. Non-divisible page 2 (page=2, perPage=9 -> indices 9..17) backs off 9 -> 4 and skips leading overlap
+    const p2Calls: Array<{ page: number; perPage: number }> = [];
+    const p2Res = await fetchPaginatedPageWithBackoff(async (page, perPage) => {
+      p2Calls.push({ page, perPage });
+      if (perPage > 4) throw tooLarge();
+      const start = (page - 1) * perPage;
+      return { items: allItems.slice(start, start + perPage), perPage, totalCount: allItems.length };
+    }, { page: 2, perPage: 9, getId: (i) => i.id });
+    expect(p2Res).toEqual(allItems.slice(9, 18));
+    expect(p2Calls).toEqual([
+      { page: 2, perPage: 9 }, { page: 1, perPage: 4 }, { page: 2, perPage: 4 }, { page: 3, perPage: 4 }, { page: 4, perPage: 4 }, { page: 5, perPage: 4 },
+    ]);
+
+    // 4. Mid-page backoff: first sub-page fits, second sub-page hits body_too_large, halves per_page, and restarts from page 1
+    const midCalls: Array<{ page: number; perPage: number }> = [];
+    const midRes = await fetchPaginatedPageWithBackoff(async (page, perPage) => {
+      midCalls.push({ page, perPage });
+      if (perPage > 6) throw tooLarge();
+      if (perPage > 3 && page >= 2) throw tooLarge();
+      const start = (page - 1) * perPage;
+      return { items: allItems.slice(start, start + perPage), perPage, totalCount: allItems.length };
+    }, { page: 1, perPage: 12, getId: (i) => i.id });
+    expect(midRes).toEqual(allItems.slice(0, 12));
+    expect(midCalls).toEqual([
+      { page: 1, perPage: 12 }, { page: 1, perPage: 6 }, { page: 2, perPage: 6 },
+      { page: 1, perPage: 3 }, { page: 2, perPage: 3 }, { page: 3, perPage: 3 }, { page: 4, perPage: 3 },
+    ]);
+
+    // 5. perPage=1 still throwing body_too_large rethrows immediately
+    await expect(fetchPaginatedPageWithBackoff(async () => { throw tooLarge(); }, { page: 1, perPage: 1 })).rejects.toThrow(/response exceeded cap/);
+
+    // 6. Provider caps per_page below requested perPage without body_too_large: stitches logical pages with zero skipped entries
+    const capCalls: Array<{ page: number; perPage: number }> = [];
+    const capFetch = async (page: number, perPage: number) => {
+      capCalls.push({ page, perPage });
+      const eff = Math.min(perPage, 3);
+      const start = (page - 1) * eff;
+      return {
+        items: allItems.slice(start, start + eff),
+        perPage: eff,
+        totalPages: Math.ceil(allItems.length / eff),
+        totalCount: allItems.length,
+      };
+    };
+    const capP1 = await fetchPaginatedPageWithBackoff(capFetch, { page: 1, perPage: 10, getId: (i) => i.id });
+    const capP2 = await fetchPaginatedPageWithBackoff(capFetch, { page: 2, perPage: 10, getId: (i) => i.id });
+    const capP3 = await fetchPaginatedPageWithBackoff(capFetch, { page: 3, perPage: 10, getId: (i) => i.id });
+    expect(capP1).toEqual(allItems.slice(0, 10));
+    expect(capP2).toEqual(allItems.slice(10, 20));
+    expect(capP3).toEqual(allItems.slice(20, 22));
+
+    // 7. Provider clamps per_page with omitted result_info.per_page (inferred from totalPages/totalCount)
+    const inferredFetch = async (page: number, perPage: number) => {
+      const eff = Math.min(perPage, 3);
+      const start = (page - 1) * eff;
+      return {
+        items: allItems.slice(start, start + eff),
+        totalPages: Math.ceil(allItems.length / eff),
+      };
+    };
+    const infP1 = await fetchPaginatedPageWithBackoff(inferredFetch, { page: 1, perPage: 10, getId: (i) => i.id });
+    const infP2 = await fetchPaginatedPageWithBackoff(inferredFetch, { page: 2, perPage: 10, getId: (i) => i.id });
+    const infP3 = await fetchPaginatedPageWithBackoff(inferredFetch, { page: 3, perPage: 10, getId: (i) => i.id });
+    const infP8 = await fetchPaginatedPageWithBackoff(inferredFetch, { page: 8, perPage: 10, getId: (i) => i.id });
+    expect(infP1).toEqual(allItems.slice(0, 10));
+    expect(infP2).toEqual(allItems.slice(10, 20));
+    expect(infP3).toEqual(allItems.slice(20, 22));
+    expect(infP8).toEqual([]);
+
+    // 7b. Final-page hit with totalPages-only metadata (per_page and total_count omitted) probes page 1
+    // so capped listings return [] past the end instead of repeating final-page items
+    const tenItems = allItems.slice(0, 10);
+    const cap4TotalPagesOnly = async (page: number, perPage: number) => {
+      const eff = Math.min(perPage, 4);
+      const start = (page - 1) * eff;
+      return { items: tenItems.slice(start, start + eff), totalPages: Math.ceil(tenItems.length / eff) };
+    };
+    expect(await fetchPaginatedPageWithBackoff(cap4TotalPagesOnly, { page: 1, perPage: 10, getId: (i) => i.id })).toEqual(tenItems);
+    expect(await fetchPaginatedPageWithBackoff(cap4TotalPagesOnly, { page: 2, perPage: 10, getId: (i) => i.id })).toEqual([]);
+    expect(await fetchPaginatedPageWithBackoff(cap4TotalPagesOnly, { page: 3, perPage: 10, getId: (i) => i.id })).toEqual([]);
+    // Uncapped final page with totalPages-only metadata still returns its items after confirming page 1
+    const fourteenItems = allItems.slice(0, 14);
+    const uncappedTotalPagesOnly = async (page: number, perPage: number) => {
+      const start = (page - 1) * perPage;
+      return { items: fourteenItems.slice(start, start + perPage), totalPages: Math.ceil(fourteenItems.length / perPage) };
+    };
+    expect(await fetchPaginatedPageWithBackoff(uncappedTotalPagesOnly, { page: 2, perPage: 10, getId: (i) => i.id })).toEqual(fourteenItems.slice(10, 14));
+    // Contradictory empty page-1 probe fails closed (returns null)
+    expect(
+      await fetchPaginatedPageWithBackoff(
+        async (page) => (page === 1 ? { items: [], totalPages: 3 } : { items: tenItems.slice(8, 10), totalPages: 3 }),
+        { page: 3, perPage: 10, getId: (i) => i.id },
+      ),
+    ).toBeNull();
+    // body_too_large on the page-1 probe backs off and completes the logical page
+    const twelveItems = allItems.slice(0, 12);
+    const probeTooLargeFetch = async (page: number, perPage: number) => {
+      if (page === 1 && perPage > 5) throw tooLarge();
+      const start = (page - 1) * perPage;
+      return { items: twelveItems.slice(start, start + perPage), totalPages: Math.ceil(twelveItems.length / perPage) };
+    };
+    expect(await fetchPaginatedPageWithBackoff(probeTooLargeFetch, { page: 2, perPage: 10, getId: (i) => i.id })).toEqual(twelveItems.slice(10, 12));
+    // totalCount-only metadata (per_page and total_pages omitted) also probes page 1 so pages past end return []
+    const cap4TotalCountOnly = async (page: number, perPage: number) => {
+      const eff = Math.min(perPage, 4);
+      const start = (page - 1) * eff;
+      return { items: tenItems.slice(start, start + eff), totalCount: tenItems.length };
+    };
+    expect(await fetchPaginatedPageWithBackoff(cap4TotalCountOnly, { page: 3, perPage: 10, getId: (i) => i.id })).toEqual([]);
+    // Completely omitted result_info completes sequentially across page 1, short page 2, and empty page 3
+    let noMetaCalls = 0;
+    const noMetaFetch = async (page: number, perPage: number) => {
+      noMetaCalls += 1;
+      const start = (page - 1) * perPage;
+      return { items: allItems.slice(0, 3).slice(start, start + perPage) };
+    };
+    expect(await fetchPaginatedPageWithBackoff(noMetaFetch, { page: 2, perPage: 2, getId: (i) => i.id })).toEqual(allItems.slice(2, 3));
+    expect(noMetaCalls).toBe(3);
+
+    // 8. Contradictory empty page (empty items while totalCount/totalPages claims more items) returns null
+    await expect(
+      fetchPaginatedPageWithBackoff(async () => ({ items: [], totalCount: 5, totalPages: 1, perPage: 20 }), {
+        page: 1,
+        perPage: 20,
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      fetchPaginatedPageWithBackoff(async () => ({ items: [], totalPages: 2 }), { page: 1, perPage: 1 }),
+    ).resolves.toBeNull();
+    await expect(
+      fetchPaginatedPageWithBackoff(async () => ({ items: [], totalCount: 25, totalPages: 2, perPage: 20 }), {
+        page: 2,
+        perPage: 20,
+      }),
+    ).resolves.toBeNull();
+    // Legitimately empty or past-end pages still return []
+    await expect(
+      fetchPaginatedPageWithBackoff(async () => ({ items: [], totalCount: 0, totalPages: 0, perPage: 20 }), {
+        page: 1,
+        perPage: 20,
+      }),
+    ).resolves.toEqual([]);
+    await expect(
+      fetchPaginatedPageWithBackoff(
+        async (page) => ({ items: page <= 2 ? allItems.slice((page - 1) * 10, page * 10) : [], totalCount: 20, totalPages: 2, perPage: 10 }),
+        { page: 3, perPage: 10 },
+      ),
+    ).resolves.toEqual([]);
+
+    // 9. Exhausting the stitching request budget throws instead of returning a truncated page
+    const onePerPage = async (page: number) => ({
+      items: [{ id: `item-${page}` }],
+      totalCount: 1000,
+      totalPages: 1000,
+      perPage: 1,
+    });
+    await expect(
+      fetchPaginatedPageWithBackoff(onePerPage, { page: 1, perPage: 300, getId: (i) => i.id }),
+    ).rejects.toThrow(/exhausted.*budget/i);
+    await expect(
+      fetchPaginatedPageWithBackoff(onePerPage, { page: 2, perPage: 300, getId: (i) => i.id }),
+    ).rejects.toThrow(/exhausted.*budget/i);
+
+    // 10. Short non-final pages continue stitching instead of silently truncating
+    const shortMidPages = [allItems.slice(0, 8), allItems.slice(8, 14), allItems.slice(14, 22)];
+    const shortMidCalls: Array<{ page: number; perPage: number }> = [];
+    const shortMidFetch = async (page: number, perPage: number) => {
+      shortMidCalls.push({ page, perPage });
+      return { items: shortMidPages[page - 1] ?? [], perPage: 8, totalCount: 22, totalPages: 3 };
+    };
+    const shortMidRes = await fetchPaginatedPageWithBackoff(shortMidFetch, { page: 1, perPage: 20, getId: (i) => i.id });
+    expect(shortMidRes).toEqual(allItems.slice(0, 20));
+    expect(shortMidCalls).toEqual([{ page: 1, perPage: 20 }, { page: 2, perPage: 20 }, { page: 3, perPage: 20 }]);
+
+    // 10b. Multiple consecutive short non-final pages continue until totalPages reached (no premature pos >= targetEnd stop)
+    const multiShortPages = [allItems.slice(0, 8), allItems.slice(8, 10), allItems.slice(10, 12), allItems.slice(12, 14)];
+    const multiShortRes = await fetchPaginatedPageWithBackoff(
+      async (page) => ({ items: multiShortPages[page - 1] ?? [], perPage: 8, totalCount: 14, totalPages: 4 }),
+      { page: 1, perPage: 20, getId: (i) => i.id },
+    );
+    expect(multiShortRes).toEqual(allItems.slice(0, 14));
+
+    // 10c. Omitted per_page with short non-final page 2 preserves page-1 inferred perPage instead of shrinking and skipping items
+    const omittedPerPageShort = await fetchPaginatedPageWithBackoff(
+      async (page) => ({ items: shortMidPages[page - 1] ?? [], totalCount: 22, totalPages: 3 }),
+      { page: 1, perPage: 20, getId: (i) => i.id },
+    );
+    expect(omittedPerPageShort).toEqual(allItems.slice(0, 20));
+
+    // 10d. Unclamped short non-final page 1 (res.perPage === requested perPage) still stitches exact logical slice
+    const unclampedShortPages = [allItems.slice(0, 8), allItems.slice(8, 22)];
+    const unclampedShortRes = await fetchPaginatedPageWithBackoff(
+      async (page) => ({ items: unclampedShortPages[page - 1] ?? [], perPage: 20, totalCount: 22, totalPages: 2 }),
+      { page: 1, perPage: 20, getId: (i) => i.id },
+    );
+    expect(unclampedShortRes).toEqual(allItems.slice(0, 20));
+
+    // 10e. totalCount-only (no totalPages) short non-final page continues and fails closed if stream ends short of totalCount
+    const totalCountOnlyShort = await fetchPaginatedPageWithBackoff(
+      async (page) => ({ items: shortMidPages[page - 1] ?? [], perPage: 8, totalCount: 22 }),
+      { page: 1, perPage: 20, getId: (i) => i.id },
+    );
+    expect(totalCountOnlyShort).toEqual(allItems.slice(0, 20));
+    await expect(
+      fetchPaginatedPageWithBackoff(
+        async (page) => ({ items: [allItems.slice(0, 8), allItems.slice(8, 14), allItems.slice(14, 18)][page - 1] ?? [], perPage: 8, totalCount: 19 }),
+        { page: 1, perPage: 20, getId: (i) => i.id },
+      ),
+    ).resolves.toBeNull();
+
+    // 10f. Consecutive logical pages across short upstream pages use consistent actual offsets (no overlap or gaps)
+    const page2ShortItems = Array.from({ length: 26 }, (_, i) => ({ id: `p2-${i + 1}` }));
+    const page2ShortPages = [page2ShortItems.slice(0, 8), page2ShortItems.slice(8, 16), page2ShortItems.slice(16, 18), page2ShortItems.slice(18, 26)];
+    const page2ShortFetch = async (page: number) => ({ items: page2ShortPages[page - 1] ?? [], perPage: 8, totalCount: 26, totalPages: 4 });
+    const page2ShortP1 = await fetchPaginatedPageWithBackoff(page2ShortFetch, { page: 1, perPage: 20, getId: (i) => i.id });
+    const page2ShortP2 = await fetchPaginatedPageWithBackoff(page2ShortFetch, { page: 2, perPage: 20, getId: (i) => i.id });
+    const page2ShortP3 = await fetchPaginatedPageWithBackoff(page2ShortFetch, { page: 3, perPage: 20, getId: (i) => i.id });
+    expect(page2ShortP1).toEqual(page2ShortItems.slice(0, 20));
+    expect(page2ShortP2).toEqual(page2ShortItems.slice(20, 26));
+    expect(page2ShortP3).toEqual([]);
+    expect([...(page2ShortP1 ?? []), ...(page2ShortP2 ?? [])]).toEqual(page2ShortItems);
+
+    // 10g. Early short page (page 1 short) also yields non-overlapping consecutive pages (both clamped and unclamped)
+    const earlyShortPages = [page2ShortItems.slice(0, 6), page2ShortItems.slice(6, 14), page2ShortItems.slice(14, 22), page2ShortItems.slice(22, 26)];
+    const earlyShortFetch = async (page: number) => ({ items: earlyShortPages[page - 1] ?? [], perPage: 8, totalCount: 26, totalPages: 4 });
+    const earlyP1 = await fetchPaginatedPageWithBackoff(earlyShortFetch, { page: 1, perPage: 20, getId: (i) => i.id });
+    const earlyP2 = await fetchPaginatedPageWithBackoff(earlyShortFetch, { page: 2, perPage: 20, getId: (i) => i.id });
+    expect(earlyP1).toEqual(page2ShortItems.slice(0, 20));
+    expect(earlyP2).toEqual(page2ShortItems.slice(20, 26));
+    expect([...(earlyP1 ?? []), ...(earlyP2 ?? [])]).toEqual(page2ShortItems);
+
+    const unclampedP2 = await fetchPaginatedPageWithBackoff(
+      async (page) => ({ items: unclampedShortPages[page - 1] ?? [], perPage: 20, totalCount: 22, totalPages: 2 }),
+      { page: 2, perPage: 20, getId: (i) => i.id },
+    );
+    expect(unclampedP2).toEqual(allItems.slice(20, 22));
+    expect([...(unclampedShortRes ?? []), ...(unclampedP2 ?? [])]).toEqual(allItems);
+
+    // 10h. Consecutive pages with omitted per_page across short non-final pages also have zero overlap
+    const omittedShortP2 = await fetchPaginatedPageWithBackoff(
+      async (page) => ({ items: page2ShortPages[page - 1] ?? [], totalCount: 26, totalPages: 4 }),
+      { page: 2, perPage: 20, getId: (i) => i.id },
+    );
+    expect(omittedShortP2).toEqual(page2ShortItems.slice(20, 26));
+    const omittedEarlyFetch = async (page: number) => ({ items: earlyShortPages[page - 1] ?? [], totalCount: 26, totalPages: 4 });
+    const omittedEarlyP1 = await fetchPaginatedPageWithBackoff(omittedEarlyFetch, { page: 1, perPage: 20, getId: (i) => i.id });
+    const omittedEarlyP2 = await fetchPaginatedPageWithBackoff(omittedEarlyFetch, { page: 2, perPage: 20, getId: (i) => i.id });
+    expect(omittedEarlyP1).toEqual(page2ShortItems.slice(0, 20));
+    expect(omittedEarlyP2).toEqual(page2ShortItems.slice(20, 26));
+    expect([...(omittedEarlyP1 ?? []), ...(omittedEarlyP2 ?? [])]).toEqual(page2ShortItems);
+
+    // 10i. Short page 1 followed by full pages ([8, 20, 20], total_pages: 3, total_count: 48):
+    // Consistent logical slicing (1-20, 21-40, 41-48, []) whether result_info is present on all pages, page 1 only, pages 2-3 only, or omitted
+    const fortyEightItems = Array.from({ length: 48 }, (_, i) => ({ id: `f48-${i + 1}` }));
+    const shortFirstFullNext = [fortyEightItems.slice(0, 8), fortyEightItems.slice(8, 28), fortyEightItems.slice(28, 48)];
+    const shortFirstCalls: Array<{ page: number; perPage: number }> = [];
+    const shortFirstFetch = async (page: number, perPage: number) => {
+      shortFirstCalls.push({ page, perPage });
+      return { items: shortFirstFullNext[page - 1] ?? [], perPage: 20, totalPages: 3, totalCount: 48 };
+    };
+    const f48P1 = await fetchPaginatedPageWithBackoff(shortFirstFetch, { page: 1, perPage: 20, getId: (i) => i.id });
+    expect(f48P1).toEqual(fortyEightItems.slice(0, 20));
+    expect(shortFirstCalls).toEqual([{ page: 1, perPage: 20 }, { page: 2, perPage: 20 }]);
+    shortFirstCalls.length = 0;
+    const f48P2 = await fetchPaginatedPageWithBackoff(shortFirstFetch, { page: 2, perPage: 20, getId: (i) => i.id });
+    expect(f48P2).toEqual(fortyEightItems.slice(20, 40));
+    expect(shortFirstCalls).toEqual([{ page: 2, perPage: 20 }, { page: 1, perPage: 20 }, { page: 3, perPage: 20 }]);
+    shortFirstCalls.length = 0;
+    const f48P3 = await fetchPaginatedPageWithBackoff(shortFirstFetch, { page: 3, perPage: 20, getId: (i) => i.id });
+    expect(f48P3).toEqual(fortyEightItems.slice(40, 48));
+    expect(shortFirstCalls).toEqual([{ page: 3, perPage: 20 }, { page: 1, perPage: 20 }, { page: 2, perPage: 20 }]);
+    expect([...(f48P1 ?? []), ...(f48P2 ?? []), ...(f48P3 ?? [])]).toEqual(fortyEightItems);
+    shortFirstCalls.length = 0;
+    const f48P4 = await fetchPaginatedPageWithBackoff(shortFirstFetch, { page: 4, perPage: 20, getId: (i) => i.id });
+    expect(f48P4).toEqual([]);
+    expect(shortFirstCalls).toEqual([{ page: 4, perPage: 20 }]);
+
+    // Mixed metadata: page 1 includes result_info (per_page: 20) while pages 2-3 omit result_info -> zero skipped items (Round 40)
+    const mixedP1MetaFetch = async (page: number) =>
+      page === 1
+        ? { items: shortFirstFullNext[0]!, perPage: 20, totalPages: 3, totalCount: 48 }
+        : { items: shortFirstFullNext[page - 1] ?? [] };
+    const mp1 = await fetchPaginatedPageWithBackoff(mixedP1MetaFetch, { page: 1, perPage: 20, getId: (i) => i.id });
+    const mp2 = await fetchPaginatedPageWithBackoff(mixedP1MetaFetch, { page: 2, perPage: 20, getId: (i) => i.id });
+    const mp3 = await fetchPaginatedPageWithBackoff(mixedP1MetaFetch, { page: 3, perPage: 20, getId: (i) => i.id });
+    const mp4 = await fetchPaginatedPageWithBackoff(mixedP1MetaFetch, { page: 4, perPage: 20, getId: (i) => i.id });
+    expect(mp1).toEqual(fortyEightItems.slice(0, 20));
+    expect(mp2).toEqual(fortyEightItems.slice(20, 40));
+    expect(mp3).toEqual(fortyEightItems.slice(40, 48));
+    expect(mp4).toEqual([]);
+    expect([...(mp1 ?? []), ...(mp2 ?? []), ...(mp3 ?? [])]).toEqual(fortyEightItems);
+
+    // Mixed metadata mirror: page 1 omits result_info while pages 2-3 include result_info -> zero duplicates/skips
+    const mixedP2MetaFetch = async (page: number) =>
+      page === 1
+        ? { items: shortFirstFullNext[0]! }
+        : { items: shortFirstFullNext[page - 1] ?? [], perPage: 20, totalPages: 3, totalCount: 48 };
+    const m2p1 = await fetchPaginatedPageWithBackoff(mixedP2MetaFetch, { page: 1, perPage: 20, getId: (i) => i.id });
+    const m2p2 = await fetchPaginatedPageWithBackoff(mixedP2MetaFetch, { page: 2, perPage: 20, getId: (i) => i.id });
+    const m2p3 = await fetchPaginatedPageWithBackoff(mixedP2MetaFetch, { page: 3, perPage: 20, getId: (i) => i.id });
+    expect([...(m2p1 ?? []), ...(m2p2 ?? []), ...(m2p3 ?? [])]).toEqual(fortyEightItems);
+
+    // Proven final page (page === totalPages && targetStart + n === totalCount && n <= perPage) takes 1-call direct fast-path
+    const exactFinalCalls: number[] = [];
+    const exactFinal = await fetchPaginatedPageWithBackoff(
+      async (page) => { exactFinalCalls.push(page); return { items: fortyEightItems.slice(40, 48), perPage: 20, totalPages: 3, totalCount: 48 }; },
+      { page: 3, perPage: 20, getId: (i) => i.id },
+    );
+    expect(exactFinal).toEqual(fortyEightItems.slice(40, 48));
+    expect(exactFinalCalls).toEqual([3]);
+
+    // When upstream omits per_page on [8, 20, 20], every page walks sequentially from page 1 (1-20, 21-40, 41-48, []) with zero overlap/skip
+    const omittedShortFirstFetch = async (page: number) => ({
+      items: shortFirstFullNext[page - 1] ?? [],
+      totalPages: 3,
+      totalCount: 48,
+    });
+    const of48P1 = await fetchPaginatedPageWithBackoff(omittedShortFirstFetch, { page: 1, perPage: 20, getId: (i) => i.id });
+    const of48P2 = await fetchPaginatedPageWithBackoff(omittedShortFirstFetch, { page: 2, perPage: 20, getId: (i) => i.id });
+    const of48P3 = await fetchPaginatedPageWithBackoff(omittedShortFirstFetch, { page: 3, perPage: 20, getId: (i) => i.id });
+    const of48P4 = await fetchPaginatedPageWithBackoff(omittedShortFirstFetch, { page: 4, perPage: 20, getId: (i) => i.id });
+    expect(of48P1).toEqual(fortyEightItems.slice(0, 20));
+    expect(of48P2).toEqual(fortyEightItems.slice(20, 40));
+    expect(of48P3).toEqual(fortyEightItems.slice(40, 48));
+    expect(of48P4).toEqual([]);
+    expect([...(of48P1 ?? []), ...(of48P2 ?? []), ...(of48P3 ?? [])]).toEqual(fortyEightItems);
+
+    // When upstream ignores per_page=20 and uses per_page=50 (35 items on page 1, empty page 2), requesting page 2 falls back to page 1 and slices 20..35
+    const oversizedIgnoredItems = Array.from({ length: 35 }, (_, i) => ({ id: `ov50-${i + 1}` }));
+    const oversizedIgnoredCalls: number[] = [];
+    const oversizedIgnoredP2 = await fetchPaginatedPageWithBackoff(
+      async (page) => {
+        oversizedIgnoredCalls.push(page);
+        return { items: page === 1 ? oversizedIgnoredItems : [], perPage: 50, totalPages: 1, totalCount: 35 };
+      },
+      { page: 2, perPage: 20, getId: (i) => i.id },
+    );
+    expect(oversizedIgnoredP2).toEqual(oversizedIgnoredItems.slice(20, 35));
+    expect(oversizedIgnoredCalls).toEqual([2, 1]);
+
+    // 10j. Clamped short non-final page omitting result_info persists earlier totalPages/totalCount bounds (Round 29)
+    const twentyItems = Array.from({ length: 20 }, (_, i) => ({ id: `r29-${i + 1}` }));
+    const r29Pages = [twentyItems.slice(0, 8), twentyItems.slice(8, 12), twentyItems.slice(12, 20)];
+    const r29Res = await fetchPaginatedPageWithBackoff(
+      async (page) =>
+        page === 2
+          ? { items: r29Pages[1]! }
+          : { items: r29Pages[page - 1] ?? [], perPage: 8, totalPages: 3, totalCount: 20 },
+      { page: 1, perPage: 20, getId: (i) => i.id },
+    );
+    expect(r29Res).toEqual(twentyItems);
+
+    // Contradictory empty page 2 omitting result_info after page 1 announced totalPages: 3 fails closed
+    await expect(
+      fetchPaginatedPageWithBackoff(
+        async (page) => (page === 1 ? { items: twentyItems.slice(0, 8), perPage: 8, totalPages: 3 } : { items: [] }),
+        { page: 1, perPage: 20, getId: (i) => i.id },
+      ),
+    ).resolves.toBeNull();
+
+    // Final page omitting totalCount after earlier totalCount: 25 is still checked for truncation
+    await expect(
+      fetchPaginatedPageWithBackoff(
+        async (page) =>
+          page === 1
+            ? { items: twentyItems.slice(0, 8), perPage: 8, totalPages: 2, totalCount: 25 }
+            : { items: twentyItems.slice(8, 15), perPage: 8, totalPages: 2 },
+        { page: 1, perPage: 20, getId: (i) => i.id },
+      ),
+    ).resolves.toBeNull();
+
+    // body_too_large restart resets knownTotalPages/knownTotalCount so halved perPage walk completes cleanly
+    const twentyFourItems = Array.from({ length: 24 }, (_, i) => ({ id: `r29-btl-${i + 1}` }));
+    const btlRes = await fetchPaginatedPageWithBackoff(
+      async (page, perPage) => {
+        if (perPage === 20) {
+          if (page === 1) return { items: twentyFourItems.slice(0, 8), perPage: 8, totalPages: 3, totalCount: 24 };
+          throw tooLargeErr;
+        }
+        const start = (page - 1) * perPage;
+        const slice = twentyFourItems.slice(start, start + perPage);
+        return page === 2 ? { items: slice } : { items: slice, perPage, totalPages: 3, totalCount: 24 };
+      },
+      { page: 1, perPage: 20, getId: (i) => i.id },
+    );
+    expect(btlRes).toEqual(twentyFourItems.slice(0, 20));
+
+    // Short first page without result_info continues onto subsequent pages until an empty page rather than truncating early
+    const shortNoInfoPages = [allItems.slice(0, 5), allItems.slice(5, 9), []];
+    const shortNoInfoCalls: Array<{ page: number; perPage: number }> = [];
+    const shortNoInfoRes = await fetchPaginatedPageWithBackoff(
+      async (page, perPage) => {
+        shortNoInfoCalls.push({ page, perPage });
+        return { items: shortNoInfoPages[page - 1] ?? [] };
+      },
+      { page: 1, perPage: 20, getId: (i) => i.id },
+    );
+    expect(shortNoInfoRes).toEqual(allItems.slice(0, 9));
+    expect(shortNoInfoCalls).toEqual([
+      { page: 1, perPage: 20 },
+      { page: 2, perPage: 20 },
+      { page: 3, perPage: 20 },
+    ]);
+
+    // Logical page 2 across short pages without result_info collects remaining items without stopping on short page 1
+    const shortNoInfoP2Pages = [allItems.slice(0, 4), allItems.slice(4, 9), allItems.slice(9, 12), []];
+    const shortNoInfoP2 = await fetchPaginatedPageWithBackoff(
+      async (page) => ({ items: shortNoInfoP2Pages[page - 1] ?? [] }),
+      { page: 2, perPage: 8, getId: (i) => i.id },
+    );
+    expect(shortNoInfoP2).toEqual(allItems.slice(8, 12));
+
+    // Repeated short page without result_info fails closed via duplicate/no-progress check
+    await expect(
+      fetchPaginatedPageWithBackoff(
+        async () => ({ items: allItems.slice(0, 5) }),
+        { page: 1, perPage: 20, getId: (i) => i.id },
+      ),
+    ).resolves.toBeNull();
+
+    // 11. Direct provider-page reads avoid O(page) scans when pagination metadata confirms requested size & completeness
+    // 11a. Deep page 40 of 40 (perPage: 20, totalCount: 800, totalPages: 40) completes in 1 call
+    const deep40Calls: Array<{ page: number; perPage: number }> = [];
+    const deep40 = await fetchPaginatedPageWithBackoff(
+      async (page, perPage) => {
+        deep40Calls.push({ page, perPage });
+        const start = (page - 1) * perPage;
+        return { items: Array.from({ length: 20 }, (_, i) => ({ id: `d40-${start + i + 1}` })), perPage, totalCount: 800, totalPages: 40 };
+      },
+      { page: 40, perPage: 20, getId: (i) => i.id },
+    );
+    expect(deep40?.length).toBe(20);
+    expect(deep40?.[0]?.id).toBe("d40-781");
+    expect(deep40Calls).toEqual([{ page: 40, perPage: 20 }]);
+
+    // 11b. Deep page 257 of 300 1-item pages completes in 1 call without hitting the 256-request stitching budget
+    const deep257Calls: Array<{ page: number; perPage: number }> = [];
+    const deep257 = await fetchPaginatedPageWithBackoff(
+      async (page, perPage) => {
+        deep257Calls.push({ page, perPage });
+        return { items: [{ id: `d300-${page}` }], perPage: 1, totalCount: 300, totalPages: 300 };
+      },
+      { page: 257, perPage: 1, getId: (i) => i.id },
+    );
+    expect(deep257).toEqual([{ id: "d300-257" }]);
+    expect(deep257Calls).toEqual([{ page: 257, perPage: 1 }]);
+
+    // 11c. Past-end empty page returns [] in 1 call; contradictory empty page returns null in 1 call
+    const pastEndCalls: number[] = [];
+    await expect(
+      fetchPaginatedPageWithBackoff<{ id: string }>(
+        async (page) => { pastEndCalls.push(page); return { items: [], perPage: 20, totalCount: 800, totalPages: 40 }; },
+        { page: 41, perPage: 20, getId: (i) => i.id },
+      ),
+    ).resolves.toEqual([]);
+    expect(pastEndCalls).toEqual([41]);
+    const contraDirectCalls: number[] = [];
+    await expect(
+      fetchPaginatedPageWithBackoff<{ id: string }>(
+        async (page) => { contraDirectCalls.push(page); return { items: [], perPage: 20, totalCount: 800, totalPages: 40 }; },
+        { page: 2, perPage: 20, getId: (i) => i.id },
+      ),
+    ).resolves.toBeNull();
+    expect(contraDirectCalls).toEqual([2]);
+
+    // 11d. Fallback to stitching on clamped perPage, omitted perPage, truncated non-final page, oversized/mismatched final page, and body_too_large on page > 1
+    const clampedCalls: Array<{ page: number; perPage: number }> = [];
+    const clampedDirect = await fetchPaginatedPageWithBackoff(
+      async (page, perPage) => {
+        clampedCalls.push({ page, perPage });
+        const start = (page - 1) * 5;
+        return { items: allItems.slice(start, start + 5), perPage: 5, totalCount: 22, totalPages: 5 };
+      },
+      { page: 2, perPage: 10, getId: (i) => i.id },
+    );
+    expect(clampedDirect).toEqual(allItems.slice(10, 20));
+    expect(clampedCalls).toEqual([{ page: 2, perPage: 10 }, { page: 1, perPage: 10 }, { page: 3, perPage: 10 }, { page: 4, perPage: 10 }]);
+
+    const omittedCalls: Array<{ page: number; perPage: number }> = [];
+    const omittedDirect = await fetchPaginatedPageWithBackoff(
+      async (page, perPage) => {
+        omittedCalls.push({ page, perPage });
+        const start = (page - 1) * 5;
+        return { items: allItems.slice(start, start + 5), totalCount: 22, totalPages: 5 };
+      },
+      { page: 2, perPage: 10, getId: (i) => i.id },
+    );
+    expect(omittedDirect).toEqual(allItems.slice(10, 20));
+    expect(omittedCalls).toEqual([{ page: 2, perPage: 10 }, { page: 1, perPage: 10 }, { page: 3, perPage: 10 }, { page: 4, perPage: 10 }]);
+
+    const truncNonFinalPages = [allItems.slice(0, 10), allItems.slice(10, 16), allItems.slice(16, 22)];
+    const truncCalls: number[] = [];
+    const truncFetch = async (page: number) => {
+      truncCalls.push(page);
+      return { items: truncNonFinalPages[page - 1] ?? [], perPage: 10, totalCount: 22, totalPages: 3 };
+    };
+    const truncP1 = await fetchPaginatedPageWithBackoff(truncFetch, { page: 1, perPage: 10, getId: (i) => i.id });
+    const truncP2 = await fetchPaginatedPageWithBackoff(truncFetch, { page: 2, perPage: 10, getId: (i) => i.id });
+    const truncP3 = await fetchPaginatedPageWithBackoff(truncFetch, { page: 3, perPage: 10, getId: (i) => i.id });
+    expect(truncP1).toEqual(allItems.slice(0, 10));
+    expect(truncP2).toEqual(allItems.slice(10, 20));
+    expect(truncP3).toEqual(allItems.slice(20, 22));
+    expect([...(truncP1 ?? []), ...(truncP2 ?? []), ...(truncP3 ?? [])]).toEqual(allItems);
+    expect(truncCalls).toEqual([1, 2, 1, 3, 3, 1, 2]);
+
+    const mismatchedFinalPages = [allItems.slice(0, 6), allItems.slice(6, 15)];
+    const mismatchedCalls: number[] = [];
+    const mismatchedFetch = async (page: number) => {
+      mismatchedCalls.push(page);
+      return { items: mismatchedFinalPages[page - 1] ?? [], perPage: 10, totalCount: 15, totalPages: 2 };
+    };
+    const mismatchedP1 = await fetchPaginatedPageWithBackoff(mismatchedFetch, { page: 1, perPage: 10, getId: (i) => i.id });
+    const mismatchedP2 = await fetchPaginatedPageWithBackoff(mismatchedFetch, { page: 2, perPage: 10, getId: (i) => i.id });
+    expect(mismatchedP1).toEqual(allItems.slice(0, 10));
+    expect(mismatchedP2).toEqual(allItems.slice(10, 15));
+    expect([...(mismatchedP1 ?? []), ...(mismatchedP2 ?? [])]).toEqual(allItems.slice(0, 15));
+    expect(mismatchedCalls).toEqual([1, 2, 2, 1]);
+
+    const btlDirectCalls: Array<{ page: number; perPage: number }> = [];
+    const btlDirect = await fetchPaginatedPageWithBackoff(
+      async (page, perPage) => {
+        btlDirectCalls.push({ page, perPage });
+        if (perPage > 5) throw tooLarge();
+        const start = (page - 1) * perPage;
+        return { items: allItems.slice(start, start + perPage), perPage, totalCount: 22, totalPages: Math.ceil(22 / perPage) };
+      },
+      { page: 2, perPage: 10, getId: (i) => i.id },
+    );
+    expect(btlDirect).toEqual(allItems.slice(10, 20));
+    expect(btlDirectCalls).toEqual([
+      { page: 2, perPage: 10 },
+      { page: 1, perPage: 5 },
+      { page: 2, perPage: 5 },
+      { page: 3, perPage: 5 },
+      { page: 4, perPage: 5 },
+    ]);
   });
 });

@@ -13,6 +13,11 @@ import {
   parseResourceUrlFromSpec,
   validateUrlParam,
 } from "@gadgets/gatekeeper-kit/resource-lifecycle";
+import {
+  grantedCloudflarePatternsWithPrivateGrants,
+  requiredOAuthScopesForResources,
+  WORKER_ADMIN_GRANT,
+} from "../src/resources.js";
 
 describe("lifecycle URL engine", () => {
   it("builds and parses resource URLs with normalization", () => {
@@ -153,11 +158,20 @@ describe("incremental OAuth scope tiers", () => {
       ...workerSlice.lifecycle.baselineOAuthScopes,
       ...(workerSlice.lifecycle.incrementalGrant?.scopes ?? []),
     ];
+    expect(workerSlice.lifecycle.baselineOAuthScopes).toEqual([
+      "workers-scripts.metadata_read",
+      "workers-scripts.content_read",
+    ]);
     const fullStatus = evaluateIncrementalGrantStatus(workerSlice.lifecycle, fullScopes);
     expect(fullStatus.hasBaseline).toBe(true);
     expect(fullStatus.hasIncrementalGrant).toBe(true);
     expect(fullStatus.missingIncrementalScopes).toEqual([]);
-
+    expect(computeGrantedResourcePatterns(CF_SLICES, ["workers-scripts.admin"])).not.toContain(
+      "https://dash.cloudflare.com/workers-and-pages/admin",
+    );
+    expect(
+      computeGrantedResourcePatterns(CF_SLICES, ["workers-scripts.edit", "workers-scripts.admin"]),
+    ).toContain("https://dash.cloudflare.com/workers-and-pages/admin");
     const patterns = computeGrantedResourcePatterns(CF_SLICES, fullScopes);
     expect(patterns).toContain("https://dash.cloudflare.com/workers-and-pages/admin");
     expect(
@@ -166,7 +180,17 @@ describe("incremental OAuth scope tiers", () => {
         ["https://dash.cloudflare.com/workers-and-pages/admin"],
         { includePrivateGrants: true },
       ),
-    ).toContain("workers-scripts.admin");
+    ).toEqual(["workers-scripts.edit", "workers-scripts.admin"]);
+    // Worker-specific Admin grant in resources.ts accepts Metadata Read + Editor + Admin without Content Read
+    const adminNoContentScopes = [
+      "workers-scripts.metadata_read",
+      "workers-scripts.edit",
+      "workers-scripts.admin",
+    ];
+    expect(grantedCloudflarePatternsWithPrivateGrants(adminNoContentScopes)).toContain(
+      WORKER_ADMIN_GRANT,
+    );
+    expect(requiredOAuthScopesForResources([WORKER_ADMIN_GRANT])).toEqual(adminNoContentScopes);
   });
 });
 

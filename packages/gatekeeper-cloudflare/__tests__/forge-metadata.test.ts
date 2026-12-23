@@ -127,7 +127,7 @@ describe("forge metadata compiler & runtime safety policy", () => {
     expect(FORGE_PROVENANCE.totalHiddenMethods).toBeGreaterThan(0);
     expect(FORGE_PROVENANCE.compiledSlices).toBe(3);
     expect(FORGE_PROVENANCE.overlaidOperations).toBe(22);
-    expect(FORGE_PROVENANCE.compiledActions).toBe(10);
+    expect(FORGE_PROVENANCE.compiledActions).toBe(16);
 
     const expectedSlices = ["account-observability", "worker-observability", "worker-script"];
     expect(Object.keys(CF_SLICES).toSorted()).toEqual(expectedSlices.toSorted());
@@ -223,20 +223,43 @@ describe("forge metadata compiler & runtime safety policy", () => {
         forgeConfirm: false,
         dynamicEvaluator: "worker-version-upload",
       },
+      "worker.resource.version.create_config": {
+        autoApprovable: false,
+        delivery: "continue-with-simulation",
+        forgeConfirm: false,
+        dynamicEvaluator: "worker-version-upload",
+      },
+      "worker.resource.version.deploy": {
+        autoApprovable: false,
+        delivery: "await-decision",
+        forgeConfirm: false,
+        dynamicEvaluator: "worker-version-upload",
+      },
       "worker.version.upload": {
         autoApprovable: true,
         delivery: "continue-with-simulation",
         forgeConfirm: false,
         dynamicEvaluator: "worker-version-upload",
       },
-      "worker.deployment.deploy": {
+      "worker.version.upload_config": {
         autoApprovable: false,
         delivery: "continue-with-simulation",
+        forgeConfirm: false,
+        dynamicEvaluator: "worker-version-upload",
+      },
+      "worker.deployment.deploy": {
+        autoApprovable: false,
+        delivery: "await-decision",
+        forgeConfirm: false,
+      },
+      "worker.deployment.rollback": {
+        autoApprovable: false,
+        delivery: "await-decision",
         forgeConfirm: false,
       },
       "worker.subdomain.update": {
         autoApprovable: false,
-        delivery: "continue-with-simulation",
+        delivery: "await-decision",
         forgeConfirm: false,
       },
       "worker.secret.put": {
@@ -253,11 +276,25 @@ describe("forge metadata compiler & runtime safety policy", () => {
         autoApprovable: false,
         delivery: "await-decision",
         forgeConfirm: true,
+        dynamicEvaluator: "worker-script-delete",
+      },
+      "worker.script.force_delete": {
+        autoApprovable: false,
+        delivery: "await-decision",
+        forgeConfirm: true,
+        dynamicEvaluator: "worker-script-delete",
       },
       "worker.resource.delete": {
         autoApprovable: false,
         delivery: "await-decision",
         forgeConfirm: true,
+        dynamicEvaluator: "worker-script-delete",
+      },
+      "worker.resource.force_delete": {
+        autoApprovable: false,
+        delivery: "await-decision",
+        forgeConfirm: true,
+        dynamicEvaluator: "worker-script-delete",
       },
     };
 
@@ -3638,4 +3675,271 @@ describe("forge metadata compiler & runtime safety policy", () => {
       expect(compileWithForge(doc as never, withOmit as never, { openApiUrl: "synthetic" }).operations["GET /accounts/{account_id}/demo/secret-read"]?.responseProjection?.omitFields).toEqual(["result.secret"]);
     }
   });
+
+  it("evaluates worker-version-upload and worker-script-delete dynamic policies with fail-closed resolvedAccess and fullReplaceProjection", () => {
+    const uploadOp = cfPolicyResolver.getCompiledOperation(
+      "POST /accounts/{account_id}/workers/scripts/{script_name}/versions",
+    );
+    expect(uploadOp).toBeDefined();
+    expect(uploadOp!.stateMapping?.fullReplaceProjection).toBeDefined();
+    expect(uploadOp!.stateMapping?.fullReplaceProjection?.fieldRules.compatibility_flags?.isSetArray).toBe(true);
+
+    // Code-only upload with known live runtime stays auto-approvable
+    const codeOnly = cfPolicyResolver.evaluateCompiledOperationPolicy(uploadOp!, {
+      keep_bindings: true,
+      bindings_inherit: "strict",
+      keep_assets: true,
+      liveBindingsKnown: true,
+      hasLiveBindings: false,
+      removedInheritedBindingCount: 0,
+      liveAssetsKnown: true,
+      hasLiveAssets: false,
+      liveRuntimeKnown: true,
+      runtimeChangedKeys: [],
+      runtimeClearedKeys: [],
+      previewsEnabledKnown: true,
+      previewsEnabled: false,
+      displacesDeployableVersion: false,
+      displacesRetentionVersion: false,
+    });
+    expect(codeOnly.autoApprovable).toBe(true);
+    expect(codeOnly.delivery).toBe("continue-with-simulation");
+    expect(codeOnly.actionKind?.tag).toBe("worker.version.upload");
+
+    // Unknown liveRuntimeKnown fails closed to manual approval
+    const unknownRuntime = cfPolicyResolver.evaluateCompiledOperationPolicy(uploadOp!, {
+      keep_bindings: true,
+      bindings_inherit: "strict",
+      keep_assets: true,
+      liveBindingsKnown: true,
+      removedInheritedBindingCount: 0,
+      liveAssetsKnown: true,
+      liveRuntimeKnown: false,
+      previewsEnabledKnown: true,
+      previewsEnabled: false,
+    });
+    expect(unknownRuntime.autoApprovable).toBe(false);
+    expect(unknownRuntime.actionKind?.tag).toBe("worker.version.upload_config");
+    expect(unknownRuntime.escalationReason).toMatch(/cannot verify live runtime settings/);
+
+    // Cleared runtime settings, unmodeled dropped keys, and unreadable write fields escalate
+    const clearedSettings = cfPolicyResolver.evaluateCompiledOperationPolicy(uploadOp!, {
+      keep_bindings: true,
+      bindings_inherit: "strict",
+      keep_assets: true,
+      liveBindingsKnown: true,
+      removedInheritedBindingCount: 0,
+      liveAssetsKnown: true,
+      liveRuntimeKnown: true,
+      runtimeChangedKeys: ["limits"],
+      runtimeClearedKeys: ["limits"],
+      unmodeledDroppedKeys: ["assets"],
+      previewsEnabledKnown: true,
+      previewsEnabled: false,
+    });
+    expect(clearedSettings.autoApprovable).toBe(false);
+    expect(clearedSettings.escalationReason).toMatch(/clears limits/);
+    expect(clearedSettings.escalationReason).toMatch(/non-round-trippable live Worker settings/);
+
+    // First-version uploads require manual approval even with no config changes and previews disabled
+    const createVersionOp = cfPolicyResolver.getCompiledOperation(
+      "POST /accounts/{account_id}/workers/workers/{worker_id}/versions",
+    );
+    expect(createVersionOp).toBeDefined();
+    const firstCreateVersion = cfPolicyResolver.evaluateCompiledOperationPolicy(createVersionOp!, {
+      isZeroVersion: true,
+      keep_bindings: true,
+      liveBindingsKnown: true,
+      removedInheritedBindingCount: 0,
+      liveAssetsKnown: true,
+      liveRuntimeKnown: true,
+      runtimeChangedKeys: [],
+      runtimeClearedKeys: [],
+      previewsEnabledKnown: true,
+      previewsEnabled: false,
+    });
+    expect(firstCreateVersion.autoApprovable).toBe(false);
+    expect(firstCreateVersion.delivery).toBe("continue-with-simulation");
+    expect(firstCreateVersion.actionKind?.tag).toBe("worker.resource.version.create_config");
+    expect(firstCreateVersion.escalationReason).toMatch(/initial version for a 0-version Worker/);
+    expect(uploadOp!.stateMapping?.provisionalId?.prefix).toBe("prov:ver:");
+    expect(createVersionOp!.stateMapping?.provisionalId?.prefix).toBe("prov:ver:");
+
+    const firstMultipartUpload = cfPolicyResolver.evaluateCompiledOperationPolicy(uploadOp!, {
+      isZeroVersion: true,
+      keep_bindings: true,
+      liveBindingsKnown: true,
+      removedInheritedBindingCount: 0,
+      liveAssetsKnown: true,
+      liveRuntimeKnown: true,
+      runtimeChangedKeys: [],
+      runtimeClearedKeys: [],
+      previewsEnabledKnown: true,
+      previewsEnabled: false,
+    });
+    expect(firstMultipartUpload.autoApprovable).toBe(false);
+    expect(firstMultipartUpload.delivery).toBe("continue-with-simulation");
+    expect(firstMultipartUpload.actionKind?.tag).toBe("worker.version.upload_config");
+    expect(firstMultipartUpload.escalationReason).toMatch(/initial version for a 0-version Worker/);
+
+    // Immediate deploy on modern createWorkerVersion escalates to await-decision with worker.resource.version.deploy
+    const immediateDeploy = cfPolicyResolver.evaluateCompiledOperationPolicy(createVersionOp!, {
+      keep_bindings: true,
+      bindings_inherit: "strict",
+      keep_assets: true,
+      liveBindingsKnown: true,
+      removedInheritedBindingCount: 0,
+      liveAssetsKnown: true,
+      liveRuntimeKnown: true,
+      runtimeChangedKeys: [],
+      runtimeClearedKeys: [],
+      previewsEnabledKnown: true,
+      previewsEnabled: false,
+      deploy: true,
+    });
+    expect(immediateDeploy.autoApprovable).toBe(false);
+    expect(immediateDeploy.delivery).toBe("await-decision");
+    expect(immediateDeploy.actionKind?.tag).toBe("worker.resource.version.deploy");
+
+    // Pass 55 Finding 1: `_headers` / `_redirects` modules escalate uploadVersion to worker.version.upload_config
+    const baseUploadPayload = {
+      isZeroVersion: false,
+      keep_bindings: true,
+      bindings_inherit: "strict",
+      liveBindingsKnown: true,
+
+      removedInheritedBindingCount: 0,
+      liveAssetsKnown: true,
+      hasLiveAssets: false,
+      liveRuntimeKnown: true,
+      runtimeChangedKeys: [],
+      runtimeClearedKeys: [],
+      previewsEnabledKnown: true,
+      previewsEnabled: false,
+      displacesDeployableVersion: false,
+      displacesRetentionVersion: false,
+    };
+    const codeOnlyP55 = cfPolicyResolver.evaluateCompiledOperationPolicy(uploadOp!, { ...baseUploadPayload, modules: [{ name: "index.js" }] });
+    expect(codeOnlyP55.autoApprovable).toBe(true);
+    expect(codeOnlyP55.actionKind?.tag).toBe("worker.version.upload");
+
+    for (const [modName, expectedToken] of [["_headers", "_headers"], ["_redirects", "_redirects"]] as const) {
+      const cfgUpload = cfPolicyResolver.evaluateCompiledOperationPolicy(uploadOp!, { ...baseUploadPayload, modules: [{ name: "index.js", contentType: "application/javascript+module" }, { name: modName, contentType: "text/plain" }] });
+      expect(cfgUpload.autoApprovable).toBe(false);
+      expect(cfgUpload.actionKind?.tag).toBe("worker.version.upload_config");
+      expect(cfgUpload.escalationReason).toContain(expectedToken);
+    }
+    for (const mod of [{ name: "assets/_headers", contentType: "text/plain" }, { name: "assets/_redirects", contentType: "text/plain" }, { name: "_headers", contentType: "application/octet-stream" }]) {
+      const nonRuleUpload = cfPolicyResolver.evaluateCompiledOperationPolicy(uploadOp!, { ...baseUploadPayload, modules: [{ name: "index.js", contentType: "application/javascript+module" }, mod] });
+      expect(nonRuleUpload.autoApprovable).toBe(true);
+      expect(nonRuleUpload.actionKind?.tag).toBe("worker.version.upload");
+    }
+
+    // Pass 88 Finding 1: static-asset Workers require manual approval on code-only upload because keep_assets does not preserve _headers/_redirects modules
+    const assetsWorkerUpload = cfPolicyResolver.evaluateCompiledOperationPolicy(uploadOp!, {
+      ...baseUploadPayload,
+      keep_assets: true,
+      hasLiveAssets: true,
+      modules: [{ name: "index.js" }],
+    });
+    expect(assetsWorkerUpload.autoApprovable).toBe(false);
+    expect(assetsWorkerUpload.actionKind?.tag).toBe("worker.version.upload_config");
+    expect(assetsWorkerUpload.escalationReason).toMatch(/_headers\/_redirects/i);
+    const { hasLiveAssets: _omitHasLiveAssets, ...unknownAssetsFlagPayload } = baseUploadPayload;
+    const unknownAssetsFlagUpload = cfPolicyResolver.evaluateCompiledOperationPolicy(uploadOp!, {
+      ...unknownAssetsFlagPayload,
+      keep_assets: true,
+      modules: [{ name: "index.js" }],
+    });
+    expect(unknownAssetsFlagUpload.autoApprovable).toBe(false);
+    expect(unknownAssetsFlagUpload.actionKind?.tag).toBe("worker.version.upload_config");
+
+    // Pass 57 Finding 1: displacing the oldest deployable version out of the 100-version rollback window escalates to manual approval
+    const displacedUpload = cfPolicyResolver.evaluateCompiledOperationPolicy(uploadOp!, { ...baseUploadPayload, displacesDeployableVersion: true });
+    expect(displacedUpload.autoApprovable).toBe(false);
+    expect(displacedUpload.actionKind?.tag).toBe("worker.version.upload_config");
+    expect(displacedUpload.policyHints.effect).toBe("destructive");
+    expect(displacedUpload.escalationReason).toMatch(/100-version rollback window/);
+    const { displacesDeployableVersion: _omitDisplaces, ...unknownDisplacesPayload } = baseUploadPayload;
+    const unknownDisplacesUpload = cfPolicyResolver.evaluateCompiledOperationPolicy(uploadOp!, unknownDisplacesPayload);
+    expect(unknownDisplacesUpload.autoApprovable).toBe(false);
+    expect(unknownDisplacesUpload.actionKind?.tag).toBe("worker.version.upload_config");
+    expect(unknownDisplacesUpload.policyHints.effect).toBe("destructive");
+    expect(unknownDisplacesUpload.escalationReason).toMatch(/cannot verify whether upload ages out/);
+    // Retention-only displacement (non-deployable 100th version) and unknown retention both escalate to manual approval
+    const retentionOnlyUpload = cfPolicyResolver.evaluateCompiledOperationPolicy(uploadOp!, { ...baseUploadPayload, displacesRetentionVersion: true });
+    expect(retentionOnlyUpload.autoApprovable).toBe(false);
+    expect(retentionOnlyUpload.actionKind?.tag).toBe("worker.version.upload_config");
+    expect(retentionOnlyUpload.policyHints.effect).toBe("destructive");
+    expect(retentionOnlyUpload.escalationReason).toMatch(/100-version retention window/);
+    const { displacesRetentionVersion: _omitRetention, ...unknownRetentionPayload } = baseUploadPayload;
+    const unknownRetentionUpload = cfPolicyResolver.evaluateCompiledOperationPolicy(uploadOp!, unknownRetentionPayload);
+    expect(unknownRetentionUpload.autoApprovable).toBe(false);
+    expect(unknownRetentionUpload.actionKind?.tag).toBe("worker.version.upload_config");
+    expect(unknownRetentionUpload.policyHints.effect).toBe("destructive");
+    expect(unknownRetentionUpload.escalationReason).toMatch(/cannot verify whether upload ages out a version in the 100-version retention window/);
+
+    // Enabling cache_options discloses account-level cloudflare.app zone provisioning in escalationReason
+    const cacheZoneUpload = cfPolicyResolver.evaluateCompiledOperationPolicy(uploadOp!, {
+      ...baseUploadPayload,
+      settings: { cache_options: { enabled: true } },
+      runtimeChangedKeys: ["cache_options"],
+    });
+    expect(cacheZoneUpload.autoApprovable).toBe(false);
+    expect(cacheZoneUpload.actionKind?.tag).toBe("worker.version.upload_config");
+    expect(cacheZoneUpload.delivery).toBe("await-decision");
+    expect(cacheZoneUpload.policyHints.blastRadius).toBe("account");
+    expect(cacheZoneUpload.escalationReason).toMatch(/cloudflare\.app zone/);
+
+    // worker-script-delete escalates force: true to worker.script.force_delete with account blastRadius
+    const deleteOp = cfPolicyResolver.getCompiledOperation(
+      "DELETE /accounts/{account_id}/workers/scripts/{script_name}",
+    );
+    expect(deleteOp).toBeDefined();
+    const normalDelete = cfPolicyResolver.evaluateCompiledOperationPolicy(deleteOp!, { force: false });
+    expect(normalDelete.actionKind?.tag).toBe("worker.script.delete");
+    expect(normalDelete.delivery).toBe("await-decision");
+    const forceDelete = cfPolicyResolver.evaluateCompiledOperationPolicy(deleteOp!, { force: true });
+    expect(forceDelete.actionKind?.tag).toBe("worker.script.force_delete");
+    expect(forceDelete.policyHints.blastRadius).toBe("account");
+    expect(forceDelete.delivery).toBe("await-decision");
+
+    // Both upload operations compile primary fullReplace against modern version GET and fallback against legacy /settings; package_dependencies is in managedFields (writable in both upload OpenAPI schemas)
+    for (const op of [uploadOp!, createVersionOp!]) {
+      expect(op.stateMapping?.fullReplace?.readOperation).toBe(
+        "GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}",
+      );
+      expect(op.stateMapping?.fullReplaceProjection?.managedFields).toContain("package_dependencies");
+      expect(op.stateMapping?.fullReplaceProjection?.droppedReadFields).toBeUndefined();
+      expect(op.stateMapping?.fullReplaceProjection?.autoCarryFields).toEqual([
+        "cache_options",
+        "compatibility_date",
+        "compatibility_flags",
+        "limits",
+        "placement",
+        "usage_model",
+      ]);
+      expect(op.stateMapping?.fallbackFullReplace).toHaveLength(1);
+      expect(op.stateMapping?.fallbackFullReplace?.[0]?.readOperation).toBe(
+        "GET /accounts/{account_id}/workers/scripts/{script_name}/settings",
+      );
+      expect(op.stateMapping?.fallbackFullReplaceProjections).toHaveLength(1);
+      expect(op.stateMapping?.fallbackFullReplaceProjections?.[0]?.autoCarryFields).toEqual([
+        "cache_options",
+        "compatibility_date",
+        "compatibility_flags",
+        "limits",
+        "placement",
+        "usage_model",
+      ]);
+      expect(op.stateMapping?.fallbackFullReplaceProjections?.[0]?.ignoredReadFields).toEqual([
+        "exports_reconciliation",
+        "logpush",
+        "observability",
+        "tags",
+        "tail_consumers",
+      ]);
+    }
+  });
 });
+

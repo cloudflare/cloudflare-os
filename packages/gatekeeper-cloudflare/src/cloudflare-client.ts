@@ -15,36 +15,11 @@
  * 4. Enforces `redirect: "manual"` and a per-request timeout via `AbortSignal.timeout`.
  * 5. Performs a single token-refresh retry on HTTP 401 when given a token-provider callback.
  */
-import {
-  createOpenAPIClient,
-  scopeTo as kitScopeTo,
-  type Client,
-  type OperationOf,
-} from "@gadgets/gatekeeper-kit/http";
+import { createOpenAPIClient, scopeTo as kitScopeTo, type Client, type OperationOf } from "@gadgets/gatekeeper-kit/http";
 import type { SliceMetadataSpec } from "@gadgets/gatekeeper-kit/policy";
-import {
-  allowsEmptyResponseBody,
-  applyResponseProjection,
-  resolveOperationTimeoutMs,
-  validateCompiledResponseResult,
-} from "@gadgets/gatekeeper-kit/policy-l1";
-import {
-  readBytesCapped,
-  readTextCapped,
-  ResponseTooLargeError,
-} from "@gadgets/gatekeeper-kit/response-body";
-import {
-  CLOUDFLARE_BASE_PATH_PREFIX_RE,
-  CLOUDFLARE_PERMISSION_REFUSAL_CODES,
-  CLOUDFLARE_ROUTE_MATCHERS,
-  CLOUDFLARE_ROUTING_FAILURE_CODES,
-  CloudflareUpstreamError,
-  classifyCloudflareUpstreamError,
-  isCloudflareChallengeHeader,
-  isStructuredCloudflareErrorEnvelope,
-  matchCloudflareOperationRoute,
-  sanitizeCloudflareApiPathForError,
-} from "./metadata/remediation.js";
+import { allowsEmptyResponseBody, applyResponseProjection, resolveOperationTimeoutMs, validateCompiledResponseResult } from "@gadgets/gatekeeper-kit/policy-l1";
+import { readBytesCapped, readTextCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
+import { CLOUDFLARE_BASE_PATH_PREFIX_RE, CLOUDFLARE_PERMISSION_REFUSAL_CODES, CLOUDFLARE_ROUTE_MATCHERS, CLOUDFLARE_ROUTING_FAILURE_CODES, CloudflareUpstreamError, classifyCloudflareUpstreamError, isCloudflareChallengeHeader, isStructuredCloudflareErrorEnvelope, matchCloudflareOperationRoute, sanitizeCloudflareApiPathForError } from "./metadata/remediation.js";
 import { CF_OPERATIONS } from "./metadata/generated/cf-catalog.js";
 import { obsContext } from "./observability";
 import type { Api } from "./openapi/index.d.ts";
@@ -53,17 +28,17 @@ import { VENDOR_ID } from "./vendor";
 export type CloudflareApiClient = Client<Api>;
 export const CF_API_BASE = "https://api.cloudflare.com/client/v4";
 export const CF_API_TIMEOUT_MS = 30_000;
-const DOWNLOAD_SCRIPT_MAX_BYTES =
-  CF_OPERATIONS["GET /accounts/{account_id}/workers/scripts/{script_name}"].blobTransport
-    ?.maxBytes ?? 2 * 1024 * 1024;
-/**
- * Response byte budget for `GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}?include=modules`.
- * Base64 inflates decoded module bytes by 4/3, plus JSON envelope and metadata overhead, so a
- * decoded bundle up to `DOWNLOAD_SCRIPT_MAX_BYTES` (2 MiB) fits through `readTextCapped` before
- * `parseVersionModulesContent` enforces the exact decoded byte limit.
- */
-export const MAX_VERSION_MODULES_RESPONSE_BYTES =
-  Math.ceil((DOWNLOAD_SCRIPT_MAX_BYTES * 4) / 3) + 512 * 1024;
+const DOWNLOAD_SCRIPT_MAX_BYTES = CF_OPERATIONS["GET /accounts/{account_id}/workers/scripts/{script_name}"].blobTransport?.maxBytes ?? 2 * 1024 * 1024;
+/** Compacted response byte budget for `GET .../versions/{version_id}?include=modules` (2 MiB inline modules base64-encoded + JSON envelope overhead). */
+export const MAX_VERSION_MODULES_RESPONSE_BYTES = Math.ceil((DOWNLOAD_SCRIPT_MAX_BYTES * 4) / 3) + 512 * 1024;
+const UPLOAD_VERSION_MAX_BYTES = CF_OPERATIONS["POST /accounts/{account_id}/workers/scripts/{script_name}/versions"].blobTransport?.maxBytes ?? 24 * 1024 * 1024;
+/** Hard wire byte cap for streaming `GET .../versions/{version_id}?include=modules` while compacting oversized base64 modules (24 MiB upload cap base64-encoded + JSON overhead). */
+export const MAX_VERSION_MODULES_WIRE_BYTES = Math.ceil((UPLOAD_VERSION_MAX_BYTES * 4) / 3) + 512 * 1024;
+
+export interface CompactBase64Options {
+  readonly maxWireBytes: number; readonly maxInlineBytes: number; readonly omittedPrefix: string;
+  readonly shouldCompact?: (meta: { readonly name?: string | undefined; readonly contentType?: string | undefined }) => boolean;
+}
 
 export { CLOUDFLARE_ROUTING_FAILURE_CODES, isStructuredCloudflareErrorEnvelope };
 export type { Api, OperationOf };
@@ -568,78 +543,173 @@ async function readCloudflareResponseBodyCappedInternal<T>(
   }
 }
 
+/** Streams a JSON response up to `opts.maxWireBytes`, replacing oversized, non-UTF-8, or `shouldCompact`-matched `"content_base64"` values on the fly with `${opts.omittedPrefix}<decodedBytes|binary:<decodedBytes>|invalid>` so peak buffered memory stays within `maxOutputBytes`. */
+async function readJsonTextCompactingBase64(response: Response, maxOutputBytes: number, opts: CompactBase64Options): Promise<string> {
+  const cl = Number(response.headers.get("content-length"));
+  if (Number.isFinite(cl) && cl > opts.maxWireBytes) { await response.body?.cancel().catch(() => undefined); throw new ResponseTooLargeError(`Response exceeded ${opts.maxWireBytes} bytes.`); }
+  const enc = new TextEncoder(), utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }), outChunks: Uint8Array[] = [], stack: number[] = [];
+  let mod: { name?: string; contentType?: string; b64Start?: number; b64End?: number; b64Bytes?: number; b64Dec?: number; b64Marker?: Uint8Array } | null = null;
+  let outBytes = 0, inlineBytes = 0, wireBytes = 0, state = 0, esc = false, expectKey = 0, expectVal = 0, strKind = 0, strTooLong = false;
+  let strBytes: number[] = [], valChunks: Uint8Array[] = [], valBytes = 0, spilled = false, b64N = 0, b64P = 0, b64Bad = false, b64Acc = 0, utf8Bad = false, uNeed = 0, uMin = 0x80, uMax = 0xbf, uRem = 0, uVal = 0;
+  const feedUtf8 = (b: number): void => {
+    if (utf8Bad) return;
+    if (uNeed === 0) {
+      if (b <= 0x7f) return;
+      if (b >= 0xc2 && b <= 0xdf) { uNeed = 1; uMin = 0x80; uMax = 0xbf; }
+      else if (b >= 0xe0 && b <= 0xef) { uNeed = 2; uMin = b === 0xe0 ? 0xa0 : 0x80; uMax = b === 0xed ? 0x9f : 0xbf; }
+      else if (b >= 0xf0 && b <= 0xf4) { uNeed = 3; uMin = b === 0xf0 ? 0x90 : 0x80; uMax = b === 0xf4 ? 0x8f : 0xbf; }
+      else utf8Bad = true;
+    } else if (b < uMin || b > uMax) utf8Bad = true;
+    else { uNeed--; uMin = 0x80; uMax = 0xbf; }
+  };
+  const feedB64 = (cp: number): void => {
+    if ((cp >= 0x41 && cp <= 0x5a) || (cp >= 0x61 && cp <= 0x7a) || (cp >= 0x30 && cp <= 0x39) || cp === 0x2b || cp === 0x2f) {
+      if (b64P > 0) b64Bad = true;
+      else { b64Acc = ((b64Acc << 6) | (cp >= 0x61 ? cp - 71 : cp >= 0x41 ? cp - 65 : cp >= 0x30 ? cp + 4 : cp === 0x2b ? 62 : 63)) & 0xfff; const m = ++b64N & 3; if (m !== 1) feedUtf8((b64Acc >> (m === 2 ? 4 : m === 3 ? 2 : 0)) & 0xff); }
+    } else if (cp === 0x3d) b64P++; else if (cp !== 0x20 && cp !== 0x09 && cp !== 0x0a && cp !== 0x0d && cp !== 0x0c) b64Bad = true;
+  };
+  const pushOut = (u: Uint8Array): void => { if (u.byteLength === 0) return; outBytes += u.byteLength; if (outBytes > maxOutputBytes) throw new ResponseTooLargeError(`Response exceeded ${maxOutputBytes} bytes`); outChunks.push(u); };
+  const processChunk = (chunk: Uint8Array): void => {
+    wireBytes += chunk.byteLength;
+    if (wireBytes > opts.maxWireBytes) throw new ResponseTooLargeError(`Response exceeded ${opts.maxWireBytes} bytes.`);
+    let segStart = 0;
+    for (let i = 0; i < chunk.byteLength; i++) {
+      const b = chunk[i] ?? 0;
+      if (state === 0) {
+        if (b === 0x7b) {
+          const kind = stack.length === 0 ? 1 : expectVal === 4 ? 2 : stack[stack.length - 1] === 3 ? 4 : 0;
+          stack.push(kind); if (kind === 4) mod = {}; expectKey = 0; expectVal = 0;
+        } else if (b === 0x7d) {
+          if (stack.pop() === 4 && mod) {
+            if (mod.b64Marker && opts.shouldCompact?.({ name: mod.name, contentType: mod.contentType })) {
+              inlineBytes -= mod.b64Dec ?? 0;
+              if (mod.b64Start !== undefined && mod.b64End !== undefined && mod.b64Marker.byteLength < (mod.b64Bytes ?? 0)) {
+                outChunks.splice(mod.b64Start, mod.b64End - mod.b64Start, mod.b64Marker);
+                outBytes += mod.b64Marker.byteLength - (mod.b64Bytes ?? 0);
+              }
+            }
+            mod = null;
+          }
+          expectKey = 0; expectVal = 0;
+        } else if (b === 0x5b) { stack.push(expectVal === 5 ? 3 : 0); expectKey = 0; expectVal = 0; }
+        else if (b === 0x5d) { if (stack.pop() === 4) mod = null; expectKey = 0; expectVal = 0; }
+        else if (b === 0x22) {
+          if (expectVal === 1) {
+            pushOut(chunk.slice(segStart, i + 1));
+            segStart = i + 1; state = 2; esc = false; expectVal = 0; expectKey = 0; valChunks = []; valBytes = 0; b64N = 0; b64P = 0; b64Bad = false; b64Acc = 0; utf8Bad = false; uNeed = 0; uRem = 0; uVal = 0;
+            spilled = Boolean(mod?.contentType && opts.shouldCompact?.({ contentType: mod.contentType }));
+          } else {
+            const top = stack[stack.length - 1];
+            strKind = expectVal === 2 || expectVal === 3 ? expectVal : 0;
+            strBytes = strKind !== 0 || top === 1 || top === 2 || top === 4 ? [0x22] : [];
+            strTooLong = strBytes.length === 0; state = 1; esc = false; expectKey = 0; expectVal = 0;
+          }
+        } else if (b === 0x3a) { expectVal = expectKey; expectKey = 0; }
+        else if (b !== 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) { expectKey = 0; expectVal = 0; }
+      } else if (state === 1) {
+        if (!strTooLong) { if (strBytes.length < (strKind !== 0 ? 512 : 128)) strBytes.push(b); else strTooLong = true; }
+        if (esc) { esc = false; }
+        else if (b === 0x5c) { esc = true; }
+        else if (b === 0x22) {
+          state = 0; let decoded: string | undefined;
+          if (!strTooLong) { try { const v = JSON.parse(utf8.decode(new Uint8Array(strBytes))); if (typeof v === "string") decoded = v; } catch { /* malformed JSON rejected by outer parse */ } }
+          if (strKind !== 0) { if (mod && decoded !== undefined) { if (strKind === 2) mod.name = decoded; else mod.contentType = decoded; } strKind = 0; expectKey = 0; }
+          else { const top = stack[stack.length - 1]; expectKey = decoded === undefined ? 0 : top === 1 ? (decoded === "result" ? 4 : 0) : top === 2 ? (decoded === "modules" ? 5 : 0) : top === 4 ? (decoded === "content_base64" ? 1 : decoded === "name" ? 2 : decoded === "content_type" ? 3 : 0) : 0; }
+          strBytes = [];
+        }
+      } else {
+        if (uRem > 0) {
+          const d = b >= 0x30 && b <= 0x39 ? b - 0x30 : b >= 0x41 && b <= 0x46 ? b - 55 : b >= 0x61 && b <= 0x66 ? b - 87 : -1;
+          if (d >= 0) { uVal = (uVal << 4) | d; if (--uRem === 0) feedB64(uVal); } else { b64Bad = true; uRem = 0; i--; continue; }
+        } else if (esc) { esc = false; if (b === 0x75) { uRem = 4; uVal = 0; } else if (b === 0x2f) feedB64(0x2f); else if (b !== 0x6e && b !== 0x72 && b !== 0x74 && b !== 0x66) b64Bad = true; }
+        else if (b === 0x5c) { esc = true; }
+        else if (b === 0x22) {
+          const valid = !b64Bad && (b64P === 0 ? b64N % 4 !== 1 : b64P <= 2 && (b64N + b64P) % 4 === 0);
+          const decBytes = valid ? Math.floor((b64N * 3) / 4) : 0;
+          const nonUtf8 = valid && (utf8Bad || uNeed > 0);
+          const marker = enc.encode(`${opts.omittedPrefix}${!valid ? "invalid" : nonUtf8 ? `binary:${decBytes}` : decBytes}"`);
+          if (spilled || nonUtf8 || (valid && inlineBytes + decBytes > opts.maxInlineBytes) || outBytes + valBytes + (i + 1 - segStart) > maxOutputBytes) { pushOut(marker); }
+          else {
+            const b64Start = outChunks.length, prevOut = outBytes;
+            for (const vc of valChunks) pushOut(vc);
+            pushOut(chunk.slice(segStart, i + 1));
+            inlineBytes += decBytes;
+            if (mod && opts.shouldCompact) { mod.b64Start = b64Start; mod.b64End = outChunks.length; mod.b64Bytes = outBytes - prevOut; mod.b64Dec = decBytes; mod.b64Marker = marker; }
+          }
+          segStart = i + 1; state = 0; valChunks = []; valBytes = 0; spilled = false;
+          continue;
+        } else { if (b < 0x20) b64Bad = true; else feedB64(b); }
+        if (!spilled && (utf8Bad || inlineBytes + Math.floor((b64N * 3) / 4) > opts.maxInlineBytes || outBytes + valBytes + (i - segStart + 1) > maxOutputBytes)) {
+          spilled = true; valChunks = []; valBytes = 0;
+        }
+      }
+    }
+    if (segStart < chunk.byteLength) {
+      if (state !== 2) pushOut(chunk.slice(segStart));
+      else if (!spilled) {
+        const tail = chunk.slice(segStart);
+        valBytes += tail.byteLength;
+        if (outBytes + valBytes > maxOutputBytes) { spilled = true; valChunks = []; valBytes = 0; }
+        else valChunks.push(tail);
+      }
+    }
+  };
+  if (!response.body) { processChunk(new Uint8Array(await response.arrayBuffer())); }
+  else {
+    const reader = response.body.getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) processChunk(value);
+      }
+    } catch (err) { await reader.cancel().catch(() => undefined); throw err; }
+    finally { reader.releaseLock(); }
+  }
+  if (state === 2 && !spilled) for (const vc of valChunks) pushOut(vc);
+  const merged = new Uint8Array(outBytes);
+  let off = 0;
+  for (const c of outChunks) { merged.set(c, off); off += c.byteLength; }
+  return utf8.decode(merged);
+}
+
 async function readCloudflareResponseTextCappedInternal(params: {
-  readonly response: Response;
-  readonly method: string;
-  readonly safePath: string;
-  readonly maxBytes?: number;
-  readonly fatalUtf8?: boolean;
-  readonly logMessage: string;
-  readonly logger?: CloudflareWarnLogger;
+  readonly response: Response; readonly method: string; readonly safePath: string;
+  readonly maxBytes?: number; readonly compactBase64?: CompactBase64Options; readonly fatalUtf8?: boolean;
+  readonly logMessage: string; readonly logger?: CloudflareWarnLogger;
 }): Promise<string> {
   return readCloudflareResponseBodyCappedInternal(params, async () => {
-    if (params.fatalUtf8) {
-      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(
-        await readBytesCapped(params.response, params.maxBytes),
-      );
-    }
+    if (params.compactBase64) return readJsonTextCompactingBase64(params.response, params.maxBytes ?? MAX_VERSION_MODULES_RESPONSE_BYTES, params.compactBase64);
+    if (params.fatalUtf8) return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(await readBytesCapped(params.response, params.maxBytes));
     return await readTextCapped(params.response, params.maxBytes);
   });
 }
 
 export async function readCloudflareResponseTextCapped(params: {
-  readonly response: Response;
-  readonly method: string;
-  readonly safePath: string;
-  readonly maxBytes?: number;
-  readonly fatalUtf8?: boolean;
-  readonly logMessage?: string;
-  readonly logger?: CloudflareWarnLogger;
+  readonly response: Response; readonly method: string; readonly safePath: string;
+  readonly maxBytes?: number; readonly fatalUtf8?: boolean; readonly logMessage?: string; readonly logger?: CloudflareWarnLogger;
 }): Promise<string> {
-  return readCloudflareResponseTextCappedInternal({
-    ...params,
-    logMessage: params.logMessage ?? "Cloudflare API response body read failed",
-  });
+  return readCloudflareResponseTextCappedInternal({ ...params, logMessage: params.logMessage ?? "Cloudflare API response body read failed" });
 }
 
 export async function readCloudflareResponseBytesCapped(params: {
-  readonly response: Response;
-  readonly method: string;
-  readonly safePath: string;
-  readonly maxBytes?: number;
-  readonly logMessage?: string;
-  readonly logger?: CloudflareWarnLogger;
+  readonly response: Response; readonly method: string; readonly safePath: string;
+  readonly maxBytes?: number; readonly logMessage?: string; readonly logger?: CloudflareWarnLogger;
 }): Promise<Uint8Array> {
-  return readCloudflareResponseBodyCappedInternal(
-    {
-      ...params,
-      logMessage: params.logMessage ?? "Cloudflare API response body read failed",
-    },
-    () => readBytesCapped(params.response, params.maxBytes),
-  );
+  return readCloudflareResponseBodyCappedInternal({ ...params, logMessage: params.logMessage ?? "Cloudflare API response body read failed" }, () => readBytesCapped(params.response, params.maxBytes));
 }
 
 export async function readCloudflareErrorBodyJson(params: {
-  readonly response: Response;
-  readonly method: string;
-  readonly safePath: string;
-  readonly maxBytes?: number;
-  readonly logger?: CloudflareWarnLogger;
+  readonly response: Response; readonly method: string; readonly safePath: string;
+  readonly maxBytes?: number; readonly logger?: CloudflareWarnLogger;
 }): Promise<unknown> {
   const text = await readCloudflareResponseTextCappedInternal({
-    response: params.response,
-    method: params.method,
-    safePath: params.safePath,
+    response: params.response, method: params.method, safePath: params.safePath,
     ...(params.maxBytes !== undefined ? { maxBytes: params.maxBytes } : {}),
-    logMessage: "Cloudflare API error response body read failed",
-    ...(params.logger ? { logger: params.logger } : {}),
+    logMessage: "Cloudflare API error response body read failed", ...(params.logger ? { logger: params.logger } : {}),
   });
   if (!text) return undefined;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
+  try { return JSON.parse(text); } catch { return undefined; }
 }
 
 const CLIENT_METHODS = ["get", "post", "put", "delete", "patch"] as const;
@@ -809,6 +879,7 @@ export type CloudflareClientMode = "read" | "write";
 export interface CloudflareClientOptions {
   readonly baseUrl?: string;
   readonly maxResponseBytes?: number;
+  readonly compactBase64?: CompactBase64Options;
   readonly timeoutMs?: number;
   /**
    * Enforces read-only (`GET`) vs mutating access at runtime.
@@ -848,6 +919,7 @@ export function createCloudflareClient(
 ): CloudflareApiClient {
   const baseUrl = options?.baseUrl ?? CF_API_BASE;
   const maxResponseBytes = options?.maxResponseBytes;
+  const compactBase64 = options?.compactBase64;
   const explicitTimeoutMs = options?.timeoutMs;
   const mode: CloudflareClientMode = options?.mode ?? "read";
   const suppressNotFoundWarn = options?.suppressNotFoundWarn === true;
@@ -1026,13 +1098,10 @@ export function createCloudflareClient(
         }
 
         const text = await readCloudflareResponseTextCappedInternal({
-          response,
-          method,
-          safePath,
+          response, method, safePath,
           ...(maxResponseBytes !== undefined ? { maxBytes: maxResponseBytes } : {}),
-          fatalUtf8: true,
-          logMessage: "Cloudflare API response body read failed",
-          logger,
+          ...(compactBase64 ? { compactBase64 } : {}),
+          fatalUtf8: true, logMessage: "Cloudflare API response body read failed", logger,
         });
         const validated = validateCloudflareJsonEnvelope({
           resp: response,

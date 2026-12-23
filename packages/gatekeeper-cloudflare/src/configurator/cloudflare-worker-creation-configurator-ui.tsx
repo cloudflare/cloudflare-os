@@ -27,49 +27,23 @@ export default {
     try {
       const url = new URL(resourceUrl);
       if (url.origin !== "https://dash.cloudflare.com") return {};
-      const segments = url.pathname.split("/").filter(Boolean);
-      if (segments.length === 2 && segments[1] === "workers-and-pages") {
-        const param_accountId = decodeURIComponent(segments[0]!);
-        if (!/^[a-f0-9]{32}$/i.test(param_accountId)) return {};
-        return { accountId: param_accountId.toLowerCase(), suggestedAccountId: param_accountId.toLowerCase() };
-      }
-      if (segments.length === 2 && segments[1] === "workers-and-pages") {
-        const param_accountId = decodeURIComponent(segments[0]!);
-        if (!/^[a-f0-9]{32}$/i.test(param_accountId)) return {};
-        return { accountId: param_accountId.toLowerCase(), suggestedAccountId: param_accountId.toLowerCase() };
-      }
-      if (segments.length === 1) {
-        const param_accountId = decodeURIComponent(segments[0]!);
-        if (!/^[a-f0-9]{32}$/i.test(param_accountId)) return {};
-        return { accountId: param_accountId.toLowerCase(), suggestedAccountId: param_accountId.toLowerCase() };
-      }
-      if (segments.length === 3 && segments[1] === "workers-and-pages" && segments[2] === "observability") {
-        const param_accountId = decodeURIComponent(segments[0]!);
-        if (!/^[a-f0-9]{32}$/i.test(param_accountId)) return {};
-        return { accountId: param_accountId.toLowerCase(), suggestedAccountId: param_accountId.toLowerCase() };
-      }
-      if (segments.length === 5 && segments[1] === "workers" && segments[2] === "services" && segments[3] === "view") {
-        const param_accountId = decodeURIComponent(segments[0]!);
-        if (!/^[a-f0-9]{32}$/i.test(param_accountId)) return {};
-        const param_scriptName = decodeURIComponent(segments[4]!);
-        if (!/^[a-z0-9_][a-z0-9_-]{0,254}$/i.test(param_scriptName)) return {};
-        return { accountId: param_accountId.toLowerCase(), suggestedAccountId: param_accountId.toLowerCase() };
-      }
-      if (segments.length === 7 && segments[1] === "workers" && segments[2] === "services" && segments[3] === "view" && segments[5] === "production" && segments[6] === "observability") {
-        const param_accountId = decodeURIComponent(segments[0]!);
-        if (!/^[a-f0-9]{32}$/i.test(param_accountId)) return {};
-        const param_scriptName = decodeURIComponent(segments[4]!);
-        if (!/^[a-z0-9_][a-z0-9_-]{0,254}$/i.test(param_scriptName)) return {};
-        return { accountId: param_accountId.toLowerCase(), suggestedAccountId: param_accountId.toLowerCase() };
-      }
-      return {};
+      const segs = url.pathname.split("/").filter(Boolean);
+      const acct = segs[0] ? decodeURIComponent(segs[0]) : "";
+      if (!/^[a-f0-9]{32}$/i.test(acct)) return {};
+      const valid = segs.length === 1
+        || (segs.length === 2 && segs[1] === "workers-and-pages")
+        || (segs.length === 3 && segs[1] === "workers-and-pages" && segs[2] === "observability")
+        || ((segs.length === 5 || (segs.length === 7 && segs[5] === "production" && segs[6] === "observability"))
+          && segs[1] === "workers" && segs[2] === "services" && segs[3] === "view" && /^[a-z0-9_][a-z0-9_-]{0,254}$/i.test(decodeURIComponent(segs[4] ?? "")));
+      if (!valid) return {};
+      return { accountId: acct.toLowerCase(), suggestedAccountId: acct.toLowerCase() };
     } catch {
       return {};
     }
   },
 
   resourceUrl({ values }) {
-    return `https://dash.cloudflare.com/${encodeURIComponent(values.accountId!)}/workers-and-pages`;
+    return `https://dash.cloudflare.com/${encodeURIComponent(values.accountId ?? "")}/workers-and-pages`;
   },
 
   render({ values, setValues, ensureResources, ui }) {

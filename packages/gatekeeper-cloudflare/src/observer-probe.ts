@@ -4,37 +4,27 @@
  */
 
 import { GLOBAL_SUBRESOURCE_ID, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
-import {
-  createCloudflareClient,
-  MAX_VERSION_MODULES_RESPONSE_BYTES,
-  type AccessTokenOptions,
-} from "./cloudflare-client.js";
+import { createCloudflareClient, MAX_VERSION_MODULES_RESPONSE_BYTES, type AccessTokenOptions } from "./cloudflare-client.js";
 import { CloudflareUpstreamError } from "./metadata/remediation.js";
 import { WORKER_READ_ONLY_SLICE } from "./resources.js";
 import { obsContext } from "./observability.js";
-import { cfApiFetchRawBytes, parseVersionModulesContent, parseWorkerScriptContent } from "./platform-api.js";
+import { cfApiFetchRawBytes, createVersionModulesCompactOptions, parseVersionModulesContent, parseWorkerScriptContent } from "./platform-api.js";
 import { VENDOR_ID } from "./vendor.js";
 
 const logger = obsContext.createLogger({ component: "gatekeeper.cloudflare.observer_probe", vendorId: VENDOR_ID });
 const CANONICAL_ACCOUNT_ID_PATTERN = /^[a-f0-9]{32}$/;
 const PROBE_VERSION_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const WORKER_VERSION_PATH = "/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}";
-
-const WORKER_CONTENT_READ_OAUTH_SCOPES: ReadonlySet<string> = new Set([
-  "workers-scripts.content_read",
-  "workers-scripts.read",
-  "workers-scripts.write",
-  "workers-scripts.edit",
-  "workers-scripts.admin",
-]);
+const WORKER_CONTENT_READ_OAUTH_SCOPES: ReadonlySet<string> = new Set(["workers-scripts.content_read", "workers-scripts.read", "workers-scripts.write", "workers-scripts.edit", "workers-scripts.admin"]);
 
 export type ParsedCloudflareProbeTarget =
   | { readonly kind: "account"; readonly accountId: string }
   | { readonly kind: "worker"; readonly accountId: string; readonly workerId: string }
-  | { readonly kind: "worker-version"; readonly accountId: string; readonly workerId: string }
-  | { readonly kind: "worker-content"; readonly accountId: string; readonly workerId: string }
-  | { readonly kind: "worker-legacy-version"; readonly accountId: string; readonly workerId: string; readonly versionId: string }
-  | { readonly kind: "worker-legacy-version-content"; readonly accountId: string; readonly workerId: string; readonly versionId: string }
+  | { readonly kind: "worker-version"; readonly accountId: string; readonly workerId: string; readonly versionId?: string }
+  | { readonly kind: "worker-versions"; readonly accountId: string; readonly workerId: string }
+  | { readonly kind: "worker-content"; readonly accountId: string; readonly workerId: string; readonly versionId?: string }
+  | { readonly kind: "worker-legacy-version"; readonly accountId: string; readonly workerId: string; readonly versionId: string; readonly exact?: true }
+  | { readonly kind: "worker-legacy-version-content"; readonly accountId: string; readonly workerId: string; readonly versionId: string; readonly exact?: true }
   | { readonly kind: "worker-legacy-content"; readonly accountId: string; readonly workerId: string };
 
 const nonEmpty = (v: unknown): string | undefined => (typeof v === "string" && v.length > 0 ? v : undefined);
@@ -46,15 +36,12 @@ const nonEmpty = (v: unknown): string | undefined => (typeof v === "string" && v
  * undecodable module bundles.
  */
 function verifyVersionModulesReadable(
-  scriptName: string,
-  versionId: string,
-  result: { readonly main_module?: unknown; readonly modules?: unknown },
+  scriptName: string, versionId: string, result: { readonly main_module?: unknown; readonly modules?: unknown }, omittedPrefix?: string,
 ): boolean {
   if (result.modules === undefined) return false;
   parseVersionModulesContent({
-    scriptName, versionId,
-    ...(typeof result.main_module === "string" ? { mainModule: result.main_module } : {}),
-    modules: result.modules as readonly unknown[],
+    scriptName, versionId, ...(typeof result.main_module === "string" ? { mainModule: result.main_module } : {}),
+    modules: result.modules as readonly unknown[], ...(omittedPrefix ? { omittedPrefix } : {}),
   });
   return true;
 }
@@ -79,18 +66,14 @@ export function parseCloudflareProbeTarget(subresourceId: string): ParsedCloudfl
   if (!second) return { kind: "account", accountId: first.id };
   if (!second.id) return null;
   if (third) {
-    if (third.name !== "legacy-version" || !PROBE_VERSION_UUID_RE.test(third.id)) return null;
-    const kind = second.name === "worker" ? "worker-legacy-version" : second.name === "worker-content" ? "worker-legacy-version-content" : null;
-    return kind ? { kind, accountId: first.id, workerId: second.id, versionId: third.id.toLowerCase() } : null;
+    if ((third.name !== "version" && third.name !== "legacy-version" && third.name !== "legacy-version-exact") || !PROBE_VERSION_UUID_RE.test(third.id)) return null;
+    if (third.name === "version") return second.name === "worker" || second.name === "worker-content" ? { kind: second.name === "worker" ? "worker-version" : "worker-content", accountId: first.id, workerId: second.id, versionId: third.id.toLowerCase() } : null;
+    return second.name === "worker" || second.name === "worker-content" ? { kind: second.name === "worker" ? "worker-legacy-version" : "worker-legacy-version-content", accountId: first.id, workerId: second.id, versionId: third.id.toLowerCase(), ...(third.name === "legacy-version-exact" ? { exact: true as const } : {}) } : null;
   }
   switch (second.name) {
-    case "worker":
-    case "worker-version":
-    case "worker-content":
-    case "worker-legacy-content":
+    case "worker": case "worker-version": case "worker-versions": case "worker-content": case "worker-legacy-content":
       return { kind: second.name, accountId: first.id, workerId: second.id };
-    default:
-      return null;
+    default: return null;
   }
 }
 
@@ -119,6 +102,7 @@ function probeRouteForTarget(target: ParsedCloudflareProbeTarget): string {
   switch (target.kind) {
     case "account": return "/accounts/{account_id}";
     case "worker": return "/accounts/{account_id}/workers/workers/{worker_id}";
+    case "worker-versions": return "/accounts/{account_id}/workers/workers/{worker_id}/versions";
     case "worker-legacy-version":
     case "worker-legacy-version-content":
       return "/accounts/{account_id}/workers/scripts/{script_name}/versions/{version_id}";
@@ -164,10 +148,9 @@ export async function probeCloudflareSubresourceAccess(
     hasWorkerContentReadOAuthScope(typeof options?.getGrantedScopes === "function" ? options.getGrantedScopes() : options?.grantedScopes);
   const probeRoute = probeRouteForTarget(target);
   const sliceScope = target.kind !== "account" ? { slice: WORKER_READ_ONLY_SLICE, boundValues: { account_id: target.accountId } } : undefined;
+  const isExplicitNotFound = (err: unknown): boolean => err instanceof CloudflareUpstreamError && !err.classification.observerIndeterminate && err.classification.kind === "resource_not_found" && err.explicitEnvelopeFailure;
 
-  const runProbeWithToken = async (
-    attemptTokenOrGetter: string | ((options?: AccessTokenOptions) => Promise<string>),
-  ): Promise<boolean> => {
+  const runProbeWithToken = async (attemptTokenOrGetter: string | ((options?: AccessTokenOptions) => Promise<string>)): Promise<boolean> => {
     const client = createCloudflareClient(attemptTokenOrGetter, sliceScope, { suppressNotFoundWarn: true });
     if (target.kind === "account") {
       const resp = await client.get("/accounts/{account_id}", { path: { account_id: target.accountId } });
@@ -178,22 +161,25 @@ export async function probeCloudflareSubresourceAccess(
     }
 
     const fetchPinnedWorker = async (): Promise<{ id: string; name?: string }> => {
-      const resp = await client.get("/accounts/{account_id}/workers/workers/{worker_id}", {
-        path: { account_id: target.accountId, worker_id: target.workerId },
-      });
+      const resp = await client.get("/accounts/{account_id}/workers/workers/{worker_id}", { path: { account_id: target.accountId, worker_id: target.workerId } });
       assertSameGrant();
       const id = nonEmpty(resp.data.result?.id);
       if (!id) throw new Error("Indeterminate Cloudflare worker probe response: missing worker id");
       return { id, name: nonEmpty(resp.data.result?.name) };
     };
 
-    const worker = await fetchPinnedWorker();
-    if (worker.id !== target.workerId) return false;
-    if (target.kind === "worker") return true;
+      const worker = await fetchPinnedWorker();
+      if (worker.id !== target.workerId) return false;
+      if (target.kind === "worker") return true;
+      if (target.kind === "worker-versions") {
+        const listResp = await client.get("/accounts/{account_id}/workers/workers/{worker_id}/versions", { path: { account_id: target.accountId, worker_id: target.workerId }, query: { page: 1, per_page: 1 } });
+        assertSameGrant();
+        if (!Array.isArray(listResp.data.result)) throw new Error(`Indeterminate Cloudflare ${target.kind} probe response: expected versions array`);
+        return true;
+      }
     if (requiresContentScope && !hasRequiredContentScope()) return false;
-    const verClient = requiresContentScope
-      ? createCloudflareClient(attemptTokenOrGetter, sliceScope, { suppressNotFoundWarn: true, maxResponseBytes: MAX_VERSION_MODULES_RESPONSE_BYTES })
-      : client;
+    const compactBase64 = requiresContentScope ? createVersionModulesCompactOptions() : undefined;
+    const verClient = requiresContentScope ? createCloudflareClient(attemptTokenOrGetter, sliceScope, { suppressNotFoundWarn: true, maxResponseBytes: MAX_VERSION_MODULES_RESPONSE_BYTES, ...(compactBase64 ? { compactBase64 } : {}) }) : client;
 
     if (target.kind === "worker-legacy-version" || target.kind === "worker-legacy-version-content" || target.kind === "worker-legacy-content") {
       if (!worker.name) throw new Error(`Indeterminate Cloudflare ${target.kind} probe response: missing Worker name`);
@@ -201,46 +187,34 @@ export async function probeCloudflareSubresourceAccess(
       if (target.kind !== "worker-legacy-content") {
         const probeLegacyVersion = async (versionId: string): Promise<"ok" | "not_found" | "denied"> => {
           try {
-            const resp = await verClient.get("/accounts/{account_id}/workers/scripts/{script_name}/versions/{version_id}", {
-              path: { account_id: target.accountId, script_name: scriptName, version_id: versionId },
-            });
+            const resp = await verClient.get("/accounts/{account_id}/workers/scripts/{script_name}/versions/{version_id}", { path: { account_id: target.accountId, script_name: scriptName, version_id: versionId } });
             assertSameGrant();
             const result = resp.data.result as { readonly id?: unknown; readonly main_module?: unknown; readonly modules?: unknown } | undefined;
             if (!result || typeof result !== "object") throw new Error(`Indeterminate Cloudflare ${target.kind} probe response: missing result`);
             if (result.id !== undefined && result.id !== null && (typeof result.id !== "string" || result.id.trim().toLowerCase() !== versionId)) return "denied";
-            if (requiresContentScope && (!verifyVersionModulesReadable(scriptName, versionId, result) || !hasRequiredContentScope())) return "denied";
+            if (requiresContentScope && (!verifyVersionModulesReadable(scriptName, versionId, result, compactBase64?.omittedPrefix) || !hasRequiredContentScope())) return "denied";
             return "ok";
           } catch (err) {
             if (err instanceof CloudflareGrantChangedError) throw err;
             assertSameGrant();
-            if (err instanceof CloudflareUpstreamError && !err.classification.observerIndeterminate && err.classification.kind === "resource_not_found" && err.explicitEnvelopeFailure) return "not_found";
+            if (isExplicitNotFound(err)) return "not_found";
             throw err;
           }
         };
         let outcome = await probeLegacyVersion(target.versionId);
-        if (outcome === "not_found") {
-          // Historical version expired: fall back to probing a live version UUID from the version list.
-          const listResp = await client.get("/accounts/{account_id}/workers/scripts/{script_name}/versions", {
-            path: { account_id: target.accountId, script_name: scriptName },
-            query: { page: 1, per_page: 20 },
-          });
+        if (outcome === "not_found" && !target.exact) {
+          const listResp = await client.get("/accounts/{account_id}/workers/scripts/{script_name}/versions", { path: { account_id: target.accountId, script_name: scriptName }, query: { page: 1, per_page: 20 } });
           assertSameGrant();
           const items = listResp.data.result?.items;
           if (!Array.isArray(items)) throw new Error(`Indeterminate Cloudflare ${target.kind} probe response: missing versions list`);
-          const liveVersionId = items
-            .map((item) => (item && typeof item === "object" && typeof item.id === "string" ? item.id.trim().toLowerCase() : ""))
-            .find((id) => PROBE_VERSION_UUID_RE.test(id) && id !== target.versionId);
+          const liveVersionId = items.map((item) => (item && typeof item === "object" && typeof item.id === "string" ? item.id.trim().toLowerCase() : "")).find((id) => PROBE_VERSION_UUID_RE.test(id) && id !== target.versionId);
           if (!liveVersionId) return false;
           outcome = await probeLegacyVersion(liveVersionId);
         }
         if (outcome !== "ok") return false;
       } else {
         const rawGetter = typeof attemptTokenOrGetter === "function" ? attemptTokenOrGetter : () => Promise.resolve(attemptTokenOrGetter);
-        const raw = await cfApiFetchRawBytes(
-          rawGetter, "GET",
-          `/accounts/${encodeURIComponent(target.accountId)}/workers/scripts/${encodeURIComponent(scriptName)}`,
-          { slice: WORKER_READ_ONLY_SLICE, boundValues: { account_id: target.accountId, script_name: scriptName }, allowNotFound: true },
-        );
+          const raw = await cfApiFetchRawBytes(rawGetter, "GET", `/accounts/${encodeURIComponent(target.accountId)}/workers/scripts/${encodeURIComponent(scriptName)}`, { slice: WORKER_READ_ONLY_SLICE, boundValues: { account_id: target.accountId, script_name: scriptName }, allowNotFound: true });
         assertSameGrant();
         if (!raw) return false;
         await parseWorkerScriptContent(scriptName, raw.contentType, raw.bytes, raw.status);
@@ -250,16 +224,34 @@ export async function probeCloudflareSubresourceAccess(
       return after.id === target.workerId && after.name === scriptName;
     }
 
-    const verResp = await verClient.get(WORKER_VERSION_PATH, {
-      path: { account_id: target.accountId, worker_id: target.workerId, version_id: "latest" },
-      ...(requiresContentScope ? { query: { include: "modules" } } : {}),
-    });
+    const probeModernVersion = async (versionId: string, expectedVersionId?: string): Promise<"ok" | "not_found" | "denied"> => {
+      try {
+        const verResp = await verClient.get(WORKER_VERSION_PATH, { path: { account_id: target.accountId, worker_id: target.workerId, version_id: versionId }, ...(requiresContentScope ? { query: { include: "modules" } } : {}) });
+        assertSameGrant();
+        const verResult = verResp.data.result as { readonly id?: unknown; readonly main_module?: unknown; readonly modules?: unknown } | undefined;
+        const verId = nonEmpty(verResult?.id);
+        if (!verResult || !verId) throw new Error(`Indeterminate Cloudflare ${target.kind} probe response: missing version id`);
+        if (expectedVersionId !== undefined && verId.toLowerCase() !== expectedVersionId) return "denied";
+        if (requiresContentScope && !verifyVersionModulesReadable(worker.name ?? target.workerId, verId, verResult, compactBase64?.omittedPrefix)) return "denied";
+        return !requiresContentScope || hasRequiredContentScope() ? "ok" : "denied";
+      } catch (err) {
+        if (err instanceof CloudflareGrantChangedError) throw err;
+        assertSameGrant();
+        if (isExplicitNotFound(err)) return "not_found";
+        throw err;
+      }
+    };
+    if (target.versionId !== undefined) return (await probeModernVersion(target.versionId, target.versionId)) === "ok";
+
+    const latestOutcome = await probeModernVersion("latest");
+    if (latestOutcome !== "not_found" || requiresContentScope) return latestOutcome === "ok";
+    const listResp = await verClient.get("/accounts/{account_id}/workers/workers/{worker_id}/versions", { path: { account_id: target.accountId, worker_id: target.workerId }, query: { page: 1, per_page: 1 } });
     assertSameGrant();
-    const verResult = verResp.data.result as { readonly id?: unknown; readonly main_module?: unknown; readonly modules?: unknown } | undefined;
-    const verId = nonEmpty(verResult?.id);
-    if (!verId) throw new Error(`Indeterminate Cloudflare ${target.kind} probe response: missing version id`);
-    if (requiresContentScope && !verifyVersionModulesReadable(worker.name ?? target.workerId, verId, verResult!)) return false;
-    return !requiresContentScope || hasRequiredContentScope();
+    if (!Array.isArray(listResp.data.result)) throw new Error(`Indeterminate Cloudflare ${target.kind} probe response: expected versions array`);
+    if (listResp.data.result.length === 0) return false;
+    const firstId = nonEmpty((listResp.data.result[0] as { readonly id?: unknown } | undefined)?.id);
+    if (!firstId) throw new Error(`Indeterminate Cloudflare ${target.kind} probe response: missing version id`);
+    return (await probeModernVersion(firstId, firstId.toLowerCase())) === "ok";
   };
 
   const classifyProbeError = (err: unknown): boolean => {

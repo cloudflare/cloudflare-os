@@ -9,7 +9,7 @@ import {
   POLICY_TODO, escalatePolicyHints, policyHintsRequireManualApproval,
   type ActionDeliveryMode, type CompiledActionPolicy, type GatekeeperBlobTransportSpec,
   type GatekeeperExecutionOutcomeSpec, type GatekeeperOperationExtension,
-  type GatekeeperResponseShapeSpec, type MetadataActionKind, type MetadataActionPolicyHints,
+  type GatekeeperResponseShapeSpec, type CompiledStateMapping, type MetadataActionKind, type MetadataActionPolicyHints,
   type PayloadCodecKind, type SliceMetadataSpec,
 } from "../src/policy.ts";
 import { isPlainRecord, lookupOpenApiOperation, normalizeOpenApiMediaType, type RawOpenApiDocument } from "./openapi-prep.ts";
@@ -105,6 +105,7 @@ export interface BaseActionSpec {
   readonly risk: MetadataActionPolicyHints;
   readonly autoApprovable: boolean;
   readonly dataExposure?: MetadataActionPolicyHints["dataExposure"];
+  readonly stateMapping?: CompiledStateMapping;
 }
 
 const FORBIDDEN_ACTION_TAGS = new Set(["__proto__", "constructor", "prototype"]);
@@ -158,6 +159,7 @@ export function compileActionFromSpec(
     ...(forgeRequiresConfirmation && forgeConfirmation.trim().length > 0 ? { forgeConfirmationText: forgeConfirmation } : {}),
     clampedByForgeConfirmation,
     ...(dynamicEvaluator ? { dynamicEvaluator } : {}),
+    ...(spec.stateMapping ? { stateMapping: spec.stateMapping } : {}),
   };
 }
 

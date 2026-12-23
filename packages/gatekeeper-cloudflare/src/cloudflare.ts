@@ -13,6 +13,7 @@ import {
   ResourceDescription,
   ApprovalQueue,
   ActionKind,
+  ActionDescription,
   GitCache,
   stripTrailingSlashes,
   workerVersionTag,
@@ -21,6 +22,7 @@ import {
   requestedResourceUrlPatterns,
   getGrantedResourceTypeIds,
 } from "@gadgets/workshop-shared/gatekeeper";
+import { buildDescription, sanitizeTitle } from "@gadgets/gatekeeper-kit/action-description";
 import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
 import {
   NONCE_KEY,
@@ -79,12 +81,18 @@ import {
   ACCOUNT_OBSERVABILITY_RESOURCE,
   WORKER_OBSERVABILITY_RESOURCE,
   WORKER_SCRIPT_RESOURCE,
-  WORKER_READ_ONLY_SLICE,
+  WORKER_READ_ONLY_SLICE, WORKER_SCRIPT_SCOPES,
+  WORKER_CREATION_SCOPES,
   OBSERVABILITY_SCOPE,
+  OBSERVABILITY_SCOPES,
   WORKERS_METADATA_READ_SCOPE,
+  assertCreatableWorkerScriptName,
   grantedCloudflarePatternsWithPrivateGrants,
   grantedCloudflareResourcePatterns,
   hasAccountTelemetryProbeScopes,
+  hasWorkerEditorScopes,
+  hasWorkerReadScopes,
+  isPrivateCloudflareGrant,
   requiredOAuthScopesForResources,
   accountObservabilityUrl,
   workerObservabilityUrl,
@@ -96,6 +104,8 @@ import { CloudflareObservabilityApi, deniesAccess } from "./observability-api.js
 import { CloudflareObservabilityApiError } from "./observability-parse.js";
 import { createCloudflareClient, scopeTo } from "./cloudflare-client.js";
 import {
+  hasWorkerContentReadOAuthScope,
+  isWorkerContentProbeTarget,
   parseCloudflareProbeTarget,
   probeCloudflareSubresourceAccess,
   type ParsedCloudflareProbeTarget,
@@ -105,11 +115,13 @@ import {
   CloudflareAccountConfiguratorUI,
   CloudflarePlatformConfiguratorUI,
   CloudflareWorkerConfiguratorUI,
+  CloudflareWorkerCreationConfiguratorUI,
 } from "./cloudflare-configurators.js";
 
 import ACCOUNT_CONFIGURATOR_HTML from "./generated/cloudflare-account-configurator-ui.txt";
 import WORKER_CONFIGURATOR_HTML from "./generated/cloudflare-worker-configurator-ui.txt";
 import WORKER_SCRIPT_CONFIGURATOR_HTML from "./generated/cloudflare-worker-script-configurator-ui.txt";
+import WORKER_CREATION_CONFIGURATOR_HTML from "./generated/cloudflare-worker-creation-configurator-ui.txt";
 import { VENDOR_ID } from "./vendor.js";
 import type { CloudflareObservabilitySession } from "./types.js";
 import TYPES_CODE from "./types.txt";
@@ -494,6 +506,40 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
     return ALL_CLOUDFLARE_RESOURCES;
   }
 
+  async createResource(
+    resourceTypeId: string,
+    title: string,
+  ): Promise<{
+    class: DurableObjectClass<Gatekeeper<any>>;
+    resource: SupportedResource;
+    action: ActionDescription;
+  }> {
+    const resourceUrlPattern = resourceTypeUrlPattern(ALL_CLOUDFLARE_RESOURCES, resourceTypeId);
+    if (resourceUrlPattern !== WORKER_SCRIPT_RESOURCE.urlPattern) {
+      throw new Error(`Unsupported creatable Cloudflare resource type: ${resourceTypeId}`);
+    }
+    const scriptName = assertCreatableWorkerScriptName(title);
+    const desc = buildDescription(
+      "Creates a new Cloudflare Worker script in the Cloudflare account you choose. " +
+        "No code is deployed until a version is uploaded and deployed.",
+    )
+      .inline("Worker name", scriptName)
+      .finish();
+    return {
+      class: this.ctx.exports.CloudflareWorkerScriptGatekeeper({
+        props: { creation: { scriptName } },
+      }),
+      resource: WORKER_SCRIPT_RESOURCE,
+      action: {
+        title: sanitizeTitle(`Create Cloudflare Worker "${scriptName}"`),
+        ...desc,
+        implementsRevert: false,
+        autoApprovable: false,
+        awaitDecision: true,
+      },
+    };
+  }
+
   async getTypeScriptTypes(): Promise<string> {
     return ALL_TYPES_CODE;
   }
@@ -636,14 +682,18 @@ export class UserAccount extends DurableObject<Env> {
     return identity;
   }
 
+  #getAuthorityIdSync(): string {
+    const stored = this.ctx.storage.kv.get<CloudflareIdentity>("identity");
+    return stored ? `cf-user:${stored.id}` : `account-do:${this.ctx.id.toString()}`;
+  }
+
   async getAuthorityId(): Promise<string> {
     if (!this.hasRefreshToken()) {
       throw new Error(
         "Cloudflare account is disconnected or missing OAuth credentials. Reconnect Cloudflare to continue.",
       );
     }
-    const stored = this.ctx.storage.kv.get<CloudflareIdentity>("identity");
-    return stored ? `cf-user:${stored.id}` : `account-do:${this.ctx.id.toString()}`;
+    return this.#getAuthorityIdSync();
   }
 
   /**
@@ -1320,17 +1370,16 @@ export class UserAccount extends DurableObject<Env> {
 
   #holdsSubresourceGrant(target: ParsedCloudflareProbeTarget): boolean {
     const scopes = this.#getGrantedScopesSync();
-    if (
-      target.kind === "worker" ||
-      target.kind === "worker-version" ||
-      target.kind === "worker-legacy-version"
-    ) {
-      return (
-        scopes.includes(WORKERS_METADATA_READ_SCOPE) ||
-        grantedCloudflareResourcePatterns(scopes).includes(WORKER_SCRIPT_RESOURCE.urlPattern)
-      );
+    if (grantedCloudflareResourcePatterns(scopes).includes(WORKER_SCRIPT_RESOURCE.urlPattern)) {
+      return true;
     }
-    return grantedCloudflareResourcePatterns(scopes).includes(WORKER_SCRIPT_RESOURCE.urlPattern);
+    if (isWorkerContentProbeTarget(target) || target.kind === "account") {
+      return scopes.includes(WORKERS_METADATA_READ_SCOPE) && hasWorkerContentReadOAuthScope(scopes);
+    }
+    if (target.kind === "worker" || target.kind === "worker-version" || target.kind === "worker-versions" || target.kind === "worker-legacy-version") {
+      return scopes.includes(WORKERS_METADATA_READ_SCOPE);
+    }
+    return false;
   }
 
   /**
@@ -1600,23 +1649,123 @@ export class UserAccount extends DurableObject<Env> {
     return { token, grantedPatterns };
   }
 
+  /** Acquires a live access token for Worker reads (accepts legacy read-only or Editor grants) alongside the live authority ID in the same DO turn. */
+  async getWorkerScriptAccessToken(options?: AccessTokenOptions): Promise<{ token: string | null; hasGrant: boolean; authority: string | null }> {
+    const token = await this.getAccessToken(options);
+    if (!token || !this.hasRefreshToken()) return { token: null, hasGrant: false, authority: null };
+    return { token, hasGrant: hasWorkerReadScopes(this.#getGrantedScopesSync()), authority: this.#getAuthorityIdSync() };
+  }
+
+  /** Acquires a live access token and verifies Workers Editor scopes and live authority ID in the same DO turn. */
+  async getWorkerEditorAccessToken(options?: AccessTokenOptions): Promise<{ token: string | null; hasGrant: boolean; authority: string | null }> {
+    const token = await this.getAccessToken(options);
+    if (!token || !this.hasRefreshToken()) return { token: null, hasGrant: false, authority: null };
+    return { token, hasGrant: hasWorkerEditorScopes(this.#getGrantedScopesSync()), authority: this.#getAuthorityIdSync() };
+  }
+
   /**
-   * Acquires a live access token and checks the current Worker script grant right afterward, so
-   * scope narrowing during a refresh (including a 401 refresh) is enforced before an existing
-   * binding or mint-time lookup sends another Worker API request.
+   * Acquires a live access token and verifies all `WORKER_CREATION_SCOPES` (baseline Workers Editor
+   * + `workers-scripts.admin`) and live authority ID in the same DO turn, so scope narrowing, token
+   * rotation, or reconnect during a refresh (including a 401 refresh) is enforced atomically before
+   * Worker creation, deletion, or secret-replacing uploads dispatch.
    */
-  async getWorkerScriptAccessToken(
+  async getWorkerAdminAccessToken(
     options?: AccessTokenOptions,
-  ): Promise<{ token: string | null; hasGrant: boolean }> {
+  ): Promise<{ token: string | null; hasGrant: boolean; authority: string | null }> {
     const token = await this.getAccessToken(options);
     if (!token || !this.hasRefreshToken()) {
-      return { token: null, hasGrant: false };
+      return { token: null, hasGrant: false, authority: null };
     }
-    const grantedPatterns = grantedCloudflareResourcePatterns(this.#getGrantedScopesSync());
+    const scopes = this.#getGrantedScopesSync();
     return {
       token,
-      hasGrant: grantedPatterns.includes(WORKER_SCRIPT_RESOURCE.urlPattern),
+      hasGrant: WORKER_CREATION_SCOPES.every((scope) => scopes.includes(scope)),
+      authority: this.#getAuthorityIdSync(),
     };
+  }
+
+  readonly #workerMutationLeaseWaiters = new Set<() => void>();
+  #readWorkerMutationLease(): { readonly leaseId: string; readonly expiresAt: number; readonly dispatch?: { readonly ownerKey: string; readonly actionLabel: string; readonly requiresAdmin?: boolean } } | null {
+    const raw = this.ctx.storage.kv.get<{ readonly leaseId?: unknown; readonly expiresAt?: unknown; readonly dispatch?: { readonly ownerKey?: unknown; readonly actionLabel?: unknown; readonly requiresAdmin?: unknown } }>("workerMutationLease");
+    if (!raw || typeof raw.leaseId !== "string" || !raw.leaseId || typeof raw.expiresAt !== "number" || !Number.isFinite(raw.expiresAt)) return null;
+    const d = raw.dispatch, dispatch = d && typeof d.ownerKey === "string" && d.ownerKey && typeof d.actionLabel === "string" && d.actionLabel ? { ownerKey: d.ownerKey, actionLabel: d.actionLabel, ...(d.requiresAdmin === true ? { requiresAdmin: true } : {}) } : undefined;
+    return { leaseId: raw.leaseId, expiresAt: raw.expiresAt, ...(dispatch ? { dispatch } : {}) };
+  }
+  #readStoredWorkerMutationFence(): { readonly fenceId: string; readonly ownerKey: string; readonly actionLabel: string; readonly message: string; readonly requiresAdmin?: boolean } | null {
+    const raw = this.ctx.storage.kv.get<{ readonly fenceId?: unknown; readonly ownerKey?: unknown; readonly actionLabel?: unknown; readonly message?: unknown; readonly requiresAdmin?: unknown }>("workerMutationUnknownOutcome");
+    if (!raw || typeof raw.ownerKey !== "string" || !raw.ownerKey || typeof raw.message !== "string" || !raw.message) return null;
+    const fenceId = typeof raw.fenceId === "string" && raw.fenceId ? raw.fenceId : raw.ownerKey;
+    return { fenceId, ownerKey: raw.ownerKey, actionLabel: typeof raw.actionLabel === "string" && raw.actionLabel ? raw.actionLabel : "mutation", message: raw.message, ...(raw.requiresAdmin === true ? { requiresAdmin: true } : {}) };
+  }
+  #activeWorkerMutationFence(): { readonly fenceId: string; readonly ownerKey: string; readonly actionLabel: string; readonly message: string; readonly requiresAdmin?: boolean } | null {
+    const stored = this.#readStoredWorkerMutationFence();
+    if (stored) return stored;
+    const lease = this.#readWorkerMutationLease();
+    if (!lease || lease.expiresAt > Date.now() || !lease.dispatch) return null;
+    const { ownerKey, actionLabel, requiresAdmin } = lease.dispatch, message = `Cloudflare Worker mutations are fenced because an in-flight ${actionLabel} lease expired with an unknown outcome. Verify live Worker state in Cloudflare and reconcile before running another mutation.`;
+    this.ctx.storage.kv.put("workerMutationUnknownOutcome", { fenceId: lease.leaseId, ownerKey, actionLabel, message, ...(requiresAdmin ? { requiresAdmin: true } : {}), recordedAt: new Date().toISOString() });
+    this.ctx.storage.kv.delete("workerMutationLease");
+    this.#notifyWorkerMutationLeaseWaiters();
+    return { fenceId: lease.leaseId, ownerKey, actionLabel, message, ...(requiresAdmin ? { requiresAdmin: true } : {}) };
+  }
+  #notifyWorkerMutationLeaseWaiters(): void { for (const wake of Array.from(this.#workerMutationLeaseWaiters)) wake(); }
+  async readWorkerMutationUnknownOutcome(): Promise<{ readonly fenceId: string; readonly ownerKey: string; readonly actionLabel: string; readonly message: string; readonly requiresAdmin?: boolean } | null> { return this.#activeWorkerMutationFence(); }
+  async inspectWorkerMutationFence(expectedFenceId: string): Promise<{ readonly status: "fence"; readonly fence: { readonly fenceId: string; readonly ownerKey: string; readonly actionLabel: string; readonly message: string; readonly requiresAdmin?: boolean } } | { readonly status: "active_lease" } | { readonly status: "none" }> {
+    const fence = this.#activeWorkerMutationFence(); if (fence) return { status: "fence", fence };
+    const lease = this.#readWorkerMutationLease(); return lease && lease.leaseId === expectedFenceId && lease.expiresAt > Date.now() ? { status: "active_lease" } : { status: "none" };
+  }
+  async acquireWorkerMutationLease(ttlMs = 90_000, dispatch?: { readonly ownerKey: string; readonly actionLabel: string; readonly requiresAdmin?: boolean }, callerOwnerKey?: string): Promise<{ readonly ok: true; readonly leaseId: string } | { readonly ok: false; readonly reason: string }> {
+    const safeTtlMs = Math.max(100, Math.min(300_000, Math.floor(ttlMs))), wsOf = (k?: string) => { const i = k?.indexOf(":") ?? -1; return !k || i === 0 ? undefined : i > 0 ? k.slice(0, i) : k; };
+    while (true) {
+      const fence = this.#activeWorkerMutationFence();
+      if (fence) { const fw = wsOf(fence.ownerKey), dw = wsOf(dispatch?.ownerKey ?? callerOwnerKey); return { ok: false, reason: fw && fw === dw ? fence.message : "Cloudflare Worker mutations are fenced because a prior mutation had an unknown outcome. Verify live Worker state in Cloudflare and reconcile before running another mutation." }; }
+      const existing = this.#readWorkerMutationLease();
+      if (!existing || existing.expiresAt <= Date.now()) {
+        const leaseId = crypto.randomUUID();
+        this.ctx.storage.kv.put("workerMutationLease", { leaseId, expiresAt: Date.now() + safeTtlMs, ...(dispatch ? { dispatch } : {}) });
+        return { ok: true, leaseId };
+      }
+      await new Promise<void>((resolve) => {
+        const wake = () => { if (this.#workerMutationLeaseWaiters.delete(wake)) { clearTimeout(timer); resolve(); } };
+        this.#workerMutationLeaseWaiters.add(wake);
+        const timer = setTimeout(wake, Math.min(Math.max(1, existing.expiresAt - Date.now()), 1000));
+      });
+    }
+  }
+  async renewWorkerMutationLease(leaseId: string, ttlMs = 90_000, dispatch?: { readonly ownerKey: string; readonly actionLabel: string; readonly requiresAdmin?: boolean }): Promise<boolean> {
+    if (this.#activeWorkerMutationFence()) return false;
+    const existing = this.#readWorkerMutationLease();
+    if (!existing || existing.leaseId !== leaseId || existing.expiresAt <= Date.now()) return false;
+    const nextDispatch = dispatch ?? existing.dispatch;
+    this.ctx.storage.kv.put("workerMutationLease", { leaseId, expiresAt: Date.now() + Math.max(100, Math.min(300_000, Math.floor(ttlMs))), ...(nextDispatch ? { dispatch: nextDispatch } : {}) });
+    return true;
+  }
+  async releaseWorkerMutationLease(leaseId: string): Promise<void> {
+    if (this.#readWorkerMutationLease()?.leaseId !== leaseId) return;
+    this.ctx.storage.kv.delete("workerMutationLease"); this.#notifyWorkerMutationLeaseWaiters();
+  }
+  async fenceWorkerMutationUnknownOutcome(leaseId: string, ownerKey: string, actionLabel: string, message: string, requiresAdmin?: boolean): Promise<boolean> {
+    const existingFence = this.#readStoredWorkerMutationFence();
+    if (existingFence && existingFence.fenceId !== leaseId) return false;
+    const currentLease = this.#readWorkerMutationLease();
+    if (currentLease?.leaseId !== leaseId && existingFence?.fenceId !== leaseId) return false;
+    const resolvedRequiresAdmin = requiresAdmin === true || currentLease?.dispatch?.requiresAdmin === true || existingFence?.requiresAdmin === true;
+    this.ctx.storage.kv.put("workerMutationUnknownOutcome", { fenceId: leaseId, ownerKey, actionLabel, message, ...(resolvedRequiresAdmin ? { requiresAdmin: true } : {}), recordedAt: new Date().toISOString() });
+    if (currentLease?.leaseId === leaseId) this.ctx.storage.kv.delete("workerMutationLease");
+    this.#notifyWorkerMutationLeaseWaiters();
+    return true;
+  }
+  async reconcileWorkerMutationUnknownOutcome(expectedFenceId?: string, receiptKey?: string, checkOnly?: boolean): Promise<boolean> {
+    const rawReceipts = this.ctx.storage.kv.get<unknown>("reconciledWorkerMutationFences");
+    const receipts = Array.isArray(rawReceipts) ? (rawReceipts as Array<{ readonly fenceId: string; readonly receiptKey: string }>) : [];
+    if (expectedFenceId !== undefined && receiptKey !== undefined && receipts.some((r) => r.fenceId === expectedFenceId && r.receiptKey === receiptKey)) return true;
+    if (checkOnly) return false;
+    const fence = this.#activeWorkerMutationFence();
+    if (!fence || (expectedFenceId !== undefined && fence.fenceId !== expectedFenceId)) return false;
+    this.ctx.storage.kv.delete("workerMutationUnknownOutcome");
+    if (receiptKey !== undefined) this.ctx.storage.kv.put("reconciledWorkerMutationFences", [...receipts.slice(-31), { fenceId: fence.fenceId, receiptKey }]);
+    this.#notifyWorkerMutationLeaseWaiters();
+    return true;
   }
 
   async #getAccessTokenSanitized(options?: AccessTokenOptions): Promise<string | null> {
@@ -1752,18 +1901,20 @@ export class GatekeeperUserImpl
     );
   }
 
-  async #holdsWorkerScriptGrant(): Promise<boolean> {
-    const grantedPatterns = await this.#getLiveGrantedResourcePatterns();
-    if (!grantedPatterns) {
-      return false;
-    }
-    return grantedPatterns.has(WORKER_SCRIPT_RESOURCE.urlPattern);
+  async #hasWorkerEditorAccess(): Promise<boolean> {
+    const scopes = await this.#getLiveGrantedScopes();
+    return scopes ? hasWorkerEditorScopes(scopes) : false;
+  }
+
+  async #hasWorkerAdminAccess(): Promise<boolean> {
+    const scopes = await this.#getLiveGrantedScopes();
+    return scopes ? WORKER_CREATION_SCOPES.every((scope) => scopes.includes(scope)) : false;
   }
 
   async ensureResources(resourceUrlPatterns: string[]): Promise<{ url?: string }> {
     const account = this.#account();
     resourceUrlPatterns = resourceUrlPatterns.map((p) =>
-      resourceTypeUrlPattern(ALL_CLOUDFLARE_RESOURCES, p),
+      isPrivateCloudflareGrant(p) ? p : resourceTypeUrlPattern(ALL_CLOUDFLARE_RESOURCES, p),
     );
     if (resourceUrlPatterns.length === 0) return {};
     let existingScopes = await account.getGrantedScopes();
@@ -1785,8 +1936,8 @@ export class GatekeeperUserImpl
       }
     }
 
-    const union = [...new Set([...grantedPatterns, ...resourceUrlPatterns])];
-    const nextScopes = [...new Set([...existingScopes, ...persistentScopesForResources(union)])];
+    const missingPatterns = resourceUrlPatterns.filter((pattern) => !grantedPatterns.has(pattern));
+    const nextScopes = [...new Set([...existingScopes, ...persistentScopesForResources(missingPatterns)])];
     const initiationNonce = generateNonce();
     await account.prepareReconnect(initiationNonce, nextScopes, resourceUrlPatterns);
     return { url: `${getBaseUrl(this.env)}/${this.ctx.props.userObjectId}/${initiationNonce}` };
@@ -1856,30 +2007,18 @@ export class GatekeeperUserImpl
       case "worker-script": {
         if (!grantedPatterns.has(WORKER_SCRIPT_RESOURCE.urlPattern)) {
           await account.syncLegacyGrantDescription({ tokenConfirmed: true }).catch(() => {});
-          throw new Error(
-            "This Cloudflare connection lacks Workers Read permission (workers-scripts.metadata_read and workers-scripts.content_read) for Worker scripts. Grant Worker script access and try again.",
-          );
+          throw new Error("This Cloudflare connection lacks Workers Read or Editor permission for Worker scripts. Grant Worker script access and try again.");
         }
         const accountId = parsed.accountId;
         const scriptName = parsed.scriptName;
         const getToken = async (opts?: AccessTokenOptions): Promise<string> => {
           const { token, hasGrant } = await account.getWorkerScriptAccessToken(opts).catch(() => {
-            throw new CloudflareAuthUnavailableError(
-              "Cloudflare access token is unavailable before request dispatch.",
-            );
+            throw new CloudflareAuthUnavailableError("Cloudflare access token is unavailable before request dispatch.");
           });
-          if (!token) {
-            throw new CloudflareAuthUnavailableError(
-              "Cloudflare account is disconnected or missing OAuth credentials. Reconnect Cloudflare to continue.",
-            );
-          }
+          if (!token) throw new CloudflareAuthUnavailableError("Cloudflare account is disconnected or missing OAuth credentials. Reconnect Cloudflare to continue.");
           if (!hasGrant) {
-            this.ctx.waitUntil(
-              account.syncLegacyGrantDescription({ tokenConfirmed: true }).catch(() => {}),
-            );
-            throw new CloudflareAuthUnavailableError(
-              "This Cloudflare connection lacks Workers Read permission (workers-scripts.metadata_read and workers-scripts.content_read) for Worker scripts. Grant Worker script access and try again.",
-            );
+            this.ctx.waitUntil(account.syncLegacyGrantDescription({ tokenConfirmed: true }).catch(() => {}));
+            throw new CloudflareAuthUnavailableError("This Cloudflare connection lacks Workers Read or Editor permission for Worker scripts. Grant Worker script access and try again.");
           }
           return token;
         };
@@ -1887,12 +2026,12 @@ export class GatekeeperUserImpl
           createCloudflareClient(
             getToken,
             {
-              slice: WORKER_READ_ONLY_SLICE,
-              boundValues: {
-                account_id: accountId,
-                script_name: scriptName,
-                worker_id: scriptName,
-              },
+          slice: WORKER_READ_ONLY_SLICE,
+          boundValues: {
+            account_id: accountId,
+            script_name: scriptName,
+            worker_id: scriptName,
+          },
             },
             { mode: "read" },
           ),
@@ -1914,9 +2053,23 @@ export class GatekeeperUserImpl
             `Cloudflare Worker "${scriptName}" in account ${accountId} could not be resolved to an immutable Worker ID.`,
           );
         }
+        const requestedAccess = parsed.access ?? "read";
+        const liveScopes = await account.getGrantedScopes();
+        if (requestedAccess === "admin" && !WORKER_CREATION_SCOPES.every((s) => liveScopes.includes(s))) {
+          await account.syncLegacyGrantDescription({ tokenConfirmed: true }).catch(() => {});
+          throw new Error(
+            `This Cloudflare connection lacks Workers Admin permission (${WORKER_CREATION_SCOPES.join(", ")}). Grant Workers Admin on your Cloudflare connection and retry.`,
+          );
+        }
+        if (requestedAccess === "edit" && !hasWorkerEditorScopes(liveScopes)) {
+          await account.syncLegacyGrantDescription({ tokenConfirmed: true }).catch(() => {});
+          throw new Error(
+            `This Cloudflare connection lacks Workers Editor permission (${WORKER_SCRIPT_SCOPES.join(", ")}). Grant Workers Editor on your Cloudflare connection and retry.`,
+          );
+        }
         return {
           class: this.ctx.exports.CloudflareWorkerScriptGatekeeper({
-            props: { userObjectId, accountId, scriptName, workerId },
+            props: { userObjectId, accountId, scriptName, workerId, access: requestedAccess },
           }),
           resource: WORKER_SCRIPT_RESOURCE,
         };
@@ -1954,11 +2107,35 @@ export class GatekeeperUserImpl
       return {
         iframeHtml: WORKER_SCRIPT_CONFIGURATOR_HTML,
         ui: new RpcStub(
-          new CloudflarePlatformConfiguratorUI(getToken, () => this.#holdsWorkerScriptGrant()),
+          new CloudflarePlatformConfiguratorUI(getToken, () => this.#hasWorkerAdminAccess(), () => this.#hasWorkerEditorAccess()),
         ),
       };
     }
     throw new Error(`Unsupported Cloudflare resource configurator type: ${resourceUrlPattern}`);
+  }
+
+  async startCreationConfigurator(
+    resourceTypeId: string,
+    _purpose?: "create" | "save",
+  ): Promise<ResourceConfiguratorFrame> {
+    const resourceUrlPattern = resourceTypeUrlPattern(ALL_CLOUDFLARE_RESOURCES, resourceTypeId);
+    if (resourceUrlPattern !== WORKER_SCRIPT_RESOURCE.urlPattern) {
+      throw new Error(`Unsupported Cloudflare creation configurator type: ${resourceTypeId}`);
+    }
+    const getToken = (opts?: AccessTokenOptions) =>
+      this.#account()
+        .getAccessToken(opts)
+        .catch(() => {
+          throw new CloudflareAuthUnavailableError(
+            "Cloudflare access token is unavailable before request dispatch.",
+          );
+        });
+    return {
+      iframeHtml: WORKER_CREATION_CONFIGURATOR_HTML,
+      ui: new RpcStub(
+        new CloudflareWorkerCreationConfiguratorUI(getToken, () => this.#hasWorkerAdminAccess()),
+      ),
+    };
   }
 
   async revoke(): Promise<void> {
@@ -1968,9 +2145,12 @@ export class GatekeeperUserImpl
   async reconnect(): Promise<{ url: string }> {
     const initiationNonce = generateNonce();
     const existingScopes = await this.#account().getGrantedScopes();
-    const grantedPatterns = grantedCloudflarePatternsWithPrivateGrants(existingScopes);
     const scopes = [
-      ...new Set([...existingScopes, ...persistentScopesForResources(grantedPatterns)]),
+      ...new Set([
+        ...BILLING_SCOPES,
+        ...existingScopes,
+        ...(existingScopes.includes(OBSERVABILITY_SCOPE) ? OBSERVABILITY_SCOPES : []),
+      ]),
     ];
     await this.#account().prepareReconnect(initiationNonce, scopes);
     return { url: `${getBaseUrl(this.env)}/${this.ctx.props.userObjectId}/${initiationNonce}` };
