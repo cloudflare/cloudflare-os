@@ -44,6 +44,7 @@ import {
   matchCloudflareOperationRoute,
   sanitizeCloudflareApiPathForError,
 } from "./metadata/remediation.js";
+import { CF_OPERATIONS } from "./metadata/generated/cf-catalog.js";
 import { obsContext } from "./observability";
 import type { Api } from "./openapi/index.d.ts";
 import { VENDOR_ID } from "./vendor";
@@ -51,7 +52,9 @@ import { VENDOR_ID } from "./vendor";
 export type CloudflareApiClient = Client<Api>;
 export const CF_API_BASE = "https://api.cloudflare.com/client/v4";
 export const CF_API_TIMEOUT_MS = 30_000;
-const DOWNLOAD_SCRIPT_MAX_BYTES = 2 * 1024 * 1024;
+const DOWNLOAD_SCRIPT_MAX_BYTES =
+  CF_OPERATIONS["GET /accounts/{account_id}/workers/scripts/{script_name}"].blobTransport
+    ?.maxBytes ?? 2 * 1024 * 1024;
 /**
  * Response byte budget for `GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}?include=modules`.
  * Base64 inflates decoded module bytes by 4/3, plus JSON envelope and metadata overhead, so a
@@ -510,22 +513,18 @@ export function classifyCloudflareTransportFailure(params: {
  * indeterminate transport failures are never downgraded into confirmed denials or 404
  * absences.
  */
-async function readCloudflareResponseTextCappedInternal(params: {
-  readonly response: Response;
-  readonly method: string;
-  readonly safePath: string;
-  readonly maxBytes?: number;
-  readonly fatalUtf8?: boolean;
-  readonly logMessage: string;
-  readonly logger?: CloudflareWarnLogger;
-}): Promise<string> {
+async function readCloudflareResponseBodyCappedInternal<T>(
+  params: {
+    readonly response: Response;
+    readonly method: string;
+    readonly safePath: string;
+    readonly logMessage: string;
+    readonly logger?: CloudflareWarnLogger;
+  },
+  read: () => Promise<T>,
+): Promise<T> {
   try {
-    if (params.fatalUtf8) {
-      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(
-        await readBytesCapped(params.response, params.maxBytes),
-      );
-    }
-    return await readTextCapped(params.response, params.maxBytes);
+    return await read();
   } catch (err) {
     await params.response.body?.cancel().catch(() => {});
     const failureKind =
@@ -553,6 +552,25 @@ async function readCloudflareResponseTextCappedInternal(params: {
   }
 }
 
+async function readCloudflareResponseTextCappedInternal(params: {
+  readonly response: Response;
+  readonly method: string;
+  readonly safePath: string;
+  readonly maxBytes?: number;
+  readonly fatalUtf8?: boolean;
+  readonly logMessage: string;
+  readonly logger?: CloudflareWarnLogger;
+}): Promise<string> {
+  return readCloudflareResponseBodyCappedInternal(params, async () => {
+    if (params.fatalUtf8) {
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(
+        await readBytesCapped(params.response, params.maxBytes),
+      );
+    }
+    return await readTextCapped(params.response, params.maxBytes);
+  });
+}
+
 export async function readCloudflareResponseTextCapped(params: {
   readonly response: Response;
   readonly method: string;
@@ -566,6 +584,23 @@ export async function readCloudflareResponseTextCapped(params: {
     ...params,
     logMessage: params.logMessage ?? "Cloudflare API response body read failed",
   });
+}
+
+export async function readCloudflareResponseBytesCapped(params: {
+  readonly response: Response;
+  readonly method: string;
+  readonly safePath: string;
+  readonly maxBytes?: number;
+  readonly logMessage?: string;
+  readonly logger?: CloudflareWarnLogger;
+}): Promise<Uint8Array> {
+  return readCloudflareResponseBodyCappedInternal(
+    {
+      ...params,
+      logMessage: params.logMessage ?? "Cloudflare API response body read failed",
+    },
+    () => readBytesCapped(params.response, params.maxBytes),
+  );
 }
 
 export async function readCloudflareErrorBodyJson(params: {

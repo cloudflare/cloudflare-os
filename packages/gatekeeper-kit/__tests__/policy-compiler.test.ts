@@ -6,6 +6,7 @@ import {
   applySchemaTransformsToOpenApiDocument,
   compileSchemaTransformsToOverlay,
   compileWithForge,
+  deriveOpenApiClientOperations,
   scaffoldPolicyBlanks,
   validateOperationResponseShape,
   validateSliceRemediation,
@@ -19,6 +20,7 @@ import {
   NON_IDEMPOTENT_WRITE_OUTCOME,
   type CompiledActionPolicy,
   type CompiledOperationMetadata,
+  type GatekeeperBlobTransportSpec,
   type GatekeeperResponseShapeSpec,
   type OpenApiSchemaTransform,
   type SliceMetadataSpec,
@@ -35,6 +37,29 @@ import {
   renderUrlTemplate,
   resolveLifecycleUrlPattern,
 } from "../src/resource-lifecycle";
+
+function makeTestUploadBlobTransport(
+  mediaTypes: readonly string[] = ["multipart/form-data"],
+): GatekeeperBlobTransportSpec {
+  return {
+    direction: "upload",
+    mediaTypes,
+    maxBytes: 1024 * 1024,
+    timeoutMs: 30_000,
+    upload: {
+      metadataPartName: "metadata",
+      metadataFilename: "metadata.json",
+      reservedPartNames: ["metadata"],
+      maxParts: 10,
+      maxStoredTotalBytes: 1024 * 1024,
+      fileSweepGraceMs: 60_000,
+      maxPartPreviewBytes: 4096,
+      maxTotalPreviewBytes: 8192,
+      maxDescriptionBytes: 16384,
+      storageStrategy: "action-file-store",
+    },
+  };
+}
 
 describe("validateOperationResponseShape", () => {
   it("accepts valid envelope, raw, and no-body response shapes", () => {
@@ -1304,6 +1329,7 @@ describe("compileWithForge integration with responseShape and remediation", () =
           },
           autoApprovable: false,
           delivery: "await-decision",
+          blobTransport: makeTestUploadBlobTransport(),
           executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
           risk: {
             effect: "modify",
@@ -1321,11 +1347,13 @@ describe("compileWithForge integration with responseShape and remediation", () =
       /defines no requestBody/,
     );
 
+    const { blobTransport: _omittedBlobTransport, ...withoutBlobTransport } =
+      withCodec.operations["POST /accounts/{account_id}/widgets/{widget_id}"]!;
     const withNoneCodec = defineGatekeeperPolicy({
       ...withCodec,
       operations: {
         "POST /accounts/{account_id}/widgets/{widget_id}": {
-          ...withCodec.operations["POST /accounts/{account_id}/widgets/{widget_id}"]!,
+          ...withoutBlobTransport,
           semantics: {
             access: "write",
             dataExposure: "metadata",
@@ -3235,6 +3263,7 @@ describe("Pass 5 compiler & runtime invariants", () => {
           slice: "uploads",
           methodName: "uploadMultipart",
           semantics: { access: "write", dataExposure: "content", requestCodec: "multipart" },
+          blobTransport: makeTestUploadBlobTransport(["multipart/form-data"]),
           ...writeAction("uploads.multipart", "Upload Multipart"),
         },
         "POST /accounts/{account_id}/uploads/binary": {
@@ -3242,6 +3271,7 @@ describe("Pass 5 compiler & runtime invariants", () => {
           slice: "uploads",
           methodName: "uploadBinary",
           semantics: { access: "write", dataExposure: "content", requestCodec: "octet-stream" },
+          blobTransport: makeTestUploadBlobTransport(["application/octet-stream"]),
           ...writeAction("uploads.binary", "Upload Binary"),
         },
         "POST /accounts/{account_id}/uploads/text": {
@@ -3302,6 +3332,7 @@ describe("Pass 5 compiler & runtime invariants", () => {
           semantics: { access: "write", dataExposure: "content", requestCodec: "multipart" },
           actionKind: { tag: "uploads.mixed", label: "Upload Mixed" },
           delivery: "await-decision",
+          blobTransport: makeTestUploadBlobTransport(["multipart/form-data", "multipart/mixed"]),
           risk: {
             effect: "additive",
             reversibility: "manual",
@@ -3905,6 +3936,7 @@ describe("Pass 5 compiler & runtime invariants", () => {
           semantics: { access: "write", dataExposure: "none", requestCodec: "octet-stream" },
           actionKind: { tag: "secrets.media", label: "Send Secret Media" },
           delivery: "await-decision",
+          blobTransport: makeTestUploadBlobTransport(["application/octet-stream"]),
           risk: {
             effect: "additive",
             reversibility: "manual",
@@ -4759,6 +4791,7 @@ describe("Pass 5 compiler & runtime invariants", () => {
           semantics: { access: "write", dataExposure: "content", requestCodec: "multipart" },
           actionKind: { tag: "uploads.create", label: "Upload artifact" },
           delivery: "await-decision",
+          blobTransport: makeTestUploadBlobTransport(["multipart/form-data"]),
           risk: {
             effect: "additive",
             reversibility: "manual",
@@ -4851,6 +4884,7 @@ describe("Pass 5 compiler & runtime invariants", () => {
           semantics: { access: "write", dataExposure: "content", requestCodec: "multipart" },
           actionKind: { tag: "uploads.create", label: "Upload artifact" },
           delivery: "await-decision",
+          blobTransport: makeTestUploadBlobTransport(["multipart/form-data"]),
           risk: {
             effect: "additive",
             reversibility: "manual",
@@ -9506,5 +9540,266 @@ describe("runtime import boundary", () => {
       },
     });
     expect(() => compileWithForge(doc, policy, { forgePackageVersion: "0.4.0-test" })).toThrow(/OpenAPI security requires OAuth scopes.*items\.admin/);
+  });
+
+  it("excludes blobTransport operations from deriveOpenApiClientOperations by default unless openapiClient is true", () => {
+    const doc: RawOpenApiDocument = {
+      openapi: "3.1.0",
+      info: { title: "Blob Client Derivation API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/items": {
+          get: {
+            operationId: "listItems",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }],
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+        "/accounts/{account_id}/uploads": {
+          post: {
+            operationId: "uploadBlob",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }],
+            requestBody: {
+              required: true,
+              content: { "multipart/form-data": { schema: { type: "object" } } },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+        "/accounts/{account_id}/downloads": {
+          get: {
+            operationId: "downloadBlob",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "multipart/form-data": { schema: { type: "string" } },
+                  "application/javascript": { schema: { type: "string" } },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    const policy = defineGatekeeperPolicy({
+      overlay: "test-blob-client-derivation",
+      slices: {
+        items: {
+          title: "Items",
+          boundParams: ["account_id"],
+          observerStrategy: "account-probe",
+        },
+      },
+      operations: {
+        "GET /accounts/{account_id}/items": {
+          family: "Items",
+          slice: "items",
+          methodName: "listItems",
+          semantics: { access: "read", dataExposure: "metadata" },
+        },
+        "POST /accounts/{account_id}/uploads": {
+          family: "Items",
+          slice: "items",
+          methodName: "uploadBlob",
+          semantics: { access: "write", dataExposure: "content", requestCodec: "multipart" },
+          actionKind: { tag: "items.upload", label: "Upload Blob" },
+          delivery: "await-decision",
+          blobTransport: makeTestUploadBlobTransport(["multipart/form-data"]),
+          risk: {
+            effect: "additive",
+            reversibility: "manual",
+            blastRadius: "item",
+            costImpact: "none",
+            permissionChange: false,
+            dataExposure: "content",
+          },
+          autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+        },
+        "GET /accounts/{account_id}/downloads": {
+          family: "Items",
+          slice: "items",
+          methodName: "downloadBlob",
+          openapiClient: true,
+          semantics: { access: "read", dataExposure: "content", responseCodecs: ["multipart", "text"] },
+          blobTransport: {
+            direction: "download",
+            mediaTypes: ["multipart/form-data", "application/javascript"],
+            maxBytes: 1024,
+            timeoutMs: 30_000,
+            download: {
+              binaryMediaTypes: ["application/wasm"],
+              binaryExtensions: [".wasm"],
+              omitBinaryContent: true,
+              allowNotFound: true,
+            },
+          },
+        },
+      },
+    });
+    const derived = deriveOpenApiClientOperations(doc, policy);
+    expect(derived.map((op) => op.operationId)).toEqual(["downloadBlob", "listItems"]);
+  });
+
+  it("rejects non-raw responseShape on blobTransport download operations even when responseCodecs is omitted", () => {
+    const doc: RawOpenApiDocument = {
+      openapi: "3.1.0",
+      info: { title: "Blob Download Shape API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/downloads": {
+          get: {
+            operationId: "downloadBlob",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }],
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "multipart/form-data": { schema: { type: "string" } },
+                  "application/javascript": { schema: { type: "string" } },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    const makePolicy = (responseShape?: GatekeeperResponseShapeSpec) =>
+      defineGatekeeperPolicy({
+        overlay: "test-blob-download-shape",
+        slices: {
+          items: {
+            title: "Items",
+            boundParams: ["account_id"],
+            observerStrategy: "account-probe",
+          },
+        },
+        operations: {
+          "GET /accounts/{account_id}/downloads": {
+            family: "Items",
+            slice: "items",
+            methodName: "downloadBlob",
+            semantics: { access: "read", dataExposure: "content" },
+            ...(responseShape ? { responseShape } : {}),
+            blobTransport: {
+              direction: "download",
+              mediaTypes: ["multipart/form-data", "application/javascript"],
+              maxBytes: 1024,
+              timeoutMs: 30_000,
+              download: {
+                binaryMediaTypes: ["application/wasm"],
+                binaryExtensions: [".wasm"],
+                omitBinaryContent: true,
+                allowNotFound: true,
+              },
+            },
+          },
+        },
+      });
+
+    expect(() => compileWithForge(doc, makePolicy({ bodyKind: "envelope" }))).toThrow(
+      /blobTransport\.direction="download" and responseShape\.bodyKind="envelope"/,
+    );
+    expect(() => compileWithForge(doc, makePolicy({}))).toThrow(
+      /blobTransport\.direction="download" and responseShape\.bodyKind="envelope"/,
+    );
+    expect(() => compileWithForge(doc, makePolicy({ bodyKind: "no-body" }))).toThrow(
+      /blobTransport\.direction="download" and responseShape\.bodyKind="no-body"/,
+    );
+    expect(() => compileWithForge(doc, makePolicy({ bodyKind: "raw" }))).not.toThrow();
+    expect(() => compileWithForge(doc, makePolicy(undefined))).not.toThrow();
+  });
+
+  it("honors explicit JSON requestCodec when OpenAPI declares both JSON and multipart request bodies", () => {
+    const doc: RawOpenApiDocument = {
+      openapi: "3.1.0",
+      info: { title: "Dual Request Body API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/items": {
+          post: {
+            operationId: "createItem",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: { type: "object", properties: { label: { type: "string" } } },
+                },
+                "multipart/form-data": {
+                  schema: { type: "object", properties: { label: { type: "string" } } },
+                },
+              },
+            },
+            responses: {
+              "200": {
+                description: "ok",
+                content: { "application/json": { schema: { type: "object" } } },
+              },
+            },
+          },
+        },
+      },
+    };
+    const makePolicy = (
+      opts: { requestCodec?: "json" | "multipart"; withBlobTransport?: boolean } = {},
+    ) =>
+      defineGatekeeperPolicy({
+        overlay: "test-dual-request-codec",
+        slices: {
+          items: {
+            title: "Items",
+            boundParams: ["account_id"],
+            observerStrategy: "account-probe",
+          },
+        },
+        operations: {
+          "POST /accounts/{account_id}/items": {
+            family: "Items",
+            slice: "items",
+            methodName: "createItem",
+            semantics: {
+              access: "write",
+              dataExposure: "metadata",
+              ...(opts.requestCodec ? { requestCodec: opts.requestCodec } : {}),
+            },
+            actionKind: { tag: "items.create", label: "Create Item" },
+            delivery: "await-decision",
+            risk: {
+              effect: "additive",
+              reversibility: "manual",
+              blastRadius: "item",
+              costImpact: "none",
+              permissionChange: false,
+              dataExposure: "metadata",
+            },
+            autoApprovable: false,
+            executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+            ...(opts.withBlobTransport
+              ? { blobTransport: makeTestUploadBlobTransport(["multipart/form-data"]) }
+              : {}),
+          },
+        },
+      });
+
+    // Explicit JSON requestCodec does not require blobTransport even when OpenAPI also advertises multipart.
+    expect(() => compileWithForge(doc, makePolicy({ requestCodec: "json" }))).not.toThrow();
+
+    // Explicit JSON requestCodec rejects a contradictory blobTransport declaration.
+    expect(() =>
+      compileWithForge(doc, makePolicy({ requestCodec: "json", withBlobTransport: true })),
+    ).toThrow(/declares blobTransport but neither its OpenAPI request media types nor semantics use multipart\/binary transport/);
+
+    // Omitting requestCodec falls back to OpenAPI multipart detection and still requires blobTransport.
+    expect(() => compileWithForge(doc, makePolicy())).toThrow(
+      /uses multipart\/binary request transport and must declare blobTransport with direction="upload"/,
+    );
+
+    // Explicit multipart requestCodec requires blobTransport and compiles when declared.
+    expect(() => compileWithForge(doc, makePolicy({ requestCodec: "multipart" }))).toThrow(
+      /uses multipart\/binary request transport and must declare blobTransport with direction="upload"/,
+    );
+    expect(() =>
+      compileWithForge(doc, makePolicy({ requestCodec: "multipart", withBlobTransport: true })),
+    ).not.toThrow();
   });
 });
