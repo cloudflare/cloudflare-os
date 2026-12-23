@@ -5512,9 +5512,13 @@ const SUGGESTED_MODEL_CATALOG = {
   },
   "cloudflare": {
     // First, so that it is the Workers AI model a deployment defaults to.
-    "@cf/deepseek-ai/deepseek-v4.1-flash-1017": {
+    "@cf/deepseek-ai/deepseek-v4.1-flash-1214": {
       name: "DeepSeek V4.1 Flash (Workers AI)", contextWindow: 1048576,
       outputLimit: WORKERS_AI_OUTPUT_LIMIT,
+    },
+    "@cf/deepseek-ai/deepseek-v4.1-flash-1017": {
+      name: "DeepSeek V4.1 Flash 1017 (Workers AI)", contextWindow: 1048576,
+      outputLimit: WORKERS_AI_OUTPUT_LIMIT, hidden: true,
     },
     "@cf/zai-org/glm-5.3": {
       name: "GLM 5.3 (Workers AI)", contextWindow: 1048576, outputLimit: WORKERS_AI_OUTPUT_LIMIT,

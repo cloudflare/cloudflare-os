@@ -1215,6 +1215,7 @@ describe("gateway model reasoning levels", () => {
     ["google", "gemini-3.6-flash", ["minimal", "low", "medium", "high"]],
     ["cloudflare", "@cf/google/gemma-4-26b-a4b-it", OFF_TO_HIGH],
     ["cloudflare", "@cf/thinkingmachines/inkling-2-small", INKLING_LEVELS],
+    ["cloudflare", "@cf/deepseek-ai/deepseek-v4.1-flash-1214", ["off", "high", "max"]],
     ["cloudflare", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", ["off", "high", "max"]],
     ["cloudflare", "@cf/zai-org/glm-5.3", ["low", "high", "max"]],
     // Models pi does not know: one that is assumed to reason takes the levels every such model
@@ -1251,6 +1252,7 @@ describe("gateway model reasoning levels", () => {
     ["openai", "gpt-5.6-terra", "medium"],
     ["google", "gemini-4-neon", null],
     ["google", "gemini-3.6-flash", null],
+    ["cloudflare", "@cf/deepseek-ai/deepseek-v4.1-flash-1214", null],
     ["cloudflare", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", null],
     ["cloudflare", "@cf/zai-org/glm-5.3", null],
     ["cloudflare", "@cf/cloudflare/clef-2", null],
