@@ -2293,6 +2293,16 @@ class OverseerImpl implements AgentHooks {
       let delivery = (async () => {
         let ownerId = this.ownerId;
         if (!ownerId) return;
+        // An update that waited as this instance started may be one a restore brought back,
+        // which the first instance after it retires once the owner's account has said so (see
+        // restoredSince()). Until it has, such an update is not sent, and the alarm tries
+        // again. One this instance made needs no asking.
+        if (this.#fanoutAtStart.has(chatId)) {
+          if (await this.restoredSince() === Infinity) {
+            throw new Error("The workspace cannot tell whether it has been rolled back.");
+          }
+          this.#fanoutAtStart.delete(chatId);
+        }
         let sharing = await this.getSharingManager();
         // "build" only prunes: mayReadChatState() decides who is sent chat state.
         let recipients = new Map([[ownerId, ""], ...sharing.listCollaborators()
@@ -2812,11 +2822,16 @@ class OverseerImpl implements AgentHooks {
       update: (_old, event) => this.markChatDirty(event.chatId, event.sequence),
       remove: () => {},
     });
-    if ([...this.storage.dirtyChats.list({limit: 1})].length) {
+    for (let {chatId} of Array.from(this.storage.dirtyChats.list())) this.#fanoutAtStart.add(chatId);
+    if (this.#fanoutAtStart.size) {
       this.#unreadRetryAt = this.#scheduledAlarm ?? Date.now() + 1_000;
       this.#updateAlarm();
     }
   }
+
+  // The chats with an update waiting to be sent as this instance started (`dirtyChats`), until
+  // it is known not to be one a restore brought back (see deliverDirtyChats()). In memory only.
+  #fanoutAtStart = new Set<number>();
 
   // Resolves once no agents are running. Used by `alarm()` to keep the DO alive until all running
   // agents complete.
@@ -2876,24 +2891,19 @@ class OverseerImpl implements AgentHooks {
     this.storage.activeAgents.put(record);
     let aiModel: UserAiModelRecord | undefined;
     let failure: unknown;
-    let restored = false;
     let leaveSession = () => {};
     using _resumeSession = {[Symbol.dispose]: () => leaveSession()};
+    // A turn that began before the workspace was last rolled back came back with what was
+    // restored: it was in the middle of this then, and going on would do again what it did
+    // after that, under the rules of that time (see restoredUpTo()). By when it began, which
+    // a decision made on it since does not move. A turn it cannot be said of is not resumed
+    // either. Asked beside the model lookup, not before it, and answered whether or not that
+    // finds a model: the calls of a turn that came back are held however it ends.
+    let asked = this.restoredUpTo(record.startedAt);
     try {
-      // A turn that began before the workspace was last rolled back came back with what was
-      // restored: it was in the middle of this then, and going on would do again what it did
-      // after that, under the rules of that time (see restoredUpTo()). By when it began, which
-      // a decision made on it since does not move. A turn it cannot be said of is not resumed
-      // either. Asked beside the model lookup, not before it.
-      let asked = this.restoredUpTo(record.startedAt);
       let userMeta = await retryOnDoReset(() => this.users.get(
           this.users.idFromString(record.initiatorUserId)).getChatContext(record.modelId), this.logger);
       aiModel = userMeta.aiModel;
-      let restoredUpTo = await asked;
-      if (restoredUpTo === undefined) {
-        throw new Error("The workspace cannot tell whether it has been rolled back.");
-      }
-      restored = cameBack(record.startedAt, restoredUpTo);
       if (this.ownerId && record.initiator.type === "user" && record.initiatorUserId !== this.ownerId) {
         let user = this.users.get(this.users.idFromString(record.initiatorUserId));
         if (!await this.authorizeCollaborator(record.initiator.id, user, {requireBuild: true})) {
@@ -2909,6 +2919,12 @@ class OverseerImpl implements AgentHooks {
         event: "agent.resume.prepare.failed",
         chatId: record.chatId, modelId: record.modelId, error: err,
       });
+    }
+    let restoredUpTo = await asked;
+    let restored = restoredUpTo !== undefined && cameBack(record.startedAt, restoredUpTo);
+    if (restoredUpTo === undefined) {
+      failure ??= new Error("The workspace cannot tell whether it has been rolled back.");
+      aiModel = undefined;
     }
 
     // Message preparation can start during the lookup. Let it commit first; a newer prompt or
@@ -2943,7 +2959,9 @@ class OverseerImpl implements AgentHooks {
     if (!aiModel) {
       // The model is no longer available; we can't resume. Post an error and clear state. Clear
       // `activeAgent` and tear down the registry/record atomically (matching `#runAgentTurn`'s
-      // finally).
+      // finally). The calls of a turn that cannot be told not to have come back with a
+      // rollback are held with it, as above.
+      if (restoredUpTo === undefined) this.holdAgentCalls(record.chatId);
       this.postAgentErrorMessage(record.chatId, this.storage.chatMeta.get(record.chatId)!.activeAgent!,
           failure ? `The agent could not be resumed: ${stringifyError(failure)}` :
           "The agent could not be resumed because its AI model is no longer available.");
@@ -9548,8 +9566,42 @@ class OverseerImpl implements AgentHooks {
         this.storage.unpublishedUrlIds.put([...unpublished, ...missing]);
         this.ctx.waitUntil(this.publishUrlIds());
       }
+      this.#retireRestoredFanout(rolledBackAt);
     }
     return seen.since;
+  }
+
+  // Cuts what waits to be sent to the accounts (`dirtyChats`) down to what was put in each chat
+  // since the workspace was rolled back at `rolledBackAt`, in the write that keeps the restore
+  // (see restoredSince()). A restore brings back the updates that waited at the instant
+  // restored, of messages from before it. Each account has dropped what it held of the
+  // workspace's chats since (see scheduleRollback()), and would take such an update as new:
+  // count its messages unread, and alert for them a second time. A message's time says which
+  // it is: nothing restored was written after the rollback was recorded.
+  #retireRestoredFanout(rolledBackAt: number): void {
+    for (let row of Array.from(this.storage.dirtyChats.list())) {
+      let from = Math.min(...[row, ...row.failedRecipients ?? []]
+          .map(start => start.firstMessageSequence ?? Infinity));
+      let first: StoredChatMessage | undefined, firstVisibleSequence: number | undefined;
+      if (from !== Infinity) {
+        for (let msg of this.storage.chats.list(
+            {prefix: chatKeyPrefix(row.chatId), start: chatKey(row.chatId, from)})) {
+          if (!(msg.timestamp.getTime() > rolledBackAt)) continue;
+          first ??= msg;
+          firstVisibleSequence = msg.visibleThroughSequence;
+          if (firstVisibleSequence !== undefined) break;
+        }
+      }
+      if (!first) {
+        this.storage.dirtyChats.delete(row.chatId);
+      } else if (first.sequence !== row.firstMessageSequence || row.retryOnly ||
+                 row.failedRecipients) {
+        let {participatingUsers, headState} = row;
+        this.storage.dirtyChats.put({chatId: row.chatId, firstMessageSequence: first.sequence,
+          ...firstVisibleSequence !== undefined && {firstVisibleSequence},
+          ...participatingUsers && {participatingUsers}, ...headState && {headState}});
+      }
+    }
   }
 
   /**

@@ -1013,7 +1013,14 @@ restore:
   rollback brings back would never be tracked again. What is dropped is each chat's read
   positions, its place among the account's recent chats, the user's mute of it and the fence of
   a deleted one, with the notifications queued for them: what was unread before the rollback
-  reads as read, and a muted chat is unmuted. A notification still being delivered is of a
+  reads as read, and a muted chat is unmuted. The workspace's own list of updates still to
+  send (`dirtyChats`) comes back with it, as it stood at `to`: an update there is of messages
+  from before the rollback, which an account that has dropped everything would count unread
+  and alert for a second time. The first instance after the restore cuts each down to what
+  was put in its chat since, by the messages' times, or drops it
+  (`#retireRestoredFanout()`), and an update that waited as an instance started is not sent
+  until the owner's account has said whether the workspace was rolled back. A notification
+  still being delivered is of a
   message about to be discarded, so the account also ends what it began under the listing, as
   it does when a listing is removed: a delivery that returns later checks nothing into a chat
   tracked afresh. Each call is bounded as fan-out's are, and the rollback is refused while an
@@ -1065,7 +1072,9 @@ everything else since `to`.
   A call made since ends its wait sooner, and starts a turn that reads the whole chat, so the
   calls the waiting turn was handling are held before that call is delivered.
   A turn that began since the instance started came back with no rollback, and the account is
-  not asked. While the owner's account cannot say, no older turn is resumed.
+  not asked. While the owner's account cannot say, no older turn is resumed, and the calls
+  of one that then ends are held as if it had come back. The account is asked apart from the
+  model lookup, so a turn whose model is gone is still told from one that came back.
 - **A call to an agent that waited at `to` is held.** A gadget's or a hook's call to a
   callable agent is recorded before it is handled (`pendingAgentCalls`), and what is restored
   holds the calls that waited then, though they were handled since. Each records when it was
@@ -1984,7 +1993,8 @@ Writes add these, in the same directory:
   that tracks a deleted chat afresh once it has forgotten the workspace's chats, forgets nothing
   past the rollback's deadline, commits nothing from a delivery in flight, takes no chat
   state sent before the reset and takes no open sent before it once it has dropped the
-  listing, and one that records a rollback of a workspace it owns alone,
+  listing, a workspace that sends no update a restore brought back and cuts one down to
+  what was put in its chat since, and one that records a rollback of a workspace it owns alone,
   refuses a record that is late or of an earlier attempt, holds the record as pending until
   its restore is taken, and drops it when the rollback is refused, and a workspace's first
   instance after a rollback keeping when it started and writing its gadgets' addresses again;

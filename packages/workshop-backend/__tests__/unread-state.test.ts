@@ -2354,8 +2354,11 @@ describe("source authorization and removal", () => {
       impl.storage.gadgets.put({type: "gadget", id: 20, title: "Notes", created: new Date(0),
         bindingName: "NOTES", bindings: {}, urlId});
       await vi.waitFor(async () => expect(await env.URL_IDS.get(urlId)).toBe(workspaceId));
-      // The next instance cannot reach its owner's account.
+      // The next instance cannot reach its owner's account, and starts with an update waiting.
+      vi.spyOn(impl, "deliverDirtyChats").mockResolvedValue(undefined);
+      write(impl, 3);
       impl.storage.ownerId.put("unreachable");
+      await impl.ctx.storage.sync();
     });
     await env.URL_IDS.delete(urlId);
     await expect(runInDurableObject(workspace, (_instance, ctx) => ctx.abort("Restart")))
@@ -2365,6 +2368,9 @@ describe("source authorization and removal", () => {
       await vi.waitFor(async () => expect(await impl.ctx.storage.getAlarm()).not.toBeNull());
       expect(impl.storage.restoredSince.get()).toBeNull();
       expect(await env.URL_IDS.get(urlId)).toBeNull();
+      // Nor is an update that waited as it started sent, which a restore may have brought back.
+      await expect(impl.deliverDirtyChats()).rejects.toThrow(/cannot tell whether/);
+      expect(impl.storage.dirtyChats.get(1)).toBeDefined();
 
       // Reachable again by the time the alarm asks, half a minute on.
       impl.storage.ownerId.put(user.id.toString());
@@ -2374,6 +2380,70 @@ describe("source authorization and removal", () => {
       await impl.runAlarmTasks();
       expect(impl.storage.restoredSince.get()).toMatchObject({since: impl.streamGeneration});
       await vi.waitFor(async () => expect(await env.URL_IDS.get(urlId)).toBe(workspaceId));
+      // The update that waited was of a message from before the rollback: it is retired.
+      expect(impl.storage.dirtyChats.get(1)).toBeUndefined();
+    });
+  });
+
+  // A restore brings back the updates that waited to be sent at the instant restored, of messages
+  // from before it. Each account dropped what it held when the workspace was rolled back, and
+  // would take one as new: count its message unread, and alert for it again.
+  it("sends no update a restore brought back, and sends what is put in the chat since", async () => {
+    const fixture = await setup(); const {user, workspace, workspaceId} = fixture;
+    await withImpl(workspace, async impl => {
+      // Written, and its update still waiting, at the instant restored.
+      vi.spyOn(impl, "deliverDirtyChats").mockResolvedValue(undefined);
+      write(impl, 3);
+      expect(impl.storage.dirtyChats.get(1)).toMatchObject({firstMessageSequence: 3});
+      await impl.ctx.storage.sync();
+    });
+    // As the rollback has the accounts do, before the restore.
+    await user.forgetWorkspaceUnread(workspaceId, Date.now() + 2_000, 8);
+    await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
+    await expect(runInDurableObject(workspace, (_instance, ctx) => ctx.abort("Restart")))
+      .rejects.toThrow("Restart");
+
+    await withImpl(workspace, async impl => {
+      await vi.waitFor(() => expect(impl.storage.restoredSince.get()).not.toBeNull());
+      expect(impl.storage.dirtyChats.get(1)).toBeUndefined();
+      await impl.deliverDirtyChats();
+    });
+    expect(await cursor(fixture)).toBeUndefined();
+
+    await withImpl(workspace, async impl => {
+      impl.storage.chats.put({chatId: 1, sequence: 4, timestamp: impl.getChatTimestamp(),
+        author: {type: "agent", id: "test", name: "Test"}, type: "message", message: "Since"});
+      impl.storage.nextChatSequences.put({...impl.storage.nextChatSequences.get(1)!, nextSequence: 5});
+      await impl.deliverDirtyChats();
+    });
+    expect(await cursor(fixture)).toMatchObject({unreadCount: 1});
+  });
+
+  it("cuts an update that waited at a restore down to what was put in its chat since", async () => {
+    const {workspace} = await setup();
+    await withImpl(workspace, async impl => {
+      vi.spyOn(impl, "deliverDirtyChats").mockResolvedValue(undefined);
+      const rolledBackAt = Date.now() - 60_000;
+      // Message 3 is from before the rollback; 4 and 5 were written by the instance after it,
+      // before it had learned of the rollback.
+      write(impl, 3);
+      for (const sequence of [4, 5]) {
+        impl.storage.chats.put({chatId: 1, sequence, timestamp: impl.getChatTimestamp(),
+          author: {type: "agent", id: "test", name: "Test"}, type: "message", message: "Since"});
+      }
+      impl.storage.dirtyChats.put({chatId: 1, firstMessageSequence: 3, firstVisibleSequence: 1,
+        failedRecipients: [{userId: "someone", firstMessageSequence: 2}]});
+      vi.spyOn(impl, "rolledBackAt").mockResolvedValue(rolledBackAt);
+
+      await impl.restoredSince();
+
+      const since = [...impl.storage.chats.list()].find(message => message.sequence === 4)!;
+      expect(impl.storage.dirtyChats.get(1)).toEqual({chatId: 1, firstMessageSequence: 4,
+        firstVisibleSequence: since.visibleThroughSequence});
+      // Once: an instance that already keeps the restore cuts nothing more.
+      impl.storage.dirtyChats.put({chatId: 1, firstMessageSequence: 3, firstVisibleSequence: 1});
+      await impl.restoredSince();
+      expect(impl.storage.dirtyChats.get(1)).toMatchObject({firstMessageSequence: 3});
     });
   });
 

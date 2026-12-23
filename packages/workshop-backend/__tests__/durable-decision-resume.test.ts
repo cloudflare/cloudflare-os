@@ -554,6 +554,35 @@ describe("decision handoff using the existing execution row", () => {
     });
   });
 
+  // However the turn ends: the rollback is asked of apart from the model, and a turn that cannot
+  // be told not to have come back is treated as one that did.
+  it.each<[string, number | undefined, boolean, RegExp]>([
+    ["its model is gone", -30_000, true, /restored to an earlier time/],
+    ["the workspace cannot tell whether it was rolled back", undefined, false, /cannot tell whether/],
+  ])("holds the calls of a turn that is not resumed when %s", async (_name, rolledBack, modelGone, said) => {
+    const s = await scenario(null), gadget = {type: "gadget", id: USER.id, name: "Resume"} as const;
+    await s.visit(async impl => {
+      const sequence = impl.nextChatSequence(CHAT);
+      impl.storage.agentCallbackArgs.put({chatId: CHAT, sequence, args: []});
+      impl.storage.chats.put({chatId: CHAT, sequence, timestamp: impl.getChatTimestamp(),
+        author: gadget, type: "agentCallback", methodName: "sendInvoice", argsSummary: "",
+        bindingName: "sendInvoice_ARGS"});
+      request(impl, "connection");
+      impl.storage.activeAgents.put({chatId: CHAT, modelId: MODEL.profile.id,
+        initiatorUserId: s.user.id.toString(), initiator: gadget, callbackInitiated: true,
+        startedAt: impl.streamGeneration - 60_000});
+      vi.spyOn(impl, "rolledBackAt")
+          .mockResolvedValue(rolledBack === undefined ? undefined : impl.streamGeneration + rolledBack);
+      if (modelGone) modelLookup(impl, async () => { throw new Error("No such model: gone"); });
+      decide(impl, "connection"); impl.resumeAgentAfterDecision(CHAT);
+      await impl.waitForAllAgentsToComplete();
+      const log = [...impl.storage.chats.list()];
+      expect(log.at(-1)).toMatchObject({type: "error", message: expect.stringMatching(said)});
+      expect(log.find(m => m.type === "agentCallback")).toMatchObject({methodName: "sendInvoice", held: true});
+      expect(impl.storage.activeAgents.get(CHAT)).toBeUndefined();
+    });
+  });
+
   // A Retry that was handed held calls is handling them, whatever started it: brought back
   // unfinished by a later rollback, it is stopped and they are held again.
   it("holds again the calls a Retry was handed, when a rollback brings that Retry back unfinished", async () => {
