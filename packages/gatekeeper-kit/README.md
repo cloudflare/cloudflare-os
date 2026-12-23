@@ -114,7 +114,7 @@ import {
 | `./policy-l1` | Specificity-ordered OpenAPI operation route matching, static-template path sanitization, and compiled `GatekeeperResponseShapeSpec` 2xx result validation (runtime-safe, zero Node deps). | Provider HTTP clients that sanitize paths and validate 2xx response envelopes directly from compiled policy catalogs instead of maintaining regex route tables. |
 | `./policy-compiler` | Build-time `@cloudflare/forge` OpenAPI policy compiler, ASCII-safe catalog emitter, `compileSchemaTransformsToOverlay`, and `scaffoldPolicyBlanks` (Node-only). | Build scripts compiling a gatekeeper's `policy.config.ts` and typed OpenAPI schema transforms. |
 | `./resource-lifecycle` | URL template rendering/matching, resource lifecycle state transitions, `derivesSupportedResources`, and OAuth scope/grant-pattern derivation. | Gatekeepers managing scoped or creatable resources declared in compiled slices. |
-
+| `./transport-policy` | Declarative 3-outcome pre-dispatch vs post-dispatch mutation classifier and runner (`ActionApplyError` vs retryable `Error` vs `ActionOutcomeUnknownError`) driven by compiled `GatekeeperExecutionOutcomeSpec` metadata. | Gatekeepers executing provider mutations under `./actions` without repeating retry/unknown-outcome logic per route. |
 
 ## Schema generation
 

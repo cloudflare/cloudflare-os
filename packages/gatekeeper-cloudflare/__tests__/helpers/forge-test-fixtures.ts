@@ -1,5 +1,8 @@
 import type { RawOpenApiDocument } from "@gadgets/gatekeeper-kit/policy-compiler";
-import type { GatekeeperOverlayDocument } from "@gadgets/gatekeeper-kit/policy";
+import {
+  NON_IDEMPOTENT_WRITE_OUTCOME,
+  type GatekeeperOverlayDocument,
+} from "@gadgets/gatekeeper-kit/policy";
 
 export type TestOverlaySlice = GatekeeperOverlayDocument["slices"][string];
 export type TestOverlayOperation = GatekeeperOverlayDocument["operations"][string];
@@ -123,9 +126,11 @@ export function makeTestWriteOp(
       dataExposure: "metadata",
     },
     autoApprovable: false,
+    executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
     ...overrides,
   };
 }
+
 
 export interface SettingsReadWriteSpecOptions {
   readonly readResultSchema: Record<string, unknown>;

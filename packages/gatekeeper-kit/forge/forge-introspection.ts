@@ -5,6 +5,7 @@
 
 import { parse, type Field, type Forge, type Method, type Model, type Type } from "@cloudflare/forge";
 import {
+  NON_IDEMPOTENT_WRITE_OUTCOME,
   POLICY_TODO,
   type GatekeeperOverlayDocument,
   type OpenApiSchemaTransform,
@@ -407,6 +408,7 @@ export function scaffoldPolicyBlanks(
       policy["delivery"] = "await-decision";
       policy["risk"] = { effect: POLICY_TODO, reversibility: POLICY_TODO, blastRadius: POLICY_TODO, costImpact: POLICY_TODO, permissionChange: true };
       policy["autoApprovable"] = false;
+      policy["executionOutcome"] = NON_IDEMPOTENT_WRITE_OUTCOME;
     }
     blanks.push({ key: opKey, requiresConfirmation, sensitiveRequestFields, sensitiveResponseFields, policy });
   }

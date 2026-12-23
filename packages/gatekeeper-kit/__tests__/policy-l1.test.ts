@@ -9,7 +9,7 @@ import {
   validatePlatformClientOperations,
   type RawOpenApiDocument,
 } from "../forge/policy-compiler";
-import { defineGatekeeperPolicy } from "../src/policy";
+import { defineGatekeeperPolicy, NON_IDEMPOTENT_WRITE_OUTCOME } from "../src/policy";
 import {
   allowsEmptyResponseBody,
   buildOperationRouteMatchers,
@@ -173,6 +173,7 @@ describe("gatekeeper-kit policy-l1 runtime", () => {
               dataExposure: "none",
             },
             autoApprovable: false,
+            executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
             responseShape: {
               allowEmptyBody: true,
               resultPresence: "null-or-absent",

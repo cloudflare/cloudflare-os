@@ -45,10 +45,12 @@ import {
 } from "../src/metadata/generated/cf-catalog.js";
 import { CLOUDFLARE_DYNAMIC_EVALUATORS, cfPolicyResolver } from "../src/metadata/evaluators.js";
 import {
+  NON_IDEMPOTENT_WRITE_OUTCOME,
   POLICY_TODO,
   defineGatekeeperPolicy,
   escalatePolicyHints,
   evaluateOperationPolicy,
+  type GatekeeperExecutionOutcomeSpec,
   type GatekeeperOverlayDocument,
   type MetadataActionKind,
   satisfiesDualScopeOAuth,
@@ -68,8 +70,10 @@ import {
 } from "../src/metadata/upstream-errors.js";
 import { computeGrantedResourcePatterns } from "@gadgets/gatekeeper-kit/resource-lifecycle";
 import {
+  ACCOUNT_PATH_PARAMS,
   DEFAULT_ITEM_SETTINGS_PATH,
   DEFAULT_ITEM_UPLOAD_PATH,
+  TEST_FORGE_COMPILE_OPTIONS,
   makeTestReadOp,
   makeTestSlice,
   makeTestWriteOp,
@@ -383,6 +387,7 @@ describe("forge metadata compiler & runtime safety policy", () => {
           // Overlay optimistically asks for autoApprovable: true,
           // but upstream x-forge-require-confirmation MUST clamp it to false!
           autoApprovable: true,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
           risk: {
             effect: "modify",
             reversibility: "manual",
@@ -430,6 +435,7 @@ describe("forge metadata compiler & runtime safety policy", () => {
           actionKind: { tag: "widget.delete", label: "Delete widget" },
           delivery: "await-decision",
           autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
           risk: {
             effect: "destructive",
             reversibility: "irreversible",
@@ -827,7 +833,7 @@ describe("forge metadata compiler & runtime safety policy", () => {
     expect(timeoutErr.retryable).toBe(true);
     expect(timeoutErr.observerIndeterminate).toBe(true);
 
-    // Dynamic route (telemetry/query) fails closed to verify_state unless caller declares a dry-run read
+    // Dynamic route (telemetry/query) fails closed to outcome-unknown verify_state unless caller declares a dry-run read
     const timeoutWithCodeErr = classifyCloudflareUpstreamError({
       status: 408,
       method: "POST",
@@ -835,7 +841,7 @@ describe("forge metadata compiler & runtime safety policy", () => {
       slice: CF_SLICES["worker-observability"],
       body: { success: false, errors: [{ code: 10000, message: "Authentication error" }] },
     });
-    expect(timeoutWithCodeErr.kind).toBe("upstream_transient");
+    expect(timeoutWithCodeErr.kind).toBe("unknown");
     expect(timeoutWithCodeErr.action).toBe("verify_state");
     expect(timeoutWithCodeErr.retryable).toBe(false);
     expect(timeoutWithCodeErr.observerIndeterminate).toBe(true);
@@ -853,7 +859,7 @@ describe("forge metadata compiler & runtime safety policy", () => {
     expect(dryRunTimeoutErr.retryable).toBe(true);
     expect(dryRunTimeoutErr.observerIndeterminate).toBe(true);
 
-    // Mutating write routes on 408 / 504 advise verify_state (retryable: false) instead of blind retries
+    // Mutating write routes on 408 / 504 classify as outcome-unknown verify_state (retryable: false)
     const workerCreate504 = classifyCloudflareUpstreamError({
       status: 504,
       method: "POST",
@@ -861,7 +867,7 @@ describe("forge metadata compiler & runtime safety policy", () => {
       slice: CF_SLICES["worker-script"],
       body: { success: false, errors: [] },
     });
-    expect(workerCreate504.kind).toBe("upstream_transient");
+    expect(workerCreate504.kind).toBe("unknown");
     expect(workerCreate504.action).toBe("verify_state");
     expect(workerCreate504.retryable).toBe(false);
     expect(workerCreate504.observerIndeterminate).toBe(true);
@@ -873,7 +879,7 @@ describe("forge metadata compiler & runtime safety policy", () => {
       slice: CF_SLICES["worker-script"],
       body: { success: false, errors: [] },
     });
-    expect(deployTimeout.kind).toBe("upstream_transient");
+    expect(deployTimeout.kind).toBe("unknown");
     expect(deployTimeout.action).toBe("verify_state");
     expect(deployTimeout.retryable).toBe(false);
     expect(deployTimeout.observerIndeterminate).toBe(true);
@@ -1135,6 +1141,7 @@ describe("forge metadata compiler & runtime safety policy", () => {
             dataExposure: "metadata",
           },
           autoApprovable: false,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
         },
       },
     });
@@ -2918,6 +2925,229 @@ describe("forge metadata compiler & runtime safety policy", () => {
       expect(err403WithRemediation.steps.join(" ")).not.toContain("undefined");
       expect(err403WithRemediation.steps.join(" ")).toContain("Enable Items on the account.");
     });
+
+    it("uses identical unknown-outcome status semantics in classifyUpstreamHttpError for 202, 303, 408, and 5xx", () => {
+      for (const status of [202, 303, 408, 502]) {
+        const remediated = classifyUpstreamHttpError({
+          providerName: "Acme",
+          dashboardOrigin: "https://dash.acme.example",
+          status,
+          mayHaveMutated: true,
+          executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+        });
+        expect(remediated.action).toBe("verify_state");
+        expect(remediated.retryable).toBe(false);
+        expect(remediated.observerIndeterminate).toBe(true);
+      }
+    });
+
+    it("treats explicit idempotent executionOutcome as authoritative over legacy mayHaveMutated on 408 and 5xx", () => {
+      const idempotentRetrySpec: GatekeeperExecutionOutcomeSpec = {
+        idempotent: true,
+        claimBeforeApply: false,
+        retryableHttpStatuses: [401, 408, 429],
+        outcomeUnknownHttpStatuses: [],
+        retry5xx: true,
+        unknownOnPostDispatchTransportError: false,
+        preDispatchRetryableStatuses: [401, 408, 429],
+        timeoutMs: 30_000,
+      };
+      for (const status of [408, 502]) {
+        const withPolicy = classifyUpstreamHttpError({
+          providerName: "Acme",
+          dashboardOrigin: "https://dash.acme.example",
+          status,
+          mayHaveMutated: true,
+          executionOutcome: idempotentRetrySpec,
+        });
+        expect(withPolicy.action).toBe("retry_later");
+        expect(withPolicy.retryable).toBe(true);
+
+        const legacyFallback = classifyUpstreamHttpError({
+          providerName: "Acme",
+          dashboardOrigin: "https://dash.acme.example",
+          status,
+          mayHaveMutated: true,
+        });
+        expect(legacyFallback.action).toBe("verify_state");
+        expect(legacyFallback.retryable).toBe(false);
+      }
+    });
+  });
+
+  it("rejects retryableHttpStatuses 2xx/3xx/5xx/408 and invalid executionOutcome invariants at compile time", () => {
+    const openApi: RawOpenApiDocument = {
+      openapi: "3.0.3",
+      info: { title: "Test", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/items": {
+          post: {
+            operationId: "create_item",
+            parameters: ACCOUNT_PATH_PARAMS,
+            responses: { "200": { description: "ok" } },
+          },
+        },
+      },
+    };
+    const makeSingleOpOverlay = (
+      executionOutcome: NonNullable<
+        GatekeeperOverlayDocument["operations"][string]["executionOutcome"]
+      >,
+    ) =>
+      defineGatekeeperPolicy({
+        overlay: "outcome-contract-check",
+        slices: { s: makeTestSlice("s") },
+        operations: {
+          "POST /accounts/{account_id}/items": makeTestWriteOp({
+            family: "Test",
+            slice: "s",
+            methodName: "createItem",
+            actionKind: { tag: "test.item.create", label: "Create item" },
+            executionOutcome,
+          }),
+        },
+      });
+
+    expect(() =>
+      compileWithForge(
+        openApi,
+        makeSingleOpOverlay({
+          claimBeforeApply: true,
+          retry5xx: false,
+          retryableHttpStatuses: [429, 503],
+          outcomeUnknownHttpStatuses: [408, 500, 502, 504],
+          unknownOnPostDispatchTransportError: true,
+          preDispatchRetryableStatuses: [401, 408, 429],
+          timeoutMs: 30_000,
+        }),
+        TEST_FORGE_COMPILE_OPTIONS,
+      ),
+    ).toThrow(/retryableHttpStatuses cannot include 5xx status\(es\)\s*\[503\] when retry5xx=false/);
+
+    expect(() =>
+      compileWithForge(
+        openApi,
+        makeSingleOpOverlay({
+          claimBeforeApply: false,
+          retry5xx: false,
+          retryableHttpStatuses: [429],
+          outcomeUnknownHttpStatuses: [408],
+          unknownOnPostDispatchTransportError: true,
+          preDispatchRetryableStatuses: [401, 408, 429],
+          timeoutMs: 30_000,
+        }),
+        TEST_FORGE_COMPILE_OPTIONS,
+      ),
+    ).toThrow(/can report ActionOutcomeUnknownError and must set claimBeforeApply=true/);
+
+    const invalidRetryStatusCases: ReadonlyArray<readonly [readonly number[], RegExp]> = [
+      [[200, 429], /retryableHttpStatuses cannot include 2xx status 200/],
+      [[303, 429], /retryableHttpStatuses cannot include 3xx status\(es\) \[303\] unless idempotent=true/],
+      [[408, 429], /cannot include 408 in retryableHttpStatuses unless idempotent=true/],
+    ];
+    for (const [statuses, pattern] of invalidRetryStatusCases) {
+      expect(() =>
+        compileWithForge(
+          openApi,
+          makeSingleOpOverlay({
+            claimBeforeApply: true,
+            retry5xx: false,
+            retryableHttpStatuses: [...statuses],
+            outcomeUnknownHttpStatuses: statuses.includes(408) ? [] : [408],
+            unknownOnPostDispatchTransportError: true,
+            preDispatchRetryableStatuses: [401, 408, 429],
+            timeoutMs: 30_000,
+          }),
+          TEST_FORGE_COMPILE_OPTIONS,
+        ),
+      ).toThrow(pattern);
+    }
+
+    expect(() =>
+      compileWithForge(
+        openApi,
+        makeSingleOpOverlay({
+          claimBeforeApply: false,
+          retry5xx: true,
+          retryableHttpStatuses: [429],
+          outcomeUnknownHttpStatuses: [],
+          unknownOnPostDispatchTransportError: true,
+          preDispatchRetryableStatuses: [401, 408, 429],
+          timeoutMs: 30_000,
+        }),
+        TEST_FORGE_COMPILE_OPTIONS,
+      ),
+    ).toThrow(/cannot set retry5xx=true unless idempotent=true/);
+
+    expect(() =>
+      compileWithForge(
+        openApi,
+        makeSingleOpOverlay({
+          claimBeforeApply: false,
+          retry5xx: false,
+          retryableHttpStatuses: [429],
+          outcomeUnknownHttpStatuses: [],
+          unknownOnPostDispatchTransportError: false,
+          preDispatchRetryableStatuses: [401, 408, 429],
+          timeoutMs: 30_000,
+        }),
+        TEST_FORGE_COMPILE_OPTIONS,
+      ),
+    ).toThrow(/cannot set unknownOnPostDispatchTransportError=false unless idempotent=true/);
+  });
+
+  it("classifies non-idempotent 408 and 5xx mutations as outcome-unknown verify_state while keeping 429 and reads retryable", () => {
+    const workerSlice = CF_SLICES["worker-script"];
+    const createTimeout = classifyCloudflareUpstreamError({
+      status: 408,
+      method: "POST",
+      path: "/accounts/0123456789abcdef0123456789abcdef/workers/workers",
+      slice: workerSlice,
+      boundValues: { account_id: "0123456789abcdef0123456789abcdef" },
+    });
+    expect(createTimeout.kind).toBe("unknown");
+    expect(createTimeout.action).toBe("verify_state");
+    expect(createTimeout.retryable).toBe(false);
+    expect(createTimeout.observerIndeterminate).toBe(true);
+    expect(createTimeout.summary).toMatch(/outcome unknown/i);
+
+    const create502 = classifyCloudflareUpstreamError({
+      status: 502,
+      method: "POST",
+      path: "/accounts/0123456789abcdef0123456789abcdef/workers/workers",
+      slice: workerSlice,
+      boundValues: { account_id: "0123456789abcdef0123456789abcdef" },
+    });
+    expect(create502.kind).toBe("unknown");
+    expect(create502.action).toBe("verify_state");
+    expect(create502.retryable).toBe(false);
+
+    const create429 = classifyCloudflareUpstreamError({
+      status: 429,
+      method: "POST",
+      path: "/accounts/0123456789abcdef0123456789abcdef/workers/workers",
+      slice: workerSlice,
+      boundValues: { account_id: "0123456789abcdef0123456789abcdef" },
+    });
+    expect(create429.kind).toBe("rate_limited");
+    expect(create429.action).toBe("retry_later");
+    expect(create429.retryable).toBe(true);
+
+    const read408 = classifyCloudflareUpstreamError({
+      status: 408,
+      method: "GET",
+      path: "/accounts/0123456789abcdef0123456789abcdef/workers/scripts/edge/settings",
+      slice: workerSlice,
+      boundValues: { account_id: "0123456789abcdef0123456789abcdef", script_name: "edge" },
+    });
+    expect(read408.kind).toBe("upstream_transient");
+    expect(read408.action).toBe("retry_later");
+    expect(read408.retryable).toBe(true);
+
+    const telemetryQueryOp = CF_OPERATIONS["POST /accounts/{account_id}/workers/observability/telemetry/query"];
+    expect(telemetryQueryOp.executionOutcome?.claimBeforeApply).toBe(true);
+    expect(telemetryQueryOp.executionOutcome?.outcomeUnknownHttpStatuses).toContain(408);
+    expect(telemetryQueryOp.executionOutcome?.unknownOnPostDispatchTransportError).toBe(true);
   });
 
 });

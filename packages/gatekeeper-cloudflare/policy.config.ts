@@ -13,6 +13,7 @@
 
 import {
   defineGatekeeperPolicy,
+  NON_IDEMPOTENT_WRITE_OUTCOME,
   type GatekeeperResponseShapeSpec,
   type ResourceUrlParamSpec,
 } from "@gadgets/gatekeeper-kit/policy";
@@ -751,6 +752,7 @@ export default defineGatekeeperPolicy({
         dataExposure: "content",
       },
       autoApprovable: false,
+      executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
       quirks: {
         dynamicEvaluator: "observability-telemetry-query",
         readOnlyPostReason:
@@ -827,11 +829,11 @@ export default defineGatekeeperPolicy({
         permissionChange: true,
         dataExposure: "public",
       },
-      // Exposes or hides a public *.workers.dev endpoint -> always requires approval.
+      // Exposes or hides a public *.workers.dev endpoint -> always requires approval
       autoApprovable: false,
+      executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
       responseShape: SUBDOMAIN_RESPONSE_SHAPE,
     },
-
     "GET /accounts/{account_id}/workers/scripts/{script_name}/versions": {
       family: "Workers Deploy",
       slice: "worker-script",
@@ -875,6 +877,7 @@ export default defineGatekeeperPolicy({
       // `bindings_inherit=strict` is pinned; require dynamic payload evaluation
       // before auto-approving so omitted/non-strict inheritance fails closed.
       autoApprovable: true,
+      executionOutcome: { ...NON_IDEMPOTENT_WRITE_OUTCOME, timeoutMs: 60000 },
       quirks: { dynamicEvaluator: "worker-version-upload" },
       responseShape: VERSION_UPLOAD_RESPONSE_SHAPE,
     },
@@ -913,6 +916,7 @@ export default defineGatekeeperPolicy({
       },
       // Production traffic shift -> always requires human approval.
       autoApprovable: false,
+      executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
       responseShape: {
         resultPresence: "required",
         resultShape: {
@@ -949,6 +953,7 @@ export default defineGatekeeperPolicy({
         dataExposure: "none",
       },
       autoApprovable: false,
+      executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
       responseShape: {
         resultPresence: "optional",
@@ -961,7 +966,6 @@ export default defineGatekeeperPolicy({
         invalidLogMessage: "Cloudflare Worker secret response missing required name/type metadata",
       },
     },
-
     "DELETE /accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}": {
       family: "Workers Deploy",
       slice: "worker-script",
@@ -978,10 +982,10 @@ export default defineGatekeeperPolicy({
         dataExposure: "none",
       },
       autoApprovable: false,
+      executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
       responseShape: { resultPresence: "null-or-absent" },
     },
-
     "POST /accounts/{account_id}/workers/workers": {
       family: "Workers Deploy",
       slice: "worker-script",
@@ -998,10 +1002,10 @@ export default defineGatekeeperPolicy({
         dataExposure: "none",
       },
       autoApprovable: false,
+      executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
       responseShape: WORKER_ID_RESPONSE_SHAPE,
     },
-
     "GET /accounts/{account_id}/workers/workers/{worker_id}": {
       family: "Workers Deploy",
       slice: "worker-script",
@@ -1043,10 +1047,10 @@ export default defineGatekeeperPolicy({
       // Require dynamic payload evaluation (e.g. `deploy=true` traffic shift,
       // binding inheritance, and runtime-control settings) before auto-approval.
       autoApprovable: true,
+      executionOutcome: { ...NON_IDEMPOTENT_WRITE_OUTCOME, timeoutMs: 60000 },
       quirks: { dynamicEvaluator: "worker-version-upload" },
       responseShape: VERSION_UPLOAD_RESPONSE_SHAPE,
     },
-
     "DELETE /accounts/{account_id}/workers/scripts/{script_name}": {
       family: "Workers Deploy",
       slice: "worker-script",
@@ -1063,6 +1067,7 @@ export default defineGatekeeperPolicy({
         dataExposure: "none",
       },
       autoApprovable: false,
+      executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
       responseShape: {
         bodyKind: "envelope",
@@ -1070,7 +1075,6 @@ export default defineGatekeeperPolicy({
         resultPresence: "null-or-absent",
       },
     },
-
     "DELETE /accounts/{account_id}/workers/workers/{worker_id}": {
       family: "Workers Deploy",
       slice: "worker-script",
@@ -1087,6 +1091,7 @@ export default defineGatekeeperPolicy({
         dataExposure: "none",
       },
       autoApprovable: false,
+      executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
       requiredOAuthScopes: [...WORKER_ADMIN_SCOPES],
       responseShape: { resultPresence: "null-or-absent" },
     },
