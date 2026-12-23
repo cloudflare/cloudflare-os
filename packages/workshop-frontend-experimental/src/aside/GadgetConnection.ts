@@ -731,6 +731,7 @@ export class GadgetConnection {
       },
       escape: () => this.options.onEscape?.(),
       pointerAt: (y) => this.options.onPointerAt?.(y),
+      used: () => server.used(),
     })
     this.#link = { server, session: newMessagePortRpcSession(port, root), gone, chatId: connectChat, load: target.load }
   }

@@ -92,6 +92,11 @@ window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') notify(root.escape());
 }, true);
 
+// Say when someone uses the UI, which the calls its code makes cannot: it may call on its own.
+for (let type of ['pointerdown', 'keydown']) {
+  window.addEventListener(type, () => notify(root.used()), true);
+}
+
 window.addEventListener('click', (event) => {
   if (!(event.target instanceof Element)) {
     return;
@@ -246,6 +251,8 @@ type ConsoleLocation = { url?: string; line?: number; column?: number }
 type FrameEvents = {
   reportConsole(level: ConsoleLogEvent['level'], message: string[], at?: ConsoleLocation): void
   escape(): void
+  // Someone used the frame: a press of the pointer, or of a key.
+  used(): void
 }
 
 // The main object of the frame's RPC session. The frame reaches the gadget's server and the host
@@ -277,6 +284,10 @@ class GadgetFrameRoot extends RpcTarget {
 
   escape() {
     this.#events.escape()
+  }
+
+  used() {
+    this.#events.used()
   }
 }
 
@@ -337,6 +348,9 @@ interface GadgetUIProps {
   gadget: GadgetUiSource
   height: string
   reloadTrigger?: number
+  // The commit the gadget's code is at, for a view of the gadget as it is outside any chat. The
+  // frame is loaded again when it moves, as when another chat's changes are accepted.
+  head?: string
   // Each change posts `{type: 'refresh'}` into the frame, for code that redraws without reloading.
   refreshSignal?: number
   isVisible?: boolean
@@ -362,11 +376,14 @@ interface GadgetUIProps {
 // budget: the point at which we conclude the reply is never coming.
 const UI_BUNDLE_LOAD_TIMEOUT_MS = 20_000
 const RECONNECT_TIMEOUT_MS = 5_000
-// A stub a restart cut off is replaced as the frame next calls it: at once the first time, and
-// after these, doubling, when the replacement is cut off again within `quiet` of being made. Cut
-// off that soon, something else is running the gadget another way (an agent in another chat, say)
-// and each connection restarts it for the other, so waiting leaves the other time to finish.
+// A stub a restart cut off is replaced as the frame next calls it, while someone is using the
+// frame: at once the first time, and after these, doubling, when the replacement is cut off again
+// within `quiet` of being made. Cut off that soon, something else is running the gadget another
+// way (an agent in another chat, say) and each connection restarts it for the other, so waiting
+// leaves the other time to finish.
 const RESTART_RETRY_MS = { first: 1000, most: 10_000, quiet: 30_000 }
+// How long after a press of the pointer or a key in the frame someone is taken to be using it.
+const IN_USE_MS = 10_000
 
 // Whether `error` is what the kernel fails a gadget's calls with as it restarts the gadget (see
 // gadgetRestartError() in workshop-backend's overseer.ts). The stub they were made on stays dead.
@@ -377,7 +394,7 @@ export default function GadgetUI(props: GadgetUIProps) {
   return <GadgetUISession key={props.chatId} {...props} />
 }
 
-function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisible = true, chatId, renderMode, focus, onConsoleLog, onIframeEscape, onNoUiChange, onOpenAgentChat }: GadgetUIProps) {
+function GadgetUISession({ gadget, height, reloadTrigger, head, refreshSignal, isVisible = true, chatId, renderMode, focus, onConsoleLog, onIframeEscape, onNoUiChange, onOpenAgentChat }: GadgetUIProps) {
   const [sandboxedHtml, setSandboxedHtml] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   // A connection failure is tied to the client it was tried on, so a replacement gets its own try.
@@ -387,7 +404,9 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
   const [isInvalidated, setIsInvalidated] = useState(false)
   const [iframeGeneration, setIframeGeneration] = useState(0)
   const iframeRef = useRef<HTMLIFrameElement>(null)
-  const prevReloadTriggerRef = useRef(reloadTrigger)
+  // What the frame's code is as of: the last reload asked for, and the gadget's head.
+  const codeKey = `${reloadTrigger ?? 0}@${head ?? ''}`
+  const prevCodeKeyRef = useRef(codeKey)
   // Identifies the newest bundle load, so an older one can't write state after being superseded.
   const loadGenerationRef = useRef(0)
   // Bumped by the retry button to ask for a fresh load.
@@ -407,6 +426,8 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
   // waited, and when the last one was replaced.
   const restartRef = useRef<{ stub: unknown; notBefore: number; wait: number; replacedAt: number }>(
     { stub: null, notBefore: 0, wait: 0, replacedAt: -Infinity })
+  // When someone last used the frame (see FrameEvents.used).
+  const usedAtRef = useRef(-Infinity)
   const rpcSessionRef = useRef<any>(null)
   // Aborted when rpcSessionRef's session ends, dropping the host requests it made.
   const rpcSessionAbortRef = useRef<AbortController | null>(null)
@@ -634,24 +655,28 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
     restartRef.current = { ...restart, stub, wait, notBefore: now + wait }
   }
 
-  // Calls the gadget's `method` on `stub`, for the frame. A call that fails as a restart fails it
-  // says the stub is dead.
-  const callGadget = (stub: any, method: string, args: unknown[]) =>
-    Promise.resolve(stub[method](...args)).catch((caught: unknown) => {
+  // Calls the gadget's `method` on `stub`, for the frame, returning the result as it is so that
+  // the frame can pipeline on it. A call that fails as a restart fails it says the stub is dead.
+  const callGadget = (stub: any, method: string, args: unknown[]) => {
+    const result = stub[method](...args)
+    result?.onRpcBroken?.((caught: unknown) => {
       if (isGadgetRestart(caught)) noteGadgetRestart(stub)
-      throw caught
     })
+    return result
+  }
 
-  // Replaces a stub a restart cut off, as the frame calls it. Only then, since connecting restarts
-  // the gadget for whatever else is running it (see RESTART_RETRY_MS), which a frame nobody is
-  // using has no call to do. Until `notBefore`, its calls go on failing.
+  // Replaces a stub a restart cut off, as the frame calls it while someone is using it. Connecting
+  // restarts the gadget for whatever else is running it (see RESTART_RETRY_MS), which a frame left
+  // open has no call to do, though its code may call on its own. Until then, and until
+  // `notBefore`, its calls go on failing.
   const replaceRestartedStub = () => {
     const restart = restartRef.current
+    const now = Date.now()
     if (pendingGadgetStubRef.current || !restart.stub || restart.stub !== gadgetStubRef.current ||
-        Date.now() < restart.notBefore) {
+        now < restart.notBefore || now - usedAtRef.current >= IN_USE_MS) {
       return
     }
-    restart.replacedAt = Date.now()
+    restart.replacedAt = now
     replaceGadgetStub(gadgetRef.current)
   }
 
@@ -665,10 +690,10 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
     replaceGadgetStub(gadget)
   }, [gadget, chatId])
 
-  // Effect to handle reloadTrigger changes (code changes)
+  // Effect to handle reloadTrigger and head changes (code changes)
   useEffect(() => {
-    // Only react if reloadTrigger has actually changed from the previous value
-    if (reloadTrigger !== undefined && reloadTrigger !== prevReloadTriggerRef.current && reloadTrigger > 0) {
+    // Only react if either has actually changed from the previous value
+    if (codeKey !== prevCodeKeyRef.current) {
       // The frame is replaced (or dropped, if hidden) now, though its session closes only once the
       // next frame connects.
       endFrameFocus()
@@ -683,9 +708,9 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
         setError(null)
       }
       // Update the ref to the current value
-      prevReloadTriggerRef.current = reloadTrigger
+      prevCodeKeyRef.current = codeKey
     }
-  }, [reloadTrigger, isVisible])
+  }, [codeKey, isVisible])
 
   // Effect to load UI bundle when component becomes visible for the first time or when invalidated
   useEffect(() => {
@@ -772,6 +797,7 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
       })
     },
     escape: () => onIframeEscapeRef.current?.(),
+    used: () => { usedAtRef.current = Date.now() },
   }
 
   // Effect to handle iframe RPC handshake
@@ -850,7 +876,7 @@ function GadgetUISession({ gadget, height, reloadTrigger, refreshSignal, isVisib
 
   // A new key or document replaces the frame, whose session lingers until the next handshake (or
   // never comes, with no UI to show); its host requests mustn't outlive the frame.
-  const frameKey = `${reloadTrigger}:${iframeGeneration}`
+  const frameKey = `${codeKey}:${iframeGeneration}`
   useEffect(() => () => {
     rpcSessionAbortRef.current?.abort(new Error('Gadget iframe was replaced.'))
     rpcSessionAbortRef.current = null

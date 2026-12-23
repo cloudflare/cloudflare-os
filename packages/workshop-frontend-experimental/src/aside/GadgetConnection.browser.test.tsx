@@ -7,6 +7,7 @@ import { act, useEffect, useRef, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { RpcTarget, newMessagePortRpcSession } from 'capnweb'
 import { afterEach, beforeEach, expect, it } from 'vitest'
+import { userEvent } from 'vitest/browser'
 import type { UiBundle } from '@gadgets/workshop-shared/api'
 import { GadgetFrame } from '@/blocks/GadgetFrame'
 import { GadgetConnection, type GadgetHandle, type GadgetOverseer } from './GadgetConnection'
@@ -101,7 +102,7 @@ it('reports an Error the page logs by its name and message', async () => {
   await expect.poll(() => logs).toContain('Failed to save: TypeError: x is undefined')
 })
 
-it('connects the page’s calls again once a restart has cut them off, reporting nothing of the restart', async () => {
+it('connects the page’s calls again once a restart has cut them off and someone uses the page, reporting nothing of the restart', async () => {
   const { gadget, logs } = await show(`addEventListener("message", async (event) => {
   if (event.data !== "read") return;
   gadget.read().then(() => {});
@@ -121,9 +122,17 @@ console.log("ready");`)
   // The calls that find it cut off fail, as the page's code is told and nobody else: one of them
   // is caught and logged with the error, and the other is left unhandled.
   tell('read')
-  await expect.poll(() => logs).toContain('failed: Gadget restarted to test proposed changes.')
+  await expect.poll(() => logs).toHaveLength(3)
+  // Left alone, the page goes on failing: it may call on its own, and connecting again would
+  // restart the gadget for whatever else is running it.
+  tell('read')
+  await expect.poll(() => logs).toHaveLength(4)
+  expect(gadget.servers).toHaveLength(1)
+
+  await userEvent.click(container.querySelector('iframe')!)
   tell('read')
   await expect.poll(() => logs).toContain('read: server 1')
-  expect(logs).toEqual(['ready', 'read: server 0', 'failed: Gadget restarted to test proposed changes.', 'read: server 1'])
+  const failed = 'failed: Gadget restarted to test proposed changes.'
+  expect(logs).toEqual(['ready', 'read: server 0', failed, failed, 'read: server 1'])
   expect(gadget.servers).toHaveLength(2)
 })

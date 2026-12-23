@@ -16,7 +16,8 @@ const MISSING_MAIN = "client.js's default export has no main() function. Start t
 // It connects to the app, whose root (`GadgetFrameRoot`) has the gadget's server side and the
 // app as its host. A UI of modules is started by `main(gadget, host)` on client.js's default
 // export, and the two stay in the runtime's scope; a legacy client.js gets them as globals. It
-// passes on console calls, uncaught errors, Escape and where the pointer is, and blocks popups.
+// passes on console calls, uncaught errors, Escape, where the pointer is and when the page is used,
+// and blocks popups.
 const runtimeUrl = (callsMain: boolean) => `data:text/javascript;charset=utf-8,${encodeURIComponent(String.raw`import { RpcTarget, RpcStub, newMessagePortRpcSession } from "${CAPNWEB_MODULE_URL}";
 
 let root, gadget, host;
@@ -70,6 +71,11 @@ try {
 window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') notify(root.escape());
 }, true);
+
+// Says when someone uses the page, which the calls its code makes cannot: it may call on its own.
+for (let type of ['pointerdown', 'keydown']) {
+  window.addEventListener(type, () => notify(root.used()), true);
+}
 
 // Where the pointer is, at most once a frame, as the app sees nothing of it over the frame.
 let pointerY, pointerQueued = false;
@@ -159,6 +165,8 @@ export type FrameEvents = {
   escape(): void
   /** The pointer moved over the page, to `y` pixels below its top. */
   pointerAt(y: number): void
+  /** Someone used the page: a press of the pointer, or of a key. */
+  used?(): void
 }
 
 /**
@@ -259,6 +267,10 @@ export class GadgetFrameRoot extends RpcTarget {
 
   pointerAt(y: unknown) {
     if (typeof y === 'number' && Number.isFinite(y)) this.events.pointerAt(y)
+  }
+
+  used() {
+    this.events.used?.()
   }
 }
 

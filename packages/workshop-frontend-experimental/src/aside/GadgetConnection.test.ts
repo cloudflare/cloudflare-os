@@ -62,10 +62,11 @@ const setUp = ({ bundle = Promise.resolve<UiBundle | null>({ jsCode: 'render()' 
       const name = `server ${servers.length}`
       const server = breakable(name)
       servers.push(server)
-      // A method of the gadget's, as its page calls it before the server side is reached.
-      const call = async () => {
-        if (cutOff.has(name)) throw Object.assign(new Error('Gadget restarted to test proposed changes.'), { gadgetRestart: true })
-        return name
+      // A method of the gadget's, as its page calls it before the server side is reached. Its
+      // result says when it fails, as Cap'n Web's does.
+      const call = () => {
+        const result = cutOff.has(name) ? Promise.reject(Object.assign(new Error('Gadget restarted to test proposed changes.'), { gadgetRestart: true })) : Promise.resolve(name)
+        return Object.assign(result, { onRpcBroken: (callback: (error: unknown) => void) => void result.catch(callback) })
       }
       return Object.assign(pipelined(Promise.resolve(server)), { name: call })
     }),
@@ -245,7 +246,7 @@ describe('GadgetConnection', () => {
     const { connection, gadget, frame, links } = setUp()
     connection.start()
     const pending = deferred<Awaited<ReturnType<GadgetHandle['connectToGadget']>>>()
-    const server = Object.assign(pipelined(pending.promise), { read: async () => 'read' })
+    const server = Object.assign(pipelined(pending.promise), { read: () => Promise.resolve('read') })
     vi.mocked(gadget.connectToGadget).mockReturnValueOnce(server)
     handshake(frame)
     await vi.waitFor(() => expect(links()).toHaveLength(1))
@@ -259,13 +260,18 @@ describe('GadgetConnection', () => {
     await vi.waitFor(() => expect(connection.getSnapshot().ui.status).toBe('ready'))
     const shown = connection.getSnapshot().ui
     handshake(frame)
-    const page = (links()[0]! as unknown as { gadget: { name(): Promise<string> } }).gadget
+    const root = links()[0]! as unknown as { gadget: { name(): Promise<string> }; used(): void }
+    const page = root.gadget
     expect(await page.name()).toBe('server 0')
 
     cutOff.add('server 0')
     // The call that finds it cut off fails, as the page's code is told.
     await expect(page.name()).rejects.toThrow('Gadget restarted to test proposed changes.')
+    // Nobody is using the page, which may call on its own: connecting would restart the gadget
+    // for whatever else is running it.
+    await expect(page.name()).rejects.toThrow('Gadget restarted to test proposed changes.')
     expect(gadget.connectToGadget).toHaveBeenCalledTimes(1)
+    root.used()
     expect(await page.name()).toBe('server 1')
     expect(gadget.connectToGadget).toHaveBeenCalledTimes(2)
     expect(gadget.connectToGadget).toHaveBeenLastCalledWith(undefined)
@@ -281,7 +287,9 @@ describe('GadgetConnection', () => {
     branched.connection.start()
     await vi.waitFor(() => expect(branched.connection.getSnapshot().ui.status).toBe('ready'))
     handshake(branched.frame)
-    const beside = (branched.links()[0]! as unknown as { gadget: { name(): Promise<string> } }).gadget
+    const besideRoot = branched.links()[0]! as unknown as { gadget: { name(): Promise<string> }; used(): void }
+    const beside = besideRoot.gadget
+    besideRoot.used()
     vi.mocked(branched.gadget.getUiBundle).mockReturnValueOnce(new Promise(() => {}))
     branched.chats().metadata({ ...chat(0), branchGadgets: [41] })
     branched.cutOff.add('server 0')
@@ -296,7 +304,9 @@ describe('GadgetConnection', () => {
     changed.connection.start()
     await vi.waitFor(() => expect(changed.connection.getSnapshot().ui.status).toBe('ready'))
     handshake(changed.frame)
-    const old = (changed.links()[roots.length - 1]! as unknown as { gadget: { name(): Promise<string> } }).gadget
+    const oldRoot = changed.links()[roots.length - 1]! as unknown as { gadget: { name(): Promise<string> }; used(): void }
+    const old = oldRoot.gadget
+    oldRoot.used()
     changed.workpieces().entry(head('a'))
     changed.workpieces().entry(head('b'))
     changed.cutOff.add('server 0')
