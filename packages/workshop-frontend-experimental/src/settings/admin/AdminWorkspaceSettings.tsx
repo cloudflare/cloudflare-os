@@ -28,7 +28,7 @@ import {
 
 const TIME = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' })
 
-const OWNER_CHANGED = 'Not attempted: what is waiting on these workspaces, or who owns them, changed while the others were asked for. Check them, then ask again.'
+const OWNER_CHANGED = 'Not attempted: what is waiting on these workspaces, who owns them, or whether they are still listed changed while the others were asked for. Check them, then ask again.'
 
 // For a tag that names someone, whose id can be longer than a phone is wide: it wraps within its row.
 const WRAPS = 'h-auto max-w-full whitespace-normal wrap-anywhere'
@@ -472,12 +472,14 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
         // A refusal the server names changed nothing. Anything else is a reply that never came:
         // the server goes on with a request it took, so the transfer may have gone through.
         came.push({ workspace, failed: true, owned: false, text: code === undefined ? LOST_REPLY : `Not transferred: ${messageOf(error)}` })
-        // Only a refusal that is about this workspace leaves the rest worth asking for.
-        if (code !== ADMIN_GRANT_ERROR_CODES.alreadyOwner &&
-            code !== ADMIN_GRANT_ERROR_CODES.workspaceUnlisted && code !== ADMIN_ACCESS_ERROR_CODES.workspaceNotFound) {
-          // One that changed hands, or that a request came to wait on, as the batch was asked for
-          // is reason to look at the rest again.
-          if (code === ADMIN_GRANT_ERROR_CODES.workspaceChanged || code === ADMIN_GRANT_ERROR_CODES.requestPending) unattempted = OWNER_CHANGED
+        // Only one that is its new owner's already leaves the rest worth asking for.
+        if (code !== ADMIN_GRANT_ERROR_CODES.alreadyOwner) {
+          // One that changed hands, left the directory, or that a request came to wait on, as
+          // the batch was asked for is reason to look at the rest again.
+          if (code === ADMIN_GRANT_ERROR_CODES.workspaceChanged || code === ADMIN_GRANT_ERROR_CODES.requestPending ||
+              code === ADMIN_GRANT_ERROR_CODES.workspaceUnlisted || code === ADMIN_ACCESS_ERROR_CODES.workspaceNotFound) {
+            unattempted = OWNER_CHANGED
+          }
           break
         }
       }

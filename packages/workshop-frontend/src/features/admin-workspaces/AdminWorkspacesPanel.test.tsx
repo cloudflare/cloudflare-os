@@ -723,6 +723,22 @@ describe('AdminWorkspacesPanel', () => {
     }
   })
 
+  it('asks for none after one of a batch is refused as no longer listed', async () => {
+    const admin = fakeAdmin([LAUNCH, STANDUP, workspace('ws-zebra', 'Zebra plan')])
+    admin.requestOwnershipTransfer
+      .mockResolvedValueOnce(transferRequest({
+        id: 'request-ws-launch', state: 'approved', transfer: { newOwner: 'bob@example.test', keepPreviousOwner: true, completed: true },
+      }))
+      .mockRejectedValueOnce(createAdminGrantError(ADMIN_GRANT_ERROR_CODES.workspaceUnlisted))
+    await render(admin)
+    await click(checkbox('Select every workspace shown'))
+    await click(button('Transfer 3 selected'))
+    await ask('bob@example.test')
+
+    expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(2)
+    expect(card('Last transfer').textContent).toContain('Not attempted: what is waiting on these workspaces, who owns them, or whether they are still listed changed')
+  })
+
   it('asks for none after one of a batch is refused as having a request come to wait on it', async () => {
     const admin = fakeAdmin([LAUNCH, STANDUP, workspace('ws-zebra', 'Zebra plan')])
     admin.requestOwnershipTransfer
@@ -736,7 +752,7 @@ describe('AdminWorkspacesPanel', () => {
     await ask('bob@example.test')
 
     expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(2)
-    expect(card('Last transfer').textContent).toContain('Not attempted: what is waiting on these workspaces, or who owns them, changed')
+    expect(card('Last transfer').textContent).toContain('Not attempted: what is waiting on these workspaces, who owns them, or whether they are still listed changed')
   })
 
   it('offers a transferred workspace again once it has left its new owner, though the owner filter hid that', async () => {
@@ -821,7 +837,7 @@ describe('AdminWorkspacesPanel', () => {
     await ask('bob@example.test')
 
     expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(2)
-    expect(card('Last transfer').textContent).toContain('Not attempted: what is waiting on these workspaces, or who owns them, changed')
+    expect(card('Last transfer').textContent).toContain('Not attempted: what is waiting on these workspaces, who owns them, or whether they are still listed changed')
   })
 
   it('asks for none after an approval of one of a batch comes back refused by its workspace', async () => {
@@ -1415,7 +1431,7 @@ describe('AdminWorkspacesPanel', () => {
     })))
 
     expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(1)
-    expect(card('Last transfer').textContent).toContain('Not attempted: what is waiting on these workspaces, or who owns them, changed')
+    expect(card('Last transfer').textContent).toContain('Not attempted: what is waiting on these workspaces, who owns them, or whether they are still listed changed')
   })
 
   it('asks for none after the first once a later workspace changed hands while the first was asked for', async () => {
@@ -1436,7 +1452,7 @@ describe('AdminWorkspacesPanel', () => {
     })))
 
     expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(1)
-    expect(card('Last transfer').textContent).toContain('Not attempted: what is waiting on these workspaces, or who owns them, changed')
+    expect(card('Last transfer').textContent).toContain('Not attempted: what is waiting on these workspaces, who owns them, or whether they are still listed changed')
   })
 
   it('keeps a workspace found under another owner in a search its id still answers', async () => {
