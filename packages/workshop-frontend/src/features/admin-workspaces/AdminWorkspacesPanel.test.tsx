@@ -682,6 +682,28 @@ describe('AdminWorkspacesPanel', () => {
     }
   })
 
+  it('offers no handoff link while who the workspace waits for is being read again', async () => {
+    const admin = fakeAdmin([LAUNCH], [transferRequest({
+      state: 'approved', transfer: { newOwner: 'alice@example.test', keepPreviousOwner: true, completed: false },
+    })])
+    await render(admin)
+    expect(button('Copy handoff link for Launch tracker').disabled).toBe(false)
+
+    // Replaced elsewhere: until the list of requests answers, the row may name the wrong person.
+    let answer!: (requests: AdminContentRequest[]) => void
+    admin.listContentAccessRequests.mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    await click(button('Refresh'))
+    expect(button('Copy handoff link for Launch tracker').disabled).toBe(true)
+    expect(container.textContent).toContain('Checking who it waits for…')
+
+    await act(async () => answer([transferRequest({
+      id: 'request-2', state: 'approved', transfer: { newOwner: 'bob@example.test', keepPreviousOwner: true, completed: false },
+    })]))
+    expect(button('Copy handoff link for Launch tracker').disabled).toBe(false)
+    expect(container.textContent).toContain('Waiting for bob@example.test to open it')
+    expect(container.textContent).not.toContain('Checking who it waits for…')
+  })
+
   it('writes a held workspace’s address out in a field where it could not be copied', async () => {
     const writeText = vi.fn<(text: string) => Promise<void>>(async () => { throw new Error('denied') })
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })

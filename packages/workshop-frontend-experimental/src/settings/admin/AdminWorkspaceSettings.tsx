@@ -697,6 +697,7 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
                           {/* Beside the tag, which does not wrap, so that a phone's width holds both. */}
                           {held && <span className="text-sm text-kumo-subtle">by <time dateTime={new Date(heldUntil(held)).toISOString()}>{TIME.format(heldUntil(held))}</time></span>}
                           {unconfirmed && <Tag>Last transfer not confirmed</Tag>}
+                          {(held ?? unconfirmed) && !requestsReady && <span role="status" className="text-sm text-kumo-subtle">Checking who it waits for…</span>}
                           {gone !== undefined && <Tag className={WRAPS}>Transferred to {gone}</Tag>}
                         </span>
                         <span className="font-mono text-xs text-kumo-subtle wrap-anywhere">{workspace.id}</span>
@@ -718,6 +719,8 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
                             name={`${held ? 'Copy the handoff link' : 'Copy the workspace link'} for ${title}`}
                             // The address is too long for a row, on a phone above all.
                             label={held ? 'Copy handoff link' : 'Copy workspace link'}
+                            // Who it waits for is being read again, and may have been replaced.
+                            disabled={!requestsReady}
                           />
                         )}
                         {!unavailable && <Button aria-label={`Transfer ${title}`} onClick={() => { if (!notice?.blocked()) ask([workspace]) }}>Transfer</Button>}

@@ -1020,6 +1020,9 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
                             <Badge variant="orange">Waiting for {held.transfer?.newOwner} to open it by {formatFullTimestamp(new Date(heldUntil(held)))}</Badge>
                           )}
                           {unconfirmed && <Badge variant="orange">Last transfer not confirmed</Badge>}
+                          {(held ?? unconfirmed) && !requestsReady && (
+                            <span role="status" className="text-xs text-kumo-subtle">Checking who it waits for…</span>
+                          )}
                           {moved !== undefined && <Badge variant="info">Transferred to {moved}</Badge>}
                         </span>
                         <span className="block font-mono text-xs text-kumo-subtle break-all">{workspace.id}</span>
@@ -1051,6 +1054,8 @@ export const AdminWorkspacesPanel = ({ admin, userId, superAdmin: firstSuperAdmi
                             size="sm"
                             className="mr-2"
                             aria-label={`${held ? 'Copy handoff link' : 'Copy workspace link'} for ${title}`}
+                            // Who it waits for is being read again, and may have been replaced.
+                            disabled={!requestsReady}
                             onClick={() => void copyLink(workspace, held !== undefined)}
                           >
                             {held ? 'Copy handoff link' : 'Copy workspace link'}

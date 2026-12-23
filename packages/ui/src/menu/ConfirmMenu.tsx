@@ -40,7 +40,9 @@ const moveBetween = (event: KeyboardEvent<HTMLElement>, reversed: boolean) => {
   if (event.key !== 'Tab' && !horizontal) return
   const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')]
   const description = horizontal ? null : event.currentTarget.querySelector<HTMLElement>('[data-description]')
-  if (description && description.scrollHeight > description.clientHeight) items.push(description)
+  // Still one of them while it has the focus, though a window made larger now shows it whole:
+  // Tab then goes on from it as it would have, not to wherever the page's own order leads.
+  if (description && (description.scrollHeight > description.clientHeight || description === event.target)) items.push(description)
   const at = items.indexOf(event.target as HTMLElement)
   if (at === -1) return
   event.preventDefault()
