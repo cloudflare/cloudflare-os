@@ -1785,6 +1785,16 @@ class OverseerImpl implements AgentHooks {
   #restoreCheckRetryAt = 0;
   #restoreCheckDelay = 0;
 
+  // Has the alarm ask whether this instance is the first after a restore, should it stop
+  // before the owner's account has answered (see #noteRestore(), which takes this off once
+  // it has). Called for a workspace started after a rollback (OverseerDurableObject.wake()),
+  // which nothing else may start again: an address with no entry never reaches it.
+  armRestoreCheck(): void {
+    if (this.#restoreKnown) return;
+    this.#restoreCheckRetryAt ||= Date.now() + 30_000;
+    this.#updateAlarm();
+  }
+
   // Has this instance learn, as it starts, whether it is the first after a restore, which
   // keeps when it started and lists its gadgets' url ids to be written again (see
   // restoredSince()). Asked for by each instance, so that a write asked of this one is not
@@ -2841,13 +2851,16 @@ class OverseerImpl implements AgentHooks {
     // appended to its chat from here on is not, whatever is rewritten of the records before:
     // the row says from which sequence, beside what the instances before this one said (see
     // `appendedFrom` and #retireRestoredFanout()).
+    // An entry that says the same sequence as the last gives way to this one: the last may
+    // be from before a rollback, which counts for nothing, and whichever instance said it
+    // first, what is appended from that sequence on is the same.
     let waiting = Array.from(this.storage.dirtyChats.list());
     for (let row of this.ownerId ? waiting : []) {
       let sequence = this.nextChatSequencePeek(row.chatId);
-      if (row.appendedFrom?.at(-1)?.sequence !== sequence) {
-        this.storage.dirtyChats.put({...row,
-          appendedFrom: [...row.appendedFrom ?? [], {at: this.streamGeneration, sequence}]});
-      }
+      let said = row.appendedFrom ?? [];
+      if (said.at(-1)?.sequence === sequence) said = said.slice(0, -1);
+      this.storage.dirtyChats.put(
+          {...row, appendedFrom: [...said, {at: this.streamGeneration, sequence}]});
     }
     if (waiting.length) {
       this.#unreadRetryAt = this.#scheduledAlarm ?? Date.now() + 1_000;
@@ -16751,12 +16764,16 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   /**
-   * Starts this object if it is not running, and does nothing else. Called by
-   * AdminApiImpl.writeWorkspace() once a rollback has been taken: the restore is made by the
-   * object's next start, which also writes its gadgets' addresses again (see OverseerImpl's
-   * constructor), and an address with no entry never reaches the object to start it.
+   * Starts this object if it is not running. Called by AdminApiImpl.writeWorkspace() once a
+   * rollback has been taken: the restore is made by the object's next start, which also writes
+   * its gadgets' addresses again (see OverseerImpl.restoredSince()), and an address with no
+   * entry never reaches the object to start it. That start asks the owner's account first, and
+   * the object may stop before it answers, so the alarm is set to ask again before this
+   * returns (see OverseerImpl.armRestoreCheck()). It changes nothing else.
    */
-  async wake(): Promise<void> {}
+  async wake(): Promise<void> {
+    this.impl.armRestoreCheck();
+  }
 
   async deliverCodeModeTrace(executionId: string, trace: TraceItem) {
     return this.impl.deliverCodeModeTrace(executionId, trace);

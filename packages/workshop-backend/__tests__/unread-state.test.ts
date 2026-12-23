@@ -2481,7 +2481,12 @@ describe("source authorization and removal", () => {
 
   // The first instance after a restore may not get to learn of it. What it appended is still
   // not what the restore brought back, to the instance that does.
-  it("keeps what was appended across a restart before the rollback is learned of", async () => {
+  it.each([
+    ["", false],
+    // From before the rollback: it counts for nothing, and the first instance after the
+    // restore finds the chat's next sequence as that entry had it.
+    [", though the row came back saying that sequence already", true],
+  ])("keeps what was appended across a restart before the rollback is learned of%s", async (_name, said) => {
     const {user, workspace, workspaceId} = await setup();
     await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -2492,6 +2497,10 @@ describe("source authorization and removal", () => {
     await withImpl(workspace, async impl => {
       held(impl);
       write(impl, 3);
+      if (said) {
+        impl.storage.dirtyChats.put({...impl.storage.dirtyChats.get(1)!,
+          appendedFrom: [{at: Date.now() - 60 * 60_000, sequence: 4}]});
+      }
       impl.storage.ownerId.put("unreachable");
       await impl.ctx.storage.sync();
     });
@@ -2562,6 +2571,44 @@ describe("source authorization and removal", () => {
 
       expect(queued.mock.calls).toEqual([[urlId]]);
       expect(await impl.ctx.storage.getAlarm()).not.toBeNull();
+    });
+  });
+
+  // After a rollback the workspace is started by its id, since an address with no entry never
+  // reaches it. That start asks the owner's account before it queues the addresses, and the
+  // workspace may stop before the answer: the alarm is set by then, and asks again.
+  it("is left an alarm by the call that starts it after a rollback, which asks again if it stops", async () => {
+    const {user, workspace, workspaceId} = await setup();
+    await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
+    const urlId = crypto.randomUUID();
+    await withImpl(workspace, async impl => {
+      impl.storage.gadgets.put({type: "gadget", id: 20, title: "Notes", created: new Date(0),
+        bindingName: "NOTES", bindings: {}, urlId});
+      await vi.waitFor(async () => expect(await env.URL_IDS.get(urlId)).toBe(workspaceId));
+      await impl.ctx.storage.sync();
+    });
+    await env.URL_IDS.delete(urlId);
+    await abortAllDurableObjects();
+
+    // The owner's account takes its time to answer.
+    const gate = Promise.withResolvers<void>();
+    const slow = runInDurableObject(user, (_instance, ctx) => ctx.blockConcurrencyWhile(() => gate.promise))
+      .catch(() => {});
+    // (A stub does not outlive the object it reached: each restart takes a new one.)
+    await env.TEST_OVERSEER.get(workspace.id).wake();
+    const [alarm, kept] = await withImpl(workspace, async impl =>
+      [await impl.ctx.storage.getAlarm(), impl.storage.restoredSince.get()] as const);
+    expect(kept).toBeNull();
+    expect(alarm).not.toBeNull();
+
+    // It stops before the answer, and the alarm starts it again.
+    await abortAllDurableObjects();
+    gate.resolve();
+    await slow;
+    await runDurableObjectAlarm(env.TEST_OVERSEER.get(workspace.id));
+    await withImpl(workspace, async impl => {
+      await vi.waitFor(() => expect(impl.storage.restoredSince.get()).not.toBeNull());
+      await vi.waitFor(async () => expect(await env.URL_IDS.get(urlId)).toBe(workspaceId));
     });
   });
 

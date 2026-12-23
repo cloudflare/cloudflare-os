@@ -962,7 +962,9 @@ restore:
   is: every caller waits on the one answer. An address with no entry never reaches the workspace
   to start it, so
   the Admin API starts it once the rollback is taken (`OverseerDurableObject.wake()`), again
-  if the call reaches the instance being restarted.
+  if the call reaches the instance being restarted. That call sets the alarm before it
+  returns (`armRestoreCheck()`), so that a workspace that stops before the owner's account
+  has answered is started again to ask.
 - **It leaves no hook firing that it turns off.** A hook turned on since `to` is off, or gone, in
   what is restored, while its service would go on firing it and counting it against its quotas
   (a recurring task keeps its schedule), with nothing left in the workspace to turn it off by.
@@ -1025,7 +1027,8 @@ restore:
   found it waiting without knowing whether a restore brought it back (`appendedFrom`), so
   that this survives a restart before the owner's account has answered. It says which
   instance said so too: one from before the rollback came back with the update, and what
-  it said does not count. What else an update says is kept,
+  it said does not count. An instance that finds the same sequence as the last entry takes
+  that entry's place, so that the first instance after a restore is always on the list. What else an update says is kept,
   since it may have been said since: that the chat is gone, or renamed. An update that
   waited as an instance started is not sent
   until the owner's account has said whether the workspace was rolled back. A notification
