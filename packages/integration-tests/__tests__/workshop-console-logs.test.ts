@@ -275,14 +275,12 @@ it.concurrent("a stub opened on a chat's branch does not go on to reach the gadg
     using inChat = await gadget.connectToGadget(fork) as RpcStub<Methods>;
     await inChat.greet("on the branch");
 
-    // The chat is forked no longer, so its gadgets run outside it, and a connection there moves
-    // this one back.
-    await ws.setChatMode(fork, "review");
-    using outside = await gadget.connectToGadget() as RpcStub<Methods>;
-    await outside.greet("back");
-
+    // Deleting the chat restarts the gadget and leaves the chat's ID to mean the gadget outside
+    // it, where a stub minted now would be. Nothing else has connected, so the stub's own refusal
+    // is what keeps the call from running there.
+    await ws.deleteChat(fork);
     await expect(inChat.greet("off the branch")).rejects.toMatchObject(
-        { message: "Gadget restarted to switch back to main version.", gadgetRestart: true });
+        { message: "Gadget restarted to test proposed changes.", gadgetRestart: true });
   });
 });
 
