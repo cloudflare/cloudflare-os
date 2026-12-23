@@ -28,7 +28,7 @@ import { FetchLoopback } from "./fetch-loopback";
 import { UserDirectoryDurableObject } from "./user-directory.js";
 import { AdminAuditDurableObject } from "./admin-audit.js";
 import { FeedbackReportsDurableObject } from "./feedback-reports.js";
-import { feedbackReportsEnabled } from "./admin-access.js";
+import { adminWorkspaceWritesEnabled, feedbackReportsEnabled } from "./admin-access.js";
 import { RpcStub as NativeRpcStub } from "cloudflare:workers";
 import { recordAnalytics } from "./analytics";
 import { handleClientErrorRequest } from "./client-errors.js";
@@ -404,8 +404,11 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
 
     let result;
     try {
+      // With whether writes are on here, where a deployment lands first: a held transfer is not
+      // taken by an open that a workspace still on an older version would let through.
       result = await overseer.open(
-          userId, profileId, notifyClosed, shareKey, configureObservers, named);
+          userId, profileId, notifyClosed, shareKey, configureObservers, named,
+          adminWorkspaceWritesEnabled(this.env));
     } catch (err) {
       // A denial proves this user's listing for the workspace is stale: revocation tries to drop it
       // (refreshAffectedCollaboratorListings), but that push is best-effort. Only catches entries

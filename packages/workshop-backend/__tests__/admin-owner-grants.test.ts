@@ -16,8 +16,9 @@ import { env, RpcStub as NativeRpcStub } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import {
   ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS,
-  FEEDBACK_REPORT_ERROR_CODES, MAX_ADMIN_AUDIT_ARG_LENGTH, getAdminAccessErrorCode,
-  getAdminGrantErrorCode, getFeedbackReportErrorCode,
+  FEEDBACK_REPORT_ERROR_CODES, MAX_ADMIN_AUDIT_ARG_LENGTH, OPEN_WORKSPACE_ERROR_CODES,
+  getAdminAccessErrorCode, getAdminGrantErrorCode, getFeedbackReportErrorCode,
+  getOpenWorkspaceErrorCode,
   type AdminAccessGrant, type AdminWorkspaceAccess, type AiChatAuthorInfo,
   type CollaboratorRole, type Overseer,
 } from "@gadgets/workshop-shared/api";
@@ -891,16 +892,58 @@ describe("a workspace that is deleted", () => {
     expect(ws.impl.deletionsInProgress).toBe(0);
   }));
 
-  it("admits nobody whom the workspace changed hands under while they were opening it",
+  it("admits nobody whom the workspace changed hands under while their first open waited",
       () => withWorkspace(async ws => {
-    // As a handoff landing between the caller's admission and their session being made.
-    let landed = vi.spyOn(ws.impl, "recordGadgetAnalytics").mockImplementationOnce(() => { ws.impl.handoffs++; });
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    // Never opened yet, as its owner's account says it is theirs: the first open sets it up and
+    // then waits for the built-in connections.
+    let users = ws.impl.users;
+    ws.impl.ownerId = undefined;
+    ws.impl.users = {
+      idFromString: (id: string) => users.idFromString(id), idFromName: (name: string) => users.idFromName(name),
+      get: () => ({ getWorkspace: async () => ({}), whoami: async () => OWNER }),
+    };
+    let capsules = Promise.withResolvers<void>();
+    let waiting = vi.spyOn(ws.impl, "ensureAmbientCapsules").mockReturnValue(capsules.promise);
     using notifyClosed = new NativeRpcStub<() => void>(() => {});
-    await expect(ws.instance.open(OWNER_USER_ID, OWNER.id, notifyClosed))
-        .rejects.toThrow("has just changed owner and is restarting");
-    expect(landed).toHaveBeenCalled();
-    // Opened again, they are admitted as whoever they now are.
-    await asOwner(ws, async client => { expect(await client.getAdminGrant()).toBeNull(); });
+    let opening = ws.instance.open(OWNER_USER_ID, OWNER.id, notifyClosed)
+        .then(() => "opened", (err: unknown) => err);
+    await vi.waitFor(() => expect(waiting).toHaveBeenCalled());
+
+    // Meanwhile it is handed to someone else, its first owner left out.
+    ws.impl.storage.pendingTransfer.put({
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: false,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
+
+    capsules.resolve();
+    expect(await opening).toStrictEqual(
+        new Error("This workspace has just changed owner and is restarting. Try again in a moment."));
+  }));
+
+  it("takes a transfer held for whoever opens the workspace only where writes are on where they opened it from",
+      () => withWorkspace(async ws => {
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    ws.impl.storage.pendingTransfer.put({
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: true,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    vi.spyOn(ws.impl, "ensureObserver").mockResolvedValue(undefined);
+    let open = (writesOn?: boolean) => {
+      let notifyClosed = new NativeRpcStub<() => void>(() => {});
+      return ws.instance.open(userIdOf(BOB.id), BOB.id, notifyClosed, undefined, undefined, undefined, writesOn)
+          .then(() => "opened", (err: unknown) => err);
+    };
+
+    // From a Worker with writes off, or one that predates the switch, it stays held: they have
+    // the access the workspace's sharing gives them, which is none.
+    for (let writesOn of [false, undefined]) {
+      expect(getOpenWorkspaceErrorCode(await open(writesOn))).toBe(OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied);
+      expect(ws.impl.storage.ownerId.get()).toBe(OWNER_USER_ID);
+    }
+    expect(await open(true)).toBe("opened");
+    expect(ws.impl.storage.ownerId.get()).toBe(userIdOf(BOB.id));
   }));
 
   it("opens no gadget for a session admitted before the workspace changed hands",

@@ -15473,13 +15473,17 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    * `named` is what the address named by a url id, where URL_IDS led here for one: the
    * workspace itself, which must still go by that url id (AuthenticatedApi.openWorkspace()), or
    * a gadget by its GadgetRecord.urlId (openGadget()). Without it the address named the workspace
-   * by its own id.
+   * by its own id. `writesOn` is whether ADMIN_WORKSPACE_WRITES is on where the caller runs: an
+   * open takes a transfer held for its caller only where it is, beside this object's own
+   * reading of it (see OverseerImpl.liveTransfer()), which a deployment under way can leave on
+   * an older version. Without it, as from a caller that predates it, the transfer stays held.
    */
   async open(userId: string, profileId: string,
              notifyClosed: NativeRpcStub<() => void>,
              shareKey?: string,
              configureObservers?: RpcStub<ObserverConfigCallback>,
-             named?: {workspace: string} | {gadget: string}): Promise<Overseer> {
+             named?: {workspace: string} | {gadget: string},
+             writesOn?: boolean): Promise<Overseer> {
     let open = new SharingOpen(
         this.impl, userId, "workspace", {source: shareKey ? "share_key" : "direct"});
     return await open.track(async () => {
@@ -15594,7 +15598,8 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
         // Opening the workspace, not one gadget of it, is what takes a transfer held for them.
         let effectiveAccess = gadgetUrlId === undefined
             ? await this.impl.authorizeCollaborator(
-                profileId, clientUser, {configureCb: configureObservers, open, takeTransfer: true})
+                profileId, clientUser,
+                {configureCb: configureObservers, open, takeTransfer: writesOn === true})
             : sharing.getEffectiveAccess(profileId);
         if (!effectiveAccess) {
           // A share key that granted nothing explains the denial better than its code does.
