@@ -955,9 +955,11 @@ restore:
   entry left in, which the rollback takes out if it is refused. An entry written for a gadget
   that does not come back opens nothing, as any entry left behind does. A deletion from
   before the workspace remembered them is on no list, so the first instance after a restore
-  also writes every gadget's entry again: it lists them as ones to write (`unpublishedUrlIds`)
-  in the write that keeps when it started (`restoredSince()`), and while the owner's account
-  cannot be asked, the alarm asks again. An address with no entry never reaches the workspace
+  also writes every gadget's entry again: it queues them as any new address is queued
+  (`queueUrlId()`, with the alarm that covers a stop before they are written) in the write
+  that keeps when it started (`restoredSince()`), and while the owner's account cannot be
+  asked, the alarm asks again. The question is given two seconds, as a handoff to an account
+  is: every caller waits on the one answer. An address with no entry never reaches the workspace
   to start it, so
   the Admin API starts it once the rollback is taken (`OverseerDurableObject.wake()`), again
   if the call reaches the instance being restarted.
@@ -1021,7 +1023,9 @@ restore:
   time moves when it is decided), and counts from the first of them that is a message
   (`#retireRestoredFanout()`). Each update says from which sequence, since an instance first
   found it waiting without knowing whether a restore brought it back (`appendedFrom`), so
-  that this survives a restart before the owner's account has answered. What else an update says is kept,
+  that this survives a restart before the owner's account has answered. It says which
+  instance said so too: one from before the rollback came back with the update, and what
+  it said does not count. What else an update says is kept,
   since it may have been said since: that the chat is gone, or renamed. An update that
   waited as an instance started is not sent
   until the owner's account has said whether the workspace was rolled back. A notification

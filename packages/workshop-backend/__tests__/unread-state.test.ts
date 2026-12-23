@@ -1,5 +1,5 @@
 import { env, RpcStub as NativeRpcStub } from "cloudflare:workers";
-import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { abortAllDurableObjects, evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { RpcStub, RpcTarget } from "capnweb";
 import * as fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
@@ -2310,8 +2310,7 @@ describe("source authorization and removal", () => {
     const {user, workspace, workspaceId} = await setup();
     await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
     const rolledBackAt = (await user.workspaceRolledBackAt(workspaceId))!.getTime();
-    const restart = () => expect(runInDurableObject(workspace, (_instance, ctx) => ctx.abort("Restart")))
-      .rejects.toThrow("Restart");
+    const restart = () => abortAllDurableObjects();
 
     // What is restored may hold a gadget whose address was taken out since, without listing it
     // as one to write: that instance writes every gadget's again.
@@ -2487,8 +2486,8 @@ describe("source authorization and removal", () => {
     await user.recordWorkspaceRollback(workspaceId, Date.now() + 2_000, 8);
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const restart = () => expect(runInDurableObject(workspace, (_instance, ctx) => ctx.abort("Restart")))
-      .rejects.toThrow("Restart");
+    // Every object, since the instance that cannot reach its owner's account keeps retrying.
+    const restart = () => abortAllDurableObjects();
     const held = (impl: Impl) => vi.spyOn(impl, "deliverDirtyChats").mockResolvedValue(undefined);
     await withImpl(workspace, async impl => {
       held(impl);
@@ -2501,22 +2500,24 @@ describe("source authorization and removal", () => {
     await withImpl(workspace, async impl => {
       held(impl);
       // The update that waited says from where the chat's records are new.
-      expect(impl.storage.dirtyChats.get(1)).toMatchObject({firstMessageSequence: 3, appendedFrom: 4});
+      expect(impl.storage.dirtyChats.get(1)).toMatchObject({firstMessageSequence: 3,
+        appendedFrom: [{at: impl.streamGeneration, sequence: 4}]});
       impl.storage.chats.put({chatId: 1, sequence: impl.nextChatSequence(1),
         timestamp: impl.getChatTimestamp(), author: {type: "agent", id: "test", name: "Test"},
         type: "message", message: "Since"});
       // An update made meanwhile is all of it new.
       impl.storage.chatMeta.put({id: 2, title: "New", mode: "auto", started: new Date(), lastActive: new Date()});
-      expect(impl.storage.dirtyChats.get(2)).toMatchObject({appendedFrom: 0});
+      expect(impl.storage.dirtyChats.get(2)).toMatchObject({
+        appendedFrom: [{at: impl.streamGeneration, sequence: 0}]});
       await impl.ctx.storage.sync();
     });
 
     await restart();
     await withImpl(workspace, async impl => {
       held(impl);
-      // As the first instance said, though the chat's counter has moved on since.
-      expect(impl.nextChatSequencePeek(1)).toBe(5);
-      expect(impl.storage.dirtyChats.get(1)?.appendedFrom).toBe(4);
+      // As the first instance said, beside what this one found: the chat's counter has moved
+      // on since.
+      expect(impl.storage.dirtyChats.get(1)?.appendedFrom?.map(({sequence}) => sequence)).toEqual([4, 5]);
       impl.storage.ownerId.put(user.id.toString());
       impl.ownerId = user.id.toString();
       expect(await impl.restoreSettled()).toBe(true);
@@ -2524,6 +2525,43 @@ describe("source authorization and removal", () => {
       expect(impl.storage.dirtyChats.get(1)).toMatchObject({firstMessageSequence: 4});
       // Known now: no row says it any more.
       for (const row of impl.storage.dirtyChats.list()) expect(row).not.toHaveProperty("appendedFrom");
+    });
+  });
+
+  // A restore can bring a row back with what an earlier instance said of it, from a start at
+  // which its own owner's account had yet to answer: that is of the timeline the rollback
+  // discarded, and says nothing of what was appended since.
+  it("takes no word of what was appended from an instance from before the rollback", async () => {
+    const before = Date.now() - 60 * 60_000;
+    await restoredWith(impl => {
+      write(impl, 3);
+      // Made by that instance, so all of it new, as it stood then.
+      impl.storage.dirtyChats.put({chatId: 1, firstMessageSequence: 3, firstVisibleSequence: 1,
+        appendedFrom: [{at: before, sequence: 0}]});
+    }, impl => {
+      expect(impl.storage.dirtyChats.get(1)?.appendedFrom).toEqual([{at: before, sequence: 0},
+        {at: impl.streamGeneration, sequence: 4}]);
+    }, impl => {
+      expect(impl.storage.dirtyChats.get(1)).toEqual({chatId: 1});
+    });
+  });
+
+  // An address with no entry never reaches the workspace, so nothing else would start it again
+  // if it stopped before the entries were written.
+  it("queues a restored gadget's address as any other, with the alarm that covers a stop", async () => {
+    const {workspace} = await setup();
+    await withImpl(workspace, async impl => {
+      const urlId = crypto.randomUUID();
+      impl.storage.gadgets.put({type: "gadget", id: 20, title: "Notes", created: new Date(0),
+        bindingName: "NOTES", bindings: {}, urlId});
+      await vi.waitFor(() => expect(impl.storage.unpublishedUrlIds.get()).toEqual([]));
+      const queued = vi.spyOn(impl, "queueUrlId");
+      vi.spyOn(impl, "rolledBackAt").mockResolvedValue(Date.now() - 60_000);
+
+      await impl.restoredSince();
+
+      expect(queued.mock.calls).toEqual([[urlId]]);
+      expect(await impl.ctx.storage.getAlarm()).not.toBeNull();
     });
   });
 

@@ -850,6 +850,23 @@ describe("a rollback", () => {
     expect(events.flatMap(([step, id]) => step === "hook off" ? [id] : [])).toStrictEqual([2, 3, 4, 5]);
   }));
 
+  // Every caller waits on the one question: a call that never settled would hold chat delivery
+  // and new turns for good, with nothing to ask again.
+  it("gives up on an owner's account that does not say when it was rolled back, and asks again",
+      () => withWorkspace(async ws => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let users = ws.impl.users, answers = false;
+    ws.impl.users = { ...users, get: (id: string) => ({ ...users.get(id),
+      workspaceRolledBackAt: () => answers ? Promise.resolve(null) : new Promise(() => {}) }) };
+
+    let started = Date.now();
+    expect(await ws.impl.rolledBackAt()).toBeUndefined();
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1_900);
+
+    answers = true;
+    expect(await ws.impl.rolledBackAt()).toBe(0);
+  }));
+
   // A member can delete a hook while the others are being turned off: deleting it turns it off
   // at its service and takes its record away.
   it("passes over a hook deleted while the others were being turned off", () => withWorkspace(async ws => {

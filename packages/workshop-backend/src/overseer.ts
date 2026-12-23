@@ -2839,12 +2839,14 @@ class OverseerImpl implements AgentHooks {
     });
     // An update that waits as this instance starts may be one a restore brought back. What is
     // appended to its chat from here on is not, whatever is rewritten of the records before:
-    // the row says from which sequence, unless an instance before this one already has (see
+    // the row says from which sequence, beside what the instances before this one said (see
     // `appendedFrom` and #retireRestoredFanout()).
     let waiting = Array.from(this.storage.dirtyChats.list());
     for (let row of this.ownerId ? waiting : []) {
-      if (row.appendedFrom === undefined) {
-        this.storage.dirtyChats.put({...row, appendedFrom: this.nextChatSequencePeek(row.chatId)});
+      let sequence = this.nextChatSequencePeek(row.chatId);
+      if (row.appendedFrom?.at(-1)?.sequence !== sequence) {
+        this.storage.dirtyChats.put({...row,
+          appendedFrom: [...row.appendedFrom ?? [], {at: this.streamGeneration, sequence}]});
       }
     }
     if (waiting.length) {
@@ -2855,8 +2857,8 @@ class OverseerImpl implements AgentHooks {
 
   // What a row of `dirtyChats` made now starts with: all of it appended since any restore,
   // which it says while that is not yet known (see `appendedFrom`).
-  #newFanout(): {appendedFrom?: number} {
-    return this.#restoreKnown ? {} : {appendedFrom: 0};
+  #newFanout(): {appendedFrom?: {at: number; sequence: number}[]} {
+    return this.#restoreKnown ? {} : {appendedFrom: [{at: this.streamGeneration, sequence: 0}]};
   }
 
   // Resolves once no agents are running. Used by `alarm()` to keep the DO alive until all running
@@ -9554,9 +9556,12 @@ class OverseerImpl implements AgentHooks {
     let id = this.ctx.id.toString();
     // A raw stub rather than ownerUserDo(), since an admin's call must never restart the
     // workspace.
-    let asked = this.#rolledBackAt ??= retryOnDoReset(
+    // Bounded, as a handoff to an account is: every caller waits on the one question, and a
+    // call that never settles would hold them all, with nothing to ask again.
+    let asked = this.#rolledBackAt ??= boundedUserUpdate(retryOnDoReset(
         () => this.users.get(this.users.idFromString(ownerId)).workspaceRolledBackAt(id),
-        this.logger).then(at => at?.getTime() ?? 0);
+        this.logger), "The owner's account did not say when the workspace was rolled back.")
+        .then(at => at?.getTime() ?? 0);
     try {
       let at = await asked;
       // An answer about another owner's workspace, or from before a rollback was recorded, is
@@ -9610,12 +9615,10 @@ class OverseerImpl implements AgentHooks {
       seen = {rolledBackAt, since: this.streamGeneration};
       this.storage.restoredSince.put(seen);
       let unpublished = this.storage.unpublishedUrlIds.get();
-      let missing = this.#gadgetUrlIds().filter(urlId => !unpublished.includes(urlId));
-      if (missing.length > 0) {
-        this.storage.unpublishedUrlIds.put([...unpublished, ...missing]);
-        this.ctx.waitUntil(this.publishUrlIds());
+      for (let urlId of this.#gadgetUrlIds()) {
+        if (!unpublished.includes(urlId)) this.queueUrlId(urlId);
       }
-      this.#retireRestoredFanout();
+      this.#retireRestoredFanout(rolledBackAt);
       this.#holdRestoredCalls(rolledBackAt);
     }
     return seen.since;
@@ -9648,16 +9651,21 @@ class OverseerImpl implements AgentHooks {
   // scheduleRollback()), and would take such an update as new: count its messages unread,
   // and alert for them a second time. What was appended since is told by sequence, which
   // each row has said since an instance first found it waiting (`appendedFrom`), and not by
-  // time: a card's time moves when it is decided.
+  // time: a card's time moves when it is decided. Of what a row says, the first from an
+  // instance that started after the rollback at `rolledBackAt` counts: an earlier one came
+  // back with the row, and is of the timeline the rollback discarded. Where none is later,
+  // the instances since found the chat's next sequence as the last of those had it.
   //
   // Only the range of messages an update names is cut. What else it says is kept, since it
   // may have been said since: that the chat is gone, that its title or what it waits on
   // changed, who took part. Sent of a chat an account does not follow, those change nothing.
-  #retireRestoredFanout(): void {
+  #retireRestoredFanout(rolledBackAt: number): void {
     for (let row of Array.from(this.storage.dirtyChats.list())) {
-      let {chatId, appendedFrom: appended} = row;
+      let {chatId, appendedFrom} = row;
       // A deleted chat's row says only that it is gone.
-      if (appended === undefined || !this.storage.chatMeta.get(chatId)) continue;
+      if (!appendedFrom?.length || !this.storage.chatMeta.get(chatId)) continue;
+      let appended =
+          (appendedFrom.find(({at}) => at > rolledBackAt) ?? appendedFrom.at(-1)!).sequence;
       let since = <Start extends ChatFanoutStart>(start: Start): Start => {
         let {firstMessageSequence: from, firstVisibleSequence: _, ...rest} = start;
         // It names no message, or none from before this instance.

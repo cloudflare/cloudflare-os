@@ -1758,13 +1758,15 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
         failedRecipients?: (ChatFanoutStart & {userId: string})[];
         /**
          * Set while it is not yet known whether a restore brought this row back (see
-         * OverseerImpl.restoreSettled()): the sequence from which the chat's records were
-         * appended since, which is all a restored row may still send. An instance that starts
-         * with the row waiting sets it to the chat's next sequence, one that makes the row
-         * meanwhile to 0, and it is taken off once that is known. Kept here so that it
-         * survives a restart before then.
+         * OverseerImpl.restoreSettled()): from which sequence the chat's records were appended
+         * since, which is all a restored row may still send. Each instance that starts with
+         * the row waiting adds the chat's next sequence, with when it started, unless the last
+         * one says the same; the instance that makes the row says 0. Which entry counts is
+         * known with the restore: the first from an instance that started after the rollback
+         * was recorded, since an earlier one came back with the row. Taken off once that is
+         * known, and kept here so that it survives a restart before then.
          */
-        appendedFrom?: number;
+        appendedFrom?: {at: number; sequence: number}[];
       }>()({primaryKey: "chatId"}),
       // Notifications ("task completed" or "permission requested") to send to a user. They're
       // delivered to the user's User DO along with the chat's next unread update (see dirtyChats).
