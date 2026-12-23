@@ -15100,6 +15100,11 @@ class OverseerImpl implements AgentHooks {
    * the store's copy has too.
    */
   async deliverGrantEnd(): Promise<void> {
+    // One whose grant has run out is owed no longer, whatever a pass still out is waiting on:
+    // a store that never answers does not keep it, or a deleted workspace's tombstone, for good.
+    for (let {id, grant} of Array.from(this.storage.owedGrantEnds.list())) {
+      if (Date.now() >= grant.expiresAt.getTime()) this.storage.owedGrantEnds.delete(id);
+    }
     if ([...this.storage.owedGrantEnds.list({limit: 1})].length === 0) return;
     // A store that does not answer fails the call rather than hold it, and with it the alarm's
     // other work, open: what is owed stays owed. The pass itself goes on, and a later call
