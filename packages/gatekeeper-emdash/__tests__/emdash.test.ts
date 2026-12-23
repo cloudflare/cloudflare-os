@@ -147,6 +147,8 @@ function taxonomyInventory(items: Data[], params?: Data) {
   };
 }
 
+/** The account a profile, role or access change names. Its approval shows these saved values. */
+const savedUser = { id: "p", name: "Pat", email: "pat@example.org", role: 30, disabled: false };
 function setup(binding: Grant = grant) {
   const get = vi.fn(async (path: string, _options?: Data): Promise<Data> => {
     if (path === "admin/transfer/imports/staged/plan") return stagedResponse;
@@ -160,6 +162,7 @@ function setup(binding: Grant = grant) {
     if (path === "revisions/old" || path === "revisions/saved")
       return { item: { id: path.split("/")[1], entryId: story.id, collection: "posts", data: {} } };
     if (path === "content/posts/en1") return { item: story, _rev: "1" };
+    if (path === "admin/users/p") return { user: savedUser };
     if (
       path === "content/posts" ||
       path === "content/posts/trash" ||
@@ -18313,6 +18316,48 @@ describe("domain behavior and observer coverage", () => {
     if (refusal) expect(failed?.message).toContain(refusal);
     expect(send).toHaveBeenCalledTimes(1);
   });
+  it("shows the approver whose account a role change or a disabled account applies to", async () => {
+    const { session, queue, get } = setup();
+    const users = await session({ kind: "Users" });
+    await users.write("update", { id: "p", patch: { role: "admin" } });
+    const [, approval] = queue.submitAction.mock.calls[0];
+    for (const shown of ["Pat", "pat@example.org", "author"])
+      expect(JSON.stringify(approval)).toContain(shown);
+    // The account is private data: the read behind the snapshot is recorded as restricted.
+    expect(queue.authorizeObservation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        title: "Review EmDash user",
+        containsRestrictedData: true,
+        subresources: requirements(origin, [["restricted-Users"]]),
+      }),
+    );
+    // Another account's row is no answer for the one the change names.
+    get.mockResolvedValueOnce({ user: { ...savedUser, id: "someone-else" } });
+    await expect(users.write("setEnabled", { id: "p", enabled: false })).rejects.toThrow(
+      "Select a user",
+    );
+    expect(queue.submitAction).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    [{ seo: { title: "T", ogImage: "https://example.org/a.png" } }, "update"],
+    [{ bylines: { expected: [], replacement: [{ bylineId: "a", displayName: "A" }] } }, "update"],
+    [{ fields: { title: "New" }, seo: { keywords: "x" } }, "createDraft"],
+    [{ fields: { title: "New" }, bylines: [{ bylineId: "a", name: "A" }] }, "createDraft"],
+  ] as const)(
+    "refuses an unknown SEO or credit property when the change is submitted: %j",
+    async (input, method) => {
+      const { session, queue, send } = setup();
+      const posts = await session({ kind: "Collection", id: "posts" });
+      const submit =
+        method === "update"
+          ? posts.child("Entry", story.id).write("update", { revision: "1", changes: input })
+          : posts.write("createDraft", { input });
+      // Found at apply, this would fail every approval and never settle.
+      await expect(submit).rejects.toThrow("Unexpected property");
+      expect(queue.submitAction).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
   it.each([
     ["superseded", "Retry this change"],
     ["replaced", "Reopen the resource"],
@@ -18340,12 +18385,15 @@ describe("domain behavior and observer coverage", () => {
   it.each([true, false])(
     "explains OAuth revocation when setting enabled to %s",
     async (enabled) => {
-      const { session, actions, queue, send } = setup();
+      const { session, actions, queue, send, get } = setup();
       const users = await session({ kind: "Users" });
+      get.mockResolvedValueOnce({ user: { ...savedUser, id: "editor-1" } });
       await users.write("setEnabled", { id: "editor-1", enabled });
       const [id, approval] = queue.submitAction.mock.calls[0];
       expect(approval.autoApprovable).toBe(false);
       expect(JSON.stringify(approval)).toContain("editor-1");
+      // The approver sees whose account it is, not only its ID.
+      expect(JSON.stringify(approval)).toContain("pat@example.org");
       if (enabled) {
         expect(JSON.stringify(approval)).toContain("stay revoked");
         return;
@@ -18372,9 +18420,15 @@ describe("domain behavior and observer coverage", () => {
     ["deleteDomain", { domain: "example.org" }, 404, "NOT_FOUND", "listDomains"],
   ] as const)("reports a definite %s refusal", async (method, args, status, code, message) => {
     const { session, actions, queue, send, get } = setup();
-    get.mockResolvedValue({
-      domains: [{ domain: "example.org", createdAt: "2026-02-01", enabled: true, defaultRole: 40 }],
-    });
+    get.mockImplementation(async (path) =>
+      path === "admin/users/p"
+        ? { user: savedUser }
+        : {
+            domains: [
+              { domain: "example.org", createdAt: "2026-02-01", enabled: true, defaultRole: 40 },
+            ],
+          },
+    );
     const users = await session({ kind: "Users" });
     await users.write(method, args);
     send.mockRejectedValueOnce(new ProviderError(status, code));
@@ -18494,12 +18548,14 @@ describe("domain behavior and observer coverage", () => {
     const users = await session({ kind: "Users" });
     const editor = { id: "p", name: "Editor", role: 40, disabled: false };
     const second = { ...editor, id: "q" };
-    get.mockImplementation(async (_path, options) =>
-      options?.role === 10
-        ? { items: [] }
-        : options?.cursor
-          ? { items: [second] }
-          : { items: [editor], nextCursor: "more" },
+    get.mockImplementation(async (path, options) =>
+      path === "admin/users/p"
+        ? { user: editor }
+        : options?.role === 10
+          ? { items: [] }
+          : options?.cursor
+            ? { items: [second] }
+            : { items: [editor], nextCursor: "more" },
     );
     await users.write("update", { id: "p", patch: { role: "subscriber", name: "New" } });
     const pages = users.pages("list", { options: { role: "editor" } });

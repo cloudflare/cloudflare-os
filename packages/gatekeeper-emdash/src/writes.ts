@@ -125,6 +125,8 @@ export interface ChangePreview {
   previousBylineSlug?: string;
   previousRedirect?: Data;
   previousDomain?: { createdAt: string; enabled: boolean; defaultRole: string };
+  /** The saved account a profile, role or access change applies to, for its approver. */
+  previousUser?: Data;
   previousColumns?: string[] | null;
   previousImage?: Data;
   previousImageDigest?: string;
@@ -206,8 +208,10 @@ const actionObjects: Record<string, [string, string]> = {
 function only(value: unknown, keys: string) {
   const input = obj(value);
   const projected = pick(input, keys);
+  // A refusal, not a failure: when a queued change is checked again at apply, the same
+  // property would be refused on every retry.
   if (Object.keys(projected).length !== Object.keys(input).length)
-    throw new Error("Unexpected property in EmDash change.");
+    throw new ActionApplyError("Unexpected property in EmDash change.");
   return projected;
 }
 
@@ -522,7 +526,15 @@ function checkContentKeys(ref: Ref, method: string, args: Data) {
         ? args.input
         : undefined;
   if (!input) return;
-  const { fields, references: selections, taxonomies } = obj(input);
+  const { fields, references: selections, taxonomies, seo: meta, bylines } = obj(input);
+  // These are sent as written once the change is approved. Check their shape now, so a
+  // mistake goes back to the caller and is not found when the approved change is sent.
+  seo(meta);
+  if (method === "update") {
+    const lists = bylines ? obj(bylines) : {};
+    credits(lists.expected);
+    credits(lists.replacement);
+  } else credits(bylines);
   // Creation replaces shared lists without accepting an expected selection.
   // Reject old queued translations here too, before either transport sends them.
   if (method === "createTranslation" && (selections !== undefined || taxonomies !== undefined))

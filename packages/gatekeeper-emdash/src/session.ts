@@ -1550,6 +1550,21 @@ export class Actions {
         defaultRole: str(rule.defaultRole),
       };
     }
+    let userObservation: Observation | undefined;
+    if (r.kind === "Users" && (method === "update" || method === "setEnabled")) {
+      // An ID tells the approver of a role change or a disabled account nothing.
+      // Show whose account it is, as saved: a pending edit must not pass for it.
+      const account = await lookup(this.api, this.grant, r, "get", { id: input.id });
+      const saved = obj(account.value);
+      if (saved.id !== input.id) throw new ActionApplyError("Select a user from list().");
+      userObservation = {
+        title: "Review EmDash user",
+        description: "Show whose account a profile, role or access change applies to.",
+        subresources: requirements(this.grant.origin, account.needs),
+        containsRestrictedData: true,
+      };
+      preview.previousUser = pick(saved, "name email role disabled");
+    }
     if (r.kind === "Redirects" && (method === "update" || method === "delete")) {
       // Use this branch's view so a second decision can depend on the first,
       // including a rule that still has a provisional ID.
@@ -1934,6 +1949,7 @@ export class Actions {
       // Authorization commits an observation immediately. Only record the
       // private rule once the approval is ready to disclose its snapshot.
       if (domainObservation) await authorize(view.queue, domainObservation);
+      if (userObservation) await authorize(view.queue, userObservation);
       await view.handle.submit(definitionName(r.kind, method, change.auto), change, {
         fence: { generation: epoch },
       });

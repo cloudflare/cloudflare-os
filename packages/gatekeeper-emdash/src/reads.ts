@@ -845,7 +845,7 @@ export async function selectedTermRoute(api: Source, taxonomy: string, term: Dat
 
 export async function memberTerm(api: Source, taxonomy: string, id: unknown) {
   const term = (await termInventory(api, taxonomy)).get(str(id));
-  if (!term) throw new Error("The term is outside the selected taxonomy.");
+  if (!term) throw new ActionApplyError("The term is outside the selected taxonomy.");
   return term;
 }
 // EmDash transfer format v1 orders every object's keys by UTF-16 code unit.

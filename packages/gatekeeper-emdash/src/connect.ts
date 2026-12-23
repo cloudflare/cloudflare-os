@@ -15,6 +15,7 @@ import {
   INVALID_LINK_HTML,
   PAGE_STYLE,
 } from "@gadgets/mcp-shared/html";
+import { formPageResponse } from "@gadgets/gatekeeper-kit/connect-pages";
 import { readTextCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { McpAuthRequiredError, McpClient } from "@gadgets/mcp-shared/client";
 import { resources, site, requestedScopes, type Root } from "./resources";
@@ -617,7 +618,9 @@ function form(
         "</label>",
     )
     .join("");
-  return htmlResponse(
+  // Not `htmlResponse`: under its `no-referrer` policy a browser posts the page's forms with
+  // `Origin: null`, which the handler below refuses, so the form could never be submitted.
+  return formPageResponse(
     `<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>Connect EmDash</title><style>${PAGE_STYLE}
@@ -656,6 +659,20 @@ function form(
     failed ? 400 : 200,
   );
 }
+/** Sends the browser on to the site's sign-in. A page and not a redirect: the form's page lets
+ * its forms target only this origin, and some browsers apply that to a redirect of the POST. */
+function continuePage(url: string) {
+  const href = escapeHtml(url);
+  return htmlResponse(
+    `<!doctype html><html lang="en"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta http-equiv="refresh" content="0;url=${href}">
+    <title>Continue to EmDash</title><style>${PAGE_STYLE}</style></head>
+    <body><main><h1>Continue to your EmDash site</h1>
+    <p class="sub"><a id="continue" href="${href}">Sign in on the site</a> to finish connecting.</p>
+    </main></body></html>`,
+  );
+}
 export default {
   fetch(req: Request, env: Env, ctx: ExecutionContext) {
     return handleMcpHttpRequest(req, {
@@ -680,7 +697,7 @@ export default {
             data.getAll("scope"),
           );
           if (result.kind === "invalid") return htmlResponse(INVALID_LINK_HTML, 400);
-          if (result.kind === "redirect") return Response.redirect(result.url, 302);
+          if (result.kind === "redirect") return continuePage(result.url);
           return htmlResponse(connectHandoffPageHtml(result.handoff));
         } catch (error) {
           logger.warn("EmDash connection failed", { event: "connect.site.failed", error });

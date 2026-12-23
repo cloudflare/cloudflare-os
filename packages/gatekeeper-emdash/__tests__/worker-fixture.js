@@ -393,6 +393,21 @@ export class Test extends DurableObject {
       if (!url.pathname.startsWith("/gatekeeper/emdash/") || url.pathname.includes("//"))
         throw Error("Invalid EmDash connect URL");
       const accountObjectId = url.pathname.split("/").at(-2);
+      // A browser names its origin on a form POST only when the page asked it
+      // to send referrers to its own origin. Without that it posts `Origin: null`.
+      const page = await worker.fetch(new Request(url), this.env, this.ctx);
+      if (
+        page.status !== 200 ||
+        page.headers.get("Referrer-Policy") !== "same-origin" ||
+        !page.headers.get("Content-Security-Policy")?.includes("form-action 'self'")
+      )
+        throw Error("the connect form cannot be submitted from a browser");
+      const foreign = await worker.fetch(
+        new Request(url, { method: "POST", headers: { Origin: "null" }, body: "site=x" }),
+        this.env,
+        this.ctx,
+      );
+      if (foreign.status !== 403) throw Error("accepted a form post without an origin");
       const handoff = await worker.fetch(
         new Request(url, {
           method: "POST",
@@ -892,8 +907,11 @@ export class Test extends DurableObject {
         this.env,
         this.ctx,
       );
-      if (redirect.status !== 302) throw Error("OAuth initiation failed " + redirect.status);
-      const location = new URL(redirect.headers.get("Location"));
+      // The form's page limits where its forms may go, so sign-in continues from a page.
+      const next = (await redirect.text()).match(/<a id="continue" href="([^"]+)"/)?.[1];
+      if (redirect.status !== 200 || redirect.headers.has("Location") || !next)
+        throw Error("OAuth initiation failed " + redirect.status);
+      const location = new URL(next.replaceAll("&amp;", "&"));
       const qargs = location.searchParams;
       if (
         !qargs.get("code_challenge") ||
