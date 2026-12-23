@@ -20,9 +20,16 @@ const STATES = {
   failed: { icon: Cancel01Icon, text: 'Couldn’t copy' },
 }
 
-/** A value, that copies itself when pressed and says for a moment that it did: an ID, for a settings row. */
+/**
+ * A value, that copies itself when pressed and says for a moment that it did: an ID, for a
+ * settings row. One shown under a `label` is written out beside the button where it could not
+ * be copied, as the label does not say it.
+ */
 export const CopyValueButton = ({ value, name, label }: CopyValueButtonProps) => {
   const [state, setState] = useState<keyof typeof STATES>('ready')
+  // The value could not be copied, and is not what the button shows: it is shown beside it from
+  // then on, to be selected and copied by hand.
+  const [revealed, setRevealed] = useState(false)
   useEffect(() => {
     if (state === 'ready') return
     const timer = setTimeout(() => setState('ready'), SHOWN_FOR)
@@ -35,12 +42,16 @@ export const CopyValueButton = ({ value, name, label }: CopyValueButtonProps) =>
       setState('copied')
     } catch {
       setState('failed')
+      setRevealed(label !== undefined)
     }
   }
   const { icon, text } = STATES[state]
   return (
-    <Button icon={icon} aria-label={name} title={name} onClick={() => void copy()} className="max-w-full min-w-0">
-      <span className="min-w-0 truncate">{text ?? label ?? value}</span>
-    </Button>
+    <>
+      <Button icon={icon} aria-label={name} title={name} onClick={() => void copy()} className="max-w-full min-w-0">
+        <span className="min-w-0 truncate">{text ?? label ?? value}</span>
+      </Button>
+      {revealed && <span className="w-full font-mono text-xs text-kumo-subtle select-all wrap-anywhere">{value}</span>}
+    </>
   )
 }

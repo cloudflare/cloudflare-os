@@ -96,6 +96,24 @@ it('transfers a workspace from its row, says what came of it, and lists again', 
   expect(admin.listWorkspaces.mock.calls.length).toBeGreaterThan(1)
 })
 
+it('takes what was said of a batch away with its results, and writes out an address that could not be copied', async () => {
+  const held = request({ id: 'request-0', workspaceId: STANDUP.id, state: 'approved', resolvedAt: new Date(), transfer: { newOwner: 'erin@example.test', keepPreviousOwner: true, completed: false } })
+  const admin = await show(fakeAdmin([held]))
+  // The clipboard refuses: the address the short label stands for is written out beside it.
+  const refused = vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('denied'))
+  await userEvent.click(page.getByRole('button', { name: 'Copy the handoff link for Standup notes' }))
+  await expect.element(page.getByText(`${window.location.origin}/workspace/${STANDUP.id}`)).toBeVisible()
+  refused.mockRestore()
+
+  await userEvent.click(page.getByRole('button', { name: 'Select all' }))
+  await userEvent.click(page.getByRole('button', { name: 'Transfer 2 selected' }))
+  await ask('alice@example.test')
+  await expect.poll(() => container.textContent).toContain('Each workspace’s result is listed below.')
+  await userEvent.click(page.getByRole('button', { name: 'Dismiss' }))
+  await expect.poll(() => container.textContent).not.toContain('Each workspace’s result is listed below.')
+  expect(admin.requestOwnershipTransfer).toHaveBeenCalledTimes(2)
+})
+
 it('approves a waiting transfer after asking, and holds the workspace out of another while the directory lags', async () => {
   const admin = fakeAdmin()
   admin.listContentAccessRequests.mockResolvedValueOnce([request()])

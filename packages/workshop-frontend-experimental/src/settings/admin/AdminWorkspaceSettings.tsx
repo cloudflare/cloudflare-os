@@ -46,13 +46,14 @@ const sayResults = (results: TransferResult[], owned: boolean): Said => {
   if (results.length === 1) {
     const [{ workspace, text }] = results as [TransferResult]
     const title = workspace.title || 'Untitled'
-    return { text: `${failed ? `Transfer of ${title} needs attention` : owned ? `Transferred ${title}` : `Asked to transfer ${title}`}: ${text}`, failed: failed > 0 }
+    return { text: `${failed ? `Transfer of ${title} needs attention` : owned ? `Transferred ${title}` : `Asked to transfer ${title}`}: ${text}`, failed: failed > 0, ofResults: true }
   }
   return {
     text: failed
       ? `${failed} of ${results.length} transfers need attention. Each workspace’s result is listed below.`
       : `${owned ? 'Transferred' : 'Asked to transfer'} ${results.length} workspaces. Each workspace’s result is listed below.`,
     failed: failed > 0,
+    ofResults: true,
   }
 }
 
@@ -526,7 +527,8 @@ const WorkspaceParts = ({ admin, connected, superAdmin: firstSuperAdmin }: Works
               onClick={() => {
                 // The card goes, and the focus its button held with it.
                 list.current?.focus()
-                setOutcomes((held) => ({ ...held, results: null }))
+                // What was said of them goes with them; a decision's outcome, said since, stays.
+                setOutcomes((held) => ({ ...held, results: null, said: held.said?.ofResults ? null : held.said }))
               }}
             >
               Dismiss
