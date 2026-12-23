@@ -60,7 +60,7 @@ env:
   # Per-task models and trials, as WORKSHOP_EVAL_TASK_OVERRIDES (packages/workshop-evals/src/config.ts).
   # Compaction runs one trial on each provider's model: enough to show it pass or fail on each path,
   # though the comparison draws no statistics from one trial.
-  EVAL_TASK_OVERRIDES: '{"compaction": {"models": ["gpt-6-luna", "claude-sonnet-5-6"], "trials": 1}}'
+  EVAL_TASK_OVERRIDES: '{"compaction": {"models": ["gpt-6-luna", "claude-sonnet-5-5"], "trials": 1}}'
 
 jobs:
   trust:
