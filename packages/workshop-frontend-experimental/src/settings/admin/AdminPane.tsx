@@ -118,6 +118,9 @@ export const AdminPane = ({
           onInspect(target)
         }}
         inspectHref={inspectHref}
+        // The people are the listing the part opens on.
+        onFindAccount={() => onSectionChange('directory')}
+        findAccountHref={sectionHref?.('directory')}
         drafts={reportDrafts}
       />
     ),

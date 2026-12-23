@@ -36,6 +36,9 @@ export type AdminSummary = {
 /** What the summary reads, each in a call of its own. */
 export type SummaryPart = keyof AdminSummary
 
+// What a part reads too, and tells the summary of (`reading`).
+type OrderedPart = 'settings' | 'update' | 'pending'
+
 type Held = {
   summary: AdminSummary
   /** What of it could not be read when it was last asked for, which is not still on its way: an older backend lacks some of it. */
@@ -43,15 +46,16 @@ type Held = {
   /** Reads it all again, after a change made here: a report taken, a request decided. */
   refresh: () => void
   /**
-   * Says that a read of the settings or of the update status starts now, and gives back the way
-   * to tell the summary what it answers, so that the rest of the admin area does not go on with
-   * what was read before. An answer is taken only where nothing that started later has been
+   * Says that a read of the settings, of the update status or of the requests that wait starts
+   * now, and gives back the way to tell the summary what it answers, so that the rest of the
+   * admin area does not go on with what was read before, as the part that lists the requests
+   * reads them more often than the summary does. An answer is taken only where nothing that started later has been
    * told: a read that answers late, as one a part made before it was left can, never puts back
    * what a later read, or a change shown since, has said. A change shown as it is made is told
    * at once, as a read that starts and answers together. A read that fails says so with
    * `failed()`, which is ordered the same: the field is unread only until a later read answers.
    */
-  reading: <Field extends 'settings' | 'update'>(field: Field) => ((value: AdminSummary[Field]) => void) & { failed: () => void }
+  reading: <Field extends OrderedPart>(field: Field) => ((value: AdminSummary[Field]) => void) & { failed: () => void }
   /**
    * Lays a change a part made to the settings over what the summary holds of them, by the
    * fields it changed alone: the rest of what that part shows may be older than what the summary
@@ -81,15 +85,16 @@ export const AdminSummaryProvider = ({ children }: { children: ReactNode }) => {
   const [summary, setSummary] = useState<AdminSummary>({})
   const [unread, setUnread] = useState(NONE)
   const [reads, setReads] = useState(0)
-  // The order the reads of the settings and the update status start in, here and in the parts,
-  // and which of them each was last told by: one that started before that is the older.
-  const order = useRef({ started: 0, settings: 0, update: 0 })
+  // The order the reads of the settings, the update status and the requests that wait start in,
+  // here and in the parts, and which of them each was last told by: one that started before
+  // that is the older.
+  const order = useRef({ started: 0, settings: 0, update: 0, pending: 0 })
   // Whether the summary holds the settings yet, for a change to be laid over, and when each
   // setting a part changed was last changed, in the same order: a read that started before then
   // answers with that setting as it was, and with the rest as they are.
   const settingsHeld = useRef(false)
   const changedAt = useRef(new Map<string, number>())
-  const [reading] = useState(() => <Field extends 'settings' | 'update'>(field: Field) => {
+  const [reading] = useState(() => <Field extends OrderedPart>(field: Field) => {
     const started = ++order.current.started
     const read = (told: boolean) => setUnread((held) => (held.has(field) === !told ? held : told ? new Set([...held].filter((part) => part !== field)) : new Set(held).add(field)))
     const tell = (value: AdminSummary[Field]) => {
@@ -130,6 +135,7 @@ export const AdminSummaryProvider = ({ children }: { children: ReactNode }) => {
     }
     const settingsRead = reading('settings')
     const updateRead = reading('update')
+    const pendingRead = reading('pending')
     admin.getSettings().then((settings) => {
       if (current) settingsRead(settings)
     }, () => {
@@ -140,7 +146,11 @@ export const AdminSummaryProvider = ({ children }: { children: ReactNode }) => {
     }, () => {
       if (current) updateRead.failed()
     })
-    admin.listContentAccessRequests({ pending: true }).then((requests) => keep({ pending: requests.filter(({ state }) => state === 'pending') }), failed('pending'))
+    admin.listContentAccessRequests({ pending: true }).then((requests) => {
+      if (current) pendingRead(requests.filter(({ state }) => state === 'pending'))
+    }, () => {
+      if (current) pendingRead.failed()
+    })
     if (reportsShown) {
       Promise.all(OPEN_STATUSES.map((status) => admin.listFeedbackReports({ unassigned: true, status, limit: UNASSIGNED_PAGE }))).then((pages) => {
         const open = pages.flatMap(({ reports }) => reports)

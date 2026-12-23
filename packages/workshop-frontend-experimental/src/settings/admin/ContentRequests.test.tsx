@@ -4,12 +4,15 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { AdminContentRequest } from '@gadgets/workshop-shared/api'
-import type { AdminCapability } from './AdminContext'
+import { AdminCapabilityProvider, type AdminCapability } from './AdminContext'
+import { AdminSummaryProvider, useAdminSummary } from './AdminSummary'
 import { ContentRequests } from './ContentRequests'
+
+vi.mock('@/feedbackReports/FeedbackReportsContext', () => ({ useFeedbackReportsShown: () => false }))
+vi.mock('./updates/probeRouterTag', () => ({ probeRouterTag: async () => {} }))
 
 const mocks = vi.hoisted(() => ({ reconnecting: false }))
 vi.mock('@/rpc/ApiContext', () => ({ useApi: () => ({ user: { id: 'sam' }, reconnecting: mocks.reconnecting }) }))
-vi.mock('./AdminSummary', () => ({ useAdminSummary: () => ({ refresh: () => {} }) }))
 
 const testGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 testGlobal.IS_REACT_ACT_ENVIRONMENT = true
@@ -78,6 +81,40 @@ it('reads often while an approval is new to the page, and seldom after', async (
 
   await after(60_000)
   expect(reads.mock.calls.length - often).toBe(2)
+})
+
+it('tells the ways to the part how many wait as each read finds them, so that they do not go on counting one another admin decided', async () => {
+  const waiting: AdminContentRequest = { ...unconfirmed(0), id: 'request-2', state: 'pending', resolvedBy: undefined, resolvedAt: undefined }
+  // The queue lists them all, and is read again while an approval is being confirmed. The
+  // summary asks for those that wait alone, once.
+  let read = 0
+  const queue = [[waiting, unconfirmed(0)], [{ ...waiting, state: 'denied' as const, resolvedBy: 'Ada', resolvedAt: new Date(NOW) }, unconfirmed(0)]]
+  const admin = {
+    getSettings: async () => ({}),
+    getUpdateStatus: async () => null,
+    listContentAccessRequests: async (options?: { pending?: boolean }) => (options?.pending ? [waiting] : queue[Math.min(read++, queue.length - 1)]),
+  } as unknown as AdminCapability
+  let counted: number | undefined
+  const Probe = () => {
+    counted = useAdminSummary().summary.pending?.length
+    return null
+  }
+  host = document.createElement('div')
+  root = createRoot(host)
+  await act(async () => root!.render(
+    <AdminCapabilityProvider admin={admin}>
+      <AdminSummaryProvider>
+        <Probe />
+        <ContentRequests admin={admin} contentLevel superAdmin />
+      </AdminSummaryProvider>
+    </AdminCapabilityProvider>,
+  ))
+  expect(counted).toBe(1)
+
+  // Another admin denies it, which the next read of the queue finds.
+  await after(3_000)
+  expect(host.textContent).toContain('No request is waiting.')
+  expect(counted).toBe(0)
 })
 
 it('reads nothing again over a lost connection', async () => {

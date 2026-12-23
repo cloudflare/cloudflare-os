@@ -363,6 +363,32 @@ it.each([
   expect(container.querySelector('[data-report-id="r-1"]')!.textContent!.includes('priority')).toBe(named)
 })
 
+it('offers to find a reporter whose id the report could not keep whole, in place of opening an account by it', async () => {
+  const wayOut = (name: string) => [...container.querySelectorAll('a, button')].find((element) => element.textContent === name)
+  const show = (admin: AdminCapability, find: () => void) => act(async () => root.render(
+    <AdminCapabilityProvider admin={admin}>
+      <AdminReportSettings reportId="r-1" onOpenReport={() => {}} onInspect={() => {}} onFindAccount={find} findAccountHref="/admin?section=directory" />
+    </AdminCapabilityProvider>,
+  ))
+  const { admin } = fakeAdmin()
+  const find = vi.fn<() => void>()
+  await show(admin, find)
+  await vi.waitFor(() => expect(wayOut('Open account')).toBeDefined())
+  expect(wayOut('Find account')).toBeUndefined()
+
+  // As a report keeps an id longer than it has room for: its start, a mark and a digest of the whole.
+  const cut = `${'r'.repeat(234)}…#0123456789abcdef0123`
+  expect(cut).toHaveLength(256)
+  await act(async () => root.unmount())
+  root = createRoot(container)
+  await show({ ...admin, getFeedbackReport: async () => ({ ...REPORT, reporter: { id: cut, name: 'Rita' }, entries: [] }) } as unknown as AdminCapability, find)
+  await vi.waitFor(() => expect(wayOut('Find account')).toBeDefined())
+  expect(wayOut('Open account')).toBeUndefined()
+  expect(container.textContent).toContain('this one opens no account')
+  await act(async () => (wayOut('Find account') as HTMLElement).click())
+  expect(find).toHaveBeenCalledTimes(1)
+})
+
 it('narrows the list to the reports no admin gave a priority, and loads it again once the open one is given one', async () => {
   const { admin, listFeedbackReports } = fakeAdmin()
   await act(async () => root.render(<Harness admin={admin} onAudit={() => {}} />))
