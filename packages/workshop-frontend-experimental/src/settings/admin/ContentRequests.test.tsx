@@ -1,0 +1,88 @@
+// @vitest-environment jsdom
+/* eslint-disable react/react-in-jsx-scope */
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { AdminContentRequest } from '@gadgets/workshop-shared/api'
+import type { AdminCapability } from './AdminContext'
+import { ContentRequests } from './ContentRequests'
+
+const mocks = vi.hoisted(() => ({ reconnecting: false }))
+vi.mock('@/rpc/ApiContext', () => ({ useApi: () => ({ user: { id: 'sam' }, reconnecting: mocks.reconnecting }) }))
+vi.mock('./AdminSummary', () => ({ useAdminSummary: () => ({ refresh: () => {} }) }))
+
+const testGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+testGlobal.IS_REACT_ACT_ENVIRONMENT = true
+
+const NOW = Date.UTC(2026, 11, 21, 12)
+
+let root: Root | undefined
+let host: HTMLElement
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW })
+  mocks.reconnecting = false
+})
+afterEach(async () => {
+  await act(async () => root?.unmount())
+  root = undefined
+  vi.useRealTimers()
+})
+
+// An approval whose grant the workspace has not confirmed, made `minutesAgo` by the server's clock.
+const unconfirmed = (minutesAgo: number): AdminContentRequest => ({
+  id: 'request-1', workspaceId: 'w-1', workspaceTitle: 'Budget', workspaceOwner: 'Rita', reason: 'A blank chart',
+  requestedBy: 'Sam', via: 'api', requestedAt: new Date(NOW - 3_600_000), expiresAt: new Date(NOW + 3_600_000),
+  state: 'approved', resolvedBy: 'Ada', resolvedAt: new Date(NOW - minutesAgo * 60_000),
+})
+
+// A deployment that answers each read of the requests with the next of `answers`, and the last
+// from then on.
+const show = async (answers: AdminContentRequest[][]) => {
+  let read = 0
+  const listContentAccessRequests = vi.fn<() => Promise<AdminContentRequest[]>>(async () => answers[Math.min(read++, answers.length - 1)])
+  const admin = { listContentAccessRequests } as unknown as AdminCapability
+  host = document.createElement('div')
+  root = createRoot(host)
+  await act(async () => root!.render(<ContentRequests admin={admin} contentLevel superAdmin />))
+  return listContentAccessRequests
+}
+
+// A second at a time, as what a read schedules is only set up once React has settled.
+const after = async (milliseconds: number) => {
+  for (let passed = 0; passed < milliseconds; passed += 1_000) await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+}
+
+it('goes on reading while the deployment says an approval is being confirmed, however long ago this browser’s clock puts it', async () => {
+  // By this browser's clock the approval is past when the deployment gives up, which the
+  // deployment, on its own clock, has not yet done.
+  const reads = await show([[unconfirmed(20)], [unconfirmed(20)], [{ ...unconfirmed(20), grantId: 'grant-1' }]])
+  expect(host.textContent).toContain('Being confirmed')
+  expect(reads).toHaveBeenCalledTimes(1)
+
+  await after(3_000)
+  expect(reads).toHaveBeenCalledTimes(2)
+  await after(3_000)
+  expect(reads).toHaveBeenCalledTimes(3)
+  expect(host.textContent).not.toContain('Being confirmed')
+
+  // Settled, so nothing more is read.
+  await after(120_000)
+  expect(reads).toHaveBeenCalledTimes(3)
+})
+
+it('reads often while an approval is new to the page, and seldom after', async () => {
+  const reads = await show([[unconfirmed(0)]])
+  await after(60_000)
+  const often = reads.mock.calls.length
+  expect(often).toBe(21)
+
+  await after(60_000)
+  expect(reads.mock.calls.length - often).toBe(2)
+})
+
+it('reads nothing again over a lost connection', async () => {
+  mocks.reconnecting = true
+  const reads = await show([[unconfirmed(0)]])
+  await after(60_000)
+  expect(reads).toHaveBeenCalledTimes(1)
+})
