@@ -52,7 +52,7 @@ describe("OverseerDurableObject.startHook", () => {
     let deliver = vi.fn(async (payload: string) => `delivered:${payload}`);
     let overseer = makeOverseer(
         async () => serializeAdminConfig(config),
-        { enabled: true, vendorId, callback: { deliver } });
+        { enabled: true, vendorId, callback: { deliver, [Symbol.dispose]() {} } });
 
     // The returned callback is a per-firing wrapper over the stored persistent stub (see
     // makeHookFiringCallback), never the stored stub itself -- so identity doesn't hold; what
@@ -72,11 +72,23 @@ describe("OverseerDurableObject.startHook", () => {
     let deliver = vi.fn(async (payload: string) => `delivered:${payload}`);
     let overseer = makeOverseer(
         async () => serializeAdminConfig(DEFAULT_ADMIN_CONFIG),
-        { enabled: true, vendorId: "email", callback: deliver });
+        { enabled: true, vendorId: "email", callback: Object.assign(
+            (payload: string) => deliver(payload), { [Symbol.dispose]() {} }) });
 
     let { callback } = await overseer.startHook(1);
     await expect((callback as any)("evt")).resolves.toBe("delivered:evt");
     expect(deliver).toHaveBeenCalledWith("evt");
+  });
+
+  it("disposes the stored callback after each call", async () => {
+    let dispose = vi.fn();
+    let callback = Object.assign(() => "ran", { deliver: () => "ran", [Symbol.dispose]: dispose });
+    let overseer = makeOverseer(async () => serializeAdminConfig(DEFAULT_ADMIN_CONFIG),
+        { enabled: true, vendorId: "email", callback });
+    let firing = await overseer.startHook(1);
+    await (firing.callback as any).deliver();
+    await (firing.callback as any)();
+    expect(dispose).toHaveBeenCalledTimes(2);
   });
 
   it("rejects delivery for an administratively disabled ordinary vendor", async () => {
@@ -109,7 +121,7 @@ describe("OverseerDurableObject.startHook", () => {
       async () => {
     let deliver = vi.fn(async () => "delivered");
     let admin = (config: object) => makeOverseer(async () => serializeAdminConfig(config),
-        { enabled: true, callback: { deliver } }, undefined, { type: "admin" });
+        { enabled: true, callback: { deliver, [Symbol.dispose]() {} } }, undefined, { type: "admin" });
     let { callback } = await admin(DEFAULT_ADMIN_CONFIG).startHook(1);
     await expect((callback as any).deliver()).resolves.toBe("delivered");
 

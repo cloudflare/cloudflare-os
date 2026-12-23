@@ -19878,8 +19878,10 @@ function makeHookFiringCallback(impl: OverseerImpl, hookId: number): NativeRpcSt
     // escaping into the RPC machinery that invokes the function (workerd reports that as
     // uncaught, too).
     async apply(_target, _thisArg, args: unknown[]) {
-      let record = requireLiveHook(impl, hookId);
-      return Reflect.apply(record.callback as any, undefined, args);
+      // Each read makes a new stub. Left to the garbage collector, it keeps the gadget, and so this
+      // DO, running (and billed) long after the call.
+      using callback = requireLiveHook(impl, hookId).callback;
+      return await Reflect.apply(callback as any, undefined, args);
     },
     get(_target, prop) {
       // All wildcard properties of a stub appear as functions, so `then` must come back
@@ -19887,8 +19889,8 @@ function makeHookFiringCallback(impl: OverseerImpl, hookId: number): NativeRpcSt
       // dispositions as getGadgetFacet's proxy over the gadget facet.
       if (typeof prop === "symbol" || prop === "then") return undefined;
       return async (...args: unknown[]) => {
-        let record = requireLiveHook(impl, hookId);
-        return Reflect.apply((record.callback as any)[prop], record.callback, args);
+        using callback = requireLiveHook(impl, hookId).callback;  // as in `apply`
+        return await Reflect.apply((callback as any)[prop], callback, args);
       };
     },
     getPrototypeOf() {

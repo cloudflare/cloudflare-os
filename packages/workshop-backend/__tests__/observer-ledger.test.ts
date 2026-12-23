@@ -369,6 +369,7 @@ async function startHookFiring(world: World, gadgetId?: number) {
   let controller = { disable: async () => {} } as unknown as BoundHookRecord["controller"];
   let callback = {
     deliver: async (payload: string) => { deliveries.push(payload); },
+    [Symbol.dispose]() {},
   } as unknown as BoundHookRecord["callback"];
   put({
     id: 5, actionId: 999, gatekeeperId: CONN, vendorId: "vendor", gadgetId,
