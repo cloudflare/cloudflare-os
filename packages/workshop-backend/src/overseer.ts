@@ -1225,6 +1225,13 @@ class OverseerImpl implements AgentHooks {
   // budget lives on that row, since another concern can reschedule the shared alarm.
   #resumeErrors = new Map<number, unknown>();
 
+  // How many opens of each grant each profile has been admitted to while this object has been
+  // up, by grant and profile. A verification pass that began before a later open of the same
+  // thing was admitted keeps nothing of what refused it (see ensureObserver): the open that got
+  // in is the newer, and an admission to a gadget can leave every account choice as it was,
+  // which is all the pass would otherwise notice by.
+  #observerAdmissions = new Map<string, number>();
+
   // Ambient connections whose getAgentCatalog() answered null, which the contract makes permanent
   // for the connection. Held in memory only: a gatekeeper that gains a catalog in a later version
   // is asked again on the next activation, so every chat converges. Ids are never reused, so an
@@ -14224,11 +14231,15 @@ class OverseerImpl implements AgentHooks {
     //    record is needed (built-in gatekeepers never name observers in excludeObservers).
     let scope = this.#observerScope(grant);
     open?.scoped(scope);
+    // The opens of this grant the profile has been admitted to (see #observerAdmissions).
+    let admissionKey = `${grant === "workspace" ? "" : grant.gadgetId} ${profileId}`;
+    let admissions = () => this.#observerAdmissions.get(admissionKey) ?? 0;
     if (scope.gatekeepers.length === 0) {
       // Nothing refuses this open, so what refused an earlier one of it no longer stands.
       let kept = open && this.storage.observers.get(profileId);
       let admitted = kept && withoutRefusalOf(kept, grant);
       if (admitted && admitted !== kept) this.storage.observers.put(admitted);
+      if (open) this.#observerAdmissions.set(admissionKey, admissions() + 1);
       return;
     }
 
@@ -14286,6 +14297,7 @@ class OverseerImpl implements AgentHooks {
     try {
       while (true) {
         let inScope = scope.gatekeepers;
+        let admittedBefore = admissions();
 
         // 3. Determine uncovered bindings: in-scope gatekeepers with no account choice yet. Ambient
         //    bindings use the collaborator's matching provided account automatically; unlike an
@@ -14514,7 +14526,7 @@ class OverseerImpl implements AgentHooks {
           endBackgroundReads();
           // Kept before anything more is awaited, as the account refusals below are: another
           // admission of theirs may publish while the labels are read, and must not be written over.
-          if (open) {
+          if (open && admissions() === admittedBefore) {
             this.#recordObserverRefusal(
                 profileId, observerId, grant, new Map([...failures, ...refused]));
           }
@@ -14542,8 +14554,11 @@ class OverseerImpl implements AgentHooks {
           }
 
           // Kept before the user is asked to repair it, so that it stands however the open then
-          // ends, a prompt nobody answers included. An admitted repair clears it (step 7).
-          if (open) this.#recordObserverRefusal(profileId, observerId, grant, failures);
+          // ends, a prompt nobody answers included. An admitted repair clears it (step 7). Not
+          // kept where another open of the same thing got in while this pass ran: that is the newer.
+          if (open && admissions() === admittedBefore) {
+            this.#recordObserverRefusal(profileId, observerId, grant, failures);
+          }
 
           // Offer the user a chance to repair (typically re-authenticate the expired account),
           // unless we have no way to prompt or have already spent the budget.
@@ -14595,6 +14610,7 @@ class OverseerImpl implements AgentHooks {
       }
       this.storage.observers.put(
           {...(open ? withoutRefusalOf(latest, grant) : latest), accountChoices: published});
+      if (open) this.#observerAdmissions.set(admissionKey, admissions() + 1);
     } catch (err) {
       // An admission whose record was deleted or replaced while it awaited, whether refused in
       // step 7 or failed before it, de-registers its id as tearDownLostObservers does:

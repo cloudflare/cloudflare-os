@@ -1541,6 +1541,60 @@ describe("admission against recorded requirements", () => {
     expect(impl.storage.observers.get("carol")?.lastRefusal).toEqual(refusal);
   }));
 
+  it("keeps nothing of what refused an open that a later open of the same gadget overtook", () =>
+      withWorld(async world => {
+    let { impl } = world;
+    let slow = CONN + 1;
+    seedConnection(impl);
+    seedConnection(impl, slow);
+    seedGadget(impl, GADGET, { C: CONN, S: slow });
+    world.roles.set("carol", { role: "use", gadgetIds: [GADGET] });
+    world.verifiers.set("carol", observerVerifier(() => world, "carol", () => []));
+    // She got in before, with these accounts, which she goes on using.
+    impl.storage.observers.put({
+      profileId: "carol", observerId: "obs-c",
+      accountChoices: { [CONN]: { accountId: 20 }, [slow]: { accountId: 30 } },
+    });
+    // The first open is refused by one connection at once, and waits on her account for the other.
+    let refusing = true;
+    let refused!: () => void;
+    let denied = new Promise<void>(resolve => { refused = resolve; });
+    fakeFacets(impl, {
+      addObserver: async id => {
+        if (id !== CONN || !refusing) return;
+        refused();
+        throw new Error("Not permitted.");
+      },
+    });
+    let release!: () => void;
+    let parked = new Promise<void>(resolve => { release = resolve; });
+    let waiting!: () => void;
+    let reached = new Promise<void>(resolve => { waiting = resolve; });
+    let slowUser = {
+      ...world.clientUser("carol"),
+      getVerifier: async (accountId: number) => {
+        if (accountId === 30) {
+          waiting();
+          await parked;
+        }
+        return world.clientUser("carol").getVerifier();
+      },
+    };
+    let opening = () => new SharingOpen(impl, "carol-user", "gadget", { gadgetId: GADGET });
+    let first = impl.ensureObserver("carol", slowUser, { gadgetId: GADGET }, undefined, opening());
+    await Promise.all([reached, denied]);
+
+    // She puts the first connection right and opens the gadget again in another tab, which gets
+    // in with the accounts she had: nothing of her choices changes for the first open to see.
+    refusing = false;
+    await impl.ensureObserver("carol", world.clientUser("carol"), { gadgetId: GADGET }, undefined, opening());
+    expect(impl.storage.observers.get("carol")?.lastRefusal).toBeUndefined();
+
+    release();
+    await expect(first).rejects.toThrow(/could not confirm/);
+    expect(impl.storage.observers.get("carol")?.lastRefusal).toBeUndefined();
+  }));
+
   it("keeps the choices a concurrent admission to another gadget published", () =>
       withWorld(async world => {
     let { impl } = world;
