@@ -298,6 +298,21 @@ export interface ReconcileStagedSubmissionResult {
   status: "submitted" | "no_staged";
 }
 
+/** Name and type of a secret on the bound Worker. Values are never returned. */
+export interface WorkerSecretMetadata {
+  name: string;
+  /** Usually `"secret_text"`. */
+  type: string;
+}
+
+/** Result of `deleteSecret()`. */
+export interface WorkerSecretChangeResult {
+  scriptName: string;
+  name: string;
+  /** The change was queued; call `listSecrets()` to confirm live state. */
+  status: "submitted";
+}
+
 /** Read-only agent-facing session for a single bound Cloudflare Worker script (default for bare Worker URLs or `?access=read`; append `?access=edit` for an Editor binding or `?access=admin` for an Admin binding). */
 export interface CloudflareWorkerScriptSession {
   /** Downloads source modules for `input.versionId` or the latest uploaded script. Binary modules omit `content` (`isBinary: true`), text modules past the 2 MiB inline budget omit `content` (`contentOmitted: true`), modern version JSON reads cap raw wire size at the 24 MiB upload budget, and when modern version endpoints are unavailable the legacy raw script fallback (2 MiB cap) only covers the latest version, not older versions. */
@@ -312,6 +327,8 @@ export interface CloudflareWorkerScriptSession {
   getVersion(versionId: string): Promise<WorkerVersionDetail>;
   /** Lists deployments and active traffic splits in newest-first order with bounded pagination. */
   listDeployments(input?: ListWorkerDeploymentsInput): Promise<WorkerDeploymentSummary[]>;
+  /** Lists secret names and types. Throws when Cloudflare returns no inventory, so `[]` always means there are no secrets. */
+  listSecrets(): Promise<WorkerSecretMetadata[]>;
 }
 
 /** Editor agent-facing session for a single bound Cloudflare Worker script (requested via `?access=edit` or Worker creation; supports reads, uploads, deployments, rollbacks, and subdomain updates, without script deletion). */
@@ -336,4 +353,6 @@ export interface CloudflareWorkerScriptEditorSession extends CloudflareWorkerScr
 export interface CloudflareWorkerScriptAdminSession extends CloudflareWorkerScriptEditorSession {
   /** Queues an irreversible deletion request for the bound Worker script, including its versions, deployments, and any Durable Object namespaces and stored data it owns (`await-decision`: the Worker remains live until confirmed and applied). */
   deleteScript(): Promise<DeleteWorkerScriptResult>;
+  /** Queues deleting a secret (`await-decision`). Applying it deploys a new version at 100%, so it requires the latest version to be the only one deployed. To add or rotate a secret, ask the user to do it in the Cloudflare dashboard, and do not request the value here. */
+  deleteSecret(name: string): Promise<WorkerSecretChangeResult>;
 }

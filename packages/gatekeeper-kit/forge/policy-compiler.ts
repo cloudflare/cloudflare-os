@@ -3,6 +3,7 @@
  * overlay compiler and ASCII-safe catalog code generator.
  */
 
+import { validateWriteOnlyRedaction } from "./write-only-redaction.ts";
 import { createRequire } from "node:module";
 import { parse, type Forge } from "@cloudflare/forge";
 import type {
@@ -241,6 +242,7 @@ export function compileWithForge(
     );
     validateBlobTransport(opKey, ext.blobTransport, ext.semantics, requestMediaTypes, responseMediaTypes);
     validateExecutionOutcome(opKey, ext.semantics.access, ext.executionOutcome);
+    validateWriteOnlyRedaction(opKey, ext.writeOnlyRedaction, method, [enriched, originalPrepared], rawPath, verb);
     validateOperationOAuthScopes(opKey, sliceSpec, ext.requiredOAuthScopes, matches.map((m) => m.method), originalDoc, transformedDoc);
     validateOperationBoundParams(opKey, sliceSpec, method);
 
@@ -412,6 +414,7 @@ export function compileWithForge(
       ...(normalizedConfinement ? { confinement: normalizedConfinement } : {}),
       ...(ext.blobTransport ? { blobTransport: ext.blobTransport } : {}),
       ...(ext.executionOutcome ? { executionOutcome: ext.executionOutcome } : {}),
+      ...(ext.writeOnlyRedaction ? { writeOnlyRedaction: { ...ext.writeOnlyRedaction, fields: [...ext.writeOnlyRedaction.fields].toSorted() } } : {}),
       ...(ext.responseShape ? { responseShape: ext.responseShape } : {}),
       ...(ext.responseProjection
         ? { responseProjection: { omitFields: [...ext.responseProjection.omitFields].toSorted() } }

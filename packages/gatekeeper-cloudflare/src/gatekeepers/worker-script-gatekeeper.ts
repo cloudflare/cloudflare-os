@@ -23,10 +23,12 @@ import { cfPolicyResolver } from "../metadata/evaluators.js";
 import { MAX_SCRIPT_CONTENT_BYTES, MAX_VERSION_MODULES_RESPONSE_BYTES, cfApiFetchRawBytes, createVersionModulesCompactOptions, decodeWorkerModuleBytes, hasSourcemapCrowdedOutSource, parseVersionModulesContent, parseWorkerScriptContent, runCloudflareMutation, confirmsNoAssets } from "../platform-api.js";
 import { parseCloudflareProbeTarget } from "../observer-probe.js";
 import { verifyCloudflareSubresourceAccess } from "../observer-verifier.js";
-import type { WorkersDeployment, WorkersVersion, WorkersVersionItemFull, WorkersVersionItemShort } from "../openapi/index.d.ts";
+import type { WorkersVersion, WorkersVersionItemFull, WorkersVersionItemShort } from "../openapi/index.d.ts";
 import { inspectWorkerMutationFence, readWorkerMutationUnknownOutcome, reconcileWorkerMutationUnknownOutcome, resolvePlatformAuthority, resolvePlatformToken, resolveWorkerAdminPlatformGrant, resolveWorkerEditorPlatformGrant, withWorkerMutationLock } from "./shared.js";
-import { CREATE_WORKER_OPERATION, CREATE_WORKER_VERSION_CONFIG_POLICY, CREATE_WORKER_VERSION_OPERATION, DEFAULT_LIST_VERSIONS_PER_PAGE, DEFAULT_WORKER_COMPATIBILITY_DATE, DOWNLOAD_BLOB_SPEC, FILE_SWEEP_GRACE_MS, MAX_DEPLOYABLE_VERSIONS, MAX_STORED_MODULE_TOTAL_BYTES, MAX_UPLOAD_TOTAL_BYTES, UPLOAD_VERSION_OPERATION, WORKER_ACTIONS, WORKER_SLICE, allocateProvisionalVersionId, assertMatchingVersionId, assertNoTargetVersionMigrations, assertWorkerUploadPayloadSize, assertWorkersDevEligibleScriptName, buildWorkerUploadMetadata, captureLiveBaseline, captureNotFound, collectLiveSecretNames, extractExtraRuntimeSettings, extractLiveContainers, extractLiveRuntimeSettings, extractLiveWorkerExports, extractVerifiedBindings, fetchDeployableLiveVersions, fetchLatestWorkerVersionState, fetchLegacyWorkerVersion, fetchLiveDeployments, fetchLiveWorkerSecretNames, verifyReconcileLiveState, verifyWorkerAccessForFenceClear, fetchLiveWorkerSettings, fetchLiveWorkerVersionsPage, fetchFirstRolloutModernVersions, fetchModernWorkerVersion, isModernWorkerVersionsListEmpty, fetchModernWorkerVersionsPage, fetchWorkerSubdomainSnapshot, fileHandlesForAction, firstBool, hasMigrationSpec, isProvisionalVersionId, isUploadActionKind, mapBindingSummaries, mapLegacyVersionDetail, mapModernVersionDetail, mapVersionSummary, mergeLiveRuntimeSource, normalizeDeployVersionInput, normalizeRollbackDeploymentInput, normalizeSetSubdomainInput, normalizeUsableVersionId, projectUploadRuntimeSettings, readLegacyBoundToPinnedWorker, releaseUploadModules, requireBoundHost, resolveCreatedWorkerActionFence, fetchUploadVersionWindowImpact, resolveEffectivePreviewsEnabled, runWith401AuthRetry, selectVersionBindingsRaw, validateBoundedInt, validateCreatedWorkerReceiptReplay, validateOptionalTimestamp, validateTargetVersionId, validateUploadVersionInput, verifyPinnedWorkerIdentity, workerClient, type BoundWorkerActionHost, type CreatedWorkerReceipt, type NormalizedUploadVersionPayload, type StoredWorkerModule, type WorkerActionHost, type WorkerActionMap, type WorkerLiveBaseline, type WorkerTaggedAction } from "../worker-script-actions.js";
-import type { CloudflareWorkerScriptAdminSession, DeleteWorkerScriptResult, DeployWorkerVersionInput, GetScriptContentInput, ListWorkerDeploymentsInput, ListWorkerVersionsInput, ReconcileStagedSubmissionResult, ReconcileUnknownOutcomeResult, RollbackWorkerInput, SetWorkerSubdomainInput, SetWorkerSubdomainResult, UploadWorkerVersionInput, UploadWorkerVersionResult, WorkerBindingSummary, WorkerDeploymentResult, WorkerDeploymentSummary, WorkerJsonValue, WorkerRollbackResult, WorkerScriptContent, WorkerScriptContentModule, WorkerScriptSettings, WorkerSubdomainStatus, WorkerVersionDetail, WorkerVersionSummary } from "../worker-script-types.js";
+import { CREATE_WORKER_OPERATION, CREATE_WORKER_VERSION_CONFIG_POLICY, CREATE_WORKER_VERSION_OPERATION, DEFAULT_LIST_VERSIONS_PER_PAGE, DEFAULT_WORKER_COMPATIBILITY_DATE, DOWNLOAD_BLOB_SPEC, FILE_SWEEP_GRACE_MS, MAX_DEPLOYABLE_VERSIONS, MAX_STORED_MODULE_TOTAL_BYTES, MAX_UPLOAD_TOTAL_BYTES, UPLOAD_VERSION_OPERATION, WORKER_ACTIONS, WORKER_SLICE, allocateProvisionalVersionId, assertMatchingVersionId, assertNoTargetVersionMigrations, assertWorkerUploadPayloadSize, assertWorkersDevEligibleScriptName, buildWorkerUploadMetadata, captureLiveBaseline, captureNotFound, collectLiveSecretNames, extractExtraRuntimeSettings, extractLiveContainers, extractLiveRuntimeSettings, extractLiveWorkerExports, extractVerifiedBindings, fetchDeployableLiveVersions, fetchLatestWorkerVersionState, fetchLegacyWorkerVersion, fetchLiveDeployments, fetchLiveWorkerSecretNames, verifyReconcileLiveState, verifyWorkerAccessForFenceClear, fetchLiveWorkerSettings, fetchLiveWorkerVersionsPage, fetchFirstRolloutModernVersions, fetchModernWorkerVersion, isModernWorkerVersionsListEmpty, fetchModernWorkerVersionsPage, fetchWorkerSubdomainSnapshot, fileHandlesForAction, firstBool, hasMigrationSpec, isProvisionalVersionId, isUploadActionKind, mapBindingSummaries, mapLegacyVersionDetail, mapModernVersionDetail, mapVersionSummary, mergeLiveRuntimeSource, normalizeDeployVersionInput, normalizeRollbackDeploymentInput, normalizeSetSubdomainInput, normalizeUsableVersionId, projectUploadRuntimeSettings, readLegacyBoundToPinnedWorker, requireBoundHost, resolveCreatedWorkerActionFence, fetchUploadVersionWindowImpact, resolveEffectivePreviewsEnabled, runWith401AuthRetry, selectVersionBindingsRaw, validateBoundedInt, validateCreatedWorkerReceiptReplay, validateTargetVersionId, validateUploadVersionInput, verifyPinnedWorkerIdentity, workerClient, type BoundWorkerActionHost, type CreatedWorkerReceipt, type NormalizedUploadVersionPayload, type StoredWorkerModule, type WorkerActionHost, type WorkerActionMap, type WorkerLiveBaseline, type WorkerTaggedAction, releaseUploadModules } from "../worker-script-actions.js";
+import type { CloudflareWorkerScriptAdminSession, WorkerSecretChangeResult, WorkerSecretMetadata, DeleteWorkerScriptResult, DeployWorkerVersionInput, GetScriptContentInput, ListWorkerDeploymentsInput, ListWorkerVersionsInput, ReconcileStagedSubmissionResult, ReconcileUnknownOutcomeResult, RollbackWorkerInput, SetWorkerSubdomainInput, SetWorkerSubdomainResult, UploadWorkerVersionInput, UploadWorkerVersionResult, WorkerBindingSummary, WorkerDeploymentResult, WorkerDeploymentSummary, WorkerJsonValue, WorkerRollbackResult, WorkerScriptContent, WorkerScriptContentModule, WorkerScriptSettings, WorkerSubdomainStatus, WorkerVersionDetail, WorkerVersionSummary } from "../worker-script-types.js";
+import { displacedVersionSubresources, listWorkerDeployments } from "../worker-reads.js";
+import { captureDeleteSecretPayload, listWorkerSecrets, normalizeSecretName } from "../worker-secrets.js";
 import WORKER_SCRIPT_TYPES_CODE from "../worker-script-types.txt";
 
 export type { WorkerScriptAccessLevel };
@@ -45,7 +47,7 @@ function retainDeployableLiveVersions<T extends { readonly id?: unknown }>(liveI
 
 const DASHBOARD_ORIGIN = "https://dash.cloudflare.com";
 const WORKER_LIFECYCLE = WORKER_SLICE.lifecycle!;
-const stagedNeedsAdmin = (staged: readonly { readonly action: WorkerTaggedAction }[], hasFence: boolean, localDelete: unknown, fence: { readonly requiresAdmin?: boolean; readonly actionLabel?: string } | null | undefined): boolean => staged.some((e) => e.action.kind === "deleteScript" || (isUploadActionKind(e.action.kind) && (e.action.payload as NormalizedUploadVersionPayload).requiresAdminScope === true)) || (hasFence && (localDelete != null || fence?.requiresAdmin === true || fence?.actionLabel === "deleteScript"));
+const stagedNeedsAdmin = (staged: readonly { readonly action: WorkerTaggedAction }[], hasFence: boolean, localDelete: unknown, fence: { readonly requiresAdmin?: boolean; readonly actionLabel?: string } | null | undefined): boolean => staged.some((e) => e.action.kind === "deleteScript" || e.action.kind === "deleteSecret" || (isUploadActionKind(e.action.kind) && (e.action.payload as NormalizedUploadVersionPayload).requiresAdminScope === true)) || (hasFence && (localDelete != null || fence?.requiresAdmin === true || fence?.actionLabel === "deleteScript"));
 const CREATED_WORKER_KEY = WORKER_LIFECYCLE.creation?.receiptStorageKey ?? "createdWorker";
 const PENDING_CREATE_DISPATCH_KEY = "pendingCreationDispatch";
 const LOCAL_DELETE_RECOVERY_KEY = "localDeleteRecovery";
@@ -53,9 +55,6 @@ const ACTION_JOURNAL_NAMESPACE = "WorkerScriptActions";
 const ACTION_JOURNAL_RECORD_PREFIX = `${ACTION_JOURNAL_NAMESPACE}:action:`;
 const WORKER_FILE_PREFIX = "WorkerFile:";
 const WORKER_FILE_ALLOCATION_PREFIX = "WorkerFileAlloc:";
-const DEFAULT_LIST_DEPLOYMENTS_PER_PAGE = 10;
-const MAX_LIST_DEPLOYMENTS_PER_PAGE = 100;
-const MAX_LIST_DEPLOYMENTS_PAGE = 1000;
 const MAX_PENDING_VERSIONS_PAGE = 5;
 
 interface PendingCreationDispatch {
@@ -417,29 +416,12 @@ export class CloudflareWorkerScriptSessionImpl extends RpcTarget implements Clou
 
   async listDeployments(input?: ListWorkerDeploymentsInput): Promise<WorkerDeploymentSummary[]> {
     const bound = requireBoundHost(this.#host);
-    const page = validateBoundedInt(input?.page, 1, 1, MAX_LIST_DEPLOYMENTS_PAGE, "Deployments page");
-    const perPage = validateBoundedInt(input?.perPage, DEFAULT_LIST_DEPLOYMENTS_PER_PAGE, 1, MAX_LIST_DEPLOYMENTS_PER_PAGE, "Deployments perPage");
-    const since = validateOptionalTimestamp(input?.since, "Deployments since"), until = validateOptionalTimestamp(input?.until, "Deployments until");
-    if (since && until && Date.parse(since) > Date.parse(until)) throw new Error("Deployments since must not be later than until.");
-    const client = workerClient(bound, { suppressNotFoundWarn: true });
-    const { value: legacy } = await readLegacyBoundToPinnedWorker(bound, () =>
-      orNullOnNotFound(() => client.get("/accounts/{account_id}/workers/scripts/{script_name}/deployments", { query: { page, per_page: perPage, ...(since ? { since } : {}), ...(until ? { until } : {}) } })),
-    );
-    const rawList = (legacy?.result?.deployments ?? []) as WorkersDeployment[];
-    const deployments: WorkerDeploymentSummary[] = rawList.map((d) => ({
-      id: d.id,
-      ...(d.created_on ? { createdOn: d.created_on } : {}),
-      ...(d.source ? { source: d.source } : {}),
-      ...(d.author_email ? { authorEmail: d.author_email } : {}),
-      ...(d.annotations?.["workers/message"] ? { message: d.annotations["workers/message"] } : {}),
-      versions: (d.versions ?? []).map((v) => ({ versionId: v.version_id, percentage: v.percentage })),
-    }));
-    await this.#authorizeRead(
-      `List deployments for Worker "${bound.scriptName}"`,
-      `Listed ${deployments.length} deployment(s) for Worker "${bound.scriptName}" (page=${page}, perPage=${perPage})`,
-      [this.#boundSubresourceId(bound)],
-    );
-    return deployments;
+    return listWorkerDeployments(bound, input, (title, description) => this.#authorizeRead(title, description, [this.#boundSubresourceId(bound)]));
+  }
+
+  async listSecrets(): Promise<WorkerSecretMetadata[]> {
+    const bound = requireBoundHost(this.#host);
+    return listWorkerSecrets(bound, (title, description) => this.#authorizeRead(title, description, [this.#boundSubresourceId(bound)]));
   }
 
   async uploadVersion(input: UploadWorkerVersionInput): Promise<UploadWorkerVersionResult> {
@@ -569,7 +551,8 @@ export class CloudflareWorkerScriptSessionImpl extends RpcTarget implements Clou
     if (!isPending) {
       const bound = requireBoundHost(this.#host), cardSubs = new Set<string>();
       if (!sourceAuthorized) for (const sub of sourceSubresources ?? []) cardSubs.add(sub);
-      for (const displaced of [displacedRollbackVersion, displacedRetentionVersion]) if (displaced) { cardSubs.add(this.#boundSubresourceId(bound)); if (displaced === "unknown") { if (bound.workerId) cardSubs.add(workerVersionsSubresourceId(bound.accountId, bound.workerId)); } else cardSubs.add(workerLegacyVersionSubresourceId(bound.accountId, bound.workerId ?? bound.scriptName, displaced, true)); }
+      if (displacedRollbackVersion || displacedRetentionVersion) cardSubs.add(this.#boundSubresourceId(bound));
+      for (const sub of displacedVersionSubresources(bound, { displacedRollbackVersion, displacedRetentionVersion })) cardSubs.add(sub);
       if (cardSubs.size > 0) await this.#authorizeRead(`Inspect Worker "${bound.scriptName}" configuration before upload`, `Read live Worker state disclosed by staging upload for Worker "${bound.scriptName}"`, Array.from(cardSubs));
     }
     this.#pruneOrphanedUploadFiles();
@@ -670,6 +653,16 @@ export class CloudflareWorkerScriptSessionImpl extends RpcTarget implements Clou
     return { scriptName: bound.scriptName, status: "submitted", versionId: normalized.versionId };
   }
 
+  async deleteSecret(rawName: string): Promise<WorkerSecretChangeResult> {
+    const bound = requireBoundHost(this.#host), name = normalizeSecretName(rawName);
+    this.#assertNoPendingMutation("deleteSecret");
+    const grant = await this.#acquireScopedGrant("admin", "deleting a Worker secret");
+    await this.#authorizePreflight(bound, "secret change");
+    const payload = await captureDeleteSecretPayload(bound, name, grant.token, (subs) => this.#authorizeRead(`Inspect version history of Worker "${bound.scriptName}"`, `Read which versions of Worker "${bound.scriptName}" a secret change deploys or displaces`, subs));
+    await this.#submit("deleteSecret", payload, grant.authority, "deleteSecret");
+    return { scriptName: bound.scriptName, name, status: "submitted" };
+  }
+
   async deleteScript(): Promise<DeleteWorkerScriptResult> {
     const bound = requireBoundHost(this.#host); this.#assertNoPendingMutation("deleteScript");
     const grant = await this.#acquireScopedGrant("admin", "deleting Worker script");
@@ -724,7 +717,6 @@ export class CloudflareWorkerScriptGatekeeper extends DurableObject<Cloudflare.E
   readonly #creationQueue = new SerialTaskQueue();
   readonly #mutationQueue = new SerialTaskQueue();
   readonly #inFlightApplyIds = new Set<number>();
-
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
     this.#journal = new ActionJournal<WorkerTaggedAction>(ctx.storage.kv, { namespace: ACTION_JOURNAL_NAMESPACE });

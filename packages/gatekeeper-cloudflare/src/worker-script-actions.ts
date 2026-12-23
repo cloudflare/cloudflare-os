@@ -13,8 +13,10 @@ import { CF_OPERATIONS, CF_SLICES } from "./metadata/generated/cf-catalog.js";
 import { CLOUDFLARE_ROUTING_FAILURE_CODES, CloudflareUpstreamError } from "./metadata/remediation.js";
 import type { WorkersDeploymentInput, WorkersVersion, WorkersVersionInput, WorkersVersionItemFull, WorkersVersionItemShort } from "./openapi/index.d.ts";
 import { ALLOWED_WORKER_MAIN_MODULE_MEDIA_TYPES, ALLOWED_WORKER_UPLOAD_MODULE_MEDIA_TYPES, buildWorkerVersionUploadBody, cfApiFetch, classifyCloudflarePreDispatchError, CloudflareAuthUnavailableError, fetchPaginatedPageWithBackoff, runCloudflareMutation } from "./platform-api.js";
+import type { BaselineVersionReads } from "./worker-reads.js";
 import { CANONICAL_VERSION_UUID_RE, CREATABLE_WORKER_SCRIPT_NAME_PATTERN, hasWorkerEditorScopes, WORKER_CREATION_SCOPES, WORKER_READ_ONLY_SLICE, WORKER_SCRIPT_SCOPES, type WorkerScriptAccessLevel } from "./resources.js";
 import { VENDOR_ID } from "./vendor.js";
+import { makeSecretActionDefs, type NormalizedDeleteSecretPayload } from "./worker-secrets.js";
 import type { DeployWorkerVersionInput, RollbackWorkerInput, SetWorkerSubdomainInput, UploadWorkerVersionInput, WorkerBindingInput, WorkerBindingSummary, WorkerJsonValue, WorkerModuleContentType, WorkerVersionDetail, WorkerVersionSummary } from "./worker-script-types.js";
 
 /** 1. Compiled Policy & Upload Constants */
@@ -107,7 +109,7 @@ export type WorkerActionMap = {
   uploadVersionAwaitDecision: NormalizedUploadVersionPayload;
   createVersionConfig: NormalizedUploadVersionPayload;
   createVersionAwaitDecision: NormalizedUploadVersionPayload;
-  deployVersion: NormalizedDeployVersionPayload; rollbackDeployment: NormalizedRollbackDeploymentPayload; setSubdomain: NormalizedSetSubdomainPayload; deleteScript: NormalizedDeleteScriptPayload;
+  deployVersion: NormalizedDeployVersionPayload; rollbackDeployment: NormalizedRollbackDeploymentPayload; setSubdomain: NormalizedSetSubdomainPayload; deleteScript: NormalizedDeleteScriptPayload; deleteSecret: NormalizedDeleteSecretPayload;
   reconcileUnknownOutcome: { readonly expectedFenceId: string; readonly expectedOwnerKey: string }; clearUnknownOutcomeFence: { readonly expectedFenceId: string; readonly expectedOwnerKey: string }; reconcileStagedSubmission: { readonly stagedActionIds: readonly number[]; readonly stagedActionKinds: readonly string[] };
 };
 export type WorkerTaggedAction = TaggedAction<WorkerActionMap>;
@@ -717,17 +719,18 @@ export function collectLiveSecretNames(secretNames: readonly string[] | null, se
 const REDACTED_SETTING_KEY_RE = /secret|token|jwt|password|key_base64|key_jwk/i;
 const canonicalizeRedactedSetting = (v: unknown, key?: string): unknown => key === "bindings" && Array.isArray(v) ? v.map((b) => isPlainObj(b) ? (b["type"] === "secret_text" || b["type"] === "secret_key" || b["type"] === "secrets_store_secret" ? { name: typeof b["name"] === "string" ? b["name"] : null, type: b["type"] } : canonicalizeRedactedSetting(b)) : null).toSorted((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) : Array.isArray(v) ? v.map((i) => canonicalizeRedactedSetting(i)) : isPlainObj(v) ? Object.fromEntries(Object.keys(v).toSorted().filter((k) => !REDACTED_SETTING_KEY_RE.test(k) && v[k] !== undefined).map((k) => [k, canonicalizeRedactedSetting(v[k], k)])) : v;
 export async function fingerprintRedactedSettings(raw: Record<string, unknown>): Promise<string> { return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(canonicalizeRedactedSetting(raw))))), (b) => b.toString(16).padStart(2, "0")).join(""); }
-export async function captureLiveBaseline(host: BoundWorkerActionHost, opts: { readonly includeLatestVersion?: boolean; readonly includeActiveDeployment?: boolean; readonly includeSubdomain?: boolean; readonly includeSecrets?: boolean; readonly includeSettings?: boolean }, tokenOverride?: CloudflareTokenProvider): Promise<WorkerLiveBaseline> {
+export async function captureLiveBaseline(host: BoundWorkerActionHost, opts: { readonly includeLatestVersion?: boolean; readonly includeActiveDeployment?: boolean; readonly includeSubdomain?: boolean; readonly includeSecrets?: boolean; readonly includeSettings?: boolean; readonly onVersionReads?: (reads: BaselineVersionReads) => void }, tokenOverride?: CloudflareTokenProvider): Promise<WorkerLiveBaseline> {
   const needsLatest = Boolean(opts.includeLatestVersion || opts.includeSecrets || opts.includeSettings), needsIdentityOnly = Boolean(host.workerId) && !needsLatest && !opts.includeActiveDeployment && !opts.includeSubdomain;
   const [initialLatest, liveDeploymentsPage, sub, rawSecrets, initialSettingsRead] = await Promise.all([
-    needsLatest ? fetchLatestWorkerVersionState(host, tokenOverride) : Promise.resolve(undefined), opts.includeActiveDeployment ? fetchLiveDeploymentsPage(host, 1, tokenOverride) : Promise.resolve(undefined),
+    needsLatest ? fetchLatestWorkerVersionState(host, tokenOverride).catch((err: unknown): never => { opts.onVersionReads?.({ latest: { status: "unknown" }, modernDetail: false, legacyDetail: false }); throw err; }) : Promise.resolve(undefined), opts.includeActiveDeployment ? fetchLiveDeploymentsPage(host, 1, tokenOverride) : Promise.resolve(undefined),
     opts.includeSubdomain ? fetchWorkerSubdomainSnapshot(host, tokenOverride) : Promise.resolve(undefined), opts.includeSecrets ? fetchLiveWorkerSecretNames(host, tokenOverride) : Promise.resolve(undefined),
     opts.includeSettings ? fetchLiveWorkerSettings(host, tokenOverride) : Promise.resolve(undefined), needsIdentityOnly ? verifyPinnedWorkerIdentity(host, tokenOverride) : Promise.resolve(undefined),
   ]);
   const liveDeployments = liveDeploymentsPage?.deployments, pinnedWorker = liveDeploymentsPage?.worker ?? initialSettingsRead?.worker ?? (opts.includeActiveDeployment && liveDeployments === null && host.workerId ? await verifyPinnedWorkerIdentity(host, tokenOverride) : null);
-  const latest = initialLatest ?? (opts.includeActiveDeployment && liveDeployments === null && pinnedWorker?.deployed_on === undefined ? await fetchLatestWorkerVersionState(host, tokenOverride) : undefined);
+  const latest = initialLatest ?? (opts.includeActiveDeployment && liveDeployments === null && pinnedWorker?.deployed_on === undefined ? await fetchLatestWorkerVersionState(host, tokenOverride) : undefined); if (latest) opts.onVersionReads?.({ latest, modernDetail: true, legacyDetail: false });
   const [settingsRead, modernVer] = opts.includeSecrets && latest?.status === "version" ? await Promise.all([initialSettingsRead !== undefined ? Promise.resolve(initialSettingsRead) : fetchLiveWorkerSettings(host, tokenOverride), fetchModernWorkerVersion(host, latest.versionId, tokenOverride)]) : [initialSettingsRead ?? null, null];
-  const versionBindingsRaw = opts.includeSecrets && latest?.status === "version" ? selectVersionBindingsRaw(modernVer, modernVer && modernVer["bindings"] !== undefined ? null : await fetchLegacyWorkerVersion(host, latest.versionId, tokenOverride), latest.versionId) : null;
+  if (latest) opts.onVersionReads?.({ latest, modernDetail: modernVer !== null, legacyDetail: modernVer?.["bindings"] === undefined }); const legacyVer = opts.includeSecrets && latest?.status === "version" && modernVer?.["bindings"] === undefined ? await fetchLegacyWorkerVersion(host, latest.versionId, tokenOverride) : null;
+  const versionBindingsRaw = opts.includeSecrets && latest?.status === "version" ? selectVersionBindingsRaw(modernVer, legacyVer, latest.versionId) : null; if (latest) opts.onVersionReads?.({ latest, modernDetail: modernVer !== null, legacyDetail: legacyVer !== null });
   const secretNames = opts.includeSecrets ? collectLiveSecretNames(rawSecrets ?? null, (settingsRead?.value ?? null) as Record<string, unknown> | null, versionBindingsRaw) : undefined;
   const activeDeploymentId = opts.includeActiveDeployment ? extractActiveDeploymentId(host, liveDeployments ?? null) : undefined;
   const emptyDeploymentsConflict = Array.isArray(liveDeployments) && liveDeployments.length === 0 && (pinnedWorker?.deployed_on != null || (liveDeploymentsPage?.totalCount ?? 0) > 0 || (liveDeploymentsPage?.totalPages ?? 0) > 1);
@@ -747,7 +750,7 @@ export async function captureLiveBaseline(host: BoundWorkerActionHost, opts: { r
   };
 }
 /** Fails closed with `ActionApplyError` if live Worker state drifted after approval (Cloudflare has no atomic CAS; intra-gatekeeper mutations serialize via `withWorkerMutationLock`). */
-async function verifyLiveBaselineUnchanged(host: BoundWorkerActionHost, expected: WorkerLiveBaseline | undefined, actionLabel: string, tokenOverride?: CloudflareTokenProvider): Promise<WorkerLiveBaseline | undefined> {
+export async function verifyLiveBaselineUnchanged(host: BoundWorkerActionHost, expected: WorkerLiveBaseline | undefined, actionLabel: string, tokenOverride?: CloudflareTokenProvider): Promise<WorkerLiveBaseline | undefined> {
   if (!expected) { if (host.workerId) try { await verifyPinnedWorkerIdentity(host, tokenOverride); } catch (err) { throw classifyCloudflarePreDispatchError(err); } return undefined; }
   const checkLatest = expected.latestVersionId !== undefined || expected.latestVersionStatus !== undefined, checkActiveDeployment = expected.activeDeploymentId !== undefined || expected.activeDeploymentStatus !== undefined, checkSettings = expected.settingsFingerprint !== undefined || expected.settingsStatus !== undefined;
   let current: WorkerLiveBaseline;
@@ -776,7 +779,7 @@ export async function runWith401AuthRetry<T>(fetchToken: (tokenOpts?: AccessToke
   }
 }
 
-async function runGuardedWriteWithAuthRetry<T>(host: BoundWorkerActionHost, fn: (attemptToken: string, markDispatched: () => Promise<void>) => Promise<T>, opts: { readonly approvedFence: ActionFence | undefined; readonly requireAdmin?: boolean; readonly actionId?: number; readonly actionLabel?: string }): Promise<T> {
+export async function runGuardedWriteWithAuthRetry<T>(host: BoundWorkerActionHost, fn: (attemptToken: string, markDispatched: () => Promise<void>) => Promise<T>, opts: { readonly approvedFence: ActionFence | undefined; readonly requireAdmin?: boolean; readonly actionId?: number; readonly actionLabel?: string }): Promise<T> {
   const rawFence = opts.approvedFence?.generation;
   if (!rawFence) throw new ActionApplyError("Cloudflare action is missing its approved authority fence; reject it and propose it again.");
   const expectedAuthority = host.resolveApprovedAuthority ? host.resolveApprovedAuthority(rawFence) : rawFence;
@@ -881,7 +884,7 @@ export async function assertNoTargetVersionMigrations(host: BoundWorkerActionHos
     }
   }
 }
-const workerDesc = (summary: string, host: WorkerActionHost, maxBytes?: number) => (maxBytes !== undefined ? new ActionDescriptionBuilder(summary, { maxBytes }) : buildDescription(summary)).inline("Account ID", host.accountId ?? "(selected on Worker creation approval)").inline("Worker script", host.scriptName);
+export const workerDesc = (summary: string, host: WorkerActionHost, maxBytes?: number) => (maxBytes !== undefined ? new ActionDescriptionBuilder(summary, { maxBytes }) : buildDescription(summary)).inline("Account ID", host.accountId ?? "(selected on Worker creation approval)").inline("Worker script", host.scriptName);
 async function applyWorkerDeployment(host: WorkerActionHost, baseline: WorkerLiveBaseline | undefined, actionLabel: "deployVersion" | "rollbackDeployment", versions: readonly { readonly versionId: string; readonly percentage: number }[], message: string | undefined, ctx: ActionContext): Promise<void> {
   const bound = requireBoundHost(host), resolvedVersions: { version_id: string; percentage: number }[] = [], migrationTargets: { callerId: string; internalId: string }[] = [], seen = new Set<string>();
   for (const v of versions) { const resolvedId = resolveActionVersionId(v.versionId, bound); if (seen.has(resolvedId)) throw new ActionApplyError(`Duplicate resolved version ID "${v.versionId}" in deployment split.`); seen.add(resolvedId); resolvedVersions.push({ version_id: resolvedId, percentage: v.percentage }); migrationTargets.push({ callerId: v.versionId, internalId: resolvedId }); }
@@ -1053,6 +1056,7 @@ export const WORKER_ACTION_DEFINITIONS: { [K in keyof WorkerActionMap]: ActionDe
       const client = workerClient(bound, { mode: "write", token: attemptToken, timeoutMs: DELETE_SCRIPT_OPERATION.executionOutcome!.timeoutMs });
       await markDispatched(); await runCloudflareMutation(() => (bound.workerId ? client.delete("/accounts/{account_id}/workers/workers/{worker_id}") : client.delete("/accounts/{account_id}/workers/scripts/{script_name}")), { forbiddenMessage: DELETE_WORKER_FORBIDDEN_MESSAGE, outcomeSpec: DELETE_SCRIPT_OPERATION.executionOutcome! });
     }, { approvedFence: ctx.fence, requireAdmin: true, actionId: ctx.id, actionLabel: "deleteScript" }); } },
+  ...makeSecretActionDefs(),
   reconcileUnknownOutcome: makeFenceActionDef({ tag: "worker.reconcile_unknown_outcome", label: "Reconcile Unknown Outcome", titlePrefix: "Reconcile unknown outcome for Worker", summary: "Verifies live Cloudflare Worker state proves the prior timed-out mutation took effect and clears the pending unknown-outcome lock so subsequent mutations can proceed.", allowIndeterminate: false }),
   clearUnknownOutcomeFence: makeFenceActionDef({ tag: "worker.clear_unknown_outcome_fence", label: "Clear Indeterminate Outcome Lock", titlePrefix: "Confirm clearing indeterminate mutation lock for Worker", summary: "Explicitly confirms clearing an indeterminate unknown-outcome mutation lock when live Cloudflare state has not proved that the prior timed-out mutation took effect. Verify in Cloudflare that no timed-out write is still in flight before proceeding.", allowIndeterminate: true }),
   reconcileStagedSubmission: { kind: { tag: "worker.reconcile_staged_submission", label: "Reconcile Staged Submission" }, autoApprovable: false, delivery: "await-decision", claimBeforeApply: false,

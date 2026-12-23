@@ -19,6 +19,7 @@ import {
   defineGatekeeperPolicy,
   evaluateOperationPolicy,
   NON_IDEMPOTENT_WRITE_OUTCOME,
+  WRITE_ONLY_SECRET_DEFAULTS,
   type CompiledActionPolicy,
   type CompiledOperationMetadata,
   type GatekeeperBlobTransportSpec,
@@ -1101,6 +1102,7 @@ describe("compileWithForge integration with responseShape and remediation", () =
           },
           autoApprovable: false,
           executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          writeOnlyRedaction: { fields: ["env"], ...WRITE_ONLY_SECRET_DEFAULTS },
         },
       },
     });
@@ -1662,13 +1664,13 @@ describe("Pass 5 compiler & runtime invariants", () => {
       },
     });
 
-    const compiled = compileWithForge(doc, policy, { forgePackageVersion: "0.4.0" });
-    expect(compiled.operations["POST /accounts/{account_id}/secrets/bare"]?.sensitiveFields).toEqual([
-      "*",
-    ]);
-    expect(
-      compiled.operations["POST /accounts/{account_id}/secrets/array"]?.sensitiveFields,
-    ).toEqual(["*", "[]"]);
+    // A secret body or top-level array has no field a redaction spec could name.
+    for (const op of Object.keys(policy.operations)) {
+      const single = { ...policy, operations: { [op]: policy.operations[op]! } };
+      expect(() => compileWithForge(doc, single, { forgePackageVersion: "0.4.0" })).toThrow(
+        /cannot protect sensitive request body/,
+      );
+    }
 
     const blanks = scaffoldPolicyBlanks(
       doc,
@@ -2478,6 +2480,7 @@ describe("Pass 5 compiler & runtime invariants", () => {
           },
           autoApprovable: false,
           executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          writeOnlyRedaction: { fields: ["\\*", "items\\[\\]", "vendor\\.token", "x-api\\.token", "metadata.auth\\.secret", "vendor.token"], ...WRITE_ONLY_SECRET_DEFAULTS },
         },
       },
     });
@@ -3033,6 +3036,7 @@ describe("Pass 5 compiler & runtime invariants", () => {
           },
           autoApprovable: false,
           executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          writeOnlyRedaction: { fields: ["secretTree.child", "secretTree.children[]", "secretTree.value"], ...WRITE_ONLY_SECRET_DEFAULTS },
         },
       },
     });
@@ -3979,10 +3983,15 @@ describe("Pass 5 compiler & runtime invariants", () => {
         },
       },
     });
-    const compiled = compileWithForge(doc, policy, { forgePackageVersion: "0.4.0" });
-    expect(compiled.operations["POST /accounts/{account_id}/secrets/req"]?.sensitiveFields).toContain("*");
-    expect(compiled.operations["POST /accounts/{account_id}/secrets/res"]?.sensitiveFields).toContain("*");
-    expect(compiled.operations["POST /accounts/{account_id}/secrets/media"]?.sensitiveFields).toContain("*");
+    const only = (op: string) => ({ ...policy, operations: { [op]: policy.operations[op]! } });
+    const resOp = "POST /accounts/{account_id}/secrets/res";
+    const compiled = compileWithForge(doc, only(resOp), { forgePackageVersion: "0.4.0" });
+    expect(compiled.operations[resOp]?.sensitiveFields).toContain("*");
+    for (const name of ["req", "media"]) {
+      expect(() =>
+        compileWithForge(doc, only(`POST /accounts/{account_id}/secrets/${name}`), { forgePackageVersion: "0.4.0" }),
+      ).toThrow(/cannot protect sensitive request body/);
+    }
 
     // Pass 2 Finding 3: compileWithForge rejects read operations whose response/media type is sensitive even without a schema
     for (const responseEntry of [
@@ -4869,6 +4878,7 @@ describe("Pass 5 compiler & runtime invariants", () => {
           },
           autoApprovable: false,
           executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          writeOnlyRedaction: { fields: ["metadata.assets.jwt"], ...WRITE_ONLY_SECRET_DEFAULTS },
         },
       },
     });
@@ -5218,6 +5228,7 @@ describe("Pass 5 compiler & runtime invariants", () => {
           },
           autoApprovable: false,
           executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          writeOnlyRedaction: { fields: ["extra.extra_key", "token"], ...WRITE_ONLY_SECRET_DEFAULTS },
         },
       },
     });
@@ -8226,9 +8237,9 @@ describe("Pass 5 compiler & runtime invariants", () => {
     expect(Object.hasOwn(props, "__proto__")).toBe(true);
     expect(props["__proto__"]).toEqual({ type: "string", "x-sensitive": true });
 
-    const compiled = compileWithForge(doc, policy, { forgePackageVersion: "0.4.0-test" });
-    expect(compiled.operations["POST /accounts/{account_id}/items"]?.sensitiveFields).toContain(
-      "__proto__",
+    // `__proto__` is never a valid redaction path, so the operation must not compile.
+    expect(() => compileWithForge(doc, policy, { forgePackageVersion: "0.4.0-test" })).toThrow(
+      /sensitive request fields \[__proto__\]/,
     );
   });
 
@@ -9555,6 +9566,7 @@ describe("runtime import boundary", () => {
           risk: { effect: "modify", reversibility: "manual", blastRadius: "account", costImpact: "none", permissionChange: false, dataExposure: "none" },
           autoApprovable: false,
           executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          writeOnlyRedaction: { fields: ["secrets.*"], ...WRITE_ONLY_SECRET_DEFAULTS },
         },
       },
     });

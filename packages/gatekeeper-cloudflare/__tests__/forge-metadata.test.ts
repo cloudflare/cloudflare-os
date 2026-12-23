@@ -54,6 +54,7 @@ import {
   type GatekeeperOverlayDocument,
   type MetadataActionKind,
   satisfiesDualScopeOAuth,
+  WRITE_ONLY_SECRET_DEFAULTS,
 } from "@gadgets/gatekeeper-kit/policy";
 import {
   buildSafeDashboardUrl,
@@ -269,7 +270,7 @@ describe("forge metadata compiler & runtime safety policy", () => {
       },
       "worker.secret.delete": {
         autoApprovable: false,
-        delivery: "continue-with-simulation",
+        delivery: "await-decision",
         forgeConfirm: true,
       },
       "worker.script.delete": {
@@ -425,6 +426,7 @@ describe("forge metadata compiler & runtime safety policy", () => {
           // but upstream x-forge-require-confirmation MUST clamp it to false!
           autoApprovable: true,
           executionOutcome: NON_IDEMPOTENT_WRITE_OUTCOME,
+          writeOnlyRedaction: { fields: ["api_secret"], ...WRITE_ONLY_SECRET_DEFAULTS },
           risk: {
             effect: "modify",
             reversibility: "manual",
@@ -1544,6 +1546,7 @@ describe("forge metadata compiler & runtime safety policy", () => {
       POLICY_TODO,
     );
     expect(unpinnedBlank.sensitiveRequestFields).toEqual([]);
+    expect((unpinnedBlank.policy["writeOnlyRedaction"] as Record<string, unknown>)["fields"]).toEqual([POLICY_TODO]);
     expect(unpinnedBlank.sensitiveResponseFields).toEqual([]);
     expect(JSON.stringify(unpinnedBlank)).not.toContain("UNTRUSTED_REMOTE_SUMMARY_CANARY_99");
     expect(JSON.stringify(unpinnedBlank)).not.toContain("secretCanaryOperationId");
