@@ -36,6 +36,7 @@ import {
   type CompileWithForgeOptions,
   type RawOpenApiDocument,
 } from "./openapi-prep.ts";
+import { validateConfinement } from "./confinement-validators.ts";
 import {
   assertPurePolicyData,
   compileActionFromSpec,
@@ -222,6 +223,12 @@ export function compileWithForge(
     }
 
     const requestMediaTypes = collectRequestMediaTypes(method);
+    const normalizedConfinement = validateConfinement(
+      opKey,
+      ext.confinement,
+      overlay.operations,
+      transformedDoc,
+    );
     validateExecutionOutcome(opKey, ext.semantics.access, ext.executionOutcome);
     validateOperationOAuthScopes(opKey, sliceSpec, ext.requiredOAuthScopes, matches.map((m) => m.method), originalDoc, transformedDoc);
     validateOperationBoundParams(opKey, sliceSpec, method);
@@ -332,7 +339,8 @@ export function compileWithForge(
       ...(ext.semantics.responseCodecs !== undefined ? { responseCodecs: [...ext.semantics.responseCodecs] } : {}),
       actionTags,
       ...(ext.quirks ? { quirks: ext.quirks } : {}),
-      ...(ext.executionOutcome ? { executionOutcome: ext.executionOutcome } : {}),
+      ...(normalizedConfinement ? { confinement: normalizedConfinement } : {}),
+        ...(ext.executionOutcome ? { executionOutcome: ext.executionOutcome } : {}),
       ...(ext.responseShape ? { responseShape: ext.responseShape } : {}),
       ...(ext.requiredOAuthScopes ? { requiredOAuthScopes: [...ext.requiredOAuthScopes] } : {}),
     };

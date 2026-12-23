@@ -277,6 +277,60 @@ export interface GatekeeperOperationQuirks {
   readonly readOnlyPostReason?: string;
 }
 
+/** Structural complexity bounds enforced on caller-supplied query filter trees. */
+export interface GatekeeperConfinementFilterBounds {
+  readonly maxDepth: number;
+  readonly maxNodes: number;
+}
+
+/** Field-prefix alias rewritten or matched during confinement filtering. */
+export interface GatekeeperConfinementFieldAlias {
+  readonly stripPrefix: string;
+}
+
+/** Post-response row re-filtering policy for upstream APIs that ignore scope filters. */
+export interface GatekeeperConfinementPostFilter {
+  readonly rowField: string;
+  readonly logEvent: string;
+}
+
+/** Operation mode restrictions when a Gatekeeper is bound to a single resource scope. */
+export interface GatekeeperConfinementModePolicies {
+  /**
+   * Explicit allowlist of request `view` values permitted when the binding is
+   * scoped to a single resource (for example a single Worker). Any view not
+   * listed here (including `traces`, `trace-summaries`, `agents`, or future
+   * upstream views) is rejected when resource-bound.
+   */
+  readonly allowedViews?: readonly string[];
+  readonly traces?: "reject-when-scoped" | "allowed";
+  readonly calculations?: "filter-only-unverifiable" | "recheckable";
+}
+
+/**
+ * Vendor-agnostic defense-in-depth resource scoping specification for APIs whose
+ * upstream token scope is coarser than a bound Gatekeeper resource.
+ */
+export interface GatekeeperConfinementSpec {
+  readonly scopeField: string;
+  readonly boundParam: string;
+  readonly tokenScopeCoarserThanBoundResource: boolean;
+  readonly filterUnreliable: boolean;
+  readonly fallbackOperation?: string;
+  /**
+   * Required top-level filter combination operator when the upstream OpenAPI
+   * request schema accepts disjunctive filter combinations (such as `"or"`).
+   * Setting `"and"` requires callers to combine the injected scope predicate
+   * with the entire caller expression using `AND` so `OR` cannot bypass scope.
+   */
+  readonly requiredFilterCombination?: "and";
+  readonly filterBounds?: GatekeeperConfinementFilterBounds;
+  readonly fieldAliases?: readonly GatekeeperConfinementFieldAlias[];
+  readonly postFilter?: GatekeeperConfinementPostFilter;
+  readonly modePolicies?: GatekeeperConfinementModePolicies;
+  readonly redactFilterErrors?: boolean;
+}
+
 /**
  * Declarative 3-outcome execution and retry policy for mutating operations under
  * `@gadgets/gatekeeper-kit/actions` (`ActionApplyError` vs retryable `Error` vs
@@ -328,6 +382,8 @@ export interface GatekeeperOperationExtension {
   readonly autoApprovable?: boolean;
   readonly forgeBridge?: ForgeNameBridgeSpec;
   readonly quirks?: GatekeeperOperationQuirks;
+  /** Defense-in-depth resource confinement policy when upstream token scope is coarser than a bound resource. */
+  readonly confinement?: GatekeeperConfinementSpec;
   /** Declarative 3-outcome execution and retry policy for write/dynamic operations. */
   readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
   /** Declarative 2xx response validation shape compiled into the catalog. */
@@ -427,6 +483,7 @@ export interface CompiledOperationMetadata {
   readonly responseCodecs?: readonly PayloadCodecKind[];
   readonly actionTags: readonly string[];
   readonly quirks?: GatekeeperOperationQuirks;
+  readonly confinement?: GatekeeperConfinementSpec;
   readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
   readonly responseShape?: GatekeeperResponseShapeSpec;
   readonly requiredOAuthScopes?: readonly string[];

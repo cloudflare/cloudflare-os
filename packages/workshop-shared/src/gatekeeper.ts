@@ -902,7 +902,7 @@ export interface GatekeeperConnectCallback extends WorkerEntrypoint {
    * The gatekeeper should avoid calling this repeatedly -- once is sufficient. Subsequent calls
    * are harmless but redundant.
    */
-  credentialsExpired(): Promise<void>;
+  credentialsExpired(stageId?: string): Promise<void>;
 
   /**
    * Called when credentials have been restored without a browser flow (e.g. a token refresh that
@@ -912,6 +912,21 @@ export interface GatekeeperConnectCallback extends WorkerEntrypoint {
    * refreshability expiration date, if known.
    */
   credentialsRestored(expiresAt?: Date): Promise<void>;
+
+  /**
+   * Called when a gatekeeper's cached AccountDescription (such as granted scopes or advertised
+   * resource patterns) changed without restoring expired credentials. Re-fetches `describe()`
+   * without clearing `credentialsExpired`, so a background sync racing with expiry can never make
+   * an expired connection look healthy.
+   */
+  refreshDescription?(): Promise<void>;
+
+  /**
+   * Called when an initial OAuth authorization attempt fails before `complete()` can be invoked
+   * (for example, an upstream identity lookup fails after token exchange). Allows sign-in flows
+   * to record a failure outcome immediately rather than waiting until the pending login expires.
+   */
+  connectFailed?(reason: string): Promise<void>;
 }
 
 /**

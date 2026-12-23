@@ -11,6 +11,7 @@
 import type {
   CompiledOperationMetadata,
   CompiledPlatformClientOperation,
+  GatekeeperConfinementSpec,
   GatekeeperExecutionOutcomeSpec,
   GatekeeperResponseFieldType,
   GatekeeperResponseResultShape,
@@ -29,7 +30,8 @@ export interface CompiledOperationRouteMatcher extends RoutePathMatcher {
   readonly key: string;
   readonly httpMethod: string;
   readonly slice?: string;
-  readonly access?: "read" | "write" | "dynamic";
+  readonly access: "read" | "write" | "dynamic";
+  readonly confinement?: GatekeeperConfinementSpec;
   readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
   readonly responseShape?: GatekeeperResponseShapeSpec;
   readonly requiredOAuthScopes?: readonly string[];
@@ -145,6 +147,7 @@ export function buildOperationRouteMatchers(
       literalCount,
       slice: op.slice,
       access: op.access,
+      ...(op.confinement ? { confinement: op.confinement } : {}),
       ...(op.executionOutcome ? { executionOutcome: op.executionOutcome } : {}),
       ...(op.responseShape ? { responseShape: op.responseShape } : {}),
       ...(op.requiredOAuthScopes ? { requiredOAuthScopes: op.requiredOAuthScopes } : {}),

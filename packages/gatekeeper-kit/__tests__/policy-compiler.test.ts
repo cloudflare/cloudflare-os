@@ -9005,14 +9005,373 @@ describe("Pass 5 compiler & runtime invariants", () => {
       ),
     ).toBeNull();
   });
-});
 
+  it("validates confinement invariants at compile time (postFilter, fallbackOperation, allowedViews, requiredFilterCombination)", () => {
+    const queryDoc: RawOpenApiDocument = {
+      openapi: "3.0.3",
+      info: { title: "Confinement API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/query": {
+          post: {
+            operationId: "queryTelemetry",
+            "x-forge-group-name": "Telemetry",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }],
+            requestBody: {
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      view: { type: "string", enum: ["events", "invocations", "calculations", "traces"] },
+                      parameters: {
+                        type: "object",
+                        properties: {
+                          filterCombination: { type: "string", enum: ["and", "or"] },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+        "/accounts/{account_id}/keys": {
+          post: {
+            operationId: "listKeys",
+            "x-forge-group-name": "Telemetry",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }],
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    };
+    const validPolicy = defineGatekeeperPolicy({
+      overlay: "test-confinement-valid",
+      slices: {
+        telemetry: { title: "Telemetry", boundParams: ["account_id"], observerStrategy: "account-probe" },
+      },
+      operations: {
+        "POST /accounts/{account_id}/query": {
+          family: "Telemetry",
+          slice: "telemetry",
+          methodName: "queryTelemetry",
+          semantics: { access: "read", dataExposure: "content" },
+          quirks: { readOnlyPostReason: "Read-only telemetry query fixture." },
+          confinement: {
+            scopeField: "$metadata.service",
+            boundParam: "workerName",
+            tokenScopeCoarserThanBoundResource: true,
+            filterUnreliable: false,
+            requiredFilterCombination: "and",
+            filterBounds: { maxDepth: 3, maxNodes: 100 },
+            fieldAliases: [{ stripPrefix: "source." }],
+            postFilter: { rowField: "$metadata.service", logEvent: "scope_filter_ignored" },
+            modePolicies: {
+              allowedViews: ["events", "invocations", "calculations"],
+              traces: "reject-when-scoped",
+            },
+            redactFilterErrors: true,
+          },
+        },
+        "POST /accounts/{account_id}/keys": {
+          family: "Telemetry",
+          slice: "telemetry",
+          methodName: "listKeys",
+          semantics: { access: "read", dataExposure: "metadata" },
+          quirks: { readOnlyPostReason: "Read-only telemetry keys fixture." },
+          confinement: {
+            scopeField: "$metadata.service",
+            boundParam: "workerName",
+            tokenScopeCoarserThanBoundResource: true,
+            filterUnreliable: true,
+            fallbackOperation: "POST /accounts/{account_id}/query",
+            postFilter: { rowField: "$metadata.service", logEvent: "scope_filter_ignored" },
+          },
+        },
+      },
+    });
+    const compiled = compileWithForge(queryDoc, validPolicy, { forgePackageVersion: "0.4.0-test" });
+    expect(compiled.operations["POST /accounts/{account_id}/query"]?.confinement?.scopeField).toBe(
+      "$metadata.service",
+    );
+
+    // Missing postFilter when tokenScopeCoarserThanBoundResource=true
+    expect(() =>
+      compileWithForge(queryDoc, {
+        ...validPolicy,
+        operations: {
+          ...validPolicy.operations,
+          "POST /accounts/{account_id}/query": {
+            ...validPolicy.operations["POST /accounts/{account_id}/query"]!,
+            confinement: {
+              ...validPolicy.operations["POST /accounts/{account_id}/query"]!.confinement!,
+              postFilter: undefined,
+            },
+          },
+        },
+      }, { forgePackageVersion: "0.4.0-test" }),
+    ).toThrow(/without confinement\.postFilter/);
+
+    // Missing allowedViews when OpenAPI declares multiple view enum values
+    expect(() =>
+      compileWithForge(queryDoc, {
+        ...validPolicy,
+        operations: {
+          ...validPolicy.operations,
+          "POST /accounts/{account_id}/query": {
+            ...validPolicy.operations["POST /accounts/{account_id}/query"]!,
+            confinement: {
+              ...validPolicy.operations["POST /accounts/{account_id}/query"]!.confinement!,
+              modePolicies: { traces: "reject-when-scoped" },
+            },
+          },
+        },
+      }, { forgePackageVersion: "0.4.0-test" }),
+    ).toThrow(/must declare confinement\.modePolicies\.allowedViews|omits confinement\.modePolicies\.allowedViews/);
+
+    // Missing requiredFilterCombination="and" when OpenAPI accepts "or"
+    expect(() =>
+      compileWithForge(queryDoc, {
+        ...validPolicy,
+        operations: {
+          ...validPolicy.operations,
+          "POST /accounts/{account_id}/query": {
+            ...validPolicy.operations["POST /accounts/{account_id}/query"]!,
+            confinement: {
+              ...validPolicy.operations["POST /accounts/{account_id}/query"]!.confinement!,
+              requiredFilterCombination: undefined,
+            },
+          },
+        },
+      }, { forgePackageVersion: "0.4.0-test" }),
+    ).toThrow(/requiredFilterCombination: "and"/);
+
+    // filterUnreliable=true without fallbackOperation
+    expect(() =>
+      compileWithForge(queryDoc, {
+        ...validPolicy,
+        operations: {
+          ...validPolicy.operations,
+          "POST /accounts/{account_id}/keys": {
+            ...validPolicy.operations["POST /accounts/{account_id}/keys"]!,
+            confinement: {
+              ...validPolicy.operations["POST /accounts/{account_id}/keys"]!.confinement!,
+              fallbackOperation: undefined,
+            },
+          },
+        },
+      }, { forgePackageVersion: "0.4.0-test" }),
+    ).toThrow(/without a fallbackOperation/);
+
+    // Unknown view in allowedViews
+    expect(() =>
+      compileWithForge(queryDoc, {
+        ...validPolicy,
+        operations: {
+          ...validPolicy.operations,
+          "POST /accounts/{account_id}/query": {
+            ...validPolicy.operations["POST /accounts/{account_id}/query"]!,
+            confinement: {
+              ...validPolicy.operations["POST /accounts/{account_id}/query"]!.confinement!,
+              modePolicies: { allowedViews: ["events", "bogus"] },
+            },
+          },
+        },
+      }, { forgePackageVersion: "0.4.0-test" }),
+    ).toThrow(/unknown view "bogus"/);
+
+    // Prototype segment in postFilter.rowField
+    expect(() =>
+      compileWithForge(queryDoc, {
+        ...validPolicy,
+        operations: {
+          ...validPolicy.operations,
+          "POST /accounts/{account_id}/query": {
+            ...validPolicy.operations["POST /accounts/{account_id}/query"]!,
+            confinement: {
+              ...validPolicy.operations["POST /accounts/{account_id}/query"]!.confinement!,
+              postFilter: { rowField: "__proto__.service", logEvent: "bad" },
+            },
+          },
+        },
+      }, { forgePackageVersion: "0.4.0-test" }),
+    ).toThrow(/valid dot-separated field path/);
+
+    // Non-canonical verb casing and surrounding whitespace in fallbackOperation are normalized in the emitted catalog
+    const compiledNormalizedFallback = compileWithForge(
+      queryDoc,
+      {
+        ...validPolicy,
+        operations: {
+          ...validPolicy.operations,
+          "POST /accounts/{account_id}/keys": {
+            ...validPolicy.operations["POST /accounts/{account_id}/keys"]!,
+            confinement: {
+              ...validPolicy.operations["POST /accounts/{account_id}/keys"]!.confinement!,
+              fallbackOperation: "  post /accounts/{account_id}/query  ",
+            },
+          },
+        },
+      },
+      { forgePackageVersion: "0.4.0-test" },
+    );
+    const emittedFallback =
+      compiledNormalizedFallback.operations["POST /accounts/{account_id}/keys"]?.confinement
+        ?.fallbackOperation;
+    expect(emittedFallback).toBe("POST /accounts/{account_id}/query");
+    expect(compiledNormalizedFallback.operations[emittedFallback!]).toBeDefined();
+  });
+
+  it("validates composed oneOf/anyOf OpenAPI view and filterCombination schemas and fails closed on unconstrained shapes", () => {
+    const makeComposedDoc = (
+      viewSchema: Record<string, unknown>,
+      filterCombinationSchema: Record<string, unknown> = {
+        anyOf: [{ enum: ["and", "or"] }, { type: "null" }],
+      },
+    ): RawOpenApiDocument => ({
+      openapi: "3.0.3",
+      info: { title: "Composed Confinement API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/query": {
+          post: {
+            operationId: "queryTelemetry",
+            "x-forge-group-name": "Telemetry",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }],
+            requestBody: {
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      view: viewSchema,
+                      parameters: {
+                        type: "object",
+                        properties: {
+                          filterCombination: filterCombinationSchema,
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    });
+
+    const makePolicy = (
+      allowedViews: readonly string[] | undefined,
+      requiredFilterCombination: "and" | null = "and",
+    ) =>
+      defineGatekeeperPolicy({
+        overlay: "test-composed-confinement",
+        slices: {
+          telemetry: { title: "Telemetry", boundParams: ["account_id"], observerStrategy: "account-probe" },
+        },
+        operations: {
+          "POST /accounts/{account_id}/query": {
+            family: "Telemetry",
+            slice: "telemetry",
+            methodName: "queryTelemetry",
+            semantics: { access: "read", dataExposure: "content" },
+            quirks: { readOnlyPostReason: "Read-only telemetry query fixture." },
+            confinement: {
+              scopeField: "$metadata.service",
+              boundParam: "WorkerName",
+              tokenScopeCoarserThanBoundResource: true,
+              filterUnreliable: false,
+              ...(requiredFilterCombination ? { requiredFilterCombination } : {}),
+              postFilter: { rowField: "$metadata.service", logEvent: "scope_filter_ignored" },
+              modePolicies: {
+                ...(allowedViews ? { allowedViews } : {}),
+                traces: "reject-when-scoped",
+              },
+            },
+          },
+        },
+      });
+
+    // 1. oneOf of const values validates allowedViews and rejects misspelled views
+    const oneOfDoc = makeComposedDoc({
+      oneOf: [{ const: "events" }, { const: "invocations" }, { const: "traces" }],
+    });
+    expect(() =>
+      compileWithForge(oneOfDoc, makePolicy(["events", "invocations"]), { forgePackageVersion: "0.4.0-test" }),
+    ).not.toThrow();
+    expect(() =>
+      compileWithForge(oneOfDoc, makePolicy(["events", "bogus"]), { forgePackageVersion: "0.4.0-test" }),
+    ).toThrow(/unknown view "bogus"/);
+    expect(() =>
+      compileWithForge(oneOfDoc, makePolicy(undefined), { forgePackageVersion: "0.4.0-test" }),
+    ).toThrow(/omits confinement\.modePolicies\.allowedViews/);
+
+    // 2. anyOf with nullable branch still enforces requiredFilterCombination="and"
+    expect(() =>
+      compileWithForge(oneOfDoc, makePolicy(["events", "invocations"], null), {
+        forgePackageVersion: "0.4.0-test",
+      }),
+    ).toThrow(/requiredFilterCombination: "and"/);
+
+    // 3. Request-body-level oneOf variants merge view enums across branches
+    const bodyOneOfDoc: RawOpenApiDocument = {
+      openapi: "3.0.3",
+      info: { title: "Body OneOf API", version: "1.0.0" },
+      paths: {
+        "/accounts/{account_id}/query": {
+          post: {
+            operationId: "queryTelemetry",
+            "x-forge-group-name": "Telemetry",
+            parameters: [{ name: "account_id", in: "path", required: true, schema: { type: "string" } }],
+            requestBody: {
+              content: {
+                "application/json": {
+                  schema: {
+                    oneOf: [
+                      { type: "object", properties: { view: { const: "events" } } },
+                      { type: "object", properties: { view: { const: "calculations" } } },
+                    ],
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok", content: { "application/json": { schema: { type: "object" } } } } },
+          },
+        },
+      },
+    };
+    expect(() =>
+      compileWithForge(bodyOneOfDoc, makePolicy(["events", "bogus"]), { forgePackageVersion: "0.4.0-test" }),
+    ).toThrow(/unknown view "bogus"/);
+
+    // 4. Unconstrained oneOf branch and unsupported `not` keyword fail closed explicitly
+    const unconstrainedOneOfDoc = makeComposedDoc({
+      oneOf: [{ const: "events" }, { type: "string" }],
+    });
+    expect(() =>
+      compileWithForge(unconstrainedOneOfDoc, makePolicy(["events"]), { forgePackageVersion: "0.4.0-test" }),
+    ).toThrow(/unconstrained OpenAPI oneOf branch/);
+
+    const unsupportedNotDoc = makeComposedDoc({
+      not: { const: "traces" },
+    });
+    expect(() =>
+      compileWithForge(unsupportedNotDoc, makePolicy(["events"]), { forgePackageVersion: "0.4.0-test" }),
+    ).toThrow(/unsupported OpenAPI schema keyword "not"/);
+  });
+});
 
 describe("runtime import boundary", () => {
   it("never imports @cloudflare/forge, forge/*, or node:* in Worker-safe runtime modules", () => {
     const runtimeFiles = [
       "src/policy.ts",
+      "src/policy-l1.ts",
+      "src/confinement.ts",
       "src/resource-lifecycle.ts",
+      "src/transport-policy.ts",
     ];
 
     for (const relPath of runtimeFiles) {

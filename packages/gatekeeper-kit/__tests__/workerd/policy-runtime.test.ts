@@ -18,6 +18,7 @@ import {
   validateCompiledResponseResult,
 } from "../../src/policy-l1";
 import { NON_IDEMPOTENT_WRITE_OUTCOME } from "../../src/policy";
+import { applyPostResponseRowFilter, assertConfinementModeAllowed } from "../../src/confinement";
 import { classifyMutationOutcome } from "../../src/transport-policy";
 
 describe("gatekeeper-kit policy runtime in workerd", () => {
@@ -139,5 +140,24 @@ describe("gatekeeper-kit policy runtime in workerd", () => {
         isAlreadyOutcomeUnknown: false,
       }).outcome,
     ).toBe("outcome_unknown");
+
+    const confinement = {
+      scopeField: "$metadata.service",
+      boundParam: "workerName",
+      tokenScopeCoarserThanBoundResource: true,
+      filterUnreliable: false,
+      postFilter: { rowField: "$metadata.service", logEvent: "scope_ignored" },
+      modePolicies: { allowedViews: ["events"], traces: "reject-when-scoped" as const },
+    };
+    expect(
+      applyPostResponseRowFilter(
+        [{ $metadata: { service: "alpha" } }, { $metadata: { service: "beta" } }],
+        "alpha",
+        confinement,
+      ).droppedCount,
+    ).toBe(1);
+    expect(() => assertConfinementModeAllowed("traces", "alpha", confinement)).toThrow(
+      /account-scoped/,
+    );
   });
 });

@@ -379,6 +379,20 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   #preferenceSubscribers = new UserSubscriptions<UserPreferencesSubscriber>(this.ctx);
   #workspacesSubscribers = new UserSubscriptions<WorkspacesSubscriber>(this.ctx);
   #appDiscovery = new Map<number, Promise<void>>();
+  // Monotonic counters fencing stale describe() writes and account-replacement retries.
+  // `#accountGeneration` bumps when an account row is replaced, restored, or removed;
+  // `#accountExpiryRev` bumps when credentials are marked expired;
+  // `#accountDescriptionRev` records the latest committed description revision so a newer
+  // failed describe() attempt never discards an earlier in-flight same-grant success.
+  #nextAccountRev = 0;
+  #accountGeneration = new Map<number, number>();
+  #accountExpiryRev = new Map<number, number>();
+  #accountDescriptionRev = new Map<number, number>();
+  #accountProvidesUiRev = new Map<number, number>();
+  // Highest grant sequence installed on `accountId`, plus bounded per-stage commit sequences
+  // allocated right before `commitReconnect(stageId)` starts (used to fence late expiry/restore).
+  #accountGrantSeq = new Map<number, number>();
+  #accountStageSeq = new Map<number, Map<string, number>>();
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
@@ -2817,13 +2831,23 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         if (!refresh) {
           refresh = (async () => {
             try {
+              let initialGeneration = this.#accountGeneration.get(rec.id) ?? 0;
+              let initialExpiryRev = this.#accountExpiryRev.get(rec.id) ?? 0;
+              let attemptRev = ++this.#nextAccountRev;
               let description = await rec.account.describe();
-              if (JSON.stringify(description.providesUi) === JSON.stringify(rec.description.providesUi)) return;
               let current = this.storage.connectedAccounts.get(rec.id);
-              // A disconnect may run while describe yields. Preserve other current metadata.
-              if (current) {
-                this.storage.connectedAccounts.put({ ...current,
-                  description: { ...current.description, providesUi: description.providesUi } });
+              // A disconnect, expiry, or sign-in replacement may run while describe yields. Preserve other current metadata.
+              if (
+                current &&
+                (this.#accountGeneration.get(rec.id) ?? 0) === initialGeneration &&
+                (this.#accountExpiryRev.get(rec.id) ?? 0) === initialExpiryRev &&
+                attemptRev > (this.#accountProvidesUiRev.get(rec.id) ?? 0)
+              ) {
+                this.#accountProvidesUiRev.set(rec.id, attemptRev);
+                if (JSON.stringify(description.providesUi) !== JSON.stringify(current.description.providesUi)) {
+                  this.storage.connectedAccounts.put({ ...current,
+                    description: { ...current.description, providesUi: description.providesUi } });
+                }
               }
             } catch {
               // Provider error messages may contain response bodies or credentials.
@@ -2961,27 +2985,42 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    */
   async ensureAccountResources(accountId: number, resourceTypeIds: string[])
       : Promise<ConnectFlowStart | null> {
-    let record = this.storage.connectedAccounts.get(accountId);
-    if (!record) throw new Error("No such account.");
-    let { url } = await record.account.ensureResources(resourceTypeIds);
-    if (url === undefined) {
-      // Nothing to grant, yet callers ask for what the account's stored description doesn't list as
-      // granted, so that list is out of date. A gatekeeper that renames a resource type's
-      // `urlPattern` reads the grants it recorded under the new name, but the description stored
-      // here keeps the old one until it is fetched again. Fetch it now, or the UI keeps offering a
-      // grant the account already has. Best-effort: null still means nothing needed granting.
-      try {
-        let description = await record.account.describe();
-        let current = this.storage.connectedAccounts.get(accountId);
-        if (current) this.storage.connectedAccounts.put({ ...current, description });
-      } catch (err) {
-        logger.warn("failed to refresh a stale account description", {
-          event: "account.describe.refresh.failed", vendorId: record.vendorId, accountId, error: err,
-        });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let record = this.storage.connectedAccounts.get(accountId);
+      if (!record) throw new Error("No such account.");
+      let initialGeneration = this.#accountGeneration.get(accountId) ?? 0;
+      let { url } = await record.account.ensureResources(resourceTypeIds);
+      let currentAfterEnsure = this.storage.connectedAccounts.get(accountId);
+      if (!currentAfterEnsure) throw new Error("No such account.");
+      if ((this.#accountGeneration.get(accountId) ?? 0) !== initialGeneration) {
+        // The account was replaced while ensureResources() ran; do not reuse the pre-RPC stub
+        // or report the old grant's result against the replacement account.
+        if (attempt === 0) continue;
+        throw new Error("Connected account changed during resource check; retry.");
       }
-      return null;
+      if (url === undefined) {
+        // Nothing to grant, yet callers ask for what the account's stored description doesn't list as
+        // granted, so that list is out of date. A gatekeeper that renames a resource type's
+        // `urlPattern` reads the grants it recorded under the new name, but the description stored
+        // here keeps the old one until it is fetched again. Fetch it now, or the UI keeps offering a
+        // grant the account already has. Best-effort: null still means nothing needed granting.
+        await this.#refreshAccountDescriptionForRecord(accountId, currentAfterEnsure, {
+          initialGeneration,
+          throwIfMissing: true,
+        });
+        // Recheck after both describe() success and failure so a replacement that landed while
+        // the old account's describe() was in flight (or threw after being revoked) still rechecks
+        // the replacement grant rather than returning null for the old grant.
+        if (!this.storage.connectedAccounts.get(accountId)) throw new Error("No such account.");
+        if ((this.#accountGeneration.get(accountId) ?? 0) !== initialGeneration) {
+          if (attempt === 0) continue;
+          throw new Error("Connected account changed during resource check; retry.");
+        }
+        return null;
+      }
+      return { url, nonce: await this.openConnectFlow(accountId) };
     }
-    return { url, nonce: await this.openConnectFlow(accountId) };
+    throw new Error("Connected account changed during resource check; retry.");
   }
 
   async subscribeConnectedAccounts(
@@ -3143,6 +3182,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
             vendorId: account.vendorId, accountId, error: err,
           });
         }
+        this.#clearAccountFences(accountId);
         this.storage.connectedAccounts.delete(accountId);
         logger.info("account disconnected", {
           event: "account.disconnected",
@@ -3151,6 +3191,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         return;
       }
       await account.account.revoke();
+      this.#clearAccountFences(accountId);
       this.storage.connectedAccounts.delete(accountId);
       // Disconnecting the Cloudflare account also clears the AI Gateway billing state (selected
       // account + cached balance), which is meaningless without the underlying grant.
@@ -3239,12 +3280,21 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
             accountId: existing.id, vendorId, error: err,
           });
         }
-        existing.account = account;
-        existing.description = description;
-        existing.credentialExpiresAt = expiresAt;
-        existing.credentialsExpired = false;
-        this.storage.connectedAccounts.put(existing);
-        return existing.id;
+      let current = this.storage.connectedAccounts.get(existing.id);
+      if (current) {
+        let gen = this.#bumpAccountGeneration(current.id);
+        this.#accountGrantSeq.set(current.id, gen);
+        this.#accountStageSeq.delete(current.id);
+        delete current.committedStageId;
+        delete current.expiredStageId;
+        delete current.reconnectIdentityPending;
+        current.account = account;
+        current.description = description;
+        current.credentialExpiresAt = expiresAt;
+        current.credentialsExpired = false;
+        this.storage.connectedAccounts.put(current);
+        return current.id;
+      }
       }
     }
 
@@ -3297,42 +3347,201 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       return;
     }
 
+    let gen = this.#bumpAccountGeneration(record.id);
+    this.#accountGrantSeq.set(record.id, gen);
+    this.#accountStageSeq.delete(record.id);
     this.storage.connectedAccounts.put(record);
   }
 
-  async markCredentialsExpired(accountId: number) {
+  #clearAccountFences(accountId: number): void {
+    this.#accountGeneration.delete(accountId);
+    this.#accountExpiryRev.delete(accountId);
+    this.#accountDescriptionRev.delete(accountId);
+    this.#accountProvidesUiRev.delete(accountId);
+    this.#accountGrantSeq.delete(accountId);
+    this.#accountStageSeq.delete(accountId);
+  }
+
+  #bumpAccountGeneration(accountId: number): number {
+    let next = ++this.#nextAccountRev;
+    this.#accountGeneration.set(accountId, next);
+    return next;
+  }
+
+  #bumpAccountExpiryRev(accountId: number): number {
+    let next = ++this.#nextAccountRev;
+    this.#accountExpiryRev.set(accountId, next);
+    return next;
+  }
+
+  #recordStageCommitSeq(accountId: number, stageId: string, commitSeq: number) {
+    let stages = this.#accountStageSeq.get(accountId);
+    if (!stages) {
+      stages = new Map();
+      this.#accountStageSeq.set(accountId, stages);
+    }
+    stages.delete(stageId);
+    stages.set(stageId, commitSeq);
+    while (stages.size > 16) {
+      let oldest = stages.keys().next().value;
+      if (oldest === undefined) break;
+      stages.delete(oldest);
+    }
+  }
+
+  async markCredentialsExpired(accountId: number, stageId?: string) {
     let record = this.storage.connectedAccounts.get(accountId);
     if (!record) throw new Error("No such account.");
 
-    if (!record.credentialsExpired) {
+    if (stageId === undefined) {
+      if (!record.credentialsExpired) {
+        this.#bumpAccountExpiryRev(accountId);
+        record.credentialsExpired = true;
+        this.storage.connectedAccounts.put(record);
+      }
+      return;
+    }
+
+    let knownSeq = this.#accountStageSeq.get(accountId)?.get(stageId);
+    let latestSeq = this.#accountGrantSeq.get(accountId) ?? 0;
+    if (knownSeq !== undefined) {
+      if (knownSeq < latestSeq) return; // Superseded by a newer grant in this isolate.
+      this.#accountGrantSeq.set(accountId, knownSeq);
+    } else if (latestSeq > 0 && record.committedStageId !== stageId) {
+      return; // Pre-hibernation / pre-login-replacement stage superseded in this isolate.
+    }
+
+    if (!record.credentialsExpired || record.committedStageId !== stageId ||
+        record.expiredStageId !== stageId) {
+      this.#bumpAccountExpiryRev(accountId);
       record.credentialsExpired = true;
+      record.committedStageId = stageId;
+      record.expiredStageId = stageId;
       this.storage.connectedAccounts.put(record);
     }
   }
 
-  async markCredentialsRestored(accountId: number, expiresAt?: Date) {
+  /**
+   * Re-fetch and persist `record.account.describe()` without mutating `credentialsExpired` or
+   * `credentialExpiresAt`. Fenced by `#accountGeneration` (replacement/restore), `#accountExpiryRev`
+   * (expiry), and `#accountDescriptionRev` (committed same-grant writes) so an older `describe()`
+   * never overwrites a concurrent disconnect, expiry, replacement, or newer committed refresh,
+   * while a newer failed refresh never discards an earlier in-flight success.
+   */
+  async refreshAccountDescription(accountId: number): Promise<boolean> {
+    let record = this.storage.connectedAccounts.get(accountId);
+    if (!record) throw new Error("No such account.");
+    return this.#refreshAccountDescriptionForRecord(accountId, record);
+  }
+
+  async #refreshAccountDescriptionForRecord(
+    accountId: number,
+    record: ConnectedAccountRecord,
+    options?: {
+      initialGeneration?: number;
+      throwIfMissing?: boolean;
+      preservePreviousIdentity?: boolean;
+    },
+  ): Promise<boolean> {
+    let initialGeneration = options?.initialGeneration ?? (this.#accountGeneration.get(accountId) ?? 0);
+    let initialExpiryRev = this.#accountExpiryRev.get(accountId) ?? 0;
+    let attemptRev = ++this.#nextAccountRev;
+    try {
+      let description = await record.account.describe();
+      let current = this.storage.connectedAccounts.get(accountId);
+      if (!current) {
+        if (options?.throwIfMissing) throw new Error("No such account.");
+        return false;
+      }
+      if (
+        (this.#accountGeneration.get(accountId) ?? 0) !== initialGeneration ||
+        // A reconnect's description stays valid if the new grant expires while
+        // it loads -- the merge below keeps that expiry. A background refresh
+        // has no new grant behind it, so expiry makes its result stale.
+        (options?.preservePreviousIdentity !== false &&
+          (this.#accountExpiryRev.get(accountId) ?? 0) !== initialExpiryRev)
+      ) {
+        return false;
+      }
+      // Only supersede an in-flight same-grant result once a newer full description has committed;
+      // app-only updates advance `#accountProvidesUiRev` without discarding other refreshed fields.
+      if (attemptRev > (this.#accountDescriptionRev.get(accountId) ?? 0)) {
+        const preservePreviousIdentity =
+          (options?.preservePreviousIdentity ?? true) && !current.reconnectIdentityPending;
+        const preserveNewerProvidesUi = attemptRev < (this.#accountProvidesUiRev.get(accountId) ?? 0);
+        const mergedDescription: AccountDescription = {
+          ...(preservePreviousIdentity
+            ? {
+                ...description,
+                ...(description.displayName === undefined && current.description.displayName !== undefined
+                  ? { displayName: current.description.displayName }
+                  : {}),
+                ...(description.uniqueName === undefined && current.description.uniqueName !== undefined
+                  ? { uniqueName: current.description.uniqueName }
+                  : {}),
+              }
+            : description),
+        };
+        if (preserveNewerProvidesUi) {
+          if (current.description.providesUi === undefined) delete mergedDescription.providesUi;
+          else mergedDescription.providesUi = current.description.providesUi;
+        }
+        const { reconnectIdentityPending: _cleared, ...restCurrent } = current;
+        this.storage.connectedAccounts.put({ ...restCurrent, description: mergedDescription });
+        this.#accountDescriptionRev.set(accountId, attemptRev);
+        if (!preserveNewerProvidesUi) this.#accountProvidesUiRev.set(accountId, attemptRev);
+      }
+      return true;
+    } catch (err) {
+      if (options?.throwIfMissing && err instanceof Error && err.message === "No such account.") {
+        throw err;
+      }
+      logger.warn("failed to refresh the description of a connected account", {
+        event: "account.describe.refresh.failed", vendorId: record.vendorId, accountId, error: err,
+      });
+      return false;
+    }
+  }
+
+  async markCredentialsRestored(
+      accountId: number,
+      expiresAt?: Date,
+      options?: { stageId?: string; commitSeq?: number },
+  ): Promise<boolean> {
     let record = this.storage.connectedAccounts.get(accountId);
     if (!record) throw new Error("No such account.");
 
-    record.credentialsExpired = false;
+    if (options?.commitSeq !== undefined) {
+      let latestSeq = this.#accountGrantSeq.get(accountId) ?? 0;
+      if (options.commitSeq < latestSeq) return false; // Newer grant already took over.
+      this.#accountGrantSeq.set(accountId, options.commitSeq);
+    }
+
+    this.#bumpAccountGeneration(accountId);
+    if (options?.stageId !== undefined) {
+      record.committedStageId = options.stageId;
+      if (record.expiredStageId === options.stageId) {
+        record.credentialsExpired = true;
+      } else {
+        delete record.expiredStageId;
+        record.credentialsExpired = false;
+      }
+    } else {
+      // Unstaged in-place restore (e.g. GatekeeperConnectCallback.credentialsRestored).
+      delete record.expiredStageId;
+      record.credentialsExpired = false;
+    }
     record.credentialExpiresAt = expiresAt;
+    record.reconnectIdentityPending = true;
     this.storage.connectedAccounts.put(record);
 
-    // Re-fetch the description since the user may have re-authed with different info. Best-effort:
-    // the credentials are live either way, and a record still showing as expired over a failed
-    // describe() would send the user back through a reconnect that changes nothing.
-    try {
-      const description = await record.account.describe();
-      // Preserve any expiry or disconnect that happened while fetching metadata.
-      const current = this.storage.connectedAccounts.get(accountId);
-      if (current == null) return;
-      current.description = description;
-      this.storage.connectedAccounts.put(current);
-    } catch (err) {
-      logger.warn("failed to refresh the description of a restored account", {
-        event: "account.describe.refresh.failed", vendorId: record.vendorId, accountId, error: err,
-      });
-    }
+    // Re-fetch the description since the user may have re-authed with different info. Best-effort
+    // for reconnect handoffs: credentials are live either way, and callers that need confirmation
+    // that the description persisted (such as GatekeeperConnectCallback.credentialsRestored)
+    // inspect the boolean result and retry when false.
+    return this.#refreshAccountDescriptionForRecord(accountId, record, {
+      preservePreviousIdentity: false,
+    });
   }
 
   // --- Connect handoff (see connect-handoff.ts) ---
@@ -3430,8 +3639,13 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       if (!account) throw new Error("No such account.");
       if (record.stageId === undefined) throw new Error("Corrupt pending reconnect.");
       // A failed commit changed nothing live, and the gatekeeper's stage expires on its own.
+      let commitSeq = ++this.#nextAccountRev;
+      this.#recordStageCommitSeq(record.accountId, record.stageId, commitSeq);
       await account.account.commitReconnect(record.stageId);
-      await this.markCredentialsRestored(record.accountId, record.credentialExpiresAt);
+      await this.markCredentialsRestored(record.accountId, record.credentialExpiresAt, {
+        stageId: record.stageId,
+        commitSeq,
+      });
       logger.info("account credentials restored", {
         event: "account.reconnect.completed", vendorId: account.vendorId,
         accountId: record.accountId,
@@ -3718,14 +3932,29 @@ export class GatekeeperConnectCallbackImpl
     return this.#getUserStub().stagePendingRestore(this.ctx.props.accountId, stageId, expiresAt);
   }
 
-  async credentialsExpired(): Promise<void> {
+  async credentialsExpired(stageId?: string): Promise<void> {
     let userStub = this.#getUserStub();
-    await userStub.markCredentialsExpired(this.ctx.props.accountId);
+    await userStub.markCredentialsExpired(this.ctx.props.accountId, stageId);
   }
 
   async credentialsRestored(expiresAt?: Date): Promise<void> {
     let userStub = this.#getUserStub();
-    await userStub.markCredentialsRestored(this.ctx.props.accountId, expiresAt);
+    let updated = await userStub.markCredentialsRestored(this.ctx.props.accountId, expiresAt);
+    if (!updated) {
+      throw new Error("Connected account description was not updated.");
+    }
+  }
+
+  async refreshDescription(): Promise<void> {
+    let userStub = this.#getUserStub();
+    let updated = await userStub.refreshAccountDescription(this.ctx.props.accountId);
+    if (!updated) {
+      throw new Error("Connected account description was not updated.");
+    }
+  }
+
+  async connectFailed(_reason: string): Promise<void> {
+    // Non-login connect flows surface authorization errors directly in the popup page.
   }
 }
 

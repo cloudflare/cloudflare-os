@@ -1,4 +1,4 @@
-// The two configurator UIs build the resource URL that `parseObservabilityResourceUrl` then has to
+// The two configurator UIs build the resource URL that `parseCloudflareResourceUrl` then has to
 // accept, but they cannot share the builders in `resources.ts`: each configurator module is
 // transpiled on its own by `scripts/build-gatekeeper-configurator.ts`, which only strips
 // `@gadgets/configurator-ui` and type-only imports, so a runtime import would not resolve inside the
@@ -12,7 +12,7 @@ import accountConfigurator from "../src/configurator/cloudflare-account-configur
 import workerConfigurator from "../src/configurator/cloudflare-worker-configurator-ui.js";
 import {
   accountObservabilityUrl,
-  parseObservabilityResourceUrl,
+  parseCloudflareResourceUrl,
   workerObservabilityUrl,
 } from "../src/resources.js";
 
@@ -28,17 +28,28 @@ describe("configurator resource URLs", () => {
     const url = accountConfigurator.resourceUrl!({ values: { accountId: ACCOUNT_ID }, ui: noUi });
 
     expect(url).toBe(accountObservabilityUrl(ACCOUNT_ID));
-    expect(parseObservabilityResourceUrl(url as string)).toEqual({ accountId: ACCOUNT_ID });
+    expect(parseCloudflareResourceUrl(url as string)).toEqual({
+      kind: "account-observability",
+      accountId: ACCOUNT_ID,
+    });
   });
 
   it("builds the same Worker URL the server-side builder does", () => {
-    const values = { accountId: ACCOUNT_ID, workerName: "api-worker" };
+    const values = {
+      accountId: ACCOUNT_ID,
+      workerName: "api-worker",
+      metadataAccess: "granted" as const,
+      grantError: null,
+    };
 
     const url = workerConfigurator.resourceUrl!({ values, ui: noUi });
 
     expect(url).toBe(workerObservabilityUrl(ACCOUNT_ID, "api-worker"));
-    expect(parseObservabilityResourceUrl(url as string))
-      .toEqual({ accountId: ACCOUNT_ID, workerName: "api-worker" });
+    expect(parseCloudflareResourceUrl(url as string)).toEqual({
+      kind: "worker-observability",
+      accountId: ACCOUNT_ID,
+      workerName: "api-worker",
+    });
   });
 
   it("round-trips a Worker name that needs URL encoding", () => {
@@ -48,22 +59,33 @@ describe("configurator resource URLs", () => {
     const workerName = "my worker/production?x=1";
 
     const url = workerConfigurator.resourceUrl!({
-      values: { accountId: ACCOUNT_ID, workerName },
+      values: { accountId: ACCOUNT_ID, workerName, metadataAccess: "granted", grantError: null },
       ui: noUi,
     }) as string;
 
     expect(url).toBe(workerObservabilityUrl(ACCOUNT_ID, workerName));
-    expect(parseObservabilityResourceUrl(url)).toEqual({ accountId: ACCOUNT_ID, workerName });
+    expect(parseCloudflareResourceUrl(url)).toEqual({
+      kind: "worker-observability",
+      accountId: ACCOUNT_ID,
+      workerName,
+    });
   });
 
   it("reports readiness only once the URL it would build is parseable", () => {
     // `isReady` gates the form's submit button, so it must not enable a submission that the backend
     // would then reject.
     expect(accountConfigurator.isReady!({ values: { accountId: null } })).toBe(false);
-    expect(workerConfigurator.isReady!({ values: { accountId: ACCOUNT_ID, workerName: null } }))
-      .toBe(false);
     expect(workerConfigurator.isReady!({
-      values: { accountId: ACCOUNT_ID, workerName: "api-worker" },
+      values: { accountId: ACCOUNT_ID, workerName: null, metadataAccess: "granted", grantError: null },
+    })).toBe(false);
+    expect(workerConfigurator.isReady!({
+      values: { accountId: ACCOUNT_ID, workerName: "api-worker", metadataAccess: "missing", grantError: null },
+    })).toBe(false);
+    expect(workerConfigurator.isReady!({
+      values: { accountId: ACCOUNT_ID, workerName: "api-worker", metadataAccess: "checking", grantError: null },
+    })).toBe(false);
+    expect(workerConfigurator.isReady!({
+      values: { accountId: ACCOUNT_ID, workerName: "api-worker", metadataAccess: "granted", grantError: null },
     })).toBe(true);
   });
 });

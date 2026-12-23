@@ -6,6 +6,7 @@
 // out of a security check instead of producing the typed 502 the rest of the module returns, so
 // every element is narrowed here before any caller — or any filter — touches it.
 
+import type { ClassifiedCloudflareError } from "./metadata/remediation.js";
 import type {
   CloudflareObservabilityAggregate,
   CloudflareObservabilityCalculationSeries,
@@ -16,7 +17,6 @@ import type {
   CloudflareObservabilityValue,
   CloudflareObservabilityValueType,
 } from "./types.js";
-
 /**
  * A Workers Observability failure, carrying the status callers switch on.
  *
@@ -38,6 +38,11 @@ export class CloudflareObservabilityApiError extends Error {
      * set this; our own messages are safe to log in full.
      */
     readonly fromProvider: boolean = false,
+    /**
+     * Full-envelope upstream classification computed before `codes` is trimmed for diagnostic
+     * logging, preserving nested `error_chain` codes and codes beyond the 3-code summary cap.
+     */
+    readonly classification?: ClassifiedCloudflareError,
   ) {
     super(message);
   }
@@ -142,6 +147,37 @@ export function parseKeys(value: unknown): CloudflareObservabilityKey[] {
       lastSeenAt: isFiniteNumber(entry.lastSeenAt) ? entry.lastSeenAt : undefined,
     };
   });
+}
+
+/**
+ * Validates `GET /accounts/{account_id}/workers/domains` `result` entries against the documented
+ * Cloudflare Workers Domains shape before admitting an account-wide observability observer.
+ */
+export function parseWorkerDomains(value: unknown): readonly Record<string, unknown>[] {
+  if (!Array.isArray(value)) throw invalidResponse();
+  for (const entry of value) {
+    if (
+      !isRecord(entry) ||
+      Array.isArray(entry) ||
+      typeof entry.id !== "string" ||
+      entry.id.length === 0 ||
+      typeof entry.hostname !== "string" ||
+      entry.hostname.length === 0 ||
+      typeof entry.service !== "string" ||
+      entry.service.length === 0 ||
+      typeof entry.zone_id !== "string" ||
+      entry.zone_id.length === 0 ||
+      typeof entry.zone_name !== "string" ||
+      entry.zone_name.length === 0 ||
+      (entry.cert_id !== undefined && typeof entry.cert_id !== "string") ||
+      (entry.environment !== undefined && typeof entry.environment !== "string") ||
+      (entry.enabled !== undefined && typeof entry.enabled !== "boolean") ||
+      (entry.previews_enabled !== undefined && typeof entry.previews_enabled !== "boolean")
+    ) {
+      throw invalidResponse();
+    }
+  }
+  return value as readonly Record<string, unknown>[];
 }
 
 export function parseValues(value: unknown): CloudflareObservabilityValue[] {

@@ -665,15 +665,29 @@ describe("forge metadata compiler & runtime safety policy", () => {
     const workerScriptDual = CF_SLICES["worker-script"]!.dualScope!;
 
     expect(accountObsDual.supportsResourceScopedGrants).toBe(false);
-    expect(workerObsDual.supportsResourceScopedGrants).toBe(false);
+    expect(workerObsDual.supportsResourceScopedGrants).toBe(true);
     expect(workerScriptDual.supportsResourceScopedGrants).toBe(true);
 
-    // Account-wide and per-Worker observability work with workers-observability.read; metadata_read alone is not enough
+    // Account-wide observability requires workers-observability.read; per-Worker observability also requires workers-scripts.metadata_read
     expect(satisfiesDualScopeOAuth(accountObsDual, ["workers-observability.read"])).toBe(true);
     expect(satisfiesDualScopeOAuth(accountObsDual, ["workers-scripts.metadata_read"])).toBe(false);
-    expect(satisfiesDualScopeOAuth(workerObsDual, ["workers-observability.read"])).toBe(true);
+    expect(satisfiesDualScopeOAuth(workerObsDual, ["workers-observability.read"])).toBe(false);
+    expect(
+      satisfiesDualScopeOAuth(workerObsDual, [
+        "workers-observability.read",
+        "workers-scripts.metadata_read",
+      ]),
+    ).toBe(true);
     expect(satisfiesDualScopeOAuth(workerObsDual, ["user-details.read"])).toBe(false);
     expect(computeGrantedResourcePatterns(CF_SLICES, ["workers-observability.read"])).toEqual([
+      "https://dash.cloudflare.com/:accountId/workers-and-pages/observability",
+    ]);
+    expect(
+      computeGrantedResourcePatterns(CF_SLICES, [
+        "workers-observability.read",
+        "workers-scripts.metadata_read",
+      ]),
+    ).toEqual([
       "https://dash.cloudflare.com/:accountId/workers-and-pages/observability",
       "https://dash.cloudflare.com/:accountId/workers/services/view/:workerName/production/observability",
     ]);
@@ -3148,6 +3162,35 @@ describe("forge metadata compiler & runtime safety policy", () => {
     expect(telemetryQueryOp.executionOutcome?.claimBeforeApply).toBe(true);
     expect(telemetryQueryOp.executionOutcome?.outcomeUnknownHttpStatuses).toContain(408);
     expect(telemetryQueryOp.executionOutcome?.unknownOnPostDispatchTransportError).toBe(true);
+  });
+
+  it("compiles observability confinement specs into CF_OPERATIONS for query, keys, and values", () => {
+    const queryOp = CF_OPERATIONS["POST /accounts/{account_id}/workers/observability/telemetry/query"];
+    const keysOp = CF_OPERATIONS["POST /accounts/{account_id}/workers/observability/telemetry/keys"];
+    const valuesOp = CF_OPERATIONS["POST /accounts/{account_id}/workers/observability/telemetry/values"];
+    expect(queryOp?.confinement).toEqual({
+      scopeField: "$metadata.service",
+      boundParam: "worker_name",
+      tokenScopeCoarserThanBoundResource: true,
+      requiredFilterCombination: "and",
+      filterBounds: { maxDepth: 3, maxNodes: 100 },
+      fieldAliases: [{ stripPrefix: "source." }],
+      filterUnreliable: false,
+      postFilter: {
+        rowField: "$metadata.service",
+        logEvent: "observability.scope_filter.ignored",
+      },
+      modePolicies: {
+        allowedViews: ["events", "invocations", "calculations"],
+        traces: "reject-when-scoped",
+        calculations: "filter-only-unverifiable",
+      },
+      redactFilterErrors: true,
+    });
+    expect(keysOp?.confinement?.filterUnreliable).toBe(true);
+    expect(keysOp?.confinement?.fallbackOperation).toBe(queryOp?.key);
+    expect(valuesOp?.confinement?.filterUnreliable).toBe(true);
+    expect(valuesOp?.confinement?.fallbackOperation).toBe(queryOp?.key);
   });
 
 });

@@ -16,8 +16,8 @@ export const FORGE_PROVENANCE: ForgeCatalogProvenance = {
   "openApiVersion": "4.0.0",
   "openApiUrl": "https://raw.githubusercontent.com/cloudflare/api-schemas/53f3f8467d4b2ee87fd90479a478735f4d287459/openapi.json",
   "openApiSha256": "016897ec570c50ceca9368032d581f16aa2284ecf43b0ea1bd6aa598ff3232cc",
-  "overlaySha256": "eb90cde7b4c5307359cb27df0abfc4227bd75b9823d74b99ae67984bd46d6ac0",
-  "compilerSha256": "c569372dc5da12542f4b1766c4470fbcf58d87a88f461ac8b3b99075c28d1e47",
+  "overlaySha256": "c626d94a1974b009554987fa22cf148a47e0e4035c4fbbfd16bc0ecc2b23bb1d",
+  "compilerSha256": "865d85b6c5cda469f12fbc82d56235c1dc747a10ba0b5c86c7a6f80e3ade7a9d",
   "totalForgeGroups": 1277,
   "totalForgeMethods": 3205,
   "totalHiddenMethods": 1,
@@ -110,12 +110,14 @@ export const CF_SLICES: Readonly<Record<string, SliceMetadataSpec>> = {
       "scopeParam": "account_id",
       "idParam": "worker_name",
       "oauthScopes": [
-        "workers-observability.read"
+        "workers-observability.read",
+        "workers-scripts.metadata_read"
       ],
       "apiTokenGroups": [
-        "Account: Workers Observability: Read"
+        "Account: Workers Observability: Read",
+        "Account: Workers Scripts: Read"
       ],
-      "supportsResourceScopedGrants": false
+      "supportsResourceScopedGrants": true
     },
     "subresourceFragments": [
       {
@@ -164,7 +166,8 @@ export const CF_SLICES: Readonly<Record<string, SliceMetadataSpec>> = {
         }
       ],
       "baselineOAuthScopes": [
-        "workers-observability.read"
+        "workers-observability.read",
+        "workers-scripts.metadata_read"
       ],
       "creatable": false
     },
@@ -1080,6 +1083,27 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [],
     "quirks": {
       "readOnlyPostReason": "Cloudflare Workers Observability telemetry keys endpoint uses POST for structured filter queries and never mutates state."
+    },
+    "confinement": {
+      "scopeField": "$metadata.service",
+      "boundParam": "worker_name",
+      "tokenScopeCoarserThanBoundResource": true,
+      "filterBounds": {
+        "maxDepth": 3,
+        "maxNodes": 100
+      },
+      "fieldAliases": [
+        {
+          "stripPrefix": "source."
+        }
+      ],
+      "postFilter": {
+        "rowField": "$metadata.service",
+        "logEvent": "observability.scope_filter.ignored"
+      },
+      "redactFilterErrors": true,
+      "filterUnreliable": true,
+      "fallbackOperation": "POST /accounts/{account_id}/workers/observability/telemetry/query"
     }
   },
   "POST /accounts/{account_id}/workers/observability/telemetry/query": {
@@ -1116,6 +1140,36 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "quirks": {
       "dynamicEvaluator": "observability-telemetry-query",
       "readOnlyPostReason": "Cloudflare Workers observability telemetry query endpoint is strictly read-only when dry: true and only persists saved queries when dry: false."
+    },
+    "confinement": {
+      "scopeField": "$metadata.service",
+      "boundParam": "worker_name",
+      "tokenScopeCoarserThanBoundResource": true,
+      "filterBounds": {
+        "maxDepth": 3,
+        "maxNodes": 100
+      },
+      "fieldAliases": [
+        {
+          "stripPrefix": "source."
+        }
+      ],
+      "postFilter": {
+        "rowField": "$metadata.service",
+        "logEvent": "observability.scope_filter.ignored"
+      },
+      "redactFilterErrors": true,
+      "requiredFilterCombination": "and",
+      "filterUnreliable": false,
+      "modePolicies": {
+        "allowedViews": [
+          "events",
+          "invocations",
+          "calculations"
+        ],
+        "traces": "reject-when-scoped",
+        "calculations": "filter-only-unverifiable"
+      }
     },
     "executionOutcome": {
       "claimBeforeApply": true,
@@ -1167,6 +1221,27 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [],
     "quirks": {
       "readOnlyPostReason": "Cloudflare Workers Observability telemetry values endpoint uses POST for structured filter queries and never mutates state."
+    },
+    "confinement": {
+      "scopeField": "$metadata.service",
+      "boundParam": "worker_name",
+      "tokenScopeCoarserThanBoundResource": true,
+      "filterBounds": {
+        "maxDepth": 3,
+        "maxNodes": 100
+      },
+      "fieldAliases": [
+        {
+          "stripPrefix": "source."
+        }
+      ],
+      "postFilter": {
+        "rowField": "$metadata.service",
+        "logEvent": "observability.scope_filter.ignored"
+      },
+      "redactFilterErrors": true,
+      "filterUnreliable": true,
+      "fallbackOperation": "POST /accounts/{account_id}/workers/observability/telemetry/query"
     }
   },
   "POST /accounts/{account_id}/workers/scripts/{script_name}/deployments": {
