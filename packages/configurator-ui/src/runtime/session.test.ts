@@ -79,6 +79,13 @@ describe("store", () => {
     expect(store.getState().queries).toEqual({});
   });
 
+  it("counts the clears of any field name, \"__proto__\" too", () => {
+    const store = createConfiguratorStore({});
+    store.clearFields("__proto__");
+    store.clearFields("__proto__", "people");
+    expect([...store.getState().clears]).toEqual([["__proto__", 2], ["people", 1]]);
+  });
+
   // A configurator calls `setValues({})` to re-render after state it keeps itself has changed.
   it("notifies on an empty update", () => {
     const store = createConfiguratorStore({});

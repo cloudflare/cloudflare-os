@@ -106,6 +106,7 @@ export class ResourceConfiguratorSession {
   #connected = false
   #invalid = false
   #loads = 0
+  #viewport: [top: number, visibleBottom: number, visibleTop: number] | undefined
 
   /** `setup` is read each time it is needed, so its callbacks can be the latest render's. */
   constructor(private readonly frame: () => Window | null | undefined, private readonly setup: () => ConfiguratorSetup) {}
@@ -122,6 +123,7 @@ export class ResourceConfiguratorSession {
     }
     this.#iframe = newMessagePortRpcSession<ResourceConfiguratorIframe>(port, new Host(this.setup))
     this.#connected = true
+    this.#sendViewport()
   }
 
   /** The frame loaded; again, and it is no longer what was given. */
@@ -129,12 +131,20 @@ export class ResourceConfiguratorSession {
     if (++this.#loads > 1) this.#cutOff()
   }
 
-  /** Where the frame is in the window, for where its menus open. */
-  viewport(top: number, windowHeight: number) {
-    if (this.#connected) void this.#iframe?.updateViewport(top, windowHeight).catch(() => {})
+  /**
+   * Where the frame is in the window, and where its menus are cut off below and above, for where they
+   * open. Said again once it connects, as nothing may change after that.
+   */
+  viewport(top: number, visibleBottom: number, visibleTop: number) {
+    this.#viewport = [top, visibleBottom, visibleTop]
+    this.#sendViewport()
   }
 
-  /** The window was resized, which closes the frame's menus. */
+  #sendViewport() {
+    if (this.#connected && this.#viewport) void this.#iframe?.updateViewport(...this.#viewport).catch(() => {})
+  }
+
+  /** The window was resized. A frame built before its menus were fitted again instead closes them. */
   windowResized() {
     if (this.#connected) void this.#iframe?.windowResized().catch(() => {})
   }

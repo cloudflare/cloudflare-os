@@ -654,13 +654,16 @@ export interface ResourceConfiguratorIframe extends RpcTarget {
    * to determine height of dropdowns.
    *
    * `iframeTop` is the iframe's top edge in the parent viewport.
-   * `viewportHeight` is the visible height of the parent window.
+   * `viewportHeight` is the edge in the parent viewport below which Workshop clips a dropdown: the
+   * window's height, or the bottom of the scroll area the iframe is in while its form goes past that.
+   * `visibleTop` is the edge above which Workshop clips the iframe, such as the top of that scroll
+   * area, and never less than 0. When omitted, as by older hosts, that edge is unknown.
    */
-  updateViewport(iframeTop: number, viewportHeight: number): void;
+  updateViewport(iframeTop: number, viewportHeight: number, visibleTop?: number): void;
 
   /**
-   * Tell the iframe that the parent window was resized. This is used by some configuration UIs
-   * to close open autocomplete dropdowns.
+   * Tell the iframe that the parent window was resized. Iframes built before `updateViewport` refitted
+   * open dropdowns close them on this; current ones ignore it.
    */
   windowResized(): void;
 }

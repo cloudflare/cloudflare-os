@@ -18,6 +18,8 @@ export type FramePlacement = {
   width: number
   /** As `clip-path` takes it: what is cut off each side. */
   clip: Box
+  /** The edges in the window past which a menu in the frame is cut off. */
+  visible: { top: number; bottom: number }
 }
 
 /**
@@ -28,7 +30,8 @@ export type FramePlacement = {
  */
 export const placeFrame = ({ room, bounds, drawn, layout, windowHeight }: { room: Box; bounds: Box; drawn: number; layout: number; windowHeight: number }): FramePlacement => {
   const formEnd = room.top + layout
-  const menuOpen = drawn > layout + MENU_THRESHOLD && formEnd <= bounds.bottom + 1
+  const formEndShows = formEnd <= bounds.bottom + 1
+  const menuOpen = drawn > layout + MENU_THRESHOLD && formEndShows
   const end = menuOpen ? Math.min(formEnd + MAX_MENU_OVERFLOW, bounds.bottom + MAX_MENU_OVERFLOW, windowHeight) : Math.min(room.bottom, bounds.bottom)
   return {
     top: room.top,
@@ -39,6 +42,10 @@ export const placeFrame = ({ room, bounds, drawn, layout, windowHeight }: { room
       right: Math.max(0, room.right - bounds.right),
       bottom: Math.max(0, room.top + drawn - end),
       left: Math.max(0, bounds.left - room.left),
+    },
+    visible: {
+      top: Math.max(0, bounds.top),
+      bottom: formEndShows ? windowHeight : Math.min(bounds.bottom, windowHeight),
     },
   }
 }
