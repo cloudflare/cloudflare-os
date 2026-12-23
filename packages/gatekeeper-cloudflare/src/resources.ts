@@ -1,5 +1,8 @@
 import type { SupportedResource } from "@gadgets/workshop-shared/gatekeeper";
+import { deriveSupportedResources } from "@gadgets/gatekeeper-kit/resource-lifecycle";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
+
+import { CF_SLICES } from "./metadata/generated/cf-catalog";
 
 const OBSERVABILITY_SCOPE = "workers-observability.read";
 const DASHBOARD_ORIGIN = "https://dash.cloudflare.com";
@@ -8,27 +11,16 @@ const ACCOUNT_ID_PATTERN = /^[a-f\d]{32}$/i;
 const CANONICAL_ACCOUNT_ID_PATTERN = /^[a-f\d]{32}$/;
 const ACCOUNT_FRAGMENT = "account";
 
-export const ACCOUNT_OBSERVABILITY_RESOURCE: SupportedResource = {
-  id: "account-observability",
-  urlPattern: `${DASHBOARD_ORIGIN}/:accountId/workers-and-pages/observability`,
-  title: "Cloudflare account observability",
-  description: "Query logs, metrics, invocations, and traces across an account's Workers.",
-  grantable: true,
-};
+const DERIVED_OBSERVABILITY_RESOURCES = deriveSupportedResources(CF_SLICES, [
+  "account-observability",
+  "worker-observability",
+]);
 
-export const WORKER_OBSERVABILITY_RESOURCE: SupportedResource = {
-  id: "worker-observability",
-  urlPattern:
-    `${DASHBOARD_ORIGIN}/:accountId/workers/services/view/:workerName/production/observability`,
-  title: "Cloudflare Worker observability",
-  description: "Query logs, metrics, invocations, and traces for one Worker.",
-  grantable: true,
-};
+export const ACCOUNT_OBSERVABILITY_RESOURCE: SupportedResource = DERIVED_OBSERVABILITY_RESOURCES[0]!;
 
-export const OBSERVABILITY_RESOURCES = [
-  ACCOUNT_OBSERVABILITY_RESOURCE,
-  WORKER_OBSERVABILITY_RESOURCE,
-];
+export const WORKER_OBSERVABILITY_RESOURCE: SupportedResource = DERIVED_OBSERVABILITY_RESOURCES[1]!;
+
+export const OBSERVABILITY_RESOURCES: SupportedResource[] = [...DERIVED_OBSERVABILITY_RESOURCES];
 
 const RESOURCE_PATTERNS = new Set(OBSERVABILITY_RESOURCES.map(resource => resource.urlPattern));
 

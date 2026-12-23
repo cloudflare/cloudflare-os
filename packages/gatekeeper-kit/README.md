@@ -110,6 +110,10 @@ import {
 | `./git-objects` | Commit-id validation, raw commit-object parsing, and commit advertising (`advertiseCommits`, and `advertisePages` as a `PageHookCursor` hook). | A session returns commit ids (advertise them) or simulates reads of commits queued for push from their local bytes. |
 | `./git-diff` | Tree-to-tree diff over an injected `TreeDiffSource`, and `parseUnifiedPatch` for provider patches, both producing the unified-patch hunk shape agents see. | A pull/merge request's source branch has queued pushes and the provider cannot compute the diff yet, or a provider returns unified patches. |
 | `./testing` | Workers-only test helpers: `branchHarnessCases` and `runBranchHarness` (branch conformance harness), `seedCredentials` (a connected account without a connect flow), `GatekeeperTestHost` (Durable Object a test worker subclasses to run scenarios against its gatekeeper as a facet, with `RecordingQueue`), and `Outcome` helpers for results that cross RPC. | A workerd suite needs a connected account, drives sessions/reads/actions as the overseer does, or runs the branch harness against its facet. `pnpm create-gatekeeper` writes a harness on it. |
+| `./policy` | Declarative `defineGatekeeperPolicy` eDSL types, `createPolicyCatalogResolver`, `evaluateOperationPolicy`, and monotonic policy escalation helpers (runtime-safe, zero Node deps). | Gatekeepers driven by a compiled OpenAPI policy catalog (`policy.config.ts`). |
+| `./policy-compiler` | Build-time `@cloudflare/forge` OpenAPI policy compiler, ASCII-safe catalog emitter, `compileSchemaTransformsToOverlay`, and `scaffoldPolicyBlanks` (Node-only). | Build scripts compiling a gatekeeper's `policy.config.ts` and typed OpenAPI schema transforms. |
+| `./resource-lifecycle` | URL template rendering/matching, resource lifecycle state transitions, `derivesSupportedResources`, and OAuth scope/grant-pattern derivation. | Gatekeepers managing scoped or creatable resources declared in compiled slices. |
+
 
 ## Schema generation
 

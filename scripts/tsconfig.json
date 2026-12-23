@@ -30,5 +30,8 @@
     "../cloudflare.config.ts",
     "../packages/*/cloudflare.config.ts",
     "../packages/integration-tests/fixtures/*/cloudflare.config.ts"
-  ]
+  ],
+  // The policy compiler imports the gatekeeper kit, whose types need the Workers runtime types that
+  // this config leaves out. That package's own tsconfig type-checks these scripts instead.
+  "exclude": ["../packages/gatekeeper-cloudflare/scripts"]
 }
