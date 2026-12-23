@@ -117,6 +117,51 @@ it('tells the ways to the part how many wait as each read finds them, so that th
   expect(counted).toBe(0)
 })
 
+it('has the summary count those that wait again when a decision settles after the part was left', async () => {
+  const waiting: AdminContentRequest = { ...unconfirmed(0), id: 'request-2', state: 'pending', requestedBy: 'Rita', resolvedBy: undefined, resolvedAt: undefined }
+  let denied = false
+  let answer!: () => void
+  const answered = new Promise<void>((resolve) => { answer = resolve })
+  const admin = {
+    getSettings: async () => ({}),
+    getUpdateStatus: async () => null,
+    listContentAccessRequests: async () => (denied ? [] : [waiting]),
+    denyContentAccess: async () => {
+      await answered
+      denied = true
+    },
+  } as unknown as AdminCapability
+  let counted: number | undefined
+  const Probe = () => {
+    counted = useAdminSummary().summary.pending?.length
+    return null
+  }
+  const page = (queue: boolean) => (
+    <AdminCapabilityProvider admin={admin}>
+      <AdminSummaryProvider>
+        <Probe />
+        {queue && <ContentRequests admin={admin} contentLevel superAdmin />}
+      </AdminSummaryProvider>
+    </AdminCapabilityProvider>
+  )
+  host = document.createElement('div')
+  root = createRoot(host)
+  await act(async () => root!.render(page(true)))
+  expect(counted).toBe(1)
+
+  // Denied, and another part is gone to before the deployment answers: the queue is not there
+  // to read the requests again.
+  await act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === 'Deny')!.click())
+  await act(async () => root!.render(page(false)))
+  expect(counted).toBe(1)
+  await act(async () => {
+    answer()
+    await answered
+  })
+  await after(1_000)
+  expect(counted).toBe(0)
+})
+
 it('reads nothing again over a lost connection', async () => {
   mocks.reconnecting = true
   const reads = await show([[unconfirmed(0)]])
