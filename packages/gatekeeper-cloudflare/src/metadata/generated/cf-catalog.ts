@@ -16,8 +16,8 @@ export const FORGE_PROVENANCE: ForgeCatalogProvenance = {
   "openApiVersion": "4.0.0",
   "openApiUrl": "https://raw.githubusercontent.com/cloudflare/api-schemas/53f3f8467d4b2ee87fd90479a478735f4d287459/openapi.json",
   "openApiSha256": "016897ec570c50ceca9368032d581f16aa2284ecf43b0ea1bd6aa598ff3232cc",
-  "overlaySha256": "c626d94a1974b009554987fa22cf148a47e0e4035c4fbbfd16bc0ecc2b23bb1d",
-  "compilerSha256": "865d85b6c5cda469f12fbc82d56235c1dc747a10ba0b5c86c7a6f80e3ade7a9d",
+  "overlaySha256": "e84a523b7db1a923a933c8726a3caaa46d39dcb6e9047f6db08edce74b0c99eb",
+  "compilerSha256": "71ab4b4ce7eb559e07768546588eac0e5783911488dd3ef5920a2e3a33e4c641",
   "totalForgeGroups": 1277,
   "totalForgeMethods": 3205,
   "totalHiddenMethods": 1,
@@ -658,6 +658,29 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
       "none"
     ],
     "actionTags": [],
+    "blobTransport": {
+      "direction": "download",
+      "mediaTypes": [
+        "multipart/form-data",
+        "application/javascript",
+        "application/javascript+module",
+        "application/octet-stream"
+      ],
+      "maxBytes": 2097152,
+      "timeoutMs": 30000,
+      "download": {
+        "binaryMediaTypes": [
+          "application/wasm",
+          "application/octet-stream"
+        ],
+        "binaryExtensions": [
+          ".wasm",
+          ".bin"
+        ],
+        "omitBinaryContent": true,
+        "allowNotFound": true
+      }
+    },
     "responseShape": {
       "bodyKind": "raw"
     }
@@ -1415,6 +1438,28 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     ],
     "quirks": {
       "dynamicEvaluator": "worker-version-upload"
+    },
+    "blobTransport": {
+      "direction": "upload",
+      "mediaTypes": [
+        "multipart/form-data"
+      ],
+      "maxBytes": 25165824,
+      "timeoutMs": 60000,
+      "upload": {
+        "metadataPartName": "metadata",
+        "metadataFilename": "metadata.json",
+        "reservedPartNames": [
+          "metadata"
+        ],
+        "maxParts": 100,
+        "maxStoredTotalBytes": 100663296,
+        "fileSweepGraceMs": 3600000,
+        "maxPartPreviewBytes": 8192,
+        "maxTotalPreviewBytes": 16384,
+        "maxDescriptionBytes": 24576,
+        "storageStrategy": "action-file-store"
+      }
     },
     "executionOutcome": {
       "claimBeforeApply": true,

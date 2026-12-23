@@ -18,13 +18,9 @@ import type {
 } from "../src/policy.ts";
 import { sanitizeCompiledCatalog } from "./catalog-codegen.ts";
 import {
-  collectMethodSensitiveFields,
-  collectRequestMediaTypes,
-  extractApiTokenGroups,
-  filterMethodsByGatekeeperAudience,
-  prepareOpenApiWithSchemaTransforms,
-  readRawForgeConfirmation,
-  renderCompactDtsSignature,
+  collectMethodSensitiveFields, collectRequestMediaTypes, collectResponseMediaTypes,
+  extractApiTokenGroups, filterMethodsByGatekeeperAudience, prepareOpenApiWithSchemaTransforms,
+  readRawForgeConfirmation, renderCompactDtsSignature,
 } from "./forge-introspection.ts";
 import {
   assertGatekeeperAudience,
@@ -38,12 +34,8 @@ import {
 } from "./openapi-prep.ts";
 import { validateConfinement } from "./confinement-validators.ts";
 import {
-  assertPurePolicyData,
-  compileActionFromSpec,
-  validateExecutionOutcome,
-  validateOperationOAuthScopes,
-  validateOperationResponseShape,
-  validateSliceOAuthScopeTokens,
+  assertPurePolicyData, compileActionFromSpec, validateBlobTransport, validateExecutionOutcome,
+  validateOperationOAuthScopes, validateOperationResponseShape, validateSliceOAuthScopeTokens,
 } from "./policy-validators.ts";
 import {
   validateCatalogGrantPatterns,
@@ -223,12 +215,14 @@ export function compileWithForge(
     }
 
     const requestMediaTypes = collectRequestMediaTypes(method);
+    const responseMediaTypes = collectResponseMediaTypes(method);
     const normalizedConfinement = validateConfinement(
       opKey,
       ext.confinement,
       overlay.operations,
       transformedDoc,
     );
+    validateBlobTransport(opKey, ext.blobTransport, ext.semantics, requestMediaTypes, responseMediaTypes);
     validateExecutionOutcome(opKey, ext.semantics.access, ext.executionOutcome);
     validateOperationOAuthScopes(opKey, sliceSpec, ext.requiredOAuthScopes, matches.map((m) => m.method), originalDoc, transformedDoc);
     validateOperationBoundParams(opKey, sliceSpec, method);
@@ -236,7 +230,7 @@ export function compileWithForge(
     const expectedResponseCodecs: readonly PayloadCodecKind[] =
       ext.semantics.responseCodecs ?? (ext.responseShape?.bodyKind === "no-body" ? ["none"] : ["json"]);
     if (ext.responseShape) {
-      validateOperationResponseShape(opKey, ext.responseShape, expectedResponseCodecs);
+      validateOperationResponseShape(opKey, ext.responseShape, expectedResponseCodecs, ext.blobTransport);
     }
 
     const actionTags: string[] = [];
@@ -340,7 +334,8 @@ export function compileWithForge(
       actionTags,
       ...(ext.quirks ? { quirks: ext.quirks } : {}),
       ...(normalizedConfinement ? { confinement: normalizedConfinement } : {}),
-        ...(ext.executionOutcome ? { executionOutcome: ext.executionOutcome } : {}),
+      ...(ext.blobTransport ? { blobTransport: ext.blobTransport } : {}),
+      ...(ext.executionOutcome ? { executionOutcome: ext.executionOutcome } : {}),
       ...(ext.responseShape ? { responseShape: ext.responseShape } : {}),
       ...(ext.requiredOAuthScopes ? { requiredOAuthScopes: [...ext.requiredOAuthScopes] } : {}),
     };

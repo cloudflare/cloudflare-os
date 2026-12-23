@@ -331,6 +331,41 @@ export interface GatekeeperConfinementSpec {
   readonly redactFilterErrors?: boolean;
 }
 
+/** Storage strategy for staged binary/source blobs awaiting human approval. */
+export type GatekeeperBlobStorageStrategy = "action-file-store" | "inline-bounded";
+
+/** Multipart upload part validation, byte caps, and approval preview limits. */
+export interface GatekeeperMultipartUploadSpec {
+  readonly metadataPartName: string;
+  readonly metadataFilename: string;
+  readonly reservedPartNames: readonly string[];
+  readonly maxParts: number;
+  readonly maxPartPreviewBytes: number;
+  readonly maxTotalPreviewBytes: number;
+  readonly maxStoredTotalBytes: number;
+  readonly maxDescriptionBytes: number;
+  readonly fileSweepGraceMs: number;
+  readonly storageStrategy: GatekeeperBlobStorageStrategy;
+}
+
+/** Binary vs text media-type classification rules for blob download endpoints. */
+export interface GatekeeperBlobDownloadSpec {
+  readonly binaryMediaTypes: readonly string[];
+  readonly binaryExtensions: readonly string[];
+  readonly omitBinaryContent: boolean;
+  readonly allowNotFound: boolean;
+}
+
+/** Upload or download blob transport policy attached to an operation. */
+export interface GatekeeperBlobTransportSpec {
+  readonly direction: "upload" | "download";
+  readonly mediaTypes: readonly string[];
+  readonly maxBytes: number;
+  readonly timeoutMs: number;
+  readonly upload?: GatekeeperMultipartUploadSpec;
+  readonly download?: GatekeeperBlobDownloadSpec;
+}
+
 /**
  * Declarative 3-outcome execution and retry policy for mutating operations under
  * `@gadgets/gatekeeper-kit/actions` (`ActionApplyError` vs retryable `Error` vs
@@ -384,12 +419,17 @@ export interface GatekeeperOperationExtension {
   readonly quirks?: GatekeeperOperationQuirks;
   /** Defense-in-depth resource confinement policy when upstream token scope is coarser than a bound resource. */
   readonly confinement?: GatekeeperConfinementSpec;
+  /** Declarative multipart/raw-bytes blob transport policy for upload/download operations. */
+  readonly blobTransport?: GatekeeperBlobTransportSpec;
   /** Declarative 3-outcome execution and retry policy for write/dynamic operations. */
   readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
   /** Declarative 2xx response validation shape compiled into the catalog. */
   readonly responseShape?: GatekeeperResponseShapeSpec;
   readonly requiredOAuthScopes?: readonly string[];
-  /** Whether OpenAPI client type generation includes this operation in its client allowlist. Defaults to `true`. */
+  /**
+   * Whether OpenAPI client type generation includes this operation in its client allowlist.
+   * Defaults to `true` when `blobTransport` is absent, and `false` for `blobTransport` operations.
+   */
   readonly openapiClient?: boolean;
 }
 
@@ -484,6 +524,7 @@ export interface CompiledOperationMetadata {
   readonly actionTags: readonly string[];
   readonly quirks?: GatekeeperOperationQuirks;
   readonly confinement?: GatekeeperConfinementSpec;
+  readonly blobTransport?: GatekeeperBlobTransportSpec;
   readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
   readonly responseShape?: GatekeeperResponseShapeSpec;
   readonly requiredOAuthScopes?: readonly string[];

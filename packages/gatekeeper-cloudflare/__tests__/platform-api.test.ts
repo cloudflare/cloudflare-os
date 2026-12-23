@@ -1,22 +1,34 @@
 import { ActionApplyError, ActionOutcomeUnknownError } from "@gadgets/gatekeeper-kit/actions";
+import { GLOBAL_SUBRESOURCE_ID } from "@gadgets/gatekeeper-kit/subresource-ids";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createCloudflareClient } from "../src/cloudflare-client.js";
+import {
+  buildWorkerVersionUploadBody,
+  cfApiFetch,
+  cfApiFetchRawBytes,
+  classifyCloudflarePreDispatchError,
+  CloudflareAuthUnavailableError,
+  CloudflarePreDispatchAbortError,
+  CloudflareResponseBodyReadError,
+  CloudflareTransportError,
+  hasWorkerContentReadOAuthScope,
+  MAX_SCRIPT_CONTENT_BYTES,
+  MAX_VERSION_MODULES_RESPONSE_BYTES as PLATFORM_MAX_VERSION_MODULES_RESPONSE_BYTES,
+  parseVersionModulesContent,
+  parseWorkerScriptContent,
+  probeCloudflareSubresourceAccess,
+  runCloudflareMutation,
+  uint8ArrayToBase64,
+} from "../src/platform-api.js";
+import {
+  createCloudflareClient,
+  MAX_VERSION_MODULES_RESPONSE_BYTES,
+} from "../src/cloudflare-client.js";
 import { CF_OPERATIONS, CF_SLICES } from "../src/metadata/generated/cf-catalog.js";
 import {
   CloudflareUpstreamError,
   classifyCloudflareUpstreamError,
   isStructuredCloudflareErrorEnvelope,
 } from "../src/metadata/remediation.js";
-import {
-  CloudflareAuthUnavailableError,
-  CloudflarePreDispatchAbortError,
-  CloudflareResponseBodyReadError,
-  CloudflareTransportError,
-  cfApiFetch,
-  classifyCloudflarePreDispatchError,
-  runCloudflareMutation,
-} from "../src/platform-api.js";
-
 const ACCT = "0123456789abcdef0123456789abcdef";
 const VERSIONS_PATH = `/accounts/${ACCT}/workers/scripts/edge/versions` as const;
 const SECRETS_PATH = `/accounts/${ACCT}/workers/scripts/edge/secrets` as const;
@@ -31,6 +43,59 @@ const DELETE_WORKER_SPEC =
 
 const cfErrResp = (status: number, errors: ReadonlyArray<Record<string, unknown>>) =>
   Response.json({ success: false, errors }, { status });
+
+const TEST_ACCT = ACCT;
+const TEST_WORKER_ID = "11111111-2222-3333-4444-555555555555";
+const TEST_CONTENT_SUB = `account/${TEST_ACCT}/worker-content/${TEST_WORKER_ID}`;
+const CONTENT_READ_SCOPES = ["workers-scripts.content_read"] as const;
+
+const makeValidUploadBody = () =>
+  buildWorkerVersionUploadBody({
+    metadata: { main_module: "index.js" },
+    modules: [
+      {
+        filename: "index.js",
+        contentType: "application/javascript+module",
+        bytes: "export default { fetch() { return new Response('ok'); } };",
+      },
+    ],
+  });
+
+function cfOkJson<T>(result: T): Response {
+  return Response.json({ success: true, errors: [], messages: [], result });
+}
+
+function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(chunks.reduce((sum, c) => sum + c.byteLength, 0));
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out;
+}
+
+function mockWorkerContentProbe(
+  versionResp: () => Response,
+  opts: { workerId?: string; scriptName?: string; seenUrls?: string[] } = {},
+): void {
+  const workerId = opts.workerId ?? TEST_WORKER_ID;
+  const scriptName = opts.scriptName ?? "billing-worker";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      opts.seenUrls?.push(url);
+      if (url.endsWith(`/workers/workers/${workerId}`)) {
+        return cfOkJson({ id: workerId, name: scriptName });
+      }
+      if (url.endsWith(`/workers/workers/${workerId}/versions/latest`)) {
+        return versionResp();
+      }
+      return new Response("Unexpected", { status: 500 });
+    }),
+  );
+}
 
 describe("platform-api helpers", () => {
   afterEach(() => {
@@ -51,7 +116,8 @@ describe("platform-api helpers", () => {
         seenContentType = req.headers.get("content-type");
         const form = await req.formData();
         const meta = form.get("metadata");
-        seenFormMetadata = typeof meta === "string" ? meta : null;
+        seenFormMetadata =
+          typeof meta === "string" ? meta : meta instanceof Blob ? await meta.text() : null;
         return new Response(
           JSON.stringify({
             success: true,
@@ -67,10 +133,8 @@ describe("platform-api helpers", () => {
       }),
     );
 
-    const fd = new FormData();
-    fd.append("metadata", JSON.stringify({ main_module: "index.js" }));
     const res = await cfApiFetch(async () => "tok", "POST", VERSIONS_PATH, {
-      body: fd,
+      body: makeValidUploadBody(),
       slice: CF_SLICES["worker-script"],
     });
     expect(res).toEqual({ id: "00000001-0001-4000-8000-000000000123" });
@@ -99,6 +163,7 @@ describe("platform-api helpers", () => {
     let caught: unknown;
     try {
       await cfApiFetch(async () => "tok", "POST", VERSIONS_PATH, {
+        body: makeValidUploadBody(),
         slice: CF_SLICES["worker-script"],
         boundValues: { account_id: ACCT, script_name: "edge" },
       });
@@ -111,6 +176,201 @@ describe("platform-api helpers", () => {
     expect(err.classification.codes).toContain(10023);
     expect(err.message).not.toContain(CANARY);
     expect(JSON.stringify(err.classification)).not.toContain(CANARY);
+  });
+
+  it("fails closed on 5xx/transport errors in probeCloudflareSubresourceAccess and denies 403/404", async () => {
+    const workerId = "11111111-2222-3333-4444-555555555555";
+    const sub = `account/0123456789abcdef0123456789abcdef/worker/${workerId}`;
+    const seenUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        seenUrls.push(input instanceof Request ? input.url : String(input));
+        return cfOkJson({ id: workerId, name: "billing-worker" });
+      }),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", sub)).toBe(true);
+    expect(seenUrls).toEqual([
+      `https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/workers/workers/${workerId}`,
+    ]);
+
+    // Mismatched immutable Worker ID (e.g. a mutable script name or replaced Worker) -> deny
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        cfOkJson({ id: "99999999-2222-3333-4444-555555555555", name: "billing-worker" }),
+      ),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", sub)).toBe(false);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({ success: false, errors: [{ code: 10000, message: "Forbidden" }] }),
+            {
+              status: 403,
+              headers: { "content-type": "application/json" },
+            },
+          ),
+      ),
+    );
+    expect(await probeCloudflareSubresourceAccess("tok", sub)).toBe(false);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("server down", { status: 503 })),
+    );
+    await expect(probeCloudflareSubresourceAccess("tok", sub)).rejects.toThrow(/Indeterminate/);
+  });
+
+  it("rejects malformed, namespaced, global, or extra-fragment subresource shapes before contacting Cloudflare", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const invalidIds = [
+      GLOBAL_SUBRESOURCE_ID,
+      "unknown/foo",
+      "account/not-a-32-hex-id",
+      "account/0123456789abcdef0123456789abcdef/worker/billing/extra/child",
+      "account/0123456789abcdef0123456789abcdef/worker-content/billing/extra/child",
+      "account/0123456789abcdef0123456789abcdef/unknown/billing",
+      "ns/account/0123456789abcdef0123456789abcdef",
+      "account/0123456789abcdef0123456789abcdef/worker/billing/version/v1",
+    ];
+    for (const id of invalidIds) {
+      expect(await probeCloudflareSubresourceAccess("tok", id)).toBe(false);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("verifies content-read permission for worker-content subresources via immutable Worker ID check + latest version detail without fetching modules", async () => {
+    const expectedUrls = [
+      `https://api.cloudflare.com/client/v4/accounts/${TEST_ACCT}/workers/workers/${TEST_WORKER_ID}`,
+      `https://api.cloudflare.com/client/v4/accounts/${TEST_ACCT}/workers/workers/${TEST_WORKER_ID}/versions/latest`,
+    ];
+
+    // 0. Metadata-only or omitted OAuth scopes fail closed for worker-content without calling upstream
+    const fetchMockNoScope = vi.fn();
+    vi.stubGlobal("fetch", fetchMockNoScope);
+    expect(await probeCloudflareSubresourceAccess("tok", TEST_CONTENT_SUB)).toBe(false);
+    expect(
+      await probeCloudflareSubresourceAccess("tok", TEST_CONTENT_SUB, {
+        grantedScopes: ["workers-scripts.metadata_read", "workers-tail.read"],
+      }),
+    ).toBe(false);
+    expect(fetchMockNoScope).not.toHaveBeenCalled();
+
+    // 1. Upstream 403 on latest version detail -> deny even with a content-capable OAuth scope
+    const seenUrls1: string[] = [];
+    mockWorkerContentProbe(
+      () => Response.json({ success: false, errors: [{ code: 10000, message: "Forbidden" }] }, { status: 403 }),
+      { seenUrls: seenUrls1 },
+    );
+    expect(
+      await probeCloudflareSubresourceAccess("tok", TEST_CONTENT_SUB, {
+        grantedScopes: CONTENT_READ_SCOPES,
+      }),
+    ).toBe(false);
+    expect(seenUrls1).toEqual(expectedUrls);
+
+    // 2. Content-read grant: immutable latest version detail without modules allows assets-only versions
+    const seenUrls2: string[] = [];
+    mockWorkerContentProbe(
+      () => cfOkJson({ id: "00000001-0001-4000-8000-000000000001" }),
+      { seenUrls: seenUrls2 },
+    );
+    expect(
+      await probeCloudflareSubresourceAccess("tok", TEST_CONTENT_SUB, {
+        grantedScopes: CONTENT_READ_SCOPES,
+      }),
+    ).toBe(true);
+    expect(seenUrls2).toEqual(expectedUrls);
+    expect(seenUrls2.some((u) => u.includes("/workers/scripts/") || u.includes("include=modules"))).toBe(false);
+
+    // 3. 0-version Worker: Worker lookup succeeds, latest version returns 404/10007 -> deny
+    mockWorkerContentProbe(
+      () => Response.json({ success: false, errors: [{ code: 10007, message: "Not found" }] }, { status: 404 }),
+      { scriptName: "zero-ver" },
+    );
+    expect(
+      await probeCloudflareSubresourceAccess("tok", TEST_CONTENT_SUB, {
+        grantedScopes: CONTENT_READ_SCOPES,
+      }),
+    ).toBe(false);
+
+    // 4. Missing/empty version id in 200 payload -> fail closed (indeterminate)
+    for (const badVersion of [{ id: "" }, {}]) {
+      mockWorkerContentProbe(() => cfOkJson(badVersion));
+      await expect(
+        probeCloudflareSubresourceAccess("tok", TEST_CONTENT_SUB, {
+          grantedScopes: CONTENT_READ_SCOPES,
+        }),
+      ).rejects.toThrow(/Indeterminate/);
+    }
+
+    // 5. Confirmed 403/401 code 10023 denies without force-refresh; unmapped HTTP 401 code 10000 refreshes once then stays indeterminate
+    const tokenCalls403: Array<{ forceRefresh?: boolean } | undefined> = [];
+    mockWorkerContentProbe(() =>
+      Response.json({ success: false, errors: [{ code: 10023, message: "Not authorized" }] }, { status: 403 }),
+    );
+    expect(
+      await probeCloudflareSubresourceAccess(
+        async (opts) => {
+          tokenCalls403.push(opts);
+          return "tok";
+        },
+        TEST_CONTENT_SUB,
+        { getGrantGeneration: () => 1, getGrantedScopes: () => CONTENT_READ_SCOPES },
+      ),
+    ).toBe(false);
+    expect(tokenCalls403.every((c) => !c?.forceRefresh)).toBe(true);
+
+    const tokenCalls401Exact: Array<{ forceRefresh?: boolean } | undefined> = [];
+    mockWorkerContentProbe(() =>
+      Response.json({ success: false, errors: [{ code: 10023, message: "Not authorized" }] }, { status: 401 }),
+    );
+    expect(
+      await probeCloudflareSubresourceAccess(
+        async (opts) => {
+          tokenCalls401Exact.push(opts);
+          return "tok";
+        },
+        TEST_CONTENT_SUB,
+        { getGrantGeneration: () => 1, getGrantedScopes: () => CONTENT_READ_SCOPES },
+      ),
+    ).toBe(false);
+    expect(tokenCalls401Exact.every((c) => !c?.forceRefresh)).toBe(true);
+
+    const tokenCalls401: Array<{ forceRefresh?: boolean } | undefined> = [];
+    let token401 = "tok";
+    mockWorkerContentProbe(() =>
+      Response.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, { status: 401 }),
+    );
+    await expect(
+      probeCloudflareSubresourceAccess(
+        async (opts) => {
+          tokenCalls401.push(opts);
+          if (opts?.forceRefresh) {
+            token401 = "fresh-tok";
+          }
+          return token401;
+        },
+        TEST_CONTENT_SUB,
+        { getGrantGeneration: () => 1, getGrantedScopes: () => CONTENT_READ_SCOPES },
+      ),
+    ).rejects.toThrow(/Indeterminate/);
+    expect(tokenCalls401.some((c) => c?.forceRefresh === true)).toBe(true);
+
+    // 6. Unexpected 200 text/html on latest version endpoint -> fail closed (throw indeterminate)
+    mockWorkerContentProbe(
+      () => new Response("<html>proxy error</html>", { status: 200, headers: { "content-type": "text/html" } }),
+    );
+    await expect(
+      probeCloudflareSubresourceAccess("tok", TEST_CONTENT_SUB, {
+        grantedScopes: CONTENT_READ_SCOPES,
+      }),
+    ).rejects.toThrow(/Indeterminate/);
   });
 
   it("retries GET cfApiFetch once on HTTP 401 but never auto-resends mutating POST on 401", async () => {
@@ -166,7 +426,7 @@ describe("platform-api helpers", () => {
       runCloudflareMutation(
         () =>
           cfApiFetch(getter, "POST", VERSIONS_PATH, {
-            body: new FormData(),
+            body: makeValidUploadBody(),
             slice: CF_SLICES["worker-script"],
           }),
         {
@@ -194,7 +454,9 @@ describe("platform-api helpers", () => {
       vi.stubGlobal("fetch", vi.fn(async () => resp));
       let caught: unknown;
       try {
-        await cfApiFetch(async () => "tok", "POST", VERSIONS_PATH, { body: new FormData() });
+        await cfApiFetch(async () => "tok", "POST", VERSIONS_PATH, {
+          body: makeValidUploadBody(),
+        });
       } catch (err) {
         caught = err;
       }
@@ -220,7 +482,7 @@ describe("platform-api helpers", () => {
             },
             "POST",
             VERSIONS_PATH,
-            { body: new FormData() },
+            { body: makeValidUploadBody() },
           ),
         { outcomeSpec: UPLOAD_SPEC },
       ),
@@ -260,6 +522,364 @@ describe("platform-api helpers", () => {
     ).rejects.toBeInstanceOf(ActionOutcomeUnknownError);
   });
 
+  it("retries probeCloudflareSubresourceAccess on 401 and returns false if tokenGetter yields null", async () => {
+    const workerId = "11111111-2222-3333-4444-555555555555";
+    const sub = `account/0123456789abcdef0123456789abcdef/worker/${workerId}`;
+    const seenAuth: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        const auth = req.headers.get("authorization") ?? "";
+        seenAuth.push(auth);
+        if (auth === "Bearer expired-tok") {
+          return new Response(
+            JSON.stringify({ success: false, errors: [{ code: 10000, message: "Unauthorized" }] }),
+            { status: 401, headers: { "content-type": "application/json" } },
+          );
+        }
+        return cfOkJson({ id: workerId, name: "billing-worker" });
+      }),
+    );
+    let storedToken = "expired-tok";
+    expect(
+      await probeCloudflareSubresourceAccess(
+        async (opts) => {
+          if (opts?.forceRefresh) {
+            storedToken = "fresh-tok";
+          }
+          return storedToken;
+        },
+        sub,
+        { getGrantGeneration: () => 1 },
+      ),
+    ).toBe(true);
+    expect(seenAuth).toEqual(["Bearer expired-tok", "Bearer fresh-tok"]);
+
+    // Grant died on refresh -> clears stored token and returns null -> treated as denied (false), not thrown
+    let dyingToken: string | null = "expired-tok";
+    expect(
+      await probeCloudflareSubresourceAccess(
+        async (opts) => {
+          if (opts?.forceRefresh) {
+            dyingToken = null;
+            return null;
+          }
+          return dyingToken;
+        },
+        sub,
+        { getGrantGeneration: () => 1 },
+      ),
+    ).toBe(false);
+  });
+
+  it("parseWorkerScriptContent parses multipart ES modules (JS, JSON, binary .wasm)", async () => {
+    const fd = new FormData();
+    fd.append(
+      "index.js",
+      new File(['export default { fetch() { return new Response("ok"); } };'], "index.js", {
+        type: "application/javascript+module",
+      }),
+    );
+    fd.append(
+      "config.json",
+      new File(['{"env":"prod"}'], "config.json", { type: "application/json" }),
+    );
+    const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+    fd.append("helper.wasm", new File([wasmBytes], "helper.wasm", { type: "application/wasm" }));
+
+    const encoded = new Response(fd);
+    const contentType = encoded.headers.get("content-type");
+    const bytes = new Uint8Array(await encoded.arrayBuffer());
+
+    const parsed = await parseWorkerScriptContent("edge-worker", contentType, bytes);
+    expect(parsed.scriptName).toBe("edge-worker");
+    expect(parsed.format).toBe("multipart");
+    expect(parsed.contentType).toBe("multipart/form-data");
+    expect(parsed.totalBytes).toBe(58 + 14 + 8);
+    expect(parsed.modules).toHaveLength(3);
+
+    expect(parsed.modules[0]).toEqual({
+      filename: "index.js",
+      contentType: "application/javascript+module",
+      sizeBytes: 58,
+      content: 'export default { fetch() { return new Response("ok"); } };',
+      isBinary: false,
+    });
+    expect(parsed.modules[1]).toEqual({
+      filename: "config.json",
+      contentType: "application/json",
+      sizeBytes: 14,
+      content: '{"env":"prod"}',
+      isBinary: false,
+    });
+    expect(parsed.modules[2]).toEqual({
+      filename: "helper.wasm",
+      contentType: "application/wasm",
+      sizeBytes: 8,
+      isBinary: true,
+    });
+    expect("content" in parsed.modules[2]!).toBe(false);
+  });
+
+  it("parseWorkerScriptContent parses single-file JS and 0-byte empty body", async () => {
+    const jsBytes = new TextEncoder().encode("addEventListener('fetch', () => {});");
+    const jsParsed = await parseWorkerScriptContent(
+      "legacy-worker",
+      "application/javascript; charset=utf-8",
+      jsBytes,
+    );
+    expect(jsParsed).toEqual({
+      scriptName: "legacy-worker",
+      format: "javascript",
+      contentType: "application/javascript",
+      totalBytes: jsBytes.byteLength,
+      modules: [
+        {
+          filename: "legacy-worker.js",
+          contentType: "application/javascript",
+          sizeBytes: jsBytes.byteLength,
+          content: "addEventListener('fetch', () => {});",
+          isBinary: false,
+        },
+      ],
+    });
+
+    const emptyParsed = await parseWorkerScriptContent(
+      "empty-worker",
+      null,
+      new Uint8Array(0),
+      204,
+    );
+    expect(emptyParsed).toEqual({
+      scriptName: "empty-worker",
+      format: "empty",
+      totalBytes: 0,
+      modules: [],
+    });
+
+    // A 0-byte 200 response (e.g. bodyless application/json or truncated upstream) must fail closed
+    await expect(
+      parseWorkerScriptContent("empty-worker", "application/json", new Uint8Array(0), 200),
+    ).rejects.toBeInstanceOf(CloudflareUpstreamError);
+    await expect(
+      parseWorkerScriptContent("empty-worker", "application/javascript", new Uint8Array(0), 200),
+    ).rejects.toBeInstanceOf(CloudflareUpstreamError);
+  });
+
+  it("cfApiFetchRawBytes returns null on structured Cloudflare 404 when allowNotFound is true", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          Response.json(
+            { success: false, errors: [{ code: 10007, message: "script not found" }] },
+            { status: 404 },
+          ),
+      ),
+    );
+
+    const res = await cfApiFetchRawBytes(
+      async () => "tok",
+      "GET",
+      "/accounts/0123456789abcdef0123456789abcdef/workers/scripts/edge",
+      { allowNotFound: true, slice: CF_SLICES["worker-script"] },
+    );
+    expect(res).toBeNull();
+  });
+
+  it("cfApiFetchRawBytes rejects oversized responses exceeding maxBytes without leaking body", async () => {
+    expect(MAX_SCRIPT_CONTENT_BYTES).toBe(2 * 1024 * 1024);
+    const SECRET = "SECRET_RAW_SCRIPT_LEAK_9911";
+    const oversized = new TextEncoder().encode(SECRET + "a".repeat(2048));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(oversized, {
+            status: 200,
+            headers: { "content-type": "application/javascript" },
+          }),
+      ),
+    );
+
+    let caught: unknown;
+    try {
+      await cfApiFetchRawBytes(
+        async () => "tok",
+        "GET",
+        "/accounts/0123456789abcdef0123456789abcdef/workers/scripts/edge",
+        { maxBytes: 1024 },
+      );
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(CloudflareResponseBodyReadError);
+    const readErr = caught as CloudflareResponseBodyReadError;
+    expect(readErr.status).toBe(200);
+    expect(readErr.method).toBe("GET");
+    expect(readErr.path).toBe("/accounts/{account_id}/workers/scripts/{script_name}");
+    expect(readErr.message).toContain("body_too_large");
+    expect(readErr.message).not.toContain(SECRET);
+    expect(readErr.message).not.toContain("0123456789abcdef0123456789abcdef");
+    expect(readErr.cause).toBeUndefined();
+  });
+
+  it("cfApiFetchRawBytes sanitizes interrupted raw response streams into CloudflareResponseBodyReadError", async () => {
+    const rawSecretError = "RAW_STREAM_DIAGNOSTIC_SECRET_8822";
+    const brokenStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error(rawSecretError));
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(brokenStream, {
+            status: 200,
+            headers: { "content-type": "application/javascript" },
+          }),
+      ),
+    );
+
+    let caught: unknown;
+    try {
+      await cfApiFetchRawBytes(
+        async () => "tok",
+        "GET",
+        "/accounts/0123456789abcdef0123456789abcdef/workers/scripts/edge",
+      );
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(CloudflareResponseBodyReadError);
+    const readErr = caught as CloudflareResponseBodyReadError;
+    expect(readErr.status).toBe(200);
+    expect(readErr.method).toBe("GET");
+    expect(readErr.path).toBe("/accounts/{account_id}/workers/scripts/{script_name}");
+    expect(readErr.message).toContain("body_read_error");
+    expect(readErr.message).not.toContain(rawSecretError);
+    expect(readErr.message).not.toContain("0123456789abcdef0123456789abcdef");
+    expect(readErr.cause).toBeUndefined();
+  });
+
+  it("keeps strict UTF-8 XML modules readable for both untyped .xml multipart parts and explicit application/xml version modules", async () => {
+    const boundary = "----xmlBoundary";
+    const body = new TextEncoder().encode(
+      `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="settings.xml"\r\n\r\n` +
+        `<settings enabled="true"/>\r\n` +
+        `--${boundary}--\r\n`,
+    );
+    const multipart = await parseWorkerScriptContent(
+      "edge",
+      `multipart/form-data; boundary=${boundary}`,
+      body,
+    );
+    expect(multipart.modules).toEqual([
+      {
+        filename: "settings.xml",
+        contentType: "application/xml",
+        sizeBytes: new TextEncoder().encode(`<settings enabled="true"/>`).byteLength,
+        content: `<settings enabled="true"/>`,
+        isBinary: false,
+      },
+    ]);
+
+    const xmlBytes = new TextEncoder().encode(`<config version="1"/>`);
+    const invalidUtf8Xml = new Uint8Array([0x3c, 0xff, 0x3e]);
+    const parsedVersion = parseVersionModulesContent({
+      scriptName: "edge",
+      versionId: "ver-xml",
+      mainModule: "settings.xml",
+      modules: [
+        {
+          name: "settings.xml",
+          content_type: "application/xml",
+          content_base64: uint8ArrayToBase64(xmlBytes),
+        },
+        {
+          name: "corrupt.xml",
+          content_type: "application/xml",
+          content_base64: uint8ArrayToBase64(invalidUtf8Xml),
+        },
+      ],
+    });
+    expect(parsedVersion.modules).toEqual([
+      {
+        filename: "settings.xml",
+        contentType: "application/xml",
+        sizeBytes: xmlBytes.byteLength,
+        content: `<config version="1"/>`,
+        isBinary: false,
+      },
+      {
+        filename: "corrupt.xml",
+        contentType: "application/xml",
+        sizeBytes: invalidUtf8Xml.byteLength,
+        isBinary: true,
+      },
+    ]);
+  });
+
+  it("parseVersionModulesContent decodes base64 ES/JSON/binary modules and enforces MAX_SCRIPT_CONTENT_BYTES", () => {
+    const jsBytes = new TextEncoder().encode(
+      "export default { fetch() { return new Response('v1'); } };",
+    );
+    const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+    const parsed = parseVersionModulesContent({
+      scriptName: "edge",
+      versionId: "ver-0001",
+      mainModule: "index.js",
+      modules: [
+        {
+          name: "index.js",
+          content_type: "application/javascript+module",
+          content_base64: uint8ArrayToBase64(jsBytes),
+        },
+        {
+          name: "helper.wasm",
+          content_type: "application/wasm",
+          content_base64: uint8ArrayToBase64(wasmBytes),
+        },
+      ],
+    });
+    expect(parsed.versionId).toBe("ver-0001");
+    expect(parsed.mainModule).toBe("index.js");
+    expect(parsed.format).toBe("multipart");
+    expect(parsed.totalBytes).toBe(jsBytes.byteLength + wasmBytes.byteLength);
+    expect(parsed.modules).toEqual([
+      {
+        filename: "index.js",
+        contentType: "application/javascript+module",
+        sizeBytes: jsBytes.byteLength,
+        content: "export default { fetch() { return new Response('v1'); } };",
+        isBinary: false,
+      },
+      {
+        filename: "helper.wasm",
+        contentType: "application/wasm",
+        sizeBytes: wasmBytes.byteLength,
+        isBinary: true,
+      },
+    ]);
+
+    const hugeBase64 = "A".repeat(Math.ceil(((MAX_SCRIPT_CONTENT_BYTES + 128) * 4) / 3));
+    expect(() =>
+      parseVersionModulesContent({
+        scriptName: "edge",
+        versionId: "ver-huge",
+        modules: [
+          {
+            name: "index.js",
+            content_type: "application/javascript+module",
+            content_base64: hugeBase64,
+          },
+        ],
+      }),
+    ).toThrow(/exceeded .* byte limit/);
+  });
   it("handles HTTP 200 explicit envelope failures, rate limits, and outcome-unknown 202/303/408 in classifier and runCloudflareMutation", async () => {
     const mkSecretErr = (status: number, code: number, message: string) =>
       new CloudflareUpstreamError(
@@ -322,7 +942,7 @@ describe("platform-api helpers", () => {
     }
   });
 
-  it("distinguishes pre-dispatch abort from post-dispatch abort in cfApiFetch and runCloudflareMutation", async () => {
+  it("distinguishes pre-dispatch abort from post-dispatch abort in cfApiFetch, cfApiFetchRawBytes, and runCloudflareMutation", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     const aborted = new AbortController();
@@ -330,6 +950,12 @@ describe("platform-api helpers", () => {
 
     await expect(
       cfApiFetch(async () => "tok", "POST", "/accounts/acct/workers/scripts/edge/versions", {
+        body: makeValidUploadBody(),
+        signal: aborted.signal,
+      }),
+    ).rejects.toBeInstanceOf(CloudflarePreDispatchAbortError);
+    await expect(
+      cfApiFetchRawBytes(async () => "tok", "GET", "/accounts/acct/workers/scripts/edge", {
         signal: aborted.signal,
       }),
     ).rejects.toBeInstanceOf(CloudflarePreDispatchAbortError);
@@ -371,7 +997,126 @@ describe("platform-api helpers", () => {
     ).rejects.toBeInstanceOf(ActionOutcomeUnknownError);
   });
 
-  it("rejects traversal, query, fragment, backslash, and control-char paths in cfApiFetch before calling fetch", async () => {
+  it("keeps filename-less binary multipart parts out of source text and preserves exact raw byte lengths", async () => {
+    const boundary = "----cfboundary1397";
+    const encoder = new TextEncoder();
+    // 5 raw bytes including invalid UTF-8 sequences (0xff, 0xfe) that FormData/UTF-8 decoding would corrupt to 7+ bytes
+    const rawWasmBytes = new Uint8Array([0x00, 0xff, 0xfe, 0x61, 0x73]);
+    const jsBytes = encoder.encode("export default { fetch() { return new Response('ok'); } };");
+    const chunks: Uint8Array[] = [
+      encoder.encode(
+        `--${boundary}\r\nContent-Disposition: form-data; name="index.js"\r\nContent-Type: application/javascript+module\r\n\r\n`,
+      ),
+      jsBytes,
+      encoder.encode(
+        `\r\n--${boundary}\r\nContent-Disposition: form-data; name="module.wasm"\r\nContent-Type: application/wasm\r\n\r\n`,
+      ),
+      rawWasmBytes,
+      encoder.encode(
+        `\r\n--${boundary}\r\nContent-Disposition: form-data; name="extra.wasm"\r\n\r\n`,
+      ),
+      rawWasmBytes,
+      encoder.encode(`\r\n--${boundary}--\r\n`),
+    ];
+    const payload = new Uint8Array(chunks.reduce((sum, c) => sum + c.byteLength, 0));
+    let offset = 0;
+    for (const c of chunks) {
+      payload.set(c, offset);
+      offset += c.byteLength;
+    }
+
+    const parsed = await parseWorkerScriptContent(
+      "wasm-worker",
+      `multipart/form-data; boundary=${boundary}`,
+      payload,
+    );
+    expect(parsed.format).toBe("multipart");
+    expect(parsed.totalBytes).toBe(jsBytes.byteLength + rawWasmBytes.byteLength * 2);
+    expect(parsed.modules).toEqual([
+      {
+        filename: "index.js",
+        contentType: "application/javascript+module",
+        sizeBytes: jsBytes.byteLength,
+        content: "export default { fetch() { return new Response('ok'); } };",
+        isBinary: false,
+      },
+      {
+        filename: "module.wasm",
+        contentType: "application/wasm",
+        sizeBytes: 5,
+        isBinary: true,
+      },
+      {
+        filename: "extra.wasm",
+        contentType: "application/wasm",
+        sizeBytes: 5,
+        isBinary: true,
+      },
+    ]);
+    expect("content" in parsed.modules[1]!).toBe(false);
+    expect("content" in parsed.modules[2]!).toBe(false);
+  });
+
+  it("denies Step 1 HTTP 403/401 code 10023 without forceRefresh, classifies 403/401 10023 without a slice, and keeps unmapped 401/10000 indeterminate", async () => {
+    const acct = "0123456789abcdef0123456789abcdef";
+    const workerId = "11111111-2222-3333-4444-555555555555";
+    const tokenCalls403: Array<{ forceRefresh?: boolean }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            errors: [{ code: 10023, message: "Forbidden" }],
+          }),
+          { status: 403, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+    const granted = await probeCloudflareSubresourceAccess(
+      async (opts) => {
+        tokenCalls403.push(opts ?? {});
+        return "tok";
+      },
+      `account/${acct}/worker/${workerId}`,
+      { getGrantGeneration: () => 1 },
+    );
+    expect(granted).toBe(false);
+    expect(tokenCalls403.every((c) => !c.forceRefresh)).toBe(true);
+
+    const noSlice403 = classifyCloudflareUpstreamError({
+      status: 403,
+      method: "GET",
+      path: `/accounts/${acct}/workers/workers/${workerId}`,
+      body: { success: false, errors: [{ code: 10023, message: "Forbidden" }] },
+    });
+    expect(noSlice403.kind).toBe("missing_permission");
+    expect(noSlice403.confidence).toBe("exact-code");
+    expect(noSlice403.matchedCode).toBe(10023);
+
+    const noSlice401Exact = classifyCloudflareUpstreamError({
+      status: 401,
+      method: "GET",
+      path: `/accounts/${acct}/workers/workers/${workerId}`,
+      body: { success: false, errors: [{ code: 10023, message: "Not authorized" }] },
+    });
+    expect(noSlice401Exact.kind).toBe("missing_permission");
+    expect(noSlice401Exact.confidence).toBe("exact-code");
+    expect(noSlice401Exact.observerIndeterminate).toBe(false);
+    expect(noSlice401Exact.matchedCode).toBe(10023);
+
+    const noSlice401Auth = classifyCloudflareUpstreamError({
+      status: 401,
+      method: "GET",
+      path: `/accounts/${acct}/workers/workers/${workerId}`,
+      body: { success: false, errors: [{ code: 10000, message: "Authentication error" }] },
+    });
+    expect(noSlice401Auth.kind).toBe("authentication_failed");
+    expect(noSlice401Auth.observerIndeterminate).toBe(true);
+    expect(noSlice401Auth.codes).toEqual([10000]);
+  });
+
+  it("rejects traversal, query, fragment, backslash, and control-char paths in cfApiFetch and cfApiFetchRawBytes before calling fetch", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     const badPaths = [
@@ -388,11 +1133,102 @@ describe("platform-api helpers", () => {
       "/accounts//abc",
     ];
     for (const badPath of badPaths) {
-      await expect(cfApiFetch(async () => "tok", "GET", badPath)).rejects.toThrow(
+      await expect(cfApiFetch(async () => "tok", "GET", badPath)).rejects.toThrow(/Cloudflare API path/);
+      await expect(cfApiFetchRawBytes(async () => "tok", "GET", badPath)).rejects.toThrow(
         /Cloudflare API path/,
       );
     }
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(PLATFORM_MAX_VERSION_MODULES_RESPONSE_BYTES).toBe(MAX_VERSION_MODULES_RESPONSE_BYTES);
+  });
+
+  it("pins the access token across probe steps and discards verdicts when the token rotates mid-probe", async () => {
+    const acct = TEST_ACCT;
+    const workerId = TEST_WORKER_ID;
+    const contentSub = `account/${acct}/worker-content/${workerId}`;
+
+    // 1. Normal background OAuth refresh narrows scopes while the probe is in flight (same grantGeneration).
+    // The pre-rotation verdict under `tok-old` must be discarded and re-checked under `tok-narrow`.
+    let activeToken = "tok-old";
+    const seenByToken: Array<{ auth: string; url: string }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        const auth = req.headers.get("authorization") ?? "";
+        seenByToken.push({ auth, url: req.url });
+        if (auth === "Bearer tok-old") {
+          if (req.url.endsWith(`/workers/workers/${workerId}`)) {
+            return cfOkJson({ id: workerId, name: "billing-worker" });
+          }
+          if (req.url.endsWith(`/workers/workers/${workerId}/versions/latest`)) {
+            // Simulate concurrent refresh rotating token while Step 2 is in flight.
+            activeToken = "tok-narrow";
+            return cfOkJson({ id: "ver-1" });
+          }
+        }
+        if (auth === "Bearer tok-narrow") {
+          return Response.json(
+            { success: false, errors: [{ code: 10000, message: "Forbidden" }] },
+            { status: 403 },
+          );
+        }
+        return new Response("Unexpected", { status: 500 });
+      }),
+    );
+
+    expect(
+      await probeCloudflareSubresourceAccess(async () => activeToken, contentSub, {
+        getGrantGeneration: () => 1,
+        getGrantedScopes: () => CONTENT_READ_SCOPES,
+      }),
+    ).toBe(false);
+    expect(seenByToken.some((e) => e.auth === "Bearer tok-narrow")).toBe(true);
+
+    // 2. Step 2 hits 401 -> forwards staleToken to getter and restarts whole probe from Step 1.
+    let token2 = "tok-v1";
+    const refreshCalls: Array<{ forceRefresh?: boolean; staleToken?: string }> = [];
+    const stepLog: Array<{ auth: string; step: string }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        const auth = req.headers.get("authorization") ?? "";
+        const isStep2 = req.url.endsWith(`/workers/workers/${workerId}/versions/latest`);
+        stepLog.push({ auth, step: isStep2 ? "step2" : "step1" });
+        if (!isStep2) {
+          return cfOkJson({ id: workerId, name: "billing-worker" });
+        }
+        if (auth === "Bearer tok-v1") {
+          return Response.json(
+            { success: false, errors: [{ code: 10000, message: "Authentication error" }] },
+            { status: 401 },
+          );
+        }
+        return cfOkJson({ id: "ver-1" });
+      }),
+    );
+
+    expect(
+      await probeCloudflareSubresourceAccess(
+        async (opts) => {
+          if (opts?.forceRefresh) {
+            refreshCalls.push(opts);
+            token2 = "tok-v2";
+          }
+          return token2;
+        },
+        contentSub,
+        { getGrantGeneration: () => 1, getGrantedScopes: () => CONTENT_READ_SCOPES },
+      ),
+    ).toBe(true);
+    expect(refreshCalls).toEqual([{ forceRefresh: true, staleToken: "tok-v1" }]);
+    expect(stepLog).toEqual([
+      { auth: "Bearer tok-v1", step: "step1" },
+      { auth: "Bearer tok-v1", step: "step2" },
+      { auth: "Bearer tok-v2", step: "step1" },
+      { auth: "Bearer tok-v2", step: "step2" },
+    ]);
   });
 
   it("does not force-refresh in cfApiFetch on rate-limit 971, routing failure 7000/7003, or non-JSON 401", async () => {
@@ -427,7 +1263,76 @@ describe("platform-api helpers", () => {
       ).rejects.toBeInstanceOf(CloudflareUpstreamError);
       expect(tokenCalls).toEqual([{ forceRefresh: false }]);
       expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      tokenCalls.length = 0;
+      fetchMock.mockClear();
+
+      await expect(
+        cfApiFetchRawBytes(
+          async (opts) => {
+            tokenCalls.push(opts);
+            return "tok";
+          },
+          "GET",
+          "/accounts/0123456789abcdef0123456789abcdef/workers/scripts/edge",
+        ),
+      ).rejects.toBeInstanceOf(CloudflareUpstreamError);
+      expect(tokenCalls).toEqual([{ forceRefresh: false }]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it("treats HTTP 404 routing failures 7000/7003 as indeterminate observer errors while denying 404/10007 (1397-P10-1)", async () => {
+    const acct = "0123456789abcdef0123456789abcdef";
+    const workerId = "11111111-2222-3333-4444-555555555555";
+    const contentSub = `account/${acct}/worker-content/${workerId}`;
+
+    for (const routingCode of [7000, 7003]) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = input instanceof Request ? input.url : String(input);
+          if (url.endsWith(`/workers/workers/${workerId}`)) {
+            return cfOkJson({ id: workerId, name: "billing-worker" });
+          }
+          if (url.endsWith(`/workers/workers/${workerId}/versions/latest`)) {
+            return Response.json(
+              { success: false, errors: [{ code: routingCode, message: "No route for the URI" }] },
+              { status: 404 },
+            );
+          }
+          return new Response("Unexpected", { status: 500 });
+        }),
+      );
+      await expect(
+        probeCloudflareSubresourceAccess("tok", contentSub, {
+          grantedScopes: CONTENT_READ_SCOPES,
+        }),
+      ).rejects.toThrow(/Indeterminate Cloudflare observer probe error/);
+    }
+
+    // Definitive 404/10007 version-not-found remains a denial (returns false)
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith(`/workers/workers/${workerId}`)) {
+          return cfOkJson({ id: workerId, name: "billing-worker" });
+        }
+        if (url.endsWith(`/workers/workers/${workerId}/versions/latest`)) {
+          return Response.json(
+            { success: false, errors: [{ code: 10007, message: "Script not found" }] },
+            { status: 404 },
+          );
+        }
+        return new Response("Unexpected", { status: 500 });
+      }),
+    );
+    expect(
+      await probeCloudflareSubresourceAccess("tok", contentSub, {
+        grantedScopes: CONTENT_READ_SCOPES,
+      }),
+    ).toBe(false);
   });
 
   it("passes HTTP status from CloudflareResponseBodyReadError into mutation outcome classification", async () => {
@@ -451,6 +1356,55 @@ describe("platform-api helpers", () => {
     await expect(throwReadErr(502)).rejects.toBeInstanceOf(ActionOutcomeUnknownError);
   });
 
+  it("treats Cloudflare cf-mitigated challenge responses as indeterminate in observer probes (1397-P21-2)", async () => {
+    const acct = "0123456789abcdef0123456789abcdef";
+    const workerId = "11111111-2222-4333-8444-555555555555";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith(`/workers/workers/${workerId}`)) {
+          return new Response("<html>challenge</html>", {
+            status: 403,
+            headers: { "content-type": "text/html", "cf-mitigated": "challenge" },
+          });
+        }
+        return Response.json({ success: true, result: {} });
+      }),
+    );
+
+    // Must throw indeterminate error (NOT return false as a definitive permission denial).
+    await expect(
+      probeCloudflareSubresourceAccess("tok", `account/${acct}/worker/${workerId}`, {
+        getGrantGeneration: () => 1,
+      }),
+    ).rejects.toThrow(/Indeterminate Cloudflare observer probe error/);
+
+    // Also test cf-mitigated: challenge on the second worker-content probe request.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith(`/workers/workers/${workerId}`)) {
+          return cfOkJson({ id: workerId, name: "edge" });
+        }
+        if (url.endsWith(`/workers/workers/${workerId}/versions/latest`)) {
+          return new Response("<html>challenge</html>", {
+            status: 403,
+            headers: { "content-type": "text/html", "cf-mitigated": "challenge" },
+          });
+        }
+        return cfOkJson({});
+      }),
+    );
+
+    await expect(
+      probeCloudflareSubresourceAccess("tok", `account/${acct}/worker-content/${workerId}`, {
+        getGrantGeneration: () => 1,
+        grantedScopes: CONTENT_READ_SCOPES,
+      }),
+    ).rejects.toThrow(/Indeterminate Cloudflare observer probe error/);
+  });
   it("preserves declared media types for Blob and URLSearchParams bodies while defaulting string bodies to application/json", async () => {
     const seenContentTypes: Array<string | null> = [];
     vi.stubGlobal(
@@ -468,8 +1422,8 @@ describe("platform-api helpers", () => {
     );
 
     const multipartBlob = new Blob(["--b\r\n--b--"], { type: "multipart/form-data; boundary=b" });
-    await cfApiFetch("tok", "POST", VERSIONS_PATH, { body: multipartBlob });
-    await cfApiFetch("tok", "POST", VERSIONS_PATH, { body: new URLSearchParams({ a: "1" }) });
+    await cfApiFetch("tok", "PUT", SECRETS_PATH, { body: multipartBlob });
+    await cfApiFetch("tok", "PUT", SECRETS_PATH, { body: new URLSearchParams({ a: "1" }) });
     await cfApiFetch("tok", "PUT", SECRETS_PATH, {
       body: JSON.stringify({ name: "K", text: "v", type: "secret_text" }),
     });
@@ -514,14 +1468,11 @@ describe("platform-api helpers", () => {
     expect(createErr).not.toBeInstanceOf(ActionOutcomeUnknownError);
     expect((createErr as CloudflareUpstreamError).interstitialChallenge).toBe(true);
 
-    const form = new FormData();
-    form.append(
-      "metadata",
-      new Blob([JSON.stringify({ main_module: "index.js" })], { type: "application/json" }),
-      "metadata.json",
-    );
     const uploadErr = await runCloudflareMutation(
-      () => cfApiFetch(async () => "tok", "POST", VERSIONS_PATH, { body: form }),
+      () =>
+        cfApiFetch(async () => "tok", "POST", VERSIONS_PATH, {
+          body: makeValidUploadBody(),
+        }),
       {
         outcomeSpec: UPLOAD_SPEC,
         forbiddenMessage: "Missing Workers Scripts Write permission",
@@ -596,7 +1547,9 @@ describe("platform-api helpers", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(
-      cfApiFetch("pinned-static-token", "POST", VERSIONS_PATH, { body: new FormData() }),
+      cfApiFetch("pinned-static-token", "POST", VERSIONS_PATH, {
+        body: makeValidUploadBody(),
+      }),
     ).rejects.toBeInstanceOf(CloudflareUpstreamError);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(seenAuth).toEqual(["Bearer pinned-static-token"]);
@@ -631,7 +1584,9 @@ describe("platform-api helpers", () => {
       expect(observedTimeouts.at(-1)).toBe(30_000);
 
       // Multipart version upload compiles with timeoutMs: 60000.
-      await cfApiFetch(async () => "tok", "POST", VERSIONS_PATH, { body: new FormData() });
+      await cfApiFetch(async () => "tok", "POST", VERSIONS_PATH, {
+        body: makeValidUploadBody(),
+      });
       expect(observedTimeouts.at(-1)).toBe(60_000);
 
       // Explicit init.timeoutMs takes precedence over policy.
@@ -779,10 +1734,121 @@ describe("platform-api helpers", () => {
     );
     await expect(
       runCloudflareMutation(
-        () => cfApiFetch("tok", "POST", VERSIONS_PATH, { body: new FormData() }),
+        () => cfApiFetch("tok", "POST", VERSIONS_PATH, { body: makeValidUploadBody() }),
         { outcomeSpec: DELETE_WORKER_SPEC },
       ),
     ).rejects.toBeInstanceOf(ActionOutcomeUnknownError);
+  });
+
+  it("preserves bare LF delimiter-like bytes inside CRLF-framed multipart binary modules", async () => {
+    const boundary = "cfboundary-lf";
+    const enc = new TextEncoder();
+    const binaryWithBareLfClose = new Uint8Array([
+      0x00, 0x61, 0x73, 0x6d,
+      ...enc.encode(`\n--${boundary}--\n`),
+      0x01, 0x02, 0x03,
+    ]);
+    const chunks = [
+      enc.encode(
+        `--${boundary}\r\nContent-Disposition: form-data; name="mod.wasm"\r\nContent-Type: application/wasm\r\n\r\n`,
+      ),
+      binaryWithBareLfClose,
+      enc.encode(`\r\n--${boundary}--\r\n`),
+    ];
+    const payload = concatBytes(chunks);
+    const parsed = await parseWorkerScriptContent("binary-worker", `multipart/form-data; boundary=${boundary}`, payload);
+    expect(parsed.format).toBe("multipart");
+    expect(parsed.modules).toEqual([{ filename: "mod.wasm", contentType: "application/wasm", sizeBytes: binaryWithBareLfClose.byteLength, isBinary: true }]);
+  });
+
+  it("uses part filename extension as fallback type hint when part name is extensionless and Content-Type is omitted", async () => {
+    const boundary = "cfboundary-hint";
+    const enc = new TextEncoder();
+    const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+    const payload = concatBytes([
+      enc.encode(`--${boundary}\r\nContent-Disposition: form-data; name="helper"; filename="helper.wasm"\r\n\r\n`),
+      wasmBytes,
+      enc.encode(`\r\n--${boundary}--\r\n`),
+    ]);
+    const parsed = await parseWorkerScriptContent("hint-worker", `multipart/form-data; boundary=${boundary}`, payload);
+    expect(parsed.modules).toEqual([{ filename: "helper", contentType: "application/wasm", sizeBytes: wasmBytes.byteLength, isBinary: true }]);
+  });
+
+  it("parses MIME boundary with quote awareness and enforces RFC 2046 boundary length and syntax", async () => {
+    const enc = new TextEncoder();
+    const makeBody = (b: string) => enc.encode(`--${b}\r\nContent-Disposition: form-data; name="index.js"\r\nContent-Type: application/javascript+module\r\n\r\nexport default {};\r\n--${b}--\r\n`);
+    const realBoundary = "real bound 1";
+    const parsed = await parseWorkerScriptContent("quoted-worker", `multipart/form-data; note="boundary=fake"; boundary="${realBoundary}"`, makeBody(realBoundary));
+    expect(parsed.modules).toHaveLength(1);
+    expect(parsed.modules[0]?.filename).toBe("index.js");
+
+    const tooLong = "a".repeat(71);
+    for (const [ct, b] of [
+      [`multipart/form-data; boundary=${tooLong}`, tooLong], // 71-char exceeds RFC 2046 max 70
+      ['multipart/form-data; boundary="abc "', "abc "], // trailing space per RFC 2046 s5.1.1
+      ["multipart/form-data; boundary=a; boundary=b", "a"], // duplicate boundary param
+    ] as const) {
+      await expect(parseWorkerScriptContent("bad-worker", ct, makeBody(b))).rejects.toBeInstanceOf(CloudflareUpstreamError);
+    }
+  });
+
+  it("requires Content-Disposition: form-data with non-empty name and rejects trailing garbage on closing boundary", async () => {
+    const enc = new TextEncoder();
+    const b = "cfbound";
+    for (const badBody of [
+      `--${b}\r\nContent-Disposition: attachment; name="index.js"\r\n\r\nexport default {};\r\n--${b}--\r\n`,
+      `--${b}\r\nContent-Disposition: form-data; filename="index.js"\r\n\r\nexport default {};\r\n--${b}--\r\n`,
+      `--${b}\r\nContent-Disposition: form-data; name="index.js"\r\n\r\nexport default {};\r\n--${b}-- unexpected suffix\r\n`,
+    ]) {
+      await expect(parseWorkerScriptContent("w", `multipart/form-data; boundary=${b}`, enc.encode(badBody))).rejects.toBeInstanceOf(CloudflareUpstreamError);
+    }
+
+    // Closing delimiter with trailing SP/HTAB before CRLF and folded part headers -> accepted
+    const validClosePayload = enc.encode(
+      `--${b}\r\nContent-Disposition: form-data;\r\n name="index.js";\r\n\tfilename="index.js"\r\nContent-Type: application/javascript+module;\r\n charset=utf-8\r\n\r\nexport default {};\r\n--${b}-- \t\r\n`,
+    );
+    const parsed = await parseWorkerScriptContent("w", `multipart/form-data; boundary=${b}`, validClosePayload);
+    expect(parsed.modules).toHaveLength(1);
+    expect(parsed.modules[0]?.filename).toBe("index.js");
+
+    // Quoted-pair unescaping + unterminated/trailing-garbage rejection in Content-Disposition
+    const escapedPayload = enc.encode(
+      `--${b}\r\nContent-Disposition: form-data; name="a\\"b.js"\r\nContent-Type: application/javascript+module\r\n\r\nexport default {};\r\n--${b}--\r\n`,
+    );
+    const escaped = await parseWorkerScriptContent("w", `multipart/form-data; boundary=${b}`, escapedPayload);
+    expect(escaped.modules[0]?.filename).toBe('a"b.js');
+    await expect(
+      parseWorkerScriptContent("w", `multipart/form-data; boundary=${b}`, enc.encode(`--${b}\r\nContent-Disposition: form-data; name="index.js\r\n\r\nexport default {};\r\n--${b}--\r\n`)),
+    ).rejects.toBeInstanceOf(CloudflareUpstreamError);
+    await expect(
+      parseWorkerScriptContent("w", `multipart/form-data; boundary=${b}`, enc.encode(`--${b}\r\nContent-Disposition: form-data; name="index.js"junk\r\n\r\nexport default {};\r\n--${b}--\r\n`)),
+    ).rejects.toBeInstanceOf(CloudflareUpstreamError);
+
+    // Untyped .bin multipart part stays binary, while explicit text/plain overrides .bin extension and single-file JS stays text
+    const binPart = enc.encode(`--${b}\r\nContent-Disposition: form-data; name="data.bin"\r\n\r\nhello-utf8\r\n--${b}--\r\n`);
+    const parsedBin = await parseWorkerScriptContent("w", `multipart/form-data; boundary=${b}`, binPart);
+    expect(parsedBin.modules[0]).toMatchObject({ filename: "data.bin", isBinary: true, contentType: "application/octet-stream" });
+    const textBinPart = enc.encode(`--${b}\r\nContent-Disposition: form-data; name="message.bin"\r\nContent-Type: text/plain\r\n\r\nhello-text\r\n--${b}--\r\n`);
+    const parsedTextBin = await parseWorkerScriptContent("w", `multipart/form-data; boundary=${b}`, textBinPart);
+    expect(parsedTextBin.modules[0]).toMatchObject({ filename: "message.bin", isBinary: false, contentType: "text/plain", content: "hello-text" });
+    const parsedVersionTextBin = parseVersionModulesContent({
+      scriptName: "w",
+      versionId: "v1",
+      modules: [{ name: "message.bin", content_type: "text/plain", content_base64: uint8ArrayToBase64(enc.encode("hello-text")) }],
+    });
+    expect(parsedVersionTextBin.modules[0]).toMatchObject({ filename: "message.bin", isBinary: false, contentType: "text/plain", content: "hello-text" });
+    const parsedJs = await parseWorkerScriptContent("w", "application/javascript", enc.encode("export default 1;"));
+    expect(parsedJs.modules[0]).toMatchObject({ filename: "w.js", isBinary: false, content: "export default 1;" });
+
+    // HTTP 206 Partial Content must fail closed instead of being parsed as a complete Worker script
+    await expect(
+      parseWorkerScriptContent("w", "application/javascript", enc.encode("export default 1;"), 206),
+    ).rejects.toBeInstanceOf(CloudflareUpstreamError);
+
+    // parseVersionModulesContent rejects non-array modules and malformed module entries
+    expect(() => parseVersionModulesContent({ scriptName: "w", versionId: "v1", modules: {} as unknown as [] })).toThrow(/malformed/);
+    expect(() => parseVersionModulesContent({ scriptName: "w", versionId: "v1", modules: [{ name: "index.js", content_base64: 12345 } as unknown as { name: string; content_base64: string }] })).toThrow(/malformed/);
+    expect(() => parseVersionModulesContent({ scriptName: "w", versionId: "v1", modules: [{ name: "index.js" } as unknown as { name: string; content_base64: string }] })).toThrow(/malformed/);
   });
 
   it("sanitizes post-dispatch fetch transport rejections and custom abort reasons in cfApiFetch", async () => {
@@ -820,7 +1886,7 @@ describe("platform-api helpers", () => {
       }),
     );
     const writeErr = await cfApiFetch("secret-tok-777", "POST", VERSIONS_PATH, {
-      body: new FormData(),
+      body: makeValidUploadBody(),
     }).catch((e: unknown) => e);
     expect(writeErr).toBeInstanceOf(CloudflareTransportError);
     expect((writeErr as CloudflareTransportError).failureKind).toBe("timeout");
@@ -829,9 +1895,177 @@ describe("platform-api helpers", () => {
     expect((writeErr as Error).message).not.toContain("secret-tok-777");
     await expect(
       runCloudflareMutation(
-        () => cfApiFetch("secret-tok-777", "POST", VERSIONS_PATH, { body: new FormData() }),
+        () =>
+          cfApiFetch("secret-tok-777", "POST", VERSIONS_PATH, {
+            body: makeValidUploadBody(),
+          }),
         { outcomeSpec: UPLOAD_SPEC },
       ),
     ).rejects.toBeInstanceOf(ActionOutcomeUnknownError);
+  });
+
+  it("enforces compiled upload blobTransport policy on POST /versions via buildWorkerVersionUploadBody", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    // Rejects raw JSON string, raw FormData, raw Blob, URLSearchParams, omitted body, and Content-Type overrides pre-dispatch.
+    for (const invalidInit of [
+      {},
+      { body: JSON.stringify({ main_module: "index.js" }) },
+      { body: new FormData() },
+      { body: new Blob(["--b\r\n--b--"], { type: "multipart/form-data; boundary=b" }) },
+      { body: new URLSearchParams({ a: "1" }) },
+      { body: () => new FormData() },
+      {
+        body: makeValidUploadBody(),
+        headers: { "Content-Type": "application/json" },
+      },
+    ]) {
+      await expect(
+        cfApiFetch(
+          "tok",
+          "POST",
+          VERSIONS_PATH,
+          invalidInit as unknown as Parameters<typeof cfApiFetch>[3],
+        ),
+      ).rejects.toBeInstanceOf(ActionApplyError);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Validated upload handles cannot be misused on non-upload routes.
+    await expect(
+      cfApiFetch("tok", "PUT", SECRETS_PATH, { body: makeValidUploadBody() }),
+    ).rejects.toBeInstanceOf(ActionApplyError);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Enforces media type, reserved part name, safe filename, part count, and byte cap inside buildWorkerVersionUploadBody.
+    expect(() =>
+      buildWorkerVersionUploadBody({
+        mediaType: "application/json",
+        metadata: { main_module: "index.js" },
+        modules: [{ filename: "index.js", contentType: "application/javascript+module", bytes: "x" }],
+      }),
+    ).toThrow(/media type/i);
+    expect(() =>
+      buildWorkerVersionUploadBody({
+        metadata: { main_module: "index.js" },
+        modules: [{ filename: "metadata", contentType: "application/javascript+module", bytes: "x" }],
+      }),
+    ).toThrow(/reserved/i);
+    expect(() =>
+      buildWorkerVersionUploadBody({
+        metadata: { main_module: "index.js" },
+        modules: [{ filename: "../escape.js", contentType: "application/javascript+module", bytes: "x" }],
+      }),
+    ).toThrow(/invalid path segment/i);
+    expect(() =>
+      buildWorkerVersionUploadBody({
+        metadata: { main_module: "index.js" },
+        modules: [{ filename: "doc.pdf", contentType: "application/pdf", bytes: "x" }],
+      }),
+    ).toThrow(/Unsupported Cloudflare Worker module content type/i);
+    expect(() =>
+      buildWorkerVersionUploadBody({
+        metadata: { main_module: "index.js" },
+        modules: [],
+      }),
+    ).toThrow(/at least one module/i);
+
+    const uploadPolicy =
+      CF_OPERATIONS["POST /accounts/{account_id}/workers/scripts/{script_name}/versions"]!
+        .blobTransport!;
+    expect(() =>
+      buildWorkerVersionUploadBody({
+        metadata: { main_module: "index.js" },
+        modules: Array.from({ length: uploadPolicy.upload!.maxParts + 1 }, (_, i) => ({
+          filename: `mod-${i}.js`,
+          contentType: "application/javascript+module",
+          bytes: "x",
+        })),
+      }),
+    ).toThrow(/exceeds maximum module count/i);
+    expect(() =>
+      buildWorkerVersionUploadBody({
+        metadata: { main_module: "index.js" },
+        modules: [
+          {
+            filename: "huge.wasm",
+            contentType: "application/wasm",
+            bytes: new Uint8Array(uploadPolicy.maxBytes + 1),
+          },
+        ],
+      }),
+    ).toThrow(/exceeds maximum size/i);
+
+    // Validated factory builds FormData with metadata.json and module parts.
+    let seenMetaType: string | null = null;
+    let seenModuleType: string | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = input instanceof Request ? input : new Request(input, init);
+        const form = await req.formData();
+        const metaPart = form.get("metadata");
+        const modPart = form.get("index.js");
+        seenMetaType = metaPart instanceof Blob ? metaPart.type : null;
+        seenModuleType = modPart instanceof Blob ? modPart.type : null;
+        return cfOkJson({ id: "00000001-0001-4000-8000-000000000123" });
+      }),
+    );
+    const res = await cfApiFetch("tok", "POST", VERSIONS_PATH, {
+      body: () => makeValidUploadBody(),
+    });
+    expect(res).toEqual({ id: "00000001-0001-4000-8000-000000000123" });
+    expect(seenMetaType).toBe("application/json");
+    expect(seenModuleType).toBe("application/javascript+module");
+  });
+
+  it("requires a source-capable OAuth scope for worker-content probes and enforces scope narrowing on refresh", async () => {
+    expect(hasWorkerContentReadOAuthScope(undefined)).toBe(false);
+    expect(hasWorkerContentReadOAuthScope(["workers-scripts.metadata_read"])).toBe(false);
+    expect(hasWorkerContentReadOAuthScope(["workers-tail.read"])).toBe(false);
+    for (const scope of [
+      "workers-scripts.content_read",
+      "workers-scripts.read",
+      "workers-scripts.write",
+      "workers-scripts.edit",
+      "workers-scripts.admin",
+    ]) {
+      expect(hasWorkerContentReadOAuthScope([scope]), scope).toBe(true);
+    }
+
+    // Refreshable tokenGetter must supply getGrantedScopes for worker-content probes.
+    await expect(
+      probeCloudflareSubresourceAccess(async () => "tok", TEST_CONTENT_SUB, {
+        getGrantGeneration: () => 1,
+      }),
+    ).rejects.toThrow(/requires options\.getGrantedScopes/i);
+
+    // Mid-probe scope narrowing on token rotation must deny instead of returning a stale true.
+    let activeTok = "tok-content";
+    let activeScopes: readonly string[] = ["workers-scripts.content_read"];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}`)) {
+          return cfOkJson({ id: TEST_WORKER_ID, name: "edge" });
+        }
+        if (url.endsWith(`/workers/workers/${TEST_WORKER_ID}/versions/latest`)) {
+          // Simulate concurrent refresh that narrows scopes to metadata-only while Step 2 is in flight.
+          activeTok = "tok-meta-only";
+          activeScopes = ["workers-scripts.metadata_read"];
+          return cfOkJson({ id: "00000001-0001-4000-8000-000000000001" });
+        }
+        return new Response("Unexpected", { status: 500 });
+      }),
+    );
+
+    expect(
+      await probeCloudflareSubresourceAccess(async () => activeTok, TEST_CONTENT_SUB, {
+        getGrantGeneration: () => 1,
+        getGrantedScopes: () => activeScopes,
+      }),
+    ).toBe(false);
   });
 });

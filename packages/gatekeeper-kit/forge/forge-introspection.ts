@@ -45,6 +45,23 @@ export function collectRequestMediaTypes(method: Method): string[] {
   return method.body ? [...new Set(method.body.contents.map((c) => c.mediaType))].toSorted() : [];
 }
 
+function isSuccessResponseStatus(status: string): boolean {
+  if (status === "2XX" || status === "2xx") return true;
+  const code = Number(status);
+  return Number.isInteger(code) && code >= 200 && code <= 299;
+}
+
+export function collectResponseMediaTypes(method: Method): string[] {
+  const mediaTypes = new Set<string>();
+  for (const response of method.responses) {
+    if (!isSuccessResponseStatus(response.status)) continue;
+    for (const content of response.contents.values()) {
+      mediaTypes.add(content.mediaType);
+    }
+  }
+  return [...mediaTypes].toSorted();
+}
+
 export function extractApiTokenGroups(method: Method, rawOp?: Readonly<Record<string, unknown>>): string[] {
   const raw =
     rawOp !== undefined && Object.hasOwn(rawOp, "x-api-token-group")

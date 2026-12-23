@@ -7,11 +7,12 @@
 import type { Method } from "@cloudflare/forge";
 import {
   POLICY_TODO, escalatePolicyHints, policyHintsRequireManualApproval,
-  type ActionDeliveryMode, type CompiledActionPolicy, type GatekeeperExecutionOutcomeSpec,
-  type GatekeeperOperationExtension, type GatekeeperResponseShapeSpec,
-  type MetadataActionKind, type MetadataActionPolicyHints, type PayloadCodecKind, type SliceMetadataSpec,
+  type ActionDeliveryMode, type CompiledActionPolicy, type GatekeeperBlobTransportSpec,
+  type GatekeeperExecutionOutcomeSpec, type GatekeeperOperationExtension,
+  type GatekeeperResponseShapeSpec, type MetadataActionKind, type MetadataActionPolicyHints,
+  type PayloadCodecKind, type SliceMetadataSpec,
 } from "../src/policy.ts";
-import { isPlainRecord, lookupOpenApiOperation, type RawOpenApiDocument } from "./openapi-prep.ts";
+import { isPlainRecord, lookupOpenApiOperation, normalizeOpenApiMediaType, type RawOpenApiDocument } from "./openapi-prep.ts";
 
 const FAIL_CLOSED_POLICY_HINTS: MetadataActionPolicyHints = {
   effect: "destructive", reversibility: "irreversible", blastRadius: "account",
@@ -348,6 +349,145 @@ function isValidHttpStatus(status: number): boolean {
   return Number.isInteger(status) && status >= 100 && status <= 599;
 }
 
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+/**
+ * Validates multipart/raw-bytes `blobTransport` policy against OpenAPI request
+ * and 2xx response media types, semantic codecs, byte caps, and preview limits.
+ */
+export function validateBlobTransport(
+  opKey: string,
+  spec: GatekeeperBlobTransportSpec | undefined,
+  semantics: GatekeeperOperationExtension["semantics"],
+  requestMediaTypes: readonly string[],
+  responseMediaTypes: readonly string[],
+): void {
+  const normalizedRequestTypes = requestMediaTypes.map(normalizeOpenApiMediaType);
+  const normalizedResponseTypes = responseMediaTypes.map(normalizeOpenApiMediaType);
+  const responseCodecs = semantics.responseCodecs ?? [];
+  const requiresUploadBlob =
+    semantics.requestCodec !== undefined
+      ? semantics.requestCodec === "multipart" || semantics.requestCodec === "octet-stream"
+      : normalizedRequestTypes.includes("multipart/form-data") ||
+        normalizedRequestTypes.includes("application/octet-stream");
+  const requiresDownloadBlob =
+    normalizedResponseTypes.includes("multipart/form-data") ||
+    normalizedResponseTypes.includes("application/octet-stream") ||
+    responseCodecs.includes("multipart") ||
+    responseCodecs.includes("octet-stream");
+  if (requiresUploadBlob && requiresDownloadBlob) {
+    throw new Error(
+      `Operation "${opKey}" uses multipart/binary transport on both request and response, which cannot be validated by a single blobTransport direction.`,
+    );
+  }
+  const requiredDirection: "upload" | "download" | undefined = requiresUploadBlob
+    ? "upload"
+    : requiresDownloadBlob
+      ? "download"
+      : undefined;
+  if (requiredDirection && !spec) {
+    throw new Error(
+      `Operation "${opKey}" uses multipart/binary ${requiredDirection === "upload" ? "request" : "response"} transport and must declare blobTransport with direction="${requiredDirection}" in x-gatekeeper.`,
+    );
+  }
+  if (!spec) return;
+  if (!requiredDirection) {
+    throw new Error(
+      `Operation "${opKey}" declares blobTransport but neither its OpenAPI ${spec.direction === "upload" ? "request" : "response"} media types nor semantics use multipart/binary transport.`,
+    );
+  }
+  if (spec.direction !== requiredDirection) {
+    throw new Error(
+      `Operation "${opKey}" declares blobTransport.direction="${spec.direction}" but requires direction="${requiredDirection}" for its multipart/binary ${requiredDirection === "upload" ? "request" : "response"}.`,
+    );
+  }
+  if (spec.mediaTypes.length === 0 || spec.mediaTypes.some((m) => !m.trim())) {
+    throw new Error(`Operation "${opKey}" blobTransport.mediaTypes must contain non-empty strings.`);
+  }
+  const allowedMediaTypes = new Set(spec.mediaTypes.map(normalizeOpenApiMediaType));
+  const requiredMediaTypes = [
+    ...new Set(
+      spec.direction === "upload"
+        ? semantics.requestCodec === "multipart"
+          ? ["multipart/form-data"]
+          : semantics.requestCodec === "octet-stream"
+            ? ["application/octet-stream"]
+            : normalizedRequestTypes
+        : [
+            ...(responseCodecs.includes("multipart") ? ["multipart/form-data"] : []),
+            ...(responseCodecs.includes("octet-stream") ? ["application/octet-stream"] : []),
+            ...normalizedResponseTypes,
+          ],
+    ),
+  ];
+  for (const requiredMediaType of requiredMediaTypes) {
+    if (!allowedMediaTypes.has(requiredMediaType)) {
+      throw new Error(
+        `Operation "${opKey}" blobTransport.mediaTypes must include "${requiredMediaType}" for its ${spec.direction} transport.`,
+      );
+    }
+  }
+  if (!isPositiveInteger(spec.maxBytes)) {
+    throw new Error(`Operation "${opKey}" blobTransport.maxBytes must be a positive integer (got ${spec.maxBytes}).`);
+  }
+  if (!isPositiveInteger(spec.timeoutMs)) {
+    throw new Error(`Operation "${opKey}" blobTransport.timeoutMs must be a positive integer (got ${spec.timeoutMs}).`);
+  }
+  if (spec.direction === "upload") {
+    if (!spec.upload) {
+      throw new Error(`Operation "${opKey}" blobTransport.direction="upload" requires upload spec.`);
+    }
+    if (spec.download !== undefined) {
+      throw new Error(`Operation "${opKey}" blobTransport.direction="upload" must not declare download spec.`);
+    }
+    const u = spec.upload;
+    if (!u.metadataPartName.trim() || !u.metadataFilename.trim()) {
+      throw new Error(`Operation "${opKey}" blobTransport.upload must declare non-empty metadataPartName and metadataFilename.`);
+    }
+    if (!u.reservedPartNames.includes(u.metadataPartName)) {
+      throw new Error(`Operation "${opKey}" blobTransport.upload.reservedPartNames must include metadataPartName "${u.metadataPartName}".`);
+    }
+    if (!isPositiveInteger(u.maxParts)) {
+      throw new Error(`Operation "${opKey}" blobTransport.upload.maxParts must be a positive integer (got ${u.maxParts}).`);
+    }
+    if (!isPositiveInteger(u.maxStoredTotalBytes) || u.maxStoredTotalBytes < spec.maxBytes) {
+      throw new Error(
+        `Operation "${opKey}" blobTransport.upload.maxStoredTotalBytes must be a positive integer >= maxBytes (${spec.maxBytes}).`,
+      );
+    }
+    if (!isPositiveInteger(u.fileSweepGraceMs)) {
+      throw new Error(`Operation "${opKey}" blobTransport.upload.fileSweepGraceMs must be a positive integer.`);
+    }
+    if (
+      !isNonNegativeInteger(u.maxPartPreviewBytes) ||
+      !isNonNegativeInteger(u.maxTotalPreviewBytes) ||
+      u.maxPartPreviewBytes > u.maxTotalPreviewBytes
+    ) {
+      throw new Error(
+        `Operation "${opKey}" blobTransport.upload preview limits must be non-negative integers with maxPartPreviewBytes <= maxTotalPreviewBytes.`,
+      );
+    }
+    if (!isPositiveInteger(u.maxDescriptionBytes)) {
+      throw new Error(`Operation "${opKey}" blobTransport.upload.maxDescriptionBytes must be a positive integer.`);
+    }
+    return;
+  }
+  if (!spec.download) {
+    throw new Error(`Operation "${opKey}" blobTransport.direction="download" requires download spec.`);
+  }
+  if (spec.upload !== undefined) {
+    throw new Error(`Operation "${opKey}" blobTransport.direction="download" must not declare upload spec.`);
+  }
+  if (spec.download.binaryMediaTypes.length === 0 || spec.download.binaryMediaTypes.some((m) => !m.trim())) {
+    throw new Error(`Operation "${opKey}" blobTransport.download.binaryMediaTypes must contain non-empty strings.`);
+  }
+  if (spec.download.binaryExtensions.some((ext) => !ext.startsWith("."))) {
+    throw new Error(`Operation "${opKey}" blobTransport.download.binaryExtensions entries must start with "." (e.g. ".wasm").`);
+  }
+}
+
 /**
  * Validates fail-closed semantic invariants on a write/dynamic operation's
  * declarative `executionOutcome` policy.
@@ -468,12 +608,17 @@ export function validateExecutionOutcome(
 
 /** Validates semantic constraints on an operation's declarative `responseShape` spec. */
 export function validateOperationResponseShape(
-
   opKey: string,
   spec: GatekeeperResponseShapeSpec,
   responseCodecs?: readonly PayloadCodecKind[],
+  blobTransport?: GatekeeperBlobTransportSpec,
 ): void {
   const bodyKind = spec.bodyKind ?? "envelope";
+  if (blobTransport?.direction === "download" && bodyKind !== "raw") {
+    throw new Error(
+      `Operation "${opKey}" declares blobTransport.direction="download" and responseShape.bodyKind="${bodyKind}"; blob downloads must use responseShape.bodyKind="raw" or omit responseShape.`,
+    );
+  }
   if (bodyKind === "raw" && spec.allowEmptyBody === true) {
     throw new Error(
       `Operation "${opKey}" responseShape.allowEmptyBody cannot be combined with bodyKind="raw".`,

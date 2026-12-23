@@ -470,7 +470,7 @@ export function deriveOpenApiClientOperations(
     appendEntry(rawKey, "platformClientOperations", false);
   }
   for (const [rawKey, ext] of Object.entries(overlay.operations)) {
-    const includeInClient = ext.openapiClient ?? true;
+    const includeInClient = ext.openapiClient ?? ext.blobTransport === undefined;
     if (!includeInClient) continue;
     appendEntry(rawKey, "operations", ext.quirks?.allowHidden === true);
   }
