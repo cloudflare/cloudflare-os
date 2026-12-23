@@ -39,6 +39,7 @@ import {
 } from "./ai-gateway.js";
 import { completeText } from "./ai-invoke.js";
 import { bridgePdfAttachments } from "./chat-attachment-pdf.js";
+import { imageMimeTypeOf } from "./chat-attachment-validation.js";
 import {
   estimateSharedHeadTokens, hasGpt56PromptCaching, splitSystemPrompt,
 } from "./system-prompt-blocks.js";
@@ -1168,6 +1169,14 @@ function workersAiAccountUrl(config: AiModelConfig): string {
 /** Runs one resolved decision model; see getDecisionModel(). */
 type DecisionModel = (context: ClassifierContext) => Promise<ClassifierResult>;
 
+function extractPiInput(payload: unknown): Record<string, unknown> {
+  if (typeof payload === "object" && payload !== null && "input" in payload &&
+      typeof payload.input === "object" && payload.input !== null) {
+    return payload.input as Record<string, unknown>;
+  }
+  throw new Error("Unexpected pi classifier payload shape");
+}
+
 /**
  * Resolve a decision model config (see modelKind()) to a DecisionModel. It routes through the
  * platform's AI Gateway when one is configured, as getModel() routes language models, and
@@ -1179,36 +1188,42 @@ export function getDecisionModel(env: Cloudflare.Env, config: AiModelConfig,
   // pi's catalog entry supplies the API, cost and window; only the address varies by route.
   const catalog = (CLOUDFLARE_WORKERS_AI_CLASSIFIER_MODELS as
       Record<string, ClassifierModel<ClassifierApi>>)[config.model];
-  const modelAt = (baseUrl: string, options: ClassifierOptions): DecisionModel =>
-      context => workersAiClassify({ ...catalog, baseUrl }, context, options);
   const gwConfig = getAiGatewayConfig(env);
   if (!gwConfig) {
-    return modelAt(workersAiAccountUrl(config),
-        { apiKey: config.apiToken, headers: config.extraHeaders });
+    const model = { ...catalog, baseUrl: workersAiAccountUrl(config) };
+    const options: ClassifierOptions = { apiKey: config.apiToken, headers: config.extraHeaders };
+    return context => workersAiClassify(model, context, options);
   }
   const metadata = buildMetadata(initiator, metadataContext);
-  // pi's System One transport POSTs {model, input} as Workers AI's REST API takes them and reads
-  // back the REST envelope; both gateway routes take the bare input and return the bare result.
-  // pi requires a key, which goes unsent.
-  const piInput = async (init?: RequestInit) =>
-      (await new Response(init?.body).json<{ input: Record<string, unknown> }>()).input;
   const binding = gwConfig.binding;
   if (binding) {
     // The gateway's passthrough refuses /run even with the binding's identity, so binding
-    // requests take the binding's own run(), which reaches the same gateway.
-    return modelAt(catalog.baseUrl, {
-      apiKey: CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL,
-      fetch: async (_url, init) => Response.json({ success: true, result: await binding.run(
-          config.model, await piInput(init), { gateway: { id: gwConfig.gateway, metadata } }) }),
-    });
+    // requests take the binding's own run(), which reaches the same gateway. Capture the bare
+    // input per call in onPayload and return null so pi skips stringifying large base64 image
+    // payloads only for us to parse them back out.
+    return context => {
+      let bareInput: Record<string, unknown> | undefined;
+      return workersAiClassify(catalog, context, {
+        apiKey: CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL,
+        onPayload: payload => {
+          bareInput = extractPiInput(payload);
+          return null;
+        },
+        fetch: async () => Response.json({ success: true, result: await binding.run(
+            config.model, bareInput!, { gateway: { id: gwConfig.gateway, metadata } }) }),
+      });
+    };
   }
   // Over HTTPS the gateway supplies Workers AI's credential only to a request that names the model
   // in the path and carries no `Authorization`, which it would otherwise forward to Workers AI as
-  // the credential. A failure goes back to pi as is, for its retries and error message.
+  // the credential. Unwrap pi's {model, input} envelope in onPayload so pi serializes the bare
+  // input once and fetch forwards init.body without re-parsing it. A failure goes back to pi as
+  // is, for its retries and error message.
   const gatewayUrl =
       `https://gateway.ai.cloudflare.com/v1/${gwConfig.accountId}/${gwConfig.gateway}`;
-  return modelAt(catalog.baseUrl, {
+  const options: ClassifierOptions = {
     apiKey: CLOUDFLARE_GATEWAY_BINDING_AUTH_SENTINEL,
+    onPayload: extractPiInput,
     fetch: async (_url, init) => {
       const response = await fetch(`${gatewayUrl}/workers-ai/run/${config.model}`, {
         method: "POST",
@@ -1217,14 +1232,15 @@ export function getDecisionModel(env: Cloudflare.Env, config: AiModelConfig,
           "cf-aig-authorization": `Bearer ${gwConfig.apiToken}`,
           "cf-aig-metadata": JSON.stringify(metadata),
         },
-        body: JSON.stringify(await piInput(init)),
+        body: init?.body,
         signal: init?.signal,
       });
       return response.ok
           ? Response.json({ success: true, result: await response.json() })
           : response;
     },
-  });
+  };
+  return context => workersAiClassify(catalog, context, options);
 }
 
 // =======================================================================================
@@ -1367,7 +1383,11 @@ export class DecisionModelGatekeeper
       : Promise<DecisionModelBinding> {
     let { initiator, metadata } = this.ctx.props;
     let config = await bindingConfig(this.env, this.ctx.props);
-    return new DecisionModelBindingImpl(getDecisionModel(this.env, config, initiator, metadata));
+    let maxImages = (CLOUDFLARE_WORKERS_AI_CLASSIFIER_MODELS as
+        Record<string, ClassifierModel<ClassifierApi>>)[config.model]
+        ?.inputLimits?.images?.maxPerRequest;
+    return new DecisionModelBindingImpl(
+        getDecisionModel(this.env, config, initiator, metadata), maxImages);
   }
 
   applyAction(action: number): Promise<void> {
@@ -1391,14 +1411,69 @@ export class DecisionModelGatekeeper
   }
 }
 
+/**
+ * Per-call decoded image byte budget for DecisionModelBinding.decide(). Base64 encoding and JSON
+ * serialization multiply live bytes several times inside the shared 128 MiB Workers isolate (more
+ * if non-Latin1 text widens the serialized string to UTF-16), so Workshop enforces this
+ * conservative decoded ceiling before allocating base64 strings.
+ */
+export const MAX_DECISION_IMAGES_TOTAL_BYTES = 8 * 1024 * 1024;
+
+function buildDecisionContext(
+  request: DecisionRequest,
+  maxImages: number | undefined,
+): ClassifierContext {
+  const { state, questions, images } = request;
+  if (!images || images.length === 0) return { state, questions };
+  if (maxImages !== undefined && images.length > maxImages) {
+    throw new Error(
+        `Too many images: this model accepts at most ${maxImages}, got ${images.length}.`);
+  }
+  let totalBytes = 0;
+  const mimeTypes: string[] = [];
+  // Validate count, total decoded bytes, and magic-byte signatures before base64-encoding.
+  for (let i = 0; i < images.length; i++) {
+    const bytes = images[i];
+    if (bytes.byteLength === 0) {
+      throw new Error(`Image at index ${i} is empty.`);
+    }
+    totalBytes += bytes.byteLength;
+    if (totalBytes > MAX_DECISION_IMAGES_TOTAL_BYTES) {
+      throw new Error(
+          `Total image size exceeds the ${MAX_DECISION_IMAGES_TOTAL_BYTES / (1024 * 1024)} MiB limit.`);
+    }
+    const mimeType = imageMimeTypeOf(bytes);
+    if (!mimeType) {
+      throw new Error(`Image at index ${i} is not a supported PNG, JPEG, or WebP image.`);
+    }
+    mimeTypes.push(mimeType);
+  }
+  return {
+    state,
+    questions,
+    images: images.map((bytes, i) => ({
+      type: "image" as const,
+      // `toBase64()` encodes only the Uint8Array view (respecting byteOffset/byteLength).
+      data: bytes.toBase64(),
+      mimeType: mimeTypes[i],
+    })),
+  };
+}
+
 @validateRpc()
 class DecisionModelBindingImpl extends RpcTarget implements DecisionModelBinding {
-  constructor(private model: DecisionModel) {
+  constructor(private model: DecisionModel, private maxImages?: number) {
     super();
   }
 
   async decide(request: DecisionRequest): Promise<Record<string, DecisionAnswer>> {
-    let result = await this.model(request);
+    // Return without awaiting so the frame holding raw RPC Uint8Array bytes does not stay
+    // suspended while awaiting inference.
+    return this.#classify(buildDecisionContext(request, this.maxImages));
+  }
+
+  async #classify(context: ClassifierContext): Promise<Record<string, DecisionAnswer>> {
+    let result = await this.model(context);
     // pi reports a failure in the result; gadget code expects a rejection, as completeText()
     // gives the LLM binding.
     if (result.stopReason !== "stop") throw new Error(result.errorMessage);
