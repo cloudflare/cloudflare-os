@@ -753,6 +753,33 @@ describe("a workspace that is deleted", () => {
     expect(ws.impl.storage.ownerId.get()).toBe(userIdOf(BOB.id));
   }));
 
+  it("does not change hands while a gadget's removal waits on its hooks", () => withWorkspace(async ws => {
+    setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
+    ws.impl.storage.pendingTransfer.put({
+      requestId: crypto.randomUUID(), from: OWNER, to: BOB, keepPreviousOwner: false,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    // A gadget of the owner's with a hook, whose deletion at its gatekeeper is still out.
+    let gadget = { id: 5, type: "gadget", bindings: {} };
+    ws.impl.storage.gadgets.put(gadget);
+    ws.impl.storage.boundHooks.put({
+      id: 0, actionId: 0, gatekeeperId: 1, gadgetId: gadget.id, controller: {}, callback: {},
+      description: { title: "On push", description: "On push" }, enabled: true,
+    });
+    let deleted = Promise.withResolvers<void>();
+    vi.spyOn(ws.impl, "deleteHook").mockReturnValue(deleted.promise);
+    let removal = ws.impl.removeWorkpiece(gadget.id);
+
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(false);
+    expect(ws.impl.storage.ownerId.get()).toBe(OWNER_USER_ID);
+
+    // The removal done, the workspace is free to change hands.
+    deleted.resolve();
+    await removal;
+    expect(ws.impl.storage.gadgets.get(gadget.id)).toBeUndefined();
+    expect(await ws.impl.completeTransfer(BOB.id)).toBe(true);
+  }));
+
   it("stays its owner's, whose grants alone count, when the handoff cannot be stored",
       () => withWorkspace(async ws => {
     setEnv(ws, { ADMIN_WORKSPACE_WRITES: "on" });
