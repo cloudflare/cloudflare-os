@@ -15520,6 +15520,10 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       let gadgetUrlId = named && "gadget" in named ? named.gadget : undefined;
 
       let isOwner = (userId == this.impl.ownerId);
+      // How many times the workspace had changed hands as the caller was admitted: here for its
+      // owner, whom nothing else checks, and once they are authorized for anyone else. A handoff
+      // since then is refused below, and the session keeps the count (see refuseStaleSession()).
+      let admitted = this.impl.handoffs;
 
       // Cache the owner's profileId in memory when the owner opens.
       if (isOwner) {
@@ -15602,8 +15606,9 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
 
         // A workspace held for them became theirs as they were verified (see
         // OverseerImpl.completeTransfer()), which their account hears of from the workspace, not
-        // as a shared open.
+        // as a shared open. That handoff is the one this session is admitted under.
         isOwner = userId === this.impl.ownerId;
+        admitted = this.impl.handoffs;
 
         // Fire-and-forget a call to the collaborator's user DO so the gadget appears on
         // (or is refreshed on) their home page.
@@ -15708,6 +15713,10 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
         source: shareKey ? "share_key" : "direct",
       });
 
+      // The workspace changed hands while this waited, after the caller was admitted: who they
+      // are to it now was never checked, so they open it again once it has restarted.
+      this.impl.refuseStaleSession(admitted);
+
       if (access.role === "use" || gadgetUrlId !== undefined) {
         // A link naming no gadget here scopes the session to none (null), so it opens nothing.
         let onlyGadget = gadgetUrlId === undefined ? undefined
@@ -15716,11 +15725,11 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
         // hold. A link gives the owner one too, so they see the gadget as whoever they share it
         // with does.
         return new UseOverseerInterface(
-            this.impl, profileId, userId, isOwner, notifyClosed.dup(), access, onlyGadget);
+            this.impl, profileId, userId, isOwner, notifyClosed.dup(), access, admitted, onlyGadget);
       }
 
       return new OverseerClientInterface(
-          this.impl, profileId, userId, notifyClosed.dup(), ensureCapsules);
+          this.impl, profileId, userId, notifyClosed.dup(), ensureCapsules, admitted);
     });
   }
 
@@ -16803,9 +16812,11 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
               private notifyClosed: NativeRpcStub<() => void>,
               // Ambient capsule reconciliation started during open(); listSlashCommands() waits for
               // this so ambient providers are attached when possible.
-               private slashCommandsReady: Promise<void>) {
+               private slashCommandsReady: Promise<void>,
+              // How many times the workspace had changed hands as open() admitted the caller.
+              admitted: number) {
     super();
-    this.#admitted = impl.handoffs;
+    this.#admitted = admitted;
     this.#leaveSession = this.isOwner
         ? () => {} : this.impl.joinSession({kind: "build", profileId: this.clientProfileId});
     this.#leavePresence = joinSessionPresence(
@@ -18773,9 +18784,11 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
               private isOwner: boolean,
               private notifyClosed: NativeRpcStub<() => void>,
               access: CollaboratorAccess,
+              // How many times the workspace had changed hands as open() admitted the caller.
+              admitted: number,
               private onlyGadget?: WorkpieceId | null) {
     super();
-    this.#admitted = impl.handoffs;
+    this.#admitted = admitted;
     this.#holder = isOwner ? undefined : {kind: "use", profileId: this.clientProfileId};
     // A "use" collaborator's workspace shell can get any gadget their access includes; a link's
     // can open nothing before it gets its gadget (see OverseerImpl.joinSession()).
