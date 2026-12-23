@@ -3711,6 +3711,7 @@ class OverseerImpl implements AgentHooks {
     let facetName = this.gadgetFacetName(id);
     this.storage.gadgets.delete(id);  // notifies workpiece subscribers
     this.#runningChatIds.delete(id);
+    this.#gadgetRestarts.delete(id);
     this.ctx.facets.delete(facetName);
     this.deleteGadgetSnapshots(Array.from(this.storage.gadgetSnapshots.list())
         .flatMap(snapshot => snapshot.gadgetId === id ? [snapshot.facetName] : []));
