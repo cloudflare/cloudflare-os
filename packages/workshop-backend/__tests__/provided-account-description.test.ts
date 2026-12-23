@@ -230,3 +230,35 @@ it.each(["disconnect", "new description"])("preserves a concurrent %s during met
     expect(record?.description.displayName).toBe(change === "disconnect" ? undefined : "Newer connection");
   });
 });
+
+it("fences an older in-flight refreshAccountDescription after listProvidedAccounts commits providesUi", async () => {
+  const { user, userId, id } = await fixture();
+  const control = async (fn: (fake: {
+    enqueueDescription(description: AccountDescription, pause?: boolean): Promise<void>;
+    releasePausedDescriptions(): Promise<void>;
+  }) => Promise<void>) =>
+    runInDurableObject(user, instance =>
+      fn(instance["ctx"].exports.FakeGatekeeperAccount({ props: { name: userId } })));
+
+  // 1. Start an older refreshAccountDescription whose describe() omits providesUi and pauses.
+  await control(fake => fake.enqueueDescription({ displayName: "Older Refresh", uniqueName: userId, grantedResourceTypeIds: ["repository"] }, true));
+  const staleRefresh = user.refreshAccountDescription(id);
+  // 2. While the older refresh is paused, listProvidedAccounts(true) observes and commits newer providesUi.
+  await control(fake =>
+    fake.enqueueDescription({
+      displayName: userId,
+      uniqueName: userId,
+      providesUi: { title: "Newer App" },
+    }));
+  const listed = await user.listProvidedAccounts(true);
+  expect(listed).toMatchObject([{ accountId: id, description: { providesUi: { title: "Newer App" } } }]);
+  // 3. Release the older refresh; preserve newer providesUi while still committing non-UI refreshed fields.
+  await control(fake => fake.releasePausedDescriptions());
+  expect(await staleRefresh).toBe(true);
+  await runInDurableObject(user, instance => {
+    const record = (instance as unknown as { storage: UserStorage }).storage.connectedAccounts.get(id);
+    expect(record?.description.providesUi).toEqual({ title: "Newer App" });
+    expect(record?.description.displayName).toBe("Older Refresh");
+    expect(record?.description.grantedResourceTypeIds).toEqual(["repository"]);
+  });
+});

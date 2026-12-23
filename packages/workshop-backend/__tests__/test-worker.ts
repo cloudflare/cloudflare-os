@@ -91,6 +91,14 @@ export class FakeGatekeeperVerifier
 /** What each FakeGatekeeperAccount has been asked to do, by its `name` prop. */
 const accountCalls = new Map<string, string[]>();
 const pausedDescriptions = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+const pausedEnsureResources = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+const pausedCommitReconnects = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+const queuedDescriptions = new Map<string, Array<{
+  description?: AccountDescription;
+  error?: string;
+  gate?: ReturnType<typeof Promise.withResolvers<void>>;
+}>>();
+const pausedQueuedDescriptions = new Map<string, Array<ReturnType<typeof Promise.withResolvers<void>>>>();
 
 /** A ticket a FakeGatekeeperAccount redeems when its UI is next opened, by account name. */
 const stashedTickets = new Map<string, string>();
@@ -102,7 +110,7 @@ const stashedTickets = new Map<string, string>();
  */
 export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
   name: string; failRevoke?: boolean; failDescribe?: boolean; providesUi?: boolean;
-  description?: AccountDescription;
+  alreadyCoversResources?: boolean; description?: AccountDescription;
 }> {
   #record(call: string) {
     const calls = accountCalls.get(this.ctx.props.name) ?? [];
@@ -117,6 +125,17 @@ export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
 
   async describe(): Promise<AccountDescription> {
     this.#record("describe");
+    const queued = queuedDescriptions.get(this.ctx.props.name)?.shift();
+    if (queued) {
+      if (queued.gate) {
+        const gates = pausedQueuedDescriptions.get(this.ctx.props.name) ?? [];
+        gates.push(queued.gate);
+        pausedQueuedDescriptions.set(this.ctx.props.name, gates);
+        await queued.gate.promise;
+      }
+      if (queued.error !== undefined) throw new Error(queued.error);
+      return queued.description!;
+    }
     const paused = pausedDescriptions.get(this.ctx.props.name);
     if (paused) await paused.promise;
     if (this.ctx.props.failDescribe) throw new Error("private provider response body");
@@ -134,6 +153,8 @@ export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
 
   async commitReconnect(stageId: string): Promise<void> {
     this.#record(`commitReconnect(${stageId})`);
+    const paused = pausedCommitReconnects.get(this.ctx.props.name);
+    if (paused) await paused.promise;
   }
 
   async reconnect(): Promise<{ url: string }> {
@@ -147,7 +168,9 @@ export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
    */
   async ensureResources(resourceUrlPatterns: string[]): Promise<{ url?: string }> {
     this.#record(`ensureResources(${resourceUrlPatterns.join(",")})`);
-    if (resourceUrlPatterns.length === 0) return {};
+    const paused = pausedEnsureResources.get(this.ctx.props.name);
+    if (paused) await paused.promise;
+    if (this.ctx.props.alreadyCoversResources || resourceUrlPatterns.length === 0) return {};
     return { url: `https://gk.example/expand/${this.ctx.props.name}` };
   }
 
@@ -188,6 +211,45 @@ export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
     else {
       pausedDescriptions.get(this.ctx.props.name)?.resolve();
       pausedDescriptions.delete(this.ctx.props.name);
+    }
+  }
+
+  async pauseEnsureResources(paused: boolean): Promise<void> {
+    if (paused) pausedEnsureResources.set(this.ctx.props.name, Promise.withResolvers<void>());
+    else {
+      pausedEnsureResources.get(this.ctx.props.name)?.resolve();
+      pausedEnsureResources.delete(this.ctx.props.name);
+    }
+  }
+
+  async pauseCommitReconnect(paused: boolean): Promise<void> {
+    if (paused) pausedCommitReconnects.set(this.ctx.props.name, Promise.withResolvers<void>());
+    else {
+      pausedCommitReconnects.get(this.ctx.props.name)?.resolve();
+      pausedCommitReconnects.delete(this.ctx.props.name);
+    }
+  }
+
+  async enqueueDescription(description: AccountDescription, pause = false): Promise<void> {
+    const queue = queuedDescriptions.get(this.ctx.props.name) ?? [];
+    queue.push({ description, ...(pause ? { gate: Promise.withResolvers<void>() } : {}) });
+    queuedDescriptions.set(this.ctx.props.name, queue);
+  }
+
+  async enqueueDescriptionFailure(error = "transient describe failure", pause = false): Promise<void> {
+    const queue = queuedDescriptions.get(this.ctx.props.name) ?? [];
+    queue.push({ error, ...(pause ? { gate: Promise.withResolvers<void>() } : {}) });
+    queuedDescriptions.set(this.ctx.props.name, queue);
+  }
+
+  async releasePausedDescriptions(): Promise<void> {
+    for (const item of queuedDescriptions.get(this.ctx.props.name) ?? []) {
+      item.gate?.resolve();
+    }
+    const pendingGates = pausedQueuedDescriptions.get(this.ctx.props.name);
+    if (pendingGates) {
+      for (const gate of pendingGates) gate.resolve();
+      pausedQueuedDescriptions.delete(this.ctx.props.name);
     }
   }
 }

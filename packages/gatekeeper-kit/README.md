@@ -77,6 +77,7 @@ import {
 
 | Subpath | Purpose | Use it when |
 | --- | --- | --- |
+| `./confinement` | Defense-in-depth resource scoping helpers (`validateFilterBounds`, `buildScopedFilters`, `shouldUseConfinementFallback`, `applyPostResponseRowFilter`, `applyPostResponseAggregateFilter`, `assertConfinementModeAllowed`, `summarizeConfinementFilter`). | A gatekeeper accesses APIs whose upstream token scope is coarser than a bound resource. |
 | `./connect-nonce` | Nonce generation, expiry, and constant-time comparison. | A connect flow mints or checks its own nonce. The handshake and credential modules already use it. |
 | `./connect-handshake` | Two-stage `initiation` to `oauth` nonce storage, a check that does not claim (`peekOAuth`), and the once-only `complete()` marker. | A connect link or form redirects through an OAuth provider, or has no single-use nonce to keep `complete()` from running twice. |
 | `./credential-stage` | Durable reconnect escrow, exact commit, and exact-stage cleanup. | A reconnect must remain inert until Workshop commits the completed stage. |

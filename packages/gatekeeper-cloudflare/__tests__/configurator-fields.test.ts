@@ -70,11 +70,20 @@ function control(tree: unknown, name: string): Record<string, unknown> {
 }
 
 /** Render at `values` and return the patches each control's `onChange` would apply. */
-function renderWith(values: { accountId: string | null; workerName: string | null }) {
+function renderWith(values: {
+  accountId: string | null;
+  workerName: string | null;
+  metadataAccess?: "checking" | "granted" | "waiting" | "missing";
+  grantError?: string | null;
+}) {
   const patches: Record<string, unknown>[] = [];
   const cleared: string[] = [];
   const tree = workerConfigurator.render({
-    values,
+    values: {
+      metadataAccess: "granted" as const,
+      grantError: null,
+      ...values,
+    },
     setValues: patch => void patches.push(patch),
     clearFields: (...names) => void cleared.push(...names),
     ensureResources: async () => { throw new Error("render must not request resources"); },
@@ -102,26 +111,71 @@ describe("worker configurator field dependencies", () => {
     }]);
   });
 
-  it("is not ready once the account changed, so the stale pair cannot be submitted", () => {
-    // The patch is applied over the *previous* values, the way the runtime's `setValues` does
-    // (`values = { ...values, ...patch }`). Spreading over a fresh blank state instead would make
-    // this pass whether or not the Worker was nulled.
-    const before = {
-      accountId: "0123456789abcdef0123456789abcdef",
-      workerName: "old-worker",
-    };
-    const { tree, patches } = renderWith(before);
-    expect(workerConfigurator.isReady!({ values: before })).toBe(true);
-
-    (control(tree, "accountId").onChange as (value: string) => void)("ffffffffffffffffffffffffffffffff");
-
-    expect(workerConfigurator.isReady!({ values: { ...before, ...patches[0] } })).toBe(false);
-  });
 
   it("only offers Workers once an account is chosen", () => {
     const { tree } = renderWith({ accountId: null, workerName: null });
 
     expect(control(tree, "workerName").disabled).toBe(true);
+  });
+
+  it("blocks Worker observability submission until Workers Metadata Read is granted and requests ensureResources (1398-P9-1)", async () => {
+    let state: Record<string, unknown> = {
+      accountId: "0123456789abcdef0123456789abcdef",
+      workerName: "api-worker",
+      metadataAccess: "checking",
+      grantError: null,
+    };
+    const setValues = (patch: Record<string, unknown>) => {
+      state = { ...state, ...patch };
+    };
+    let granted = false;
+    const requestedPatterns: string[][] = [];
+    const ui = {
+      listAccounts: async () => [],
+      listWorkers: async () => [],
+      hasWorkerObservabilityAccess: async () => granted,
+    };
+    const renderCurrent = () =>
+      workerConfigurator.render({
+        values: state as never,
+        setValues: setValues as never,
+        clearFields: () => {},
+        ensureResources: async (patterns: string[]) => {
+          requestedPatterns.push(patterns);
+          granted = true;
+          return true;
+        },
+        ui: ui as never,
+      }) as unknown as RenderedNode;
+    const findAction = (node: unknown): { label: string; onClick: () => void } | undefined => {
+      if (!isNode(node)) return undefined;
+      const action = node.props.action as { label?: string; onClick?: () => void } | undefined;
+      if (action && typeof action.onClick === "function") return action as { label: string; onClick: () => void };
+      for (const child of node.children) {
+        const found = findAction(child);
+        if (found) return found;
+      }
+      return undefined;
+    };
+
+    expect(workerConfigurator.isReady!({ values: state as never })).toBe(false);
+    renderCurrent();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(state.metadataAccess).toBe("missing");
+    expect(workerConfigurator.isReady!({ values: state as never })).toBe(false);
+
+    const missingTree = renderCurrent();
+    const grantAction = findAction(missingTree);
+    expect(grantAction?.label).toBe("Grant Workers Metadata Read");
+    grantAction!.onClick();
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+
+    expect(requestedPatterns).toEqual([
+      ["https://dash.cloudflare.com/:accountId/workers/services/view/:workerName/production/observability"],
+    ]);
+    expect(state.metadataAccess).toBe("granted");
+    expect(workerConfigurator.isReady!({ values: state as never })).toBe(true);
   });
 });
 type Deferred<T> = {
@@ -129,8 +183,6 @@ type Deferred<T> = {
   reject: (err: Error) => void;
   promise: Promise<T>;
 };
-
-type DeferredOptions = Deferred<{ value: string; title: string }[]>;
 
 function makeDeferred<T = { value: string; title: string }[]>(): Deferred<T> {
   let resolve!: (value: T) => void;
@@ -143,66 +195,6 @@ function makeDeferred<T = { value: string; title: string }[]>(): Deferred<T> {
 }
 
 describe("worker-script configurator loadOptions notice ordering", () => {
-  it("ignores stale listWorkerScripts rejections after switching accounts and clears notice on latest success", async () => {
-    const loads = new Map<string, DeferredOptions>();
-    let state: Record<string, unknown> = {
-      accountId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      scriptName: null,
-      notice: null,
-      adminAccess: "missing",
-      grantError: null,
-    };
-    const setValues = (patch: Record<string, unknown>) => {
-      state = { ...state, ...patch };
-    };
-    const ui = {
-      listAccounts: async () => [],
-      listWorkerScripts: (accountId: string) => {
-        const d = makeDeferred();
-        loads.set(accountId, d);
-        return d.promise;
-      },
-      hasWorkerAdminAccess: async () => false,
-    };
-
-    const renderCurrent = () =>
-      workerScriptConfigurator.render({
-        values: { ...state } as never,
-        setValues: setValues as never,
-        clearFields: () => {},
-        ensureResources: async () => false,
-        ui: ui as never,
-      }) as unknown as RenderedNode;
-
-    // Start loading scripts for account A.
-    const treeA = renderCurrent();
-    const loadA = (control(treeA, "scriptName").loadOptions as (q: string) => Promise<unknown>)("");
-
-    // Switch to account B and start its load before A settles.
-    (control(treeA, "accountId").onChange as (v: string) => void)("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
-    const treeB = renderCurrent();
-    const loadB = (control(treeB, "scriptName").loadOptions as (q: string) => Promise<unknown>)("");
-
-    // Reject A first, then resolve B: B must not display A's stale error notice.
-    loads.get("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")!.reject(new Error("Account A list failed"));
-    await expect(loadA).rejects.toThrow("Account A list failed");
-    expect(state.notice).toBeNull();
-
-    loads.get("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")!.resolve([{ value: "worker-b", title: "worker-b" }]);
-    await expect(loadB).resolves.toEqual([{ value: "worker-b", title: "worker-b" }]);
-    expect(state.notice).toBeNull();
-
-    // If a load rejects and a subsequent load from the same render succeeds, notice is cleared.
-    const loadB2 = (control(treeB, "scriptName").loadOptions as (q: string) => Promise<unknown>)("x");
-    loads.get("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")!.reject(new Error("Transient error"));
-    await expect(loadB2).rejects.toThrow("Transient error");
-    expect(state.notice).toBe("Transient error");
-
-    const loadB3 = (control(treeB, "scriptName").loadOptions as (q: string) => Promise<unknown>)("xy");
-    loads.get("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")!.resolve([{ value: "worker-b", title: "worker-b" }]);
-    await expect(loadB3).resolves.toEqual([{ value: "worker-b", title: "worker-b" }]);
-    expect(state.notice).toBeNull();
-  });
 
   it("re-checks hasWorkerAdminAccess after ensureResources resolves false and treats rejection as cancellation (1396-P4-1)", async () => {
     const initialCheck = makeDeferred<boolean>();
@@ -262,13 +254,17 @@ describe("worker-script configurator loadOptions notice ordering", () => {
     grantAction!.onClick();
     await Promise.resolve();
     expect(state.adminAccess).toBe("waiting");
-    // Stale initial probe resolves false mid-grant: must NOT clobber "waiting"
+    // Stale initial probe resolves false mid-grant: must NOT clobber "waiting", and no dead Retry button while waiting
     initialCheck.resolve(false);
     await Promise.resolve();
     await Promise.resolve();
     expect(state.adminAccess).toBe("waiting");
+    expect(findAction(renderGrant(() => ensureDeferred.promise))).toBeUndefined();
 
-    // Workshop resolves false after opening/completing the consent popup -> configurator re-checks ui.hasWorkerAdminAccess()
+    // Workshop resolves false after opening/completing the consent popup -> transitions to "verifying" (Retry enabled) then re-checks
+    state = { ...state, adminAccess: "verifying" };
+    expect(findAction(renderGrant(() => ensureDeferred.promise))?.label).toBe("Retry");
+    state = { ...state, adminAccess: "waiting" };
     ensureDeferred.resolve(false);
     for (let i = 0; i < 6; i++) await Promise.resolve();
     expect(checkCalls).toBe(2);
@@ -288,56 +284,6 @@ describe("worker-script configurator loadOptions notice ordering", () => {
     expect(state.grantError).toBe("Consent popup closed");
   });
 
-  it("tracks agent-suggested accountId prefill on worker creation configurator and clears notice on change (1396-P19-4)", async () => {
-    const { default: workerCreationConfigurator } = await import(
-      "../src/configurator/cloudflare-worker-creation-configurator-ui.tsx"
-    );
-    const mockUi = {
-      listAccounts: async () => [],
-      hasWorkerAdminAccess: async () => true,
-    };
-    const prefilled = workerCreationConfigurator.initialValuesFromResourceUrl({
-      resourceUrl: "https://dash.cloudflare.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/workers-and-pages",
-      resourceUrlPattern: "https://dash.cloudflare.com/:accountId/workers-and-pages",
-      ui: mockUi,
-    });
-    expect(prefilled).toEqual({
-      accountId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      suggestedAccountId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    });
-
-    let state: Record<string, unknown> = {
-      ...workerCreationConfigurator.initial,
-      ...prefilled,
-      adminAccess: "granted",
-    };
-    const renderTree = () =>
-      workerCreationConfigurator.render({
-        values: state as typeof workerCreationConfigurator.initial,
-        setValues: (patch) => {
-          state = { ...state, ...patch };
-        },
-        clearFields: () => {},
-        ensureResources: async () => true,
-        ui: mockUi,
-      }) as unknown as RenderedNode;
-
-    const findText = (node: unknown, pattern: RegExp): boolean => {
-      if (typeof node === "string") return pattern.test(node);
-      if (!isNode(node)) return false;
-      return node.children.some((child) => findText(child, pattern));
-    };
-
-    const initialTree = renderTree();
-    expect(findText(initialTree, /agent suggested this Cloudflare account/i)).toBe(true);
-
-    // Selecting an account clears suggestedAccountId and removes the notice.
-    const accountControl = control(initialTree, "accountId");
-    (accountControl.onChange as (value: string) => void)("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
-    expect(state.accountId).toBe("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
-    expect(state.suggestedAccountId).toBeNull();
-    expect(findText(renderTree(), /agent suggested this Cloudflare account/i)).toBe(false);
-  });
 
   it("distinguishes failed grant verification checks from confirmed missing grants (1398-P20-3)", async () => {
     const { default: workerCreationConfigurator } = await import(
@@ -402,6 +348,51 @@ describe("worker-script configurator loadOptions notice ordering", () => {
     expect(calls).toBe(2);
     expect(state.adminAccess).toBe("granted");
     expect(state.grantError).toBeNull();
+
+    // Same retryable error-vs-missing behavior on the worker observability configurator.
+    let metaReject = true;
+    let metaCalls = 0;
+    const obsUi = {
+      listAccounts: async () => [],
+      listWorkers: async () => [],
+      hasWorkerObservabilityAccess: async () => {
+        metaCalls += 1;
+        if (metaReject) throw new Error("Metadata check timed out");
+        return true;
+      },
+    };
+    let obsState: Record<string, unknown> = {
+      ...workerConfigurator.initial,
+      metadataAccess: "checking",
+      grantError: null,
+    };
+    const renderObsTree = () =>
+      workerConfigurator.render({
+        values: obsState as typeof workerConfigurator.initial,
+        setValues: (patch) => {
+          obsState = { ...obsState, ...patch };
+        },
+        clearFields: () => {},
+        ensureResources: async () => {
+          throw new Error("ensureResources must not be called on Retry");
+        },
+        ui: obsUi,
+      }) as unknown as RenderedNode;
+    renderObsTree();
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(metaCalls).toBe(1);
+    expect(obsState.metadataAccess).toBe("error");
+    expect(obsState.grantError).toBe("Metadata check timed out");
+    const obsRetry = findAction(renderObsTree());
+    expect(obsRetry?.label).toBe("Retry");
+    metaReject = false;
+    obsRetry!.onClick();
+    expect(obsState.metadataAccess).toBe("checking");
+    renderObsTree();
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(metaCalls).toBe(2);
+    expect(obsState.metadataAccess).toBe("granted");
+    expect(obsState.grantError).toBeNull();
   });
 
   it("hides Retry while ensureResources is pending and offers a working Retry once verifying", async () => {

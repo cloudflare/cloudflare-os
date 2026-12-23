@@ -296,4 +296,652 @@ describe("LoginConnectCallbackImpl", () => {
       expect([...user.storage.pendingHandoffs.list()]).toEqual([]);
     });
   });
+
+  it("does not resurrect a disconnected account when credentialsRestored races with disconnectAccount", async () => {
+    const pending = fresh();
+    const userStub = env.TEST_USER.getByName("login-callback-disconnect-race");
+    await pending.link(userStub.id.toString(), 0);
+    const pendingId = pending.id.toString();
+    await runInDurableObject(userStub, async (instance: UserDurableObject) => {
+      const user = instance as UserInternals;
+      const fakeAccount = user.ctx.exports.FakeGatekeeperAccount({ props: { name: "cf-race" } });
+      user.storage.nextAccountId.put(1);
+      user.storage.connectedAccounts.put({
+        id: 0, account: fakeAccount,
+        vendorId: "cloudflare", description: { displayName: "cf-race" },
+      });
+        await fakeAccount.pauseDescriptions(true);
+        const callback = callbackFor(user, pendingId);
+        const restoreResult = callback.credentialsRestored().then(
+          () => null,
+          (err: unknown) => err,
+        );
+        try {
+          // Wait until markCredentialsRestored has entered account.describe() before disconnecting.
+          while (!(await fakeAccount.calls()).includes("describe")) {
+            await new Promise((resolve) => setTimeout(resolve, 1));
+          }
+          await instance.disconnectAccount(0);
+          expect(user.storage.connectedAccounts.get(0)).toBeUndefined();
+        } finally {
+          await fakeAccount.pauseDescriptions(false);
+        }
+        const restoreErr = await restoreResult;
+        expect(restoreErr).toBeInstanceOf(Error);
+        expect((restoreErr as Error).message).toMatch(/description was not updated/);
+        expect(user.storage.connectedAccounts.get(0)).toBeUndefined();
+    });
+  });
+
+  it("rejects credentialsRestored when describe() fails so gatekeepers retry description sync", async () => {
+    const pending = fresh();
+    const userStub = env.TEST_USER.getByName("login-callback-describe-fail");
+    await pending.link(userStub.id.toString(), 0);
+    const pendingId = pending.id.toString();
+    await runInDurableObject(userStub, async (instance: UserDurableObject) => {
+      const user = instance as UserInternals;
+      const fakeAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: { name: "cf-describe-fail", failDescribe: true },
+      });
+      user.storage.nextAccountId.put(1);
+      user.storage.connectedAccounts.put({
+        id: 0, account: fakeAccount,
+        vendorId: "cloudflare", description: { displayName: "cf-stale" },
+        credentialsExpired: true,
+      });
+
+      const callback = callbackFor(user, pendingId);
+      let caught: unknown;
+      try {
+        await callback.credentialsRestored();
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toMatch(/description was not updated/);
+      // Credentials are still marked live, while description remains stale until retry succeeds.
+      expect(user.storage.connectedAccounts.get(0)?.credentialsExpired).toBe(false);
+      expect(user.storage.connectedAccounts.get(0)?.description).toEqual({ displayName: "cf-stale" });
+    });
+  });
+
+  it("does not overwrite a newer grant description when an older credentialsRestored describe() finishes late", async () => {
+    const pending = fresh();
+    const userStub = env.TEST_USER.getByName("login-callback-upgrade-race");
+    await pending.link(userStub.id.toString(), 0);
+    const pendingId = pending.id.toString();
+    await runInDurableObject(userStub, async (instance: UserDurableObject) => {
+      const user = instance as UserInternals;
+      const fakeAccount = user.ctx.exports.FakeGatekeeperAccount({ props: { name: "cf-upgrade-race" } });
+      user.storage.nextAccountId.put(1);
+      user.storage.connectedAccounts.put({
+        id: 0, account: fakeAccount,
+        vendorId: "cloudflare", description: { displayName: "cf-initial" },
+      });
+      await fakeAccount.enqueueDescription({
+        displayName: "cf-stale-pre-upgrade",
+        grantedResourcePatterns: ["https://dash.cloudflare.com/:accountId/billing"],
+      }, true);
+      await fakeAccount.enqueueDescription({
+        displayName: "cf-upgraded",
+        grantedResourcePatterns: [
+          "https://dash.cloudflare.com/:accountId/billing",
+          "https://dash.cloudflare.com/:accountId/workers/services/view/:scriptName",
+        ],
+      }, false);
+
+      const callback = callbackFor(user, pendingId);
+      const staleSyncResult = callback.credentialsRestored().then(
+        () => null,
+        (err: unknown) => err,
+      );
+      try {
+        while (!(await fakeAccount.calls()).includes("describe")) {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+        await callback.credentialsRestored();
+        expect(user.storage.connectedAccounts.get(0)?.description).toEqual({
+          displayName: "cf-upgraded",
+          grantedResourcePatterns: [
+            "https://dash.cloudflare.com/:accountId/billing",
+            "https://dash.cloudflare.com/:accountId/workers/services/view/:scriptName",
+          ],
+        });
+      } finally {
+        await fakeAccount.releasePausedDescriptions();
+      }
+      const staleSyncErr = await staleSyncResult;
+      expect(staleSyncErr).toBeInstanceOf(Error);
+      expect((staleSyncErr as Error).message).toMatch(/description was not updated/);
+      expect(user.storage.connectedAccounts.get(0)?.description).toEqual({
+        displayName: "cf-upgraded",
+        grantedResourcePatterns: [
+          "https://dash.cloudflare.com/:accountId/billing",
+          "https://dash.cloudflare.com/:accountId/workers/services/view/:scriptName",
+        ],
+      });
+    });
+  });
+
+  it("refreshDescription does not clear credentialsExpired when racing with expiry (1398-P14-1)", async () => {
+    const pending = fresh();
+    const userStub = env.TEST_USER.getByName("login-callback-refresh-expiry-race");
+    await pending.link(userStub.id.toString(), 0);
+    const pendingId = pending.id.toString();
+    await runInDurableObject(userStub, async (instance: UserDurableObject) => {
+      const user = instance as UserInternals;
+      const fakeAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: { name: "cf-refresh-expiry" },
+      });
+      user.storage.nextAccountId.put(1);
+      user.storage.connectedAccounts.put({
+        id: 0, account: fakeAccount,
+        vendorId: "cloudflare", description: { displayName: "cf-before" },
+        credentialsExpired: true,
+      });
+
+      // 1. Calling refreshDescription on an already-expired account updates description
+      //    while keeping credentialsExpired = true.
+      const callback = callbackFor(user, pendingId);
+      await callback.refreshDescription?.();
+      expect(user.storage.connectedAccounts.get(0)?.credentialsExpired).toBe(true);
+        expect(user.storage.connectedAccounts.get(0)?.description).toMatchObject({
+          displayName: "cf-refresh-expiry",
+        });
+
+      // 2. If credentials expire while refreshDescription's describe() is in flight, the stale
+      //    describe() result is fenced out and credentialsExpired remains true.
+      user.storage.connectedAccounts.put({
+        id: 0, account: fakeAccount,
+        vendorId: "cloudflare", description: { displayName: "cf-live-before-expiry" },
+        credentialsExpired: false,
+      });
+      await fakeAccount.enqueueDescription({ displayName: "cf-stale-pre-expiry" }, true);
+      const refreshResult = (callback.refreshDescription?.() ?? Promise.resolve()).then(
+        () => null,
+        (err: unknown) => err,
+      );
+      try {
+        while ((await fakeAccount.calls()).filter((c) => c === "describe").length < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+        await callback.credentialsExpired();
+        expect(user.storage.connectedAccounts.get(0)?.credentialsExpired).toBe(true);
+      } finally {
+        await fakeAccount.releasePausedDescriptions();
+      }
+      const refreshErr = await refreshResult;
+      expect(refreshErr).toBeInstanceOf(Error);
+      expect((refreshErr as Error).message).toMatch(/description was not updated/);
+      expect(user.storage.connectedAccounts.get(0)?.credentialsExpired).toBe(true);
+      expect(user.storage.connectedAccounts.get(0)?.description).toEqual({
+        displayName: "cf-live-before-expiry",
+      });
+    });
+  });
+
+  it("fences description refreshes and retries ensureAccountResources when sign-in replaces an account (#1398-P13-1)", async () => {
+    const userStub = env.TEST_USER.getByName("login-replace-ensure-race");
+    await runInDurableObject(userStub, async (instance: UserDurableObject) => {
+      const user = instance as UserInternals;
+      const oldDesc = {
+        displayName: "cf-old-workers",
+        uniqueName: "cf-user-replace",
+        grantedResourcePatterns: [
+          "https://dash.cloudflare.com/:accountId/workers/services/view/:scriptName",
+        ],
+      };
+      const replacementDesc = {
+        displayName: "cf-new-billing-only",
+        uniqueName: "cf-user-replace",
+        grantedResourcePatterns: ["https://dash.cloudflare.com/:accountId/billing"],
+      };
+      const oldAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: "cf-old-describe-race",
+          alreadyCoversResources: true,
+          description: oldDesc,
+        },
+      });
+      const replacementAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: "cf-new-describe-race",
+          alreadyCoversResources: false,
+          description: replacementDesc,
+        },
+      });
+      user.storage.nextAccountId.put(1);
+      user.storage.connectedAccounts.put({
+        id: 0,
+        account: oldAccount,
+        vendorId: "cloudflare",
+        description: {
+          displayName: "cf-old-workers",
+          uniqueName: "cf-user-replace",
+          grantedResourcePatterns: [],
+        },
+      });
+
+      // Case 1: Sign-in replaces the account while ensureAccountResources's stale describe() is in flight.
+      await oldAccount.pauseDescriptions(true);
+      const ensurePromise = user.ensureAccountResources(0, ["workers"]);
+      while (!(await oldAccount.calls()).includes("describe")) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      const replacedId = await user.linkConnectedAccountFromLogin(replacementAccount, "cloudflare");
+      expect(replacedId).toBe(0);
+      await oldAccount.pauseDescriptions(false);
+      const flow = await ensurePromise;
+      expect(flow?.url).toBe("https://gk.example/expand/cf-new-describe-race");
+      expect(user.storage.connectedAccounts.get(0)?.description).toEqual(replacementDesc);
+
+      // Case 2: Sign-in replaces the account while ensureResources() itself is in flight.
+      const oldAccount2 = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: "cf-old-ensure-race",
+          alreadyCoversResources: true,
+          description: oldDesc,
+        },
+      });
+      const replacementAccount2 = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: "cf-new-ensure-race",
+          alreadyCoversResources: false,
+          description: replacementDesc,
+        },
+      });
+      user.storage.connectedAccounts.put({
+        id: 0,
+        account: oldAccount2,
+        vendorId: "cloudflare",
+        description: oldDesc,
+      });
+      await oldAccount2.pauseEnsureResources(true);
+      const ensurePromise2 = user.ensureAccountResources(0, ["workers"]);
+      while (!(await oldAccount2.calls()).includes("ensureResources(workers)")) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      await user.linkConnectedAccountFromLogin(replacementAccount2, "cloudflare");
+      await oldAccount2.pauseEnsureResources(false);
+      const flow2 = await ensurePromise2;
+      expect(flow2?.url).toBe("https://gk.example/expand/cf-new-ensure-race");
+      expect(await oldAccount2.calls()).not.toContain("describe");
+      expect(user.storage.connectedAccounts.get(0)?.description).toEqual(replacementDesc);
+
+      // Case 3 (1398-P15-1): Sign-in replaces the account while the old account's describe() is in
+      // flight and then throws (e.g. because the old grant was revoked). ensureAccountResources must
+      // still detect the replacement and recheck the replacement grant instead of returning null.
+      const oldAccount3 = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: "cf-old-describe-fail-race",
+          alreadyCoversResources: true,
+          failDescribe: true,
+          description: oldDesc,
+        },
+      });
+      const replacementAccount3 = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: "cf-new-describe-fail-race",
+          alreadyCoversResources: false,
+          description: replacementDesc,
+        },
+      });
+      user.storage.connectedAccounts.put({
+        id: 0,
+        account: oldAccount3,
+        vendorId: "cloudflare",
+        description: oldDesc,
+      });
+      await oldAccount3.pauseDescriptions(true);
+      const ensurePromise3 = user.ensureAccountResources(0, ["workers"]);
+      while (!(await oldAccount3.calls()).includes("describe")) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      await user.linkConnectedAccountFromLogin(replacementAccount3, "cloudflare");
+      await oldAccount3.pauseDescriptions(false);
+      const flow3 = await ensurePromise3;
+      expect(flow3?.url).toBe("https://gk.example/expand/cf-new-describe-fail-race");
+      expect(user.storage.connectedAccounts.get(0)?.description).toEqual(replacementDesc);
+
+      // Case 4 (1398-P15-1): A concurrent refreshAccountDescription on the same account does not
+      // look like an account replacement; ensureAccountResources finishes without spurious retry
+      // while still fencing the stale describe() result so the newer description wins.
+      const fresherDesc = {
+        displayName: "cf-fresher-desc",
+        uniqueName: "cf-user-replace",
+        grantedResourcePatterns: [
+          "https://dash.cloudflare.com/:accountId/workers/services/view/:scriptName",
+        ],
+      };
+      const sameAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: "cf-same-account-concurrent-refresh",
+          alreadyCoversResources: true,
+          description: oldDesc,
+        },
+      });
+      await sameAccount.enqueueDescription(oldDesc, true);
+      await sameAccount.enqueueDescription(fresherDesc);
+      user.storage.connectedAccounts.put({
+        id: 0,
+        account: sameAccount,
+        vendorId: "cloudflare",
+        description: {
+          displayName: "cf-initial",
+          uniqueName: "cf-user-replace",
+          grantedResourcePatterns: [],
+        },
+      });
+      const ensurePromise4 = user.ensureAccountResources(0, ["workers"]);
+      while (!(await sameAccount.calls()).includes("describe")) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      expect(await user.refreshAccountDescription(0)).toBe(true);
+      await sameAccount.releasePausedDescriptions();
+      const flow4 = await ensurePromise4;
+      expect(flow4).toBeNull();
+      expect((await sameAccount.calls()).filter((c) => c === "ensureResources(workers)")).toHaveLength(1);
+      expect(user.storage.connectedAccounts.get(0)?.description).toEqual(fresherDesc);
+
+      // Case 5 (1398-P17-1): A newer overlapping same-grant refresh that fails must not discard
+      // an earlier in-flight reconnect/description refresh that succeeds.
+      const restoredDesc = {
+        displayName: "cf-restored-after-fail",
+        uniqueName: "cf-user-replace",
+        grantedResourcePatterns: ["https://dash.cloudflare.com/:accountId/workers/services/view/:scriptName"],
+      };
+      const overlapAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: { name: "cf-same-account-fail-overlap", alreadyCoversResources: true, description: oldDesc },
+      });
+      await overlapAccount.enqueueDescription(restoredDesc, true);
+      await overlapAccount.enqueueDescriptionFailure("transient provider 503", false);
+      user.storage.connectedAccounts.put({
+        id: 0,
+        account: overlapAccount,
+        vendorId: "cloudflare",
+        description: { id: "cf-initial", displayName: "cf-initial", uniqueName: "cf-user-replace", grantedResourcePatterns: [] },
+        credentialsExpired: true,
+      });
+
+      const restorePromise = user.markCredentialsRestored(0);
+      while (!(await overlapAccount.calls()).includes("describe")) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      // Second same-grant refresh starts while the first is in flight, and fails.
+      expect(await user.refreshAccountDescription(0)).toBe(false);
+      await overlapAccount.releasePausedDescriptions();
+      expect(await restorePromise).toBe(true);
+      expect(user.storage.connectedAccounts.get(0)?.description).toEqual(restoredDesc);
+
+      // Case 6 (1398-P17-1): markCredentialsExpired fences an in-flight describe() separately from
+      // committed same-grant refreshes so stale pre-expiry metadata cannot overwrite after expiry.
+      const preExpiryDesc = {
+        displayName: "cf-pre-expiry",
+        uniqueName: "cf-user-replace",
+        grantedResourcePatterns: ["https://dash.cloudflare.com/:accountId/workers/services/view/:scriptName"],
+      };
+      const expiryAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: { name: "cf-expiry-fence", alreadyCoversResources: true, description: preExpiryDesc },
+      });
+      await expiryAccount.enqueueDescription(preExpiryDesc, true);
+      const beforeExpiryDesc = {
+        displayName: "cf-before-expiry",
+        uniqueName: "cf-user-replace",
+        grantedResourcePatterns: [],
+      };
+      user.storage.connectedAccounts.put({
+        id: 0,
+        account: expiryAccount,
+        vendorId: "cloudflare",
+        description: beforeExpiryDesc,
+        credentialsExpired: false,
+      });
+
+      const refreshBeforeExpiry = user.refreshAccountDescription(0);
+      while (!(await expiryAccount.calls()).includes("describe")) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      await user.markCredentialsExpired(0);
+      await expiryAccount.releasePausedDescriptions();
+      expect(await refreshBeforeExpiry).toBe(false);
+      expect(user.storage.connectedAccounts.get(0)?.credentialsExpired).toBe(true);
+      expect(user.storage.connectedAccounts.get(0)?.description).toEqual(beforeExpiryDesc);
+
+      // Case 7 (1398-P18-2): refreshAccountDescription preserves previously stored displayName
+      // and uniqueName when a refreshed description omits identity fields (e.g. transient /user 503).
+      const partialDescAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: "cf-partial-desc",
+          alreadyCoversResources: true,
+          description: {
+            displayName: undefined,
+            uniqueName: undefined,
+            grantedResourceUrlPatterns: ["https://dash.cloudflare.com/:accountId/workers-and-pages/observability"],
+            grantedResourceTypeIds: ["account-observability"],
+          },
+        },
+      });
+      user.storage.connectedAccounts.put({
+        id: 0,
+        account: partialDescAccount,
+        vendorId: "cloudflare",
+        description: {
+          displayName: "Legacy User",
+          uniqueName: "legacy@example.com",
+          grantedResourceUrlPatterns: [
+            "https://dash.cloudflare.com/:accountId/workers-and-pages/observability",
+            "https://dash.cloudflare.com/:accountId/workers/services/view/:workerName/production/observability",
+          ],
+        },
+        credentialsExpired: false,
+      });
+      expect(await user.refreshAccountDescription(0)).toBe(true);
+      expect(user.storage.connectedAccounts.get(0)?.description).toEqual({
+        displayName: "Legacy User",
+        uniqueName: "legacy@example.com",
+        grantedResourceUrlPatterns: ["https://dash.cloudflare.com/:accountId/workers-and-pages/observability"],
+        grantedResourceTypeIds: ["account-observability"],
+      });
+
+      // Case 8 (1398-P19-1): markCredentialsRestored() commits a reconnect that may switch to a
+      // different account omitting uniqueName (e.g. Confluence with no email); must NOT carry
+      // over the previous account's email, even if the first post-reconnect describe() fails.
+      const reconnectedAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: "confluence-no-email",
+          alreadyCoversResources: true,
+          description: {
+            displayName: "New Confluence Site",
+            uniqueName: undefined,
+            grantedResourceUrlPatterns: ["https://new.atlassian.net/wiki"],
+            grantedResourceTypeIds: ["confluence"],
+          },
+        },
+      });
+      user.storage.connectedAccounts.put({
+        id: 1,
+        account: reconnectedAccount,
+        vendorId: "confluence",
+        description: {
+          displayName: "Old Confluence Site",
+          uniqueName: "old-user@example.com",
+          grantedResourceUrlPatterns: ["https://old.atlassian.net/wiki"],
+          grantedResourceTypeIds: ["confluence"],
+        },
+        credentialsExpired: true,
+      });
+      expect(await user.markCredentialsRestored(1)).toBe(true);
+      expect(user.storage.connectedAccounts.get(1)?.description).toEqual({
+        displayName: "New Confluence Site",
+        uniqueName: undefined,
+        grantedResourceUrlPatterns: ["https://new.atlassian.net/wiki"],
+        grantedResourceTypeIds: ["confluence"],
+      });
+
+      const retryNoEmailAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: "confluence-retry-no-email",
+          alreadyCoversResources: true,
+          description: {
+            displayName: "Recovered Site",
+            uniqueName: undefined,
+            grantedResourceUrlPatterns: ["https://recovered.atlassian.net/wiki"],
+            grantedResourceTypeIds: ["confluence"],
+          },
+        },
+      });
+      await retryNoEmailAccount.enqueueDescriptionFailure("transient upstream outage", false);
+      await retryNoEmailAccount.enqueueDescription(
+        {
+          displayName: "Recovered Site",
+          uniqueName: undefined,
+          grantedResourceUrlPatterns: ["https://recovered.atlassian.net/wiki"],
+          grantedResourceTypeIds: ["confluence"],
+        },
+        false,
+      );
+      user.storage.connectedAccounts.put({
+        id: 2,
+        account: retryNoEmailAccount,
+        vendorId: "confluence",
+        description: {
+          displayName: "Previous Site",
+          uniqueName: "previous-user@example.com",
+          grantedResourceUrlPatterns: ["https://previous.atlassian.net/wiki"],
+          grantedResourceTypeIds: ["confluence"],
+        },
+        credentialsExpired: true,
+      });
+      expect(await user.markCredentialsRestored(2)).toBe(false);
+      expect(user.storage.connectedAccounts.get(2)?.reconnectIdentityPending).toBe(true);
+      expect(await user.refreshAccountDescription(2)).toBe(true);
+      expect(user.storage.connectedAccounts.get(2)?.reconnectIdentityPending).toBeUndefined();
+      expect(user.storage.connectedAccounts.get(2)?.description).toEqual({
+        displayName: "Recovered Site",
+        uniqueName: undefined,
+        grantedResourceUrlPatterns: ["https://recovered.atlassian.net/wiki"],
+        grantedResourceTypeIds: ["confluence"],
+      });
+
+      // Case 9 (1398-P20-1): Persisted reconnectIdentityPending survives DO hibernation/restart
+      // (a stored record with reconnectIdentityPending: true and no in-memory state still clears
+      // stale identity fields when the subsequent refresh succeeds).
+      const postRestartNoEmailAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: "confluence-post-restart-no-email",
+          alreadyCoversResources: true,
+          description: {
+            displayName: "Post-Restart Site",
+            uniqueName: undefined,
+            grantedResourceUrlPatterns: ["https://post-restart.atlassian.net/wiki"],
+            grantedResourceTypeIds: ["confluence"],
+          },
+        },
+      });
+      user.storage.connectedAccounts.put({
+        id: 3,
+        account: postRestartNoEmailAccount,
+        vendorId: "confluence",
+        description: {
+          displayName: "Old Pre-Restart Site",
+          uniqueName: "old-pre-restart@example.com",
+          grantedResourceUrlPatterns: ["https://previous.atlassian.net/wiki"],
+          grantedResourceTypeIds: ["confluence"],
+        },
+        credentialsExpired: false,
+        reconnectIdentityPending: true,
+      });
+      expect(await user.refreshAccountDescription(3)).toBe(true);
+      expect(user.storage.connectedAccounts.get(3)?.reconnectIdentityPending).toBeUndefined();
+      expect(user.storage.connectedAccounts.get(3)?.description).toEqual({
+        displayName: "Post-Restart Site",
+        uniqueName: undefined,
+        grantedResourceUrlPatterns: ["https://post-restart.atlassian.net/wiki"],
+        grantedResourceTypeIds: ["confluence"],
+      });
+
+      // Case 10 (1398-P21-1): A failed storage.connectedAccounts.put() on a newer refresh must
+      // not advance #accountDescriptionRev and suppress an earlier in-flight refresh.
+      const earlierDesc = {
+        displayName: "Earlier Persisted Refresh",
+        uniqueName: "earlier@example.com",
+        grantedResourceUrlPatterns: ["https://dash.cloudflare.com/:accountId/workers/services/view/:scriptName"],
+        grantedResourceTypeIds: ["workers-observability"],
+      };
+      const failingWriteDesc = {
+        displayName: "Newer Failed Put Refresh",
+        uniqueName: "newer-failed@example.com",
+        grantedResourceUrlPatterns: ["https://dash.cloudflare.com/:accountId/billing"],
+        grantedResourceTypeIds: ["billing"],
+      };
+      const putFailAccount = user.ctx.exports.FakeGatekeeperAccount({
+        props: {
+          name: "cf-put-fail-race",
+          alreadyCoversResources: true,
+          description: earlierDesc,
+        },
+      });
+      await putFailAccount.enqueueDescription(earlierDesc, true);
+      await putFailAccount.enqueueDescription(failingWriteDesc, false);
+      user.storage.connectedAccounts.put({
+        id: 4,
+        account: putFailAccount,
+        vendorId: "cloudflare",
+        description: {
+          displayName: "Initial",
+          uniqueName: "initial@example.com",
+          grantedResourceUrlPatterns: [],
+          grantedResourceTypeIds: [],
+        },
+        credentialsExpired: false,
+      });
+      const earlierRefresh = user.refreshAccountDescription(4);
+      while (!(await putFailAccount.calls()).includes("describe")) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      const origPut = user.storage.connectedAccounts.put.bind(user.storage.connectedAccounts);
+      let failNextPut = true;
+      user.storage.connectedAccounts.put = ((record: Parameters<typeof origPut>[0]) => {
+        if (record.id === 4 && failNextPut) {
+          failNextPut = false;
+          throw new Error("Simulated storage write failure");
+        }
+        return origPut(record);
+      }) as typeof origPut;
+      try {
+        expect(await user.refreshAccountDescription(4)).toBe(false);
+        await putFailAccount.releasePausedDescriptions();
+        expect(await earlierRefresh).toBe(true);
+        expect(user.storage.connectedAccounts.get(4)?.description).toEqual(earlierDesc);
+      } finally {
+        user.storage.connectedAccounts.put = origPut;
+      }
+    });
+  });
+
+  it("connectFailed fails an unlinked PendingLogin promptly and ignores already-linked logins (1398-P18-3)", async () => {
+    const stub = fresh();
+    await stub.begin();
+    const callback = env.TEST_USER.getByName("connect-failed-user");
+    const reason = "Could not verify which Cloudflare user authorized this connection. Please try again.";
+    await runInDurableObject(callback, async (user) => {
+      const loginCb = user.ctx.exports.TestLoginCallback({
+        props: { pendingId: stub.id.toString(), vendorId: "cloudflare" },
+      });
+      await loginCb.connectFailed(reason);
+    });
+    expect(await receive(stub)).toBe(`error:${reason}`);
+
+    // Once linked, a stray connectFailed must not overwrite the pending login state.
+    const linkedStub = fresh();
+    await linkedStub.begin();
+    await linkedStub.link(callback.id.toString(), 0);
+    await runInDurableObject(callback, async (user) => {
+      const loginCb = user.ctx.exports.TestLoginCallback({
+        props: { pendingId: linkedStub.id.toString(), vendorId: "cloudflare" },
+      });
+      await loginCb.connectFailed("stale failure");
+    });
+    expect(await receive(linkedStub)).toBe("null");
+  });
 });

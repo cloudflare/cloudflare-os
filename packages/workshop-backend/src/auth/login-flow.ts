@@ -261,14 +261,35 @@ export class LoginConnectCallbackImpl
     return { user: this.ctx.exports.UserDurableObject.get(id), accountId: link.accountId };
   }
 
-  async credentialsExpired(): Promise<void> {
+  async credentialsExpired(stageId?: string): Promise<void> {
     const linked = await this.#linked();
-    if (linked) await linked.user.markCredentialsExpired(linked.accountId);
+    if (linked) await linked.user.markCredentialsExpired(linked.accountId, stageId);
   }
 
   async credentialsRestored(expiresAt?: Date): Promise<void> {
     const linked = await this.#linked();
-    if (linked) await linked.user.markCredentialsRestored(linked.accountId, expiresAt);
+    if (linked) {
+      const updated = await linked.user.markCredentialsRestored(linked.accountId, expiresAt);
+      if (!updated) {
+        throw new Error("Connected account description was not updated.");
+      }
+    }
+  }
+
+  async refreshDescription(): Promise<void> {
+    const linked = await this.#linked();
+    if (linked) {
+      const updated = await linked.user.refreshAccountDescription(linked.accountId);
+      if (!updated) {
+        throw new Error("Connected account description was not updated.");
+      }
+    }
+  }
+
+  async connectFailed(reason: string): Promise<void> {
+    if (await this.#linked()) return;
+    const message = reason.trim() || "Sign-in failed. Please try again.";
+    await this.#pending().fail(message);
   }
 
   async reconnectComplete(stageId: string, expiresAt?: Date): Promise<ConnectHandoff> {

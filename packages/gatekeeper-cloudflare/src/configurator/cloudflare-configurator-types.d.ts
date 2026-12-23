@@ -5,6 +5,7 @@ export type AccessGrantStatus = "checking" | "granted" | "waiting" | "verifying"
 export type CloudflareAccountConfiguratorValues = {
   accountId: string | null;
 };
+
 export type CloudflareWorkerCreationConfiguratorValues = {
   accountId: string | null;
   suggestedAccountId: string | null;
@@ -12,10 +13,11 @@ export type CloudflareWorkerCreationConfiguratorValues = {
   grantError: string | null;
 };
 
-
 export type CloudflareWorkerConfiguratorValues = {
   accountId: string | null;
   workerName: string | null;
+  metadataAccess?: AccessGrantStatus;
+  grantError?: string | null;
 };
 
 export type CloudflareWorkerScriptConfiguratorValues = {
@@ -36,6 +38,7 @@ export interface CloudflareWorkerCreationConfiguratorRpc extends CloudflareAccou
 
 export interface CloudflareWorkerConfiguratorRpc extends CloudflareAccountConfiguratorRpc {
   listWorkers(accountId: string, query: string): Promise<ConfiguratorUIOption[]>;
+  hasWorkerObservabilityAccess(): Promise<boolean>;
 }
 
  export interface CloudflarePlatformConfiguratorRpc extends CloudflareAccountConfiguratorRpc {

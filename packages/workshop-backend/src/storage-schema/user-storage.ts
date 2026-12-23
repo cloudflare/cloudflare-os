@@ -24,6 +24,15 @@ export type ConnectedAccountRecord = {
   // (no OAuth flow), rather than the user connecting it. Such accounts are protected from manual
   // disconnect, since deleting one permanently destroys the user's data in that gatekeeper.
   autoProvisioned?: boolean;
+  /**
+   * Set true on reconnect until a fresh describe() commits, so a hibernation/restart after a
+   * failed post-reconnect describe() still clears stale identity fields instead of carrying them over.
+   */
+  reconnectIdentityPending?: boolean;
+  /** Latest reconnect stageId known installed on the gatekeeper. */
+  committedStageId?: string;
+  /** Reconnect stageId whose grant already reported credentialsExpired. */
+  expiredStageId?: string;
 };
 
 /**

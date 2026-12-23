@@ -14,6 +14,7 @@
 import {
   defineGatekeeperPolicy,
   NON_IDEMPOTENT_WRITE_OUTCOME,
+  type GatekeeperConfinementSpec,
   type GatekeeperResponseShapeSpec,
   type ResourceUrlParamSpec,
 } from "@gadgets/gatekeeper-kit/policy";
@@ -43,6 +44,24 @@ const WORKER_ACCEPTED_PARENT_URLS = [
 ] as const;
 
 const WORKER_ADMIN_SCOPES = ["workers-scripts.admin"] as const;
+const OBSERVABILITY_QUERY_OP = "POST /accounts/{account_id}/workers/observability/telemetry/query";
+const OBSERVABILITY_CONFINEMENT_BASE = {
+  scopeField: "$metadata.service",
+  boundParam: "worker_name",
+  tokenScopeCoarserThanBoundResource: true,
+  filterBounds: { maxDepth: 3, maxNodes: 100 },
+  fieldAliases: [{ stripPrefix: "source." }],
+  postFilter: {
+    rowField: "$metadata.service",
+    logEvent: "observability.scope_filter.ignored",
+  },
+  redactFilterErrors: true,
+} as const satisfies Partial<GatekeeperConfinementSpec>;
+const OBSERVABILITY_FALLBACK_CONFINEMENT: GatekeeperConfinementSpec = {
+  ...OBSERVABILITY_CONFINEMENT_BASE,
+  filterUnreliable: true,
+  fallbackOperation: OBSERVABILITY_QUERY_OP,
+};
 
 const WORKERS_OBSERVABILITY_ERROR_CODES = {
   "10104": {
@@ -478,9 +497,9 @@ export default defineGatekeeperPolicy({
       dualScope: {
         scopeParam: "account_id",
         idParam: "worker_name",
-        oauthScopes: ["workers-observability.read"],
-        apiTokenGroups: ["Account: Workers Observability: Read"],
-        supportsResourceScopedGrants: false,
+        oauthScopes: ["workers-observability.read", "workers-scripts.metadata_read"],
+        apiTokenGroups: ["Account: Workers Observability: Read", "Account: Workers Scripts: Read"],
+        supportsResourceScopedGrants: true,
       },
       subresourceFragments: [{ name: "account", param: "account_id" }],
       observerStrategy: "account-or-role-check",
@@ -504,7 +523,7 @@ export default defineGatekeeperPolicy({
           ACCOUNT_ID_PARAM,
           { name: "workerName", pattern: "^.+$" },
         ],
-        baselineOAuthScopes: ["workers-observability.read"],
+        baselineOAuthScopes: ["workers-observability.read", "workers-scripts.metadata_read"],
         creatable: false,
       },
       resourceDescriptor: {
@@ -731,7 +750,9 @@ export default defineGatekeeperPolicy({
     // -------------------------------------------------------------------------
     // Workers Observability
     // -------------------------------------------------------------------------
-    "POST /accounts/{account_id}/workers/observability/telemetry/query": {
+    // Workers Observability (account-scoped OAuth token; runtime confinement
+    // enforces $metadata.service == boundWorker when bound to a single Worker)
+    [OBSERVABILITY_QUERY_OP]: {
       family: "Workers Observability",
       slice: "account-observability",
       methodName: "queryTelemetry",
@@ -758,6 +779,16 @@ export default defineGatekeeperPolicy({
         readOnlyPostReason:
           "Cloudflare Workers observability telemetry query endpoint is strictly read-only when dry: true and only persists saved queries when dry: false.",
       },
+      confinement: {
+        ...OBSERVABILITY_CONFINEMENT_BASE,
+        requiredFilterCombination: "and",
+        filterUnreliable: false,
+        modePolicies: {
+          allowedViews: ["events", "invocations", "calculations"],
+          traces: "reject-when-scoped",
+          calculations: "filter-only-unverifiable",
+        },
+      },
     },
 
     "POST /accounts/{account_id}/workers/observability/telemetry/keys": {
@@ -770,6 +801,9 @@ export default defineGatekeeperPolicy({
         readOnlyPostReason:
           "Cloudflare Workers Observability telemetry keys endpoint uses POST for structured filter queries and never mutates state.",
       },
+      // Upstream /keys filters are unreliable for single-Worker confinement;
+      // fall back to confined /query rows and post-filter.
+      confinement: OBSERVABILITY_FALLBACK_CONFINEMENT,
     },
     "POST /accounts/{account_id}/workers/observability/telemetry/values": {
       family: "Workers Observability",
@@ -781,6 +815,7 @@ export default defineGatekeeperPolicy({
         readOnlyPostReason:
           "Cloudflare Workers Observability telemetry values endpoint uses POST for structured filter queries and never mutates state.",
       },
+      confinement: OBSERVABILITY_FALLBACK_CONFINEMENT,
     },
 
     // -------------------------------------------------------------------------
