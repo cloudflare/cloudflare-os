@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as GalleryRouteImport } from './routes/gallery'
+import { Route as SignedInRouteImport } from './routes/signed-in'
 import { Route as SignupRouteImport } from './routes/signup'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppAutomationsRouteImport } from './routes/_app/automations'
@@ -46,6 +47,11 @@ const AppRoute = AppRouteImport.update({
 const GalleryRoute = GalleryRouteImport.update({
   id: '/gallery',
   path: '/gallery',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SignedInRoute = SignedInRouteImport.update({
+  id: '/signed-in',
+  path: '/signed-in',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SignupRoute = SignupRouteImport.update({
@@ -194,6 +200,7 @@ const AppWorkspaceWorkspaceIdChatChatIdSettingsRoute =
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/gallery': typeof GalleryRoute
+  '/signed-in': typeof SignedInRoute
   '/signup': typeof SignupRoute
   '/automations': typeof AppAutomationsRoute
   '/connections': typeof AppConnectionsRoute
@@ -223,6 +230,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/gallery': typeof GalleryRoute
+  '/signed-in': typeof SignedInRoute
   '/signup': typeof SignupRoute
   '/automations': typeof AppAutomationsRoute
   '/connections': typeof AppConnectionsRoute
@@ -254,6 +262,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
   '/gallery': typeof GalleryRoute
+  '/signed-in': typeof SignedInRoute
   '/signup': typeof SignupRoute
   '/_app/automations': typeof AppAutomationsRoute
   '/_app/connections': typeof AppConnectionsRoute
@@ -287,6 +296,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/gallery'
+    | '/signed-in'
     | '/signup'
     | '/automations'
     | '/connections'
@@ -316,6 +326,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/gallery'
+    | '/signed-in'
     | '/signup'
     | '/automations'
     | '/connections'
@@ -346,6 +357,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/_app'
     | '/gallery'
+    | '/signed-in'
     | '/signup'
     | '/_app/automations'
     | '/_app/connections'
@@ -378,6 +390,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
   GalleryRoute: typeof GalleryRoute
+  SignedInRoute: typeof SignedInRoute
   SignupRoute: typeof SignupRoute
   BlueprintTemplateIdRoute: typeof BlueprintTemplateIdRoute
   ConnectHandoffRoute: typeof ConnectHandoffRoute
@@ -400,6 +413,13 @@ declare module '@tanstack/react-router' {
       path: '/gallery'
       fullPath: '/gallery'
       preLoaderRoute: typeof GalleryRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/signed-in': {
+      id: '/signed-in'
+      path: '/signed-in'
+      fullPath: '/signed-in'
+      preLoaderRoute: typeof SignedInRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/signup': {
@@ -672,6 +692,7 @@ const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
 const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
   GalleryRoute: GalleryRoute,
+  SignedInRoute: SignedInRoute,
   SignupRoute: SignupRoute,
   BlueprintTemplateIdRoute: BlueprintTemplateIdRoute,
   ConnectHandoffRoute: ConnectHandoffRoute,

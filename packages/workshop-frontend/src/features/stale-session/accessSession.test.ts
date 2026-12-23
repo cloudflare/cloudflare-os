@@ -1,24 +1,19 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { VERSION_PATH } from '@gadgets/workshop-shared/api'
 import { getBackendHost } from '../../connectHandoff'
-import { accessSessionExpired, SIGN_IN_AGAIN_AFTER_MS, signInAgain } from './accessSession'
-
-const reload = vi.fn<() => void>()
-
-const answering = (answer: () => Promise<Partial<Response>>) => {
-  const fetch = vi.fn<(input: string, init: RequestInit) => Promise<Partial<Response>>>(answer)
-  vi.stubGlobal('fetch', fetch)
-  return fetch
-}
-
-beforeEach(() => {
-  reload.mockReset()
-  vi.stubGlobal('window', { location: { protocol: 'https:', reload } })
-})
+import { ACCESS_SIGNED_IN_PATH, accessSessionExpired, announceAccessSignIn, onAccessSignIn, openAccessSignIn } from './accessSession'
 
 afterEach(() => {
   vi.unstubAllGlobals()
 })
+
+const answering = (answer: () => Promise<Partial<Response>>) => {
+  const fetch = vi.fn<(input: string, init: RequestInit) => Promise<Partial<Response>>>(answer)
+  vi.stubGlobal('fetch', fetch)
+  vi.stubGlobal('window', { location: { protocol: 'https:' } })
+  return fetch
+}
 
 describe('accessSessionExpired', () => {
   it('asks as Access documents for a page’s own requests, following no redirect', async () => {
@@ -49,36 +44,56 @@ describe('accessSessionExpired', () => {
   })
 })
 
-describe('signInAgain', () => {
-  beforeEach(() => {
-    const store = new Map<string, string>()
-    vi.stubGlobal('sessionStorage', {
-      getItem: (key: string) => store.get(key) ?? null,
-      setItem: (key: string, value: string) => void store.set(key, value),
-    })
+const windowOpening = (...opened: Array<object | null>) => {
+  const open = vi.fn<(url: string, target: string, features: string) => object | null>()
+  for (const one of opened) open.mockReturnValueOnce(one)
+  vi.stubGlobal('window', { open, location: { origin: 'https://app.example' } })
+  return open
+}
+const popup = () => ({ opener: {} as object | null, close: vi.fn<() => void>(), location: { replace: vi.fn<(url: string) => void>() } })
+
+describe('openAccessSignIn', () => {
+  it('sends a window of its own, with no hold on this one, to the page signing in ends on', () => {
+    const opened = popup()
+    const open = windowOpening(opened)
+    expect(openAccessSignIn()).toBe(true)
+    expect(open).toHaveBeenCalledWith('', '_blank', expect.stringContaining('popup'))
+    expect(opened.opener).toBeNull()
+    expect(opened.location.replace).toHaveBeenCalledWith(`https://app.example${ACCESS_SIGNED_IN_PATH}`)
   })
 
-  it('reloads the page', () => {
-    expect(signInAgain(1000)).toBe(true)
-    expect(reload).toHaveBeenCalledOnce()
+  it('closes the one opened before, rather than leave it behind', () => {
+    const [first, second] = [popup(), popup()]
+    windowOpening(first, second)
+    openAccessSignIn()
+    openAccessSignIn()
+    expect(first.close).toHaveBeenCalledOnce()
+    expect(second.close).not.toHaveBeenCalled()
   })
 
-  it('does not go again straight after, so a page still turned away cannot loop', () => {
-    signInAgain(1000)
-    expect(signInAgain(1000 + SIGN_IN_AGAIN_AFTER_MS - 1)).toBe(false)
-    expect(reload).toHaveBeenCalledOnce()
-    // The next day's.
-    expect(signInAgain(1000 + SIGN_IN_AGAIN_AFTER_MS)).toBe(true)
-    expect(reload).toHaveBeenCalledTimes(2)
+  it('says so when the browser blocked it', () => {
+    windowOpening(null)
+    expect(openAccessSignIn()).toBe(false)
   })
+})
 
-  it('stays where going cannot be recorded', () => {
-    vi.stubGlobal('sessionStorage', {
-      getItem: () => {
-        throw new Error('no storage')
-      },
-    })
-    expect(signInAgain(1000)).toBe(false)
-    expect(reload).not.toHaveBeenCalled()
+describe('ACCESS_SIGNED_IN_PATH', () => {
+  it('is where the page is routed', () => {
+    const route = readFileSync(new URL('../../routes/signed-in.tsx', import.meta.url), 'utf8')
+    expect(route).toContain(`createFileRoute('${ACCESS_SIGNED_IN_PATH}')`)
+  })
+})
+
+describe('announceAccessSignIn', () => {
+  it('is heard by whoever listens, until they stop', async () => {
+    const heard = vi.fn<() => void>()
+    const stop = onAccessSignIn(heard)
+    announceAccessSignIn()
+    await vi.waitFor(() => expect(heard).toHaveBeenCalledOnce())
+
+    stop()
+    announceAccessSignIn()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(heard).toHaveBeenCalledOnce()
   })
 })

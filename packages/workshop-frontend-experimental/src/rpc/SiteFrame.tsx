@@ -6,20 +6,18 @@ import { readDismissedBanner, writeDismissedBanner } from '@/prefs/dismissedBann
 import { useServerConfig } from './serverConfig'
 import { sharedConnection } from './sharedConnection'
 import { useSiteLook } from './siteLook'
-import { useAccessSignIn, usePageUpdate, useStaleBackendReconnect } from './useStaleSession'
+import { usePageUpdate, useStaleBackendReconnect } from './useStaleSession'
 
 /**
  * What the deployment puts around the app, signed in or not: its look (`useSiteLook`), the banner
  * its administrator set across the top of the window until it is put away, and, over the foot of
  * the window, that a newer version of the app is there to be loaded. Beneath it the connection is
- * made again once its socket has outlived a deploy, and the page goes to sign in again once the
- * Cloudflare Access session it is behind ran out.
+ * made again once its socket has outlived a deploy.
  */
 export const SiteFrame = ({ children }: { children: ReactNode }) => {
   const config = useServerConfig()
   useSiteLook(config)
   useStaleBackendReconnect(sharedConnection())
-  useAccessSignIn(sharedConnection(), config?.authMode === 'cfAccess')
   const update = usePageUpdate()
   const [dismissed, setDismissed] = useState(readDismissedBanner)
   const banner = config?.banner?.trim() ?? ''

@@ -1,10 +1,16 @@
 import { VERSION_PATH } from '@gadgets/workshop-shared/api'
 
 const FETCH_TIMEOUT_MS = 5_000
-const WENT_KEY = 'workshop-app:access-sign-in'
 
-/** How long after going to sign in the page will not go again by itself. */
-export const SIGN_IN_AGAIN_AFTER = 60_000
+/**
+ * Where the window to sign in again in ends (`SignedInPane`): behind Cloudflare Access nobody
+ * reaches it before they have signed in. The old app has its page at the same path, and
+ * `public/sw.js` knows it as a page of its own.
+ */
+export const ACCESS_SIGNED_IN_PATH = '/signed-in'
+
+// Heard by every page of the app in this browser; the old app's pages say and hear the same.
+const SIGNED_IN_CHANNEL = 'workshop:access-signed-in'
 
 /**
  * Whether Cloudflare Access turns a new request away because its session ran out. Access answers
@@ -28,20 +34,41 @@ export const accessSessionExpired = async (): Promise<boolean> => {
   }
 }
 
+// The window opened last, closed before the next opens, or it is left behind it on a sign-in page.
+let signInWindow: Window | undefined
+
 /**
- * Loads the page again, which is how Access signs the user in: only a page load is sent to its
- * sign-in page, and comes back to the address it was for. Whether it went: not again within
- * `SIGN_IN_AGAIN_AFTER` of the last time in this tab, so that a page that loads while its requests
- * are still turned away cannot loop, and not where that cannot be kept.
+ * Opens the window to sign in again in, beside the page, which stays as it is: only a page load
+ * is sent to Access's sign-in page, and this one comes back to `ACCESS_SIGNED_IN_PATH`. Disowned
+ * before it is sent on its way, as a connect's window is (`openHandoffWindow`), since the way
+ * there is through pages the deployment does not vouch for. False where the browser blocked it.
  */
-export const signInAgain = (now = Date.now()): boolean => {
+export const openAccessSignIn = (): boolean => {
   try {
-    const went = Number(sessionStorage.getItem(WENT_KEY))
-    if (went && now - went < SIGN_IN_AGAIN_AFTER) return false
-    sessionStorage.setItem(WENT_KEY, String(now))
+    signInWindow?.close()
   } catch {
-    return false
+    // Already gone.
   }
-  window.location.reload()
+  const opened = window.open('', '_blank', 'popup,width=520,height=680')
+  if (!opened) return false
+  opened.opener = null
+  opened.location.replace(new URL(ACCESS_SIGNED_IN_PATH, window.location.origin).href)
+  signInWindow = opened
   return true
+}
+
+/** Tells every page of the app in this browser that the viewer has signed in again. */
+export const announceAccessSignIn = () => {
+  const channel = new BroadcastChannel(SIGNED_IN_CHANNEL)
+  // BroadcastChannel.postMessage takes no target origin: it reaches only this origin's pages.
+  // oxlint-disable-next-line unicorn/require-post-message-target-origin
+  channel.postMessage(null)
+  channel.close()
+}
+
+/** Calls `listener` each time a page says so (`announceAccessSignIn`), until the returned function is called. */
+export const onAccessSignIn = (listener: () => void) => {
+  const channel = new BroadcastChannel(SIGNED_IN_CHANNEL)
+  channel.addEventListener('message', listener)
+  return () => channel.close()
 }

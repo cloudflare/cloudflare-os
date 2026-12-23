@@ -15,6 +15,7 @@ import type { Connection } from './Connection'
 import { ConnectionNotice } from './ConnectionNotice'
 import { ConnectionNoticeContext } from './ConnectionNoticeContext'
 import { setReportedUserId } from './errorReporting'
+import { useAccessSignedOut } from './useAccessSignIn'
 import { SignInPane } from './SignInPane'
 import { resumeKeptDrafts } from '@/prefs/keptDrafts'
 import { resumeWorkspaceUrlIds } from '@/workspaces/workspaceUrlIds'
@@ -45,7 +46,9 @@ export type RpcGateProps = {
  * then. A dropped connection signs in again on the new one; meanwhile `children` stay as they are,
  * told that it is reconnecting (`ApiSession.reconnecting`), so that nothing open is lost. Only the
  * first connection is waited for with the page to itself. What the user is told meanwhile, and
- * whether what they ask for can be done, is the `ConnectionNotice` it provides.
+ * whether what they ask for can be done, is the `ConnectionNotice` it provides: that they are
+ * signed out, where the connection is lost to a Cloudflare Access session that ran out
+ * (`useAccessSignedOut`), until they sign in again beside the page, which stays as it is.
  *
  * The user is signed in with the token this browser keeps (`token.ts`), or, where the deployment
  * says it is behind Cloudflare Access (`ServerConfig.authMode`), as whoever Access says: Access
@@ -156,6 +159,8 @@ export const RpcGate = ({ connection, startsAt, children }: RpcGateProps) => {
       window.removeEventListener('offline', update)
     }
   }, [notice, connection])
+  const signedOut = useAccessSignedOut(connection, access)
+  useEffect(() => notice.setSignedOut(signedOut), [notice, signedOut])
 
   const signedIn = (value: ApiSession) => (
     <ConnectionNoticeContext value={notice}>

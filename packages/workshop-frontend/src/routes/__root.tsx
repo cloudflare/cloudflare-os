@@ -23,6 +23,7 @@ import {
   hasDeviceSessionParameters,
 } from '../features/native-app/DeviceSessionHandoff'
 import { NativeAppBridge } from '../features/native-app/NativeAppBridge'
+import { ACCESS_SIGNED_IN_PATH } from '../features/stale-session/accessSession'
 import { PageUpdateNotice } from '../features/stale-session/PageUpdateNotice'
 import { ReportFeedbackProvider } from '../features/feedback-reports/ReportFeedbackHost'
 import { useWorkspaceId } from '../workspaceUrlIds'
@@ -46,11 +47,13 @@ function RootComponent() {
   // The connect / sign-in handoff popup needs no shell and must not wait on auth: a sign-in popup
   // has no session, and ConnectHandoffPage runs its own useAuth for connects.
   const isHandoff = pathname === HANDOFF_PATH
+  // Likewise the window to sign in again in ends on a page of its own (see AccessSignedInPage).
+  const isAccessSignedIn = pathname === ACCESS_SIGNED_IN_PATH
 
   // A standalone (no app shell) render is used for the handoff popup and for signed-out visitors
   // of public routes. Signed-in users get the full app chrome so public pages (esp. the blueprint
   // detail) feel native — sidebar and all — instead of floating on a bare page.
-  const standalone = isSignup || isHandoff || (isBlueprint && !isAuthenticated)
+  const standalone = isSignup || isHandoff || isAccessSignedIn || (isBlueprint && !isAuthenticated)
 
   // The workspace editor renders fullscreen (no app chrome), as does a link to one gadget
   // (/gadget/), which opens in it; a legacy /gadget/ workspace URL, too, so the chrome doesn't
@@ -106,7 +109,7 @@ function RootComponent() {
 
   // Signed-out visitors of public routes render without the auth wrapper / app shell.
   if (standalone) {
-    const showHeader = !isSignup && !isHandoff
+    const showHeader = !isSignup && !isHandoff && !isAccessSignedIn
     return (
       <TooltipProvider>
         <Toasty>

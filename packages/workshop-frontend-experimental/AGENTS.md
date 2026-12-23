@@ -114,6 +114,16 @@ beside the page read again over what is shown, and the lists load again with the
 meanwhile. Nothing loads over the lost connection, which could only fail: what opens meanwhile
 says it is loading until the new `api` is there.
 
+Behind Cloudflare Access, a session that ran out turns every request away to its sign-in page,
+the socket's included, which looks to the page like a server it cannot reach. So while the
+connection is down a tab that is shown asks Access (`useAccessSignedOut`, `rpc/accessSession.ts`,
+plain and tested: the 401 it answers a request sent with `X-Requested-With`), and once it says so
+the island says the viewer is signed out, with Sign in (`ConnectionNotice.setSignedOut`,
+`useAccessSignInWindow`). The page is never reloaded for it. Signing in is in a window beside the
+page (`openAccessSignIn`), which ends on `/signed-in` (`SignedInPane`, beneath `RpcGate`), tells
+every page of the app in the browser and closes itself; each makes its connection again at once,
+and says that the viewer is signed in. The old app has its page at the same path.
+
 `OutputsFeedProvider` and `WorkspaceSummariesProvider` keep one store across connections. They
 stop the old subscription and start it on the new API, showing the last account snapshot until the
 new snapshot arrives. `UserPreferencesProvider` does the same (see above).
@@ -190,13 +200,7 @@ the deployment's own where it has one. A socket that outlived a deploy is made a
 (`useStaleBackendReconnect`, `Connection.reconnect`): each socket is asked its backend's version
 (`ServerConfig.backendVersion`), compared on each session check (shown again, back online, every
 five minutes) with what `VERSION_PATH` answers, and a version is left behind once at most
-(`rpc/staleSession.ts`, plain and tested), so that a rollout cannot loop it. Behind Cloudflare
-Access, a session that ran out turns every request away to its sign-in page, the socket's
-included, which looks to the page like a server it cannot reach: so while the connection is down
-a shown tab asks Access (`useAccessSignIn`, `rpc/accessSession.ts`, plain and tested: the 401 it
-answers a request sent with `X-Requested-With`), and loads the page again when it says so, which
-is how Access signs the user in and brings them back to the address they were at; once a minute at
-most in a tab, so that it cannot loop.
+(`rpc/staleSession.ts`, plain and tested), so that a rollout cannot loop it.
 
 The app is installed to a home screen or a dock by the manifest and the touch icon its page links
 (`index.html`), at the old app's addresses (`/manifest.webmanifest`, `/icons/`): the two are one

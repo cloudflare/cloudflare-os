@@ -31,7 +31,7 @@ describe('ConnectionNotice', () => {
     notice.lost()
     expect(notice.down).toBe(true)
     vi.advanceTimersByTime(SHOW_AFTER)
-    expect(notice.getSnapshot()).toEqual({ status: 'reconnecting', alarms: 0, long: false, offline: false })
+    expect(notice.getSnapshot()).toEqual({ status: 'reconnecting', alarms: 0, long: false, offline: false, signedOut: false })
 
     notice.restored()
     expect(status(notice)).toBe('reconnected')
@@ -108,5 +108,34 @@ describe('ConnectionNotice', () => {
     expect(notice.getSnapshot()).toMatchObject({ status: 'reconnecting', alarms: 0 })
     vi.advanceTimersByTime(BACK_FOR)
     expect(status(notice)).toBe('reconnecting')
+  })
+
+  it('says the viewer is signed out while they are, and that they are signed in once it is back', () => {
+    const notice = new ConnectionNotice()
+    notice.lost()
+    vi.advanceTimersByTime(SHOW_AFTER)
+    notice.setSignedOut(true)
+    expect(notice.getSnapshot()).toMatchObject({ status: 'reconnecting', signedOut: true })
+
+    // The connection is up before it is signed in on: reconnecting, for that moment.
+    notice.setSignedOut(false)
+    expect(notice.getSnapshot()).toMatchObject({ status: 'reconnecting', signedOut: false })
+    notice.restored()
+    expect(notice.getSnapshot()).toEqual({ status: 'reconnected', signedIn: true })
+  })
+
+  it('says only that it is back after a drop the viewer was signed in for, though signed out for the one before', () => {
+    const notice = new ConnectionNotice()
+    notice.lost()
+    vi.advanceTimersByTime(SHOW_AFTER)
+    notice.setSignedOut(true)
+    notice.setSignedOut(false)
+    notice.restored()
+    vi.advanceTimersByTime(BACK_FOR)
+
+    notice.lost()
+    vi.advanceTimersByTime(SHOW_AFTER)
+    notice.restored()
+    expect(notice.getSnapshot()).toEqual({ status: 'reconnected' })
   })
 })

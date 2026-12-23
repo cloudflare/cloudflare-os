@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { VERSION_PATH } from '@gadgets/workshop-shared/api'
-import { accessSessionExpired, SIGN_IN_AGAIN_AFTER, signInAgain } from './accessSession'
+import { ACCESS_SIGNED_IN_PATH, accessSessionExpired, announceAccessSignIn, onAccessSignIn, openAccessSignIn } from './accessSession'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -41,40 +42,58 @@ describe('accessSessionExpired', () => {
   })
 })
 
-describe('signInAgain', () => {
-  let reload: ReturnType<typeof vi.fn<() => void>>
+const windowOpening = (...opened: Array<object | null>) => {
+  const open = vi.fn<(url: string, target: string, features: string) => object | null>()
+  for (const one of opened) open.mockReturnValueOnce(one)
+  vi.stubGlobal('window', { open, location: { origin: 'https://app.example' } })
+  return open
+}
+const popup = () => ({ opener: {} as object | null, close: vi.fn<() => void>(), location: { replace: vi.fn<(url: string) => void>() } })
 
-  beforeEach(() => {
-    const store = new Map<string, string>()
-    vi.stubGlobal('sessionStorage', {
-      getItem: (key: string) => store.get(key) ?? null,
-      setItem: (key: string, value: string) => void store.set(key, value),
-    })
-    reload = vi.fn<() => void>()
-    vi.stubGlobal('window', { location: { reload } })
+describe('openAccessSignIn', () => {
+  it('sends a window of its own, with no hold on this one, to the page signing in ends on', () => {
+    const opened = popup()
+    const open = windowOpening(opened)
+    expect(openAccessSignIn()).toBe(true)
+    expect(open).toHaveBeenCalledWith('', '_blank', expect.stringContaining('popup'))
+    expect(opened.opener).toBeNull()
+    expect(opened.location.replace).toHaveBeenCalledWith(`https://app.example${ACCESS_SIGNED_IN_PATH}`)
   })
 
-  it('loads the page again', () => {
-    expect(signInAgain(1000)).toBe(true)
-    expect(reload).toHaveBeenCalledOnce()
+  it('closes the one opened before, rather than leave it behind', () => {
+    const [first, second] = [popup(), popup()]
+    windowOpening(first, second)
+    openAccessSignIn()
+    openAccessSignIn()
+    expect(first.close).toHaveBeenCalledOnce()
+    expect(second.close).not.toHaveBeenCalled()
   })
 
-  it('does not go again straight after, so a page still turned away cannot loop', () => {
-    signInAgain(1000)
-    expect(signInAgain(1000 + SIGN_IN_AGAIN_AFTER - 1)).toBe(false)
-    expect(reload).toHaveBeenCalledOnce()
-    // The next day's.
-    expect(signInAgain(1000 + SIGN_IN_AGAIN_AFTER)).toBe(true)
-    expect(reload).toHaveBeenCalledTimes(2)
+  it('says so where the browser blocked it', () => {
+    windowOpening(null)
+    expect(openAccessSignIn()).toBe(false)
   })
+})
 
-  it('stays where going cannot be kept track of', () => {
-    vi.stubGlobal('sessionStorage', {
-      getItem: () => {
-        throw new Error('no storage')
-      },
-    })
-    expect(signInAgain(1000)).toBe(false)
-    expect(reload).not.toHaveBeenCalled()
+const source = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8')
+
+describe('ACCESS_SIGNED_IN_PATH', () => {
+  it('is where the page is routed, and a page of its own to the service worker', () => {
+    expect(source('../routes/signed-in.tsx')).toContain(`createFileRoute('${ACCESS_SIGNED_IN_PATH}')`)
+    expect(source('../../public/sw.js')).toContain(`"${ACCESS_SIGNED_IN_PATH}"`)
+  })
+})
+
+describe('announceAccessSignIn', () => {
+  it('is heard by whoever listens, until they stop', async () => {
+    const heard = vi.fn<() => void>()
+    const stop = onAccessSignIn(heard)
+    announceAccessSignIn()
+    await vi.waitFor(() => expect(heard).toHaveBeenCalledOnce())
+
+    stop()
+    announceAccessSignIn()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(heard).toHaveBeenCalledOnce()
   })
 })

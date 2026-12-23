@@ -14,7 +14,8 @@ import FrontendErrorBoundary from './FrontendErrorBoundary'
 import { installWorkshopErrorReporting, reportIssue } from './errorReporting'
 import { applySiteFavicon, cacheBustSiteLogoUrl } from './siteLogoUtils'
 import { getBackendHost } from './connectHandoff';
-import { useAccessSignIn } from './features/stale-session/useAccessSignIn'
+import { AccessSignedOutContext } from './features/stale-session/AccessSignedOutContext'
+import { useAccessSignedOut } from './features/stale-session/useAccessSignedOut'
 import { useStaleBackendReconnect } from './features/stale-session/useStaleBackendReconnect'
 
 // ---------------------------------------------------------------------------
@@ -75,7 +76,13 @@ let isConnectionLost = false;
 let probing = false;
 let lastProvenAt = Date.now();
 
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+// Ends the wait before the next reconnect attempt, while there is one.
+let wakeReconnect: (() => void) | undefined;
+
+const reconnectWait = (ms: number) => new Promise<void>(resolve => {
+  const timer = setTimeout(resolve, ms);
+  wakeReconnect = () => { clearTimeout(timer); resolve(); };
+}).finally(() => { wakeReconnect = undefined; });
 
 const withTimeout = <T,>(promise: Promise<T>, ms: number): Promise<T> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -107,7 +114,7 @@ async function reconnect(): Promise<RpcStub<PublicApi>> {
   let backoff = INITIAL_BACKOFF_MS;
   for (;;) {
     if (!skipSleep) {
-      await sleep(backoff * (0.85 + 0.3 * Math.random()));  // jittered against stampedes
+      await reconnectWait(backoff * (0.85 + 0.3 * Math.random()));  // jittered against stampedes
       backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
     }
     skipSleep = false;
@@ -176,6 +183,12 @@ window.addEventListener('online', () => void probeOnWake());
 // socket still talking to a backend that a deploy replaced (see useStaleBackendReconnect).
 function reconnectNow() {
   if (!isConnectionLost) disposeQuietly(currentStub);
+}
+
+// Makes the next reconnect attempt now rather than when it is due, for a connection that could not
+// come back until the user signed in again (see useAccessSignedOut). Nothing while one is under way.
+function retryReconnectNow() {
+  wakeReconnect?.();
 }
 
 // Current stub. handleBroken() will replace this on disconnect.
@@ -261,11 +274,13 @@ function AppWithConnection() {
   useStaleBackendReconnect(
       socketVersion?.stub === rpcState.stub ? socketVersion.version : undefined, reconnectNow);
   // While the connection is lost, `serverConfig` is still what the last one answered.
-  useAccessSignIn(rpcState.connectionLost, serverConfig?.authMode === 'cfAccess');
+  const signedOut = useAccessSignedOut(
+      rpcState.connectionLost, serverConfig?.authMode === 'cfAccess', retryReconnectNow);
 
   return (
     <ThemeProvider>
       <RpcContext.Provider value={rpcState}>
+        <AccessSignedOutContext.Provider value={signedOut}>
         <ServerConfigErrorContext.Provider value={serverConfigError}>
           <ServerConfigContext.Provider value={serverConfig}>
           <ServerConfigRefreshContext.Provider value={refreshServerConfig}>
@@ -278,6 +293,7 @@ function AppWithConnection() {
           </ServerConfigRefreshContext.Provider>
           </ServerConfigContext.Provider>
         </ServerConfigErrorContext.Provider>
+        </AccessSignedOutContext.Provider>
       </RpcContext.Provider>
     </ThemeProvider>
   );

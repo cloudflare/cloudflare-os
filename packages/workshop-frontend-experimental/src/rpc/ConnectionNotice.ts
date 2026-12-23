@@ -11,8 +11,14 @@ export type ConnectionNoticeSnapshot =
       long: boolean
       /** The browser says this device has no network. */
       offline: boolean
+      /** The viewer's sign-in to the deployment ran out: it cannot come back until they sign in again. */
+      signedOut: boolean
     }
-  | { status: 'reconnected' }
+  | {
+      status: 'reconnected'
+      /** It is back because the viewer signed in again. */
+      signedIn?: boolean
+    }
 
 /** Most drops are over within this, so nothing is said of them. */
 export const SHOW_AFTER = 1000
@@ -23,6 +29,7 @@ export const BACK_FOR = 2000
 
 const HIDDEN: ConnectionNoticeSnapshot = { status: 'hidden' }
 const RECONNECTED: ConnectionNoticeSnapshot = { status: 'reconnected' }
+const SIGNED_IN: ConnectionNoticeSnapshot = { status: 'reconnected', signedIn: true }
 
 /**
  * What the user is told about the app's connection to the backend while it is made again, and
@@ -32,7 +39,8 @@ const RECONNECTED: ConnectionNoticeSnapshot = { status: 'reconnected' }
  * A drop is only said once it has lasted a moment. Put away (`dismiss`), it stays away until
  * something asked for cannot be done for it (`blocked`), which brings it back as a fresh alarm.
  * Once the connection is back that is said, briefly, if it was showing or if anything was asked
- * for meanwhile; a drop nobody noticed ends as quietly as it began.
+ * for meanwhile; a drop nobody noticed ends as quietly as it began. One the viewer was signed out
+ * for (`setSignedOut`) says so instead, and that they are signed in once it is back.
  */
 export class ConnectionNotice {
   #snapshot: ConnectionNoticeSnapshot = HIDDEN
@@ -43,6 +51,9 @@ export class ConnectionNotice {
   #waited = false
   #long = false
   #offline = false
+  #signedOut = false
+  // Signed out at some point since the connection was lost: being back is then being signed in.
+  #wasSignedOut = false
   #alarms = 0
   #timers: ReturnType<typeof setTimeout>[] = []
 
@@ -67,6 +78,7 @@ export class ConnectionNotice {
     this.#dismissed = false
     this.#waited = false
     this.#long = false
+    this.#wasSignedOut = this.#signedOut
     this.#alarms = 0
     this.#clearTimers()
     // Lost again while saying it was back, it carries straight on.
@@ -86,13 +98,21 @@ export class ConnectionNotice {
     this.#down = false
     this.#clearTimers()
     if (this.#snapshot.status !== 'reconnecting' && !this.#waited) return this.#publish(HIDDEN)
-    this.#publish(RECONNECTED)
+    this.#publish(this.#wasSignedOut ? SIGNED_IN : RECONNECTED)
     this.#after(BACK_FOR, () => this.#publish(HIDDEN))
   }
 
   setOffline(offline: boolean) {
     if (offline === this.#offline) return
     this.#offline = offline
+    this.#update()
+  }
+
+  /** The viewer's sign-in to the deployment ran out, which is why the connection stays lost; or no longer. */
+  setSignedOut(signedOut: boolean) {
+    if (signedOut === this.#signedOut) return
+    this.#signedOut = signedOut
+    if (signedOut) this.#wasSignedOut = true
     this.#update()
   }
 
@@ -122,7 +142,7 @@ export class ConnectionNotice {
   }
 
   #reconnecting(): ConnectionNoticeSnapshot {
-    return { status: 'reconnecting', alarms: this.#alarms, long: this.#long, offline: this.#offline }
+    return { status: 'reconnecting', alarms: this.#alarms, long: this.#long, offline: this.#offline, signedOut: this.#signedOut }
   }
 
   #after(delay: number, run: () => void) {

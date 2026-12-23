@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HANDOFF_PATH } from "../../connectHandoff";
+import { ACCESS_SIGNED_IN_PATH } from "../stale-session/accessSession";
 
 // public/sw.js is served as is, so it runs here against a stand-in for its global scope.
 const SOURCE = readFileSync(new URL("../../../public/sw.js", import.meta.url), "utf8");
@@ -98,6 +99,7 @@ describe("service worker", () => {
 
   it.each([
     ["a connect popup left open", HANDOFF_PATH],
+    ["the window to sign in again in", ACCESS_SIGNED_IN_PATH],
     ["the sign-up page", "/signup"],
   ])("passes over %s, to the Workshop window behind it", async (_page, path) => {
     let [standalone, workshop] = [windowAt(path), windowAt("/workspaces")];
