@@ -11,10 +11,11 @@
 import type {
   CompiledOperationMetadata,
   CompiledPlatformClientOperation,
+  GatekeeperExecutionOutcomeSpec,
   GatekeeperResponseFieldType,
   GatekeeperResponseResultShape,
   GatekeeperResponseShapeSpec,
-} from "./policy.ts";
+} from "./policy";
 
 /** Specificity-ordered OpenAPI path template matcher. */
 export interface RoutePathMatcher {
@@ -29,6 +30,7 @@ export interface CompiledOperationRouteMatcher extends RoutePathMatcher {
   readonly httpMethod: string;
   readonly slice?: string;
   readonly access?: "read" | "write" | "dynamic";
+  readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
   readonly responseShape?: GatekeeperResponseShapeSpec;
   readonly requiredOAuthScopes?: readonly string[];
   readonly isPlatform?: true;
@@ -143,6 +145,7 @@ export function buildOperationRouteMatchers(
       literalCount,
       slice: op.slice,
       access: op.access,
+      ...(op.executionOutcome ? { executionOutcome: op.executionOutcome } : {}),
       ...(op.responseShape ? { responseShape: op.responseShape } : {}),
       ...(op.requiredOAuthScopes ? { requiredOAuthScopes: op.requiredOAuthScopes } : {}),
     });
@@ -216,9 +219,37 @@ export function sanitizeOperationPath(
 }
 
 /**
+ * Resolves the request timeout for a concrete HTTP method + path: explicit caller
+ * override takes precedence, then the matched compiled operation's
+ * `executionOutcome.timeoutMs`, falling back to `defaultTimeoutMs`.
+ */
+export function resolveOperationTimeoutMs(
+  matchers: readonly CompiledOperationRouteMatcher[],
+  method: string,
+  rawPath: string,
+  options: {
+    readonly explicitTimeoutMs?: number;
+    readonly defaultTimeoutMs: number;
+    readonly stripBasePathPrefix?: RegExp;
+  },
+): number {
+  if (options.explicitTimeoutMs !== undefined) return options.explicitTimeoutMs;
+  const matched = matchOperationRoute(
+    matchers,
+    method,
+    rawPath,
+    options.stripBasePathPrefix
+      ? { stripBasePathPrefix: options.stripBasePathPrefix }
+      : undefined,
+  );
+  return matched?.executionOutcome?.timeoutMs ?? options.defaultTimeoutMs;
+}
+
+/**
  * Returns true when an empty 2xx / HTTP 204 body is permitted for `shape`.
  */
 export function allowsEmptyResponseBody(shape?: GatekeeperResponseShapeSpec): boolean {
+
   return shape?.bodyKind === "no-body" || shape?.allowEmptyBody === true;
 }
 

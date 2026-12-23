@@ -1,5 +1,6 @@
 import { CF_OPERATIONS, CF_PLATFORM_OPERATIONS, CF_SLICES } from "./generated/cf-catalog";
 import type {
+  GatekeeperExecutionOutcomeSpec,
   RemediationActionKind,
   SliceMetadataSpec,
   SliceRemediationMetadata,
@@ -41,7 +42,7 @@ export const CLOUDFLARE_ROUTING_FAILURE_CODES: ReadonlySet<number> = new Set<num
 export const CLOUDFLARE_PERMISSION_REFUSAL_CODES: ReadonlySet<number> = new Set<number>([
   9109, 10023,
 ]);
-const CLOUDFLARE_BASE_PATH_PREFIX_RE = /^\/client\/v4(?=\/|$)/;
+export const CLOUDFLARE_BASE_PATH_PREFIX_RE = /^\/client\/v4(?=\/|$)/;
 const CLOUDFLARE_TELEMETRY_FORBIDDEN_ROUTES: ReadonlySet<string> = new Set<string>([
   "/accounts/{account_id}/workers/observability/telemetry/query",
   "/accounts/{account_id}/workers/observability/telemetry/keys",
@@ -56,7 +57,7 @@ const CLOUDFLARE_API_ROUTE_MATCHERS = buildRoutePathMatchers([
   ...Object.values(CF_PLATFORM_OPERATIONS).map((op) => op.path),
 ]);
 
-const CLOUDFLARE_ROUTE_MATCHERS = buildOperationRouteMatchers({
+export const CLOUDFLARE_ROUTE_MATCHERS = buildOperationRouteMatchers({
   operations: CF_OPERATIONS,
   platformOperations: CF_PLATFORM_OPERATIONS,
 });
@@ -140,6 +141,12 @@ export type ClassifyCloudflareErrorInput = {
   readonly rateLimitResetHeader?: string | null;
   /** Value of Cloudflare's `cf-mitigated` response header, when present. */
   readonly cfMitigatedHeader?: string | null;
+  /**
+   * Optional execution-outcome policy override. When omitted, resolved automatically from the
+   * compiled Cloudflare operation catalog for `(method, path)`. Pass `null` to explicitly classify
+   * a verified read-only call on a dynamic endpoint (for example a dry-run telemetry query).
+   */
+  readonly executionOutcome?: GatekeeperExecutionOutcomeSpec | null;
 };
 
 export { parseRateLimitResetSeconds, parseRetryAfterSeconds };
@@ -241,11 +248,18 @@ export function classifyCloudflareUpstreamError(
   input: ClassifyCloudflareErrorInput,
 ): ClassifiedCloudflareError {
   const matchedRoute = matchCloudflareOperationRoute(input.method, input.path);
+  const executionOutcome =
+    input.executionOutcome === null ||
+    (input.executionOutcome === undefined && input.mayHaveMutated === false)
+      ? undefined
+      : (input.executionOutcome ?? matchedRoute?.executionOutcome);
   const mayHaveMutated =
     input.mayHaveMutated ??
-    (matchedRoute !== undefined
-      ? matchedRoute.access !== "read"
-      : !SAFE_READ_HTTP_METHODS.has(input.method.toUpperCase()));
+    (input.executionOutcome === null
+      ? false
+      : matchedRoute !== undefined
+        ? matchedRoute.access !== "read"
+        : !SAFE_READ_HTTP_METHODS.has(input.method.toUpperCase()));
   const sanitizedPath = sanitizeCloudflareApiPathForError(input.path);
   const routeTemplate =
     matchedRoute?.path ??
@@ -296,6 +310,7 @@ export function classifyCloudflareUpstreamError(
     ...(sliceRemediation ? { remediation: sliceRemediation } : {}),
     ...(input.boundValues ? { boundValues: input.boundValues } : {}),
     ...(routeTemplate !== undefined ? { routeTemplate } : {}),
+    ...(executionOutcome ? { executionOutcome } : {}),
     validateDashboardParam: validateCloudflareDashboardParam,
     rateLimitCodes: CLOUDFLARE_RATE_LIMIT_CODES,
     authFailureCodes: GLOBAL_AUTH_FAILURE_CODES,

@@ -277,7 +277,41 @@ export interface GatekeeperOperationQuirks {
   readonly readOnlyPostReason?: string;
 }
 
-/** Vendor-agnostic Gatekeeper policy metadata carried as `x-gatekeeper` on each overlaid operation. */
+/**
+ * Declarative 3-outcome execution and retry policy for mutating operations under
+ * `@gadgets/gatekeeper-kit/actions` (`ActionApplyError` vs retryable `Error` vs
+ * `ActionOutcomeUnknownError`).
+ */
+export interface GatekeeperExecutionOutcomeSpec {
+  readonly idempotent?: boolean;
+  readonly claimBeforeApply: boolean;
+  readonly retryableHttpStatuses: readonly number[];
+  readonly outcomeUnknownHttpStatuses: readonly number[];
+  readonly retry5xx: boolean;
+  readonly unknownOnPostDispatchTransportError: boolean;
+  readonly preDispatchRetryableStatuses: readonly number[];
+  readonly timeoutMs?: number;
+}
+
+/**
+ * Conservative fail-closed `executionOutcome` preset for non-idempotent mutating
+ * endpoints (claim before apply, never retry 5xx, classify HTTP 408 and post-dispatch
+ * transport failures as `ActionOutcomeUnknownError`).
+ */
+export const NON_IDEMPOTENT_WRITE_OUTCOME = Object.freeze({
+  claimBeforeApply: true,
+  retryableHttpStatuses: Object.freeze([401, 429]),
+  outcomeUnknownHttpStatuses: Object.freeze([408]),
+  retry5xx: false,
+  unknownOnPostDispatchTransportError: true,
+  preDispatchRetryableStatuses: Object.freeze([401, 408, 429]),
+  timeoutMs: 30_000,
+}) satisfies GatekeeperExecutionOutcomeSpec;
+
+/**
+ * Vendor-agnostic Gatekeeper policy metadata carried as the `x-gatekeeper`
+ * OpenAPI extension on each overlaid operation.
+ */
 export interface GatekeeperOperationExtension {
   readonly family: string;
   readonly slice: string;
@@ -294,6 +328,9 @@ export interface GatekeeperOperationExtension {
   readonly autoApprovable?: boolean;
   readonly forgeBridge?: ForgeNameBridgeSpec;
   readonly quirks?: GatekeeperOperationQuirks;
+  /** Declarative 3-outcome execution and retry policy for write/dynamic operations. */
+  readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
+  /** Declarative 2xx response validation shape compiled into the catalog. */
   readonly responseShape?: GatekeeperResponseShapeSpec;
   readonly requiredOAuthScopes?: readonly string[];
   /** Whether OpenAPI client type generation includes this operation in its client allowlist. Defaults to `true`. */
@@ -390,9 +427,11 @@ export interface CompiledOperationMetadata {
   readonly responseCodecs?: readonly PayloadCodecKind[];
   readonly actionTags: readonly string[];
   readonly quirks?: GatekeeperOperationQuirks;
+  readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
   readonly responseShape?: GatekeeperResponseShapeSpec;
   readonly requiredOAuthScopes?: readonly string[];
 }
+
 
 /** Provenance header recording exact Forge & OpenAPI versions in a compiled catalog. */
 export interface ForgeCatalogProvenance {

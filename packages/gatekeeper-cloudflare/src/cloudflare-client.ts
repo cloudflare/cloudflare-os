@@ -24,6 +24,7 @@ import {
 import type { SliceMetadataSpec } from "@gadgets/gatekeeper-kit/policy";
 import {
   allowsEmptyResponseBody,
+  resolveOperationTimeoutMs,
   validateCompiledResponseResult,
 } from "@gadgets/gatekeeper-kit/policy-l1";
 import {
@@ -32,7 +33,9 @@ import {
   ResponseTooLargeError,
 } from "@gadgets/gatekeeper-kit/response-body";
 import {
+  CLOUDFLARE_BASE_PATH_PREFIX_RE,
   CLOUDFLARE_PERMISSION_REFUSAL_CODES,
+  CLOUDFLARE_ROUTE_MATCHERS,
   CLOUDFLARE_ROUTING_FAILURE_CODES,
   CloudflareUpstreamError,
   classifyCloudflareUpstreamError,
@@ -40,7 +43,7 @@ import {
   isStructuredCloudflareErrorEnvelope,
   matchCloudflareOperationRoute,
   sanitizeCloudflareApiPathForError,
-} from "./metadata/remediation";
+} from "./metadata/remediation.js";
 import { obsContext } from "./observability";
 import type { Api } from "./openapi/index.d.ts";
 import { VENDOR_ID } from "./vendor";
@@ -235,6 +238,7 @@ export async function throwIfIneligible401Refresh(params: {
   readonly slice?: CloudflareClientContext["slice"];
   readonly boundValues?: Readonly<Record<string, string>>;
   readonly logger?: CloudflareWarnLogger;
+  readonly logMessage?: string;
 }): Promise<void> {
   const safePath = sanitizeCloudflareApiPathForError(params.path);
   const body = await readCloudflareErrorBodyJson({
@@ -267,7 +271,7 @@ export async function throwIfIneligible401Refresh(params: {
       explicitEnvelopeFailure: isStructuredCloudflareErrorEnvelope(body),
       logger: params.logger ?? logger,
       logMessage: isConfirmedPermissionRefusal(classification)
-        ? "Cloudflare API request refused with confirmed permission error"
+        ? (params.logMessage ?? "Cloudflare API request refused with confirmed permission error")
         : "Cloudflare API HTTP 401 is not eligible for token refresh",
       event: "cloudflare.api.error",
     });
@@ -314,6 +318,9 @@ export function validateCloudflareJsonEnvelope(params: {
   const matchedRoute = matchCloudflareOperationRoute(params.method, params.pathname);
   const shape = matchedRoute?.responseShape;
 
+  if (params.resp.status === 202) {
+    fail("cloudflare.api.incomplete_status", "Cloudflare API returned incomplete HTTP 202 Accepted");
+  }
   if (params.resp.status === 204 || params.text.trim() === "") {
     if (allowsEmptyResponseBody(shape)) {
       return { kind: "no-body" };
@@ -455,6 +462,45 @@ export class CloudflareTransportError extends Error {
     this.failureKind = params.failureKind;
     this.mayHaveMutated = params.mayHaveMutated;
   }
+}
+
+/**
+ * Classifies a post-dispatch `fetch()` rejection into a sanitized
+ * `CloudflareTransportError` without echoing raw URLs, credentials,
+ * bound resource identifiers, or custom abort reason messages.
+ */
+export function classifyCloudflareTransportFailure(params: {
+  readonly err: unknown;
+  readonly method: string;
+  readonly pathname: string;
+  readonly safePath: string;
+  readonly timeoutAborted?: boolean;
+  readonly callerAborted?: boolean;
+  readonly logger?: CloudflareWarnLogger;
+}): CloudflareTransportError {
+  const failureKind =
+    params.timeoutAborted || (params.err instanceof Error && params.err.name === "TimeoutError")
+      ? "timeout"
+      : params.callerAborted || (params.err instanceof Error && params.err.name === "AbortError")
+        ? "aborted"
+        : "network_error";
+  const matchedRoute = matchCloudflareOperationRoute(params.method, params.pathname);
+  const mayHaveMutated =
+    matchedRoute !== undefined
+      ? matchedRoute.access !== "read"
+      : params.method.toUpperCase() !== "GET";
+  params.logger?.warn("Cloudflare API transport failed", {
+    event: "cloudflare.api.transport_failed",
+    method: params.method,
+    path: params.safePath,
+    failureKind,
+  });
+  return new CloudflareTransportError({
+    method: params.method,
+    path: params.safePath,
+    failureKind,
+    mayHaveMutated,
+  });
 }
 
 /**
@@ -639,7 +685,7 @@ function isNotFoundCodeValidForRoute(
   return false;
 }
 
-function isConfirmedNotFound(
+export function isConfirmedNotFound(
   classification: CloudflareUpstreamError["classification"],
   explicitEnvelopeFailure: boolean,
 ): boolean {
@@ -727,6 +773,23 @@ export interface CloudflareClientOptions {
  * Creates a typed Cloudflare v4 REST client with strict envelope validation and Layer-2
  * error classification. Narrow it per resource with `scopeTo(client, ...)`.
  */
+/**
+ * Resolves the request timeout for a Cloudflare API call: explicit caller override takes
+ * precedence, then the matched compiled operation's `executionOutcome.timeoutMs`, falling back to
+ * `CF_API_TIMEOUT_MS`.
+ */
+export function resolveCloudflareRequestTimeoutMs(
+  method: string,
+  path: string,
+  explicitTimeoutMs?: number,
+): number {
+  return resolveOperationTimeoutMs(CLOUDFLARE_ROUTE_MATCHERS, method, path, {
+    ...(explicitTimeoutMs !== undefined ? { explicitTimeoutMs } : {}),
+    stripBasePathPrefix: CLOUDFLARE_BASE_PATH_PREFIX_RE,
+    defaultTimeoutMs: CF_API_TIMEOUT_MS,
+  });
+}
+
 export function createCloudflareClient(
   tokenOrGetter: CloudflareTokenProvider,
   context?: CloudflareClientContext,
@@ -734,7 +797,7 @@ export function createCloudflareClient(
 ): CloudflareApiClient {
   const baseUrl = options?.baseUrl ?? CF_API_BASE;
   const maxResponseBytes = options?.maxResponseBytes;
-  const timeoutMs = options?.timeoutMs ?? CF_API_TIMEOUT_MS;
+  const explicitTimeoutMs = options?.timeoutMs;
   const mode: CloudflareClientMode = options?.mode ?? "read";
   const suppressNotFoundWarn = options?.suppressNotFoundWarn === true;
 
@@ -783,10 +846,16 @@ export function createCloudflareClient(
         const send = async (req: Request, token: string): Promise<Response> => {
           attemptDispatched = false;
           let outbound: Request;
+          let timeoutSignal: AbortSignal;
           try {
             const headers = new Headers(reqInit?.headers ?? req.headers);
             setBearerAuthorizationHeader(headers, token);
-            const timeoutSignal = AbortSignal.timeout(timeoutMs);
+            const requestTimeoutMs = resolveCloudflareRequestTimeoutMs(
+              method,
+              pathname,
+              explicitTimeoutMs,
+            );
+            timeoutSignal = AbortSignal.timeout(requestTimeoutMs);
             const signals: AbortSignal[] = [timeoutSignal];
             if (reqInit?.signal) signals.push(reqInit.signal);
             if (req.signal && req.signal !== reqInit?.signal) signals.push(req.signal);
@@ -810,27 +879,15 @@ export function createCloudflareClient(
           try {
             return await globalThis.fetch(outbound);
           } catch (err) {
-            const failureKind =
-              err instanceof Error && err.name === "TimeoutError"
-                ? "timeout"
-                : err instanceof Error && err.name === "AbortError"
-                  ? "aborted"
-                  : "network_error";
-            const matchedRoute = matchCloudflareOperationRoute(method, pathname);
-            const mayHaveMutated =
-              matchedRoute !== undefined ? matchedRoute.access !== "read" : method !== "GET";
-      logger.warn("Cloudflare API transport failed", {
-        event: "cloudflare.api.transport_failed",
-        method,
-        path: safePath,
-        failureKind,
-      });
-            // oxlint-disable-next-line eslint/preserve-caught-error -- avoid leaking raw URL, credentials, or bound identifiers from fetch transport errors
-            throw new CloudflareTransportError({
+            // oxlint-disable-next-line eslint/preserve-caught-error -- avoid leaking raw URL, credentials, bound identifiers, or custom abort reasons from fetch transport errors
+            throw classifyCloudflareTransportFailure({
+              err,
               method,
-              path: safePath,
-              failureKind,
-              mayHaveMutated,
+              pathname,
+              safePath,
+              timeoutAborted: timeoutSignal.aborted,
+              callerAborted: Boolean(reqInit?.signal?.aborted || req.signal?.aborted),
+              logger,
             });
           }
         };

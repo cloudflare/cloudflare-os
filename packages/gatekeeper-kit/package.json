@@ -34,8 +34,8 @@
     "./oauth-client": "./src/oauth-client.ts",
     "./observers": "./src/observers.ts",
     "./policy": "./src/policy.ts",
-    "./policy-l1": "./src/policy-l1.ts",
     "./policy-compiler": "./forge/policy-compiler.ts",
+    "./policy-l1": "./src/policy-l1.ts",
     "./preview-oauth": "./src/preview-oauth.ts",
     "./resource-lifecycle": "./src/resource-lifecycle.ts",
     "./response-body": "./src/response-body.ts",
@@ -44,7 +44,8 @@
     "./simulation-store": "./src/simulation-store.ts",
     "./single-flight": "./src/single-flight.ts",
     "./subresource-ids": "./src/subresource-ids.ts",
-    "./testing": "./src/testing.ts"
+    "./testing": "./src/testing.ts",
+    "./transport-policy": "./src/transport-policy.ts"
   },
   "scripts": {
     "test:run": "vitest run && vitest run -c vitest.worker.config.ts",

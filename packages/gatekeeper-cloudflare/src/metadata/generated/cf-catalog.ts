@@ -16,8 +16,8 @@ export const FORGE_PROVENANCE: ForgeCatalogProvenance = {
   "openApiVersion": "4.0.0",
   "openApiUrl": "https://raw.githubusercontent.com/cloudflare/api-schemas/53f3f8467d4b2ee87fd90479a478735f4d287459/openapi.json",
   "openApiSha256": "016897ec570c50ceca9368032d581f16aa2284ecf43b0ea1bd6aa598ff3232cc",
-  "overlaySha256": "4a7f6a1866b260fc6d4c2622487e5ec8cd45d0055797c61d13d6c416f5cf45b0",
-  "compilerSha256": "9b9eb4a151752030245316ba23d2ff0cba32ce37e0d566d9091264ce86ad93dd",
+  "overlaySha256": "eb90cde7b4c5307359cb27df0abfc4227bd75b9823d74b99ae67984bd46d6ac0",
+  "compilerSha256": "c569372dc5da12542f4b1766c4470fbcf58d87a88f461ac8b3b99075c28d1e47",
   "totalForgeGroups": 1277,
   "totalForgeMethods": 3205,
   "totalHiddenMethods": 1,
@@ -487,6 +487,24 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.script.delete"
     ],
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 30000
+    },
     "responseShape": {
       "bodyKind": "envelope",
       "allowEmptyBody": true,
@@ -525,6 +543,24 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.secret.delete"
     ],
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 30000
+    },
     "responseShape": {
       "resultPresence": "null-or-absent"
     },
@@ -559,6 +595,24 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.resource.delete"
     ],
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 30000
+    },
     "responseShape": {
       "resultPresence": "null-or-absent"
     },
@@ -1062,6 +1116,24 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "quirks": {
       "dynamicEvaluator": "observability-telemetry-query",
       "readOnlyPostReason": "Cloudflare Workers observability telemetry query endpoint is strictly read-only when dry: true and only persists saved queries when dry: false."
+    },
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 30000
     }
   },
   "POST /accounts/{account_id}/workers/observability/telemetry/values": {
@@ -1128,6 +1200,24 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.deployment.deploy"
     ],
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 30000
+    },
     "responseShape": {
       "resultPresence": "required",
       "resultShape": {
@@ -1174,6 +1264,24 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.subdomain.update"
     ],
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 30000
+    },
     "responseShape": {
       "resultPresence": "required",
       "resultShape": {
@@ -1233,6 +1341,24 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "quirks": {
       "dynamicEvaluator": "worker-version-upload"
     },
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 60000
+    },
     "responseShape": {
       "resultPresence": "required",
       "resultShape": {
@@ -1279,6 +1405,24 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.script.create"
     ],
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 30000
+    },
     "responseShape": {
       "resultPresence": "required",
       "resultShape": {
@@ -1342,6 +1486,24 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "quirks": {
       "dynamicEvaluator": "worker-version-upload"
     },
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 60000
+    },
     "responseShape": {
       "resultPresence": "required",
       "resultShape": {
@@ -1395,6 +1557,24 @@ export const CF_OPERATIONS: Readonly<Record<string, CompiledOperationMetadata>> 
     "actionTags": [
       "worker.secret.put"
     ],
+    "executionOutcome": {
+      "claimBeforeApply": true,
+      "retryableHttpStatuses": [
+        401,
+        429
+      ],
+      "outcomeUnknownHttpStatuses": [
+        408
+      ],
+      "retry5xx": false,
+      "unknownOnPostDispatchTransportError": true,
+      "preDispatchRetryableStatuses": [
+        401,
+        408,
+        429
+      ],
+      "timeoutMs": 30000
+    },
     "responseShape": {
       "resultPresence": "optional",
       "resultShape": {

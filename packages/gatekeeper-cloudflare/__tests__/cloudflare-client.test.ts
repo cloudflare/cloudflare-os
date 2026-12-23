@@ -1,3 +1,4 @@
+import { ActionApplyError, ActionOutcomeUnknownError } from "@gadgets/gatekeeper-kit/actions";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CloudflareAuthUnavailableError,
@@ -12,9 +13,10 @@ import {
   type Api,
   type OperationOf,
 } from "../src/cloudflare-client.js";
+import { CF_OPERATIONS, CF_SLICES } from "../src/metadata/generated/cf-catalog.js";
 import { CloudflareUpstreamError } from "../src/metadata/remediation.js";
 import { classifyUpstreamHttpError } from "../src/metadata/upstream-errors.js";
-import { CF_SLICES } from "../src/metadata/generated/cf-catalog.js";
+import { runCloudflareMutation } from "../src/platform-api.js";
 const TEST_ACCT = "0123456789abcdef0123456789abcdef";
 const cfErrResp = (
   status: number,
@@ -1229,5 +1231,248 @@ describe("cloudflare-client (OpenAPI typed HTTP client)", () => {
     );
     expect(present.data.result).toEqual({ name: "API_KEY", type: "secret_text" });
   });
+  it("treats both HTTP 403 and HTTP 401 code 10023 as terminal confirmed permission refusals without refreshing or replaying", async () => {
+    const deleteSpec =
+      CF_OPERATIONS["DELETE /accounts/{account_id}/workers/workers/{worker_id}"]?.executionOutcome;
+    if (!deleteSpec) throw new Error("Expected deleteWorker executionOutcome");
+
+    const tokenCalls403: Array<{ forceRefresh?: boolean; staleToken?: string } | undefined> = [];
+    const fetch403 = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          success: false,
+          errors: [{ code: 10023, message: "Forbidden: Missing Workers Scripts Write" }],
+          result: null,
+        }),
+        { status: 403, headers: { "content-type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetch403);
+    const client403 = createCloudflareClient(
+      async (opts) => {
+        tokenCalls403.push(opts);
+        return opts?.forceRefresh ? "fresh-token" : "initial-token";
+      },
+      { slice: CF_SLICES["worker-script"], boundValues: { account_id: TEST_ACCT, script_name: "edge" } },
+      { mode: "write" },
+    );
+    let caught403: unknown;
+    try {
+      await runCloudflareMutation(
+        () =>
+          client403.delete("/accounts/{account_id}/workers/workers/{worker_id}", {
+            path: { account_id: TEST_ACCT, worker_id: "11111111-2222-3333-4444-555555555555" },
+          }),
+        { outcomeSpec: deleteSpec },
+      );
+    } catch (err) {
+      caught403 = err;
+    }
+    expect(caught403).toBeInstanceOf(ActionApplyError);
+    expect(fetch403).toHaveBeenCalledTimes(1);
+    expect(tokenCalls403).toEqual([{ forceRefresh: false }]);
+
+    const tokenCalls401: Array<{ forceRefresh?: boolean; staleToken?: string } | undefined> = [];
+    const fetch401 = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          success: false,
+          errors: [{ code: 10023, message: "Authentication error" }],
+          result: null,
+        }),
+        { status: 401, headers: { "content-type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetch401);
+    const client401 = createCloudflareClient(
+      async (opts) => {
+        tokenCalls401.push(opts);
+        return opts?.forceRefresh ? "fresh-token" : "initial-token";
+      },
+      { slice: CF_SLICES["worker-script"], boundValues: { account_id: TEST_ACCT, script_name: "edge" } },
+      { mode: "write" },
+    );
+    let caught401: unknown;
+    try {
+      await runCloudflareMutation(
+        () =>
+          client401.delete("/accounts/{account_id}/workers/workers/{worker_id}", {
+            path: { account_id: TEST_ACCT, worker_id: "11111111-2222-3333-4444-555555555555" },
+          }),
+        { outcomeSpec: deleteSpec },
+      );
+    } catch (err) {
+      caught401 = err;
+    }
+    expect(caught401).toBeInstanceOf(ActionApplyError);
+    expect(fetch401).toHaveBeenCalledTimes(1);
+    expect(tokenCalls401).toEqual([{ forceRefresh: false }]);
+  });
+
+  it("classifies pre-dispatch path/scope/mode validation failures as deterministic ActionApplyError rather than ActionOutcomeUnknownError", async () => {
+    const fetchMock = vi.fn(async () => {
+      throw new TypeError("socket hang up");
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const writeClient = createCloudflareClient("test-token", undefined, { mode: "write" });
+    const scopedWriteClient = scopeTo(writeClient, {
+      "/accounts/{account_id}": { account_id: TEST_ACCT },
+    });
+    const deleteSecretSpec =
+      CF_OPERATIONS[
+        "DELETE /accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}"
+      ]?.executionOutcome;
+    if (!deleteSecretSpec) throw new Error("Expected deleteSecret executionOutcome");
+
+    for (const badSecretName of ["", ".", ".."]) {
+      let caught: unknown;
+      try {
+        await runCloudflareMutation(
+          () =>
+            scopedWriteClient.delete(
+              "/accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}",
+              {
+                path: {
+                  script_name: "my-worker",
+                  secret_name: badSecretName,
+                },
+              },
+            ),
+          { outcomeSpec: deleteSecretSpec },
+        );
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(ActionApplyError);
+      expect(caught).not.toBeInstanceOf(ActionOutcomeUnknownError);
+    }
+
+    await expect(
+      runCloudflareMutation(
+        () =>
+          (
+            scopedWriteClient.delete as (
+              path: string,
+              init?: Record<string, unknown>,
+            ) => Promise<unknown>
+          )("/user"),
+        { outcomeSpec: deleteSecretSpec },
+      ),
+    ).rejects.toBeInstanceOf(ActionApplyError);
+
+    await expect(
+      runCloudflareMutation(
+        () =>
+          (
+            scopedWriteClient.delete as (
+              path: string,
+              init?: Record<string, unknown>,
+            ) => Promise<unknown>
+          )("/accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}", {
+            path: {
+              account_id: "ffffffffffffffffffffffffffffffff",
+              script_name: "my-worker",
+              secret_name: "API_KEY",
+            },
+          }),
+        { outcomeSpec: deleteSecretSpec },
+      ),
+    ).rejects.toBeInstanceOf(ActionApplyError);
+
+    const readClient = createCloudflareClient("test-token");
+    await expect(
+      runCloudflareMutation(
+        () =>
+          readClient.delete(
+            "/accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}",
+            {
+              path: {
+                account_id: TEST_ACCT,
+                script_name: "my-worker",
+                secret_name: "API_KEY",
+              },
+            },
+          ),
+        { outcomeSpec: deleteSecretSpec },
+      ),
+    ).rejects.toBeInstanceOf(ActionApplyError);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await expect(
+      runCloudflareMutation(
+        () =>
+          writeClient.delete(
+            "/accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}",
+            {
+              path: {
+                account_id: TEST_ACCT,
+                script_name: "my-worker",
+                secret_name: "API_KEY",
+              },
+            },
+          ),
+        { outcomeSpec: deleteSecretSpec },
+      ),
+    ).rejects.toBeInstanceOf(ActionOutcomeUnknownError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects empty 202 responses on bodyless DELETE routes instead of treating them as confirmed deletion", async () => {
+    const writeClient = createCloudflareClient("test-token", undefined, { mode: "write" });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 202 })));
+    await expect(
+      writeClient.delete("/accounts/{account_id}/workers/scripts/{script_name}", {
+        path: { account_id: TEST_ACCT, script_name: "edge" },
+      }),
+    ).rejects.toBeInstanceOf(CloudflareUpstreamError);
+
+    for (const okStatus of [200, 204]) {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: okStatus })));
+      const res = await writeClient.delete("/accounts/{account_id}/workers/scripts/{script_name}", {
+        path: { account_id: TEST_ACCT, script_name: "edge" },
+      });
+      expect(res.data.success).toBe(true);
+    }
+  });
+
+  it("honors the matched operation's compiled executionOutcome.timeoutMs for typed client requests", async () => {
+    const observedTimeouts: number[] = [];
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+      observedTimeouts.push(ms);
+      return new AbortController().signal;
+    });
+    try {
+      const writeClient = createCloudflareClient("test-token", undefined, { mode: "write" });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          Response.json({
+            success: true,
+            errors: [],
+            messages: [],
+            result: { id: "11111111-2222-4333-8444-555555555555" },
+          }),
+        ),
+      );
+      await writeClient.post("/accounts/{account_id}/workers/workers/{worker_id}/versions", {
+        path: { account_id: TEST_ACCT, worker_id: "11111111-2222-4333-8444-555555555555" },
+        body: { main_module: "index.js", modules: [] },
+      });
+      expect(observedTimeouts.at(-1)).toBe(60_000);
+
+      const customClient = createCloudflareClient("test-token", undefined, {
+        mode: "write",
+        timeoutMs: 12_345,
+      });
+      await customClient.post("/accounts/{account_id}/workers/workers/{worker_id}/versions", {
+        path: { account_id: TEST_ACCT, worker_id: "11111111-2222-4333-8444-555555555555" },
+        body: { main_module: "index.js", modules: [] },
+      });
+      expect(observedTimeouts.at(-1)).toBe(12_345);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
 });
 

@@ -6,13 +6,16 @@
 
 import { pathSegment } from "@gadgets/gatekeeper-kit/endpoint";
 import type {
+  GatekeeperExecutionOutcomeSpec,
   RemediationActionKind,
   SliceMetadataSpec,
   SliceRemediationMetadata,
   UpstreamErrorCodeRule,
   UpstreamErrorKind,
 } from "@gadgets/gatekeeper-kit/policy";
+import { isOutcomeUnknownStatus } from "@gadgets/gatekeeper-kit/transport-policy";
 
+export { isOutcomeUnknownStatus };
 
 export type RemediationConfidence = "exact-code" | "ambiguous" | "status-fallback";
 
@@ -224,11 +227,13 @@ export interface ClassifyUpstreamHttpErrorInput {
   readonly boundValues?: Readonly<Record<string, string>>;
   readonly validateDashboardParam?: DashboardUrlParamValidator;
   readonly routeTemplate?: string;
+  readonly executionOutcome?: GatekeeperExecutionOutcomeSpec;
   readonly rateLimitCodes?: ReadonlySet<number>;
   readonly authFailureCodes?: ReadonlySet<number>;
   readonly extractErrorCodes?: (body: unknown) => number[] | ExtractedEnvelopeErrorCodes;
   readonly classifyPlatformCode?: PlatformErrorCodeClassifier;
 }
+
 
 function makeClassification(
   base: {
@@ -336,11 +341,36 @@ function classifyUpstreamHttpErrorCore(
     retryAfterSeconds,
   };
 
-  // 1. Transient HTTP statuses (408 / 429 / 5xx) stay observerIndeterminate.
+  // 0a. Outcome-unknown mutation statuses: never retry automatically.
+  if (
+    isOutcomeUnknownStatus(
+      status,
+      input.executionOutcome,
+      input.explicitEnvelopeFailure !== undefined
+        ? { explicitEnvelopeFailure: input.explicitEnvelopeFailure }
+        : undefined,
+    )
+  ) {
+    return makeClassification(base, {
+      kind: "unknown",
+      action: "verify_state",
+      confidence: "status-fallback",
+      retryable: false,
+      observerIndeterminate: true,
+      includeRetryAfter: true,
+      summary: `${providerName} API returned HTTP ${status} and may have already applied the mutation; outcome unknown.`,
+      steps: [
+        `Inspect the live ${slice ? slice.title : providerName} state before retrying; do not automatically retry to avoid duplicate mutations.`,
+        ...(baseDashboardUrl ? [`Check current state in ${baseDashboardUrl}.`] : []),
+      ],
+    });
+  }
+
+  // 0b. Transient HTTP statuses (408 / 429 / 5xx) stay observerIndeterminate.
   // For ambiguous write failures (408 / 5xx when mayHaveMutated is true), advise
   // checking provider state instead of blindly retrying.
   if (status === 408) {
-    if (input.mayHaveMutated === true) {
+    if (input.executionOutcome === undefined && input.mayHaveMutated === true) {
       return makeClassification(base, {
         kind: "upstream_transient",
         action: "verify_state",
@@ -403,7 +433,7 @@ function classifyUpstreamHttpErrorCore(
     });
   }
   if (status >= 500 && status <= 599) {
-    if (input.mayHaveMutated === true) {
+    if (input.executionOutcome === undefined && input.mayHaveMutated === true) {
       return makeClassification(base, {
         kind: "upstream_transient",
         action: "verify_state",

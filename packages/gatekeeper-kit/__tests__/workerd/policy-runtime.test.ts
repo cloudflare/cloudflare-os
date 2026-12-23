@@ -17,6 +17,8 @@ import {
   sanitizeOperationPath,
   validateCompiledResponseResult,
 } from "../../src/policy-l1";
+import { NON_IDEMPOTENT_WRITE_OUTCOME } from "../../src/policy";
+import { classifyMutationOutcome } from "../../src/transport-policy";
 
 describe("gatekeeper-kit policy runtime in workerd", () => {
   const slice: SliceMetadataSpec = {
@@ -128,5 +130,14 @@ describe("gatekeeper-kit policy runtime in workerd", () => {
         id: "w-1",
       }),
     ).toEqual({ ok: true });
+
+    expect(
+      classifyMutationOutcome(NON_IDEMPOTENT_WRITE_OUTCOME, {
+        httpStatus: 504,
+        isAuthUnavailable: false,
+        isAlreadyTerminalApply: false,
+        isAlreadyOutcomeUnknown: false,
+      }).outcome,
+    ).toBe("outcome_unknown");
   });
 });
