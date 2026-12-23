@@ -87,21 +87,25 @@ token or form submission with no round trip to fence.
 
 Call `complete()` at most once per account. Each call stages another Workshop ticket, and an
 unredeemed ticket revokes the account, so a second call can destroy the connection the first made,
-even one that threw or lost its reply. A flow that claimed a single-use nonce reaches `complete()`
-once already. A flow whose link or form has no single-use nonce records the attempt: refuse when
+even one that threw or lost its reply. A single-use nonce does not ensure this: it is spent once per
+link, and a link armed again after the grant went live starts under the new connection generation, so
+it passes every fence. Unless every connect link gets a new account, record the attempt: refuse when
 `isConnectAttempted(kv)` (early, to skip provider work, and again where the live credential is
-written), then mark it in that same synchronous section:
+written), then mark it in that same synchronous section. `completeOAuthAttempt()` does this itself.
 
 ```ts
 if (isConnectAttempted(kv)) return refuse();
-this.#creds.connect(grant);
+this.#creds.connect(grant); // with `ifGeneration`, as above, after a provider round trip
 markConnectAttempted(kv);
 const handoff = await callback.complete(user, credentialsRefreshabilityExpiry);
 ```
 
 RPC rejection does not prove that `complete()` failed. Workshop may already hold a pending handoff,
 or a sign-in may already have linked the account, so a blind rollback can delete credentials the
-Workshop is about to activate. The kit has no mechanism for this. An account that keeps its grant
+Workshop is about to activate. `completeOAuthAttempt()` does roll back, clearing the grant it
+installed if that is still the live connection. That suits a callback that only stages a pending
+connect, whose lost reply leaves a ticket nobody can redeem; it is not proof that the Workshop did
+not take the account. The kit has no mechanism for keeping the grant instead. An account that does
 must decide locally when the flow is dead, clear it only if the credential identity it wrote is
 still current, and apply provider cleanup only when that cannot invalidate an alias or successor.
 Workshop revokes a staged connect whose ticket is never redeemed.
@@ -155,10 +159,11 @@ For standard OAuth `UserAccount` flows, `completeOAuthAttempt()` and `commitOAut
 `@gadgets/gatekeeper-kit/connect-completion` run the core of the sequence below (nonce claim,
 rechecks of the callback and the claimed attempt, fencing on the connection generation each attempt
 must record as `startedUnder`, reconnect staging, first-connect rollback on `complete()` failure,
-and exact-stage commit) while letting each
-provider supply its own exchange, pinning, stage shape, and disposal policy;
-`handlePreviewOAuthCallback()` in `@gadgets/gatekeeper-kit/preview-oauth` pairs with it on the
-`/oauth` HTTP route. They do not run all of it: they pass no refreshability expiry to
+the once-only `complete()`, and exact-stage commit) while letting each provider supply its own
+exchange, pinning, extra stage fields, and disposal policy. The account settles its own alarm from
+the result: clear the incomplete-connect timeout, or replace it for a transient sign-in.
+`handleOAuthCallback()` in `@gadgets/gatekeeper-kit/preview-oauth` pairs with it on the
+`/oauth` HTTP route. They do not run all of it: they pass no refreshability expiry to `complete()` or
 `reconnectComplete()`, a new stage overwrites a displaced one without handing its grant to
 `dispose`, and a commit does not hand over the live grant it retires. A provider that needs any of
 those drives the primitives below.

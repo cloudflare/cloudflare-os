@@ -460,6 +460,50 @@ describe("UserAccount.acceptAuthCode", () => {
       const revoked = fakeOAuth(undefined, gitlab);
       await expect(instance.acceptAuthCode("code-7", flow!.oauthNonce)).rejects.toThrow(/Workshop unreachable/);
       expect(revoked.toSorted()).toEqual(["access-17", "refresh-17"]);
+      // The connect timeout still stands, to drop the abandoned account.
+      expect(await state.storage.getAlarm()).not.toBeNull();
+    });
+  });
+
+  it.each([
+    { name: "clears the connect timeout once an account is connected", ephemeral: false },
+    { name: "leaves an auth-only sign-in a prompt self-destruct in place of the connect timeout", ephemeral: true },
+  ])("$name", async ({ ephemeral }) => {
+    const accountId = env.USER_ACCOUNT.newUniqueId();
+    await hooks().installCallback(accountId.toString(), 0, "initiation", { completes: true, ephemeral });
+    await runInDurableObject(env.USER_ACCOUNT.get(accountId), async (instance, state) => {
+      Object.defineProperty(state.exports, "GatekeeperUserImpl", { value: Reflect.get(state.exports, "TestUser") });
+      expect(await state.storage.getAlarm()).not.toBeNull();
+      const flow = await instance.beginOAuthFlow("initiation", getRedirectUri(env));
+      const gitlab = new FakeGitLab();
+      gitlab.on("GET", /^\/api\/v4\/user$/, () =>
+        json({ id: 1, username: "ada", name: "Ada", web_url: "https://gitlab.example.com/ada" }));
+      const revoked = fakeOAuth(undefined, gitlab);
+      const before = Date.now();
+      await expect(instance.acceptAuthCode("code-7", flow!.oauthNonce)).resolves.toMatchObject({ ticket: "connected" });
+      const alarm = await state.storage.getAlarm();
+      if (!ephemeral) {
+        expect(alarm).toBeNull();
+        return;
+      }
+      expect(alarm).toBeGreaterThanOrEqual(before + 2 * 60 * 1000);
+      expect(alarm).toBeLessThanOrEqual(Date.now() + 2 * 60 * 1000);
+      // A replayed callback must not cancel the self-destruct.
+      expect(await instance.acceptAuthCode("code-7", flow!.oauthNonce)).toBeNull();
+      expect(await state.storage.getAlarm()).toBe(alarm);
+      await instance.alarm();
+      expect(revoked.toSorted()).toEqual(["access-7", "refresh-7"]);
+    });
+  });
+
+  it("clears the alarm when an auth-only account reconnects", async () => {
+    const id = await seedAccount();
+    await hooks().installCallback(id, 0, "initiation", { ephemeral: true });
+    await runInDurableObject(accountStub(id), async (account, state) => {
+      fakeOAuth();
+      await state.storage.setAlarm(Date.now() + 60_000);
+      await stageReconnect(account, "code-1");
+      expect(await state.storage.getAlarm()).toBeNull();
     });
   });
 });

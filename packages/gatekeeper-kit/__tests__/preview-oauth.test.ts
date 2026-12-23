@@ -1,7 +1,7 @@
 import { decodeJwt, SignJWT } from "jose";
 import { describe, expect, it, vi } from "vitest";
 import {
-  handlePreviewOAuthCallback,
+  handleOAuthCallback,
   PreviewOAuth,
   PreviewOAuthConfigurationError,
   type PreviewOAuthEnv,
@@ -311,7 +311,7 @@ describe("PreviewOAuth", () => {
   });
 });
 
-describe("handlePreviewOAuthCallback", () => {
+describe("handleOAuthCallback", () => {
   function makeAccount(overrides: {
     consumeOAuthNonce?: (oauthNonce: string) => Promise<boolean>;
     acceptAuthCode?: (code: string, oauthNonce: string) => Promise<string | null>;
@@ -329,7 +329,7 @@ describe("handlePreviewOAuthCallback", () => {
     const stable = new PreviewOAuth({ callbackUri: STABLE_CALLBACK, env: STABLE_ENV });
     const accountFor = vi.fn<() => ReturnType<typeof makeAccount> | null>();
 
-    const response = await handlePreviewOAuthCallback({
+    const response = await handleOAuthCallback({
       url: new URL(`${STABLE_CALLBACK}?code=abc&state=${encodeURIComponent(encoded)}`),
       previewOAuth: stable,
       accountFor,
@@ -346,7 +346,7 @@ describe("handlePreviewOAuthCallback", () => {
   it("returns 400 on malformed state or unknown account, and 500 on missing signing secret", async () => {
     const direct = new PreviewOAuth({ callbackUri: STABLE_CALLBACK, env: {} });
     const account = makeAccount();
-    const malformed = await handlePreviewOAuthCallback({
+    const malformed = await handleOAuthCallback({
       url: new URL(`${STABLE_CALLBACK}?state=not-valid&code=abc`),
       previewOAuth: direct,
       accountFor: () => account,
@@ -358,7 +358,7 @@ describe("handlePreviewOAuthCallback", () => {
     expect(await malformed.text()).toBe("Error: malformed state");
 
     const encoded = await direct.createAuthorizationState(STATE);
-    const unknownAccount = await handlePreviewOAuthCallback<ReturnType<typeof makeAccount>>({
+    const unknownAccount = await handleOAuthCallback<ReturnType<typeof makeAccount>>({
       url: new URL(`${STABLE_CALLBACK}?state=${encoded}&code=abc`),
       previewOAuth: direct,
       accountFor: () => null,
@@ -369,7 +369,7 @@ describe("handlePreviewOAuthCallback", () => {
     expect(unknownAccount.status).toBe(400);
 
     const signed = await signedState(PREVIEW_CALLBACK);
-    const unconfigured = await handlePreviewOAuthCallback({
+    const unconfigured = await handleOAuthCallback({
       url: new URL(`${STABLE_CALLBACK}?state=${encodeURIComponent(signed)}&code=abc`),
       previewOAuth: direct,
       accountFor: () => account,
@@ -389,7 +389,7 @@ describe("handlePreviewOAuthCallback", () => {
     const onProviderError = vi.fn((err: string) => new Response(`denied:${err}`, { status: 400 }));
     const url = new URL(`${STABLE_CALLBACK}?state=${encoded}&error=access_denied`);
 
-    const first = await handlePreviewOAuthCallback({
+    const first = await handleOAuthCallback({
       url,
       previewOAuth: oauth,
       accountFor: () => account,
@@ -402,7 +402,7 @@ describe("handlePreviewOAuthCallback", () => {
     expect(account.consumeOAuthNonce).toHaveBeenCalledWith(STATE.oauthNonce);
     expect(account.acceptAuthCode).not.toHaveBeenCalled();
 
-    const replay = await handlePreviewOAuthCallback({
+    const replay = await handleOAuthCallback({
       url,
       previewOAuth: oauth,
       accountFor: () => account,
@@ -423,7 +423,7 @@ describe("handlePreviewOAuthCallback", () => {
       acceptAuthCode: vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce("handoff-ok"),
     });
 
-    const missingCode = await handlePreviewOAuthCallback({
+    const missingCode = await handleOAuthCallback({
       url: new URL(`${STABLE_CALLBACK}?state=${encoded}`),
       previewOAuth: oauth,
       accountFor: () => account,
@@ -434,7 +434,7 @@ describe("handlePreviewOAuthCallback", () => {
     expect(missingCode.status).toBe(400);
     expect(await missingCode.text()).toBe("Error: no 'code' provided");
 
-    const stale = await handlePreviewOAuthCallback({
+    const stale = await handleOAuthCallback({
       url: new URL(`${STABLE_CALLBACK}?state=${encoded}&code=c1`),
       previewOAuth: oauth,
       accountFor: () => account,
@@ -445,7 +445,7 @@ describe("handlePreviewOAuthCallback", () => {
     expect(stale.status).toBe(200);
     expect(await stale.text()).toBe("<p>invalid</p>");
 
-    const ok = await handlePreviewOAuthCallback({
+    const ok = await handleOAuthCallback({
       url: new URL(`${STABLE_CALLBACK}?state=${encoded}&code=c2`),
       previewOAuth: oauth,
       accountFor: () => account,
@@ -463,7 +463,7 @@ describe("handlePreviewOAuthCallback", () => {
     const encoded = await oauth.createAuthorizationState(STATE);
 
     const emptyErrorAccount = makeAccount();
-    const withEmptyError = await handlePreviewOAuthCallback({
+    const withEmptyError = await handleOAuthCallback({
       url: new URL(`${STABLE_CALLBACK}?state=${encoded}&error=&code=c3`),
       previewOAuth: oauth,
       accountFor: () => emptyErrorAccount,
@@ -477,7 +477,7 @@ describe("handlePreviewOAuthCallback", () => {
     expect(emptyErrorAccount.acceptAuthCode).toHaveBeenCalledWith("c3", STATE.oauthNonce);
 
     const emptyCodeAccount = makeAccount();
-    const withEmptyCode = await handlePreviewOAuthCallback({
+    const withEmptyCode = await handleOAuthCallback({
       url: new URL(`${STABLE_CALLBACK}?state=${encoded}&code=`),
       previewOAuth: oauth,
       accountFor: () => emptyCodeAccount,

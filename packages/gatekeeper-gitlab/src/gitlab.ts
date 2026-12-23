@@ -41,7 +41,7 @@ import {
 import { notifyCredentialsExpiredOnce } from "@gadgets/gatekeeper-kit/credential-expiry";
 import { CacheAuthorityChangedError, KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
 import { createPkce } from "@gadgets/gatekeeper-kit/oauth-client";
-import { handlePreviewOAuthCallback, PreviewOAuth } from "@gadgets/gatekeeper-kit/preview-oauth";
+import { handleOAuthCallback, PreviewOAuth } from "@gadgets/gatekeeper-kit/preview-oauth";
 import { mapLimit } from "@gadgets/gatekeeper-kit/observers";
 import {
   buildAuthorizeUrl,
@@ -187,7 +187,7 @@ export default {
     if (relPath === "/oauth") {
       const previewOAuth = previewOAuthFor(env);
       if (previewOAuth instanceof Response) return previewOAuth;
-      return await handlePreviewOAuthCallback({
+      return await handleOAuthCallback({
         url,
         previewOAuth,
         accountFor: doId => accountFor(ctx, doId),
@@ -250,9 +250,6 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
 
 /** The live grant: the token pair and the scopes it was requested with (the token response carries none). */
 type GitLabGrant = GitLabOAuthGrant & { scopes: string[] };
-
-/** A reconnect's grant, staged until the Workshop confirms it, and the connection it replaces. */
-type ReconnectStage = { grant: GitLabGrant; startedUnder: string };
 
 /** The GitLab user behind a connection, kept against the generation it was read under. */
 type StoredUser = { id: number; generation: string };
@@ -376,12 +373,11 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
    */
   async acceptAuthCode(code: string, oauthNonce: string): Promise<ConnectHandoff | null> {
     const kv = this.ctx.storage.kv;
-    const result = await completeOAuthAttempt<ConnectAttempt, GitLabGrant, ReconnectStage>({
+    const result = await completeOAuthAttempt<ConnectAttempt, GitLabGrant>({
       kv,
-      storage: this.ctx.storage,
       creds: this.#creds,
       oauthNonce,
-      exchange: async (attempt, { startedUnder }) => {
+      exchange: async attempt => {
         const scopes = kv.get<string[]>("requestedScopes") ?? OAUTH_SCOPES;
         const grant: GitLabGrant = {
           ...await exchangeAuthCode(gitlabInstance(this.env), {
@@ -391,18 +387,7 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
           }),
           scopes,
         };
-        return {
-          kind: "authorized",
-          grant,
-          stage: { grant, startedUnder },
-          // Auth-only sign-in grants are transient: the caller read the email via complete(), so
-          // schedule a prompt self-destruct (the alarm revokes the tokens too).
-          afterFirstConnect: async () => {
-            if (!kv.get<boolean>("ephemeral")) return false;
-            await this.ctx.storage.setAlarm(Date.now() + EPHEMERAL_GRANT_LIFETIME_MS);
-            return true;
-          },
-        };
+        return { kind: "authorized", grant };
       },
       createUser: () => this.ctx.exports.GatekeeperUserImpl({ props: { userObjectId: this.ctx.id.toString() } }),
       dispose: async (grant, reason) => {
@@ -418,7 +403,15 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
         superseded: "This GitLab account was reconnected again while this reconnect was finishing, so this one was discarded.",
       },
     });
-    return result.kind === "handoff" ? result.handoff : null;
+    if (result.kind !== "handoff") return null;
+    if (result.firstConnect && kv.get<boolean>("ephemeral")) {
+      // Auth-only sign-in grants are transient: the caller read the email via complete(), so
+      // schedule a prompt self-destruct (the alarm revokes the tokens too).
+      await this.ctx.storage.setAlarm(Date.now() + EPHEMERAL_GRANT_LIFETIME_MS);
+    } else {
+      await this.ctx.storage.deleteAlarm();
+    }
+    return result.handoff;
   }
 
   /**
@@ -428,11 +421,10 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
    * committed over the newer grant.
    */
   async commitReconnect(stageId: string): Promise<void> {
-    await commitOAuthReconnect<GitLabGrant, ReconnectStage>({
+    await commitOAuthReconnect({
       kv: this.ctx.storage.kv,
       creds: this.#creds,
       stageId,
-      extract: staged => ({ grant: staged.grant, startedUnder: staged.startedUnder }),
       dispose: async grant => {
         if (this.#creds.stored() === undefined) {
           await this.#revokeTokens(grant.refreshToken, grant.accessToken);

@@ -246,8 +246,9 @@ export function markConnectAttempted(kv): void;   // key "connectAttempted", as 
 An account calls `GatekeeperConnectCallback.complete()` at most once. Each call stages another
 Workshop ticket (`stagePendingConnect`), and an unredeemed ticket revokes the account
 (`#dropPendingConnect`), so a second call can destroy the connection the first made, even one that
-threw or lost its reply. A flow that claimed a single-use nonce is already once-only; a link or form
-with none (internal gitlab, sentry, http, and eight more, plus `gatekeeper-shared`'s CF Access flow)
+threw or lost its reply. A single-use nonce is once-only per link, not per account, so it is enough
+only where every connect link gets a new account. Any other flow, such as a link or form with no
+nonce (internal gitlab, sentry, http, and eight more, plus `gatekeeper-shared`'s CF Access flow),
 checks early, then re-checks, writes the live credential, and marks in one synchronous section
 before awaiting `complete()`. Check and mark stay separate because every copy folds the check into a
 provider condition (an existing token, a live grant). The marker is never cleared; `deleteAll()` on

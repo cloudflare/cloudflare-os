@@ -305,16 +305,16 @@ export class PreviewOAuth {
   }
 }
 
-/** Minimal account handle driven by {@link handlePreviewOAuthCallback}. */
-export type PreviewOAuthCallbackAccount = {
+/** Minimal account handle driven by {@link handleOAuthCallback}. */
+export type OAuthCallbackAccount = {
   /** Consumes the live OAuth nonce when the provider redirects back with `error`. */
   consumeOAuthNonce(oauthNonce: string): PromiseLike<boolean>;
   /** Finishes the code exchange, or returns `null` when `oauthNonce` is no longer live. */
   acceptAuthCode(code: string, oauthNonce: string): PromiseLike<unknown>;
 };
 
-/** Inputs to {@link handlePreviewOAuthCallback}. */
-export type HandlePreviewOAuthCallbackOptions<Account extends PreviewOAuthCallbackAccount> = {
+/** Inputs to {@link handleOAuthCallback}. */
+export type HandleOAuthCallbackOptions<Account extends OAuthCallbackAccount> = {
   /** Incoming `/oauth` request URL. */
   url: URL;
   /** Validated preview OAuth configuration for this Worker. */
@@ -330,14 +330,14 @@ export type HandlePreviewOAuthCallbackOptions<Account extends PreviewOAuthCallba
 };
 
 /**
- * Handles a preview-safe `/oauth` callback: validates or relays signed state, resolves the target
- * account, consumes the nonce on provider refusal (`error`) so replays cannot resume the attempt,
- * requires `code`, and forwards the code to `acceptAuthCode()`.
+ * Handles an `/oauth` callback, in production or a preview: validates or relays state, resolves the
+ * target account, consumes the nonce on provider refusal (`error`) so replays cannot resume the
+ * attempt, requires `code`, and forwards the code to `acceptAuthCode()`.
  * @param options Request URL, preview OAuth instance, account resolver, and page renderers.
  * @returns Relay redirect, hardened error/invalid-link HTML page, or rendered completion response.
  */
-export async function handlePreviewOAuthCallback<Account extends PreviewOAuthCallbackAccount>(
-  options: HandlePreviewOAuthCallbackOptions<Account>,
+export async function handleOAuthCallback<Account extends OAuthCallbackAccount>(
+  options: HandleOAuthCallbackOptions<Account>,
 ): Promise<Response> {
   const { url, previewOAuth, accountFor, invalidLinkHtml, onProviderError, renderResult } = options;
 

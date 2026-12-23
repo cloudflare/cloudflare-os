@@ -44,7 +44,7 @@ import { notifyCredentialsExpiredOnce } from "@gadgets/gatekeeper-kit/credential
 import {
   OAuthClient, createPkce, mergeOAuthTokens, oauthRefresh, type OAuthTokens,
 } from "@gadgets/gatekeeper-kit/oauth-client";
-import { handlePreviewOAuthCallback, PreviewOAuth } from "@gadgets/gatekeeper-kit/preview-oauth";
+import { handleOAuthCallback, PreviewOAuth } from "@gadgets/gatekeeper-kit/preview-oauth";
 import { PagerDutyApi, isAuthError, isDenial } from "./pagerduty-api";
 import {
   RECONNECT_MESSAGE,
@@ -138,8 +138,8 @@ type ConnectAttempt = {
   firstConnect?: true;
 };
 
-/** A reconnect's grant, staged until the Workshop confirms the browser that finished it. */
-type ReconnectStage = { grant: Grant; identity: Identity; startedUnder: string };
+/** What a reconnect stages beside its grant until the Workshop confirms the browser that finished it. */
+type ReconnectExtra = { identity: Identity };
 
 /** How the callback ended: a handoff for the browser, or a refusal to show it. */
 type CallbackResult = { handoff: ConnectHandoff } | { refused: { title: string; detail: string } };
@@ -230,7 +230,7 @@ export default {
     if (relPath === "/oauth") {
       const previewOAuth = previewOAuthFor(env);
       if (previewOAuth instanceof Response) return previewOAuth;
-      return await handlePreviewOAuthCallback({
+      return await handleOAuthCallback({
         url,
         previewOAuth,
         accountFor: doId => accountFor(ctx, doId),
@@ -360,13 +360,12 @@ export class UserAccount extends DurableObject<Env> {
   async acceptAuthCode(code: string, oauthNonce: string): Promise<CallbackResult | null> {
     const kv = this.ctx.storage.kv;
     const result = await completeOAuthAttempt<
-      ConnectAttempt, Grant, ReconnectStage, { title: string; detail: string }
+      ConnectAttempt, Grant, ReconnectExtra, { title: string; detail: string }
     >({
       kv,
-      storage: this.ctx.storage,
       creds: this.#creds,
       oauthNonce,
-      exchange: async (attempt, { firstConnect, startedUnder }) => {
+      exchange: async (attempt, firstConnect) => {
         const tokens = await oauthClient(this.env).exchangeCode({
           code, redirectUri: attempt.redirectUri, codeVerifier: attempt.codeVerifier,
         });
@@ -410,7 +409,7 @@ export class UserAccount extends DurableObject<Env> {
         return {
           kind: "authorized",
           grant,
-          stage: { grant, identity, startedUnder },
+          stageExtra: { identity },
           writeMetadata: () => { kv.put<Identity>("identity", identity); },
           clearMetadata: () => { kv.delete("identity"); },
         };
@@ -422,7 +421,9 @@ export class UserAccount extends DurableObject<Env> {
       },
     });
     if (result.kind === "invalid-nonce") return null;
-    return result.kind === "refused" ? { refused: result.refusal } : { handoff: result.handoff };
+    if (result.kind === "refused") return { refused: result.refusal };
+    await this.ctx.storage.deleteAlarm();
+    return { handoff: result.handoff };
   }
 
   /**
@@ -430,15 +431,11 @@ export class UserAccount extends DurableObject<Env> {
    * the connection stays pinned to the user it was made with.
    */
   async commitReconnect(stageId: string): Promise<void> {
-    await commitOAuthReconnect<Grant, ReconnectStage>({
+    await commitOAuthReconnect<Grant, ReconnectExtra>({
       kv: this.ctx.storage.kv,
       creds: this.#creds,
       stageId,
-      extract: staged => ({
-        grant: staged.grant,
-        startedUnder: staged.startedUnder,
-        writeMetadata: () => { this.ctx.storage.kv.put<Identity>("identity", staged.identity); },
-      }),
+      writeMetadata: ({ identity }) => { this.ctx.storage.kv.put<Identity>("identity", identity); },
       messages: {
         superseded: "This PagerDuty account was reconnected again while this reconnect was finishing, so this one was discarded.",
       },

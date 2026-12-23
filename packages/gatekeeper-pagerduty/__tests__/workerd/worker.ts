@@ -54,6 +54,10 @@ type TestExports = {
 export class TestCallback extends WorkerEntrypoint<Cloudflare.Env, UserProps> {
   async credentialsExpired(): Promise<void> {}
 
+  async complete(): Promise<ConnectHandoff> {
+    return { targetOrigin: "http://localhost:8787", ticket: "connected" };
+  }
+
   /** A reconnect's handoff carries its stage id as the ticket, so a test can commit that stage. */
   async reconnectComplete(stageId: string): Promise<ConnectHandoff> {
     return { targetOrigin: "http://localhost:8787", ticket: stageId };
