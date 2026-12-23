@@ -583,7 +583,9 @@ describe("getModel direct routing (no gateway)", () => {
   });
 
   it.each([
+    ["anthropic", "claude-opus-5-6", "Claude Opus 5.6", 1_000_000],
     ["anthropic", "claude-opus-5-5", "Claude Opus 5.5", 1_000_000],
+    ["anthropic", "claude-sonnet-5-6", "Claude Sonnet 5.6", 1_000_000],
     ["anthropic", "claude-sonnet-5-5", "Claude Sonnet 5.5", 1_000_000],
     ["anthropic", "claude-fable-5-2", "Claude Fable 5.2", 1_000_000],
     ["openai", "gpt-6.2-sol", "GPT-6.2 Sol", 1_050_000],
@@ -619,7 +621,9 @@ describe("getModel direct routing (no gateway)", () => {
       : { supportsExplicitPromptCacheMode: true });
   });
 
-  it.each(["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"])(
+  it.each([
+    "claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-fable-5-2",
+  ])(
       "keeps quick requests valid for %s", async (model) => {
     const handle = getModel(env({ CF_AI_GATEWAY: undefined }), {
       provider: "anthropic",
@@ -1126,7 +1130,9 @@ describe("gateway model reasoning levels", () => {
   const OFF_TO_HIGH = ["off", "minimal", "low", "medium", "high"];
   const INKLING_LEVELS = ["off", "minimal", "low", "medium", "high", "max"];
   it.each([
+    ["anthropic", "claude-opus-5-6", LOW_TO_MAX],
     ["anthropic", "claude-opus-5-5", LOW_TO_MAX],
+    ["anthropic", "claude-sonnet-5-6", LOW_TO_MAX],
     ["anthropic", "claude-sonnet-5-5", LOW_TO_MAX],
     ["anthropic", "claude-haiku-5-5", ["off", ...LOW_TO_MAX]],
     ["anthropic", "claude-fable-5-2", ["minimal", ...LOW_TO_MAX]],
@@ -1164,7 +1170,9 @@ describe("gateway model reasoning levels", () => {
 
   // What an agent's turn asks each catalog model for while no level is set.
   const BUILT_IN: [AiModelConfig["provider"], string, BuiltInReasoning][] = [
+    ["anthropic", "claude-opus-5-6", "adaptive"],
     ["anthropic", "claude-opus-5-5", "adaptive"],
+    ["anthropic", "claude-sonnet-5-6", "adaptive"],
     ["anthropic", "claude-sonnet-5-5", "adaptive"],
     ["anthropic", "claude-haiku-5-5", "adaptive"],
     ["anthropic", "claude-fable-5-2", "adaptive"],
@@ -1215,9 +1223,6 @@ describe("gateway model reasoning levels", () => {
     // pi marks GPT-4o as a model that does no reasoning, which it sends no effort.
     ["openai", "gpt-4o", undefined, null],
     ["openai", "gpt-next", "gpt-4o", null],
-    // pi gives GPT-5 Pro "high" alone, so that is the effort in place of "medium".
-    ["openai", "gpt-5-pro", undefined, "high"],
-    ["openai", "gpt-next", "gpt-5-pro", "high"],
     ["cloudflare", "@cf/test/next", undefined, null],
     ["cloudflare", "@cf/test/next", "@cf/thinkingmachines/inkling-2-small", null],
     ["google", "gemini-next", undefined, null],

@@ -1435,7 +1435,7 @@ const asked = ({ body }: { body: Record<string, unknown> }) => {
 
 describe("AdminSettings.testGatewayModel", () => {
   const GLM = "@cf/zai-org/glm-5.3";
-  const OPUS = "claude-opus-5-5";
+  const OPUS = "claude-opus-5-6";
   const SONNET_5 = "claude-sonnet-5";
   const EVERY_PROVIDER = { CF_AI_GATEWAY_PROVIDERS: "anthropic,openai,cloudflare" };
   const LOGGED = {
@@ -1498,7 +1498,7 @@ describe("AdminSettings.testGatewayModel", () => {
     expect(requests).toHaveLength(7);
   });
 
-  // Both ask Opus 5.5, the first of Anthropic's suggested models, which can't stop thinking.
+  // Both ask Opus 5.6, the first of Anthropic's suggested models, which can't stop thinking.
   it("sends an agent turn's request where a provider test sends a quick one", async () => {
     const { test, sent, requests } = answering();
     expect((await test("anthropic")).result).toStrictEqual({ model: OPUS, ok: true });
