@@ -48,9 +48,10 @@ type Held = {
    * what was read before. An answer is taken only where nothing that started later has been
    * told: a read that answers late, as one a part made before it was left can, never puts back
    * what a later read, or a change shown since, has said. A change shown as it is made is told
-   * at once, as a read that starts and answers together.
+   * at once, as a read that starts and answers together. A read that fails says so with
+   * `failed()`, which is ordered the same: the field is unread only until a later read answers.
    */
-  reading: <Field extends 'settings' | 'update'>(field: Field) => (value: AdminSummary[Field]) => void
+  reading: <Field extends 'settings' | 'update'>(field: Field) => ((value: AdminSummary[Field]) => void) & { failed: () => void }
   /**
    * Lays a change a part made to the settings over what the summary holds of them, by the
    * fields it changed alone: the rest of what that part shows may be older than what the summary
@@ -64,7 +65,7 @@ type Held = {
 
 // The same from render to render, as what reads the settings reads them again for another.
 const ignore = () => {}
-const ignoring = () => ignore
+const ignoring = () => Object.assign(() => {}, { failed: ignore })
 const NONE: ReadonlySet<SummaryPart> = new Set()
 
 const AdminSummaryContext = createContext<Held>({ summary: {}, unread: NONE, refresh: ignore, reading: ignoring, changed: ignore })
@@ -90,19 +91,24 @@ export const AdminSummaryProvider = ({ children }: { children: ReactNode }) => {
   const changedAt = useRef(new Map<string, number>())
   const [reading] = useState(() => <Field extends 'settings' | 'update'>(field: Field) => {
     const started = ++order.current.started
-    return (value: AdminSummary[Field]) => {
+    const read = (told: boolean) => setUnread((held) => (held.has(field) === !told ? held : told ? new Set([...held].filter((part) => part !== field)) : new Set(held).add(field)))
+    const tell = (value: AdminSummary[Field]) => {
       if (started < order.current[field]) return
       order.current[field] = started
+      // Whatever failed to read it before, it is read now.
+      read(true)
       if (field !== 'settings') return setSummary((held) => ({ ...held, [field]: value }))
       settingsHeld.current = true
       // The field is the settings, which the type of what any field answers does not say.
-      const read = value as AdminSettingsView
+      const settings = value as AdminSettingsView
       const since = [...changedAt.current].filter(([, at]) => at > started).map(([setting]) => setting)
       setSummary((held) => ({
         ...held,
-        settings: held.settings ? { ...read, ...Object.fromEntries(since.map((setting) => [setting, (held.settings as Record<string, unknown>)[setting]])) } : read,
+        settings: held.settings ? { ...settings, ...Object.fromEntries(since.map((setting) => [setting, (held.settings as Record<string, unknown>)[setting]])) } : settings,
       }))
     }
+    // A read that failed leaves the field unread, unless one that started later has answered.
+    return Object.assign(tell, { failed: () => { if (started >= order.current[field]) read(false) } })
   })
   const [changed] = useState(() => (fields: Partial<AdminSettingsView>) => {
     if (!settingsHeld.current) return
@@ -126,10 +132,14 @@ export const AdminSummaryProvider = ({ children }: { children: ReactNode }) => {
     const updateRead = reading('update')
     admin.getSettings().then((settings) => {
       if (current) settingsRead(settings)
-    }, failed('settings'))
+    }, () => {
+      if (current) settingsRead.failed()
+    })
     probeRouterTag().then(() => admin.getUpdateStatus()).then((update) => {
       if (current) updateRead(update)
-    }, failed('update'))
+    }, () => {
+      if (current) updateRead.failed()
+    })
     admin.listContentAccessRequests({ pending: true }).then((requests) => keep({ pending: requests.filter(({ state }) => state === 'pending') }), failed('pending'))
     if (reportsShown) {
       Promise.all(OPEN_STATUSES.map((status) => admin.listFeedbackReports({ unassigned: true, status, limit: UNASSIGNED_PAGE }))).then((pages) => {

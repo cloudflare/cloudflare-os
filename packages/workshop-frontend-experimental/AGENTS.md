@@ -1522,7 +1522,8 @@ reports nobody holds, the pending content requests), each in a call of its own s
 deployment refuses leaves the rest, and again on `refresh()`, which a part calls after a change
 that what waits depends on (a report taken, a request decided). What could not be read is told
 from what is still on its way (`unread`), so that the Overview says what it could not check,
-with the way to check again, rather than go on checking. The reports nobody holds are
+with the way to check again, rather than go on checking; a later read that answers, a part's
+included, is what it goes by from then on. The reports nobody holds are
 counted a status at a time, each open status asked for apart, as the listing narrows to one
 status and a page of closed reports would otherwise hide an open one. A part reads the settings
 as it opens (`useAdminSettings`, `AdminSettingsStatus` for while they load or could not be read):
@@ -1621,8 +1622,9 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
 - Admin access (`AdminInspectionSettings`): the content access requests as a queue of their own
   (`ContentRequests`: those that wait, each with who asked, of whose workspace and why, and its
   `RequestDecision`, then those decided in the last day, `contentRequestText.ts`; an approval
-  the workspace has not confirmed with a grant is said as being confirmed, and read again
-  shortly); how far an
+  the workspace has not confirmed with a grant is said as being confirmed, and read again, often
+  at first and then seldom, for as long as the deployment may yet settle it, but never over a
+  lost connection); how far an
   admin may look, a line to the setting and what each level shows opened from under it; and how
   long audit records and feedback reports are kept.
 - Updates: the release, Check now and the way to the deploy flow, after the backend is told the

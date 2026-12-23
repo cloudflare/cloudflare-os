@@ -192,3 +192,31 @@ it('says which of what it reads could not be read, apart from what is still on i
   expect(seen.at(-1)!.summary.pending).toEqual([])
 })
 
+it('no longer says a part could not be read once a later read of it answers, and is not told so by an older one that fails after', async () => {
+  // The update status cannot be read as the admin area opens.
+  const admin = {
+    getSettings: async () => ({ siteName: 'Workshop' }) as AdminSettingsView,
+    getUpdateStatus: async () => { throw new Error('The router did not answer.') },
+    listContentAccessRequests: async () => [],
+    listFeedbackReports: async () => ({ reports: [] }),
+  } as unknown as AdminCapability
+  const seen: ReturnType<typeof useAdminSummary>[] = []
+  const Probe = () => {
+    seen.push(useAdminSummary())
+    return null
+  }
+  root = createRoot(document.createElement('div'))
+  await act(async () => root!.render(<AdminCapabilityProvider admin={admin}><AdminSummaryProvider><Probe /></AdminSummaryProvider></AdminCapabilityProvider>))
+  expect([...seen.at(-1)!.unread]).toEqual(['update'])
+
+  // The Updates part reads it since, and says so.
+  const older = seen.at(-1)!.reading('update')
+  await act(async () => seen.at(-1)!.reading('update')(null))
+  expect([...seen.at(-1)!.unread]).toEqual([])
+  expect(seen.at(-1)!.summary.update).toBeNull()
+
+  // A read that started before that one fails late: what was read since stands.
+  await act(async () => older.failed())
+  expect([...seen.at(-1)!.unread]).toEqual([])
+})
+
