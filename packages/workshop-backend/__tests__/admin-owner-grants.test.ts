@@ -942,6 +942,12 @@ describe("a workspace that is deleted", () => {
       await vi.advanceTimersByTimeAsync(30_000);
       expect(await next).toStrictEqual(new Error("Feedback report update timed out."));
       expect(noted).toHaveBeenCalledTimes(1);
+
+      // Once the grant has run out it is owed no longer, with that call still out.
+      await vi.advanceTimersByTimeAsync(HOUR_MS);
+      await ws.impl.deliverGrantEnd();
+      expect(ws.impl.storage.owedGrantEnds.get(grant.id)).toBeUndefined();
+      expect(noted).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
