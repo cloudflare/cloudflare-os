@@ -36,6 +36,7 @@ const ADMIN_SECTIONS: Record<string, string> = {
   formats: 'admin-formats',
   models: 'admin-models',
   access: 'admin-access',
+  workspaces: 'admin-workspaces',
   audit: 'admin-audit',
   reports: 'admin-reports',
   updates: 'admin-updates',

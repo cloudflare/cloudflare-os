@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type {
   AdminAccessRecord,
+  AdminAuditRecord,
   AdminSettingRecord,
   AdminUserAccessRecord,
 } from '@gadgets/workshop-shared/api'
 import {
-  AUDIT_METHOD_GROUPS, auditFilterOf, filterKey, isFiltered, targetUserOf, withContentReads, withoutUnmatchedPending,
+  AUDIT_METHOD_GROUPS, auditFilterOf, filesRequest, filterKey, isFiltered, targetUserOf, withContentReads,
+  withoutUnmatchedPending,
   withPendingRequests,
 } from './auditFilter'
 
@@ -152,5 +154,26 @@ describe('withContentReads', () => {
   // listFiles is a workspace's own method, and never returns content.
   it('keeps a workspace call’s kind, but not a workspace method', () => {
     expect(withContentReads({ kind: 'workspace', method: 'listFiles' })).toEqual({ kind: 'workspace', exposed: 'content' })
+  })
+})
+
+describe('a request to transfer a workspace', () => {
+  const grant = { kind: 'grant', requestId: 'request-1' } as const
+
+  it('files a request, as one to read content does, and no other step does', () => {
+    const record = (method: string) => ({ ...grant, method }) as unknown as AdminAuditRecord
+    expect(filesRequest(record('requestOwnershipTransfer'))).toBe(true)
+    expect(filesRequest(record('requestContentAccess'))).toBe(true)
+    expect(filesRequest(record('approveOwnershipTransfer'))).toBe(false)
+    expect(filesRequest(record('denyOwnershipTransfer'))).toBe(false)
+  })
+
+  it('stays the Action filter when Pending requests only is set, and keeps it set', () => {
+    expect(withPendingRequests({ kind: 'grant', method: 'requestOwnershipTransfer' }))
+      .toEqual({ kind: 'grant', method: 'requestOwnershipTransfer', pending: true })
+    const pending = { method: 'requestOwnershipTransfer', pending: true } as const
+    expect(withoutUnmatchedPending(pending)).toBe(pending)
+    expect(withoutUnmatchedPending({ method: 'approveOwnershipTransfer', pending: true }))
+      .toEqual({ method: 'approveOwnershipTransfer', pending: undefined })
   })
 })

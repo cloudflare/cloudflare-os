@@ -4,7 +4,7 @@ import { CaretLeft, CaretRight } from '@phosphor-icons/react'
 import type { RpcStub } from 'capnweb'
 import type { AdminApi, AdminAuditPage, AdminAuditRecord, AdminContentRequest } from '@gadgets/workshop-shared/api'
 import { logRpcFailure } from '../../rpcErrors'
-import { isFiltered, targetUserOf, type AuditFilter } from './auditFilter'
+import { filesRequest, isFiltered, targetUserOf, type AuditFilter } from './auditFilter'
 import { AuditFilters } from './AuditFilters'
 import { AUDIT_LOG_COLUMNS, AuditLogRow } from './AuditLogRow'
 import { ColumnResizeHandle } from './ColumnResizeHandle'
@@ -73,7 +73,8 @@ export const AuditLog = ({
   filter: AuditFilter
   onFilterChange: (filter: AuditFilter) => void
   /** Called once a decision on a request has settled, to load the log again. */
-  onDecided: () => void
+  /** Called once a decision on a request settles, with the request as an approval left it. */
+  onDecided: (approved?: AdminContentRequest) => void
   /** Whether the level in force is Content, at which requests are made and approved: the Pending
    * filter is offered, and a pending request's Approve (see AuditFilters, RequestDecision). */
   contentLevel: boolean
@@ -116,8 +117,7 @@ export const AuditLog = ({
     // A failed listing, as from a backend older than the requests, leaves the log as it was, with
     // no request offered for a decision.
     const listPending = (page: AdminAuditPage) => {
-      const ids = page.records.flatMap((record) =>
-        record.kind === 'grant' && record.method === 'requestContentAccess' ? [record.requestId] : [])
+      const ids = page.records.flatMap((record) => filesRequest(record) ? [record.requestId] : [])
       if (ids.length === 0) {
         setListed({ request, pending: new Map() })
         return
@@ -159,7 +159,7 @@ export const AuditLog = ({
   // error, not an older backend: its requests would otherwise look as if none could be decided.
   // Said until a listing answers, a retry's included, so that Retry keeps the focus it holds.
   const listingFailed = listed?.failed === true &&
-    page?.records.some((record) => record.kind === 'grant' && record.method === 'requestContentAccess')
+    page?.records.some(filesRequest)
   const keys = rowKeys(page?.records ?? [])
   const busy = answer?.request !== request
   const failed = answer !== null && 'failed' in answer && !busy
@@ -211,9 +211,9 @@ export const AuditLog = ({
   // listing, and a page that did not load lists nothing.
   const decided = useRef(false)
   const pageRetry = useRef<HTMLButtonElement>(null)
-  const decide = () => {
+  const decide = (approved?: AdminContentRequest) => {
     decided.current = true
-    onDecided()
+    onDecided(approved)
   }
   useEffect(() => {
     if (!decided.current || busy || (listing && !failed)) return
@@ -336,9 +336,7 @@ export const AuditLog = ({
                     </Table.Row>
                   )
                   : page.records.map((record, index) => {
-                    const pendingRequest = record.kind === 'grant' && record.method === 'requestContentAccess'
-                      ? pendingRequests?.get(record.requestId)
-                      : undefined
+                    const pendingRequest = filesRequest(record) ? pendingRequests?.get(record.requestId) : undefined
                     return (
                       <AuditLogRow
                         key={`${cursor ?? ''}:${keys[index]}`}
@@ -349,7 +347,8 @@ export const AuditLog = ({
                             admin={admin}
                             request={pendingRequest}
                             userId={userId}
-                            approvable={contentLevel}
+                            // A transfer is bounded by the write switch, not the level.
+                            approvable={pendingRequest.transfer !== undefined || contentLevel}
                             superAdmin={superAdmin}
                             onDecided={decide}
                           />

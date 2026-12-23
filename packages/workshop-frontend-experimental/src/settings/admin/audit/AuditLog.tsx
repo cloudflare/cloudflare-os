@@ -6,8 +6,8 @@ import { Button, DropdownMenu, OptionPicker, SettingsCard } from '@gadgets/ui'
 import { messageOf } from '../../useAttempt'
 import type { AdminCapability } from '../AdminContext'
 import {
-  AUDIT_EXPOSURES, AUDIT_KINDS, AUDIT_METHOD_GROUPS, filterKey, isFiltered, targetUserOf, withoutUnmatchedPending,
-  withPendingRequests, type AuditFilter,
+  AUDIT_EXPOSURES, AUDIT_KINDS, AUDIT_METHOD_GROUPS, filesRequest, filterKey, isFiltered, targetUserOf,
+  withoutUnmatchedPending, withPendingRequests, type AuditFilter,
 } from './auditFilter'
 import { AuditRecordRow } from './AuditRecordRow'
 import { EXPOSURE_FILTER_NAMES, KIND_NAMES } from './auditText'
@@ -31,9 +31,7 @@ type Answer = { request: string } & ({ page: AdminAuditPage } | { failed: string
 // apart from its page.
 type Listed = { request: string; pending: Map<string, AdminContentRequest>; failed?: true }
 
-// Whether `record` files a request to read a workspace's content, which may still be pending.
-const isRequest = (record: AdminAuditRecord): record is Extract<AdminAuditRecord, { kind: 'grant' }> =>
-  record.kind === 'grant' && record.method === 'requestContentAccess'
+const isRequest = filesRequest
 
 // Keys that stay with their records when a load puts newer records above them, so that a row keeps
 // its details open, and a decision made in them can give focus back to the row.
@@ -139,8 +137,10 @@ export type AuditLogProps = {
   /** Whether the signed-in admin is a super admin, who alone is offered Approve; undefined from a
    * backend older than super admins (see RequestDecision). */
   superAdmin: boolean | undefined
-  /** Called once a decision on a request has settled, to load what it changed again. */
-  onDecided: () => void
+  /** Called once a decision on a request has settled, with what came of it, to load what it changed again. */
+  onDecided: (outcome: DecisionOutcome) => void
+  /** What came of the last decision, said above the log: the caller's to keep, as the log may be left while one is on its way. */
+  outcome?: Pick<DecisionOutcome, 'text' | 'failed'>
   filter: AuditFilter
   onFilterChange: (filter: AuditFilter) => void
   /** Admins to offer to narrow the log to. */
@@ -162,7 +162,7 @@ export type AuditLogProps = {
  * load also lists which of the page's content access requests are pending, and a pending request
  * offers its decision in its record's details; what came of the last decision is said above.
  */
-export const AuditLog = ({ admin, userId, contentLevel, superAdmin, onDecided, filter, onFilterChange, admins, reloads, restarts }: AuditLogProps) => {
+export const AuditLog = ({ admin, userId, contentLevel, superAdmin, onDecided, outcome, filter, onFilterChange, admins, reloads, restarts }: AuditLogProps) => {
   // The cursors of the pages turned to under this filter, the oldest page last. Forgotten once the
   // filter changes, or the log starts again, during that render.
   const under = JSON.stringify([filterKey(filter), restarts])
@@ -173,7 +173,6 @@ export const AuditLog = ({ admin, userId, contentLevel, superAdmin, onDecided, f
   const [retries, setRetries] = useState(0)
   const [answer, setAnswer] = useState<Answer>()
   const [listed, setListed] = useState<Listed>()
-  const [outcome, setOutcome] = useState<DecisionOutcome>()
   // Everything a load depends on, so that the answer to an earlier one is told apart.
   const request = JSON.stringify([under, cursor ?? null, reloads, retries])
 
@@ -232,8 +231,7 @@ export const AuditLog = ({ admin, userId, contentLevel, superAdmin, onDecided, f
   const decided = useRef(false)
   const decide = (said: DecisionOutcome) => {
     decided.current = true
-    setOutcome(said)
-    onDecided()
+    onDecided(said)
   }
   useEffect(() => {
     if (!decided.current || busy || (listing && failed === undefined)) return
@@ -298,10 +296,10 @@ export const AuditLog = ({ admin, userId, contentLevel, superAdmin, onDecided, f
         ))}
       </div>
       {/* Mounted before any decision, so the first one's outcome is announced as it lands. */}
-      <p role="status" className={cn('px-5 text-base text-kumo-subtle', (!outcome || outcome.failed) && 'sr-only')}>
+      <p role="status" className={cn('px-5 text-base text-kumo-subtle wrap-anywhere', (!outcome || outcome.failed) && 'sr-only')}>
         {outcome && !outcome.failed ? outcome.text : ''}
       </p>
-      {outcome?.failed && <p role="alert" className="px-5 text-base text-kumo-danger">{outcome.text}</p>}
+      {outcome?.failed && <p role="alert" className="px-5 text-base text-kumo-danger wrap-anywhere">{outcome.text}</p>}
       {page === undefined && failed === undefined && <p role="status" className="appears-late px-5 text-base text-kumo-subtle">Loading the audit log…</p>}
       {failed !== undefined && (
         <p role="alert" className="flex flex-wrap items-center gap-3 px-5 text-base text-kumo-subtle">
@@ -334,7 +332,7 @@ export const AuditLog = ({ admin, userId, contentLevel, superAdmin, onDecided, f
                             key={`${cursor ?? ''}:${keys[index]}`}
                             record={record}
                             decision={pendingRequest && (
-                              <RequestDecision admin={admin} request={pendingRequest} userId={userId} approvable={contentLevel} superAdmin={superAdmin} onDecided={decide} />
+                              <RequestDecision admin={admin} request={pendingRequest} userId={userId} approvable={pendingRequest.transfer !== undefined || contentLevel} superAdmin={superAdmin} onDecided={decide} />
                             )}
                             onFilterBy={(added) => onFilterChange({ ...filter, ...added })}
                           />

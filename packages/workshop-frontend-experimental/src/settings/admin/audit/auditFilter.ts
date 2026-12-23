@@ -12,6 +12,14 @@ import {
 /** A method an audit record can name, which the log can be narrowed to. */
 export type AuditMethod = AdminAuditRecord['method']
 
+/** The methods that file a request, which may still be pending: one to read a workspace's content,
+ * or one to transfer it. */
+const REQUEST_METHODS: readonly AuditMethod[] = ['requestContentAccess', 'requestOwnershipTransfer']
+
+/** Whether `record` files a request, which may still be pending. */
+export const filesRequest = (record: AdminAuditRecord): record is Extract<AdminAuditRecord, { kind: 'grant' }> =>
+  record.kind === 'grant' && REQUEST_METHODS.includes(record.method)
+
 /** The kinds of record, in the order the filter lists them. */
 export const AUDIT_KINDS: readonly AdminAuditKind[] = ['workspace', 'user', 'write', 'grant', 'setting']
 
@@ -65,7 +73,7 @@ export const targetUserOf = (record: AdminAuditRecord): string | undefined => {
 export const AUDIT_METHOD_GROUPS: { label: string; methods: readonly AuditMethod[] }[] = [
   { label: 'Inspection calls', methods: [...new Set([...ADMIN_WORKSPACE_METHODS, ...ADMIN_USER_METHODS])].toSorted() },
   { label: 'Workspace writes', methods: ADMIN_WRITE_ACTIONS.toSorted() },
-  { label: 'Content grants', methods: ADMIN_GRANT_METHODS.toSorted() },
+  { label: 'Grants and transfers', methods: ADMIN_GRANT_METHODS.toSorted() },
   { label: 'Settings changes', methods: ADMIN_SETTING_METHODS.toSorted() },
 ]
 
@@ -117,7 +125,7 @@ export const withPendingRequests = (filter: AuditFilter): AuditFilter => {
   return {
     ...kept,
     ...(kind === 'grant' && { kind }),
-    ...(method === 'requestContentAccess' && { method }),
+    ...(method !== undefined && REQUEST_METHODS.includes(method) && { method }),
     pending: true,
   }
 }
@@ -130,7 +138,7 @@ export const withPendingRequests = (filter: AuditFilter): AuditFilter => {
 export const withoutUnmatchedPending = (filter: AuditFilter): AuditFilter =>
   filter.pending && (filter.exposed !== undefined ||
       (filter.kind !== undefined && filter.kind !== 'grant') ||
-      (filter.method !== undefined && filter.method !== 'requestContentAccess'))
+      (filter.method !== undefined && !REQUEST_METHODS.includes(filter.method)))
     ? { ...filter, pending: undefined }
     : filter
 

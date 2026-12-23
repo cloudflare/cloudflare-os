@@ -30,13 +30,15 @@ export const REFUSAL_NAMES: Record<NonNullable<AdminAccessRecord['refused']>, st
   [ADMIN_ACCESS_ERROR_CODES.grantRequired]: 'No grant',
 }
 
-/** Each kind of record. */
+/** Each kind of record, as the filter and its chip say it. A grant record is a step of a content
+ * grant or of an ownership transfer, which the log's rows tell apart and the server's filter
+ * does not. */
 export const KIND_NAMES: Record<AdminAuditKind, string> = {
   workspace: 'Workspace access',
   user: 'User access',
   write: 'Workspace write',
   setting: 'Setting change',
-  grant: 'Content grant',
+  grant: 'Grants and transfers',
 }
 
 /** What an admin's call can have exposed, as the filter and a record's tag say it. */

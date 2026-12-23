@@ -1,5 +1,5 @@
 import {
-  AppWindowIcon, Brain03Icon, Bug01Icon, ChartUpIcon, ChipIcon, ConnectIcon, FileTextIcon, FilterHorizontalIcon, Notification01Icon,
+  AppWindowIcon, Brain03Icon, Bug01Icon, ChartUpIcon, ChipIcon, ConnectIcon, FileTextIcon, FilterHorizontalIcon, Folder02Icon, Notification01Icon,
   RefreshCwIcon, SearchList01Icon, Settings02Icon, UserAdd01Icon, UserIcon, type Icon,
 } from '@/components/icons'
 
@@ -15,6 +15,7 @@ export const SETTINGS_SECTION_IDS = [
   'admin-formats',
   'admin-models',
   'admin-access',
+  'admin-workspaces',
   'admin-audit',
   'admin-reports',
   'admin-updates',
@@ -68,6 +69,7 @@ export const ADMIN_GROUP: SectionGroup = {
     { id: 'admin-formats', label: 'Formats', summary: 'The kinds of thing offered to be made', icon: FileTextIcon },
     { id: 'admin-models', label: 'Gateway models', summary: 'Models and providers through AI Gateway', icon: Brain03Icon },
     { id: 'admin-access', label: 'Access', summary: 'Sign-ups, finding people and view-only sharing', icon: UserAdd01Icon },
+    { id: 'admin-workspaces', label: 'Workspaces', summary: 'Every workspace by owner, and giving one a new owner', icon: Folder02Icon },
     { id: 'admin-audit', label: 'Audit', summary: 'What admins have done, and may do', icon: SearchList01Icon },
     { id: 'admin-reports', label: 'Reports', summary: 'Feedback users reported, and their threads', icon: Bug01Icon },
     { id: 'admin-updates', label: 'Updates', summary: 'New releases of this deployment', icon: RefreshCwIcon },
