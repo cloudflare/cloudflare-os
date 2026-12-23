@@ -14,9 +14,16 @@ describe('directoryOf', () => {
     expect(directoryOf({ user: 'ada', workspace: 'abc' })).toEqual({ user: 'ada' })
   })
 
-  it('takes an id written as a number, and none that is empty or longer than any id', () => {
+  it('takes an id that an address did not quote as the id that reads so, and none that is empty', () => {
     expect(directoryOf({ workspace: 12 })).toEqual({ workspace: '12' })
+    // Accounts may be named so, and an older link's address gives them as what they look like.
+    expect(directoryOf({ user: true })).toEqual({ user: 'true' })
+    expect(directoryOf({ user: null })).toEqual({ user: 'null' })
     expect(directoryOf({ user: '' })).toEqual({})
-    expect(directoryOf({ user: 'a'.repeat(1001) })).toEqual({})
+  })
+
+  it('keeps an id whole, however long', () => {
+    const long = `${'a'.repeat(1200)}@example.com`
+    expect(directoryOf({ user: long })).toEqual({ user: long })
   })
 })

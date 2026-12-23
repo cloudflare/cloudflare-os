@@ -33,8 +33,13 @@ export type AdminSummary = {
   pending?: AdminContentRequest[]
 }
 
+/** What the summary reads, each in a call of its own. */
+export type SummaryPart = keyof AdminSummary
+
 type Held = {
   summary: AdminSummary
+  /** What of it could not be read when it was last asked for, which is not still on its way: an older backend lacks some of it. */
+  unread: ReadonlySet<SummaryPart>
   /** Reads it all again, after a change made here: a report taken, a request decided. */
   refresh: () => void
   /**
@@ -60,8 +65,9 @@ type Held = {
 // The same from render to render, as what reads the settings reads them again for another.
 const ignore = () => {}
 const ignoring = () => ignore
+const NONE: ReadonlySet<SummaryPart> = new Set()
 
-const AdminSummaryContext = createContext<Held>({ summary: {}, refresh: ignore, reading: ignoring, changed: ignore })
+const AdminSummaryContext = createContext<Held>({ summary: {}, unread: NONE, refresh: ignore, reading: ignoring, changed: ignore })
 
 /**
  * Reads the summary over the admin capability above it, once that is there, and again on
@@ -72,6 +78,7 @@ export const AdminSummaryProvider = ({ children }: { children: ReactNode }) => {
   const admin = useAdmin()
   const reportsShown = useFeedbackReportsShown()
   const [summary, setSummary] = useState<AdminSummary>({})
+  const [unread, setUnread] = useState(NONE)
   const [reads, setReads] = useState(0)
   // The order the reads of the settings and the update status start in, here and in the parts,
   // and which of them each was last told by: one that started before that is the older.
@@ -110,15 +117,20 @@ export const AdminSummaryProvider = ({ children }: { children: ReactNode }) => {
     const keep = (part: AdminSummary) => {
       if (current) setSummary((held) => ({ ...held, ...part }))
     }
+    // Asked afresh, nothing is known yet to be unreadable; what fails is, until it is asked again.
+    setUnread(NONE)
+    const failed = (part: SummaryPart) => () => {
+      if (current) setUnread((held) => new Set(held).add(part))
+    }
     const settingsRead = reading('settings')
     const updateRead = reading('update')
     admin.getSettings().then((settings) => {
       if (current) settingsRead(settings)
-    }, () => {})
+    }, failed('settings'))
     probeRouterTag().then(() => admin.getUpdateStatus()).then((update) => {
       if (current) updateRead(update)
-    }, () => {})
-    admin.listContentAccessRequests({ pending: true }).then((requests) => keep({ pending: requests.filter(({ state }) => state === 'pending') }), () => {})
+    }, failed('update'))
+    admin.listContentAccessRequests({ pending: true }).then((requests) => keep({ pending: requests.filter(({ state }) => state === 'pending') }), failed('pending'))
     if (reportsShown) {
       Promise.all(OPEN_STATUSES.map((status) => admin.listFeedbackReports({ unassigned: true, status, limit: UNASSIGNED_PAGE }))).then((pages) => {
         const open = pages.flatMap(({ reports }) => reports)
@@ -130,7 +142,7 @@ export const AdminSummaryProvider = ({ children }: { children: ReactNode }) => {
             ...(open[0] && open.every(({ status }) => status === open[0]!.status) && { status: open[0].status }),
           },
         })
-      }, () => {})
+      }, failed('unassigned'))
     }
     return () => {
       current = false
@@ -138,12 +150,12 @@ export const AdminSummaryProvider = ({ children }: { children: ReactNode }) => {
   }, [admin, reads, reportsShown, reading])
 
   const [refresh] = useState(() => () => setReads((count) => count + 1))
-  return <AdminSummaryContext value={{ summary, refresh, reading, changed }}>{children}</AdminSummaryContext>
+  return <AdminSummaryContext value={{ summary, unread, refresh, reading, changed }}>{children}</AdminSummaryContext>
 }
 
 /** A summary of its own for what is beneath, such as the gallery's, in place of what the server says. */
 export const AdminSummaryPreview = ({ summary, children }: { summary: AdminSummary; children: ReactNode }) =>
-  <AdminSummaryContext value={{ summary, refresh: ignore, reading: ignoring, changed: ignore }}>{children}</AdminSummaryContext>
+  <AdminSummaryContext value={{ summary, unread: NONE, refresh: ignore, reading: ignoring, changed: ignore }}>{children}</AdminSummaryContext>
 
 /** The admin area's summary and the way to read it again. Empty outside the admin area. */
 export const useAdminSummary = (): Held => useContext(AdminSummaryContext)

@@ -1520,7 +1520,9 @@ area is left or the connection is made again. `AdminSummaryProvider` reads over 
 knows before any part is opened (`useAdminSummary`: the settings, the update status, the open
 reports nobody holds, the pending content requests), each in a call of its own so that one the
 deployment refuses leaves the rest, and again on `refresh()`, which a part calls after a change
-that what waits depends on (a report taken, a request decided). The reports nobody holds are
+that what waits depends on (a report taken, a request decided). What could not be read is told
+from what is still on its way (`unread`), so that the Overview says what it could not check,
+with the way to check again, rather than go on checking. The reports nobody holds are
 counted a status at a time, each open status asked for apart, as the listing narrows to one
 status and a page of closed reports would otherwise hide an open one. A part reads the settings
 as it opens (`useAdminSettings`, `AdminSettingsStatus` for while they load or could not be read):
@@ -1549,8 +1551,9 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   says nothing of how far admins may look (`auditSettingsOf`), and that line is left out.
 - Reports: the feedback reports users filed (`AdminReportSettings`), narrowed by status, priority
   and who holds them, or from a row by its reporter, workspace or holder, a page at a time; the
-  filters last for the visit (it opens on the reports nobody holds when come to from the
-  Overview's line for them), and the report open is `?report=`, which takes the list's place. A
+  filters last for the visit, kept by the page as the part is left by a report's ways out (it
+  opens on the reports nobody holds when come to from the Overview's line for them), and the
+  report open is `?report=`, which takes the list's place. A
   report (`reports/ReportDetail`) has its status, under the admins' names and saying what the
   reporter reads where that differs, its priority, which only admins set and see and a report has
   none of until one does (the list names it only then, and the filter has No priority), its
@@ -1569,6 +1572,8 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
 - People and workspaces (`AdminDirectory`): the deployment's accounts and workspaces, found by
   typing (`listUsers`, `listWorkspaces`, a page at a time, which are not audited), and the one
   open, `?user=` or `?workspace=`, looked into (`directory/`: `inspectUser`, `inspectWorkspace`).
+  An account's id is written in the address so that it comes back as the string it is
+  (`asRouted`), as one may be named `true` or be all digits, and is taken whole.
   Opening one asks why first, once a visit for each (the page keeps the reasons, and starts one
   from the id of the report it was opened from, never the reporter's words, as a reason is kept
   in the audit log for as long as its records are), as the reason is recorded with every call
@@ -1615,7 +1620,9 @@ The parts are in `settings/admin/`, one file each, with their pieces in a folder
   too (`RequestDecision`), and what came of it is said above the log, as there are no toasts.
 - Admin access (`AdminInspectionSettings`): the content access requests as a queue of their own
   (`ContentRequests`: those that wait, each with who asked, of whose workspace and why, and its
-  `RequestDecision`, then those decided in the last day, `contentRequestText.ts`); how far an
+  `RequestDecision`, then those decided in the last day, `contentRequestText.ts`; an approval
+  the workspace has not confirmed with a grant is said as being confirmed, and read again
+  shortly); how far an
   admin may look, a line to the setting and what each level shows opened from under it; and how
   long audit records and feedback reports are kept.
 - Updates: the release, Check now and the way to the deploy flow, after the backend is told the

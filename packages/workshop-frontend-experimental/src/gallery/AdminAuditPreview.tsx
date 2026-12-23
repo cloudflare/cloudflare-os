@@ -150,7 +150,7 @@ export const auditPreviewAdmin = (state: State) => {
     },
     approveContentAccess: async (id) => {
       await previewDelay()
-      return { ...resolve(id, 'approveContentAccess'), state: 'approved', resolvedBy: 'ada', resolvedAt: new Date() }
+      return { ...resolve(id, 'approveContentAccess'), state: 'approved', resolvedBy: 'ada', resolvedAt: new Date(), grantId: `grant-${id}` }
     },
     denyContentAccess: async (id) => {
       await previewDelay()

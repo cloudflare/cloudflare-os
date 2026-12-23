@@ -164,3 +164,31 @@ it('takes what a read that started before a change answers of every setting but 
   expect(seen.at(-1)!.summary.settings?.siteName).toBe('Atelier')
 })
 
+it('says which of what it reads could not be read, apart from what is still on its way, and asks again when told to', async () => {
+  let fails = true
+  const admin = {
+    getSettings: async () => ({ siteName: 'Workshop' }) as AdminSettingsView,
+    getUpdateStatus: async () => null,
+    // As on a backend older than the requests, or over a call that failed.
+    listContentAccessRequests: async () => {
+      if (fails) throw new Error('No such method.')
+      return []
+    },
+    listFeedbackReports: async () => ({ reports: [] }),
+  } as unknown as AdminCapability
+  const seen: ReturnType<typeof useAdminSummary>[] = []
+  const Probe = () => {
+    seen.push(useAdminSummary())
+    return null
+  }
+  root = createRoot(document.createElement('div'))
+  await act(async () => root!.render(<AdminCapabilityProvider admin={admin}><AdminSummaryProvider><Probe /></AdminSummaryProvider></AdminCapabilityProvider>))
+  expect([...seen.at(-1)!.unread]).toEqual(['pending'])
+  expect(seen.at(-1)!.summary.pending).toBeUndefined()
+
+  fails = false
+  await act(async () => seen.at(-1)!.refresh())
+  expect([...seen.at(-1)!.unread]).toEqual([])
+  expect(seen.at(-1)!.summary.pending).toEqual([])
+})
+

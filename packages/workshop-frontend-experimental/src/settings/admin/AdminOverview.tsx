@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight01Icon, type Icon } from '@/components/icons'
 import type { AdminAuditStats, ServerConfig } from '@gadgets/workshop-shared/api'
-import { LinkButton, SettingRow, SettingsGroup } from '@gadgets/ui'
+import { Button, LinkButton, SettingRow, SettingsGroup } from '@gadgets/ui'
 import { useFeedbackReportsShown } from '@/feedbackReports/FeedbackReportsContext'
 import { useServerConfig } from '@/rpc/serverConfig'
 import { useAdmin } from './AdminContext'
 import { adminSectionInfo, type AdminSection } from './adminSections'
-import { useAdminSummary, type AdminSummary } from './AdminSummary'
+import { useAdminSummary, type AdminSummary, type SummaryPart } from './AdminSummary'
 import { auditSettingsOf } from './audit/auditSettings'
 import { ACCESS_LEVEL_NAMES } from './audit/auditText'
 import { attentionOf, type Attention } from './overviewText'
@@ -58,9 +58,12 @@ const Figure = ({ count, orMore = false, of, href, onOpen }: { count: number | u
   </LinkButton>
 )
 
-// Whether everything the list of what waits is drawn from has been read.
-const known = ({ update, unassigned, pending }: AdminSummary, reports: boolean) =>
-  update !== undefined && pending !== undefined && (!reports || unassigned !== undefined)
+// What the list of what waits is drawn from, by what each is called where it could not be read.
+const WAITING_PARTS: [SummaryPart, string][] = [['pending', 'requests to read content'], ['unassigned', 'feedback reports'], ['update', 'updates']]
+
+// Whether everything the list of what waits is drawn from has answered: read, or failed to be.
+const settled = (summary: AdminSummary, unread: ReadonlySet<SummaryPart>, reports: boolean) =>
+  WAITING_PARTS.every(([part]) => summary[part] !== undefined || unread.has(part) || (part === 'unassigned' && !reports))
 
 /**
  * Where the admin area opens: what waits for an admin now (feedback reports nobody has taken,
@@ -71,7 +74,7 @@ const known = ({ update, unassigned, pending }: AdminSummary, reports: boolean) 
  */
 export const AdminOverview = ({ onOpen, sectionHref }: AdminOverviewProps) => {
   const admin = useAdmin()
-  const { summary } = useAdminSummary()
+  const { summary, unread, refresh } = useAdminSummary()
   const config = useServerConfig()
   const [stats, setStats] = useState<AdminAuditStats>()
   const reports = useFeedbackReportsShown()
@@ -89,6 +92,8 @@ export const AdminOverview = ({ onOpen, sectionHref }: AdminOverviewProps) => {
   }, [admin])
 
   const waiting = attentionOf(summary, summary.settings?.superAdmin)
+  // What could not be checked for something that waits, which is not the same as nothing waiting there.
+  const unchecked = WAITING_PARTS.filter(([part]) => unread.has(part) && (part !== 'unassigned' || reports)).map(([, name]) => name)
   const { settings, update } = summary
   // A backend older than the audit log says nothing of how far admins may look.
   const access = settings && auditSettingsOf(settings)?.adminWorkspaceAccess
@@ -99,7 +104,13 @@ export const AdminOverview = ({ onOpen, sectionHref }: AdminOverviewProps) => {
           ? waiting.map((item) => (
               <AttentionRow key={item.section} item={item} icon={adminSectionInfo(item.section).icon} href={sectionHref?.(item.section)} onOpen={() => onOpen(item.section, item.wants)} />
             ))
-          : <p className="py-4 text-kumo-subtle">{known(summary, reports) ? 'Nothing needs you right now.' : 'Checking what needs you…'}</p>}
+          : unchecked.length === 0 && <p className="py-4 text-kumo-subtle">{settled(summary, unread, reports) ? 'Nothing needs you right now.' : 'Checking what needs you…'}</p>}
+        {unchecked.length > 0 && (
+          <p role="status" className="flex flex-wrap items-center gap-3 border-t border-kumo-line py-4 text-kumo-subtle first:border-t-0">
+            Couldn’t check {new Intl.ListFormat('en', { type: 'conjunction' }).format(unchecked)}.
+            <Button variant="ghost" onClick={refresh}>Try again</Button>
+          </p>
+        )}
       </SettingsGroup>
       <SettingsGroup title={`Last ${STATS_DAYS} days`} plain>
         <div className="@container">

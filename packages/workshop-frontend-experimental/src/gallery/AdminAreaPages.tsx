@@ -70,7 +70,8 @@ const useAreaAdmin = () => {
     const decide = (id: string, state: 'approved' | 'denied') => {
       const request = made.find((candidate) => candidate.id === id && waits(candidate))
       if (!request) return undefined
-      const decided = { ...request, state, resolvedBy: 'ada', resolvedAt: new Date() }
+      // An approval the workspace has confirmed, with the grant it gave.
+      const decided = { ...request, state, resolvedBy: 'ada', resolvedAt: new Date(), ...(state === 'approved' && { grantId: `grant-${id}` }) }
       made = made.map((candidate) => (candidate === request ? decided : candidate))
       return decided
     }
