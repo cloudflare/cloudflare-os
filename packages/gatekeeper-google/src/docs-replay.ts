@@ -1,12 +1,8 @@
 // Pending edits to a Google Doc, replayed on the gatekeeper's copy of it: the one place an edit
-// becomes `documents.batchUpdate` requests, for approval and for replay alike, the edit made in
-// a version by the model of Google Docs, which is handed the runs the batch touches and never
-// the tab whole, and the reducer that folds one tab's edits over that tab's version in the
-// store (`./docs-store`).
-// Nothing here remembers anything: no tab, no rendering, no result of an edit. What is kept is
-// kept by the store, which `docEditResult` and the reducer read and write; everything else is a
-// pure function of what is in hand, but for the counts of what it spends (`replayCost`), and
-// nothing logs or changes a tab it was given.
+// becomes `documents.batchUpdate` requests, for approval and for replay alike, the edit made in a
+// version by the model of Google Docs, and the reducer that folds one tab's edits over that tab's
+// version in the store (`./docs-store`). Nothing here remembers a tab, a rendering or a result: the
+// store keeps them.
 
 import type { EntityStep, SimulationStoreOptions } from "@gadgets/gatekeeper-kit/simulation-store";
 import type { GoogleDocsRequest, GoogleDocsTab } from "./docs-api";
@@ -189,16 +185,12 @@ export function uniqueMarkdown(tab: TabReading, oldMarkdown: string): number {
 }
 
 /**
- * The side on which `requests`, built from a piece that stands at `part`, name an index
- * past the piece's inner range where the tab goes on; `undefined` where they name none.
- * BEFORE is exact: the lowest index a batch names is in the tab's own coordinates
- * (`batchReach`). AFTER is a lower bound: each index is counted where it stood at least,
- * which is itself less the characters the batch's `insertText` requests before it carry,
- * and no index is counted from the first request that can add length otherwise (a table, a
- * row or a column inserted, cells merged). So a batch it passes may still write past the
- * piece after text it inserted; one it names a side for does. A batch that names no index
- * (no request, or none of a kind that names one: `batchReach` answers `undefined`) names
- * no side.
+ * The side on which `requests`, built from a piece that stands at `part`, name an index past the
+ * piece's inner range where the tab goes on; `undefined` where they name none. Before is exact.
+ * After is a lower bound: each index is counted where it stood at least, which is itself less the
+ * characters the batch's `insertText` requests before it carry, and no index is counted from the
+ * first request that can add length otherwise. So a batch it passes may still write past the piece
+ * after text it inserted; one it names a side for does.
  */
 export function pieceOverreach(
   requests: readonly GoogleDocsRequest[], part: Pick<DocTabPart, "first" | "last" | "inner">,
@@ -207,15 +199,13 @@ export function pieceOverreach(
   if (!reach) return undefined;
   if (!part.first && reach.from < part.inner.from) return "before";
   if (part.last) return undefined;
-  // An index a request names stood, in the tab as the piece renders it, no lower than the
-  // index less what the requests before it added. Of the kinds the model takes to change a
-  // length (`batchReach`), five are counted past. `insertText` adds its text's length at
-  // most (Google removes characters from inserted text, never adds one), so the text as the
-  // request writes it is taken off every index after it. `deleteContentRange` removes its
-  // range; `createParagraphBullets` takes leading tabs off the paragraphs it bullets;
-  // `deleteTableRow` and `deleteTableColumn` remove cells: each only shortens what follows
-  // it, so an index after it stood higher, and is counted as written. Any other kind that
-  // changes a length may add some no request states, and ends the count.
+  // Of the kinds the model takes to change a length (`batchReach`), five are counted past.
+  // `insertText` adds its text's length at most (Google removes characters from inserted text,
+  // never adds one), so that is taken off every index after it. `deleteContentRange`,
+  // `createParagraphBullets` (which takes leading tabs off), `deleteTableRow` and
+  // `deleteTableColumn` only shorten what follows them, so an index after one stood higher and is
+  // counted as written. Any other kind that changes a length may add some no request states, and
+  // ends the count.
   let inserted = 0;
   for (let request of requests) {
     let named = namedBy(request);
@@ -230,10 +220,9 @@ export function pieceOverreach(
 }
 
 /**
- * What `tabEditRequests` throws, as the `cause` of a `DocModelError`, for a batch that
- * names an index past the piece it was built from (`pieceOverreach`): the piece did not
- * hold what the edit reads, so the batch is not the whole tab's and is never sent. Its
- * message is fixed and quotes nothing.
+ * What `tabEditRequests` throws, as the `cause` of a `DocModelError`, for a batch that names an
+ * index past the piece it was built from (`pieceOverreach`): the batch is not the whole tab's and
+ * is never sent. Its message is fixed and quotes nothing.
  */
 export class DocPieceOverreachError extends Error {
   /** The side of the piece the batch reaches past. */
@@ -247,19 +236,14 @@ export class DocPieceOverreachError extends Error {
 }
 
 /**
- * The `documents.batchUpdate` requests that make `edit` in the tab `tab` reads: the one
- * place an edit becomes requests. The edit's own elements are found in the tab as a whole
- * (the text replaced, by its one place; an append, at the tab's end; a table, by how it
- * reads), the piece around them is asked of the reading, and the builders build from that
- * piece. Approval sends the requests and replay applies them to the copy, so a read of
- * a pending edit and its approval come from the same requests. An edit that changes nothing
- * gives none.
- * @throws The refusal of an edit the tab does not take, in the words the caller reads, which
- * a batch that names an index past the piece it was built from is too (`pieceOverreach`): a
- * `DocModelError` worded as a change that cannot be shown, whose `cause` is a
- * `DocPieceOverreachError`. A piece that cannot be made (`DocPieceError`) is refused in the
- * same words, with that error as the `cause`. A `DocReadingFault` where a stored reading
- * could not be read.
+ * The `documents.batchUpdate` requests that make `edit` in the tab `tab` reads. The edit's own
+ * elements are found in the tab as a whole, and the builders build from the piece around them.
+ * Approval sends the requests and replay applies them to the copy, so a read of a pending edit and
+ * its approval come from the same requests. An edit that changes nothing gives none.
+ * @throws The refusal of an edit the tab does not take, in the words the caller reads. A batch that
+ * names an index past its piece, and a piece that cannot be made, are a `DocModelError` worded as a
+ * change that cannot be shown, whose `cause` is the `DocPieceOverreachError` or `DocPieceError`. A
+ * `DocReadingFault` where a stored reading could not be read.
  */
 export function tabEditRequests(tab: TabReading, edit: DocEdit): GoogleDocsRequest[] {
   let piece: DocTabSnapshot;
@@ -328,10 +312,8 @@ export function docEditRequests(render: DocTabSnapshot, edit: DocEdit): GoogleDo
 
 /**
  * The stored edit `action` against the document's tabs as fetched: the tab it targets, rendered,
- * and the requests approval sends. Throws what replay refuses the edit with: its stored reason,
- * an earlier Markdown version that no longer replays, a tab that is gone, or a builder's refusal.
- * The build of a write from tabs in hand that the store's path is held to: nothing that reads
- * or edits a document calls it.
+ * and the requests approval sends. Throws what replay refuses the edit with. Tests hold the store's
+ * path to it: nothing that reads or edits a document calls it.
  */
 export function materializeDocEdit(
   tabs: readonly GoogleDocsTab[], action: QueuedDocEdit,
@@ -373,12 +355,11 @@ function modelRefusal(operation: string, thrown: unknown): string {
 }
 
 /**
- * `tab` with `requests`, the batch of an edit `operation` made, applied as Google Docs applies
- * them (`applyDocsRequests`); `tab` itself when there are none. Throws a `DocModelError`, worded
- * for `operation`: in Google's words where Google would refuse the batch, and without what the
- * model threw where the model has no answer or is at fault. The model's part of the edit on a
- * tab in hand that the store's path is held to (`editedSlice` is what an edit of a stored
- * version calls): nothing that reads or edits a document calls it.
+ * `tab` with `requests`, the batch of an edit `operation` made, applied as Google Docs applies them
+ * (`applyDocsRequests`); `tab` itself when there are none. Throws a `DocModelError`, worded for
+ * `operation`: in Google's words where Google would refuse the batch, and without what the model
+ * threw where the model has no answer or is at fault. Tests hold the store's path (`editedSlice`)
+ * to it: nothing that reads or edits a document calls it.
  */
 export function applyDocRequests(
   tab: GoogleDocsTab, operation: string, requests: readonly GoogleDocsRequest[],
@@ -420,11 +401,10 @@ function canonical(value: unknown): unknown {
 
 /**
  * The name of `edit` among the stored results: `runId` of the JSON of its `DocEdit` fields
- * (`DOC_EDIT_FIELDS`, in that table's order, a field the edit does not carry left out), which
- * is everything `docEditRequests` reads of an edit and nothing a stored record gains later (a
- * write id, a reason, a display). Each field's value is written with the keys of every object
- * in it sorted, so two records that hold the same fields have the same key however each was
- * built.
+ * (`DOC_EDIT_FIELDS`, in that table's order), which is everything `docEditRequests` reads of an
+ * edit and nothing a stored record gains later (a write id, a reason, a display). The keys of every
+ * object are written sorted, so two records that hold the same fields have the same key however
+ * each was built.
  */
 export function docEditKey(edit: DocEdit): string {
   let fields: Partial<Record<string, unknown>> = edit;
@@ -436,11 +416,9 @@ export function docEditKey(edit: DocEdit): string {
 }
 
 /**
- * `edit` made in `tab`, a tab in hand: `docEditRequests` on its rendering, applied by
- * `applyDocRequests`. Nothing is stored and nothing is remembered: asked again, it makes the
- * edit again. `after` is `tab` itself for an edit that changes nothing. The edit on a tab in
- * hand that the store's path (`docEditResult`) is held to: nothing that reads or edits a
- * document calls it.
+ * `edit` made in `tab`, a tab in hand. `after` is `tab` itself for an edit that changes nothing.
+ * Tests hold the store's path (`docEditResult`) to it: nothing that reads or edits a document calls
+ * it.
  * @param rendering `renderTab(tab)`, where the caller has it in hand.
  */
 export function makeDocEdit(
@@ -477,11 +455,10 @@ export type DocRefusal = {
    */
   readonly unmodelled?: { readonly what: string; readonly invariant: boolean };
   /**
-   * Set when the model threw anything else. `name` is the name of the error's class: `"Error"`
-   * is a batch Google Docs would refuse, which is a fault of the builder that sent it; any other
-   * name is a fault of the model. `frames` is where it was thrown: the frames of the error's
-   * stack without the line or lines of its message, which may quote the document; absent where
-   * what was thrown has no stack.
+   * Set when the model threw anything else. `name` is the name of the error's class: `"Error"` is a
+   * batch Google Docs would refuse, which is a fault of the builder that sent it; any other name is
+   * a fault of the model. `frames` is the error's stack without its message, which may quote the
+   * document.
    */
   readonly modelError?: { readonly name: string; readonly frames?: string };
   /**
@@ -494,12 +471,10 @@ export type DocRefusal = {
 };
 
 /**
- * Thrown for an edit a version does not take, with the refusal as it is stored and logged.
- * Its message is `refusal.reason`. Its `name` is `"DocModelError"` for a refusal by the model
- * (one that carries `unmodelled` or `modelError`) and for a batch past its piece (`overreach`),
- * which is thrown as one, and `"Error"` for any other, which are the
- * names of what the model's wrapper and the builders throw: the name crosses RPC, so a
- * refusal reads the same to a caller whether it was just made or found stored.
+ * Thrown for an edit a version does not take, with the refusal as it is stored and logged. Its
+ * `name` is `"DocModelError"` for a refusal by the model and for a batch past its piece, which is
+ * thrown as one, and `"Error"` for any other: the name crosses RPC, so a refusal reads the same to
+ * a caller whether it was just made or found stored.
  */
 export class DocEditRefusedError extends Error {
   readonly refusal: DocRefusal;
@@ -527,10 +502,9 @@ function thrownAt(thrown: unknown): string | undefined {
 }
 
 /**
- * The refusal an error thrown while an edit was made or replayed stands for: the refusal a
- * `DocEditRefusedError` carries; otherwise its message, and, for a `DocModelError`, the side
- * on which the batch left its piece (`DocPieceOverreachError`) or what the model did. Any
- * other error is a builder's refusal or the gate's, and gives the reason alone.
+ * The refusal an error thrown while an edit was made or replayed stands for: the one a
+ * `DocEditRefusedError` carries; otherwise its message, and, for a `DocModelError`, the side on
+ * which the batch left its piece or what the model did.
  */
 export function docRefusal(error: unknown): DocRefusal {
   if (error instanceof DocEditRefusedError) return error.refusal;
@@ -560,9 +534,9 @@ export type DocEditResult = {
 
 /**
  * The refusal of an edit whose result passes one stored row: an element of the tab as the edit
- * would leave it, or the requests that make it. Every element of the tab in Google is under
- * the limit, since the version the edit is made in is stored, so the reader is told that the
- * edit is too large.
+ * would leave it, or the requests that make it. Every element of the tab in Google is under the
+ * limit, since the version the edit is made in is stored, so the reader is told that the edit is
+ * too large.
  */
 function editTooLargeRefusal(edit: DocEdit, tabId: string, error: DocRowTooLargeError): string {
   return `${edit.type}: this edit is too large for tab "${tabId}" of this Google Doc: a ` +
@@ -573,7 +547,7 @@ function editTooLargeRefusal(edit: DocEdit, tabId: string, error: DocRowTooLarge
 
 // One attempt, in a frame of its own: the slice `make` answers, handed to the model. Answers
 // what the model made of it, or, where the model read past an edge, the edge and the places
-// the slice held and NOTHING OF THE SLICE, which is unreachable once this returns. `make` is
+// the slice held and nothing of the slice, which is unreachable once this returns. `make` is
 // called outside any `try`: what it throws passes.
 function attempt(
   make: () => DocSlice, operation: string, requests: readonly GoogleDocsRequest[],
@@ -599,22 +573,17 @@ function edgeHandedOn(thrown: SliceEdgeError): SliceEdgeError {
 }
 
 /**
- * The batch `requests` of an edit `operation` made, applied by the model to the runs of
- * `version` it touches: the first slice is the one the batch names (`batchReach`), and each
- * `SliceEdgeError` is answered here, beneath the wording of a refusal, by the same batch on
- * a wider slice decoded again (`DocStore.widen`), to the whole tab at most. ONE SLICE IS IN
- * HAND AT A TIME: the piece a failed attempt changed is let go before the wider one is
- * decoded. Answers the slice as the model left it and what the model said of it.
- * @throws `DocModelError`, worded for `operation` as `applyDocRequests` words it, for anything
- * else the model throws, AND FOR AN EDGE WITH NO RUN LEFT ON ITS SIDE, which `DocStore.widen`
- * throws back: a slice of every run reads past nothing, so that edge is a fault of the model
- * and is worded as one, the one way a `SliceEdgeError` is ever refused. What a read of
- * storage throws passes as it is.
- * @param decoded The runs the piece the batch was built from decoded, by place: the FIRST
- * slice takes those it names in place of a decode, AND THE MAP IS EMPTIED as soon as that
- * slice is made. A piece keeps the run before its place decoded, which a batch inside one
- * paragraph does not name: emptied, the map holds no run while the model runs and the
- * version is stored. A wider slice is decoded from storage.
+ * The batch `requests` of an edit `operation` made, applied by the model to the runs of `version`
+ * it touches: the first slice is the one the batch names (`batchReach`), and each `SliceEdgeError`
+ * is answered by the same batch on a wider slice decoded again (`DocStore.widen`), to the whole tab
+ * at most. The piece a failed attempt changed is let go before the wider one is decoded. Answers
+ * the slice as the model left it and what the model said of it.
+ * @throws `DocModelError`, worded for `operation` as `applyDocRequests` words it, for anything else
+ * the model throws, and for an edge with no run left on its side, which is a fault of the model.
+ * What a read of storage throws passes as it is.
+ * @param decoded The runs the piece the batch was built from decoded, by place: the first slice
+ * takes those it names in place of a decode, and the map is then emptied, so that it holds no run
+ * while the model runs and the version is stored.
  */
 export function editedSlice(
   store: DocStore, version: DocVersion, operation: string,
@@ -644,26 +613,19 @@ export function editedSlice(
 
 /**
  * `edit` made in a version: the requests that make it (`tabEditRequests`) and the version they
- * give. Found stored where the store holds it. Otherwise made: the requests are built from the
- * piece of the version around the edit, which `reading` renders from the runs that hold it;
- * the model applies them to the runs they touch (`editedSlice`), which takes the runs the
- * piece decoded and decodes no run twice; and the version those runs give beside every run
- * left as it was is stored with the result, in one transaction (`DocStore.putSlice`, which
- * renders the runs cut from the slice). The tab is
- * never decoded whole, AND NO RENDERING OF THE TAB BEFORE IS IN HAND ONCE THE BUILDERS HAVE
- * RETURNED: the reading lets go of its piece as it hands the decoded runs on. A refusal by
- * the renderer, the builders or the model is stored too: whatever they throw, before the
- * edit or after it, is a refusal of the edit.
- * @param reading The reading of `version` the caller already asked (a preparation's checks):
- * the build asks it, so nothing it remembers is read again. Made here where the caller has
- * none. HOWEVER THIS CALL ENDS, the reading remembers no piece after it: the piece is taken
- * by the build, and let go where the result was found stored.
- * @throws `DocEditRefusedError` for an edit the version refuses, stored or just made. A version
- * the edit would give an element too large for a row is such a refusal, and is not stored: its
- * reason says that a paragraph or a table of the tab AS THE EDIT WOULD LEAVE IT is too large
- * (`editTooLargeRefusal`), never that the tab is. ANYTHING ELSE IT THROWS IS A FAULT OF STORAGE
- * (a version that cannot be read back, a write refused), never a refusal of the edit: a caller
- * must not treat it as one.
+ * give. Found stored where the store holds it. Otherwise the requests are built from the piece of
+ * the version around the edit, the model applies them to the runs they touch (`editedSlice`), and
+ * the version those give is stored with the result, in one transaction (`DocStore.putSlice`). No
+ * rendering of the tab before is in hand once the builders have returned: the reading lets go of
+ * its piece as it hands the decoded runs on. A refusal by the renderer, the builders or the model
+ * is stored too.
+ * @param reading The reading of `version` the caller already asked (a preparation's checks), so
+ * nothing it remembers is read again. However this call ends, the reading remembers no piece after
+ * it.
+ * @throws `DocEditRefusedError` for an edit the version refuses, stored or just made. An edit that
+ * would give an element too large for a row is such a refusal, and is not stored
+ * (`editTooLargeRefusal`). Anything else it throws is a fault of storage, never a refusal of the
+ * edit: a caller must not treat it as one.
  */
 export function docEditResult(
   store: DocStore, version: DocVersion, edit: DocEdit,
@@ -743,19 +705,14 @@ export function docEditResult(
 
 /**
  * The reducer of one tab's edits over that tab's base version in `store`. It is given no record
- * that carries `invalidatedReason`: the replay leaves those out of what it folds. An edit is
- * refused, with the reason the caller reads, where the tab is not in the document
- * (`resolveDocTab`'s refusal), the model cannot index it, an earlier refusal of this fold
- * closed the tab's table gate and the edit names a table, or the renderer, the builders or the
- * model refuse it (`DocEditRefusedError`); otherwise the tab becomes
- * `docEditResult(...).after`, or the edit has no effect. A refused edit that changes tables
- * otherwise than in their look closes the gate of the tab it names. It never returns
- * `unsupported`: a tab's queue is folded to its end. A refusal is what the checks made here and
- * `DocEditRefusedError` say; a fault of storage, which only a call of the store throws, passes
- * through the fold, with no record refused for it. The reducer never changes its entity: a
- * version is a handle, and each step answers another. NOTHING PASSES FROM ONE STEP TO THE
- * NEXT BUT THE VERSION: each step makes its own reading of the version it starts from and
- * lets go of it with the step.
+ * that carries `invalidatedReason`. An edit is refused, with the reason the caller reads, where the
+ * tab is not in the document, the model cannot index it, an earlier refusal of this fold closed the
+ * tab's table gate and the edit names a table, or the edit itself is refused
+ * (`DocEditRefusedError`); otherwise the tab becomes `docEditResult(...).after`, or the edit has no
+ * effect. A refused edit that changes tables otherwise than in their look closes the gate of the
+ * tab it names. It never returns `unsupported`: a tab's queue is folded to its end. A fault of
+ * storage passes through the fold, with no record refused for it. Nothing passes from one step to
+ * the next but the version.
  */
 export function docTabReducer(
   store: DocStore,
@@ -805,11 +762,9 @@ export function docTabReducer(
 }
 
 /**
- * The records of `pending` a read of tab `part` replays: all but those whose write the tab
- * already holds (its marker is among `part.writeMarkers`). Such a record stays pending, and
- * approving it settles it from the same marker. With no `part` (a tab the copy lacks), every
- * record. The records come back as they were given, so a caller that lists stored records gets
- * stored records.
+ * The records of `pending` a read of tab `part` replays: all but those whose write the tab already
+ * holds (its marker is among `part.writeMarkers`). Such a record stays pending, and approving it
+ * settles it from the same marker. With no `part` (a tab the copy lacks), every record.
  */
 export function replayableDocEdits<R extends QueuedDocRecord>(
   part: DocVersion | undefined, pending: readonly R[],

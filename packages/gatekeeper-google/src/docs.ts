@@ -190,21 +190,17 @@ export class GoogleDocGatekeeperImpl
       new PendingActionStore<GoogleDocAction>(this.ctx.storage.kv).list());
   }
   /**
-   * The revision of the stored copy an approved edit's batch was last built from. A copy at
-   * that revision builds no other: where the batch did not land, the document moved or the
-   * answer was lost, and the retry reads the document. Kept in memory, so it lasts as long as
-   * this instance: an instance started again between two attempts builds from the same copy
-   * again. The pin keeps that safe (Google applies the batch only at the copy's revision),
-   * and it costs a refused batch for each such attempt until a read replaces the copy, unless
-   * Google's refusal says nothing was written, which reads the document in the same approval.
+   * The revision of the stored copy an approved edit's batch was last built from. A copy at that
+   * revision builds no other: where the batch did not land, the document moved or the answer was
+   * lost, and the retry reads the document. In memory only: an instance started again builds from
+   * the same copy again, which the pin to its revision keeps safe at the cost of a refused batch.
    */
   #spentRevision: string | undefined;
   /**
-   * How many writes of this binding's own moved the document's revision and left the stored copy
-   * in place: a comment write applied, a write marker deleted. A copy whose fetch began before
-   * one of them may be at the revision before it, so it builds no approved edit, which would be
-   * refused; reads serve it all the same. Counted when Google has answered, so a fetch begun
-   * after that holds the write.
+   * How many writes of this binding's own moved the document's revision and left the stored copy in
+   * place: a comment write applied, a write marker deleted. A copy whose fetch began before one of
+   * them builds no approved edit, which would be refused; reads serve it all the same. Counted when
+   * Google has answered, so a fetch begun after that holds the write.
    */
   #moves = 0;
   /**
@@ -221,12 +217,12 @@ export class GoogleDocGatekeeperImpl
   // Workshop, and the Workshop on any of those.
   #writes = new SerialTaskQueue();
 
-  // Serialize applying and rejecting actions, and creating the document, against each other. Every
-  // network await below leaves the Durable Object's input gate open, and one action id can arrive
-  // twice — the overseer marks a record approved only after applyAction() returns, so two approvals
-  // of it both see it pending. Interleaved, both fetch the document and the loser writes content the
-  // winner already committed; the write marker is no defence, since the winner's cleanup deletes it
-  // before the loser looks. Two approvals of a creation would likewise create two documents.
+  // Serialize applying and rejecting actions, and creating the document. Every network await below
+  // leaves the Durable Object's input gate open, and one action id can arrive twice: the overseer
+  // marks a record approved only after applyAction() returns. Interleaved, both fetch the document
+  // and the loser writes content the winner already committed; the write marker is no defence,
+  // since the winner's cleanup deletes it before the loser looks. Two approvals of a creation would
+  // likewise create two documents.
   #actions = new SerialTaskQueue();
   #tokens = accountTokens(this.ctx.exports, () => this.#bound.userObjectId);
   // Comment writes keep the comment engine's own records. Their journal takes its IDs from the
@@ -310,14 +306,10 @@ export class GoogleDocGatekeeperImpl
   /**
    * Hands one proven write from its pending action to a cleanup receipt, atomically.
    *
-   * The copy of the document is retired with it. That copy lacks this write, and once the action
-   * stops being pending nothing replays the write over it: a read interleaving with the cleanup
-   * below would report content older than what is already committed, and a rejection, which
-   * replays over whatever copy is held, would refuse later edits that quote what the write wrote.
-   * So the copy is served to no one again, and its rows stay stored only for the next fetch to
-   * be compared with, which then stores again the tabs the write changed and not the rest. A
-   * read already awaiting Google is answered by a fetch begun after this, and sees the write
-   * counted. What the removed record alone reached in the store goes in the same step.
+   * The copy of the document is retired in the same step: it lacks this write, and once the action
+   * stops being pending nothing replays the write over it, so a read during the cleanup would
+   * report content older than what is committed. Its rows stay for the next fetch to be compared
+   * with. A read already awaiting Google is answered by a fetch begun after this.
    *
    * A write that added a tab hands that tab to the ID Google gave it in the same step, so no read
    * finds the add gone while the edits queued for its tab still name the provisional ID.
@@ -627,20 +619,17 @@ export class GoogleDocGatekeeperImpl
   /**
    * Removes a rejected action and settles what its rejection means for the edits behind it.
    *
-   * A rejected edit leaves no record for a later replay to notice, and an edit that names a table
-   * by how the table read recorded that with every earlier edit applied. So while such an edit
-   * of the rejected one's tab is still active, the queue is replayed here, over the copy held
-   * and never a newer one (rejecting has to work while Google is unreachable): once with the
-   * rejected edit still queued, which settles whatever that copy holds that no replay has seen,
-   * and once without it, which settles the rejection alone. With no copy to replay over, those
-   * edits are dropped instead where the rejected edit changed a table's structure or the text of
-   * its cells (`closesTableGate`), and otherwise left for the next replay to check, since the
-   * tables read as they recorded them either way; a copy that cannot be read back is treated as
-   * none. A rejected add waits on none of this: the edits queued for its tab are refused by the
-   * next replay, which no longer finds the tab.
+   * An edit that names a table by how the table read recorded that with every earlier edit applied,
+   * the rejected one included. So while such an edit of the same tab is active, the queue is
+   * replayed here over the copy held, never a newer one (rejecting has to work while Google is
+   * unreachable): once with the rejected edit still queued, which settles whatever no replay has
+   * seen, and once without it, which settles the rejection alone. With no copy that can be read
+   * back, those edits are dropped where the rejected edit changed a table's structure or the text
+   * of its cells (`closesTableGate`), and otherwise left for the next replay to check. A rejected
+   * add needs none of this: the next replay refuses the edits queued for its tab.
    *
-   * It is one storage transaction: the overseer marks the action rejected only once this
-   * returns, so a failure has to leave the record where the overseer still has it.
+   * It is one storage transaction: the overseer marks the action rejected only once this returns,
+   * so a failure has to leave the record where the overseer still has it.
    */
   async #rejectAction(actionId: number): Promise<void | {restart?: boolean}> {
     let pendingActions = new PendingActionStore<GoogleDocAction>(this.ctx.storage.kv);
@@ -648,12 +637,10 @@ export class GoogleDocGatekeeperImpl
     return this.ctx.storage.transactionSync(() => {
       let pending = pendingActions.list();
       let index = pending.findIndex(({id}) => id === actionId);
-      // No record: the overseer still lists this edit as pending, but we hold nothing for it.
-      // Most often an apply ran here and removed the record, but its reply was lost before the
-      // overseer recorded it, so the write may already be in Google. Nothing here can be withdrawn
-      // or undone, and throwing would leave the overseer's record pending for good, with every
-      // discard failing the same way. So the reject succeeds as a no-op, as the kit's journal
-      // does, and the overseer marks the action rejected.
+      // No record: most often an apply ran here and removed it, but its reply was lost before the
+      // overseer recorded it, so the write may already be in Google. Nothing here can be withdrawn,
+      // and throwing would leave the overseer's record pending for good. So the reject succeeds as
+      // a no-op, as the kit's journal does.
       if (index === -1) return;
       let rejected = pending[index].action;
       let wasActive = !rejected.invalidatedReason;
@@ -707,11 +694,10 @@ export class GoogleDocGatekeeperImpl
   }
 
   /**
-   * The stored copy for a rejection to replay `pending` over, or `undefined` where none is held
-   * or it cannot be read back. The base rows a replay will read are checked here, with no
-   * content read, so that a copy that cannot be read back is treated as none before anything is
-   * marked; the versions between two pending edits are read by the replay itself, which is why
-   * the rejection runs it in a transaction of its own.
+   * The stored copy for a rejection to replay `pending` over, or `undefined` where none is held or
+   * its base rows cannot be read back, which is found here before anything is marked. The versions
+   * between two pending edits are read by the replay itself, which is why the rejection runs it in
+   * a transaction of its own.
    */
   #readableCopy(pending: readonly GoogleDocPendingAction[]): DocCopy | undefined {
     let copy = this.#copy.held()?.copy;
@@ -740,9 +726,8 @@ export class GoogleDocGatekeeperImpl
   }
 
   /**
-   * Observer tracking — strategy B (ACL check, single unit). The binding is one document, so we just
-   * confirm the observer can open it with their own token (hasDocAccess, via the Drive/Docs ACL).
-   * The document is the atomic unit (everything read through this binding is that one doc), so no
+   * Observer tracking, strategy B (ACL check, single unit): everything read through this binding is
+   * one document, so the observer's own token is asked whether it can open it (hasDocAccess), no
    * observers are tracked and removeObserver is a no-op. The overseer re-runs addObserver on every
    * open, catching loss of access promptly.
    *
@@ -863,11 +848,10 @@ export type DocSource = {
    */
   snapshot(options?: { readonly confirm?: boolean }): Promise<GoogleDocSnapshot>;
   /**
-   * Runs `use` over `snapshot`, one this source answered, in one synchronous stretch, and
-   * answers what it returns. Every read of a snapshot's copy goes through here. A source whose
-   * copy is stored hands `use` the snapshot. A Drive source whose snapshot no scope check has
-   * approved hands it a snapshot of the same document kept for the length of `use` only
-   * (`DriveDocCopies.trial`): what `use` reads through it is read before it returns.
+   * Runs `use` over `snapshot`, one this source answered, in one synchronous stretch, and answers
+   * what it returns. Every read of a snapshot's copy goes through here: a Drive source whose
+   * snapshot no scope check has approved hands `use` one kept for the length of `use` only
+   * (`DriveDocCopies.trial`).
    */
   read<T>(snapshot: GoogleDocSnapshot, use: (snapshot: GoogleDocSnapshot) => T): T;
   /** Called with the snapshot of every read once that read is authorized. */
@@ -1147,11 +1131,10 @@ export class GoogleDocSessionImpl extends RpcTarget
 
   /**
    * Runs `use`, which replays pending edits, over the snapshot `snapshot` resolves to, with the
-   * same writes landed and the same edits queued as when the snapshot was asked for. A write that
-   * lands meanwhile leaves the queue without its edit while the snapshot predates it, and an edit
-   * another session queues meanwhile may have been checked against a newer revision: either way
-   * the snapshot is asked for again. Nothing is awaited between that check and `use`, which the
-   * source runs, since a snapshot no scope check has approved is read in a trial.
+   * same writes landed and the same edits queued as when the snapshot was asked for; otherwise it
+   * asks again. A write that lands meanwhile leaves the queue without its edit while the snapshot
+   * predates it, and an edit another session queues may have been checked against a newer revision.
+   * Nothing is awaited between that check and `use`.
    */
   async #settled<T>(
     snapshot: () => Promise<GoogleDocSnapshot>, use: (snapshot: GoogleDocSnapshot) => T,
@@ -1179,13 +1162,11 @@ export class GoogleDocSessionImpl extends RpcTarget
   }
 
   /**
-   * The selected tab with its pending actions replayed over that tab of `snapshot`. With
-   * `forWrite`, a tab the copy cannot index is refused (`unindexedTabRefusal`), once the tab is
-   * replayed: the edits already queued for it are dropped with that reason by the write that is
-   * refused for it, so none of them stays approvable.
-   *
-   * The tab is selected in the replay's outline, since a queued add makes one the document does
-   * not hold yet.
+   * The selected tab with its pending actions replayed over that tab of `snapshot`. The tab is
+   * selected in the replay's outline, since a queued add makes one the document does not hold yet.
+   * With `forWrite`, a tab the copy cannot index is refused (`unindexedTabRefusal`) once it is
+   * replayed, so that the edits already queued for it are dropped with that reason and none stays
+   * approvable.
    */
   #simulate(
     snapshot: GoogleDocSnapshot, tabId: string | undefined, operation: GoogleDocTabOperation,
@@ -1209,14 +1190,12 @@ export class GoogleDocSessionImpl extends RpcTarget
   }
 
   /**
-   * Runs `check` against the selected tab as it reads with every pending edit, to prepare an
-   * edit. The read is authorized when the connection asks for it, and always when it fails, since
-   * a refusal says something about the tab. What the model of Google Docs did in a refusal is
-   * logged. `check` reads the selected tab's versions where it runs, inside the settled read;
-   * of what is answered only their identity and the snapshot's revision are read.
-   * @param sweeps Whether what an earlier preparation left unqueued is removed first; `false`
-   * for a call that repeats, in the same turn of the connection's writes, the preparation its
-   * caller just made, whose stored result it reads.
+   * Runs `check` against the selected tab as it reads with every pending edit, to prepare an edit.
+   * The read is authorized when the connection asks for it, and always when it fails, since a
+   * refusal says something about the tab.
+   * @param sweeps Whether what an earlier preparation left unqueued is removed first; `false` for a
+   * call that repeats, in the same turn of the connection's writes, the preparation its caller just
+   * made, whose stored result it reads.
    */
   async #prepare<T>(
     tabId: string | undefined, operation: Exclude<GoogleDocTabOperation, "getContent">,
@@ -1232,12 +1211,9 @@ export class GoogleDocSessionImpl extends RpcTarget
         return await this.#settled(snapshot, taken => {
           let selected = this.#simulate(taken, tabId, operation, true);
           // The check stores the result of the edit it prepares, and the caller may still fail
-          // after it (the display size, the read's authorization, the fingerprint, the queue).
-          // So what an earlier preparation left unqueued is removed here, once the replay has
-          // run and everything a pending edit reaches is stored: at most one such edit's rows
-          // are stored, and a sweep with nothing to remove reads small rows and writes none.
-          // Through Drive a snapshot just fetched is read in a trial, whose view sweeps nothing
-          // (the trial does, at its end); a kept one sweeps the file's rows.
+          // after it. So what an earlier preparation left unqueued is removed here, once the replay
+          // has run and everything a pending edit reaches is stored. A trial's view sweeps nothing:
+          // the trial does, at its end.
           if (sweeps) taken.copy.sweep();
           let value = check(selected);
           // Read back only where the read is authorized after the check: see below.
@@ -1252,12 +1228,11 @@ export class GoogleDocSessionImpl extends RpcTarget
       }
     };
     if (this.#changes.authorizesPreparation) {
-      // The check runs inside the read, and the read's authorization (and a folder's second scope
-      // proof) is awaited after it. An approval or a rejection can land meanwhile, and the caller's
-      // text was matched over the queue it moved: checked again, it could match other text than
-      // the caller read. So the edit is refused, and the caller reads again. Only the tab's own
-      // queue is compared, which is all the check replayed: a read of another tab that runs
-      // meanwhile drops that tab's edits that no longer replay, and those change nothing here.
+      // The read's authorization (and a folder's second scope proof) is awaited after the check. An
+      // approval or a rejection can land meanwhile, and the caller's text was matched over the
+      // queue it moved: checked again, it could match other text than the caller read. So the edit
+      // is refused, and the caller reads again. Only the tab's own queue is compared, which is all
+      // the check replayed.
       let prepared = await this.#readDocument(fetch, ({ selected }) => ({
         title: "Read Google Doc content",
         description: `Read tab ${googleDocTabLabel(selected.tab)} to change it.`,
@@ -1647,15 +1622,14 @@ export class GoogleDocSessionImpl extends RpcTarget
 
   /**
    * Queues one table change: checks the call's arguments, then, as the call's turn among the
-   * connection's writes, checks it against the tab as it reads with every pending edit, and
-   * queues the change with the card that check prepared.
+   * connection's writes, checks it against the tab as it reads with every pending edit, and queues
+   * the change with the card that check prepared.
    *
-   * `insertTable()` hands the new table's position back, which is read from the document. Where
-   * the read that prepares an edit is not itself authorized, that read is authorized before
-   * anything is stored: the authorization is a round trip, and a record left stored across one
-   * would be orphaned if the connection's object were reset meanwhile. The tab is then read and
-   * checked again, since an approval or a rejection takes no turn and can land during the wait;
-   * the position returned is the one found by the check the store follows.
+   * `insertTable()` hands the new table's position back, which is read from the document. That read
+   * is authorized before anything is stored: the authorization is a round trip, and a record left
+   * stored across one would be orphaned if the connection's object were reset meanwhile. The tab is
+   * then read and checked again, since an approval or a rejection takes no turn and can land during
+   * the wait.
    */
   async #submitTableChange(
     call: TableCall, tabId: string | undefined,
@@ -1680,14 +1654,11 @@ export class GoogleDocSessionImpl extends RpcTarget
         }));
       }
 
-      // Where the preparation is not an authorized read, nothing is awaited from this check to
-      // the submission but the check's own return. A preparation that repeats the one above
-      // finds what it stored, and so does not sweep first. That is safe: preparations take turns
-      // (`#changes.queue`), so no other preparation stored anything between the two; an
-      // approval, a rejection or a fetch that landed during the authorization swept with what
-      // is pending, so the first preparation's result is gone and this one makes it once more,
-      // which costs CPU only; and where none did, this one finds the result and decodes the tab
-      // once for the table's position, making nothing.
+      // Where the preparation is not an authorized read, nothing is awaited from this check to the
+      // submission but the check's own return. A preparation that repeats the one above finds what
+      // it stored, so it does not sweep first. That is safe: preparations take turns
+      // (`#changes.queue`), and an approval, a rejection or a fetch that landed during the
+      // authorization swept that result, so this one makes it once more.
       let { selected: { snapshot, tab }, value: prepared } =
         await this.#prepare(tabId, call.method, check, !repeats);
       let action: GoogleDocAction = {
@@ -1723,12 +1694,10 @@ function storedDocSource(
   copy: StoredDocCopy,
 ): DocSource {
   /**
-   * When this binding first saw `revisionId`, recording it if the revision is new.
-   *
-   * An unreadable record is re-observed rather than rejected: it only dates a revision, so the
-   * worst a lost record costs is one timestamp that moves when the document did not. Two absent
-   * revisions count as the same: a document that offers no change token must not look edited by
-   * every read, which is the opposite of what a cache needs from the same comparison.
+   * When this binding first saw `revisionId`, recording it if the revision is new. An unreadable
+   * record is re-observed: the worst it costs is one timestamp that moves when the document did
+   * not. Two absent revisions count as the same: a document that offers no change token must not
+   * look edited by every read, the opposite of what a cache needs from the same comparison.
    */
   function observeDocRevision(revisionId?: string): number {
     let stored = storage.kv.get<unknown>(DOC_METADATA_REVISION_KEY);
@@ -1817,20 +1786,17 @@ export type DocFreshness = {
 /** The source of a Doc opened from Drive, which also says what a write may be built from. */
 export type DriveDocSource = DocSource & {
   /**
-   * `DocSource.approved`, with the Drive folder the approved read stood on (none for a session
-   * that stands on none), which the source cannot know: a read and write binding shares one
-   * source of a file among sessions that stand on different folders. A snapshot just fetched
-   * is kept under it, and a kept one that was reused is recorded as approved under it.
+   * `DocSource.approved`, with the Drive folder the approved read stood on (none for a session that
+   * stands on none), which the source cannot know: sessions that stand on different folders share
+   * one source of a file.
    */
   approved(snapshot: GoogleDocSnapshot, folder?: string): void;
   /**
    * The snapshot a read made now could still reuse, whether or not it is past the TTL, or
-   * `undefined` for none: no read of it was authorized, a write landed, the binding moved the
-   * revision (`revisionMoves`) or an edit was queued since its fetch began, a batch was built
-   * from it (`spend`), another source of the file kept a later document over its copy, or it
-   * was fetched longer ago than a write may be pinned to its revision
-   * (`docRevisionPins`; a confirmation that it is still current does not make its revision id
-   * younger). Asks Google nothing: for a write pinned to its revision.
+   * `undefined` for none. It must also have been fetched recently enough for a write to be pinned
+   * to its revision (`docRevisionPins`; a confirmation that it is still current does not make its
+   * revision id younger), and no batch have been built from it (`spend`). Asks Google nothing: for
+   * a write pinned to its revision.
    */
   held(): GoogleDocSnapshot | undefined;
   /** Records that a batch was built from `snapshot`: `held()` never answers it again. */
@@ -1842,27 +1808,22 @@ export type DriveDocSource = DocSource & {
  * confirmed still current before it is reused again, or fetched for a caller that asks for no
  * confirmation (`snapshot({ confirm: false })`). Only a revision a whole scope check approved
  * becomes reusable, since a revision fetched while the document was outside the binding must never
- * reach a later read; reads issued together share one fetch, each bracketing it with its own checks.
+ * reach a later read; reads issued together share one fetch, each bracketing it with its own
+ * checks.
  *
- * A read and write binding keeps one source per document, so the sessions it opens on the
- * document share the snapshot as they share its edits; a read-only session keeps its own. With
- * `freshness` a snapshot is not reused once a write has landed since it was fetched, or once an
- * edit was queued after it, which may have been checked against a newer revision; and a fetch a
- * write landed during is made again. A snapshot a read could still reuse builds one approved
- * write, pinned to its revision, for as long after its fetch as a revision id pins one, unless
- * the binding itself moved the revision since that fetch began (`held`).
+ * A read and write binding keeps one source per document, so the sessions it opens on the document
+ * share the snapshot as they share its edits; a read-only session keeps its own. With `freshness` a
+ * snapshot is not reused once a write has landed since it was fetched, or once an edit was queued
+ * after it, which may have been checked against a newer revision; and a fetch a write landed during
+ * is made again.
  *
- * A document just fetched is in the hands of the read that fetched it, held as the bytes of
- * its runs' stored JSON and nothing made of them (`copies.hold`), and is read through `read`
- * in a trial that stores nothing of it. The trial and the keep each decode its runs and render
- * what the stored copy does not hold rendered. `approved` keeps it as the file's copy
- * (`copies.keep`), and only a kept copy is reused, for a read or a write, and only while
- * `snapshot.copy.held()`: another source of the same file may have kept a later document over
- * it, and then the document is fetched again. `held()` is asked before a snapshot is reused
- * and again after the revision probe that confirms one past its TTL, which is an await
- * another source's keep can land in. A document whose fetch a landed write overtook is not
- * kept, and the write marks the stored copy stale (`copies.wrote()`, which the binding calls
- * where the write lands), so storage never names as current a document that lacks a write.
+ * A document just fetched is held as packed bytes (`copies.hold`) and read through `read` in a
+ * trial that stores nothing of it; `approved` keeps it as the file's copy (`copies.keep`). Only a
+ * kept copy is reused, and only while `snapshot.copy.held()`: another source of the same file may
+ * have kept a later document over it. `held()` is asked before a snapshot is reused and again after
+ * the revision probe, an await another source's keep can land in. A document whose fetch a landed
+ * write overtook is not kept, and the write marks the stored copy stale (`copies.wrote()`), so
+ * storage never names as current a document that lacks a write.
  */
 export function driveDocSource(
   docsApi: GoogleDocReader, driveApi: DriveApi, documentId: string,
@@ -1878,10 +1839,9 @@ export function driveDocSource(
   let fetchedAfter = new WeakMap<
     GoogleDocSnapshot, { landed: number; newest: number; moves: number; at: number }>();
   /**
-   * The document of each snapshot fetched and not kept, held (`copies.hold`): its runs'
-   * stored JSON as packed bytes and nothing derived, at most about the bytes of Google's
-   * answer and 12 bytes a run, in memory from its fetch until `approved` keeps it or the
-   * reads that share it end; weak, so a refused read's document goes with its snapshot.
+   * The document of each snapshot fetched and not kept, held (`copies.hold`) from its fetch until
+   * `approved` keeps it or the reads that share it end; weak, so a refused read's document goes
+   * with its snapshot.
    */
   let fetched = new WeakMap<GoogleDocSnapshot, HeldDoc>();
   /** The snapshots a write's batch was built from. Reads do not look at it. */

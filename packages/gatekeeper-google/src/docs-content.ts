@@ -148,8 +148,8 @@ export function madeByPreset(list: DocList | undefined, preset: readonly Nesting
 /**
  * The whole number a footnote reference's number states, or `undefined` where its text is
  * anything else: no text, or not the decimal form of a whole number of at most nine digits
- * (a minus sign and no other, no leading zero, no space; `/^(?:0|-?[1-9]\d{0,8})$/`). THE ONE
- * DEFINITION OF A NUMBERED FOOTNOTE: the stored form of a run keeps such a number counted
+ * (a minus sign and no other, no leading zero, no space; `/^(?:0|-?[1-9]\d{0,8})$/`). The one
+ * definition of a numbered footnote: the stored form of a run keeps such a number counted
  * from the references before the run (`cutRuns`), and the renderer keys a run that holds one
  * by that count (`RunSummary.numberedFootnotes`, the key's `f`). Nine digits keep the number,
  * and its sum with any count of references, exact.

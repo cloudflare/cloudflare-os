@@ -16,10 +16,9 @@ import {
 } from "./docs-store";
 
 /**
- * A copy of a document as its pending edits are replayed over it: a view of what the store
- * holds, VALID ONLY UNTIL THE NEXT AWAIT. A later fetch, a noted write or a drop retires what
- * is stored, after which `tab` throws; read what is wanted of it before awaiting, or ask for
- * the copy again.
+ * A copy of a document as its pending edits are replayed over it: a view of what the store holds,
+ * valid only until the next await. A later fetch, a noted write or a drop retires what is stored,
+ * after which `tab` throws.
  */
 export type DocCopy = {
   /**
@@ -34,10 +33,10 @@ export type DocCopy = {
    */
   readonly outline: readonly GoogleDocTabIdentity[];
   /**
-   * The base version of one tab: the tab as Google returned it. `undefined` for an id the
-   * outline does not list. Reads one small row and no run.
-   * @throws An `Error` whose message is `DOC_COPY_UNREADABLE` where storage holds another copy
-   * than this one, a write was noted since, or the tab's record is gone.
+   * The base version of one tab: the tab as Google returned it. `undefined` for an id the outline
+   * does not list.
+   * @throws An `Error` whose message is `DOC_COPY_UNREADABLE` where storage holds another copy than
+   * this one, a write was noted since, or the tab's record is gone.
    */
   tab(tabId: string): DocVersion | undefined;
   /**
@@ -46,43 +45,32 @@ export type DocCopy = {
    */
   markdown(version: DocVersion): string;
   /**
-   * The elements of each run of `version`, a base version of this copy, in order, one run
-   * decoded at a time (`DocStore.runs`).
-   * For a reader of the tab's own text. Valid until the next await.
-   * @throws An `Error` whose message is `DOC_COPY_UNREADABLE` where storage holds another copy
-   * than this one or a write was noted since, as `tab` does, and for a copy fetched and not
-   * kept.
+   * The elements of each run of `version`, a base version of this copy, in order, one run decoded
+   * at a time (`DocStore.runs`). Valid until the next await.
+   * @throws As `tab` does, and for a copy fetched and not kept.
    */
   runs(version: DocVersion): Iterable<readonly StructuralElement[]>;
   /** Whether storage still holds this copy, with no write noted since (`DocStore.holds`). */
   held(): boolean;
   /**
-   * Removes what no pending record of the document reaches (`DocStore.sweep`). The editor
-   * calls it before it prepares an edit: a preparation stores its result before the caller's
-   * later checks and before the edit is queued, so what an edit that was prepared and never
-   * queued left (its result, the version it gave, that version's rendering) is removed by the
-   * next preparation, and at most one such edit's rows are ever stored. Does nothing for a
-   * copy that is not the stored one: a trial's, which its trial sweeps, one fetched and not
-   * kept, and a view that was given no `pending`.
+   * Removes what no pending record of the document reaches (`DocStore.sweep`). The editor calls it
+   * before it prepares an edit, so at most one edit that was prepared and never queued leaves rows.
+   * Does nothing for a copy that is not the stored one, and for a view that was given no `pending`.
    */
   sweep(): void;
 };
 
 /**
- * The view of the copy `head` names, of document `doc` in `store`. It remembers `head`, the
- * copy's record (its id, its outline, its tabs' write markers and its base versions' ids: no
- * tab, no rendering), and a snapshot may keep it across requests. That is safe because every
- * `tab` and every `runs` ask `store.holds(doc, head.id)` first: once a later fetch, a noted
- * write or a drop has retired the copy, the ids are not read, and both throw. A version the
- * held copy lists and storage does not hold throws as well, and the document's copy is
- * dropped first, so the next read fetches. Nothing else is declared in its body.
- * @param options.pending What the document's pending records reach, read at each `sweep`.
- * Left out, `sweep` does nothing.
- * @param options.trial Whether `head` is the record `DocStore.trial` handed its `use`, which
- * is not stored: the view then reads the versions without asking whether storage holds the
- * copy, `held()` answers `false`, and `sweep` does nothing (a sweep in the middle of a trial
- * would remove the versions the trial is reading). Such a view is for the length of that
- * `use`.
+ * The view of the copy `head` names, of document `doc` in `store`. A snapshot may keep it across
+ * requests: every `tab` and `runs` ask `store.holds(doc, head.id)` first, so once the copy is
+ * retired both throw. A version the held copy lists and storage does not hold throws as well, and
+ * the document's copy is dropped first, so the next read fetches.
+ * @param options.pending What the document's pending records reach, read at each `sweep`. Left out,
+ * `sweep` does nothing.
+ * @param options.trial Whether `head` is the record `DocStore.trial` handed its `use`, which is not
+ * stored: the view then reads the versions without asking whether storage holds the copy, `held()`
+ * answers `false`, and `sweep` does nothing (it would remove the versions the trial is reading).
+ * Such a view is for the length of that `use`.
  */
 export function storedDocCopy(
   store: DocStore, doc: string, head: DocCopyHead,
@@ -140,10 +128,8 @@ export function unkeptDocCopy(
 /** What the source of a Doc opened through Drive needs of its connection's store. */
 export type DriveDocCopies = {
   /**
-   * `document`, as fetched at `fetchedAt`, read to its end and held for a read whose scope
-   * check has not passed (`heldDoc`): its runs' stored JSON as bytes and nothing derived, at
-   * most about the bytes of Google's answer. `document` is emptied as it is read. Nothing is
-   * stored or read from storage.
+   * `document`, as fetched at `fetchedAt`, read to its end and held for a read whose scope check
+   * has not passed (`heldDoc`). `document` is emptied as it is read; nothing is stored.
    * @throws What `heldDoc` throws: a document the store cannot hold is refused here.
    */
   hold(document: GoogleDocsDocument, fetchedAt: number): HeldDoc;
@@ -154,38 +140,33 @@ export type DriveDocCopies = {
    */
   trial<T>(document: HeldDoc, use: (copy: DocCopy) => T): T;
   /**
-   * For a fetch NO SCOPE CHECK GUARDS (the one after an approval, the one an approval builds
-   * its write from): stores `document`, as fetched at `fetchedAt`, AS IT IS READ, in a trial,
-   * runs `use` over its copy and keeps nothing of it. Synchronous, in the stretch the answer
-   * arrived in; `document` is emptied as it is read, and nothing of it is held.
+   * For a fetch no scope check guards (the one after an approval, the one an approval builds its
+   * write from): stores `document`, as fetched at `fetchedAt`, in a trial, runs `use` over its copy
+   * and keeps nothing of it. Synchronous; `document` is emptied as it is read.
    * @throws Before `use` is called, what storing the document throws (`DocStore.trial`,
    * `fetchedDoc`); nothing of the document is stored then.
    */
   tryFetched<T>(document: GoogleDocsDocument, fetchedAt: number, use: (copy: DocCopy) => T): T;
   /**
    * Keeps `document` as the file's copy, read under `folder` and approved at this clock
-   * (`DocStore.keep`), and answers its view. Where the store holds a copy of the file fetched
-   * LATER (another source kept it), nothing is kept: the answer is the view of that stored
-   * copy where it is of the same document (its id is `document.id`), with the approval
-   * recorded for it, and `undefined` where it is of another.
-   * @param folder The Drive folder the session stood on whose read was approved; left out
-   * for a session that stands on none.
+   * (`DocStore.keep`), and answers its view. Where the store holds a copy fetched later (another
+   * source kept it), nothing is kept: the answer is the view of that copy, with the approval
+   * recorded for it, where it is of the same document, and `undefined` where it is of another.
+   * @param folder The Drive folder the session stood on whose read was approved; left out for a
+   * session that stands on none.
    */
   keep(document: HeldDoc, folder?: string): DocCopy | undefined;
   /**
-   * Records that a scope check approved a read of the stored copy under `folder`, at this
-   * clock (`DocStore.touch`): the copy's record then names the folder its last approved read
-   * stood on and, to the hour, when that was. No row is written where the record says so
-   * already, and nothing is done where no copy is stored.
+   * Records that a scope check approved a read of the stored copy under `folder`, at this clock
+   * (`DocStore.touch`).
    */
   approvedUnder(folder?: string): void;
   /** The copy a snapshot holds of `document` until it is kept (`unkeptDocCopy`). */
   unkept(document: HeldDoc): DocCopy;
   /**
-   * Records that a write of the connection's reached the file (`DocStore.touch` with
-   * `stale`): the stored copy lacks it, so no view holds it (`held()` is `false`) and it is
-   * reused by no source, of this activation or a later one, until a fetch replaces it. Its
-   * rows stay for that fetch to be compared with. Does nothing where no copy is stored.
+   * Records that a write of the connection's reached the file: the stored copy lacks it, so no view
+   * holds it and no source reuses it until a fetch replaces it. Its rows stay for that fetch to be
+   * compared with. Does nothing where no copy is stored.
    */
   wrote(): void;
   /**
@@ -195,10 +176,9 @@ export type DriveDocCopies = {
    */
   sweep(): void;
   /**
-   * Runs the connection's expiry pass where one is due (`DriveDocCopyLimits.expire`), this
-   * file's copy first. The source calls it before it decides whether a kept copy is reused,
-   * so a read of a file whose own copy is past the limit fetches. Does nothing for copies
-   * given no limits.
+   * Runs the connection's expiry pass where one is due (`DriveDocCopyLimits.expire`), this file's
+   * copy first. The source calls it before it decides whether a kept copy is reused, so a read of a
+   * file whose own copy is past the limit fetches.
    */
   tend(): void;
 };
@@ -248,16 +228,10 @@ export const MAX_DRIVE_DOC_COPIES = 200;
 
 /**
  * How many bytes of documents a Drive connection keeps copies of: the sum of its copies'
- * `DocCopyHead.bytes`, each document's runs and contexts as stored. Past it, the connection
- * removes copies until it is under; one document larger than this by itself is kept alone,
- * since the cap bounds what a connection stores and refuses no read. BESIDE WHAT IS COUNTED
- * a copy stores each run's rendering, its lists of runs and what its pending edits made. As
- * measured, the text of every row a document stores is 1.6 times its `bytes` for a tab of
- * prose and 1.8 times for a tab of 19,601 runs (one-cell tables, a run each, with a run
- * between each two); with five pending edits, each made in what the one before gave, 2.0 and
- * 3.3 times, since each edit's version lists every run of its tab. A rendering is not counted
- * because a run that stands as the stored copy has it is stored without being rendered, so
- * its Markdown's length is not in hand as the document is stored.
+ * `DocCopyHead.bytes`. Past it, the connection removes copies until it is under; one document
+ * larger than this by itself is kept alone, since the cap refuses no read. Renderings, lists of
+ * runs and pending edits' results are stored beside what is counted: as measured, every row
+ * together is 1.6 to 1.8 times `bytes`, and 2.0 to 3.3 times with five pending edits.
  */
 export const MAX_DRIVE_DOC_COPY_BYTES = 512 * 1024 * 1024;
 
@@ -269,13 +243,11 @@ export const MAX_DRIVE_DOC_COPY_BYTES = 512 * 1024 * 1024;
 export const DRIVE_DOC_COPY_EXPIRY_MS = 7 * 24 * 3_600_000;
 
 /**
- * How many bytes of copies (`DocCopyHead.bytes`) one call of a Drive connection's expiry pass
- * drops before it leaves the rest to the connection's next call. A call is one synchronous
- * stretch, which a Durable Object commits whole or not at all, so this is the most a request
- * that was cut short does again. NOT COUNTED, as in `MAX_DRIVE_DOC_COPY_BYTES`: the lists of
- * a document's pending edits, a row for each run of the tab an edit. As measured where the
- * runs are smallest (a tab of 19,601 runs, 9.4 MB of `bytes`, whose drop writes 39,208 rows),
- * a call that meets this figure dropped eight such documents and wrote about 314,000 rows.
+ * How many bytes of copies (`DocCopyHead.bytes`) one call of a Drive connection's expiry pass drops
+ * before it leaves the rest to the connection's next call. A call is one synchronous stretch, which
+ * a Durable Object commits whole or not at all, so this is the most a request that was cut short
+ * does again. As measured where the runs are smallest, a call that meets this figure wrote about
+ * 314,000 rows.
  */
 export const DRIVE_DOC_EXPIRY_CALL_BYTES = 64 * 1024 * 1024;
 
@@ -289,13 +261,11 @@ export type DocCopyRemoval =
   | { readonly event: "unreachable"; readonly reason: "invisible" | "trashed" | "moved-out" };
 
 /**
- * The copies to remove so that a connection is under both caps, in the order they go:
- * `copies` less `keeping`, the documents with no pending edit before every document with
- * one, and within each the copy whose last approved read is oldest first (`approvedAt`, an
- * absent one first; then the older fetch; then the document's key, so the order is total).
- * Copies are taken from the front while more than `caps.count` are left or their `bytes`,
- * with `keeping`'s, pass `caps.bytes`: each with the cap it was taken for (`"count"` where
- * both are passed). `keeping` is never among them, so one document past `caps.bytes` by
+ * The copies to remove so that a connection is under both caps, in the order they go: `copies` less
+ * `keeping`, the documents with no pending edit before every document with one, and within each the
+ * copy whose last approved read is oldest first (an absent one first; then the older fetch; then
+ * the document's key, so the order is total). Each comes with the cap it was taken for (`"count"`
+ * where both are passed). `keeping` is never among them, so one document past `caps.bytes` by
  * itself stays, alone.
  */
 export function copiesOverCap(
@@ -342,12 +312,10 @@ export type DriveDocCopyLimitsOptions = {
 };
 
 /**
- * The limits of what one Drive connection's Doc store keeps. A stored copy is a cache: it
- * saves a fetch and the work of making pending edits again, and nothing depends on its
- * staying, so each removal here costs the document's next approved read one fetch and
- * changes no edit, card, approval or refusal. One for a connection's activation, shared by
- * every session; it holds no document and no record of one, only the hour of its last expiry
- * pass.
+ * The limits of what one Drive connection's Doc store keeps. A stored copy is a cache: a removal
+ * costs the document's next approved read one fetch and changes no edit, card, approval or refusal.
+ * One for a connection's activation, shared by every session; it holds only the hour of its last
+ * expiry pass.
  */
 export class DriveDocCopyLimits {
   #options: DriveDocCopyLimitsOptions;
@@ -359,15 +327,10 @@ export class DriveDocCopyLimits {
   }
 
   /**
-   * `DocStore.keep` for `doc` and then the caps, in ONE transaction: the document is kept,
-   * the copies' small records are read (`DocStore.copies`) and every copy `copiesOverCap`
-   * names is dropped (`DocStore.drop`), `doc`'s own never. The one transaction is meant: the
-   * connection is under both caps wherever it commits, and a drop that fails undoes the keep
-   * with it, as a failed keep leaves the copy stored before. What it removes is bounded by
-   * what it kept: a connection under its caps before the keep is over them by no more than
-   * the document kept. `removed` is told of each after the transaction. Call it outside any
-   * other transaction. Reads a row a copy and the connection's pending records; a drop
-   * brings no list to the isolate.
+   * `DocStore.keep` for `doc` and then the caps, in one transaction: every copy `copiesOverCap`
+   * names is dropped, `doc`'s own never. So the connection is under both caps wherever it commits,
+   * and a drop that fails undoes the keep with it. `removed` is told of each after the transaction.
+   * Call it outside any other transaction.
    */
   keep(
     doc: string, document: FetchedDoc, pending: DocPending,
@@ -388,38 +351,21 @@ export class DriveDocCopyLimits {
   }
 
   /**
-   * The expiry pass, where one is due: AT MOST ONCE AN HOUR of the clock (`approvalHour`).
-   * The hour of the last finished pass is kept in the connection's KV
-   * (`DOC_COPY_EXPIRY_PASS_KEY`) and, once read, in memory, so a call inside that hour reads
-   * and writes nothing, and a connection started again within it reads one key. A pass reads
-   * the copies' small records (`DocStore.copies`: a row a copy and nothing else) and drops
-   * the copies whose last approved read (`approvedAt`) is `DRIVE_DOC_COPY_EXPIRY_MS` or more
-   * before the hour of the clock; a copy with no `approvedAt` is not a scope-checked one and
-   * stays. `reading`'s copy goes first where it is past the limit, and then the copy whose
-   * approval is oldest.
+   * The expiry pass, at most once an hour of the clock (`approvalHour`): drops the copies whose
+   * last approved read is `DRIVE_DOC_COPY_EXPIRY_MS` or more before that hour, `reading`'s first
+   * and then the oldest approval. A copy with no `approvedAt` is not a scope-checked one and stays.
+   * The hour of the last finished pass is kept in the connection's KV (`DOC_COPY_EXPIRY_PASS_KEY`)
+   * and in memory.
    *
-   * ONE CALL DROPS A BOUNDED AMOUNT. It stops once the copies it dropped hold
-   * `DRIVE_DOC_EXPIRY_CALL_BYTES` of `bytes`, so it drops one copy at least, and it then
-   * leaves the hour unwritten: the connection's next call reads the records again and goes
-   * on, and the hour is written by the call that leaves no copy past the limit. Each copy is
-   * dropped in a transaction of its own (`DocStore.drop`), and `removed` is told of it then,
-   * so a drop that throws leaves the copies dropped before it gone. A CALL IS ONE SYNCHRONOUS
-   * STRETCH, WHICH A DURABLE OBJECT COMMITS WHOLE: where the object is reset before the
-   * request's writes are durable, every drop of that call is undone, though `removed` was told
-   * of each, and what earlier calls dropped stays. So a call its request cannot finish is done
-   * again at the size of the bound, never of the connection.
+   * One call drops a bounded amount (`DRIVE_DOC_EXPIRY_CALL_BYTES`), one copy at least, and leaves
+   * the hour unwritten where copies are left past the limit, so the connection's next call goes on.
+   * Where the object is reset before the request's writes are durable, every drop of that call is
+   * undone, though `removed` was told of each.
    *
-   * Where the storage holds no Doc table there is nothing to pass over: none is made and no
-   * key is written. Synchronous. NEVER CALL IT INSIDE A TRANSACTION: one that failed later
-   * would bring the dropped copies back.
+   * Never call it inside a transaction: one that failed later would bring the dropped copies back.
    *
-   * The connection calls it when it is used: as each session starts, as the first statement
-   * of an approval and of a rejection of any record, and at the start of a Doc read's
-   * snapshot with the file read as `reading`, so that file's copy, where it is past the
-   * limit, is gone before the read looks for it. A call that names no file may leave a copy
-   * past the limit to a later one, where its bound was met. NO ALARM CALLS IT, so a
-   * connection nobody uses again keeps what it stored, under the caps, until it is used or
-   * its storage is deleted.
+   * No alarm calls it, so a connection nobody uses again keeps what it stored, under the caps,
+   * until it is used or its storage is deleted.
    */
   expire(reading?: string): void {
     let hour = approvalHour((this.#options.now ?? Date.now)());
@@ -464,13 +410,11 @@ export class DriveDocCopyLimits {
   }
 
   /**
-   * Drops `doc`'s copy for `why`, in one transaction of its own (`DocStore.drop`), where its
-   * record is still `seen`: the same copy (`id`), fetched at the same clock, last approved in
-   * the same hour under the same folder; and tells `removed`. Does nothing otherwise. What the
-   * record cannot show is an approval of the same copy in the same hour under the same folder,
-   * which writes nothing: such a copy goes, and its file's next approved read fetches once.
-   * Call it outside any other transaction: one that failed later would bring the copy back
-   * after `removed` was told.
+   * Drops `doc`'s copy for `why`, in a transaction of its own, where its record is still `seen`,
+   * and tells `removed`. An approval of the same copy in the same hour under the same folder writes
+   * nothing, so the record cannot show it: such a copy goes, and its file's next approved read
+   * fetches once. Call it outside any other transaction: one that failed later would bring the copy
+   * back after `removed` was told.
    */
   remove(doc: string, seen: DocCopyHead, why: DocCopyRemoval): void {
     let store = existingDocStore(this.#options.store);
@@ -485,19 +429,15 @@ export class DriveDocCopyLimits {
 }
 
 /**
- * `DriveDocCopies` for document `doc` of the connection's store, which `store` makes the
- * first time it is asked. `pending` answers what the file's pending edits still reach, read at
- * each call: every session of a connection is given the connection's, one that cannot edit
- * included, since `keep` and `trial` sweep with it; none is for a store no edit is queued on.
- * `keep` and `approvedUnder` take the clock of the approval themselves (`Date.now()`). The
- * views `keep` answers are given `pending`, so their `sweep` removes what the file's pending
- * edits do not reach, as its own `sweep` does. `keep` puts a document over a stored copy that
- * is stale whenever each was fetched: a copy a write overtook is no later document.
+ * `DriveDocCopies` for document `doc` of the connection's store, which `store` makes the first time
+ * it is asked. `pending` answers what the file's pending edits still reach, read at each call:
+ * every session is given the connection's, one that cannot edit included, since `keep` and `trial`
+ * sweep with it. `keep` puts a document over a stored copy that is stale whenever each was fetched:
+ * a copy a write overtook is no later document.
  *
- * With `limits`, a keep is the connection's (`DriveDocCopyLimits.keep`): the copy is kept and
- * the connection brought under its caps in one transaction. A trial keeps nothing and evicts
- * nothing, and neither does a keep that leaves a later copy in place. Every session a Drive
- * connection builds is given the connection's; with none, nothing is capped.
+ * With `limits`, a keep brings the connection under its caps in the same transaction
+ * (`DriveDocCopyLimits.keep`). A trial evicts nothing, and neither does a keep that leaves a later
+ * copy in place.
  */
 export function driveDocCopies(
   store: LazyDocStore, doc: string,
@@ -589,12 +529,10 @@ export type StoredDocCopyOptions = {
 type Fetched = { readonly epoch: number; readonly document: FetchedDoc; readonly title?: string };
 
 /**
- * One document's copy in a `DocStore`: served while fresh, checked against Google's revision
- * when old, readable synchronously inside a transaction, and fetched apart from being kept.
- * Storage is the truth: what is served is always read from the store, so nothing is lost when
- * the Durable Object is evicted, and a reader finds the earlier copy or the later one whole.
- * What is in memory only is the fetch in flight and a count of the calls that made it
- * worthless, so build one per Durable Object activation and share it.
+ * One document's copy in a `DocStore`: served while fresh, checked against Google's revision when
+ * old, readable synchronously inside a transaction, and fetched apart from being kept. In memory
+ * only are the fetch in flight and a count of the calls that made it worthless, so build one per
+ * Durable Object activation and share it.
  */
 export class StoredDocCopy {
   readonly #store: DocStore;
@@ -631,20 +569,19 @@ export class StoredDocCopy {
   }
 
   /**
-   * The copy, as fresh as `ttlMs` asks. Serves the stored copy while it was fetched or
-   * confirmed less than `ttlMs` ago. Past that, a copy with a revision is confirmed with
-   * `unchanged`, which restarts its age (from when the question was asked) and stores nothing
-   * else; otherwise the document is fetched, and stored as it is read, in one transaction
-   * (`DocStore.keep`). Calls share one fetch as long as no `noteWrite()`, `recheck()` or
-   * `drop()` comes between them; a call made after one of those is never answered by work
-   * begun before it. A failed `fetch`, `unchanged` or keep rejects and leaves the stored copy
-   * as it was. While keys under `docCopy:` remain, each call removes one more batch.
+   * The copy, as fresh as `ttlMs` asks. Serves the stored copy while it was fetched or confirmed
+   * less than `ttlMs` ago. Past that, a copy with a revision is confirmed with `unchanged`, which
+   * restarts its age (from when the question was asked); otherwise the document is fetched and
+   * kept. Calls share one fetch as long as no `noteWrite()`, `recheck()` or `drop()` comes between
+   * them; a call made after one of those is never answered by work begun before it. A failed
+   * `fetch`, `unchanged` or keep rejects and leaves the stored copy as it was. While keys under
+   * `docCopy:` remain, each call removes one more batch.
    *
    * With `confirm: false` a copy past `ttlMs` is fetched again and never confirmed with
-   * `unchanged`, for a caller that may spend one request and no more. A call joins the flight
-   * in progress, whichever kind began it.
-   * @returns The copy served or kept, with the document's title where this call's flight
-   * fetched it. Read it before awaiting anything else.
+   * `unchanged`, for a caller that may spend one request and no more. A call joins the flight in
+   * progress, whichever kind began it.
+   * @returns The copy served or kept, with the document's title where this call's flight fetched
+   * it. Read it before awaiting anything else.
    */
   current(options: { readonly confirm?: boolean } = {}): Promise<HeldDocCopy> {
     if (!this.#unreadGone) this.#unreadGone = removeUnreadDocCopyKeys(this.#storage);
@@ -662,11 +599,9 @@ export class StoredDocCopy {
   }
 
   /**
-   * Records that a write reached Google. The stored copy lacks it and is served to no one
-   * again; its rows stay stored for the next fetch to be compared with, so that fetch writes
-   * only the tabs the write changed. A fetch in flight began before the write: its answer is
-   * neither kept nor served, its callers get the fetch that follows, and a `current()` called
-   * after this never joins it. Synchronous.
+   * Records that a write reached Google. The stored copy lacks it and is served to no one again;
+   * its rows stay for the next fetch to be compared with. A fetch in flight began before the write:
+   * its answer is neither kept nor served, and its callers get the fetch that follows. Synchronous.
    */
   noteWrite(): void {
     this.#supersede();
@@ -782,11 +717,10 @@ const UNREAD_DOC_COPY_PREFIX = "docCopy:";
 const UNREAD_DOC_COPY_BATCH = 16;
 
 /**
- * Removes up to `limit` of the keys that start `docCopy:` (a copy stored as an index and, for
- * each part, a manifest and chunks of up to 1 MiB), which nothing reads, in one transaction.
- * The keys are found by a scan, so a removal interrupted anywhere is taken up by the next call
- * and nothing records how far it got. Each key's value passes through memory once (a chunk is
- * at most 1 MiB) and none is kept: the scan collects keys, and the deletes run after it ends.
+ * Removes up to `limit` of the keys that start `docCopy:` (an earlier format's copy, as chunks of
+ * up to 1 MiB), which nothing reads, in one transaction. The keys are found by a scan, so a removal
+ * interrupted anywhere is taken up by the next call. The deletes run after the scan ends, and no
+ * value is kept.
  * @returns Whether no such key remains.
  */
 export function removeUnreadDocCopyKeys(

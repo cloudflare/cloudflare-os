@@ -221,13 +221,11 @@ export function googleDocTabMetadata(tab: GoogleDocTabIdentity): GoogleDocTab {
 }
 
 /**
- * How a tab is named in approval and observation text.
- *
- * The ID is included because it is what the write actually targets: titles are user-authored,
- * are not required to be unique, and may be empty. A tab still waiting for its add has only a
- * provisional ID, which names nothing the user can find, so it is called a new tab instead: its
- * own approval, queued before, shows where it goes. The title sits in prose, so it is flattened
- * with `plainInline` and cannot open Markdown or HTML structure there.
+ * How a tab is named in approval and observation text. The ID is included because it is what the
+ * write targets: titles are user-authored, need not be unique, and may be empty. A tab still
+ * waiting for its add has only a provisional ID, which names nothing the user can find, so it is
+ * called a new tab instead. The title sits in prose, so it is flattened with `plainInline` and
+ * cannot open Markdown or HTML structure there.
  */
 export function googleDocTabLabel(tab: Pick<GoogleDocsTab, "tabId" | "title">): string {
   let id = tab.tabId.startsWith(PROVISIONAL_TAB_PREFIX) ? "new tab" : tab.tabId;
@@ -314,8 +312,7 @@ export type GoogleDocSimulationCacheHolder = {
 /**
  * The pending actions a replay of tab `tabId` folds, as a string to compare: the edits that name
  * the tab, those that name none, and the add that makes it. It differs once one of them was
- * approved, rejected or dropped, and not for what became of another tab's edits, which the
- * replay of this tab does not read.
+ * approved, rejected or dropped, and not for what became of another tab's edits.
  */
 export function googleDocPendingFingerprint(
   pending: GoogleDocPendingAction[], tabId: string,
@@ -422,9 +419,8 @@ export type GoogleDocInvalidator = (record: GoogleDocPendingAction, reason: stri
 /**
  * The reducer of the tab tree. An add puts the tab it makes where Google will (`insertDocTab`),
  * under its provisional id, or is refused where its place is gone. An edit that names no tab
- * (stored before tabs could be named) is refused where it no longer replays at all
- * (`assertDocEditReplayable`, asked first, as the tab reducer asks it), then once the document
- * has more than one tab, as `docEditTab` refuses it, and otherwise has no effect here.
+ * (stored before tabs could be named) is refused where it no longer replays at all, then once the
+ * document has more than one tab, and otherwise has no effect here.
  */
 const googleDocOutlineReducer: SimulationStoreOptions<
   typeof DOC_OUTLINE, readonly GoogleDocTabIdentity[], readonly GoogleDocTabIdentity[],
@@ -523,7 +519,7 @@ function googleDocDroppedReason(context: string, reason: string): string {
 }
 
 /**
- * One replay of a document's queue over a copy of it. USE IT AT ONCE, awaiting nothing: it holds
+ * One replay of a document's queue over a copy of it. Use it at once, awaiting nothing: it holds
  * the pending list as it read when it was made.
  */
 export type GoogleDocReplay = {
@@ -534,13 +530,10 @@ export type GoogleDocReplay = {
   readonly outline: readonly GoogleDocTabIdentity[];
   /**
    * Tab `tabId` as it stands with its own pending edits replayed over that tab of the copy alone,
-   * or `undefined` for a tab neither the document nor a queued add holds. Only the records that
-   * target the tab are folded; an edit the replay refuses is invalidated, with the replay's
-   * context and the refusal, and the tab returned is that of a queue in which every one of its
-   * edits applied or was already invalid. An edit whose marker the tab holds is not replayed
-   * (`replayableDocEdits`); an add always is, since only its approval can tell its reply was
-   * lost. Asked again for the same tab, it answers what it answered. The tab is answered as its
-   * version in the copy's store, valid until the next await.
+   * or `undefined` for a tab neither the document nor a queued add holds. An edit the replay
+   * refuses is invalidated, with the replay's context and the refusal. An edit whose marker the tab
+   * holds is not replayed (`replayableDocEdits`); an add always is, since only its approval can
+   * tell its reply was lost. The version is valid until the next await.
    *
    * Once a change to the tab's tables fails, the later changes that name a table of it by how it
    * read are refused with it: they recorded their tables with the failed change applied.
@@ -648,12 +641,11 @@ function replayDoc(
 
 /**
  * Replays the tab tree of `queue` over `copy` and answers the replay, whose tabs are replayed as
- * they are asked for. Made here, before any tab is read: an add the replay refuses is
- * invalidated, with `context` and the refusal; so is every edit that names a tab the document
- * and the queued adds do not hold, and an edit that names none once the document has several. A
- * record that carries a reason, and one this replay invalidated, is left out of everything the
- * replay folds afterwards, whether the queue's `invalidate` marks the record or removes it. The
- * queue's pending list is read once. Synchronous.
+ * they are asked for. Before any tab is read, an add the replay refuses is invalidated, with
+ * `context` and the refusal; so is every edit that names a tab the document and the queued adds do
+ * not hold, and an edit that names none once the document has several. A record that carries a
+ * reason, and one this replay invalidated, is left out of everything the replay folds afterwards.
+ * Synchronous.
  */
 export function replayGoogleDoc(
   queue: GoogleDocReplayQueue, copy: DocCopy, context: string,
@@ -772,33 +764,29 @@ export type DocHost = {
    */
   unapplyable(id: number, action: GoogleDocAction, reason: string): Promise<void>;
   /**
-   * The copy of the document this connection holds and a write may be built from, with the
-   * revision it was fetched at, or `undefined` for none: nothing held, a write landed or (on a
+   * The copy of the document this connection holds and a write may be built from, with the revision
+   * it was fetched at, or `undefined` for none: nothing held or approved, a write landed or (on a
    * connection that reads through a scope check) an edit was queued since it was fetched, the
-   * connection moved the revision otherwise since its fetch began (a comment write applied, a
-   * write marker deleted), no read that used it was authorized, a batch was already built from
-   * it (`spendCopy`), or its revision was returned longer ago than a write may be pinned to it
-   * (`docRevisionPins`). Asks Google nothing. Read the tabs wanted from it before awaiting
-   * anything.
+   * connection moved the revision otherwise since its fetch began (a comment write applied, a write
+   * marker deleted), a batch was already built from it (`spendCopy`), or its revision is too old to
+   * pin a write to (`docRevisionPins`). Asks Google nothing. Read the tabs wanted from it before
+   * awaiting anything.
    */
   heldCopy(): GoogleDocSnapshot | undefined;
   /**
-   * Records that a batch built from `copy`, which `heldCopy()` answered, is about to be sent.
-   * A copy builds one batch: whatever becomes of it, `heldCopy()` does not answer that copy
-   * again for as long as the host remembers this, so a retry of a batch that did not land
-   * reads the document. A host may keep it in memory: one that forgot answers the copy once
-   * more, and the pin to its revision keeps that write safe. Reads are not affected.
+   * Records that a batch built from `copy`, which `heldCopy()` answered, is about to be sent. A
+   * copy builds one batch, so a retry of a batch that did not land reads the document. A host may
+   * keep it in memory: one that forgot answers the copy once more, and the pin to its revision
+   * keeps that write safe. Reads are not affected.
    */
   spendCopy(copy: GoogleDocSnapshot): void;
   /**
-   * Stores `document`, which `api.getDocument` has just answered, as it is read, runs `use`
-   * over its copy, and keeps nothing of it (`DocStore.trial`): synchronous, in the one stretch
-   * the copy is valid for. `document` is emptied as it is read. For the write an approval
-   * builds from the document as it is at Google when the stored copy cannot say.
-   * @throws Before `use` is called, what storing the document throws: `DocRowTooLargeError`
-   * and a `TypeError` or an `Error` for an answer the copy cannot keep (faults of what can be
-   * stored), and `DocRunRenderError` where the renderer throws on a run (a fault of the
-   * document). Nothing of the document is stored then, and the stored copy is as it was.
+   * Stores `document`, which `api.getDocument` has just answered, as it is read, runs `use` over
+   * its copy, and keeps nothing of it (`DocStore.trial`), for the write an approval builds from the
+   * document as it is at Google. Synchronous; `document` is emptied as it is read.
+   * @throws Before `use` is called, what storing the document throws: `DocRowTooLargeError` and a
+   * `TypeError` or an `Error` for an answer the copy cannot keep, and `DocRunRenderError` where the
+   * renderer throws on a run (a fault of the document). Nothing of the document is stored then.
    */
   tryFetched<T>(document: GoogleDocsDocument, use: (copy: DocCopy) => T): T;
 };
@@ -831,11 +819,10 @@ async function reconcileDocWriteReceipt(
 const CHECKED = new Error("undone: an approval's check keeps nothing");
 
 /**
- * The requests of `edit` in `version`, made by `docEditResult` and so held to every check a
- * replay makes of the version they give, a paragraph or a table grown past a row among them, in
- * a transaction that is undone: an approval stores nothing of the check.
- * @throws What `docEditResult` throws: `DocEditRefusedError` for an edit the version refuses,
- * and faults of storage.
+ * The requests of `edit` in `version`, made by `docEditResult` and so held to every check a replay
+ * makes, in a transaction that is undone: an approval stores nothing of the check.
+ * @throws What `docEditResult` throws: `DocEditRefusedError` for an edit the version refuses, and
+ * faults of storage.
  */
 function checkedEditRequests(
   store: DocStore, version: DocVersion, edit: DocEdit,
@@ -853,13 +840,12 @@ function checkedEditRequests(
 }
 
 /**
- * What the copy `held` says of `action`'s write: the marker of a write that already landed,
- * or the batch to send pinned to the copy's revision. `undefined` where the copy cannot say
- * and the document as it is then decides: no revision to pin the batch to, a tab the copy
- * lacks, cannot index or cannot read back, an edit the copy's tab refuses or that changes
- * nothing in it, or more than one marker of the write. The batch is the one a replay stored for
- * the edit in the tab's base version; where none is stored it is made as a replay makes it and
- * held to the same checks (`checkedEditRequests`), and nothing of that is kept.
+ * What the copy `held` says of `action`'s write: the marker of a write that already landed, or the
+ * batch to send pinned to the copy's revision. `undefined` where the copy cannot say and the
+ * document as it is then decides: no revision to pin the batch to, a tab the copy lacks, cannot
+ * index or cannot read back, an edit the copy's tab refuses or that changes nothing in it, or more
+ * than one marker of the write. The batch is the one a replay stored for the edit in the tab's base
+ * version, or is made as a replay makes it.
  */
 function planFromCopy(action: GoogleDocEditAction, held: GoogleDocSnapshot):
   | { landed: GoogleDocWriteMarker }
@@ -902,11 +888,9 @@ function planFromCopy(action: GoogleDocEditAction, held: GoogleDocSnapshot):
 }
 
 /**
- * The id of the tab the edit `action` is made in, among `tabs`, with the edit's own refusals:
- * `assertDocEditReplayable` and `docEditTab`, which read the tabs' identities alone.
- * It answers the id and nothing else, and is a function of its own, so that no frame names the
- * tab as Google sent it while the document is stored: a tab named there would hold its whole
- * body for the length of the trial.
+ * The id of the tab the edit `action` is made in, among `tabs`, with the edit's own refusals. A
+ * function of its own, so that no frame names the tab as Google sent it while the document is
+ * stored: a tab named there would hold its whole body for the length of the trial.
  * @throws For an edit that no longer replays, or whose tab `tabs` does not hold.
  */
 function editTabId(tabs: readonly { tabId: string }[], action: GoogleDocEditAction): string {
@@ -915,19 +899,16 @@ function editTabId(tabs: readonly { tabId: string }[], action: GoogleDocEditActi
 }
 
 /**
- * The write of the edit `action`, built from `document`, just fetched, as the store holds it.
- * An edit that no longer replays, or whose tab the document does not hold, is refused first,
- * from the tab identities in hand and with nothing stored; otherwise the document is stored
- * as it is read, in a trial, and the edit is made in its tab of that copy as a replay makes it
- * and held to the same checks (`checkedEditRequests`). Synchronous.
+ * The write of the edit `action`, built from `document`, just fetched, as the store holds it. An
+ * edit that no longer replays, or whose tab the document does not hold, is refused with nothing
+ * stored; otherwise the document is stored in a trial and the edit made in its tab of that copy as
+ * a replay makes it (`checkedEditRequests`). Synchronous.
  * @returns The write, or `refused`: the edit's own refusals and the replay's
- * (`DocEditRefusedError`: the builders', the model's, a version with an element too large for a
- * row), or, for a run the renderer threw on while the document was stored, what the renderer
- * threw.
- * @throws What cannot be stored (`DocHost.tryFetched`, but for `DocRunRenderError`) and a copy
- * that does not read back (`DOC_COPY_UNREADABLE`): faults that fail the approval and leave the
- * edit pending, since approving again may find them mended and no edit may be failed for good
- * by a fault of storing.
+ * (`DocEditRefusedError`), or, for a run the renderer threw on while the document was stored, what
+ * the renderer threw.
+ * @throws What cannot be stored (`DocHost.tryFetched`, but for `DocRunRenderError`) and a copy that
+ * does not read back (`DOC_COPY_UNREADABLE`): these fail the approval and leave the edit pending,
+ * since approving again may find them mended.
  */
 function fetchedEdit(
   host: DocHost, document: GoogleDocsDocument, action: GoogleDocEditAction,
@@ -963,14 +944,12 @@ function fetchedEdit(
 
 /**
  * Writes `action`, edit `id`, unless its write already landed: one `batchUpdate` pinned to the
- * revision it was built against, carrying a named range that marks the write. An edit is built
- * from the copy the connection holds, when it holds one that can say, and the host is told so
- * that the copy builds no second batch; where Google refuses that batch, and wherever the copy
- * cannot say, the document is fetched: a receipt or a marker in it settles the edit, and
- * otherwise the document is stored as it is read, in a trial that keeps nothing, and the batch
- * is built from the edit's tab of that copy (`fetchedEdit`). A retry that finds its own marker,
- * or a receipt naming this edit, settles without writing again; a retry of an add that landed
- * without its reply is refused. The caller has given the edit a write ID.
+ * revision it was built against, carrying a named range that marks the write. An edit is built from
+ * the copy the connection holds, when it holds one that can say; where Google refuses that batch,
+ * and wherever the copy cannot say, the document is fetched, and a receipt or a marker in it
+ * settles the edit or the batch is built from it (`fetchedEdit`). A retry that finds its own
+ * marker, or a receipt naming this edit, settles without writing again; a retry of an add that
+ * landed without its reply is refused. The caller has given the edit a write ID.
  */
 async function applyDocEdit(action: GoogleDocAction, host: DocHost, id: number): Promise<void> {
   let { api, documentId } = host;

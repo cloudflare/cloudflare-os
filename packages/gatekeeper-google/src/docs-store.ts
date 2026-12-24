@@ -1,9 +1,9 @@
 // The Durable Object storage of a Google Doc: its copy, what each pending edit made and each
 // rendering, as rows of the object's SQLite. A tab is a version: an ordered list of immutable runs
-// of pruned JSON (`./docs-runs`), each named by its content within its document and rendered
-// alone, and the tab's small data. An edit makes a child version that shares every run whose
-// content is the same, and what code derived of a tab is stored under a digest of that code.
-// Every row is one document's: nothing stored for a document is read or written for another.
+// of pruned JSON (`./docs-runs`), each named by its content within its document and rendered alone,
+// and the tab's small data. An edit makes a child version that shares every run whose content is
+// the same, and what code derived of a tab is stored under a digest of that code. Every row is one
+// document's.
 // Two rules hold for every caller: a version's handle is valid only until the next await, and
 // nothing outside storage remembers a version.
 import { createHash } from "node:crypto";
@@ -31,12 +31,9 @@ import {
 } from "./markdown-converter";
 
 /**
- * The name of a run, and of every other row the store names by its content: the SHA-256 of the
- * UTF-8 of `json`, as 64 lowercase hex digits. `json` is the string that is stored, made by
- * `JSON.stringify`, whose output holds no lone surrogate, so two different strings never share
- * their UTF-8. Synchronous, so that a row is named where it is written, inside `transactionSync`
- * and inside a fold's reducer alike. A row is named here, and a version, as its runs' names
- * pass, by `versionNamer`, to the same bytes: the two places a row is named.
+ * The name of a run, and of every other row the store names by its content: the SHA-256 of `json`
+ * as 64 lowercase hex digits. Synchronous, so that a row is named where it is written, inside
+ * `transactionSync` and a fold's reducer alike. `versionNamer` names a version to the same bytes.
  */
 export function runId(json: string): string {
   return createHash("sha256").update(json, "utf8").digest("hex");
@@ -71,11 +68,9 @@ export class DocRowTooLargeError extends Error {
 }
 
 /**
- * The format the tables and what Google sent were written under: the copy's format
- * (`DOC_COPY_FORMAT_VERSION`), which names what the pruning keeps and the rows a tab is stored
- * as. A store opened under another format makes its tables again, empty, so no tab is read
- * under a pruning, and no row is written to a table, other than this code's. What code derived
- * of a tab is versioned apart, by `DOC_DERIVED`.
+ * The format the tables and what Google sent were written under: the copy's
+ * (`DOC_COPY_FORMAT_VERSION`). A store opened under another format makes its tables again, empty.
+ * What code derived of a tab is versioned apart, by `DOC_DERIVED`.
  */
 export const DOC_STORE_FORMAT: string = `${DOC_COPY_FORMAT_VERSION}`;
 
@@ -148,11 +143,10 @@ export class DocRunRenderError extends Error {
 }
 
 /**
- * Thrown where a piece cannot be what was asked: its place names nothing of the version's
- * runs, or its closure is not where it was found to start. A fault of this code and never
- * of storage, and a function of the version and the own range: the same call throws it
- * again, so whoever builds an edit from a piece refuses the edit for it and nothing
- * retries. Its message is fixed and quotes nothing.
+ * Thrown where a piece cannot be what was asked: its place names nothing of the version's runs, or
+ * its closure is not where it was found to start. A fault of this code and never of storage: the
+ * same call throws it again, so the edit is refused and nothing retries. Its message is fixed and
+ * quotes nothing.
  */
 export class DocPieceError extends Error {
   constructor(message: string) {
@@ -190,23 +184,15 @@ export type DocStoreCost = {
    */
   runsDecoded: number;
   /**
-   * Runs rendered to Markdown, wherever the code that renders stands. A run rendered alone,
-   * for the Markdown and the summary that are then stored, is one: a run of a tab that is
-   * kept, a run an edit changed, a later run whose key has no rendering, a run whose stored
-   * rendering is missing, each run of a version keyed again under another digest. Each run
-   * of A PIECE (`DocStore.piece`: what the checks and the builders of an edit read) is
-   * rendered too, one at a time, once for each attempt and each scout, and stores none: an
-   * approval's batch built from the copy is that. A tab in a caller's hand rendered whole
-   * (`tabRendered`) adds the runs the store decoded the tab from or cut it into, and 1 for a
-   * tab the store did neither with, which is in one piece.
+   * Runs rendered to Markdown, stored or not: a run rendered alone, each run of a piece once for
+   * each attempt and scout, and for a tab rendered whole in a caller's hand (`tabRendered`) the
+   * runs the store decoded it from or cut it into, or 1.
    */
   runsRendered: number;
   /**
-   * Runs whose rendering's key was worked out from a stored summary, with no element read:
-   * the runs after the ones an edit or a fetch changed, up to where the carry is the earlier
-   * version's again; to the end of the tab where it never is (a list renumbered to its
-   * end, a footnote added) or where a run the earlier version lists more than once leaves
-   * the walk out of step.
+   * Runs whose rendering's key was worked out from a stored summary, with no element read: the runs
+   * after the ones an edit or a fetch changed, up to where the carry is the earlier version's again
+   * (the tab's end where it never is, as for a list renumbered to its end).
    */
   runsKeyed: number;
   /**
@@ -221,26 +207,15 @@ export type DocStoreCost = {
    */
   pieceWidenings: number;
   /**
-   * The most bytes of run JSON the store held as strings at one moment, a string counted at two
-   * bytes a character: one run, read to be parsed or made to be stored, so the longest run of
-   * the version read or of the version an edit gives. A read has one run's elements in hand
-   * at a time beside it. An edit holds more, as objects that are not in it: while its
-   * builders run, the elements of the runs of its own elements and of the run before them,
-   * which its piece keeps decoded (`DocStore.piece`), and then the runs its batch touches
-   * and the runs cut from them.
+   * The most bytes of run JSON the store held as strings at one moment, at two bytes a character.
+   * The decoded elements beside it are not counted.
    */
   peakRunBytesInHand: number;
   /**
-   * The longest Markdown, in characters, that was in hand in one call: a version's, answered
-   * (`markdown`); a piece's joined runs, each attempt's, and one run's of a scout (`piece`,
-   * what the builders of an edit read); a tab's in a caller's hand, rendered whole
-   * (`tabRendered`); one run's, rendered to be stored or read by a walk or a reader (`walk`,
-   * `reader`); or what a caller holds of the runs it read, as it says it (`markdownHeld`: a
-   * scan of a walk's runs, a card's two strings together). A caller that makes an edit holds
-   * the Markdown of the piece around it while the builders run, and one run's of the tab
-   * after at a time; a card compares the runs in which the tab reads otherwise, a run of
-   * each version in hand, and then holds its two strings. The peak counts each alone, so
-   * what is in hand at any moment is at most twice it.
+   * The longest Markdown, in characters, in hand in one call: a version's, a piece's joined runs, a
+   * tab's rendered whole, one run's, or what a caller holds of the runs it read, as it says it
+   * (`markdownHeld`: a scan of a walk's runs, a card's two strings together). Each is counted
+   * alone, so what is in hand at any moment is at most twice it.
    */
   peakMarkdownCharsInHand: number;
   /** The characters the comparisons of a card's span were handed, over every comparison. */
@@ -252,22 +227,12 @@ export type DocStoreCost = {
   /** Results of an edit in a version that were found stored. */
   resultsFound: number;
   /**
-   * The most bytes of run JSON that one pass over a fetched document had been handed by the
-   * cut and had neither written nor let go, at one moment: a run as a string is counted at
-   * two bytes a character, a run packed in a held document (`heldDoc`) at its UTF-8. A
-   * document stored as it is read adds a run when the cut hands it over (or it is read back)
-   * and takes it off once its rows are written, so its peak is one run. Holding a document
-   * keeps every run, as bytes, so that pass's peak is the bytes of all its runs and one run
-   * as a string.
-   *
-   * IT COUNTS WHAT THE PASS IS HANDED, NOT WHAT IS REACHABLE. Not in it: the JSON of the
-   * elements of the run the cut is still building and of the element read past it (the cut's
-   * own, at most one run and one element more); the elements and the parsed answer, which
-   * are objects; and the pack a held document is read back from, which is the document being
-   * read. So it shows a pass that gathers runs before it writes them, and it does not show a
-   * pass that keeps what it has written: that the answer's elements and the runs written can
-   * be collected is held by the tests that watch them (weak references and the heap), not by
-   * this number.
+   * The most bytes of run JSON that one pass over a fetched document had been handed and had
+   * neither written nor let go, at one moment: a string at two bytes a character, a run packed in a
+   * held document (`heldDoc`) at its UTF-8. A document stored as it is read peaks at one run;
+   * holding a document keeps every run.
+   * It shows a pass that gathers runs before it writes them, not one that keeps what it has
+   * written: the tests that watch weak references and the heap hold that.
    */
   ingestPeakBufferedBytes: number;
 };
@@ -309,12 +274,8 @@ function inHandBy(inHand: InHand, bytes: number): void {
 const runsOfTab = new WeakMap<GoogleDocsTab, number>();
 
 /**
- * Counts `rendering`, a rendering of `tab` whole, in hand (`docTabToMarkdown`): each of the
- * tab's runs rendered (`runsRendered` moves by the runs the store decoded `tab` from, `tab`,
- * or cut it into, `putTab`; by 1 for a tab it did neither with) and the Markdown in hand
- * (`peakMarkdownCharsInHand`). Whoever renders a tab whole calls it: `renderTab` alone, the
- * edit on a tab in hand that the store's path is held to; nothing that reads or edits a
- * document renders a tab whole.
+ * Counts `rendering`, a rendering of `tab` whole, in hand. Only `renderTab` calls it: nothing that
+ * reads or edits a document renders a tab whole.
  */
 export function tabRendered(tab: GoogleDocsTab, rendering: Pick<DocTabSnapshot, "markdown">): void {
   docStoreCost.runsRendered += runsOfTab.get(tab) ?? 1;
@@ -339,24 +300,16 @@ export type DocStoreStorage = {
 };
 
 /**
- * One state of a tab, by handle: what a read asks of it without reading a run or a rendering.
- * What an edit or its card asks of the RENDERING without its Markdown (its length, whether it
- * is blank, its tables) is asked a page of the runs' small rows at a time (`DocStore.walk`,
- * `DocStore.reader`, or a `storedTabReading`), never of `DocStore.summary`, which lists every
- * table of the tab. VALID ONLY UNTIL
- * THE NEXT AWAIT: a later request may remove the version (an approval, a rejection, a fetch), so
- * a caller reads what it wants through the handle in the synchronous stretch it got it in, and
- * keeps the handle nowhere. A version never changes: the same id is the same content, so a
- * handle kept too long reads what it named or fails with `DOC_COPY_UNREADABLE`, never another
- * tab's text.
+ * One state of a tab, by handle. Valid only until the next await: a later request may remove the
+ * version (an approval, a rejection, a fetch), so a caller reads what it wants in the synchronous
+ * stretch it got the handle in, and keeps it nowhere. The same id is always the same content, so a
+ * handle kept too long reads what it named or fails with `DOC_COPY_UNREADABLE`.
  */
 export type DocVersion = GoogleDocTabIdentity & {
   /**
-   * The version's name: `runId` of its document key, its tab's id, `bodyEndIndex`, `exact`,
-   * its context and its runs. WHAT THE TAB IS CALLED, WHERE IT STANDS IN THE OUTLINE AND ITS
-   * WRITE MARKERS ARE NOT IN IT: no stored result and no rendering reads them, so a tab
-   * renamed, moved or fetched again with another marker is the same version and keeps what
-   * was stored for it.
+   * The version's name: `runId` of its document key, its tab's id, `bodyEndIndex`, `exact`, its
+   * context and its runs. The tab's title, its place in the outline and its write markers are not
+   * in it, so a tab renamed, moved or fetched with another marker keeps what was stored for it.
    */
   readonly id: string;
   /** The document the version belongs to, as `DocStore.keep` was given it. */
@@ -456,7 +409,7 @@ export type StoredRun = {
 };
 
 /**
- * Some consecutive runs of a version decoded, for ONE SYNCHRONOUS STRETCH: what the model is
+ * Some consecutive runs of a version decoded, for one synchronous stretch: what the model is
  * handed of a tab. Never kept past the stretch, and never read again once the model threw on
  * it: `piece` is the model's draft. `from` and `to` are the places, in the version's list of
  * runs, of the runs it holds.
@@ -466,26 +419,19 @@ export type DocSlice = RunPlaces & {
   /** The runs' elements at their place in the tab, and the tab's shared data. */
   readonly piece: TabSlice;
   /**
-   * The two carries `putSlice` needs, with no copy of either: `carries.ours` is what the
-   * renderer carries into the slice's first run from the runs before it (the walk's own
-   * carry, handed on where the walk ends: `putSlice` renders the runs that take the slice's
-   * place with it and moves it past them), and beside it, held as what differs, the
-   * version's carry AFTER the slice's last run as it is stored, which `putSlice` asks where
-   * the keys of the later runs stop moving. The slice owns it until `putSlice`; a slice that
-   * is not stored lets it go.
+   * The two carries `putSlice` needs, with no copy of either: `carries.ours` is the carry into the
+   * slice's first run, and beside it, held as what differs, the version's stored carry after the
+   * slice's last run, which `putSlice` compares with to find where the later runs' keys stop
+   * moving. The slice owns it until `putSlice`.
    */
   readonly carries: CarryBeside;
 };
 
 /**
- * Where the run that holds the first of an edit's own elements stands in its version. For
- * a table, the run that holds it; for `"end"`, the version's last run; for a Markdown
- * range, THE RUN THAT HOLDS THE OFFSET `mdStart`: the last run whose Markdown starts at or
- * before the offset AND THAT WRITES A CHARACTER. A run that writes nothing (the body's
- * opening section break kept alone, elements the pruning left with nothing to render)
- * starts where the next run does and holds no offset; where no run that writes stands at
- * or before the offset there is none after it either (the tab's Markdown is empty), and
- * the run is the version's last.
+ * Where the run that holds the first of an edit's own elements stands in its version. For a table,
+ * the run that holds it; for `"end"`, the version's last run; for a Markdown range, the last run
+ * that starts at or before `mdStart` and writes a character (a run that writes nothing starts where
+ * the next does and holds no offset), or the version's last where the tab's Markdown is empty.
  */
 export type PieceAt = {
   /** The run's place in the version's list. */
@@ -499,8 +445,8 @@ export type PieceAt = {
 };
 
 /**
- * The closure of an edit's own elements, rendered from stored runs, for ONE SYNCHRONOUS
- * STRETCH: what the builders of an edit read of its tab. Never kept past the stretch.
+ * The closure of an edit's own elements, rendered from stored runs, for one synchronous
+ * stretch: what the builders of an edit read of its tab. Never kept past the stretch.
  */
 export type DocPiece = RunPlaces & {
   readonly version: DocVersion;
@@ -512,12 +458,9 @@ export type DocPiece = RunPlaces & {
   /** Where the piece stands in the tab: `DocTabPart` without what its holder adds of the tab. */
   readonly at: Omit<DocTabPart, "tab">;
   /**
-   * The run before `at.place`, where the piece holds it, and the runs of the own elements,
-   * as they were decoded for the rendering, by place, each with every index it has in the
-   * tab: its keys are exactly the places from `max(a, p - 1)` to `l` (`a` the piece's first
-   * run, `p` `at.place`, `l` the run of the own range's last element), and never a run
-   * after `l`. No other run of the piece is kept decoded. Whoever hands one to the model
-   * takes it out of the map: the model may change it, and with it the text styles
+   * The run before `at.place`, where the piece holds it, and the runs of the own elements, by
+   * place, as decoded for the rendering. No other run of the piece is kept decoded. Whoever hands
+   * one to the model takes it out of the map: the model may change it, and with it the text styles
    * `rendering.sourceMap` shows.
    */
   readonly decoded: Map<number, { elements: StructuralElement[]; footnotes: number }>;
@@ -586,12 +529,9 @@ export type DocCopyHead = {
    */
   readonly made: string;
   /**
-   * What the copy holds of the document as Google sent it, in bytes: the UTF-8 length of the
-   * stored JSON of every run its tabs list (a run counted at each place a tab lists it) and
-   * of each tab's context (its lists and named styles). Counted as the document is stored,
-   * from the runs in hand, so no stored content is read to know it. NOT COUNTED: the runs'
-   * renderings, the lists of runs, and what the document's pending edits made (their
-   * versions' runs, renderings and requests).
+   * The UTF-8 length of the stored JSON of every run the copy's tabs list (counted at each place)
+   * and of each tab's context. Counted as the document is stored. Renderings, run lists and what
+   * pending edits made are not in it.
    */
   readonly bytes: number;
 };
@@ -612,7 +552,7 @@ export type DocCopyRecord = {
 // The tables
 // ---------------------------------------------------------------------------
 
-// THE COLUMN RULE: in every table the small columns come first and the one large TEXT column is
+// The column rule: in every table the small columns come first and the one large TEXT column is
 // the last. SQLite reaches a column by walking the row, so a small column declared after a large
 // one costs a walk of the large one's overflow pages each time it is read alone.
 // The content tables (`doc_run`, `doc_md`, `doc_result`) are ordinary tables, whose large rows
@@ -627,38 +567,31 @@ const TABLES: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS doc_run (
     doc TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL,
     PRIMARY KEY (doc, id)) STRICT`,
-  // A run's rendering, by the document and what it was rendered from: the run, the context
-  // the rendering read beside it, and the normal form of the state the renderer carried into
-  // it. `made` is the digest of the code that rendered it: a row is read only under its own.
-  // `summary` is JSON of `DocRunSummary` with the renderer's summary of the run beside it
-  // (`run`, a `RunSummary`), and `md` the Markdown as `markdownAsStored` gives it. A row holds
-  // ONE run's rendering, the run its key names, whichever version listed it first: two
-  // versions OF ONE DOCUMENT that share a run under one key share the row.
+  // A run's rendering, by the document and what it was rendered from: the run, the context the
+  // rendering read beside it, and the normal form of the state the renderer carried into it. `made`
+  // is the digest of the code that rendered it: a row is read only under its own. `summary` is JSON
+  // of `DocRunSummary` with the renderer's `RunSummary` beside it (`run`), and `md` the Markdown as
+  // `markdownAsStored` gives it.
   `CREATE TABLE IF NOT EXISTS doc_md (
     doc TEXT NOT NULL, run TEXT NOT NULL, context TEXT NOT NULL, carry TEXT NOT NULL,
     made TEXT NOT NULL, summary TEXT NOT NULL, md TEXT NOT NULL,
     PRIMARY KEY (doc, run, context, carry)) STRICT`,
-  // A version's runs, in order, a row a run: each with the key of its rendering's row and its
-  // length in document indexes (`CutRun.size`). `run`, `seq` and `size` are what Google sent, or
-  // what the model made, as this code cut it; `context` and `carry` are keys the renderer's
-  // rules derive, read only where the version's `derived` says they were written under the
-  // store's digest: `context` is '' for a run that names no list and holds no subtitle and
-  // otherwise `runId` of what the run reads of the tab's lists and named styles
-  // (`runContextKey`), and `carry` is what the run shows of the state the renderer carries into
-  // it (`runCarryKey`), as text, mostly ''. A version's first index is its `bodyEndIndex` less
-  // the sum of its sizes, and a run's is that plus the sizes before it.
+  // A version's runs, in order, a row a run, with the key of its rendering's row and its length in
+  // document indexes (`CutRun.size`). `context` and `carry` are read only where the version's
+  // `derived` says they were written under the store's digest: `context` is '' for a run that reads
+  // nothing of the tab's lists and named styles and otherwise names what it reads
+  // (`runContextKey`), and `carry` is what the run shows of the state carried into it
+  // (`runCarryKey`), mostly ''. A version's first index is its `bodyEndIndex` less the sum of its
+  // sizes.
   `CREATE TABLE IF NOT EXISTS doc_seq (
     version TEXT NOT NULL, seq INTEGER NOT NULL,
     run TEXT NOT NULL, context TEXT NOT NULL, carry TEXT NOT NULL, size INTEGER NOT NULL,
     PRIMARY KEY (version, seq)) STRICT, WITHOUT ROWID`,
-  // One state of a tab: its document, its small data (JSON {"tabId", "bodyEndIndex", "exact"})
-  // and the `doc_run` id of its context. Keyed by document first, so a document's versions are
-  // one range of the table. `id`, `context` and `meta` never change. What a tab is called, where
-  // it stands and its write markers are the copy's, not the version's. `derived` is what code
-  // worked out of the tab beside what it holds, JSON {"made": digest, "unindexed"?: boolean,
-  // "keyed"?: true}: read only under its own digest, and worked out again under another.
-  // `unindexed` says the model cannot follow the tab; `keyed` that every row of the version's
-  // run list holds this code's keys and had its rendering stored.
+  // One state of a tab: its document, its small data (JSON {"tabId", "bodyEndIndex", "exact"}) and
+  // the `doc_run` id of its context, none of which change. `derived` is what code worked out of the
+  // tab, JSON {"made": digest, "unindexed"?: boolean, "keyed"?: true}, read only under its own
+  // digest: `unindexed` says the model cannot follow the tab; `keyed` that every row of the
+  // version's run list holds this code's keys and had its rendering stored.
   `CREATE TABLE IF NOT EXISTS doc_version (
     doc TEXT NOT NULL, id TEXT NOT NULL, context TEXT NOT NULL, derived TEXT NOT NULL,
     meta TEXT NOT NULL,
@@ -671,13 +604,12 @@ const TABLES: readonly string[] = [
     version TEXT NOT NULL, edit TEXT NOT NULL, made TEXT NOT NULL, child TEXT,
     result TEXT NOT NULL,
     PRIMARY KEY (version, edit)) STRICT`,
-  // The copy of each document: one row a document. `folder` is the Drive folder its last
-  // approved read stood on (NULL where no folder session kept it) and `approved` the clock, to
-  // the hour, when a scope check last approved a read of it (NULL for a bound Doc's); `made` is
-  // the digest the document was last swept under. `bytes` is what the copy holds of the
-  // document as fetched, counted as it is stored (`DocCopyHead.bytes`). `outline`, `markers`
-  // and `versions` are JSON lists with one entry a tab, in the document's order: its identity,
-  // the write markers it held when it was fetched, and the id of its base version.
+  // The copy of each document. `folder` is the Drive folder its last approved read stood on (NULL
+  // where no folder session kept it) and `approved` the clock, to the hour, when a scope check last
+  // approved a read of it (NULL for a bound Doc's); `made` is the digest the document was last
+  // swept under. `outline`, `markers` and `versions` are JSON lists with one entry a tab, in the
+  // document's order: its identity, the write markers it was fetched with, and its base version's
+  // id.
   `CREATE TABLE IF NOT EXISTS doc_copy (
     doc TEXT PRIMARY KEY, id TEXT NOT NULL, revision TEXT,
     fetched_at INTEGER NOT NULL, checked_at INTEGER, stale INTEGER NOT NULL,
@@ -723,7 +655,7 @@ const RUNS_KEYED_FROM = `SELECT doc_seq.run, doc_seq.context, doc_seq.carry, doc
   FROM doc_seq LEFT JOIN doc_md ON doc_md.doc = ?5 AND doc_md.run = doc_seq.run
     AND doc_md.context = doc_seq.context AND doc_md.carry = doc_seq.carry AND doc_md.made = ?2
   WHERE doc_seq.version = ?1 AND doc_seq.seq >= ?3 ORDER BY doc_seq.seq LIMIT ?4`;
-// A page of a version's list from place ?2 WITH NO JOIN, for a walk that reads no stored
+// A page of a version's list from place ?2 with no join, for a walk that reads no stored
 // summary: `summary` is NULL on every row, which says nothing of what is stored. Apart from
 // the joined pages because the join looks up a rendering for each run and brings its summary
 // to the isolate, some 190 characters a run that such a walk never reads.
@@ -764,15 +696,12 @@ const PUT_RUNS = `INSERT OR REPLACE INTO doc_seq (version, seq, run, context, ca
   SELECT ?1, ?3 + key, json_extract(value, '$[0]'), json_extract(value, '$[1]'),
     json_extract(value, '$[2]'), json_extract(value, '$[3]') FROM json_each(?2)`;
 // The definitions, in the context ?1 of document ?5, of the lists the runs at places [?3, ?4) of
-// version ?2's list name: THE IDS ARE READ OFF THE STORED RUNS INSIDE STORAGE (a paragraph, of
-// the body or of a cell, names its list under the key `listId`, and a stored run holds that key
-// nowhere else), so no run and no other definition reaches the isolate. A run that is not JSON
-// names nothing here; it is found unreadable where it is decoded. For a context `STYLES_OF` said
-// holds lists: `json_each` throws on text that is not JSON.
-// A CALL IS BILLED a row read for every value of those runs' JSON and for every list the
-// context defines, beside the rows of the tables: the price of bringing no run and no
-// other definition to the isolate. Where the context defines no list it is billed the
-// context's row alone: the runs are read when the first list is asked about, and none is.
+// version ?2's list name. The ids are read off the stored runs inside storage (a paragraph names
+// its list under the key `listId`, which a stored run holds nowhere else), so no run and no other
+// definition reaches the isolate. A run that is not JSON names nothing here; it is found unreadable
+// where it is decoded. Only for a context `STYLES_OF` said holds lists: `json_each` throws on text
+// that is not JSON.
+// Billed a row read for every value of those runs' JSON and every list the context defines.
 const LISTS_NAMED = `SELECT each.key AS id, each.value AS definition
   FROM doc_run, json_each(doc_run.json, '$.lists') AS each
   WHERE doc_run.id = ?1 AND doc_run.doc = ?5 AND each.key IN (
@@ -785,13 +714,11 @@ const LISTS_NAMED = `SELECT each.key AS id, each.value AS definition
 const LISTS_OF = `SELECT each.key AS id, each.value AS definition
   FROM doc_run, json_each(doc_run.json, '$.lists') AS each
   WHERE doc_run.id = ?1 AND doc_run.doc = ?3 AND each.key IN (SELECT value FROM json_each(?2))`;
-// The ids of the lists the context ?1 of document ?3 defines that start with ?2, and nothing of
-// a definition: the ids the model has made in the tab (`MODEL_LIST_ID`). ONE ROW WITH NO ID for
-// a context that defines none, AND NO ROW where the row is missing or is not a context (it is
-// not JSON, or its lists are not an object), so the statement answers for the row it reads and
-// needs no other before it. The row is read as its JSON, or as NULL where its text is not JSON
-// (`CASE`, as `STYLES_OF` has it), and both `json_each` and `json_type` are handed that: neither
-// sees text it would throw on, in whatever order the statement's terms are evaluated.
+// The ids of the lists the context ?1 of document ?3 defines that start with ?2 (`MODEL_LIST_ID`:
+// those the model made). One row with no id for a context that defines none, and no row where the
+// row is missing or is not a context, so no other statement is needed before it. The text is handed
+// to `json_each` and `json_type` as NULL where it is not JSON, since either would throw on it in
+// whatever order the terms are evaluated.
 const MODEL_LISTS_OF = `SELECT each.key AS id
   FROM (SELECT CASE WHEN json_valid(json) THEN json END AS json FROM doc_run
       WHERE id = ?1 AND doc = ?3) AS doc_run
@@ -822,30 +749,21 @@ const DROP_OTHERS_OF = `DELETE FROM doc_md WHERE made <> ?2 AND doc = ?3
 const STYLES_OF = `SELECT CASE WHEN json_valid(json) THEN json_type(json, '$.lists') END AS lists,
     CASE WHEN json_valid(json) THEN json_extract(json, '$.namedStyles') END AS styles
   FROM doc_run WHERE id = ?1 AND doc = ?2`;
-// How many runs one statement writes of a version's list, and one page of it reads. One bound
-// value is held to a row's limit (`DOC_ROW_BYTES`) and a list grows with the tab: a tab of the
-// smallest tables, each with the paragraph that must stand between two, is tens of thousands of
-// runs. An entry is two names of 64 characters, a size and a carry key, about 150 bytes where
-// the key is '', so a batch is about 75 KB of those; and the carry keys of a whole tab are
-// under a sixth of its JSON (a key holds a number, some 25 characters, only for a list item of
-// its run, 150 characters at least), under 2 MiB for the largest answer Google sends. So a
-// batch is under 2.5 MB whatever the tab, and the limit is never met.
+// How many runs one statement writes of a version's list, and one page of it reads. One bound value
+// is held to a row's limit (`DOC_ROW_BYTES`), and a tab of the smallest tables is tens of thousands
+// of runs. An entry is about 150 bytes where its carry key is '', and the carry keys of a whole tab
+// are under 2 MiB for the largest answer Google sends, so a batch is under 2.5 MB whatever the tab.
 const RUN_LIST_BATCH = 500;
 // The runs the first page of a reader asks for (`DocStore.reader`), each page after it four
 // times as many, up to a full page: a reader is asked for the few runs in which two versions
 // differ far more often than for a list, and a page is read whole, each run with the summary
 // of its rendering, some 600 characters a run.
 const RUN_LIST_FIRST = 8;
-// WHAT ONLY DEAD VERSIONS LIST, removed inside storage: of document ?1, the renderings, the
-// runs and the contexts that a version of ?2 (a JSON array of ids, the dead) names and no
-// version of ?3 (the live) does. Each reads the dead and the live versions' lists (their
-// records, for the contexts) by their key, once, into two sets of what they name that storage
-// holds in its own memory, ONE ENTRY A DISTINCT NAME, however many versions list it; the
-// content table is then searched by its key for each name of the dead, and a row goes where
-// the live do not hold its name. No row reaches the isolate. Run while the dead versions'
-// lists are whole. (Grouping the two lists together instead sorts a row for every run of
-// every list: beside fifty live versions of a tab of 19,601 runs that is a million rows,
-// some 90 MiB of storage's memory, where these sets are under 5.)
+// What only dead versions list, removed inside storage: of document ?1, the renderings, runs and
+// contexts that a version of ?2 (a JSON array of ids, the dead) names and no version of ?3 (the
+// live) does. Run while the dead versions' lists are whole. Two sets of distinct names, because
+// grouping the two lists together sorts a row for every run of every list: beside fifty live
+// versions of a tab of 19,601 runs some 90 MiB of storage's memory, where these sets are under 5.
 const RENDERINGS_OF_DEAD = `DELETE FROM doc_md WHERE doc = ?1
   AND (run, context, carry) IN (
     SELECT run, context, carry FROM doc_seq WHERE version IN (SELECT value FROM json_each(?2)))
@@ -893,7 +811,7 @@ type RunInHand = Pick<CutRun, "size" | "elements" | "holds"> & { readonly id: st
 type Keying = {
   /** The document whose runs the pass keys: a rendering is read and written as its row. */
   readonly doc: string;
-  /** What the renderer carries into the next run, TO READ: moved by `passed` alone. */
+  /** What the renderer carries into the next run, to read: moved by `passed` alone. */
   readonly carry: RenderCarry;
   /** The next run's first index. */
   first: number;
@@ -905,7 +823,7 @@ type Keying = {
 };
 
 // The state of a pass over a tab of document `doc` at the tab's first run, whose first index is
-// `first`: a carry of the pass's own. A PASS OWNS ITS CARRY AND MOVES IT IN PLACE: whoever is
+// `first`: a carry of the pass's own. A pass owns its carry and moves it in place: whoever is
 // handed `carry` reads it before the pass moves again and keeps nothing of it but a copy of what
 // it needs (a run's key, a number).
 function keyingFrom(doc: string, first: number): Keying {
@@ -913,7 +831,7 @@ function keyingFrom(doc: string, first: number): Keying {
   return { doc, carry, first, mover: carry };
 }
 
-// Moves `state` past a run of `size` whose summary is `summary`: THE ONE PLACE a keying
+// Moves `state` past a run of `size` whose summary is `summary`: the one place a keying
 // pass's carry moves, after the caller has taken of it what the run's key needs
 // (`advanceCarry` of the pass's own carry, or the pair's `advanceOurs`).
 function passed(state: Keying, summary: RunSummary, size: number): void {
@@ -934,16 +852,16 @@ function besideOf(state: Keying): CarryBeside {
 }
 /** What a run's rendering reads of its tab, and the tab's id for an error that names it. */
 type Named = { readonly tabId: string } & RenderContext;
-// A run of a version's list as a page of it answers it: its keys, its size and THE TEXT of a
+// A run of a version's list as a page of it answers it: its keys, its size and the TEXT of a
 // summary as storage answers it (which one is the page's choice; NULL where there is none,
 // and on every row of a page read with no join). Not parsed here: who reads a summary parses
 // the one it reads (`summaryOf`, `storedSummary`), so a page of the list holds no parsed
 // summary.
 type ListedRun = RunRow & { readonly summary: string | null };
-// A version's list as a walk reads it, EACH RUN ONCE AND IN ORDER: answers the run at the
+// A version's list as a walk reads it, each run once and in order: answers the run at the
 // next place, and `undefined` once the list has ended.
 type ListReader = () => ListedRun | undefined;
-// What the stored runs of ONE WALK of a version's list are rendered with: asked once a run,
+// What the stored runs of one walk of a version's list are rendered with: asked once a run,
 // with the run's place in the list and its elements decoded. Answers the context's named
 // styles and, parsed, the definitions of the lists `elements` name (`namedListIds`), as own
 // properties: a list the tab does not define is absent. `undefined` where the context is
@@ -1051,12 +969,9 @@ function markersOf(writeMarkers: readonly DocWriteMarkerCopy[]): DocWriteMarkerC
 }
 
 /**
- * The parts `tab` is stored as in document `doc`, and the id of the version they make: the one
- * place a tab is cut into runs (`cutRuns`) and each run named, so the tab that is stored and
- * the tab that is named cannot differ. One run's JSON is in hand at a time: `each` is handed
- * each run as it is cut, with its name, and the string is let go when it returns. Nothing
- * derived is in the id but `exact` and where the runs are cut, and neither is what the tab is
- * called, where it stands or its write markers.
+ * The parts `tab` is stored as in document `doc`, and the id of the version they make. One run's
+ * JSON is in hand at a time: `each` is handed each run as it is cut, and the string is let go when
+ * it returns.
  */
 function tabParts(
   doc: string, tab: GoogleDocsTab, sizes: RunSizes, each?: (run: CutRun, id: string) => void,
@@ -1125,16 +1040,10 @@ function versionName(
   return name.end();
 }
 
-// ONE READ OF A FETCHED TAB, to its end. FIRST the context, which the caller has in hand
-// before the first run, is checked against a row's size (`requireRow`): a tab whose lists are
-// past a row is refused before any run of it is read, rendered, packed or written. Then each
-// run, as `tab.runs` yields it: counted in hand (`runInHand`, and `inHand` moved by its
-// string), named (`runId`), CHECKED AGAINST A ROW'S SIZE (`requireRow` of its name and its
-// JSON: an element past a row is refused before it is rendered, packed or written), and
-// handed to `each`, before the next element is read. The answer is what is known at the
-// tab's end.
-// Writes nothing, reads nothing of storage, and takes nothing off `inHand`: `each` does. It
-// keeps, from one run to the next, the runs' names and the size so far.
+// One read of a fetched tab, to its end. The context is checked against a row's size first, so a
+// tab whose lists are past a row is refused before any run is read. Each run is then counted in
+// hand, named, checked against a row's size and handed to `each` before the next element is read.
+// Writes and reads nothing of storage, and takes nothing off `inHand`: `each` does.
 function readTab(
   doc: string, tab: FetchedDocTab, context: { json: string; key: string }, inHand: InHand,
   each: (run: CutRun, id: string) => void,
@@ -1280,7 +1189,7 @@ function storedRun(
 }
 
 /**
- * The summaries of a version's runs as one, for any number of runs, TAKEN A RUN AT A TIME:
+ * The summaries of a version's runs as one, for any number of runs, taken a run at a time:
  * `add` is handed each run in order and `end` answers the whole. Made of the fields of
  * `DocRunSummary` and no other, so what a stored summary holds beside them stays in the
  * store. It holds its answer, which lists every table of the tab, and nothing of a run.
@@ -1393,17 +1302,11 @@ const FROM_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 // Where a frame starts: the chunk, by its place in the list, and the byte in it.
 type HeldPlace = { readonly chunk: number; readonly at: number };
 
-// THE PACK a held document's bytes are written to: FRAMES in the order they are added, in
-// chunks of HELD_CHUNK_BYTES. A frame is a head of HELD_HEAD_BYTES (as `DataView` writes
-// them: the bytes of its text, an unsigned 32-bit integer, and then a number of its writer's
-// as a 64-bit float, which holds ANY number a run's size can be, so a document the store
-// keeps is one this holds) and then its text as UTF-8. A head is never split between two
-// chunks: where fewer than HELD_HEAD_BYTES are left the next chunk is begun. A text is split,
-// ON A CHARACTER (`TextEncoder.encodeInto` writes whole characters and says how far it
-// read), so each part decodes alone. So every chunk but the last holds more than
-// HELD_CHUNK_BYTES - HELD_HEAD_BYTES bytes (fewer than a head were left, or fewer than the
-// four of a character). A chunk in the list is a view of exactly the bytes used: the chunks'
-// lengths sum to the frames' bytes, heads included, with nothing over.
+// The pack a held document's bytes are written to: frames in the order they are added, in chunks of
+// HELD_CHUNK_BYTES. A frame is a head of HELD_HEAD_BYTES (the bytes of its text as a uint32, then a
+// number of its writer's as a float64, which holds any size a run can have) and its text as UTF-8.
+// A head is never split between two chunks; a text is split on a character, so each part decodes
+// alone.
 function heldPack() {
   let chunks: Uint8Array[] = [];
   let chunk: Uint8Array | undefined;
@@ -1531,21 +1434,15 @@ export type HeldDocTab = FetchedDocTab & {
 };
 
 /**
- * A fetched document read to its end and held, for a read that may not store it yet: THE
- * LEAST THE STORE NEEDS TO KEEP IT, and nothing of the answer it was read from. It holds every
- * run's stored JSON as its UTF-8, in the document's order, in chunks of `HELD_CHUNK_BYTES`
- * that its tabs share, each run behind a head of 12 bytes; each tab's context the same way;
- * and of each tab its identity, its write markers and a few numbers. NOTHING DERIVED: no
- * Markdown, no summary, no key and no name of a run. So it takes the bytes of its runs' JSON,
- * which is at most about the bytes of Google's answer, and 12 bytes a run, whatever the
- * document's script (a string would take two bytes a character once it held one character
- * outside Latin-1).
+ * A fetched document read to its end and held, for a read that may not store it yet: every run's
+ * stored JSON as UTF-8, in chunks its tabs share, each tab's context the same way, and each tab's
+ * identity and write markers. Nothing derived is held, so it takes at most about the bytes of
+ * Google's answer and 12 bytes a run, whatever the document's script (a string takes two bytes a
+ * character once it holds one outside Latin-1).
  *
- * It is a `FetchedDoc` whose tabs can be read again, so `DocStore.trial` and `DocStore.keep`
- * store it by the pass that stores a document as it is read: each run is decoded alone from
- * its bytes, named, keyed beside the stored copy and rendered where no rendering is stored,
- * written and let go. Each such pass decodes every run and renders what the store lacks:
- * a first read through Drive, a trial and then a keep, renders each run twice.
+ * It is a `FetchedDoc` whose tabs can be read again. Each pass over it decodes every run and
+ * renders what the store lacks: a first read through Drive, a trial and then a keep, renders each
+ * run twice.
  */
 export type HeldDoc = Omit<FetchedDoc, "tabs"> & {
   /** The document's key in the store it was held for (part of each version's id). */
@@ -1578,15 +1475,12 @@ function heldTab(chunks: readonly Uint8Array[], record: HeldTabRecord): HeldDocT
 }
 
 /**
- * Reads `document` to its end and holds it as document `doc`'s (`HeldDoc`): each run is cut,
- * checked against a row's size, named (for the copy's id) and packed as bytes; nothing is
- * rendered, read from storage or written. The elements of a document of `fetchedDoc` are let
- * go as its runs are read, and each run's string once it is packed, so what is in hand when
- * this returns is the held document. While a tab is read its runs' names are in hand too (a
- * string of 64 characters a run), until its end.
+ * Reads `document` to its end and holds it as document `doc`'s (`HeldDoc`). Renders, reads and
+ * writes nothing. The elements of a document of `fetchedDoc` are let go as its runs are read, so
+ * what is in hand when this returns is the held document.
  * @throws What reading `document.tabs` throws (`fetchedDoc`), and `DocRowTooLargeError` for an
- * element or a tab's context too large for a row: such a document is refused here, before a
- * read waits with it.
+ * element or a tab's context too large for a row: such a document is refused here, before a read
+ * waits with it.
  */
 export function heldDoc(doc: string, document: FetchedDoc): HeldDoc {
   let pack = heldPack();
@@ -1634,35 +1528,26 @@ export function heldDoc(doc: string, document: FetchedDoc): HeldDoc {
 // ---------------------------------------------------------------------------
 
 /**
- * A Google Doc's copy, each pending edit's result and each rendering, kept in a Durable
- * Object's SQLite: storage is the working state and a caller holds the piece in hand. A tab is
- * a version: an ordered list of immutable runs named by their content, and the tab's small
- * data. A run is consecutive elements of the tab's body, cut by content (`cutRuns`), with every
- * position counted from its own start, and is rendered alone: its Markdown is stored under the
- * run, what the run reads of the tab's lists and what it shows of the state the renderer
- * carries into it, when the version is stored. So a read joins stored Markdown, and an edit
- * takes in hand the rendering of the piece of its tab around it (`piece`) and the runs its
- * batch touches (`slice`), never the tab's elements whole: it makes a child version that lists
- * the runs cut from those in their place and every other run as it was, and renders the
- * runs cut (`putSlice`); rejecting or approving an edit is choosing
- * another version. The store keeps NOTHING in memory between two calls: no decoded tab, no
- * rendering, no handle, but how many runs a tab still in a caller's hand is, weakly.
+ * A Google Doc's copy, each pending edit's result and each rendering, kept in a Durable Object's
+ * SQLite: storage is the working state and a caller holds the piece in hand. A read joins the
+ * stored Markdown of a version's runs. An edit takes in hand the rendering of the piece of its tab
+ * around it (`piece`) and the runs its batch touches (`slice`), and makes a child version that
+ * lists the runs cut from those in their place and every other run as it was (`putSlice`);
+ * rejecting or approving an edit is choosing another version. The store keeps nothing in memory
+ * between two calls but how many runs a tab still in a caller's hand is, weakly.
  *
- * Two rules its callers keep. (1) A `DocVersion` is valid only until the next await: read
- * through it in the synchronous stretch it was given in. (2) Nothing outside storage remembers
- * a version: a `transactionSync` that rolls back leaves nothing pointing at a version that was
- * not stored, and a version no pending record reaches is `sweep`'s to remove. An id held
- * past an await (a kept view of a copy carries its record: the copy's id and its base
- * versions' ids) is a question put to storage, never a claim: the holder asks `holds` before
- * each use, and reads nothing where storage answers that the copy is another.
+ * Two rules its callers keep. (1) A `DocVersion` is valid only until the next await. (2) Nothing
+ * outside storage remembers a version: a `transactionSync` that rolls back leaves nothing pointing
+ * at a version that was not stored, and a version no pending record reaches is `sweep`'s to remove.
+ * An id held past an await (a kept view's record) is a question put to storage: the holder asks
+ * `holds` before each use.
  *
- * Its own rules with storage. It never writes, and never runs a `transactionSync` that can
- * throw, while a cursor is open: every statement's rows are taken with `toArray()` or `one()`
- * at once, small lists only, and content is read by key, one row at a time. It never asks a
- * write to return rows: a cursor of such a statement left unread fails the request. One
- * statement an `exec`. Everything is synchronous, so every method may run inside the caller's
- * `transactionSync` and inside a fold's reducer. One store serves every document of its
- * storage, each under its own `doc` key.
+ * Its own rules with storage. It never writes, and never runs a `transactionSync` that can throw,
+ * while a cursor is open: every statement's rows are taken with `toArray()` or `one()` at once, and
+ * content is read by key, one row at a time. It never asks a write to return rows: a cursor of such
+ * a statement left unread fails the request. One statement an `exec`. Everything is synchronous, so
+ * every method may run inside the caller's `transactionSync` and inside a fold's reducer. One store
+ * serves every document of its storage, each under its own `doc` key.
  */
 export class DocStore {
   readonly #storage: DocStoreStorage;
@@ -1671,14 +1556,12 @@ export class DocStore {
   readonly #sizes: RunSizes;
 
   /**
-   * Where the tables were made under another `format`, or were never made, removes them with
-   * every row they hold and makes them again as this code defines them, in one transaction:
-   * a format's tables have its columns. Nothing is compared or removed for `made`: a row
-   * derived under another digest is not read, and goes with its document's next sweep.
-   * @param storage Pass `ctx.storage`.
+   * Where the tables were made under another `format`, or never, removes them and makes them again
+   * as this code defines them, in one transaction. Nothing is removed for `made`: a row derived
+   * under another digest is not read, and goes with its document's next sweep.
    * @param format For tests. Defaults to `DOC_STORE_FORMAT`.
-   * @param made The digest of the code that derives results and renderings. For tests.
-   * Defaults to `DOC_DERIVED`.
+   * @param made The digest of the code that derives results and renderings. For tests. Defaults to
+   * `DOC_DERIVED`.
    * @param sizes The sizes a tab's runs are cut to. For tests. Defaults to `RUN_SIZES`.
    */
   constructor(
@@ -1722,13 +1605,10 @@ export class DocStore {
     return rows;
   }
 
-  // The one way `doc_run.json`, `doc_md.md` and `doc_result.result` are read: `found` asks for
-  // the row with the same WHERE and no content (or with the small column the caller wants beside
-  // it), and `content` then reads the one large column. `one()` throws for a missing row with an
-  // error that cannot be told from a fault of storage, and `toArray()` is kept off content rows,
-  // which it lands on the heap whole (a list of several runs would hold them all at once). Both
-  // statements run with nothing awaited between them, so the row the first found is the row the
-  // second reads.
+  // The one way `doc_run.json`, `doc_md.md` and `doc_result.result` are read: `found` asks for the
+  // row with the same WHERE and no content, and `content` then reads the one large column. `one()`
+  // throws for a missing row with an error that cannot be told from a fault of storage, and
+  // `toArray()` would land every row it matched on the heap whole.
   #content<Small extends Record<string, SqlStorageValue>>(
     found: string, content: string, ...key: unknown[]
   ): { small: Small; text: string } | undefined {
@@ -1752,7 +1632,7 @@ export class DocStore {
     return runs.length > 0 ? runs : this.#unreadable(version.doc);
   }
 
-  // Stores `rendered`, ONE RUN's rendering, under `key`, that run's key in `doc`, where this
+  // Stores `rendered`, one run's rendering, under `key`, that run's key in `doc`, where this
   // digest has not: a row another digest made is written over in place, and with `over` so is a
   // row this digest made (one that does not read back). `what` names the run for a row too large
   // and `first` is the run's first index. The summary is made of the Markdown as rendered, not
@@ -1806,26 +1686,20 @@ export class DocStore {
     return entry;
   }
 
-  // THE KEYING WALK of a tab in hand, called once a run, in order: renders the run from its
-  // elements with the carry so far and keys it (`#keyRun`). It reads NOTHING OF A LATER RUN and
-  // nothing of the tab but the run's elements and the tab's context, and needs no count of the
-  // runs and no place counted from the end: a run's key needs its elements and the state so
-  // far. A tab in hand is keyed after its id is known (`putTab`: a version found keyed is not
-  // rendered); a fetched tab is keyed in the cut's pass, as each run is cut (`readTab`), and
-  // its list is decided at its end (`#putVersion`).
+  // Keys a run of a tab in hand, called once a run, in order: renders it from its elements with the
+  // carry so far (`#keyRun`). Reads nothing of a later run.
   #keyInHand(named: Named, run: RunInHand, state: Keying): RunRow {
     let rendered = renderCounted(run.elements, named, state.carry);
     return this.#keyRun(named.tabId, run, named, state, rendered);
   }
 
-  // ONE PAGE of the list of version `id` of `doc`: its runs from place `from`, RUN_LIST_BATCH at
-  // most, by one finished statement (so no cursor is open across a write); a page that comes
-  // short is the list's last. `summaries` chooses what `summary` holds of each run:
-  // - `"run"`: the renderer's summary of the run, from the rendering stored for it under the
-  //   store's digest (what `summaryOf` reads);
-  // - `"whole"`: that rendering's whole stored summary (what `storedSummary` reads);
-  // - `"none"`: NULL ON EVERY ROW, WHICH SAYS NOTHING OF WHAT IS STORED: the page with no
-  //   join, for a walk that never reads `summary`.
+  // One page of the list of version `id` of `doc`: its runs from place `from`, RUN_LIST_BATCH at
+  // most, by one finished statement (so no cursor is open across a write); a page that comes short
+  // is the list's last. `summaries` chooses what `summary` holds of each run stored under the
+  // store's digest:
+  // - `"run"`: the renderer's summary of the run (what `summaryOf` reads);
+  // - `"whole"`: the whole stored summary (what `storedSummary` reads);
+  // - `"none"`: NULL on every row, which says nothing of what is stored: the page with no join.
   // `limit` is the most runs it asks for, where a walk ends before the page does.
   #page(
     { doc, id }: VersionKey, from: number, summaries: "none" | "run" | "whole" = "run",
@@ -1837,9 +1711,9 @@ export class DocStore {
         summaries === "run" ? RUNS_KEYED_FROM : RUNS_SUMMARISED, id, this.#made, from, limit, doc);
   }
 
-  // The list of `version` from place `from`, through ONE READER: a page at a time (`#page`), the
+  // The list of `version` from place `from`, through one reader: a page at a time (`#page`), the
   // next page read when the one in hand is spent and never before, and no statement once a
-  // page came short. NO PLACE IS READ TWICE, whoever takes the runs. The reader holds the page
+  // page came short. No place is read twice, whoever takes the runs. The reader holds the page
   // in hand and where it stands in it, and nothing of a page before: one page of rows,
   // whatever the list's length and whatever its summaries. A reader that ends at place `to`
   // answers no run at or past it, and its last page asks for no row past it. `most` is the
@@ -1873,18 +1747,12 @@ export class DocStore {
     return derivedUnder(derived, this.#made)?.keyed ? this.#pages(like) : undefined;
   }
 
-  // What `#keyBeside` reads of `like` FROM THE RUN `first` ON: `first`, which the reader has
-  // answered already, and then every run the reader has left. `undefined` where there is no
-  // `first`, or a run with no summary that reads back (the runs after it are then not read).
-  // Places are counted from `first`. It holds, of each of those runs, its carry key and the
-  // renderer's summary of it, and each id's places, its context key and its carry keys;
-  // summaries of the same text are ONE object (a tab of thousands of tables lists few
-  // distinct ones): the map that finds them is a local of this call and is gone when it
-  // returns. Nothing of `like` is decoded, rendered or written, and no fault of it thrown: the
-  // keying never renders `like`'s missing run (`#keyed`, `#renderAt`, `#rekey`) nor reads its
-  // list or its tab another way (`#listed`, `tab`), and so never finds it unreadable. A fetch
-  // stores its tab whatever state the copy it replaces is in, where a render from storage
-  // would fail the fetch on a fault of the copy it replaces, at every retry.
+  // What `#keyBeside` reads of `like` from the run `first` on: `first`, which the reader has
+  // answered already, and every run the reader has left. `undefined` where there is no `first`, or
+  // a run with no summary that reads back. Places are counted from `first`. Summaries of the same
+  // text are one object: a tab of thousands of tables lists few distinct ones.
+  // No fault of `like` is thrown and nothing of it rendered: a fetch stores its tab whatever state
+  // the copy it replaces is in, where a render from storage would fail the fetch at every retry.
   #beside(next: ListReader, first: ListedRun | undefined): Beside | undefined {
     if (!first) return undefined;
     let summaries = new Map<string, RunSummary>();
@@ -1912,34 +1780,23 @@ export class DocStore {
     return { theirs, known };
   }
 
-  // THE KEYING WALK of a tab in hand BESIDE a stored version it probably shares runs with:
-  // answers what is called once a run, in order, in place of `#keyInHand`. FORWARD ONLY, by one
-  // rule; it reads nothing of a later run, no count of the runs and no place counted from the
-  // end. It carries this version's carry (`state`), the other version's carry at the place the
-  // walk has reached in its list (`beside`, `next`), and whether the two carries are known to
-  // be the same (`level`). The other version's carry is held as what differs from this one's
-  // (`besideOf`), which `state` moves through from here on: no carry is copied, a move costs
-  // the lists the run counts in, and whether the two are the same again reads no number.
-  // A run is KNOWN where the other version lists its id, at any place, under the context key
-  // the run has in this tab: asked of every run, whether or not the two versions have one
-  // context, since a list can be defined otherwise under the same id. The summary stored with
-  // a rendering of a known run is the run's summary at every place and under every carry, so
-  // it gives the run's key and the carry after it with no element read.
-  // The walk is IN STEP at a run the other version lists at or after `next`: at the nearest
-  // such place, the runs before it passed and the other carry moved over their summaries.
+  // The keying walk of a tab in hand beside a stored version it probably shares runs with: answers
+  // what is called once a run, in order, in place of `#keyInHand`. It carries this version's carry
+  // (`state`), the other version's at the place reached in its list (`beside`, `next`), held as
+  // what differs from this one's (`besideOf`), and whether the two are known to be the same
+  // (`level`).
+  // A run is known where the other version lists its id, at any place, under the context key the
+  // run has in this tab (a list can be defined otherwise under the same id). A known run's stored
+  // summary is its summary at every place and under every carry, so it gives the run's key and the
+  // carry after it with no element read. The walk is in step at a run the other version lists at or
+  // after `next`: at the nearest such place.
   // - A run that is not known is rendered from the elements in hand.
-  // - A known run, in step, with the carries the same, keeps the keys the other version lists
-  //   at that place: nothing is keyed, read or rendered.
-  // - Any other known run is re-keyed: its key is worked out of the carry, and it is rendered
-  //   from hand only where no rendering is stored under that key (asked with no statement where
-  //   the key is one the other version lists for the run). The carries are compared after it,
-  //   so the run directly after a rendered or a passed one is always re-keyed, and the walk
-  //   settles where the carry is the other version's again.
-  // WHAT A REPEATED ID COSTS: an id the other version lists more than once (tables that are the
-  // same, stretches of the same empty paragraphs) can put the walk out of step for the rest of
-  // the tab: with one more such table put in, each later table is found one place ahead and
-  // each stretch between is then behind `next`. Nothing more is rendered: the later runs are
-  // re-keyed, a small computation each, with no statement where the key is a listed one.
+  // - A known run, in step, with the carries the same, keeps the keys listed at that place.
+  // - Any other known run is re-keyed, and rendered from hand only where no rendering is stored
+  //   under its key. The carries are compared after it, so the run directly after a rendered or a
+  //   passed one is always re-keyed.
+  // An id listed more than once (tables that are the same) can put the walk out of step for the
+  // rest of the tab. Nothing more is rendered for it: the later runs are re-keyed.
   #keyBeside(named: Named, state: Keying, { theirs, known }: Beside): (run: RunInHand) => RunRow {
     // The other version's carry where the walk takes it up is this version's: the walk is
     // taken up at the other's first run, or after a stretch in which the two had the same runs.
@@ -1987,27 +1844,17 @@ export class DocStore {
     };
   }
 
-  // THE KEYING of one tab of a fetched document: answers what is called once a run, in order,
-  // as each run is cut, and gives the run's entry in its version's list. `contextKey` names
-  // the tab's context and `like` is the base version the stored copy lists for the tab.
-  // Before the first run it reads one small row (whether `like` is keyed under the store's
-  // digest, and its context's name) and nothing of `like`'s list.
-  // - WHILE THE TAB IS IN STEP WITH `like` (the two have one context, and each run so far is
-  //   `like`'s run at the same place, with a summary that reads back) the run keeps `like`'s
-  //   keys at that place and the carry is moved over the run's summary: nothing is rendered
-  //   or keyed, and of `like` one page of its list is in hand (`#listFrom`). The summary
-  //   parsed is let go with the call.
-  // - AT THE FIRST RUN THAT DIFFERS (another run, `like`'s list ended, or a tab whose context
-  //   is not `like`'s, which differs at its first run) the walk beside `like` is taken up
-  //   from that place (`#beside`, `#keyBeside`): built from the run the reader answered for
-  //   the place and the runs it has left, so `like`'s list is read once wherever the tab
-  //   first differs, and held from that place on only. A run `like` lists only before that
-  //   place is not known to the walk and is rendered from hand: its entry is the same, and
-  //   its rendering is found stored.
-  // - Where `like` is not keyed under the store's digest, or the run at a place in step has no
-  //   summary that reads back, the runs from there on are rendered from hand (`#keyInHand`),
-  //   with the carry the stretch in step moved.
-  // The walk is chosen once a tab.
+  // The keying of one tab of a fetched document: answers what is called once a run, in order, as
+  // each run is cut, and gives the run's entry in its version's list. `like` is the base version
+  // the stored copy lists for the tab.
+  // - While the tab is in step with `like` (one context, and each run so far `like`'s run at the
+  //   same place, with a summary that reads back) the run keeps `like`'s keys: nothing is rendered
+  //   or keyed, and one page of `like`'s list is in hand.
+  // - At the first run that differs the walk beside `like` is taken up from that place
+  //   (`#keyBeside`), so `like`'s list is read once and held from that place on only. A run `like`
+  //   lists only before it is rendered from hand, and its rendering found stored.
+  // - Where `like` is not keyed under the store's digest, or a run in step has no summary that
+  //   reads back, the runs from there on are rendered from hand (`#keyInHand`).
   #keying(
     named: Named, contextKey: string, state: Keying, like: DocVersion | undefined,
   ): (run: RunInHand) => RunRow {
@@ -2037,18 +1884,13 @@ export class DocStore {
     };
   }
 
-  // Writes the run list of version `id` of `doc` as `add` is handed each run's entry in order: a
-  // batch of `RUN_LIST_BATCH` runs a statement, each written when it is full and the last by
-  // `end`. `over` says a list is stored for `id`, which this one is written over in place.
-  // BEFORE THE FIRST ENTRY IS WRITTEN, while the list as it was is whole, ONE statement removes
-  // the renderings another digest made under the keys that list holds (`DROP_OTHERS_OF`): none
-  // is then left under a key the list drops. A rendering under a key the list keeps is written
-  // again under the store's digest: over the other digest's row where its run was keyed before
-  // that statement ran (the runs of the first batch), as a row of its own after it. Every
-  // statement that writes the list goes through `write`, which runs that removal first. One
-  // batch of the entries it writes is in hand at a time, and nothing of the list as it was. THE
-  // ONE WRITER OF A LIST: an entry in hand by `add`, and a stretch of another version's list by
-  // `copy`.
+  // Writes the run list of version `id` of `doc` as `add` is handed each run's entry in order, a
+  // batch of `RUN_LIST_BATCH` a statement, the last by `end`; `copy` lists a stretch of another
+  // version's. `over` says a list is stored for `id`, which this one is written over in place.
+  // Before the first entry is written, while the list as it was is whole, one statement removes the
+  // renderings another digest made under the keys that list holds (`DROP_OTHERS_OF`), so none is
+  // left under a key the list drops. Every statement that writes the list goes through `write`,
+  // which runs that removal first.
   #listWriter(doc: string, id: string, over: boolean) {
     let batch: (string | number)[][] = [];
     let written = 0;
@@ -2090,31 +1932,19 @@ export class DocStore {
   }
 
   /**
-   * Stores `tab` as a version of document `doc` and answers its handle. The tab is cut into
-   * runs (`cutRuns`); each run, the tab's context, the version's record and its run list are
-   * written only where they are not stored (each asked for by its key first, so content
-   * already stored is not handed to storage again). Where the version is not stored, or was
-   * last keyed under another digest, EVERY RUN'S KEY IS WORKED OUT HERE and the list written
-   * with it, so that a read of the version renders nothing. A version keyed under the store's
-   * digest is answered with nothing rendered.
-   * Each run is rendered from the elements in hand, in order, with the carry of the one
-   * before, and its Markdown and summary stored where they are not (`#keyInHand`). Keying a
-   * run needs its elements and the carry so far, and nothing of a later run.
-   * WHO STORES WHICH WAY: a tab in hand that nothing is stored beside is stored here (the
-   * blank tab of a pending add). A fetched tab is stored by `keep`, keyed beside the stored
-   * copy's. The version an edit gives is stored by `putSlice`, beside the version it was made
-   * in.
-   * WHAT THE RENDERER THROWS on a run of the tab in hand is thrown as a `DocRunRenderError`:
-   * a fault of the tab, not of storage. Nothing of the version is then stored (the caller's
-   * transaction is the one that fails).
-   * The handle carries the identity `tab` states and `writeMarkers`; neither is stored with
-   * the version, nor part of its id.
-   * @param tab A pruned tab (`pruneTab`), or one the model returned for a pruned tab, which
-   * is stored as the model's own (`exact`) and taken at that word for its lists as for its
-   * indexes: it names no list of the model's form it does not define, as no tab the model
-   * returned for a followed tab does.
+   * Stores `tab` as a version of document `doc` and answers its handle, for a tab in hand that
+   * nothing is stored beside (the blank tab of a pending add): a fetched tab is stored by `keep`
+   * and an edit's by `putSlice`. Rows already stored are not written again. Where the version is
+   * not stored, or was last keyed under another digest, every run is rendered and keyed here, so
+   * that a read of the version renders nothing.
+   * The handle carries the identity `tab` states and `writeMarkers`; neither is stored with the
+   * version, nor part of its id.
+   * @param tab A pruned tab (`pruneTab`), or one the model returned for a pruned tab, which is
+   * stored as the model's own (`exact`) and taken at that word: it names no list of the model's
+   * form it does not define.
    * @throws `DocRowTooLargeError` for an element, a context or a run's Markdown too large for a
-   * row; `DocRunRenderError` where the renderer throws on a run of `tab`.
+   * row; `DocRunRenderError` where the renderer throws on a run of `tab`: a fault of the tab, not
+   * of storage.
    */
   putTab(doc: string, tab: GoogleDocsTab, writeMarkers: readonly DocWriteMarkerCopy[]): DocVersion {
     return this.transaction(() => {
@@ -2212,16 +2042,11 @@ export class DocStore {
   }
 
   /**
-   * Whether the model cannot follow `version`'s tab: `hasModelIndexes` or `hasModelFootnotes`
-   * fails for it. Such a tab is read as it is and takes no edit. `false`, with nothing read,
-   * for a version the model made (`exact`). Otherwise read from the version's record where it
-   * was worked out under the store's digest; where it was not, the version's runs are decoded
-   * one at a time, in order, and handed to `modelFollowing` as they pass, and the record says
-   * so from then on: one page of the list and one run in hand, and of the tab's lists the
-   * ids of the model's own form its context defines (`MODEL_LISTS_OF`), which is all the
-   * question reads of them. A fetch works it out as the tab's elements pass (`keep`), and
-   * `putTab` of the tab it has in hand, writing `false` for a tab the model made without
-   * walking it; so a version stored under this digest is never decoded for it.
+   * Whether the model cannot follow `version`'s tab: `hasModelIndexes` or `hasModelFootnotes` fails
+   * for it. Such a tab is read as it is and takes no edit. `false`, with nothing read, for a
+   * version the model made (`exact`). Otherwise read from the version's record, which a fetch
+   * wrote; where that was worked out under another digest, the runs are decoded one at a time and
+   * the record written again.
    * @throws As `tab` does, where the version cannot be read back.
    */
   unindexed(version: DocVersion): boolean {
@@ -2295,19 +2120,13 @@ export class DocStore {
   }
 
   /**
-   * The tab of `version`, decoded from its stored runs, in order, and its context, for one
-   * synchronous stretch: one run's JSON is in hand at a time, the decoded tab whole. It is
-   * the tab whole, for a caller that wants one: nothing that reads or edits a document calls
-   * it. A
-   * version the model made (`exact`) is known to the model again (`markModelIndexed`). Counts
-   * a run decoded for each. Content is read by its key, one row a statement (`one()` of a row
-   * the run list or an existence check said is there): no content row is taken with
-   * `toArray()`.
-   * @throws An `Error` whose message is `DOC_COPY_UNREADABLE` where a row is missing or is
-   * not what was stored, where the version lists no run (a version that was swept lists none:
-   * it is unreadable, never an empty tab), or where a run of no element is not the version's
-   * only run (an empty body is one run of none); the document's copy is dropped first, so the
-   * next read fetches. `markdown` and `summary` throw the same for the same.
+   * The tab of `version`, decoded whole from its stored runs and its context, for one synchronous
+   * stretch. Nothing that reads or edits a document calls it. A version the model made (`exact`) is
+   * known to the model again (`markModelIndexed`).
+   * @throws An `Error` whose message is `DOC_COPY_UNREADABLE` where a row is missing or is not what
+   * was stored, where the version lists no run (a version that was swept: never an empty tab), or
+   * where a run of no element is not the version's only run (an empty body is one run of none); the
+   * document's copy is dropped first, so the next read fetches.
    */
   tab(version: DocVersion): GoogleDocsTab {
     let runs = this.#listed(version);
@@ -2342,19 +2161,12 @@ export class DocStore {
   }
 
   /**
-   * The elements of each run of `version`, in order, a run at a time: each decoded at its
-   * place, with the indexes and footnote numbers it has in the tab (`decodeRun`), and let go
-   * when the next is asked for. For a reader of the tab's own text, which no rendering
-   * holds. The list is read a page at a time and content by key, one row a run: ONE RUN'S
-   * JSON AND ITS ELEMENTS ARE IN HAND, and of the runs passed a running first index and a
-   * footnote count. A caller holds as much only if it lets go of each run before it asks
-   * for the next, which a `for...of` does not. Counts a run decoded for each. Renders
-   * nothing, keys nothing and writes nothing; storage bills four rows a run, the list read
-   * for its totals and then by its pages, and each run's row found and then read. Valid
-   * until the next await, as the handle is: iterate it in the stretch it was made in.
-   * @throws As `tab` does where the version cannot be read back. The copy is dropped first,
-   * and a caller that reads inside a transaction of its own drops it after that fails, as
-   * for any read of storage.
+   * The elements of each run of `version`, in order, each decoded at its place with the indexes and
+   * footnote numbers it has in the tab (`decodeRun`): for a reader of the tab's own text, which no
+   * rendering holds. One run's elements are in hand only where the caller lets go of each before it
+   * asks for the next, which a `for...of` does not. Valid until the next await, as the handle is.
+   * @throws As `tab` does where the version cannot be read back. A caller that reads inside a
+   * transaction of its own drops the copy after that fails, as for any read of storage.
    */
   *runs(version: DocVersion): Generator<readonly StructuralElement[]> {
     let [total] = this.#rows<{ runs: number; size: number }>(RUNS_TOTAL, version.id);
@@ -2374,11 +2186,9 @@ export class DocStore {
   }
 
   /**
-   * The definitions of the lists `ids` as `version`'s tab holds them, by id: a list the tab
-   * does not define is absent. For a read that names the lists it asks about. THE LISTS ASKED
-   * FOR ALONE REACH THE ISOLATE (`LISTS_OF`): no run is read and none decoded, and for no id
-   * nothing is read at all. Storage bills the version's row, its context's row twice (once to
-   * find that it is one, `STYLES_OF`) and a row for each list the context defines.
+   * The definitions of the lists `ids` as `version`'s tab holds them, by id: a list the tab does
+   * not define is absent. The lists asked for alone reach the isolate (`LISTS_OF`), and for no id
+   * nothing is read.
    * @throws As `tab` does where the version or its context cannot be read back.
    */
   lists(version: DocVersion, ids: readonly string[]): GoogleDocsTab["lists"] {
@@ -2405,17 +2215,11 @@ export class DocStore {
     return namedStyles === undefined ? {} : { namedStyles: namedStyles as GoogleDocsTab["namedStyles"] };
   }
 
-  // What the stored runs of ONE WALK of a version's list are rendered with (`RunContexts`).
-  // `context`: the id of the context row of `doc` the runs are rendered with. `list`: the id of
-  // the version of `doc` whose list the places are counted in. Holds the context's named styles,
-  // read once, at the first run asked for; and FOR THE PAGE THAT HOLDS THE PLACE (places
-  // [k * RUN_LIST_BATCH, (k + 1) * RUN_LIST_BATCH) of the list) the definitions of the lists its
-  // runs name, as text by id, loaded by ONE statement (`LISTS_NAMED`) at the first run of that
-  // page asked for and replaced at the next page's. A walk that renders no run issues no
-  // statement. Nothing is held for every run. Of the lists, what is held is the definitions the
-  // page in hand names: AT MOST THE CONTEXT'S TEXT, a row, and all of it where the runs of one
-  // page name every list of the tab (a tab of one page can); a page's share on a tab of many
-  // pages.
+  // What the stored runs of one walk of a version's list are rendered with (`RunContexts`): the
+  // named styles of the context row `context`, read at the first run asked for, and the definitions
+  // of the lists named by the runs of the page (of RUN_LIST_BATCH places of version `list`'s list)
+  // that holds the place, loaded by one statement and replaced at the next page's. A walk that
+  // renders no run issues no statement.
   #contexts(doc: string, context: string, list: string): RunContexts {
     // `null` where the row is not a context: asked of every run, whether or not it names a list.
     let styles: Pick<RenderContext, "namedStyles"> | null | undefined;
@@ -2448,17 +2252,11 @@ export class DocStore {
     };
   }
 
-  // The carry and the first index at `place` of `version`'s list, from the stored summaries
-  // of the runs before it: the version's totals (`RUNS_TOTAL`) for the tab's first index,
-  // then the pages that hold a place before `place` read again from the list's start
-  // (`#page`, whole summaries: one statement for each RUN_LIST_BATCH places begun, none for
-  // place 0), one in hand at a time beside the caller's own, a carry of the walk's own
-  // (`keyingFrom`) moved over each summary (`passed`). FOR THE READ THAT MUST RENDER A RUN
-  // ALONE, once a walk: the one pass of a read that moves a carry. `undefined` where a
-  // summary before `place` does not read back (the caller's walk read each of them in the
-  // same stretch, so the list is then not this code's). `before`, where given, is added the
-  // Markdown length and the tables of each of those runs, as their summaries say them; a
-  // caller that has asked the version's totals in the same stretch hands them as `total`.
+  // The carry and the first index at `place` of `version`'s list, from the stored summaries of the
+  // runs before it, read again from the list's start a page at a time: for the read that must
+  // render a run alone, once a walk. `undefined` where a summary before `place` does not read back.
+  // `before`, where given, is added the Markdown length and the tables of each of those runs; a
+  // caller that has the version's totals hands them as `total`.
   #stateAt(
     version: DocVersion, place: number, before?: { markdown: number; tables: number },
     total = this.#rows<{ runs: number; size: number }>(RUNS_TOTAL, version.id)[0],
@@ -2481,24 +2279,16 @@ export class DocStore {
     return state;
   }
 
-  // `version`'s runs in order for a READ, which must answer: A PAGE OF THE LIST IN HAND AT A
-  // TIME (`#page`, whole summaries), each run handed to `each` with its stored summary, parsed
-  // as the run is reached and let go with it.
-  // WHILE EVERY RUN HAS ITS SUMMARY THE WALK CARRIES NOTHING: no carry is moved and no size
-  // summed, so a read whose renderings are all stored holds a page and costs its pages,
-  // whatever the tab's runs and lists. AT THE FIRST RUN THAT MUST BE RENDERED ALONE (its
-  // rendering's row is missing, its summary does not read back, or the caller asks `alone` of
-  // it, its own read of the row not reading back) the state it is rendered with is made
-  // (`#stateAt`), and from that run on the walk moves it over each run as it passes; the run
-  // is rendered by `#renderAt`, with what the walk's runs are rendered with (`#contexts`).
-  // `each` answers `false` where that shows the list is not this code's, and `"done"` where
-  // it needs no run after the one in hand: the walk ends there, with nothing said of the list.
-  // THE RUNS WALKED are those at places `[from, to)`: the list is read from `from`, and no
-  // row at or past `to` is asked for.
-  // `undefined` where the version is not keyed under the store's digest (its keys are then
-  // not this code's, and no rendering is looked up by them), where a run rendered alone shows
-  // that its list is not what this code makes of it, or where `each` said so; a version that
-  // lists no run is unreadable.
+  // `version`'s runs in order for a read, which must answer: a page of the list in hand at a time,
+  // each run handed to `each` with its stored summary. While every run has its summary the walk
+  // carries nothing. At the first run that must be rendered alone (its rendering's row is missing,
+  // its summary does not read back, or the caller asks `alone` of it) the state it is rendered with
+  // is made (`#stateAt`), and moved over each run from there on.
+  // The runs walked are those at places `[from, to)`: no row at or past `to` is asked for.
+  // `each` answers `false` where that shows the list is not this code's, and `"done"` where it
+  // needs no run after the one in hand. `undefined` where the version is not keyed under the
+  // store's digest, where a run rendered alone shows that its list is not what this code makes of
+  // it, or where `each` said so; a version that lists no run is unreadable.
   #keyed(
     version: DocVersion,
     each: (
@@ -2619,16 +2409,11 @@ export class DocStore {
     return markdownFromStored(md) ?? alone()?.markdown;
   }
 
-  // Renders ONE stored run of a version keyed under the store's digest, alone: decodes it at
-  // its place (its first index `at.first`, its footnote base the carry's), asks the walk's
-  // `contexts` for the definitions of the lists it names and the named styles (`at.place` is
-  // the run's place in the version's list), renders it with `at.carry` (a carry moved over
-  // the summaries of the runs before it), and writes its row under the key the list names,
-  // over a row that does not read back. No other run is decoded and no tab is rendered.
-  // Counts a run decoded and a run rendered. `undefined`, with nothing written, where the
-  // keys that come out are not the ones the list names: the list is then not what this code
-  // makes of the version, which the caller keys again whole. What the renderer throws passes
-  // as it is, a read being outside any edit, unless the read is `marked` as one made for an
+  // Renders one stored run of a version keyed under the store's digest, alone: decodes it at its
+  // place, renders it with `at.carry`, and writes its row under the key the list names, over a row
+  // that does not read back. `undefined`, with nothing written, where the keys that come out are
+  // not the ones the list names: the caller keys the version again whole. What the renderer throws
+  // passes as it is, a read being outside any edit, unless the read is `marked` as one made for an
   // edit (`renderCounted`).
   #renderAt(
     version: DocVersion, run: RunRow,
@@ -2648,17 +2433,11 @@ export class DocStore {
     return rendered;
   }
 
-  // Keys a stored version from its stored runs, one run in hand at a time, in one transaction:
-  // reads its list a page at a time with no join (under another digest no stored summary is
-  // this code's), decodes each run at its place, renders it with the definitions of the lists
-  // it names and the named styles (`#contexts`: a page's lists by one statement, never the
-  // whole context), stores its rendering, writes its key in the list in place (the renderings
-  // another digest made under the keys the list held are removed first), and records `keyed`.
-  // Every run is rendered: under another digest no stored rendering is this code's. In hand:
-  // one page of the list, one run and one page's definitions. For a version not keyed under
-  // the store's digest, and for one whose list a run rendered alone showed is not this
-  // code's. Unreadable where a row is missing. What the renderer throws passes as it is
-  // unless the read is `marked` (`renderCounted`).
+  // Keys a stored version from its stored runs, one run in hand at a time, in one transaction, for
+  // a version not keyed under the store's digest and for one whose list a run rendered alone showed
+  // is not this code's. The renderings another digest made under the keys the list held are removed
+  // first. Unreadable where a row is missing. What the renderer throws passes as it is unless the
+  // read is `marked` (`renderCounted`).
   #rekey(version: DocVersion, marked = false): void {
     let keyed = this.transaction(() => {
       let row = this.#rows<VersionRow>(VERSION, version.doc, version.id)[0];
@@ -2705,18 +2484,10 @@ export class DocStore {
   }
 
   /**
-   * The Markdown of `version`: the stored Markdown of its runs, joined in order. Decodes no run
-   * and renders none where every run's rendering is stored under the store's digest. A RUN
-   * WHOSE ROW IS MISSING, or whose stored Markdown or summary does not read back, IS RENDERED
-   * ALONE: that run decoded at its place, rendered with the carry the stored summaries of the
-   * runs before it give, and its row written under the key the list names; no other run is
-   * decoded and no tab is rendered. A version that is not keyed under the store's digest (a
-   * base version kept across a change of the code) is keyed first: each of its runs decoded,
-   * one at a time, and rendered with the carry of the one before, its rendering stored and its
-   * key written in the version's list in place, before any rendering is looked up.
-   * WHAT IT HOLDS: the Markdown it answers, once as a string a run and once joined, and one
-   * page of the version's list at a time; no carry and nothing for a list where every
-   * rendering is stored.
+   * The Markdown of `version`: the stored Markdown of its runs, joined in order. A run whose row is
+   * missing, or does not read back, is rendered alone and its row written. A version not keyed
+   * under the store's digest (a base version kept across a change of the code) is keyed again whole
+   * first.
    */
   markdown(version: DocVersion): string {
     let markdown = this.#reading(version, () => {
@@ -2735,17 +2506,11 @@ export class DocStore {
   }
 
   /**
-   * The summary of `version`'s rendering, its runs' summaries joined (`summaryJoiner`) as its
-   * list is read, a statement a page, with no Markdown read; a run with no rendering is
-   * rendered alone, and a version not keyed under the store's digest keyed first, as
-   * `markdown` does. The answer holds the fields of `DocRunSummary` AND NO OTHER, for a
-   * version of one run as for one of many: what a stored summary holds beside them (the
-   * renderer's summary of the run) is the store's own. A table's `start` is counted from the
-   * tab's first index. NO READER OF A DOCUMENT CALLS IT: what an edit or its card asks of a
-   * tab as a whole is asked of a walk or a reader, a page at a time. It is what the tests
-   * hold a version's summaries to.
-   * WHAT IT HOLDS: its answer, which lists every table of the tab, and one page of the
-   * version's list at a time; no carry where every rendering is stored.
+   * The summary of `version`'s rendering, its runs' summaries joined, with no Markdown read; what
+   * has no rendering is rendered as `markdown` does. The answer holds the fields of `DocRunSummary`
+   * and no other: what a stored summary holds beside them is the store's own. A table's `start` is
+   * counted from the tab's first index. Only tests call it: an edit and its card ask a walk or a
+   * reader, a page at a time.
    */
   summary(version: DocVersion): DocRunSummary {
     return this.#reading(version, () => {
@@ -2759,18 +2524,13 @@ export class DocStore {
   }
 
   /**
-   * Hands `each` the runs of `version` at places `[from, to)`, in order, until it answers
-   * `false` or they end: each with the summary stored with its rendering and, where `each`
-   * asks, its stored Markdown. No run is decoded and none rendered where its rendering is
-   * stored under the store's digest; a run whose rendering is missing or does not read back
-   * is rendered alone and a version not keyed under the store's digest keyed first, as
-   * `markdown` does (`each` may then be handed the runs again from `from`: it starts its
-   * answer afresh at the run of place `from`). HOLDS one page of the list, the run in hand
-   * and nothing of the runs passed.
-   * @throws `DocRunRenderError` for what the renderer throws on a run rendered here (alone,
-   * or as the version is keyed): a fault of the tab, not of storage, which is the edit's
-   * refusal where the walk is read for an edit. As `tab` does where the version cannot be
-   * read back.
+   * Hands `each` the runs of `version` at places `[from, to)`, in order, until it answers `false`
+   * or they end: each with the summary stored with its rendering and, where `each` asks, its
+   * stored Markdown. What has no rendering is rendered as `markdown` does (`each` may then be
+   * handed the runs again from `from`: it starts its answer afresh at the run of place `from`).
+   * Holds one page of the list and the run in hand.
+   * @throws `DocRunRenderError` for what the renderer throws on a run rendered here. As `tab` does
+   * where the version cannot be read back.
    */
   walk(version: DocVersion, each: (run: StoredRun) => boolean, from = 0, to = Infinity): void {
     this.#reading(version, () => {
@@ -2857,21 +2617,15 @@ export class DocStore {
   }
 
   // What an attempt of a piece and a scout start with (`#pieced`, `#scouted`): a pass over
-  // `version`'s list from place `from`, to render each run it takes. Asks the keyed record
-  // as `#sliced` does, the version's totals, then the state at `from` from the stored
-  // summaries of the runs before it (`#stateAt`), with how much Markdown and how many
-  // tables those runs write (`before`); the list is read from `from` with no join (no
-  // summary is needed of a run that is rendered). `undefined` where the version is not
-  // keyed under the store's digest or a summary before `from` does not read back.
-  // `at` IS HELD TO WHAT IS STORED: a place that is no place of the version's list (past
-  // it, before it, or no whole number: no pass from such a place reaches a run), a last
-  // element asked for at a run that is not the last, or own elements that stand before the
-  // run named, names nothing of the version; and so does, where the pass reaches the run it
-  // names (`named`), a Markdown offset or a count of tables that the runs before do not
-  // write. WHAT IS NO NUMBER HOLDS NOTHING: each comparison is written so that `NaN`, and
-  // what an array read past its end hands a caller, fails it, in the place, the own
-  // table's number and both ends of the own Markdown range (an end that is no number would
-  // never be whole in hand, and every run to the tab's end would be added for it).
+  // `version`'s list from place `from`, to render each run it takes, with the state there and how
+  // much Markdown and how many tables the runs before write (`before`). `undefined` where the
+  // version is not keyed under the store's digest or a summary before `from` does not read back.
+  // `at` is held to what is stored: a place that is none of the version's list, a last element
+  // asked for at a run that is not the last, own elements that stand before the run named, or,
+  // where the pass reaches that run (`named`), a Markdown offset or a count of tables that the runs
+  // before do not write, names nothing of the version. Each comparison is written so that `NaN`,
+  // and what an array read past its end hands a caller, fails it: a range end that is no number
+  // would never be whole in hand, and every run to the tab's end would be added for it.
   #pieceWalk(version: DocVersion, at: PieceAt, from: number) {
     let record =
       this.#rows<{ context: string; derived: string }>(VERSION_KEYS, version.doc, version.id)[0];
@@ -2907,16 +2661,12 @@ export class DocStore {
     };
   }
 
-  // ONE RUN of a piece or of a scout, IN A FRAME OF ITS OWN, so that its elements are let
-  // go before the next run is decoded: the run decoded at its place with every index it
-  // has in the tab (`exact`, which renders as the version's own word does), rendered with
-  // the lists its page names (`contexts`), the pass's carry as it stands and its elements
-  // told, its Markdown placed at `at.mdStart`; then the pass is moved past it (`passed`).
-  // Notes each element's start and end in `indexes` where given, and answers the decoded
-  // run only where `keep` asks: it is reachable from nothing else once this returns.
-  // Counts a run decoded and a run rendered. Unreadable where the run or the context is
-  // missing or is not one, or the run holds no element and is not the version's only run;
-  // what the renderer throws is a `DocRunRenderError`.
+  // One run of a piece or of a scout, in a frame of its own, so that its elements are let go before
+  // the next run is decoded. The run is decoded with every index it has in the tab (`exact`, so it
+  // renders as the version does) and rendered with the pass's carry, and the pass moved past it.
+  // Notes each element's start and end in `indexes` where given, and answers the decoded run only
+  // where `keep` asks. Unreadable where the run or the context is missing or is not one, or the run
+  // holds no element and is not the version's only run.
   #rendered(
     version: DocVersion, listed: RunRow, state: Keying,
     at: { readonly place: number; readonly alone: boolean; readonly mdStart: number },
@@ -2947,23 +2697,15 @@ export class DocStore {
     return keep ? { rendered, told, decoded } : { rendered, told };
   }
 
-  // A SCOUT of the `back` runs before the run `at` names, for a piece whose closure starts
-  // before the run before it: the pass from place `at.place - back` (`#pieceWalk`), its
-  // runs and the one `at` names rendered one at a time (`#rendered`), each in a frame that
-  // keeps of it its elements' flags, gathered in one array, and how many elements, how
-  // much Markdown and how many tables stand before the next; the first own element is
-  // found in the run `at` names (`ownFirstIn`) and the closure's start asked of the flags
-  // (`closureStart`). Answers the place of the run that closure starts in; `"before"` where
-  // it starts before the runs scouted, which a scout from the tab's first run never
-  // answers; `undefined` as `#pieceWalk` does. THE PLACE ANSWERED IS AT OR BEFORE THE RUN
-  // THE PIECE'S CLOSURE STARTS IN, and is that run but in one case: a Markdown range that
-  // starts at the tab's end, where runs that write nothing follow the run named. There an
-  // attempt finds the own element in a later run (`#pieced`: the last element that starts
-  // at or before the offset, of every run joined) and a scout in the run named, so the
-  // closure a scout asks for may start earlier than the piece's; an attempt from the place
-  // answered then renders runs before its closure and cuts them off. IN HAND: the run in
-  // the frame, a byte an element of the runs scouted (under two with the array's room to
-  // grow) and four bytes a run. Counts the Markdown of each run alone.
+  // A scout of the `back` runs before the run `at` names, for a piece whose closure starts before
+  // the run before it: they are rendered one at a time, and of each only its elements' flags are
+  // kept. Answers the place of the run the closure starts in (`closureStart`); `"before"` where it
+  // starts before the runs scouted, which a scout from the tab's first run never answers;
+  // `undefined` as `#pieceWalk` does.
+  // The place answered is at or before the run the piece's closure starts in: for a Markdown range
+  // at the tab's end, where runs that write nothing follow the run named, an attempt finds the own
+  // element in a later run than a scout does. The attempt from there then renders runs before its
+  // closure and cuts them off.
   #scouted(version: DocVersion, at: PieceAt, back: number): number | "before" | undefined {
     let from = at.place - back;
     let walk = this.#pieceWalk(version, at, from);
@@ -2994,24 +2736,17 @@ export class DocStore {
     return start === undefined ? "before" : from + through.findIndex(count => count > start);
   }
 
-  // ONE ATTEMPT at a piece, from run `from`: the pass from there (`#pieceWalk`), the runs
-  // up to the one `at` names rendered and joined, then one run more while the own range
-  // is not whole in hand, and one more while its closure runs out after (`closureOf`):
-  // each counts a widening. Answers the piece, cut from the joined runs at the closure
-  // (`pieceRendering`); `"before"` where the closure starts before run `from`, WITH
-  // NOTHING OF THE ATTEMPT REACHABLE FROM THE ANSWER, and before a run is added after;
-  // `undefined` as `#pieceWalk` does.
-  // THE OWN ELEMENTS are found among the elements joined, from the first of the run `at`
-  // names: for a Markdown range, the last element that starts at or before its first
-  // character and the last that starts at or before its last (an empty range's one place),
-  // whole in hand once the joined Markdown passes that character; for a table, the
-  // element of the run `at` names that owns the table of its number less those before the
-  // run (`ownFirstIn`: a table in a later run is not at the run named, by `PieceAt`'s
-  // rule); for `"end"`, the last element. A range no element of those runs holds names
-  // nothing of the version.
-  // KEPT DECODED: the run before the one `at` names, that run, and each run after it that
-  // was added while the own range was not whole in hand: none after the run that holds
-  // the range's last element.
+  // One attempt at a piece, from run `from`: the runs up to the one `at` names rendered and joined,
+  // then one run more while the own range is not whole in hand, and one more while its closure runs
+  // out after (`closureOf`); each counts a widening. Answers the piece cut at the closure;
+  // `"before"` where the closure starts before run `from`, with nothing of the attempt reachable
+  // from the answer, and before a run is added after; `undefined` as `#pieceWalk` does.
+  // The own elements are found from the first element of the run `at` names: for a Markdown range,
+  // the last element that starts at or before its first character to the last that starts at or
+  // before its last; for a table, the element of that run that owns it; for `"end"`, the last
+  // element.
+  // Kept decoded: the run before the one `at` names, that run, and each run added while the own
+  // range was not whole in hand.
   #pieced(version: DocVersion, at: PieceAt, from: number): DocPiece | "before" | undefined {
     let walk = this.#pieceWalk(version, at, from);
     if (!walk) return undefined;
@@ -3109,51 +2844,20 @@ export class DocStore {
   }
 
   /**
-   * The piece of `version` around `at.own`. The runs from `at.place` on that hold the own
-   * elements are decoded at their place and rendered, each in a frame of its own, with the
-   * carry the stored summaries of the runs before give and with their elements told
-   * (`RunPlace.elements`); the closure is asked of what is in hand (`closureOf`), and while
-   * it answers `more` runs are added. AFTER: the next run, rendered with the carry as it
-   * stands. BEFORE, since a carry is only moved forward: everything is let go and made
-   * again one run earlier; where that is not enough, the runs before are SCOUTED, 2 and
-   * then 4, 8, ... of them to the tab's first, each rendered for its elements' flags alone
-   * and let go, until a scout names the run its closure starts in (`closureStart`), and the
-   * piece is made once more from that run. A SCOUT'S START IS AT OR BEFORE THE RUN THE
-   * PIECE'S CLOSURE STARTS IN, and is that run but for a Markdown range that starts at the
-   * tab's end where runs that write nothing follow the last run that writes: an attempt
-   * finds the own element in the last of those and a scout in the run named, so the
-   * scout's closure may start earlier, and the last attempt renders the runs between and
-   * cuts them off. The piece is the closure exactly either way (`pieceRendering` of the
-   * runs joined, which hold it). ONE ATTEMPT IS IN HAND AT A TIME, and of an attempt: the
-   * renderings of its runs, the decoded elements of the run before `at.place` and of the
-   * own runs, and the run in the frame; a scout holds a byte an element (under two with
-   * the room its array grows into), four bytes a run and the run in the frame. Counts each
-   * run decoded and rendered, the joined Markdown in hand, and each attempt after the
-   * first, scouts included, and each run added after the own elements (`pieceWidenings`).
+   * The piece of `version` around `at.own`: the runs that hold the own elements and those their
+   * closure takes in (`closureOf`), each decoded and rendered in a frame of its own with the carry
+   * the stored summaries of the runs before give. Runs are added after one at a time. A carry is
+   * only moved forward, so for a run before, everything is let go and made again one run earlier;
+   * where that is not enough, the runs before are scouted, 2 and then 4, 8, ... of them, for the
+   * run the closure starts in, and the piece is made once more from there. One attempt is in hand
+   * at a time.
    *
-   * WHAT IT COSTS, with `O` the runs of the own elements, `B` the runs of the closure
-   * before `at.place` and `A` those after the own. Runs decoded and rendered: `O + A` where
-   * `B` is 0; `O`, and then `1 + O + A`, where it is 1 (an attempt that finds its closure
-   * starts earlier adds no run after); beyond, `O` and `1 + O`, then scouts of `back + 1`
-   * runs for `back` = 2, 4, ... until `back` reaches `B` or the place, then `B + O + A`;
-   * with the scout's start for `B` where it is the earlier (the range at the tab's end
-   * above), which is more scouts and a longer last attempt, and the same piece.
-   * Rows: for each attempt and scout the version's keys and totals, one walk of the list's
-   * summaries from place 0 to the run it starts at (a row of the list and the rendering it
-   * names, a page a statement), the list from there with no join, the lists a page's runs
-   * name, and each run rendered by its id.
-   *
-   * WHAT IT WRITES: nothing of its own, and what a read writes. A version not keyed under
-   * the store's digest, or one whose stored summaries before the piece do not read back,
-   * is keyed again whole first, in a transaction of that keying's own. Inside a
-   * transaction or a trial of the caller's those rows are the caller's to keep or to undo
-   * with the rest: nothing here depends on their being kept.
-   * @throws `DocRunRenderError` for what the renderer throws on a run; a `DocPieceError`
-   * where `at` does not name the version's runs (its place is no place of the list, the
-   * runs before it do not write the Markdown and the tables `at` says stand before it, a
-   * table of `at.own` is not in the run at `at.place`, or no element of its Markdown range
-   * is in the runs from `at.place` on) or the closure starts before the run it was found
-   * to start in; and as `tab` does where the version cannot be read back.
+   * Writes what a read writes: a version not keyed under the store's digest, or whose summaries
+   * before the piece do not read back, is keyed again whole first. Nothing here depends on those
+   * rows being kept, so a caller's transaction may undo them.
+   * @throws `DocRunRenderError` for what the renderer throws on a run; a `DocPieceError` where `at`
+   * does not name the version's runs or the closure starts before the run it was found to start in;
+   * and as `tab` does where the version cannot be read back.
    */
   piece(version: DocVersion, at: PieceAt): DocPiece {
     return this.#reading(version, () => {
@@ -3179,37 +2883,19 @@ export class DocStore {
   }
 
   /**
-   * The runs of `version` that hold what `reach` names, decoded at their place: found from
-   * the version's list of runs alone (the running sum of the runs' sizes), with no content
-   * read to choose them. The run that holds an index is the last whose first index is not
-   * past it; an index before the tab is in the first run and one at or past its end in the
-   * last. The slice holds the runs from the one of `reach.from` to the one of `reach.to`,
-   * and the run before them where an index of `reach.behind` is the first index of the
-   * slice's first run (the request reads the element before it). With no `reach`, the
-   * tab's first run.
+   * The runs of `version` that hold what `reach` names, decoded at their place, found from the
+   * version's list of runs alone. The run that holds an index is the last whose first index is not
+   * past it; an index before the tab is in the first run and one at or past its end in the last.
+   * The slice holds the runs from the one of `reach.from` to the one of `reach.to`, and the run
+   * before them where an index of `reach.behind` is the first index of the slice's first run (the
+   * request reads the element before it). With no `reach`, the tab's first run.
    *
-   * Each run is decoded once (`runsDecoded`), one run's JSON in hand at a time, with every
-   * index it has in the tab and the opening section break's start; `piece.footnotesBefore`
-   * is the count the stored summaries of the runs before give. `piece.lists` holds the
-   * definition of each list the slice's paragraphs name and an empty definition for every
-   * other id of the version's context that starts with `MODEL_LIST_ID`: no other list of
-   * the tab reaches the isolate, by its definition or by its id. The shared data is read
-   * once a slice, after its runs are decoded: three statements over the context (its named
-   * styles, the slice's lists by id, the model's ids), two where the slice names no list.
+   * `piece.lists` holds the definition of each list the slice's paragraphs name and an empty
+   * definition for every other list the model made (`MODEL_LIST_ID`): no other list reaches the
+   * isolate. A run `decoded` holds at its place is taken out of it and not decoded again.
    *
-   * THE LIST IS READ A PAGE AT A TIME, from its first run to the run after the slice's
-   * last: of the runs before the slice it holds the page in hand, a running sum of sizes
-   * and the carry, moved over each run's stored summary as it passes. Nothing is held for
-   * every run, whatever the tab's length. A run before the slice with no rendering stored is
-   * rendered alone first, and a version not keyed under the store's digest keyed first, as
-   * `markdown` does.
-   *
-   * A version the model cannot follow (`unindexed`) is not to be sliced: its indexes are
-   * not the model's. The caller answers for it; the store does not ask.
-   *
-   * A run `decoded` holds at its place is taken from it (and out of it) and not decoded
-   * again: the piece an edit's builders read decoded it with the same indexes and the same
-   * footnote base. A run it does not hold is decoded here.
+   * A version the model cannot follow (`unindexed`) is not to be sliced: its indexes are not the
+   * model's. The caller answers for it; the store does not ask.
    * @throws As `tab` does where the version cannot be read back.
    */
   slice(version: DocVersion, reach?: BatchReach, decoded?: DocPiece["decoded"]): DocSlice {
@@ -3220,24 +2906,14 @@ export class DocStore {
   }
 
   /**
-   * `slice` again with more runs, for a batch that read past an edge of the runs at `held`:
-   * those runs and, on `edge.side`, every run up to the one `edge.index` falls in by the
-   * version's STORED sizes, one more run at least. For `before` that is the run the read
-   * wanted. FOR `after` IT IS A GUESS (`SliceEdgeError.index`): the index is in the
-   * coordinates the failed attempt's earlier requests moved, so after a long insertion it
-   * falls past the run the batch reads (runs are decoded that the batch never reads) and
-   * after a deletion short of it (the next attempt reads past the edge again and widens
-   * again, a run at least each time). Nothing takes the move off: the attempt's draft is
-   * gone, and the model says nothing of it. The outcome is the whole tab's either way; the
-   * cost is counted (`runsDecoded`, `viewWidenings`). Decoded FROM STORAGE, shared data
-   * included. IT IS HANDED THE PLACES AND NEVER THE SLICE: the piece a failed attempt
-   * changed is not read and is not reachable from this call, so its caller can have let it
-   * go before the wider one is decoded (one slice in hand at a time, not two). Counts a
-   * widening (`viewWidenings`). A slice that holds every run is the whole tab, which no
-   * batch reads past.
-   * @throws `edge` itself where there is no run on that side (`held.from` is 0 for
-   * `before`; `held.to` is the number of runs the version lists for `after`), before a run
-   * is read: a fault of whoever threw it.
+   * `slice` again with more runs, for a batch that read past an edge of the runs at `held`: those
+   * runs and, on `edge.side`, every run up to the one `edge.index` falls in by the version's stored
+   * sizes, one more at least. For `after` that is a guess: the index is in the coordinates the
+   * failed attempt's earlier requests moved, so it may take runs the batch never reads, or too few,
+   * and the next attempt widens again. The outcome is the whole tab's either way.
+   * It is handed the places and never the slice, so that its caller can have let go of the piece
+   * the failed attempt changed before the wider one is decoded.
+   * @throws `edge` itself where there is no run on that side: a fault of whoever threw it.
    */
   widen(version: DocVersion, held: RunPlaces, edge: SliceEdgeError): DocSlice {
     let pick: SlicePick = edge.side === "before"
@@ -3248,25 +2924,19 @@ export class DocStore {
     return slice;
   }
 
-  // THE ONE WALK `slice` and `widen` end in: the runs `pick` takes of `version`, decoded at
-  // their place, with the tab's shared data and the two carries. `undefined` where the
-  // version is not keyed under the store's digest or a run rendered alone shows its list is
-  // not this code's (`#reading` keys it and walks once more). `outside` is thrown, before a
-  // run is read, where the places `pick` names are not places of the list. A run `taken`
-  // holds at its place is taken out of it in place of a decode (`slice`).
-  // THE LIST PASSES A PAGE AT A TIME (`#pages`), one row read ahead: that there is none says
-  // the row in hand is the tab's last, and the next row's first index says which run holds
-  // an index. Of a run passed nothing is kept but the row and the summary of THE RUN BEFORE
-  // the one in hand.
-  // THE WALK OWNS ONE CARRY AND MOVES IT ONE RUN LATE: the carry in hand is the carry INTO
-  // the run before the one in hand, moved over that run's summary only once the row after
-  // it shows the slice does not start with it. So a slice that starts one run earlier, for
-  // `behind`, starts with the carry in hand, and no carry is copied or moved back. AT THE
-  // SLICE'S FIRST RUN the pair is made of that carry (`besideOf`), and from there the walk
-  // moves THE OTHER SIDE over the stored summary of each run of the slice: the pass's own
-  // stays the carry into the slice, and the other is the version's carry after it.
-  // A run with no stored rendering is rendered alone (`#renderAt`) with the carry into it as
-  // the version is stored: the pass's own before the slice, the other side's inside it.
+  // The one walk `slice` and `widen` end in: the runs `pick` takes of `version`, decoded at their
+  // place, with the tab's shared data and the two carries. `undefined` where the version is not
+  // keyed under the store's digest or a run rendered alone shows its list is not this code's
+  // (`#reading` keys it and walks once more). `outside` is thrown, before a run is read, where the
+  // places `pick` names are not places of the list.
+  // The list passes a page at a time, one row read ahead: that there is none says the row in hand
+  // is the tab's last, and the next row's first index says which run holds an index.
+  // The walk owns one carry and moves it one run late: it is the carry into the run before the one
+  // in hand, moved over that run's summary only once the row after it shows the slice does not
+  // start with it. So a slice that starts one run earlier, for `behind`, starts with the carry in
+  // hand, and no carry is copied or moved back. At the slice's first run the pair is made of it
+  // (`besideOf`): the pass's own stays the carry into the slice, and the other is moved to the
+  // version's carry after it.
   #sliced(
     version: DocVersion, pick: SlicePick, outside?: Error, taken?: DocPiece["decoded"],
   ): DocSlice | undefined {
@@ -3353,13 +3023,10 @@ export class DocStore {
     return this.#unreadable(version.doc);
   }
 
-  // The shared data of a slice whose decoded elements are `content`, read ONCE A SLICE from
-  // the context stored as `context`: its named styles (`STYLES_OF`); the definitions of the
-  // lists `content` names, ASKED FOR BY ID (`LISTS_OF`, not run where it names none: the
-  // slice is in hand, so its ids cost nothing to read and no stored run is read for them);
-  // and an empty definition for every other id the model could have made (`MODEL_LISTS_OF`,
-  // ids only). No other list of the tab reaches the isolate. Unreadable where the context
-  // is missing or is not one, or a definition is not a record.
+  // The shared data of a slice whose decoded elements are `content`: its context's named styles;
+  // the definitions of the lists `content` names, asked for by id; and an empty definition for
+  // every other id the model could have made. Unreadable where the context is missing or is not
+  // one, or a definition is not a record.
   #sharedBy(
     version: DocVersion, context: string, content: readonly StructuralElement[],
   ): Pick<TabSlice, "lists" | "namedStyles"> {
@@ -3383,77 +3050,41 @@ export class DocStore {
 
   /**
    * Stores the version a batch gives: `slice.version` with the runs of `slice` replaced by
-   * `slice.piece.content` as the model left it (`made` is what the model answered for it),
-   * and answers its handle. Every other run is listed as it was, by id, AND NEVER ENTERS
-   * THE ISOLATE AS CONTENT: of a run before the slice its name passes (a page of names at a
-   * time, for the version's id) and its entry is copied inside storage; of a run after the
-   * slice the same, and where the carry moved, its entry and the stored summary of its
-   * rendering, a page at a time. Nothing is held for every run.
+   * `slice.piece.content` as the model left it (`made` is what the model answered for it), and
+   * answers its handle. Every other run is listed as it was, by id, and never enters the isolate as
+   * content.
    *
-   * THE RUNS. The elements are cut by `cutRuns` (footnotes counted from
-   * `piece.footnotesBefore`), between the two run boundaries the slice had: a slice that
-   * grew is cut where the content rule cuts it, and its last run ends where the slice ended
-   * whatever the rule would say there. A slice left with no element lists no run. So the
-   * runs are those a cut of the whole tab would make up to the slice's last run, which may
-   * be shorter than the rule makes one. NO EDIT JOINS A SHORT RUN TO ITS NEIGHBOUR: short
-   * runs left by edits in one place add up until the document is fetched again, which is
-   * the next approval or the next read of a changed revision; a base version is only ever
-   * cut by a fetch.
+   * The runs: the elements are cut by `cutRuns` between the two run boundaries the slice had, so
+   * the slice's last run may be shorter than a cut of the whole tab would make it. No edit joins a
+   * short run to its neighbour: short runs add up until the document is fetched again. The elements
+   * the model wrote are not Google's bytes (a paragraph's text and its newline are two text runs
+   * here and one in Google's answer), so a fetch after the edit is applied stores and renders again
+   * every run that holds one, and finds the others.
    *
-   * WHAT A LATER FETCH FINDS. A run is named by its bytes, and the elements the model
-   * wrote are not Google's bytes (a paragraph's text and its newline are two text runs
-   * here and one in Google's answer), so a fetch of the document after the edit is applied
-   * stores and renders again every run that holds an element the edit wrote, whichever way
-   * it was cut. The runs outside the slice are listed by the names a fetch gave them, and
-   * a fetch finds them again with their renderings: that sharing is what an edit keeps.
+   * The context: the parent's row, unless the batch made a list (`made.lists`). Then the parent's
+   * context is read whole and stored again with the lists added: the one case in which an edit
+   * holds every list of its tab.
    *
-   * THE CONTEXT. Where the batch made no list, the version's context is its parent's row.
-   * Where it made one (`made.lists`), the parent's context is read whole, the lists added in
-   * the order they were made, and the result stored as the version's own: the one case in
-   * which an edit holds every list of its tab.
+   * The keys: runs before the slice keep their entries. Each run cut from the slice is rendered
+   * from the elements in hand, changed or not, which is the price of holding nothing of the
+   * parent's list for them. Then, while the carry is not the parent's at the same place, each run
+   * after the slice is re-keyed from its stored summary, and decoded and rendered only where no
+   * rendering is stored under its key; from where the carry is the parent's again every entry is
+   * copied inside storage. This is `#keyBeside`'s rule by place and not by id, since a child's
+   * later runs are its parent's at the parent's places.
    *
-   * THE KEYS. Runs before the slice keep their entries. EACH run cut from the slice is
-   * rendered from the elements in hand, the first with `slice.carries.ours`, and its
-   * rendering stored where it is not (`runsRendered`): a run that came out as it went in
-   * (the run taken for the element before a bulleted range, the runs of a span the batch
-   * read and did not change) is rendered too, and writes no row where its rendering is
-   * stored under the key it comes to (the parent's, where the carry into it is the
-   * parent's). `runsRendered` moves by the runs cut, whatever the batch changed of them:
-   * the price of holding nothing of the parent's list for the slice's own runs. Then, run
-   * by run after the slice: while the carry is not the parent's at the same place, the
-   * run's key is worked out of the carry and its stored summary (`runsKeyed`), and the run
-   * is decoded at its place and rendered only where no rendering is stored under that key,
-   * with the lists its page of the parent's list names, loaded by one statement a page and
-   * never a statement a run (a run with no rendering stored under the parent's key has no
-   * summary to work a key out of: it is decoded and rendered, and is not counted as keyed);
-   * where the carry is the parent's again the walk has settled,
-   * and every run from there on keeps its entry, copied inside storage. Where it never
-   * settles (a list renumbered to its end, a footnote added or removed) the walk goes to
-   * the tab's end, a page at a time. The walk states the rule of a tab keyed beside a stored
-   * version (`#keyBeside`: re-key until the carry is the other version's again) by place and
-   * not by id, since a child's later runs are its parent's at the parent's places: it reads
-   * them a page at a time and needs no map of the other list.
+   * A list the batch made is named by no run outside the slice, so no other run's context key
+   * moves. Nothing is read to check it: the model takes the lowest `MODEL_LIST_ID` number the tab
+   * does not define; a fetched tab that names such an id with no definition is not followed
+   * (`hasModelIndexes`), so its edit is refused before a slice is asked for; and the model defines
+   * each id it gives a paragraph and removes no definition.
    *
-   * A LIST THE BATCH MADE IS NAMED BY NO RUN OUTSIDE THE SLICE, so no other run's context
-   * key moves: that is why a run outside the slice keeps the parent's context key where
-   * a fetched tab's keying beside the stored copy's asks each run again. It holds for every
-   * version that takes an edit, and nothing is read to check it: the model names a list
-   * `MODEL_LIST_ID` and a number, the lowest the tab does not define; a tab stored as
-   * fetched that names such an id with no definition is not followed (`hasModelIndexes`),
-   * so its edit is refused before a slice is asked for; and the model defines each id it
-   * gives a paragraph and removes no definition, so the version an edit gives names none
-   * without one either. (A tab stored from hand as the model's own, `putTab` of a tab
-   * `isModelIndexed`, is taken at that word, as its indexes are.)
-   *
-   * The version is `exact`, its `bodyEndIndex` the parent's moved by `made.moved`, and it
-   * carries the identity and the write markers of `slice.version`. A version found stored and
-   * keyed under the store's digest is answered with nothing rendered. One transaction: a
-   * throw leaves no row of it.
-   * @throws `DocRowTooLargeError` for an element, a context or a run's Markdown too large for
-   * a row; `DocRunRenderError` where the renderer throws on a run; an `Error` where `slice`
-   * is not a slice of its version as it is stored (its places, its origin or its length do
-   * not agree with the list), or the version would list no run: faults of the caller; and
-   * as `tab` does where the version cannot be read back.
+   * The version is `exact`, and carries the identity and the write markers of `slice.version`. One
+   * transaction: a throw leaves no row of it.
+   * @throws `DocRowTooLargeError` for an element, a context or a run's Markdown too large for a
+   * row; `DocRunRenderError` where the renderer throws on a run; an `Error` where `slice` is not a
+   * slice of its version as it is stored, or the version would list no run: faults of the caller;
+   * and as `tab` does where the version cannot be read back.
    */
   putSlice(slice: DocSlice, made: SliceResult): DocVersion {
     let lost = false;
@@ -3476,7 +3107,7 @@ export class DocStore {
   #putSliced(slice: DocSlice, made: SliceResult): DocVersion | undefined {
     let { version: parent, piece, carries } = slice;
     let { doc } = parent;
-    // 1. THE SLICE IS OF THIS VERSION, asked before a row is written: its places are the
+    // 1. The slice is of this version, asked before a row is written: its places are the
     // list's, its origin is where the runs before it end, and the runs it took the place of
     // are as long as the piece was when it was decoded.
     let row = this.#rows<VersionRow>(VERSION, doc, parent.id)[0];
@@ -3495,7 +3126,7 @@ export class DocStore {
         "A slice does not fit the version it names: its places, its origin or its length " +
         "are not what the version's list of runs gives.");
     }
-    // 2. THE CUT: the piece's elements, in hand, between the two boundaries the slice had.
+    // 2. The cut: the piece's elements, in hand, between the two boundaries the slice had.
     let cut: RunInHand[] = [];
     if (piece.content.length > 0) {
       for (let run of cutRuns(piece.content, this.#sizes, piece.footnotesBefore)) {
@@ -3505,7 +3136,7 @@ export class DocStore {
         cut.push({ id, size: run.size, elements: run.elements, holds: run.holds });
       }
     }
-    // 3. THE CONTEXT: the parent's row, or the parent's with the lists the batch made.
+    // 3. The context: the parent's row, or the parent's with the lists the batch made.
     let contextKey = row.context;
     if (made.lists.length > 0) {
       let stored = this.#content(RUN_FOUND, RUN_JSON, row.context, doc);
@@ -3520,7 +3151,7 @@ export class DocStore {
       this.#putContent(doc, listsNamed(piece.tabId), own.key, own.json);
       contextKey = own.key;
     }
-    // 4. THE NAME, as the names pass: the parent's before the slice, the cut's, the parent's
+    // 4. The name, as the names pass: the parent's before the slice, the cut's, the parent's
     // after it.
     let meta: VersionMeta = {
       tabId: piece.tabId, bodyEndIndex: parent.bodyEndIndex + made.moved, exact: true,
@@ -3539,7 +3170,7 @@ export class DocStore {
       throw new Error("An edit would leave its tab a version that lists no run.");
     }
     let id = name.end();
-    // 5. THE LIST AND THE RECORD, where the version is not keyed under the store's digest.
+    // 5. The list and the record, where the version is not keyed under the store's digest.
     let child = handle(doc, id, meta, parent);
     let stored = this.#rows<{ derived: string }>(VERSION_DERIVED, doc, id)[0];
     if (stored && derivedUnder(stored.derived, this.#made)?.keyed) return child;
@@ -3548,7 +3179,7 @@ export class DocStore {
     list.copy(parent.id, 0, slice.from);
     let state: Keying = { doc, carry: carries.ours, first: piece.origin, mover: carries };
     for (let run of cut) list.add(this.#keyInHand(piece, run, state));
-    // THE WALK AFTER: the parent's later runs by place, a page at a time, while the carry is
+    // The walk after: the parent's later runs by place, a page at a time, while the carry is
     // not the parent's at the same place (the other side of `carries`, which stood after
     // the slice's last stored run and moves with the walk).
     let contexts = this.#contexts(doc, contextKey, parent.id);
@@ -3652,19 +3283,13 @@ export class DocStore {
     return fetchedDoc(document, fetchedAt, this.#sizes);
   }
 
-  // Stores each tab of `document` as a version of `doc` and answers the record that names the
-  // copy (not stored: `keep` stores it, a `trial` does not). THE ONE STORING PASS over a
-  // fetched document: `document.tabs` is read once, and for each tab each run, as it is cut or
-  // read back, is counted in hand, named and checked against a row (`readTab`), its content
-  // written, its key worked out beside the base version the stored copy lists for the same
-  // tab (`#keying`: its rendering written where none is stored) and the run let go, before the
-  // next element is read. Of the runs before it, a tab's names and list entries alone are in
-  // hand, until the tab's end, when the version's id is known and its list is written or
-  // dropped (`#putVersion`). Of the copy it replaces or stands beside this reads its record, a
-  // version's record and its list a tab, small rows all, and no content. THE COPY'S BYTES
-  // (`DocCopyHead.bytes`) are counted here, of each tab's context and of each run as it
-  // passes, whether or not its row is already stored: a tab fetched unchanged counts as the
-  // tab first stored, with no content read.
+  // Stores each tab of `document` as a version of `doc` and answers the record that names the copy
+  // (not stored: `keep` stores it, a `trial` does not). `document.tabs` is read once, and each run
+  // is counted, named, checked against a row (`readTab`), written, keyed beside the base version
+  // the stored copy lists for the same tab (`#keying`) and let go before the next element is read.
+  // A tab's names and list entries are in hand until its end, when the version's id is known and
+  // its list is written or dropped (`#putVersion`). A tab fetched unchanged counts the same `bytes`
+  // as when it was first stored.
   #put(doc: string, document: FetchedDoc): DocCopyHead {
     let stored = this.head(doc);
     let inHand: InHand = { bytes: 0 };
@@ -3710,59 +3335,30 @@ export class DocStore {
   }
 
   /**
-   * Stores `document` as document `doc`'s copy, replacing the one stored: each tab as its
-   * base version, the copy's record, checked at `document.fetchedAt` and not stale, and then
-   * `sweep(doc, pending)`, in ONE transaction.
+   * Stores `document` as document `doc`'s copy, replacing the one stored: each tab as its base
+   * version, the copy's record, checked at `document.fetchedAt` and not stale, and then `sweep(doc,
+   * pending)`, in one transaction, so a throw leaves the copy that was stored as it was.
    *
-   * THE DOCUMENT IS READ AS IT IS STORED. A run's rows are written when the run is cut: its
-   * content, and its rendering where none is stored; the elements of a document of
-   * `fetchedDoc` have left the parsed answer by then, and a held document (`heldDoc`) is
-   * decoded a run at a time from its bytes. One run is in hand at a time. Everything is
-   * inside the transaction, so a throw of the walk, of the cut, of a row too large or of the
-   * renderer undoes every row, and the copy that was stored is as it was.
+   * The document is read as it is stored: a run's rows are written when the run is cut, so one run
+   * is in hand at a time. Beside it, until the tab's end, are the runs' names and list entries
+   * (about 200 to 300 bytes a run as measured) and, from the first run that differs, the stored
+   * base's list from that place on (about 300 to 650 bytes a run as measured, more for runs that
+   * name many lists).
    *
-   * A run, a context and a version already stored are not written again. A tab is keyed, as
-   * its runs pass, beside the base version the stored copy lists for the same tab, whose
-   * list is read a page of `RUN_LIST_BATCH` runs at a time, each run once (two rows a run:
-   * the list's and the row of the rendering it names):
-   * - A TAB FETCHED UNCHANGED renders nothing, keys nothing and writes nothing (one that
-   *   came under another title, place or marker writes the copy's record alone): each run
-   *   keeps the base's keys at its place, with one page of the base's list in hand.
-   * - A TAB FETCHED CHANGED WRITES THE RUNS NEAR THE CHANGE, THEIR RENDERINGS, THE TAB'S LIST
-   *   AND ITS RECORD, and renders only the runs with no rendering stored: from the first run
-   *   that differs the tab is keyed by the walk beside the base (`#keyBeside`), against the
-   *   base's list from that place on.
-   * - A tab the stored copy does not hold has each of its runs rendered, alone, and stored;
-   *   where its version is stored all the same (and keyed), the renderings are found and no
-   *   row is written.
-   * NO CONTENT OF THE COPY IT REPLACES IS READ (of it, the record, a version's record and
-   * its list a tab), so a copy whose base has lost a run, a rendering or its context is
-   * replaced all the same.
-   *
-   * WHAT IS IN HAND FOR EVERY RUN OF A TAB, beside the one run, until the tab's end:
-   * - the runs' names and their list entries (a version's id is made of every run's name,
-   *   so its list is written, or dropped for a version found keyed, when the last run is
-   *   cut). As measured, bytes a run: about 200 for a tab of 1x1 tables each followed by an
-   *   empty paragraph, 250 where each cell is an item of one list, 300 where each is an item
-   *   of a list of its own (the carry keys are longer);
-   * - from the first run that differs, the base's list from that place on (from the tab's
-   *   first run where one of its lists is defined otherwise): of each run its carry key and
-   *   a place, and each distinct summary once. As measured, bytes a run of the base: about
-   *   300 for the tab of 1x1 tables and for the one whose cells are items of one list, and
-   *   650 where each cell is an item of a list of its own, so that every summary differs.
-   *   They are figures for those shapes, not a bound: a summary grows with the lists a run
-   *   names and their levels.
-   * Whether the model can follow a tab is asked of every element as it passes.
-   * @param document A document read as it is stored (`fetched`), which is read once and
-   * emptied, or a held one (`heldDoc`), whose runs are decoded here.
-   * @param approved For a copy a scope check guards: the Drive folder the session stood on
-   * whose approved read keeps the copy (left out where it stands on none) and the clock of
-   * that approval, which the record keeps rounded down to `DOC_COPY_APPROVAL_GRAIN_MS`. Left
-   * out for a bound Doc.
+   * Rows already stored are not written again. A tab fetched unchanged renders, keys and writes
+   * nothing (under another title, place or marker, the copy's record alone); one fetched changed
+   * writes the runs near the change, their renderings, the tab's list and its record. No content of
+   * the copy it replaces is read, so a copy whose base has lost a run, a rendering or its context
+   * is replaced all the same.
+   * @param document A document read as it is stored (`fetched`), which is read once and emptied, or
+   * a held one (`heldDoc`), whose runs are decoded here.
+   * @param approved For a copy a scope check guards: the Drive folder the session stood on whose
+   * approved read keeps the copy (left out where it stands on none) and the clock of that approval,
+   * which the record keeps rounded down to `DOC_COPY_APPROVAL_GRAIN_MS`. Left out for a bound Doc.
    * @throws `DocRowTooLargeError` for an element or a tab's lists too large for a row, checked
-   * before the run is rendered; `DocRunRenderError` where the renderer throws on a run; and
-   * what reading `document` throws (`fetchedDoc`: a `TypeError` for a tab or an element the
-   * copy cannot keep, an `Error` for malformed named ranges). Nothing is stored then.
+   * before the run is rendered; `DocRunRenderError` where the renderer throws on a run; and what
+   * reading `document` throws (`fetchedDoc`: a `TypeError` for a tab or an element the copy cannot
+   * keep, an `Error` for malformed named ranges). Nothing is stored then.
    */
   keep(
     doc: string, document: FetchedDoc, pending: DocPending,
@@ -3793,27 +3389,19 @@ export class DocStore {
   }
 
   /**
-   * Runs `use` over `document` as document `doc`'s copy WITHOUT KEEPING IT, for a document just
-   * fetched that the caller may not keep yet. In ONE transaction: each tab is stored as a version
-   * of `doc` beside the stored copy's, as `keep` stores it (a tab the stored copy holds unchanged
-   * IS that version, and nothing is written for it); `use` is given the record of the copy,
-   * which is not stored (`head(doc)` still answers the copy stored before, or none); and then
-   * `sweep(doc, pending())` removes every version neither the STORED copy nor a pending edit
-   * reaches. So when the call returns or throws, storage holds of `doc` what it held before
-   * and, of what `use` made, only this: in a tab the stored copy holds unchanged, the results
-   * of the edits `pending()` names, the versions they give and the renderings of both; and
-   * what `pending().roots` names with what the edits queued there made, which is made of
-   * those edits' own text and of nothing fetched. The result of an edit `pending()` does not
-   * name goes, in every tab: an edit `use` prepared is queued after the read is authorized, so
-   * what a trial made of it is made once more by the read that follows. A document with no
-   * stored copy and no root leaves no row. A Durable Object that stops in the middle has
-   * committed nothing. The transaction is not rolled back for a throw of `use`: what `use`
-   * wrote to the KV before it threw (a pending record marked) is committed with the sweep,
-   * and the throw is rethrown after. `pending` is read after `use`, which may have marked
-   * records. A promise `use` returns is refused as `transaction` refuses one: the trial checks
-   * what `use` returned inside the transaction's callback, whose own value is not that promise.
-   * A held document (`heldDoc`) can be tried more than once: each trial decodes its runs and
-   * renders what the stored copy does not hold rendered.
+   * Runs `use` over `document` as document `doc`'s copy without keeping it, for a document just
+   * fetched that the caller may not keep yet. In one transaction: each tab is stored as `keep`
+   * stores it, `use` is given the record of the copy, which is not stored, and `sweep(doc,
+   * pending())` then removes every version neither the stored copy nor a pending edit reaches. What
+   * is left of it is only what the edits `pending()` names made in a tab the stored copy holds
+   * unchanged, or under `pending().roots`: nothing fetched stays. An edit `use` prepared is queued
+   * after the read is authorized, so what a trial made of it is made once more by the read that
+   * follows.
+   *
+   * The transaction is not rolled back for a throw of `use`: what `use` wrote to the KV before it
+   * threw (a pending record marked) is committed with the sweep, and the throw is rethrown after.
+   * `pending` is read after `use`, which may have marked records. A promise `use` returns is
+   * refused as `transaction` refuses one. A held document (`heldDoc`) can be tried more than once.
    * @throws Before `use` is called, what `keep` throws for `document`; nothing of it is stored
    * then.
    */
@@ -3874,11 +3462,10 @@ export class DocStore {
 
   /**
    * Changes when `doc`'s copy was last confirmed (`checkedAt`: a clock, or `null` for "due a
-   * check"), marks it `stale`, or records that a scope check just `approved` a read of it:
-   * the folder that read stood on (left out for none) and the clock, kept rounded down to
-   * `DOC_COPY_APPROVAL_GRAIN_MS`. Does nothing where no copy is stored, and writes no row
-   * where the record already says so: reads of one copy approved under one folder within one
-   * grain write its record once.
+   * check"), marks it `stale`, or records that a scope check just `approved` a read of it: the
+   * folder that read stood on (left out for none) and the clock, kept rounded down to
+   * `DOC_COPY_APPROVAL_GRAIN_MS` so that reads within one grain write the record once. Does nothing
+   * where no copy is stored or the record already says so.
    */
   touch(
     doc: string,
@@ -3923,13 +3510,8 @@ export class DocStore {
   }
 
   /**
-   * Removes `doc`'s copy and everything stored for it, in one transaction, BY THE DOCUMENT'S
-   * KEY: its versions' results and run lists (searched by each version's key), its versions,
-   * its renderings, its runs and contexts, and its record. No list and no content reaches the
-   * isolate, and no statement names another document: what it costs is a row written for
-   * each row the document held. Where the storage holds other documents it is billed up to
-   * six rows read more, the same for a thousand of them as for two hundred. Nothing of the
-   * document is left, under any digest.
+   * Removes `doc`'s copy and everything stored for it, under any digest, in one transaction, by the
+   * document's key. No list and no content reaches the isolate.
    */
   drop(doc: string): void {
     this.transaction(() => {
@@ -3952,41 +3534,21 @@ export class DocStore {
   }
 
   /**
-   * Removes what nothing reaches of `doc`. LIVE are the base versions of its stored copy, the
+   * Removes what nothing reaches of `doc`. Live are the base versions of its stored copy, the
    * versions `pending.roots` names, and every version a chain of results of the edits
-   * `pending.edits` names, STORED UNDER THE STORE'S DIGEST, leads to from one of those.
-   * Everything else of `doc` goes: each other version with its run list and its results, each
-   * result of a live version whose edit is not pending or that was made under another digest,
-   * and each run, context and rendering of the document that no version left lists. Where
-   * the copy's record says the document was last swept under another digest, the document's
-   * renderings made under another digest go too, and the record then says the store's.
+   * `pending.edits` names, stored under the store's digest, leads to from one of those. Everything
+   * else of `doc` goes: each other version with its run list and its results, each result of a live
+   * version whose edit is not pending or that was made under another digest, and each run, context
+   * and rendering no version left lists. Where the copy's record says the document was last swept
+   * under another digest, the renderings made under another digest go too.
    *
-   * EVERY STATEMENT OF IT NAMES `doc` OR A VERSION OF `doc`, NONE WRITES A ROW OF ANOTHER
-   * DOCUMENT, AND IT BRINGS NO LIST TO THE ISOLATE. Content is a document's own (`doc_run` and
-   * `doc_md` are keyed by document), so what a dead version alone listed is found among this
-   * document's lists. The live versions are found first, from small rows taken whole (the walk
-   * keeps a set, so two edits that undo each other end it). Then, while the dead versions' lists
-   * still say what they named, one `DELETE` removes the renderings and one the runs that a dead
-   * version lists and no live version does: each compares the lists inside storage, as the set
-   * of what the dead name and the set of what the live name (one entry a distinct name, in
-   * storage's own memory), so what is in hand is the two lists of version ids, however many runs
-   * the tab has. A third removes the contexts only dead versions name. Then the dead versions'
-   * results, lists and records go, by key. Where no version of the document is live (a trial of
-   * a document with no stored copy and no root), everything the document holds is removed by its
-   * range of each key, and no list is read.
-   * WHAT IT COSTS IS COUNTED IN THE DOCUMENT'S OWN RUNS: two rows read for each run of each dead
-   * and each live version's list (the lists are read once for the renderings and once for the
-   * runs), a content row searched for each distinct name of the dead lists, and a row written
-   * for each row removed. What the storage holds of other documents adds no row written and, as
-   * storage bills it, up to six rows read, the same for a thousand documents as for two hundred.
-   * Storage bills the steps of its sets too: on a tab of 19,601 runs the sweep after a rejection
-   * is billed 8.5 rows read a run. A list is a row a run, and a tab is about one run for each
-   * 32 KiB of consecutive paragraphs and, beside those, one for every table and one for every
-   * stretch of paragraphs between two tables: some hundreds for a long tab of prose, thousands
-   * for a tab of many tables. Order: renderings, runs, contexts, results, run lists, versions.
-   * Call it in the transaction that removes a pending record (an approval's handoff, a
-   * rejection), so nothing that removal orphans outlives it; an orphan a failed request left is
-   * found the same way, since nothing but storage names a version.
+   * The live versions are found first, from small rows (the walk keeps a set, so two edits that
+   * undo each other end it). Then, while the dead versions' lists still say what they named, the
+   * renderings, runs and contexts only they list are removed inside storage, and last the dead
+   * versions' results, lists and records. No list reaches the isolate.
+   *
+   * Call it in the transaction that removes a pending record (an approval's handoff, a rejection),
+   * so nothing that removal orphans outlives it.
    */
   sweep(doc: string, pending: DocPending): void {
     // The order: content goes first, while the dead versions' run lists still say which

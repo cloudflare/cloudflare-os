@@ -157,8 +157,8 @@ function differences(a: readonly string[], b: readonly string[]): [number, numbe
  * Edits far apart are changes apart: a run both versions hold is passed by its name, and only
  * the runs of a stretch that differs are decoded, both versions', to be compared element by
  * element without their indexes. So an element whose rendering alone moved (an item of a list
- * renumbered) is no change, and a footnote's number counts from its run's first. For ONE
- * SYNCHRONOUS STRETCH, as the versions are.
+ * renumbered) is no change, and a footnote's number counts from its run's first. For one
+ * synchronous stretch, as the versions are.
  */
 export function changedElements(
   store: DocStore, saved: DocVersion | undefined, pending: DocVersion,
