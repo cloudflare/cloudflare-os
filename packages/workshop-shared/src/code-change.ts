@@ -384,15 +384,44 @@ export function composeCodeChange(a: CodeChange, b: CodeChange): CodeChange {
 export function composeEpochChanges(
     batches: Iterable<{change?: CodeChange, pins?: readonly {gadgetId: number}[]}>,
     seed?: CodeChange): CodeChange | undefined {
-  let composed = seed ?? {};
+  // A file whose text was set is held as a Text while edits follow, and written out once at the
+  // end: applied to the string, each edit would rebuild the whole file.
+  let gadgets = new Map<number, Map<string, FileChange | Text>>();
+  if (seed !== undefined) {
+    for (let [gadgetId, entries] of gadgetEntries(seed)) {
+      gadgets.set(gadgetId, new Map(entries));
+    }
+  }
   for (let {change, pins} of batches) {
     if (pins !== undefined && pins.length > 0) {
-      let rerooted = new Set(pins.map(pin => pin.gadgetId));
-      composed = Object.fromEntries(
-          gadgetEntries(composed).filter(([gadgetId]) => !rerooted.has(gadgetId)));
+      for (let pin of pins) gadgets.delete(pin.gadgetId);
     }
-    if (change !== undefined) composed = composeCodeChange(composed, change);
+    if (change !== undefined) {
+      for (let [gadgetId, entries] of gadgetEntries(change)) {
+        let files = gadgets.get(gadgetId);
+        if (files === undefined) {
+          files = new Map();
+          gadgets.set(gadgetId, files);
+        }
+        for (let [path, fileChange] of entries) {
+          let held = files.get(path);
+          if (!("edit" in fileChange) || held === undefined) {
+            files.set(path, fileChange);
+          } else if (held instanceof Text) {
+            files.set(path, toChangeSet(fileChange.edit).apply(held));
+          } else if ("set" in held) {
+            files.set(path, toChangeSet(fileChange.edit).apply(Text.of(held.set.split("\n"))));
+          } else {
+            files.set(path, composeFileChange(gadgetId, path, held, fileChange));
+          }
+        }
+      }
+    }
   }
+  let composed = makeCodeChange(new Map(Array.from(
+      gadgets, ([gadgetId, files]): [number, Map<string, FileChange>] =>
+          [gadgetId, new Map(Array.from(files, ([path, held]): [string, FileChange] =>
+              [path, held instanceof Text ? { set: held.toString() } : held]))])));
   return Object.keys(composed).length > 0 ? composed : undefined;
 }
 
