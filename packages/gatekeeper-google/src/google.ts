@@ -1596,49 +1596,12 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
 // ---------------------------------------------------------------------------
 // Verifier
 //
-// Google spans several strategies (see each gatekeeper's observer methods):
-//   - Gmail Mailbox — strategy A (private-only), kernel-checked: every read reports its owner's
-//     account as a `gmail/user/<sub>` subresource, which checkSubresourceAccess grants only to that
-//     same Google account. addObserver still always throws, for reads made before they reported it.
-//   - Google Group — strategy B (ACL check, single unit), kernel-checked: every read reports the
-//     group as `gmail/group/<groupId>`, which checkSubresourceAccess grants only to an account that
-//     is a direct member of it, as Cloud Identity answers that account's own token (see
-//     hasGoogleGroupMembership).
-//   - Google Doc, Sheets and Slides — strategy B (ACL check, single unit), kernel-checked: every
-//     read reports the bound file as `docs/document/<documentId>`,
-//     `sheets/spreadsheet/<spreadsheetId>` or `slides/presentation/<presentationId>`, which
-//     checkSubresourceAccess checks by opening it in that API, as hasDocAccess,
-//     hasSpreadsheetAccess and hasPresentationAccess do without reusing answers for addObserver,
-//     which still checks the bound file for reads made before they reported it.
-//   - Google Drive — strategy C by file, kernel-checked: reads report each file whose metadata they
-//     return as `drive/file/<fileId>`, each file whose PDF text or bytes they return as
-//     `drive/content/<fileId>`, each folder they list as `drive/folder/<folderId>`, and each native
-//     file whose content they read as Docs, Sheets or Slides names it. checkSubresourceAccess
-//     checks a file, its content or a folder as verifyDriveObservations does (a Drive grant, then
-//     the file visible, downloadable or the folder listable), which addObserver still uses, asking
-//     Drive every time, for the bound folder or file and the units recorded before reads reported
-//     them.
-//   - Google Calendar — strategy B reporting subresources: every read reports the calendar at the
-//     detail it showed (`calendar` with details a reader may not see, `events` with what every
-//     reader sees, plus each event whose details those are) or the free/busy it returned, checked
-//     by checkSubresourceAccess for a writer's or a reader's role, the connected account's for
-//     whether each such event now hides details from readers, or Google answering free/busy.
-//     addObserver() still asks hasCalendarReaderAccess for the bound calendar, or
-//     hasCalendarWriterAccess on a binding made before reads reported subresources, neither
-//     reusing answers. hasCalendarFreeBusyAccess covers the calendars availability queries
-//     recorded before they reported them. The observer's UserAccount answers all of them but the
-//     events.
-//   - BigQuery — strategy C by dataset, kernel-checked: reads report each dataset whose data they
-//     reveal as a `bigquery/project/<projectId>/dataset/<datasetId>` subresource, checked by
-//     checkSubresourceAccess like Calendar's. hasDatasetAccess answers, without reusing answers,
-//     whether the observer's own token has IAM access to a dataset (see hasBigQueryDatasetAccess),
-//     for the datasets addObserver still guards from before reads reported them.
-//   - Google Chat — strategies A/B, kernel-checked: reads report each conversation they read as a
-//     `chat/space/<spaceId>` subresource, its member list as `chat/spaceMembers/<spaceId>`, and on
-//     an account binding the account as `chat/user/<sub>`, which checkSubresourceAccess checks as
-//     hasChatSpaceAccess does, or grants only to that same Google account. addObserver still
-//     refuses an account binding and checks a conversation or thread binding's conversation through
-//     hasChatSpaceAccess, for reads made before they reported subresources.
+// Every read reports what it showed as subresources, which checkSubresourceAccess answers for the
+// observer's own Google account, and reuses its answers. The has*Access methods and
+// verifyDriveObservations are for addObserver(), which still guards what a binding read before its
+// reads reported it. They ask Google every time, except hasCalendarFreeBusyAccess: it goes through
+// checkSubresourceAccess, so access it allowed can hold for 15 minutes after it is lost.
+//
 // The overseer only ever hands this verifier back to a Google gatekeeper, which may therefore trust
 // the boolean results. Creation uses it too: getUserObjectId names the account a user approved a
 // pending creation into, and applyCreation() creates the file through that account.
@@ -1771,16 +1734,6 @@ async function hasNativeFileAccess(
     throw error;
   }
 }
-
-/**
- * The non-standard methods the Google gatekeepers call on their own verifier (see addObserver). Not
- * part of the generic GatekeeperUserVerifier contract.
- *
- * Declared in its own module so that a gatekeeper living outside this file (Chat) can name it
- * without importing the module that implements it; re-exported here because this is where callers
- * have always found it.
- */
-export type { GoogleVerifierApi } from "./google-verifier-types";
 
 @validateRpc()
 export class GoogleVerifier extends WorkerEntrypoint<Env, GoogleVerifierProps>

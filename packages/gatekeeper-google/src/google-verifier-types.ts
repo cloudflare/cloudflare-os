@@ -8,7 +8,7 @@
 //
 // It lives in its own module so that a gatekeeper implemented outside google.ts (Chat, Gmail,
 // Sheets, Slides) can use the interface, and the verifyObserverAccess() built on it, without
-// importing the module that implements it, which also re-exports the interface.
+// importing the module that implements it.
 
 import type { GatekeeperUserVerifier } from "@gadgets/workshop-shared/gatekeeper";
 import { observerAccessVerifier } from "@gadgets/gatekeeper-kit/observers";
