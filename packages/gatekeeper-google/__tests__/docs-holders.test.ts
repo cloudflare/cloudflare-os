@@ -126,7 +126,7 @@ describe("what is kept between two requests, by the source's own text", () => {
   });
 
   it("a Drive session and its folder core keep their dependencies and nothing they read", () => {
-    expect(fieldsOf("google.ts", "GoogleDriveSessionImpl")).toEqual(Object.keys({
+    expect(fieldsOf("drive.ts", "GoogleDriveSessionImpl")).toEqual(Object.keys({
       "#core": "the session's core (below)",
       "#deps": "the connection's dependencies (below)",
       "#driveApi": "an API client",
@@ -135,7 +135,7 @@ describe("what is kept between two requests, by the source's own text", () => {
       "#approvalQueue": "a stub",
       "#writes": "functions of the connection",
     }));
-    expect(membersOf("google.ts", "DriveSessionDeps")).toEqual(Object.keys({
+    expect(membersOf("drive.ts", "DriveSessionDeps")).toEqual(Object.keys({
       "driveApi": "an API client", "docsApi": "an API client", "sheetsApi": "an API client",
       "slidesApi": "an API client",
       "convertPdf": "a function",
@@ -182,17 +182,19 @@ describe("what is kept between two requests, by the source's own text", () => {
       }
       return undefined;
     };
-    let connection = source.statements.find((statement): statement is ts.ClassDeclaration =>
+    let connection = parsed("drive.ts").statements.find((statement): statement is ts.ClassDeclaration =>
       ts.isClassDeclaration(statement) && statement.name?.text === "GoogleDriveGatekeeperImpl");
     expect(connection).toBeDefined();
     expect(connection!.members.map(member => member.name?.getText())).not.toContain("alarm");
-    // The file's alarms are the account object's: no other class sets one.
+    // The entry module's alarms are the account object's: no other class sets one.
     let setters = nodesOf(source).filter((node): node is ts.Identifier =>
       ts.isIdentifier(node) && node.text === "setAlarm");
     expect(setters.length).toBeGreaterThan(0);
     expect([...new Set(setters.map(classOf))]).toEqual(["UserAccount"]);
-    // Nor do the modules a connection's Docs are stored and edited through.
-    for (let file of ["docs-copy.ts", "docs-store.ts", "drive-editors.ts", "docs.ts", "drive-session.ts"]) {
+    // Nor do the connection's own module and those its Docs are stored and edited through.
+    for (let file of [
+      "drive.ts", "docs-copy.ts", "docs-store.ts", "drive-editors.ts", "docs.ts", "drive-session.ts",
+    ]) {
       expect(readFileSync(path.join(SRC, file), "utf8"), file).not.toMatch(/\bsetAlarm\b/);
     }
   });
