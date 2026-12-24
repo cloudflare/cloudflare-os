@@ -4943,8 +4943,7 @@ function parseBigQueryDatasetSubresource(id: string): BigQueryDatasetRef {
   return { projectId: fragments[0].id, datasetId: fragments[1].id };
 }
 
-export type BigQueryGatekeeperImplProps = {
-  userObjectId: string;
+type BigQueryScope = {
   /** When set, narrows the session's authority. Project is required for any narrower scope. */
   scopedProjectId?: string;
   scopedDatasetId?: string;
@@ -4957,6 +4956,8 @@ export type BigQueryGatekeeperImplProps = {
    */
   queryProjectId?: string;
 };
+
+export type BigQueryGatekeeperImplProps = BigQueryScope & { userObjectId: string };
 
 @validateRpc()
 export class BigQueryGatekeeperImpl
@@ -4995,15 +4996,8 @@ export class BigQueryGatekeeperImpl
   }
 
   async startSession(approvalQueue: RpcStub<ApprovalQueue>): Promise<BigQuerySession> {
-    let api = new BigQueryApi(this.#getToken);
     return new BigQuerySessionImpl(
-      api,
-      approvalQueue.dup(),
-      this.ctx.props.scopedProjectId,
-      this.ctx.props.scopedDatasetId,
-      this.ctx.props.scopedTableId,
-      this.ctx.props.queryProjectId,
-    );
+      new BigQueryApi(this.#getToken), approvalQueue.dup(), this.ctx.props);
   }
 
   /** Read-only — no side-effecting actions. */
@@ -5053,54 +5047,44 @@ export class BigQueryGatekeeperImpl
   }
 }
 
+/**
+ * The project, dataset or table a call is about: the one the connection is scoped to, which the
+ * call may only repeat, or else the one it names.
+ */
+function inScope(
+    scoped: string | undefined, named: string | undefined, doing: string, required: string): string {
+  if (scoped && named && named !== scoped) {
+    throw new Error(`Cannot ${doing} "${named}" — this connection is scoped to "${scoped}".`);
+  }
+  let id = scoped ?? named;
+  if (!id) throw new Error(`${required} when the session is unscoped.`);
+  return id;
+}
+
 @validateRpc()
 class BigQuerySessionImpl extends RpcTarget implements BigQuerySession {
   #api: BigQueryApi;
   #approvalQueue: RpcStub<ApprovalQueue>;
-  #scopedProjectId?: string;
-  #scopedDatasetId?: string;
-  #scopedTableId?: string;
-  #queryProjectId?: string;
+  #scope: BigQueryScope;
 
-  constructor(
-    api: BigQueryApi,
-    approvalQueue: RpcStub<ApprovalQueue>,
-    scopedProjectId: string | undefined,
-    scopedDatasetId: string | undefined,
-    scopedTableId: string | undefined,
-    queryProjectId?: string,
-  ) {
+  constructor(api: BigQueryApi, approvalQueue: RpcStub<ApprovalQueue>, scope: BigQueryScope) {
     super();
     this.#api = api;
     this.#approvalQueue = approvalQueue;
-    this.#scopedProjectId = scopedProjectId;
-    this.#scopedDatasetId = scopedDatasetId;
-    this.#scopedTableId = scopedTableId;
-    this.#queryProjectId = queryProjectId;
+    this.#scope = scope;
   }
 
   // Authorize an observation, reporting as subresources the datasets whose data it reveals, which
   // the Workshop checks collaborators against. Use for every read; pass an empty `datasets` for
   // reads that reveal none (e.g. echoing the scoped project id).
   async #authorizeDatasets(
-    datasets: { projectId: string; datasetId: string }[],
-    description: ObservationDescription,
+    datasets: BigQueryDatasetRef[], description: { title: string; description: string },
   ): Promise<void> {
     await this.#approvalQueue.authorizeObservation({
       ...description,
+      containsRestrictedData: true,
       subresources: [...new Set(datasets.map(bigQueryDatasetSubresource))],
     });
-  }
-
-  // The unique datasets referenced by a dry-run's `referencedTables` (format "project.dataset.table",
-  // matching #checkScopedTables's parsing).
-  static #datasetsFromReferencedTables(referenced: string[]): { projectId: string; datasetId: string }[] {
-    let out: { projectId: string; datasetId: string }[] = [];
-    for (let ref of referenced) {
-      let parts = ref.split(".");
-      if (parts.length === 3) out.push({ projectId: parts[0], datasetId: parts[1] });
-    }
-    return out;
   }
 
   // --- helpers -----------------------------------------------------------
@@ -5110,8 +5094,8 @@ class BigQuerySessionImpl extends RpcTarget implements BigQuerySession {
   // requires `bigquery.jobs.create` here, which a dataset shared from another project does not
   // grant, so a connection to such a dataset names a project of the account's own.
   #billingProject(): string {
-    if (this.#queryProjectId) return this.#queryProjectId;
-    if (this.#scopedProjectId) return this.#scopedProjectId;
+    if (this.#scope.queryProjectId) return this.#scope.queryProjectId;
+    if (this.#scope.scopedProjectId) return this.#scope.scopedProjectId;
     throw new Error(
       "This session is not scoped to a project. Connect to a specific BigQuery project " +
       "(e.g. https://bigquery.googleapis.com/my-project) to run queries.");
@@ -5119,8 +5103,8 @@ class BigQuerySessionImpl extends RpcTarget implements BigQuerySession {
 
   // The default dataset lives in the data's project, whichever project the job runs in, so an
   // unqualified table name resolves where the connection points.
-  #jobDefaultDataset(datasetId: string | undefined): { projectId: string; datasetId: string } | undefined {
-    return datasetId ? { projectId: this.#scopedProjectId!, datasetId } : undefined;
+  #jobDefaultDataset(datasetId: string | undefined): BigQueryDatasetRef | undefined {
+    return datasetId ? { projectId: this.#scope.scopedProjectId!, datasetId } : undefined;
   }
 
   // BigQuery's answer when the account cannot create jobs in the billing project, said in terms of
@@ -5142,13 +5126,13 @@ class BigQuerySessionImpl extends RpcTarget implements BigQuerySession {
   }
 
   #effectiveDataset(opts: { defaultDataset?: string } | undefined): string | undefined {
-    if (this.#scopedDatasetId) {
-      if (opts?.defaultDataset && opts.defaultDataset !== this.#scopedDatasetId) {
+    if (this.#scope.scopedDatasetId) {
+      if (opts?.defaultDataset && opts.defaultDataset !== this.#scope.scopedDatasetId) {
         throw new Error(
           `Cannot override defaultDataset to "${opts.defaultDataset}" — this connection is ` +
-          `scoped to "${this.#scopedDatasetId}".`);
+          `scoped to "${this.#scope.scopedDatasetId}".`);
       }
-      return this.#scopedDatasetId;
+      return this.#scope.scopedDatasetId;
     }
     return opts?.defaultDataset;
   }
@@ -5157,13 +5141,13 @@ class BigQuerySessionImpl extends RpcTarget implements BigQuerySession {
   // and observing which error class fires (out-of-scope vs. not-found vs. DML-rejected).
   // The data is protected; the namespace is partly leaky.
   #checkScopedTables(referenced: string[]): void {
-    if (!this.#scopedProjectId) throw new Error("BigQuery queries require a project-scoped binding.");
+    if (!this.#scope.scopedProjectId) throw new Error("BigQuery queries require a project-scoped binding.");
     // Empty referencedTables is fine for project-only scope (e.g. `SELECT 1`,
     // `SELECT CURRENT_TIMESTAMP()`) — there are no tables to scope-check. Only require
     // at least one referenced table when the binding narrows to a specific dataset or
     // table, since otherwise there's nothing to verify the scope against.
     if (referenced.length === 0) {
-      if (this.#scopedDatasetId || this.#scopedTableId) {
+      if (this.#scope.scopedDatasetId || this.#scope.scopedTableId) {
         throw new Error(
           "BigQuery dry run did not report any referenced tables; refusing to execute because " +
           "resource scope cannot be verified.");
@@ -5176,20 +5160,20 @@ class BigQuerySessionImpl extends RpcTarget implements BigQuerySession {
         throw new Error(`Could not parse referenced table "${ref}".`);
       }
       let [proj, ds, tbl] = parts;
-      if (proj !== this.#scopedProjectId) {
+      if (proj !== this.#scope.scopedProjectId) {
         throw new Error(
           `Query references project "${proj}" but this connection is scoped to ` +
-          `"${this.#scopedProjectId}".`);
+          `"${this.#scope.scopedProjectId}".`);
       }
-      if (this.#scopedDatasetId && ds !== this.#scopedDatasetId) {
+      if (this.#scope.scopedDatasetId && ds !== this.#scope.scopedDatasetId) {
         throw new Error(
           `Query references dataset "${proj}.${ds}" but this connection is scoped to ` +
-          `"${this.#scopedProjectId}.${this.#scopedDatasetId}".`);
+          `"${this.#scope.scopedProjectId}.${this.#scope.scopedDatasetId}".`);
       }
-      if (this.#scopedTableId && tbl !== this.#scopedTableId) {
+      if (this.#scope.scopedTableId && tbl !== this.#scope.scopedTableId) {
         throw new Error(
           `Query references table "${ref}" but this connection is scoped to ` +
-          `"${this.#scopedProjectId}.${this.#scopedDatasetId}.${this.#scopedTableId}".`);
+          `"${this.#scope.scopedProjectId}.${this.#scope.scopedDatasetId}.${this.#scope.scopedTableId}".`);
       }
     }
   }
@@ -5229,6 +5213,27 @@ class BigQuerySessionImpl extends RpcTarget implements BigQuerySession {
     }
   }
 
+  /**
+   * Dry-runs a query, refusing it unless it only reads and only within scope. A dry run is free,
+   * and its `referencedTables`, parsed by Google's own SQL engine, are the only reliable way to
+   * check the scope of arbitrary SQL. `datasets` holds those tables' datasets.
+   */
+  async #estimate(
+    billingProject: string, sql: string, defaultDataset: string | undefined,
+    params: BigQueryQueryOptions["params"],
+  ) {
+    let estimate = await this.#asJob(billingProject, () => this.#api.dryRun(billingProject, sql, {
+      defaultDataset: this.#jobDefaultDataset(defaultDataset), params,
+    }));
+    this.#assertReadOnlyEstimate(estimate);
+    this.#checkScopedTables(estimate.referencedTables);
+    let datasets = estimate.referencedTables.map(table => {
+      let [projectId, datasetId] = table.split(".");
+      return { projectId, datasetId };
+    });
+    return { estimate, datasets };
+  }
+
   // --- API ---------------------------------------------------------------
 
   async query(sql: string, opts?: BigQueryQueryOptions): Promise<BigQueryQueryResult> {
@@ -5236,15 +5241,7 @@ class BigQuerySessionImpl extends RpcTarget implements BigQuerySession {
     let defaultDataset = this.#effectiveDataset(opts);
     let maxBytes = opts?.maximumBytesBilled ?? DEFAULT_MAX_BYTES_BILLED;
 
-    // Always dry-run first to enforce scope and get a cost estimate. Dry-runs are free
-    // (BigQuery doesn't bill for them), and the response includes `referencedTables`
-    // parsed by Google's own SQL engine — the only reliable way to check scope on
-    // arbitrary SQL.
-    let estimate = await this.#asJob(billingProject, () => this.#api.dryRun(billingProject, sql, {
-      defaultDataset: this.#jobDefaultDataset(defaultDataset), params: opts?.params,
-    }));
-    this.#assertReadOnlyEstimate(estimate);
-    this.#checkScopedTables(estimate.referencedTables);
+    let { estimate, datasets } = await this.#estimate(billingProject, sql, defaultDataset, opts?.params);
     if (estimate.bytesProcessed > maxBytes) {
       throw new Error(
         `Query would process ${(estimate.bytesProcessed / 1e9).toFixed(2)} GB, exceeding the ` +
@@ -5253,8 +5250,7 @@ class BigQuerySessionImpl extends RpcTarget implements BigQuerySession {
     }
 
     let preview = sql.replace(/\s+/g, " ").trim().slice(0, 200);
-    await this.#authorizeDatasets(
-      BigQuerySessionImpl.#datasetsFromReferencedTables(estimate.referencedTables), {
+    await this.#authorizeDatasets(datasets, {
       title: `BigQuery query: ${preview}`,
       description:
         `SQL preview: \`${preview}\`${sql.length > preview.length ? "..." : ""}\n` +
@@ -5263,7 +5259,6 @@ class BigQuerySessionImpl extends RpcTarget implements BigQuerySession {
         `Referenced tables: ${estimate.referencedTables.join(", ")}\n` +
         `Estimated bytes processed: ${estimate.bytesProcessed.toLocaleString()}\n` +
         `Maximum bytes billed: ${maxBytes.toLocaleString()}.`,
-      containsRestrictedData: true,
     });
 
     return this.#asJob(billingProject, () => this.#api.query(billingProject, sql, {
@@ -5280,53 +5275,37 @@ class BigQuerySessionImpl extends RpcTarget implements BigQuerySession {
     let billingProject = this.#billingProject();
     let defaultDataset = this.#effectiveDataset(opts);
 
-    let estimate = await this.#asJob(billingProject, () => this.#api.dryRun(billingProject, sql, {
-      defaultDataset: this.#jobDefaultDataset(defaultDataset), params: opts?.params,
-    }));
-    this.#assertReadOnlyEstimate(estimate);
-    this.#checkScopedTables(estimate.referencedTables);
+    let { estimate, datasets } = await this.#estimate(billingProject, sql, defaultDataset, opts?.params);
 
     let preview = sql.replace(/\s+/g, " ").trim().slice(0, 100);
-    await this.#authorizeDatasets(
-      BigQuerySessionImpl.#datasetsFromReferencedTables(estimate.referencedTables), {
+    await this.#authorizeDatasets(datasets, {
       title: `BigQuery dry run: ${preview}`,
       description:
         `Estimated bytes processed: ${estimate.bytesProcessed.toLocaleString()}\n` +
         `Referenced tables: ${estimate.referencedTables.join(", ") || "(none)"}`,
-      containsRestrictedData: true,
     });
 
     return estimate;
   }
 
   async getProject(): Promise<BigQueryProject> {
-    let result: BigQueryProject = { projectId: this.#scopedProjectId! };
+    let result: BigQueryProject = { projectId: this.#scope.scopedProjectId! };
     // Echoes the project id the Gadget was bound to — reveals no dataset data, so no attribution.
     await this.#authorizeDatasets([], {
       title: "Get BigQuery project",
-      description: `Returned the scoped project: \`${this.#scopedProjectId}\`.`,
-      containsRestrictedData: true,
+      description: `Returned the scoped project: \`${this.#scope.scopedProjectId}\`.`,
     });
     return result;
   }
 
   async listDatasets(projectId?: string): Promise<BigQueryDataset[]> {
-    if (this.#scopedProjectId && projectId && projectId !== this.#scopedProjectId) {
-      throw new Error(
-        `Cannot list datasets in "${projectId}" — this connection is scoped to ` +
-        `"${this.#scopedProjectId}".`);
-    }
-    let p = this.#scopedProjectId ?? projectId;
-    if (!p) {
-      throw new Error("listDatasets requires a projectId when the session is unscoped.");
-    }
+    let p = inScope(this.#scope.scopedProjectId, projectId, "list datasets in", "listDatasets requires a projectId");
 
-    if (this.#scopedDatasetId) {
-      let dataset = await this.#api.getDataset(p, this.#scopedDatasetId);
-      await this.#authorizeDatasets([{ projectId: p, datasetId: this.#scopedDatasetId }], {
+    if (this.#scope.scopedDatasetId) {
+      let dataset = await this.#api.getDataset(p, this.#scope.scopedDatasetId);
+      await this.#authorizeDatasets([{ projectId: p, datasetId: this.#scope.scopedDatasetId }], {
         title: `List datasets in ${p}`,
-        description: `Returned scoped dataset \`${p}.${this.#scopedDatasetId}\` (1 dataset).`,
-        containsRestrictedData: true,
+        description: `Returned scoped dataset \`${p}.${this.#scope.scopedDatasetId}\` (1 dataset).`,
       });
       return [dataset];
     }
@@ -5336,33 +5315,19 @@ class BigQuerySessionImpl extends RpcTarget implements BigQuerySession {
     await this.#authorizeDatasets(result.map(ds => ({ projectId: p, datasetId: ds.datasetId })), {
       title: `List datasets in ${p}`,
       description: `Listed ${result.length} dataset(s) in \`${p}\`.`,
-      containsRestrictedData: true,
     });
     return result;
   }
 
   async listTables(datasetId?: string, projectId?: string): Promise<BigQueryTable[]> {
-    if (this.#scopedProjectId && projectId && projectId !== this.#scopedProjectId) {
-      throw new Error(
-        `Cannot list tables in project "${projectId}" — this connection is scoped to ` +
-        `"${this.#scopedProjectId}".`);
-    }
-    if (this.#scopedDatasetId && datasetId && datasetId !== this.#scopedDatasetId) {
-      throw new Error(
-        `Cannot list tables in dataset "${datasetId}" — this connection is scoped to ` +
-        `"${this.#scopedDatasetId}".`);
-    }
-    let p = this.#scopedProjectId ?? projectId;
-    let d = this.#scopedDatasetId ?? datasetId;
-    if (!p) throw new Error("listTables requires a projectId when the session is unscoped.");
-    if (!d) throw new Error("listTables requires a datasetId when the session is unscoped.");
+    let p = inScope(this.#scope.scopedProjectId, projectId, "list tables in project", "listTables requires a projectId");
+    let d = inScope(this.#scope.scopedDatasetId, datasetId, "list tables in dataset", "listTables requires a datasetId");
 
-    if (this.#scopedTableId) {
-      let { table } = await this.#api.getTable(p, d, this.#scopedTableId);
+    if (this.#scope.scopedTableId) {
+      let { table } = await this.#api.getTable(p, d, this.#scope.scopedTableId);
       await this.#authorizeDatasets([{ projectId: p, datasetId: d }], {
         title: `List tables in ${p}.${d}`,
-        description: `Returned scoped table \`${p}.${d}.${this.#scopedTableId}\` (1 table).`,
-        containsRestrictedData: true,
+        description: `Returned scoped table \`${p}.${d}.${this.#scope.scopedTableId}\` (1 table).`,
       });
       return [table];
     }
@@ -5371,7 +5336,6 @@ class BigQuerySessionImpl extends RpcTarget implements BigQuerySession {
     await this.#authorizeDatasets([{ projectId: p, datasetId: d }], {
       title: `List tables in ${p}.${d}`,
       description: `Listed ${result.length} table(s) in \`${p}.${d}\`.`,
-      containsRestrictedData: true,
     });
     return result;
   }
@@ -5381,34 +5345,15 @@ class BigQuerySessionImpl extends RpcTarget implements BigQuerySession {
     datasetId?: string,
     projectId?: string,
   ): Promise<{ table: BigQueryTable; schema: BigQueryField[] }> {
-    if (this.#scopedProjectId && projectId && projectId !== this.#scopedProjectId) {
-      throw new Error(
-        `Cannot describe table in project "${projectId}" — this connection is scoped to ` +
-        `"${this.#scopedProjectId}".`);
-    }
-    if (this.#scopedDatasetId && datasetId && datasetId !== this.#scopedDatasetId) {
-      throw new Error(
-        `Cannot describe table in dataset "${datasetId}" — this connection is scoped to ` +
-        `"${this.#scopedDatasetId}".`);
-    }
-    if (this.#scopedTableId && tableId && tableId !== this.#scopedTableId) {
-      throw new Error(
-        `Cannot describe table "${tableId}" — this connection is scoped to ` +
-        `"${this.#scopedTableId}".`);
-    }
-    let p = this.#scopedProjectId ?? projectId;
-    let d = this.#scopedDatasetId ?? datasetId;
-    let t = this.#scopedTableId ?? tableId;
-    if (!p) throw new Error("describeTable requires a projectId when the session is unscoped.");
-    if (!d) throw new Error("describeTable requires a datasetId when the session is unscoped.");
-    if (!t) throw new Error("describeTable requires a tableId when the session is unscoped.");
+    let p = inScope(this.#scope.scopedProjectId, projectId, "describe table in project", "describeTable requires a projectId");
+    let d = inScope(this.#scope.scopedDatasetId, datasetId, "describe table in dataset", "describeTable requires a datasetId");
+    let t = inScope(this.#scope.scopedTableId, tableId, "describe table", "describeTable requires a tableId");
 
     let result = await this.#api.getTable(p, d, t);
     await this.#authorizeDatasets([{ projectId: p, datasetId: d }], {
       title: `Describe ${p}.${d}.${t}`,
       description:
         `Described table \`${p}.${d}.${t}\` (${result.schema.length} columns).`,
-      containsRestrictedData: true,
     });
     return result;
   }
