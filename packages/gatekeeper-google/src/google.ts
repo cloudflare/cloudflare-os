@@ -4713,7 +4713,7 @@ const UNCREATED_FOLDER =
  */
 @validateRpc()
 class UncreatedDriveFolderSessionImpl extends RpcTarget
-    implements GoogleDriveSession, GoogleDriveFolderSession {
+    implements GoogleDriveFolderReadSession {
   #title: string;
   #queue: RpcStub<ApprovalQueue>;
 
@@ -4777,67 +4777,7 @@ class UncreatedDriveFolderSessionImpl extends RpcTarget
     throw new Error(UNCREATED_FOLDER);
   }
 
-  // A folder not created yet holds no file to read or write comments on, share or move. Its agent
-  // types are the read-only ones, so the writes are here only for the session's declared shape.
   async listComments(_fileId: string): Promise<Cursor<DriveComment>> {
-    throw new Error(UNCREATED_FOLDER);
-  }
-
-  async comment(_fileId: string, _text: string, _options?: DriveCommentOptions): Promise<DriveComment> {
-    throw new Error(UNCREATED_FOLDER);
-  }
-
-  async suggestEdit(
-    _fileId: string, _oldText: string, _newText: string, _options?: DriveSuggestEditOptions,
-  ): Promise<DocSuggestion> {
-    throw new Error(UNCREATED_FOLDER);
-  }
-
-  async reply(_fileId: string, _commentId: string, _text: string): Promise<DriveCommentReply> {
-    throw new Error(UNCREATED_FOLDER);
-  }
-
-  async resolve(_fileId: string, _commentId: string, _text?: string): Promise<DriveCommentReply> {
-    throw new Error(UNCREATED_FOLDER);
-  }
-
-  async listAccess(_fileId: string): Promise<DriveAccess[]> {
-    throw new Error(UNCREATED_FOLDER);
-  }
-
-  async share(
-    _fileId: string, _grantee: DriveGrantee, _role: DriveShareRole, _options?: DriveShareOptions,
-  ): Promise<DriveAccess> {
-    throw new Error(UNCREATED_FOLDER);
-  }
-
-  async updateAccess(
-    _fileId: string, _access: string | DriveGrantee, _role: DriveShareRole,
-  ): Promise<DriveAccess> {
-    throw new Error(UNCREATED_FOLDER);
-  }
-
-  async unshare(_fileId: string, _access: string | DriveGrantee): Promise<void> {
-    throw new Error(UNCREATED_FOLDER);
-  }
-
-  async move(_fileId: string, _folderId: string): Promise<void> {
-    throw new Error(UNCREATED_FOLDER);
-  }
-
-  async rename(_fileId: string, _name: string): Promise<void> {
-    throw new Error(UNCREATED_FOLDER);
-  }
-
-  async copyFile(_fileId: string, _options?: DriveCopyOptions): Promise<DriveEntry> {
-    throw new Error(UNCREATED_FOLDER);
-  }
-
-  async uploadFile(
-    _name: string, content: string | Uint8Array | ReadableStream<Uint8Array>,
-    _options?: DriveUploadOptions,
-  ): Promise<DriveEntry> {
-    if (content instanceof ReadableStream) void content.cancel().catch(() => {});
     throw new Error(UNCREATED_FOLDER);
   }
 
