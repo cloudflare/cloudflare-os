@@ -8,17 +8,12 @@ import {
   DRIVE_WRITES_GRANT, GOOGLE_DRIVE_RESOURCE, type DriveAccessLevel,
 } from "../../src/resources";
 import { DRIVE_DOCS_KINDS, DRIVE_SHEETS_KINDS, DRIVE_SLIDES_KINDS } from "../drive-edit-kinds";
+import { DOC_MIME, FOLDER_MIME, SHEET_MIME, SHORTCUT_MIME, SLIDES_MIME } from "../drive-files";
 import { presentation, shape, slide, text } from "../slides-fixture";
 import { SlidesProvider } from "../slides-provider";
 
 // Sharing changes and moves through the Drive gatekeeper itself: queued by a session, then applied,
 // rejected or reverted by the gatekeeper, against a Drive that answers as Google was seen to.
-
-const DOC_MIME = "application/vnd.google-apps.document";
-const SHEET_MIME = "application/vnd.google-apps.spreadsheet";
-const FOLDER_MIME = "application/vnd.google-apps.folder";
-const SHORTCUT_MIME = "application/vnd.google-apps.shortcut";
-const SLIDES_MIME = "application/vnd.google-apps.presentation";
 
 const ROOT = "folder-root";
 const MY_ROOT = "my-root";

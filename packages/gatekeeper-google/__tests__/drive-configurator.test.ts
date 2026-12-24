@@ -11,7 +11,7 @@ import {
   GOOGLE_DOC_RESOURCE, GOOGLE_DRIVE_FILE_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE, GOOGLE_DRIVE_RESOURCE,
   GOOGLE_SHEETS_RESOURCE, GOOGLE_SLIDES_RESOURCE,
 } from "../src/resources";
-import { nodes, text } from "./configurator-tree";
+import { answered, nodes, text, type DriveSpec, type Values } from "./configurator-tree";
 
 vi.mock("@gadgets/configurator-ui", () => ({
   h: (component: unknown, props: unknown, ...children: unknown[]) => ({
@@ -31,25 +31,6 @@ const GRANT_NOTICE = { tone: undefined, text: expect.stringContaining('"View and
 
 /** The grant a read and write connection needs, as the frame's gatekeeper names it. */
 const WRITES = "https://drive.google.com/drive/writes";
-
-type Values = Record<string, unknown>;
-type Spec = {
-  initial: Values;
-  isReady(context: { values: Values; acceptedResourceUrlPatterns?: string[] }): boolean;
-  resourceUrl(context: { values: Values; acceptedResourceUrlPatterns?: string[] }): string;
-  initialValuesFromResourceUrl(context: {
-    resourceUrl: string; resourceUrlPattern: string; ui: unknown; acceptedResourceUrlPatterns?: string[];
-  }): Promise<Values>;
-  render(context: unknown): unknown;
-};
-
-/**
- * Lets everything that waits on a promise already settled run. It uses no timer, so it does the
- * same under fake ones.
- */
-const answered = async () => {
-  for (let turn = 0; turn < 10; turn++) await Promise.resolve();
-};
 
 /**
  * A fresh module, since it keeps the pending grant and what it knows of the account and of the
@@ -74,7 +55,7 @@ async function open(
   { offers = true, openOn }: { offers?: boolean | Promise<boolean> | Error; openOn?: string } = {},
 ) {
   vi.resetModules();
-  const spec = (await import("../src/configurator/drive-configurator-ui")).default as unknown as Spec;
+  const spec = (await import("../src/configurator/drive-configurator-ui")).default as unknown as DriveSpec;
   const ui = {
     listDriveNodes: vi.fn(async (): Promise<DriveNodePage> => ({ nodes: [] })),
     getDriveNode: vi.fn(),

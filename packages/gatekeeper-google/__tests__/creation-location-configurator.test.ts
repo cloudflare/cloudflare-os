@@ -5,7 +5,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   CREATED_FILES_GRANT, GOOGLE_DRIVE_FOLDER_RESOURCE, GOOGLE_SHEETS_RESOURCE, parseResourceUrl,
 } from "../src/resources";
-import { nodes, text } from "./configurator-tree";
+import { nodes, text, type Values } from "./configurator-tree";
 
 vi.mock("@gadgets/configurator-ui", () => ({
   h: (component: unknown, props: unknown, ...children: unknown[]) => ({
@@ -17,7 +17,6 @@ vi.mock("@gadgets/configurator-ui", () => ({
   Section: "Section",
 }));
 
-type Values = Record<string, unknown>;
 type Spec = {
   initial: Values;
   initialValuesFromResourceUrl(context: { resourceUrl: string; ui: unknown }): Promise<Values>;

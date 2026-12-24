@@ -25,10 +25,9 @@ import type {
 } from "../../src/sheets-types";
 import { meterFetches, printedAsGoogle, serveFakes, type ProviderFake } from "../slides-provider";
 import {
-  gridRangeOf, protectedRange, rect as rectOf, sheet as sheetMeta, spreadsheetMetadata, WHITESPACE_DRIFT, type FixtureGridRange,
+  deletedBy, gridRangeOf, protectedRange, rect as rectOf, sheet as sheetMeta, spreadsheetMetadata, WHITESPACE_DRIFT,
+  type BatchRequest, type FixtureGridRange,
 } from "../sheets-fixture";
-
-type BatchRequest = Record<string, any>;
 
 class Invalid extends Error {}
 
@@ -1296,12 +1295,6 @@ function budget(sheets: ProviderSheet[] = [sheetMeta(0, "Sales"), sheetMeta(7, "
 /** The marker a batch creates. */
 function markerOf(batch: BatchRequest[]): number {
   return batch[0].createDeveloperMetadata.developerMetadata.metadataId;
-}
-
-/** The markers a batch deletes, in order. */
-function deletedBy(batch: BatchRequest[]): number[] {
-  return batch.flatMap(request =>
-    request.deleteDeveloperMetadata ? [request.deleteDeveloperMetadata.dataFilter.developerMetadataLookup.metadataId] : []);
 }
 
 /** The `updateCells` requests of a batch, without its marker requests. */

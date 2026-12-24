@@ -15,7 +15,7 @@ import {
 import type { SheetChange } from "../src/sheets-types";
 import { ChangeConflict } from "../src/queued-changes";
 import { seeded } from "./doc-fixture";
-import { NEW_SHEET_SIZE, TYPED_INPUT, WHITESPACE_DRIFT, grid, rect, replayChanges, sheet } from "./sheets-fixture";
+import { NEW_SHEET_SIZE, TYPED_INPUT, WHITESPACE_DRIFT, grid, rect, replayChanges, replayed, sheet } from "./sheets-fixture";
 
 // Every export calls through to its own code; the spies only count how many lines are listed.
 vi.mock("../src/sheets-structure", { spy: true });
@@ -99,12 +99,6 @@ function queued(id: number, changes: PlannedChange[]): QueuedChange {
       payload: { changes, sheets: {}, marker: { id: id + 100, token: `token-${id}` }, guard: { sha256: "", after: [] } },
     },
   };
-}
-
-function replayed(base: Grid, pending: QueuedChange[]): Grid {
-  let result = replayChanges(base, pending);
-  if (result.kind !== "complete") throw new Error(result.reason);
-  return result.value;
 }
 
 describe("Sheets change requests", () => {

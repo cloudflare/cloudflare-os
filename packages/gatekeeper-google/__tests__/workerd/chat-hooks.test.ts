@@ -3,29 +3,18 @@
 // is the fetch mock below, reached by signed Pub/Sub pushes through the worker's own fetch handler.
 
 import {SELF, runDurableObjectAlarm, runInDurableObject} from "cloudflare:test";
-import {SignJWT, exportJWK, generateKeyPair} from "jose";
-import {afterEach, beforeAll, beforeEach, expect, it, vi} from "vitest";
+import {afterEach, beforeEach, expect, it, vi} from "vitest";
 import type {GoogleChatGatekeeperImplProps} from "../../src/chat";
 import type {ChatMessageRaw} from "../../src/chat-api";
 import type {ChatSubscribeOptions} from "../../src/chat-types";
 import {connectAccount, json, testEnv} from "./connected-account";
+import {PUSH_URL, pushKeys, pushSigned} from "./signed-push";
 
 // Each test watches a fresh space, so that no other test's hooks share its space driver.
 let SPACE: string;
 let THREAD: string;
-const PUSH_ACCOUNT = "push@test.iam.gserviceaccount.com";
-const PUSH_URL = "http://localhost:8787/gatekeeper/google/pubsub";
 const CREATED = "google.workspace.chat.message.v1.created";
 const BATCH_CREATED = "google.workspace.chat.message.v1.batchCreated";
-
-let signingKey: CryptoKey;
-let jwks: unknown;
-
-beforeAll(async () => {
-  const keys = await generateKeyPair("RS256");
-  signingKey = keys.privateKey;
-  jwks = {keys: [{...await exportJWK(keys.publicKey), kid: "test", alg: "RS256", use: "sig"}]};
-});
 
 beforeEach(() => {
   SPACE = `spaces/${crypto.randomUUID().replaceAll("-", "")}`;
@@ -70,7 +59,7 @@ function mockGoogle() {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     const method = (init.method ?? "GET").toUpperCase();
     const subject = new Headers(init.headers).get("Authorization")?.replace("Bearer token-", "");
-    if (url.href === "https://www.googleapis.com/oauth2/v3/certs") return json(jwks);
+    if (url.href === "https://www.googleapis.com/oauth2/v3/certs") return json(pushKeys);
     if (url.href === "https://oauth2.googleapis.com/revoke" && method === "POST") return new Response(null);
     if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") return json({sub: subject});
     if (url.href === "https://workspaceevents.googleapis.com/v1/subscriptions" && method === "POST") {
@@ -163,28 +152,17 @@ async function connect(subject: string, binding: {threadId?: string} = {}, optio
   return {hooks, facet, props};
 }
 
-async function push(subscriber: string, messages: ChatMessageRaw[], {
-  audience = PUSH_URL, email = PUSH_ACCOUNT,
-}: {audience?: string; email?: string} = {}): Promise<number> {
-  const token = await new SignJWT({email, email_verified: true})
-    .setProtectedHeader({alg: "RS256", kid: "test"})
-    .setIssuer("https://accounts.google.com").setAudience(audience)
-    .setIssuedAt().setExpirationTime("5m")
-    .sign(signingKey);
+async function push(
+    subscriber: string, messages: ChatMessageRaw[], signed?: {audience?: string; email?: string}): Promise<number> {
   const event = messages.length === 1 ? {message: messages[0]} : {messages: messages.map(message => ({message}))};
-  const response = await SELF.fetch(PUSH_URL, {
-    method: "POST",
-    headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
-    body: JSON.stringify({message: {
-      attributes: {
-        "ce-type": messages.length === 1 ? CREATED : BATCH_CREATED,
-        "ce-source": `//workspaceevents.googleapis.com/subscriptions/${subscriber}`,
-        "ce-subject": `//chat.googleapis.com/${SPACE}`,
-      },
-      data: btoa(JSON.stringify(event)),
-    }}),
-  });
-  return response.status;
+  return await pushSigned({
+    attributes: {
+      "ce-type": messages.length === 1 ? CREATED : BATCH_CREATED,
+      "ce-source": `//workspaceevents.googleapis.com/subscriptions/${subscriber}`,
+      "ce-subject": `//chat.googleapis.com/${SPACE}`,
+    },
+    data: btoa(JSON.stringify(event)),
+  }, signed);
 }
 
 const driver = () => testEnv.ChatHookDriver.get(testEnv.ChatHookDriver.idFromName(SPACE));

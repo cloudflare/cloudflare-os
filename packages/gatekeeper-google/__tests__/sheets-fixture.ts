@@ -48,6 +48,22 @@ export function replayChanges(base: Grid, changes: readonly QueuedChange[]): Sim
   });
 }
 
+/** The grid `pending` leaves once all of it is replayed over `base`. */
+export function replayed(base: Grid, pending: QueuedChange[]): Grid {
+  let result = replayChanges(base, pending);
+  if (result.kind !== "complete") throw new Error(result.reason);
+  return result.value;
+}
+
+/** One request of a Sheets batch, by its method. */
+export type BatchRequest = Record<string, any>;
+
+/** The markers a batch deletes, in order. */
+export function deletedBy(batch: BatchRequest[]): number[] {
+  return batch.flatMap(request =>
+    request.deleteDeveloperMetadata ? [request.deleteDeveloperMetadata.dataFilter.developerMetadataLookup.metadataId] : []);
+}
+
 /** A zero-based rectangle from its first row and column and its size. */
 export function rect(startRow: number, startColumn: number, rows = 1, columns = 1): Rect {
   return { startRow, endRow: startRow + rows, startColumn, endColumn: startColumn + columns };

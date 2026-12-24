@@ -2,31 +2,20 @@
 // Overseer restores it binds the hook, TestHooks enables it and answers each firing, and Gmail is
 // the fetch mock below, reached by signed Pub/Sub pushes through the worker's own fetch handler.
 
-import {SELF, runDurableObjectAlarm, runInDurableObject} from "cloudflare:test";
-import {SignJWT, exportJWK, generateKeyPair} from "jose";
-import {afterEach, beforeAll, beforeEach, expect, it, vi} from "vitest";
+import {runDurableObjectAlarm, runInDurableObject} from "cloudflare:test";
+import {afterEach, beforeEach, expect, it, vi} from "vitest";
 import type {GmailGatekeeperImplProps} from "../../src/gmail";
 import {connectAccount, json, testEnv} from "./connected-account";
+import {pushKeys, pushSigned} from "./signed-push";
 import type {TestHooks} from "./worker";
 
 // Each test watches a fresh mailbox, so that no other test's hooks share its driver.
 let MAILBOX: string;
-const PUSH_ACCOUNT = "push@test.iam.gserviceaccount.com";
 const OTHER_ACCOUNT = "other@example.com";
-const PUSH_URL = "http://localhost:8787/gatekeeper/google/pubsub";
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const CLIENTS_LABEL = {id: "Label_7", name: "Clients", type: "user"};
 const GROUP = "team@example.com";
-
-let signingKey: CryptoKey;
-let jwks: unknown;
-
-beforeAll(async () => {
-  const keys = await generateKeyPair("RS256");
-  signingKey = keys.privateKey;
-  jwks = {keys: [{...await exportJWK(keys.publicKey), kid: "test", alg: "RS256", use: "sig"}]};
-});
 
 beforeEach(() => {
   MAILBOX = `${crypto.randomUUID()}@example.com`;
@@ -105,7 +94,7 @@ function mockGmail(): MockGmail {
     const method = (init.method ?? "GET").toUpperCase();
     const token = new Headers(init.headers).get("Authorization") ?? "";
     const otherAccount = gmail.otherAccountTokens.has(token);
-    if (url.href === "https://www.googleapis.com/oauth2/v3/certs") return json(jwks);
+    if (url.href === "https://www.googleapis.com/oauth2/v3/certs") return json(pushKeys);
     if (url.href === "https://oauth2.googleapis.com/revoke" && method === "POST") return new Response(null);
     if (url.href === "https://www.googleapis.com/oauth2/v3/userinfo") {
       return json(otherAccount
@@ -231,21 +220,9 @@ async function enable(connection: {hooks: DurableObjectStub<TestHooks>}): Promis
   await settled();
 }
 
-async function push(gmail: MockGmail, {
+const push = (gmail: MockGmail, {
   data = btoa(JSON.stringify({emailAddress: MAILBOX, historyId: gmail.historyId})),
-}: {data?: string} = {}): Promise<number> {
-  const token = await new SignJWT({email: PUSH_ACCOUNT, email_verified: true})
-    .setProtectedHeader({alg: "RS256", kid: "test"})
-    .setIssuer("https://accounts.google.com").setAudience(PUSH_URL)
-    .setIssuedAt().setExpirationTime("5m")
-    .sign(signingKey);
-  const response = await SELF.fetch(PUSH_URL, {
-    method: "POST",
-    headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
-    body: JSON.stringify({message: {data}}),
-  });
-  return response.status;
-}
+}: {data?: string} = {}): Promise<number> => pushSigned({data});
 
 const driver = () => testEnv.GmailHookDriver.get(testEnv.GmailHookDriver.idFromName(MAILBOX));
 

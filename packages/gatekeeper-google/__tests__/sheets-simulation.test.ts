@@ -15,7 +15,7 @@ import { positionOf } from "../src/sheets-structure";
 import type { SheetFormatChange } from "../src/sheets-types";
 import { ChangeConflict, conflictReason } from "../src/queued-changes";
 import { seeded } from "./doc-fixture";
-import { ERROR_VALUE_READS, applyChange, grid, rect, replayChanges, sheet } from "./sheets-fixture";
+import { ERROR_VALUE_READS, applyChange, grid, rect, replayChanges, replayed, sheet } from "./sheets-fixture";
 
 // Every export calls through to its own code; the spies only count calls from other modules.
 vi.mock("../src/sheets-formula", { spy: true });
@@ -34,12 +34,6 @@ function queued(
       },
     },
   };
-}
-
-function replayed(base: Grid, pending: QueuedChange[]): Grid {
-  let result = replayChanges(base, pending);
-  if (result.kind !== "complete") throw new Error(result.reason);
-  return result.value;
 }
 
 const SALES = sheet(0, "Sales");

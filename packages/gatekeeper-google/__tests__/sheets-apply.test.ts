@@ -9,9 +9,7 @@ import type { EnteredValue } from "../src/sheets-model";
 import { guardDigest } from "../src/sheets-plan";
 import type { PlannedChange, SheetsAction } from "../src/sheets-simulation";
 import { FakeKv } from "./fake-kv";
-import { rect, sheet } from "./sheets-fixture";
-
-type BatchRequest = Record<string, any>;
+import { deletedBy, rect, sheet, type BatchRequest } from "./sheets-fixture";
 
 const T0 = Date.UTC(2026, 9, 10, 12);
 const B2 = rect(1, 1);
@@ -99,12 +97,6 @@ class FakeSheets {
     this.markers = markers;
     return true;
   }
-}
-
-/** The markers a batch deletes, in order. */
-function deletedBy(batch: BatchRequest[]): number[] {
-  return batch.flatMap(request =>
-    request.deleteDeveloperMetadata ? [request.deleteDeveloperMetadata.dataFilter.developerMetadataLookup.metadataId] : []);
 }
 
 /** The Sheets action set over a fake spreadsheet, a journal, a stored marker list and a clock. */

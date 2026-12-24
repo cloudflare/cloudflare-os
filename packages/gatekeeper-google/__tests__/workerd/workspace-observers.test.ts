@@ -14,16 +14,12 @@ import {
 import type {GoogleSheetsGatekeeperImplProps} from "../../src/sheets";
 import type {GoogleSlidesGatekeeperImplProps} from "../../src/slides";
 import {docsGetResponse} from "../docs-fields";
+import {DOC_MIME, FOLDER_MIME, SHEET_MIME, SLIDES_MIME} from "../drive-files";
 import {presentation, shape, slide, text} from "../slides-fixture";
 import {connectAccount, json, testEnv} from "./connected-account";
 import type {TestFacet, TestHooks, UserAccount} from "./worker";
 
 const OWNER_TOKEN = "owner-token";
-
-const DOC_MIME = "application/vnd.google-apps.document";
-const SHEET_MIME = "application/vnd.google-apps.spreadsheet";
-const SLIDES_MIME = "application/vnd.google-apps.presentation";
-const FOLDER_MIME = "application/vnd.google-apps.folder";
 
 const DOC = "doc-1";
 const SHEET = "sheet-1";
