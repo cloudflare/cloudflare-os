@@ -36,7 +36,7 @@ import {
 } from "./sheets-formula";
 import type { LineOp, MergeType, ResizeOp } from "./sheets-input";
 import {
-  a1Of, byPosition, cellName, enteredOf, findSheet, intersection, isFormula, rectName, shownValue, type EnteredValue,
+  a1Of, byPosition, cellCount, cellName, enteredOf, findSheet, intersection, isFormula, rectName, shownValue, type EnteredValue,
   type Rect,
 } from "./sheets-model";
 import { cellKey, lineKey, planInPlace, planSheet, working, type Working } from "./sheets-plan";
@@ -644,10 +644,7 @@ export function rewriteWork(
           if (isFormula(entry.input)) text += entry.input.length;
           continue;
         }
-        let baseRow = baseIndexOf(row);
-        let baseColumn = baseIndexOf(column);
-        if (sheet.source === undefined || baseRow === undefined || baseColumn === undefined) continue;
-        let value = entered(sheet.source, baseRow, baseColumn);
+        let value = heldAt(entered, sheet, row, column);
         if (holdsFormula(value)) text += value.formula.length;
       }
     }
@@ -728,8 +725,7 @@ export function rangesToFetch(grid: Grid, areas: readonly { sheetId: number; rec
 
 /** Refuse a read of more pieces, or more cells, than one read of the queued state may make. */
 function checkReadSize(pieces: readonly SheetArea[]): void {
-  let cells = pieces.reduce((total, { rect }) =>
-    total + (rect.endRow - rect.startRow) * (rect.endColumn - rect.startColumn), 0);
+  let cells = pieces.reduce((total, { rect }) => total + cellCount(rect), 0);
   if (pieces.length > MAX_READ_PIECES || cells > MAX_READ_CELLS) {
     throw new Error("These ranges cannot be read with the queued changes applied. Read fewer cells, " +
       "or approve or reject the queued changes first.");
@@ -783,6 +779,15 @@ const columnBandOf = (column: number): number => Math.floor(column / COLUMN_BAND
 
 /** Values of cells of the sheets Google holds, by sheet ID and zero-based row and column. */
 export type BaseCells<T> = (sheetId: number, row: number, column: number) => T | null;
+
+// What `base` holds for the cell at the lines `row` and `column` of `sheet`: nothing for one of an
+// inserted line or of an added sheet.
+function heldAt<T>(base: BaseCells<T>, sheet: SimSheet, row: string, column: string): T | null {
+  let baseRow = baseIndexOf(row);
+  let baseColumn = baseIndexOf(column);
+  return sheet.source === undefined || baseRow === undefined || baseColumn === undefined
+    ? null : base(sheet.source, baseRow, baseColumn);
+}
 
 /** Cells of the sheets Google holds as a read shows them. */
 export type BaseValues = BaseCells<SpreadsheetCellValue>;
@@ -902,14 +907,8 @@ function cellValue(
     let input = isFormula(entry.input) ? formulaAt(grid, sheet.id, entry.input, entry.at).text : entry.input;
     return shownValue(input, mode);
   }
-  let baseRow = baseIndexOf(row);
-  let baseColumn = baseIndexOf(column);
-  // A cell of an inserted line, or of an added sheet, is blank.
-  if (sheet.source === undefined || baseRow === undefined || baseColumn === undefined) {
-    return { value: null, pending: false };
-  }
-  let entered = base.entered(sheet.source, baseRow, baseColumn);
-  let shown = { value: base.shown(sheet.source, baseRow, baseColumn), pending: false };
+  let entered = heldAt(base.entered, sheet, row, column);
+  let shown = { value: heldAt(base.shown, sheet, row, column), pending: false };
   // A cell Google fills with nothing entered in it, as an array formula's result spills into it or
   // a pivot table fills it, holds what only Google can work out once structure is queued.
   if (entered === null && shown.value !== null && shown.value !== "" && grid.log.length > 0) {
@@ -1018,11 +1017,7 @@ export function simulatedFormats(
       pendingCells.push(cellName(rect.startRow + r, rect.startColumn + c));
       return null;
     }
-    let baseRow = baseIndexOf(row);
-    let baseColumn = baseIndexOf(column);
-    let held = sheet.source === undefined || baseRow === undefined || baseColumn === undefined
-      ? null : base(sheet.source, baseRow, baseColumn);
-    return mergeFormat(held, grid.formats.get(key));
+    return mergeFormat(heldAt(base, sheet, row, column), grid.formats.get(key));
   }));
   let merges = (sheet.merges ?? []).filter(merge => intersection(merge, rect)).toSorted(byPosition);
   let rowLines = linesAt(sheet.rows, rect.startRow, rect.startRow + area.rows);
@@ -1055,11 +1050,7 @@ export function enteredContent(
         return spend(budget, enteredOf(
           isFormula(entry.input) ? formulaAt(grid, sheet.id, entry.input, entry.at).text : entry.input));
       }
-      let baseRow = baseIndexOf(row);
-      let baseColumn = baseIndexOf(column);
-      // A cell of an inserted line, or of an added sheet, is blank.
-      if (sheet.source === undefined || baseRow === undefined || baseColumn === undefined) return null;
-      let value = entered(sheet.source, baseRow, baseColumn);
+      let value = heldAt(entered, sheet, row, column);
       if (!holdsFormula(value) || grid.log.length === 0) return spend(budget, value);
       return spend(budget, { formula: formulaAt(grid, sheet.id, value.formula, 0).text });
     }));
