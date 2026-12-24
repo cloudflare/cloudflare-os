@@ -464,7 +464,7 @@ export function segmented(label, options, pick) {
  * A switch for whether something is shown: `label` beside a track whose knob slides over when it
  * is on. `flip(on)` is called with what a click turns it to; setSwitch() says what it is.
  */
-export function switchControl(label, flip) {
+function switchControl(label, flip) {
   const button = make('button', 'switch');
   button.setAttribute('role', 'switch');
   button.append(make('span', '', label), make('i'));
@@ -473,7 +473,7 @@ export function switchControl(label, flip) {
 }
 
 /** Turns a switchControl() on or off. */
-export const setSwitch = (button, on) => button.setAttribute('aria-checked', String(on));
+const setSwitch = (button, on) => button.setAttribute('aria-checked', String(on));
 
 /** Presses the part of a segmented() control that `name` names. */
 export function press(group, name) {
@@ -504,7 +504,7 @@ const staleLabel = staleNote.appendChild(make('span'));
  * A navigator: `label` and an arrow each way, which call `step(-1)` and `step(1)` and are named
  * by `names`. What it steps through is for the group's own label to say, with how many there are.
  */
-export function stepper(label, names, step) {
+function stepper(label, names, step) {
   const group = make('div', 'nav');
   group.setAttribute('role', 'group');
   group.appendChild(make('span', '', label)).ariaHidden = 'true';
@@ -523,7 +523,7 @@ export const WEB = /^https?:\/\//i;
 export const linkOut = (link, href) => Object.assign(link, { href, target: '_blank', rel: 'noopener noreferrer' });
 
 /** Puts a control of a preview's own last among those that float over the page. */
-export const addControl = control => bar.appendChild(control);
+const addControl = control => bar.appendChild(control);
 
 // Whether the changes are marked, which every preview asks the same way, with the same switch in
 // the same place: on until the reader turns it off, and as they left it for every file and every
@@ -710,8 +710,8 @@ export function loadOnRefresh(load) {
 // ---------------------------------------------------------------------------------------------
 // Where the reader is
 
-// The longest anchor, label and context a host takes (MAX_FOCUS_ANCHOR_LENGTH and the like).
-const LONGEST_ANCHOR = 256;
+/** The longest anchor, label and context a host takes (MAX_FOCUS_ANCHOR_LENGTH and the like). */
+export const LONGEST_ANCHOR = 256;
 export const LONGEST_LABEL = 120;
 const LONGEST_CONTEXT = 2000;
 // What a context starts with where it takes in what a pending change wrote, which the file does
@@ -722,6 +722,20 @@ const SELECTION_SETTLE_MS = 200;
 
 // `text` in no more than `most` characters, one cut short saying so, and at no half of a character.
 const cut = (text, most) => text.length > most ? `${text.slice(0, most - 1).replace(/[\ud800-\udbff]$/, '')}…` : text;
+
+/** Whether the reader has scrolled to the foot of the page. */
+export function atFoot() {
+  const { scrollTop, clientHeight, scrollHeight } = document.scrollingElement;
+  return scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - 1;
+}
+
+/** Has text copied as its file has it, without the joiners its lines are set with. */
+export function copyWithoutJoiners() {
+  addEventListener('copy', event => {
+    event.clipboardData.setData('text/plain', String(getSelection()).replaceAll('\u2060', ''));
+    event.preventDefault();
+  });
+}
 
 /** `label` cut to what a host takes, or to `most` characters. */
 export const fitLabel = (label, most = LONGEST_LABEL) => cut(label, most);

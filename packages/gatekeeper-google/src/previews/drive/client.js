@@ -14,7 +14,7 @@
 import docs from './docs.js';
 import sheets from './sheets.js';
 import slides from './slides.js';
-import { fitLabel, seen, showError, status } from './ui/chrome.js';
+import { fitLabel, seen, showError, status, LONGEST_ANCHOR, LONGEST_LABEL } from './ui/chrome.js';
 
 const PREVIEWS = { docs, sheets, slides };
 // The method of a Drive session that opens a file of each kind.
@@ -24,9 +24,6 @@ const OPENERS = { docs: 'openGoogleDoc', sheets: 'openGoogleSheet', slides: 'ope
 const NAME = /^(docs|sheets|slides):((?:[\w-]+\/)*)([\w-]+)$/;
 // What a file of each kind is called when its name could not be read.
 const NOUNS = { docs: 'Document', sheets: 'Spreadsheet', slides: 'Presentation' };
-// The longest anchor and label a host takes (MAX_FOCUS_ANCHOR_LENGTH, MAX_FOCUS_LABEL_LENGTH).
-const LONGEST_ANCHOR = 256;
-const LONGEST_LABEL = 120;
 
 async function main(session, host) {
   // The file drawn, by the name it was opened by, from when its opening starts, that opening,

@@ -14,6 +14,7 @@
 // or a heading, and out to the web, in a new browser tab, from text Google Docs has saved.
 
 import {
+  atFoot, copyWithoutJoiners,
   dataUrl, fitLabel, flash, foldArrow, fontReader, ghostLines, leaveOutline, lift, lineIcon, linkOut,
   loadOnRefresh, make, miss, motion, outline, outlineList, page, partNavigator, picking, quote, reportSpot, markChanges,
   setOutline, showError, showPage, showStale, status, takesIn, touch, ITSELF, LONGEST_LABEL, WEB,
@@ -292,8 +293,7 @@ let pager;
  */
 function markPage() {
   const pages = sheets.firstElementChild?.matches('.endless') ? [] : [...sheets.children];
-  const { scrollTop, clientHeight, scrollHeight } = document.scrollingElement;
-  const at = scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - 1 ? pages.length - 1
+  const at = atFoot() ? pages.length - 1
     : pages.findLastIndex(sheet => sheet.getBoundingClientRect().top <= HEAD + 1);
   pager.show(pages, Math.max(0, at));
 }
@@ -801,8 +801,7 @@ function here(range) {
   if (!listed || listed.id.startsWith('pending-tab-')) return undefined;
   // At the foot of the tab every heading has been read, as markPage() has its last page: one
   // near the end scrolls no higher.
-  const { scrollTop, clientHeight, scrollHeight } = document.scrollingElement;
-  const ended = scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - 1;
+  const ended = atFoot();
   const parts = picker.parts();
   const [picked] = parts;
   const named = headings.filter(found => found.dataset.heading);
@@ -1065,11 +1064,7 @@ export default {
     }, { passive: true });
     picker = picking(pickable, () => saySpot());
     outline.addEventListener('outlinechange', markHeading);
-    // Text is copied as the document has it, without the joiners draw.js sets its lines with.
-    addEventListener('copy', event => {
-      event.clipboardData.setData('text/plain', String(getSelection()).replaceAll('\u2060', ''));
-      event.preventDefault();
-    });
+    copyWithoutJoiners();
     page.addEventListener('keydown', pressLink);
     page.addEventListener('click', followLink);
     loadOnRefresh(load);
