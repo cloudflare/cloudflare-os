@@ -5,7 +5,9 @@ import { rememberShown } from '@/aside/lastShown'
 import { ChatLibraryPicker } from '@/aside/ChatLibraryPicker'
 import { carryAside } from '@/aside/useAsideNavigation'
 import { ChatHeader } from '@/blocks/ChatHeader'
+import { StartLauncher, type LauncherApp, type LauncherWorkspace } from '@/blocks/StartLauncher'
 import { shortcutKey, type StartShortcutChoice, type StartShortcutsProps } from '@/blocks/StartShortcuts'
+import { useGadgetsIa } from '@/hooks/useGadgetsIa'
 import { greeting } from '@/chat/greeting'
 import { NEW_CHAT_TITLE, NewChatPane } from '@/chat/NewChatPane'
 import { promptFromSearch } from '@/chat/promptLink'
@@ -143,10 +145,13 @@ function Home() {
       title={NEW_CHAT_TITLE}
     />
   )
+  const { startLayout } = useGadgetsIa()
   // Starred workspaces and library items as shortcuts under the composer on the bare start page,
   // with remaining slots (up to AUTO_SHORTCUT_SLOTS) filled by backend visit frecency.
   // Left out once a workspace is chosen (`/?workspace=`), which is starting a chat there.
   let shortcuts: StartShortcutsProps | undefined
+  let launcherApps: LauncherApp[] = []
+  let launcherWorkspaces: LauncherWorkspace[] = []
   if (startsIn === undefined) {
     const workspaceById = new Map(startable.map((workspace) => [workspace.id, workspace]))
     const outputByKey = new Map(outputs.map((output) => [outputKey(output), output]))
@@ -292,7 +297,52 @@ function Home() {
         if (output) sidebarOf(output).onPinnedChange(pinned)
       },
     }
+
+    if (startLayout !== 'default') {
+      launcherApps = outputs
+        .toSorted((a, b) => {
+          const aApp = a.output === undefined ? 0 : 1
+          const bApp = b.output === undefined ? 0 : 1
+          if (aApp !== bApp) return aApp - bApp
+          const aStar = starredOutputKeys.has(outputKey(a)) ? 0 : 1
+          const bStar = starredOutputKeys.has(outputKey(b)) ? 0 : 1
+          if (aStar !== bStar) return aStar - bStar
+          return b.lastActive.getTime() - a.lastActive.getTime()
+        })
+        .map((output) => ({
+          ...outputEntry(output).shortcut.app,
+          workspaceTitle: output.workspaceTitle,
+        }))
+      launcherWorkspaces = startable
+        .toSorted((a, b) => {
+          const aStar = starredWorkspaceIds.has(a.id) ? 0 : 1
+          const bStar = starredWorkspaceIds.has(b.id) ? 0 : 1
+          if (aStar !== bStar) return aStar - bStar
+          return b.lastActive.getTime() - a.lastActive.getTime()
+        })
+        .map((workspace) => workspaceEntry(workspace).shortcut.workspace)
+    }
   }
+
+  const belowComposer = shortcuts && startLayout !== 'default'
+    ? (
+        <StartLauncher
+          variant={startLayout}
+          apps={launcherApps}
+          workspaces={launcherWorkspaces}
+          shortcuts={shortcuts}
+          onSelectApp={(app) => {
+            const output = outputs.find((each) => appPinKey(each) === app.id)
+            if (output) void navigate(outputPage(output))
+          }}
+          onSelectWorkspace={(workspace) => {
+            void navigate({ to: '/workspace/$workspaceId', params: { workspaceId: workspace.id } })
+          }}
+          onSeeAllApps={() => void navigate({ to: '/library', state: { resetLibrarySearch: Date.now() } })}
+          onSeeAllWorkspaces={() => void navigate({ to: '/workspaces' })}
+        />
+      )
+    : undefined
 
   return (
     <NewChatPane
@@ -310,6 +360,7 @@ function Home() {
       }}
       format={format && { noun: format.noun, icon: format.icon, onRemove: () => navigate({ to: '/', search: (previous: NewChatSearch) => ({ ...previous, format: undefined }), replace: true }) }}
       shortcuts={shortcuts}
+      belowComposer={belowComposer}
       initialText={draft}
       draftKey={newChatDraftKey(user.id)}
       startIn={startIn}

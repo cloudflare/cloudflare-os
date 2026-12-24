@@ -1,16 +1,19 @@
 import { useReducer } from 'react'
 import {
-  AiMagicIcon, Brain03Icon, CodeIcon, ComputerIcon, Moon02Icon, PaintBoardIcon, PanelLeftIcon, Sun03Icon,
+  AiMagicIcon, AppWindowIcon, Brain03Icon, CodeIcon, ComputerIcon, Folder02Icon, GridViewIcon,
+  LibrariesIcon, Moon02Icon, PaintBoardIcon, PanelLeftIcon, Sun03Icon,
 } from '@/components/icons'
 import { useDevMode } from '@/hooks/useDevMode'
+import { useGadgetsIa } from '@/hooks/useGadgetsIa'
 import { useThinkingDisplay } from '@/hooks/useThinkingDisplay'
 import { type MotionLevel, useMotionLevel } from '@gadgets/ui'
 import { readTheme, writeTheme, type Theme } from '@/prefs/appearance'
 import { writeDevMode } from '@/prefs/devMode'
+import type { StartGadgetsLayout } from '@/prefs/gadgetsIa'
 import { readLayoutPrefs, writeLayoutPrefs } from '@/prefs/layoutPrefs'
 import { writeMotionLevel } from '@/prefs/motion'
 import type { ThinkingDisplay } from '@/prefs/thinkingDisplay'
-import { MOTION_OPTIONS, THEME_OPTIONS, THINKING_OPTIONS } from './preferenceOptions'
+import { MOTION_OPTIONS, START_GADGETS_LAYOUT_OPTIONS, THEME_OPTIONS, THINKING_OPTIONS } from './preferenceOptions'
 import type { ChoiceSetting, ToggleSetting } from './settingDefinition'
 
 /** The Preferences settings that are kept on this device, each in force as it is set. */
@@ -20,6 +23,7 @@ export const usePreferenceSettings = () => {
   const motion = useMotionLevel()
   const devMode = useDevMode()
   const [thinkingDisplay, writeThinkingDisplay] = useThinkingDisplay()
+  const gadgetsIa = useGadgetsIa()
   const theme = readTheme()
   const opensNewOutputs = readLayoutPrefs().opensNewOutputs !== false
 
@@ -78,6 +82,48 @@ export const usePreferenceSettings = () => {
     placeholder: 'Collapsed',
     set: writeThinkingDisplay,
   }
+  const startGadgetsLayout: ChoiceSetting<StartGadgetsLayout> = {
+    kind: 'choice',
+    section: 'preferences',
+    title: 'Home below composer',
+    description: 'Try segmented Apps & Workspaces tabs or a two-shelf OS App Launcher under the start page composer. Saved in this browser.',
+    keywords: ['prototype', 'gadgets', 'apps', 'launcher', 'tabs', 'home', 'shortcuts', 'ia'],
+    icon: GridViewIcon,
+    value: gadgetsIa.startLayout,
+    options: START_GADGETS_LAYOUT_OPTIONS,
+    placeholder: 'Default',
+    set: gadgetsIa.setStartLayout,
+  }
+  const sidebarAppsDock: ToggleSetting = {
+    kind: 'toggle',
+    section: 'preferences',
+    title: 'Sidebar apps dock',
+    description: 'Show a dedicated Apps dock at the top of the sidebar, separating gadgets you use from recent chats. Saved in this browser.',
+    keywords: ['prototype', 'gadgets', 'apps', 'dock', 'sidebar', 'ia'],
+    icon: AppWindowIcon,
+    checked: gadgetsIa.sidebarAppsDock,
+    set: gadgetsIa.setSidebarAppsDock,
+  }
+  const sidebarPromoteApps: ToggleSetting = {
+    kind: 'toggle',
+    section: 'preferences',
+    title: 'Promote Apps in sidebar',
+    description: 'Rename Library to Apps and move Apps and Workspaces to the top of the sidebar above chats. Saved in this browser.',
+    keywords: ['prototype', 'gadgets', 'apps', 'library', 'sidebar', 'promote', 'ia'],
+    icon: LibrariesIcon,
+    checked: gadgetsIa.sidebarPromoteApps,
+    set: gadgetsIa.setSidebarPromoteApps,
+  }
+  const sidebarWorkspaceFolders: ToggleSetting = {
+    kind: 'toggle',
+    section: 'preferences',
+    title: 'Workspace folders in sidebar',
+    description: 'Group the sidebar into collapsible workspace folders showing each workspace’s apps and chats separately. Saved in this browser.',
+    keywords: ['prototype', 'folders', 'workspaces', 'gadgets', 'apps', 'sidebar', 'ia'],
+    icon: Folder02Icon,
+    checked: gadgetsIa.sidebarWorkspaceFolders,
+    set: gadgetsIa.setSidebarWorkspaceFolders,
+  }
   const developerMode: ToggleSetting = {
     kind: 'toggle',
     section: 'preferences',
@@ -88,5 +134,15 @@ export const usePreferenceSettings = () => {
     checked: devMode,
     set: writeDevMode,
   }
-  return { theme: themeSetting, motion: motionSetting, autoOpenOutputs, thinking, developerMode }
+  return {
+    theme: themeSetting,
+    motion: motionSetting,
+    autoOpenOutputs,
+    thinking,
+    startGadgetsLayout,
+    sidebarAppsDock,
+    sidebarPromoteApps,
+    sidebarWorkspaceFolders,
+    developerMode,
+  }
 }
