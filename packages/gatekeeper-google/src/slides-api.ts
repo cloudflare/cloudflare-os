@@ -1,5 +1,6 @@
 import { readBytesCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import { AccessTokenProvider, fetchWithAuthRetry } from "./auth-retry";
+import { postJson, sendBatchUpdate } from "./batch-update";
 import { driveErrorReason } from "./drive-api";
 import { readGoogleJson } from "./google-response";
 import { EXPORT_TIMEOUT_MS, MAX_EXPORT_BYTES, PPTX_MIME_TYPE, type ExportLoss } from "./slides-export";
@@ -297,13 +298,6 @@ export class SlideTooLargeError extends Error {
   }
 }
 
-/** A `batchUpdate` Google answered with a 4xx status, so it applied none of the requests. */
-export class SlidesWriteRefused extends Error {
-  constructor(readonly status: number) {
-    super(`Google Slides refused the update [http=${status}]`);
-  }
-}
-
 /** A thumbnail size, named by Google for the width it renders: 200, 800 or 1600 pixels. */
 export type ThumbnailSize = "SMALL" | "MEDIUM" | "LARGE";
 
@@ -361,11 +355,8 @@ export class GoogleSlidesApi {
   async createPresentation(title: string): Promise<string> {
     let url = new URL(API_BASE);
     url.searchParams.set("fields", "presentationId");
-    let { presentationId } = await this.#send<{ presentationId?: unknown }>(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title }),
-    }, "create presentation", MAX_RESPONSE_BYTES);
+    let { presentationId } = await this.#send<{ presentationId?: unknown }>(
+      url, postJson({ title }), "create presentation", MAX_RESPONSE_BYTES);
     if (typeof presentationId !== "string" || presentationId.length === 0) {
       throw new Error("Google Slides returned no presentation ID");
     }
@@ -502,32 +493,13 @@ export class GoogleSlidesApi {
   }
 
   /**
-   * Apply `requests` together, and only while the presentation is still at `requiredRevisionId`.
-   * Throws `SlidesWriteRefused` for a 4xx answer, which applied nothing; any other failure leaves
-   * the outcome unknown, since the update may have been committed before the response was lost.
+   * Apply `requests` together, as `sendBatchUpdate` says, and only while the presentation is still
+   * at `requiredRevisionId`.
    */
-  async batchUpdate(
-    presentationId: string, requests: unknown[], requiredRevisionId: string,
-  ): Promise<void> {
-    let response = await fetchWithAuthRetry(
-      `${API_BASE}/${encodeURIComponent(presentationId)}:batchUpdate`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requests, writeControl: { requiredRevisionId } }),
-      },
-      this.getAccessToken, { timeoutMs: REQUEST_TIMEOUT_MS },
-    );
-    if (response.ok) {
-      await response.body?.cancel();
-      return;
-    }
-    // Always rejects, having logged Google's diagnostics.
-    let failure = await readGoogleJson(response, {
-      provider: "Google Slides", operation: "batch update", maxBytes: MAX_RESPONSE_BYTES,
-    }).catch((error: unknown) => error);
-    let refused = response.status >= 400 && response.status < 500;
-    throw refused ? new SlidesWriteRefused(response.status) : failure;
+  batchUpdate(presentationId: string, requests: unknown[], requiredRevisionId: string): Promise<void> {
+    return sendBatchUpdate(
+      "Google Slides", `${API_BASE}/${encodeURIComponent(presentationId)}`,
+      { requests, writeControl: { requiredRevisionId } }, this.getAccessToken);
   }
 }
 

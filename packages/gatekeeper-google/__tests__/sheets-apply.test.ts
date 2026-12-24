@@ -3,7 +3,8 @@ import {
 } from "@gadgets/gatekeeper-kit/actions";
 import { describe, expect, it } from "vitest";
 import { MARKER_RETENTION_MS, SHEETS_ACTIONS, type MarkerEntry, type SheetsHost } from "../src/sheets-actions";
-import { SheetsWriteRefused, type GoogleSheetsApi, type SheetArea } from "../src/sheets-api";
+import { WriteRefused } from "../src/batch-update";
+import type { GoogleSheetsApi, SheetArea } from "../src/sheets-api";
 import type { EnteredValue } from "../src/sheets-model";
 import { guardDigest } from "../src/sheets-plan";
 import type { PlannedChange, SheetsAction } from "../src/sheets-simulation";
@@ -63,7 +64,7 @@ class FakeSheets {
         throw new Error("The operation was aborted due to timeout");
       }
       if (failure === "dropped") throw new Error("Network connection lost.");
-      if (!this.#commit(requests as BatchRequest[])) throw new SheetsWriteRefused(400);
+      if (!this.#commit(requests as BatchRequest[])) throw new WriteRefused("Google Sheets", 400);
     },
   };
 

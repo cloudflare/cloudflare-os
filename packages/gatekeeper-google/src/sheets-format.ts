@@ -12,6 +12,7 @@
  * component reads as `round(component * 255)`, and a missing one as 0.
  */
 
+import type { Rect } from "./sheets-model";
 import type {
   SheetBorder, SheetBorderStyle, SheetCellFormat, SheetColor, SheetNumberFormat,
 } from "./sheets-read-types";
@@ -80,6 +81,14 @@ export type RestGridRange = {
   startColumnIndex?: number;
   endColumnIndex?: number;
 };
+
+/** A `GridRange` as a rectangle, whose end is `Infinity` where Google leaves it unbounded. */
+export function rectOf(range: RestGridRange | undefined): Rect {
+  return {
+    startRow: range?.startRowIndex ?? 0, endRow: range?.endRowIndex ?? Infinity,
+    startColumn: range?.startColumnIndex ?? 0, endColumn: range?.endColumnIndex ?? Infinity,
+  };
+}
 
 /** One sheet of a `spreadsheets.get` or `spreadsheets:getByDataFilter` answer with grid data. */
 export type RestFormatSheet = {

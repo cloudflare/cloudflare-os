@@ -36,8 +36,9 @@ import {
   buildDescription, plainInline, sanitizeTitle,
 } from "@gadgets/gatekeeper-kit/action-description";
 import type { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
+import { WriteRefused } from "./batch-update";
 import { obsContext } from "./observability";
-import { SheetsWriteRefused, type GoogleSheetsApi } from "./sheets-api";
+import type { GoogleSheetsApi } from "./sheets-api";
 import { callsOnlySpreadsheetFunctions } from "./sheets-formula";
 import { cellName, columnLetters, isFormula, rectName } from "./sheets-model";
 import { guardDigest, guardFits, guardOf, mergedSheets, planSheet } from "./sheets-plan";
@@ -287,7 +288,7 @@ async function write(host: SheetsHost, batch: SheetBatch): Promise<void> {
     await send();
     return landed();
   } catch (error) {
-    if (error instanceof SheetsWriteRefused) {
+    if (error instanceof WriteRefused) {
       if (error.status === 400 && await markerFound(host, marker)) return landed();
       // Nothing was applied, so the marker was never created and needs no entry. A 401, 403 or 429
       // may pass, so the action stays pending, and its next send records the marker again.
@@ -313,7 +314,7 @@ async function write(host: SheetsHost, batch: SheetBatch): Promise<void> {
       return landed();
     } catch (error) {
       // Refused, perhaps because the first send has committed its marker since.
-      if (error instanceof SheetsWriteRefused) break;
+      if (error instanceof WriteRefused) break;
       logger.warn("Sheets write resend outcome unknown", { event: "sheets.apply.lost", error });
     }
   }

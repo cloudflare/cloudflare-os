@@ -17,8 +17,9 @@ import {
   buildDescription, codeSpan, plainInline, sanitizeTitle,
 } from "@gadgets/gatekeeper-kit/action-description";
 import type { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
+import { WriteRefused } from "./batch-update";
 import { obsContext } from "./observability";
-import { SlidesWriteRefused, type GoogleSlidesApi, type RestSlide } from "./slides-api";
+import type { GoogleSlidesApi, RestSlide } from "./slides-api";
 import {
   designDeck, pageOf, slideIdOf, type DesignChange, type DesignPage, type DesignStep,
 } from "./slides-design";
@@ -204,7 +205,7 @@ async function write(
       await host.api.batchUpdate(host.presentationId, current.requests, current.revisionId);
       return;
     } catch (error) {
-      if (!(error instanceof SlidesWriteRefused)) {
+      if (!(error instanceof WriteRefused)) {
         sent = current;
         continue;
       }

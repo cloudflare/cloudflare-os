@@ -15,7 +15,7 @@
 
 import type { SheetArea } from "./sheets-api";
 import {
-  DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT, projectFormat, sheetColor, type Axis, type BaseFormats,
+  DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT, projectFormat, rectOf, sheetColor, type Axis, type BaseFormats,
   type RestCellFormat, type RestColorStyle, type RestGridRange,
 } from "./sheets-format";
 import { isCellChange, isLayoutChange, isRangeChange } from "./sheets-input";
@@ -327,14 +327,6 @@ function drawnFormat(format: DrawnLook, theme: BaseDrawing["theme"]): SheetDrawn
     borders: edges.length > 0 ? Object.fromEntries(edges) : undefined,
   };
   return Object.fromEntries(Object.entries(look).filter(([, value]) => value !== undefined && value !== false));
-}
-
-// A `GridRange` as a rectangle. Google leaves out an index that is 0, and an end that is unbounded.
-function rectOf(range: RestGridRange | undefined): Rect {
-  return {
-    startRow: range?.startRowIndex ?? 0, endRow: range?.endRowIndex ?? Infinity,
-    startColumn: range?.startColumnIndex ?? 0, endColumn: range?.endColumnIndex ?? Infinity,
-  };
 }
 
 // The positions lines `start` to `end - 1` of the sheet Google holds span in `lines`, or
