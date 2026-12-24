@@ -434,7 +434,11 @@ export class ScheduleDriver extends DurableObject {
           description: `Deliver scheduled task ${prepared.scheduleId} for its planned occurrence at ${prepared.scheduledTime}.`,
           subresources: [],
         });
-      } catch {
+      } catch (error) {
+        logger.warn("scheduled task authorization failed", {
+          event: "scheduler.authorization.failed",
+          error,
+        });
         this.#failPending(prepared, "authorization_failed", Date.now());
         return false;
       }
@@ -442,7 +446,11 @@ export class ScheduleDriver extends DurableObject {
       if (!this.#isPendingDelivery(prepared)) return false;
       try {
         await hookResult.callback.onSchedule(firing);
-      } catch {
+      } catch (error) {
+        logger.warn("scheduled task callback failed", {
+          event: "scheduler.callback.failed",
+          errorName: error instanceof Error ? error.name : typeof error,
+        });
         this.#failPending(prepared, "callback_failed", Date.now());
         return false;
       }
