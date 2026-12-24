@@ -31,9 +31,17 @@ type TestHooks = {
       actionId: number): ReturnType<GoogleChatGatekeeperImpl["rejectAction"]>;
   failNextObservation(queueId: string, title: string): void;
   chatStorageKeys(facetName: string, id: string, props: GoogleChatGatekeeperImplProps, prefix: string): Promise<string[]>;
-  chatAgeAttachments(facetName: string, id: string, props: GoogleChatGatekeeperImplProps, ms: number): Promise<void>;
+  chatAge(facetName: string, id: string, props: GoogleChatGatekeeperImplProps, ms: number): Promise<void>;
+  chatMakeLegacy(
+      facetName: string, id: string, props: GoogleChatGatekeeperImplProps, actionId: number,
+      unconfirmed: boolean): Promise<void>;
+  pauseHoldsAction(queueId: string): void;
+  waitForPausedHoldsAction(queueId: string): Promise<void>;
+  releaseHoldsAction(queueId: string): void;
   pauseActionSubmission(queueId: string): void;
   waitForPausedActionSubmission(queueId: string): Promise<void>;
+  releasePausedActionSubmission(queueId: string): void;
+  answerHoldsAction(queueId: string, answer: boolean | "fail"): void;
   readQueue(queueId: string): Promise<{
     submissions: Array<{actionId: number; description: unknown}>;
     observations: unknown[];
@@ -144,6 +152,8 @@ function chatBackend() {
     throttleNextCreate: false,
     /** When each upload and message create arrived, to see how a send spaces its writes. */
     writeTimes: [] as number[],
+    /** What each of those writes was, in the order they arrived. */
+    writeKinds: [] as Array<"upload" | "create" | "edit">,
     /** Profiles in the organization's directory, matched by email or name prefix. */
     directory: [] as Array<{id: string; name: string; email: string}>,
     /** External shared contacts, which only a directory search for domain contacts returns. */
@@ -209,6 +219,7 @@ function chatBackend() {
     const uploadTo = /^\/upload\/v1\/(spaces\/[^/]+)\/attachments:upload$/.exec(url.pathname)?.[1];
     if (uploadTo && method === "POST" && url.searchParams.get("uploadType") === "multipart") {
       state.writeTimes.push(Date.now());
+      state.writeKinds.push("upload");
       joinLater();
       if (state.uploadFailure) return json({error: {status: "INVALID_ARGUMENT"}}, state.uploadFailure);
       const boundary = /boundary=(.+)$/.exec(new Headers(init.headers).get("Content-Type")!)![1];
@@ -301,6 +312,7 @@ function chatBackend() {
           ...(end < messages.length ? {nextPageToken: String(end)} : {})});
       }
       state.writeTimes.push(Date.now());
+      state.writeKinds.push("create");
       joinLater();
       if (state.throttleNextCreate) {
         state.throttleNextCreate = false;
@@ -395,6 +407,7 @@ function chatBackend() {
       }
       if (method === "PATCH") {
         state.writeTimes.push(Date.now());
+        state.writeKinds.push("edit");
         const {text} = JSON.parse(init.body as string) as {text: string};
         state.edits.push({name, text});
         Object.assign(state.messages[index], storedText(state.storeText(text)));
@@ -507,12 +520,31 @@ function chatHarness(
       runHook(hook, instance => instance.readQueue(queueId))),
     storageKeys: (prefix: string): Promise<string[]> => ready.then(() =>
       runHook(hook, instance => instance.chatStorageKeys(facetName, id, props, prefix))),
-    ageAttachments: (ms: number): Promise<void> => ready.then(() =>
-      runHook(hook, instance => instance.chatAgeAttachments(facetName, id, props, ms))),
+    /** Date the facet's kept files and applied-write notes this much earlier. */
+    age: (ms: number): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.chatAge(facetName, id, props, ms))),
+    /**
+     * Rewrite a queued action as the store before the journal kept it, and if `unconfirmed`, as it
+     * left one a restart cut off.
+     */
+    makeLegacy: (actionId: number, {unconfirmed = false} = {}): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.chatMakeLegacy(facetName, id, props, actionId, unconfirmed))),
+    /** Have the approval queue's next holdsAction() wait, once reached, until released. */
+    pauseHoldsAction: (): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.pauseHoldsAction(queueId))),
+    holdsActionPaused: (): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.waitForPausedHoldsAction(queueId))),
+    releaseHoldsAction: (): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.releaseHoldsAction(queueId))),
     pauseNextSubmission: (): Promise<void> => ready.then(() =>
       runHook(hook, instance => instance.pauseActionSubmission(queueId))),
     submissionPaused: (): Promise<void> => ready.then(() =>
       runHook(hook, instance => instance.waitForPausedActionSubmission(queueId))),
+    releaseSubmission: (): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.releasePausedActionSubmission(queueId))),
+    /** What the approval queue answers when asked whether it holds an action, or "fail" to throw. */
+    answerHoldsAction: (answer: boolean | "fail"): Promise<void> => ready.then(() =>
+      runHook(hook, instance => instance.answerHoldsAction(queueId, answer))),
   };
 }
 
@@ -1049,16 +1081,77 @@ describe("Google Chat gatekeeper behaviors", () => {
     expect(await chat.rejectAction(1)).toEqual({restart: true});
   });
 
-  it("asks for a restart when the only later action in the conversation is past the first page read", async () => {
-    const chat = chatHarness(chatBackend(), undefined, "account");
-    using account = await chat.account();
-    using here = (await account.getSpace(SPACE_NAME)).space;
-    using there = (await account.getSpace("spaces/BBBB")).space;
-    // Action 99 sorts last among 101 queued actions, past the first page the check reads.
-    for (let n = 1; n <= 101; n++) {
-      using _queued = (await (n === 1 || n === 99 ? here : there).post(`Note ${n}`)).message;
+  it("counts actions queued before the journal toward the 50 a connection holds", async () => {
+    const chat = chatHarness(chatBackend());
+    {
+      using space = await chat.session();
+      for (let n = 1; n <= 25; n++) {
+        using _queued = (await space.post(`Old ${n}`)).message;
+      }
     }
+    for (let n = 1; n <= 25; n++) await chat.makeLegacy(n);
+    await chat.restart();
+    using space = await chat.session();
+    for (let n = 26; n <= 50; n++) {
+      using _queued = (await space.post(`New ${n}`)).message;
+    }
+    await expect(Promise.resolve(space.post("New 51"))).rejects.toThrow(/Too many pending actions/);
+  });
+
+  it("counts an action still waiting for the queue's answer toward the 50 a connection holds", async () => {
+    const chat = chatHarness(chatBackend(), undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction(true);
+    using space = await chat.session();
+    for (let n = 1; n <= 49; n++) {
+      using _queued = (await space.post(`Note ${n}`)).message;
+    }
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(space.post("Note 50"))).rejects.toThrow(/reply was lost/);
+    await chat.answerHoldsAction(true);
+    await expect(Promise.resolve(space.post("Note 51"))).rejects.toThrow(/Too many pending actions/);
+  });
+
+  it("counts a failed action the Workshop still holds toward the 50 a connection holds", async () => {
+    const chat = chatHarness(chatBackend(), undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction(true);
+    using space = await chat.session();
+    using message = (await space.post("Working")).message;
+    await chat.applyAction(1);
+    await message.edit("Ready");
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(message.edit("Done"))).rejects.toThrow(/reply was lost/);
+    await chat.answerHoldsAction(true);
+    await chat.rejectAction(2);
+    // Approved before a session settles it, so its apply records the failure, which the journal
+    // leaves out of its own count.
+    await expect(chat.applyAction(3)).rejects.toThrow(/was denied/);
+    for (let n = 1; n <= 49; n++) {
+      using _queued = (await space.post(`Note ${n}`)).message;
+    }
+    await expect(Promise.resolve(space.post("Note 50"))).rejects.toThrow(/Too many pending actions/);
+  });
+
+  it("holds at most 50 actions awaiting approval on a connection", async () => {
+    const chat = chatHarness(chatBackend());
+    using space = await chat.session();
+    for (let n = 1; n <= 50; n++) {
+      using _queued = (await space.post(`Note ${n}`)).message;
+    }
+    await expect(Promise.resolve(space.post("Note 51"))).rejects.toThrow(/Too many pending actions/);
+    await chat.rejectAction(1);
+    using _queued = (await space.post("Note 51")).message;
+  });
+
+  it("asks for a restart when an edit built on a denied send is still being queued", async () => {
+    const chat = chatHarness(chatBackend());
+    using space = await chat.session();
+    using message = (await space.post("Working...")).message;
+    await chat.pauseNextSubmission();
+    const editing = Promise.resolve(message.edit("Done."));
+    await chat.submissionPaused();
     expect(await chat.rejectAction(1)).toEqual({restart: true});
+    await chat.releaseSubmission();
+    await editing;
   });
 
   it("refuses an edit whose prerequisite post was rejected", async () => {
@@ -1117,7 +1210,7 @@ describe("Google Chat gatekeeper behaviors", () => {
     await expect(chat.applyAction(1)).rejects.toThrow();
     await chat.restart();
     await chat.rejectAction(1);
-    await expect(chat.applyAction(1)).rejects.toThrow(/Unknown pending Google Chat action/);
+    await expect(chat.applyAction(1)).rejects.toThrow(/Unknown pending action/);
     // A discard the Workshop repeats, or one of an action this binding no longer holds, succeeds:
     // throwing would leave the Workshop's record pending with no way to dismiss it.
     await chat.rejectAction(1);
@@ -1149,6 +1242,100 @@ describe("Google Chat gatekeeper behaviors", () => {
     await chat.applyAction(2);
     await chat.applyAction(3);
     expect(backend.state.edits.map(edit => edit.text)).toEqual(["Hi <users/alice@example.com>, done", "All done"]);
+  });
+
+  it("rebases an edit still waiting its turn to be queued when its send applies first", async () => {
+    const backend = chatBackend();
+    backend.state.storeText = text => text.replace("<users/alice@example.com>", "<users/123>");
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Hi <users/alice@example.com>")).message;
+    // Another send waits for its reply, so the edit read from the queued send waits behind it.
+    await chat.pauseNextSubmission();
+    const other = Promise.resolve(space.post("Unrelated"));
+    await chat.submissionPaused();
+    const editing = Promise.resolve(message.edit("All done"));
+    await readMessageObserved(chat);
+    await chat.applyAction(1);
+    await chat.releaseSubmission();
+    using _other = (await other).message;
+    await editing;
+    await chat.applyAction(3);
+    expect(backend.state.edits.map(edit => edit.text)).toEqual(["All done"]);
+  });
+
+  it("refuses an edit read from a denied edit, though an earlier send wrote the same text", async () => {
+    const backend = chatBackend();
+    backend.state.storeText = text => text.replace("<users/alice@example.com>", "<users/123>");
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Hi <users/alice@example.com>")).message;
+    await chat.applyAction(1);
+    Object.assign(backend.state.messages[0], {formattedText: "Busy", text: "Busy"});
+    await message.edit("Hi <users/alice@example.com>");
+    await message.edit("All done");
+    await chat.rejectAction(2);
+    // The owner writes the greeting back in Google Chat, in the form Chat stored the send's.
+    Object.assign(backend.state.messages[0], {formattedText: "Hi <users/123>", text: "Hi @alice"});
+    await expect(chat.applyAction(3)).rejects.toThrow(/was denied, or was itself read from one that was/);
+    expect(backend.state.edits).toEqual([]);
+  });
+
+  it("refuses an edit whose queued send is denied while the edit waits its turn to be queued", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Working...")).message;
+    await chat.pauseNextSubmission();
+    const other = Promise.resolve(space.post("Unrelated"));
+    await chat.submissionPaused();
+    // Settled now, since it is refused before the test is ready to look.
+    const editing = Promise.resolve(message.edit("Done.")).then(() => "queued", (error: unknown) => String(error));
+    await readMessageObserved(chat);
+    await chat.rejectAction(1);
+    await chat.releaseSubmission();
+    using _other = (await other).message;
+    expect(await editing).toMatch(/never created/);
+    expect((await chat.readQueue()).submissions.map(submission => submission.actionId)).toEqual([1, 2]);
+  });
+
+  it("refuses an edit whose queued edit it was read from is denied while it waits its turn", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Working")).message;
+    await chat.applyAction(1);
+    await message.edit("Ready");
+    const seen = await messageReads(chat);
+    await chat.pauseNextSubmission();
+    const other = Promise.resolve(space.post("Unrelated"));
+    await chat.submissionPaused();
+    // Settled now, since it is refused before the test is ready to look.
+    const editing = Promise.resolve(message.edit("Done")).then(() => "queued", (error: unknown) => String(error));
+    await readMessageObserved(chat, seen);
+    await chat.rejectAction(2);
+    await chat.releaseSubmission();
+    using _other = (await other).message;
+    expect(await editing).toMatch(/was denied, or was itself read from one that was/);
+    expect((await chat.readQueue()).submissions.map(submission => submission.actionId)).toEqual([1, 2, 3]);
+  });
+
+  it("fails an edit whose queued edit it was read from is denied while the edit is delivered", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Working")).message;
+    await chat.applyAction(1);
+    await message.edit("Ready");
+    await chat.pauseNextSubmission();
+    const editing = Promise.resolve(message.edit("Done"));
+    await chat.submissionPaused();
+    expect(await chat.rejectAction(2)).toEqual({restart: true});
+    await chat.releaseSubmission();
+    await editing;
+    await expect(chat.applyAction(3)).rejects.toThrow(/was denied, or was itself read from one that was/);
+    expect(backend.state.edits).toEqual([]);
+    await chat.rejectAction(3);
   });
 
   it("rebases queued edits onto the stored text when a retried send gets its request echoed", async () => {
@@ -1272,7 +1459,7 @@ describe("Google Chat gatekeeper behaviors", () => {
     await expect(chat.applyAction(1)).rejects.toThrow(/removing it failed/);
     await chat.rejectAction(1);
     expect(backend.state.messages.some(message => message.name === `${SPACE_NAME}/messages/M1`)).toBe(true);
-    await expect(chat.applyAction(1)).rejects.toThrow(/Unknown pending Google Chat action/);
+    await expect(chat.applyAction(1)).rejects.toThrow(/Unknown pending action/);
   });
 
   it("refuses to apply an edit over text changed in Google Chat since it was queued", async () => {
@@ -1461,13 +1648,6 @@ const threadName = (id: string) => `${SPACE_NAME}/threads/${id}`;
 const messageName = (id: string) => `${SPACE_NAME}/messages/${id}`;
 
 /** The files the gatekeeper keeps, by their allocation records. */
-const allocations = async (chat: ReturnType<typeof chatHarness>) =>
-  (await chat.storageKeys("chat:attachmentAllocation:")).filter(key => !key.endsWith("totalBytes"));
-
-/** A file of this many MiB to attach. */
-const megabytes = (filename: string, size: number) =>
-  ({filename, mimeType: "application/pdf", content: new ArrayBuffer(size * 1024 * 1024)});
-
 /** A two-byte file to attach, named as given. */
 const tinyPng = (filename: string) => ({filename, mimeType: "image/png", content: new Uint8Array([1, 2]).buffer});
 
@@ -2264,7 +2444,7 @@ describe("Starting Google Chat conversations", () => {
     backend.state.createFailure = 403;
     await expect(chat.applyAction(1)).rejects.toThrow();
     await chat.rejectAction(1);
-    await expect(chat.applyAction(1)).rejects.toThrow(/Unknown pending Google Chat action/);
+    await expect(chat.applyAction(1)).rejects.toThrow(/Unknown pending action/);
   });
 
   it("lets a send be rejected once the post it landed is deleted, whoever has joined since", async () => {
@@ -2463,56 +2643,17 @@ describe("Google Chat attachments", () => {
     expect(await kept(chat)).toEqual([]);
   });
 
-  it("keeps the files of every queued send when clearing out unused ones, however many are queued", async () => {
+  it("keeps the files of every queued send when clearing out unused ones", async () => {
     const backend = chatBackend();
     const chat = chatHarness(backend);
     using space = await chat.session();
-    // Action 99 sorts last among 101 queued actions, past the first page the sweep reads.
-    for (let n = 1; n <= 101; n++) {
-      using _queued = (await space.post(`Note ${n}`, n === 99 ? {attachments: [png()]} : {})).message;
-    }
-    await chat.ageAttachments(2 * 60 * 60 * 1000);
+    using _first = (await space.post("Note 1")).message;
+    using _queued = (await space.post("Note 2", {attachments: [png()]})).message;
+    await chat.age(2 * 60 * 60 * 1000);
     // Queueing another file clears out kept files no queued send names.
     using _another = (await space.post("Another", {attachments: [png("another.png")]})).message;
-    await chat.applyAction(99);
+    await chat.applyAction(2);
     expect(backend.state.uploads.map(upload => upload.filename)).toEqual(["impact.png"]);
-  });
-
-  /** Queue a send whose submission the gatekeeper is stopped in the middle of, as action 1. */
-  const cutOff = async (chat: ReturnType<typeof chatHarness>, attachments: ReturnType<typeof png>[]) => {
-    using space = await chat.session();
-    await chat.pauseNextSubmission();
-    const posting = Promise.resolve(space.post("Unconfirmed", {attachments})).catch(() => {});
-    await chat.submissionPaused();
-    await chat.restart();
-    await posting;
-  };
-  it("keeps an unconfirmed send's files while there is room, in case the queue has it", async () => {
-    const backend = chatBackend();
-    const chat = chatHarness(backend);
-    // The queue may have recorded the send and only its reply been lost.
-    await cutOff(chat, [png("unconfirmed.png")]);
-    await chat.ageAttachments(2 * 60 * 60 * 1000);
-    using space = await chat.session();
-    using _later = (await space.post("Later", {attachments: [png("later.png")]})).message;
-    expect(await allocations(chat)).toHaveLength(2);
-    await chat.applyAction(1);
-    expect(backend.state.uploads.map(upload => upload.filename)).toEqual(["unconfirmed.png"]);
-  });
-
-  it("lets an unconfirmed send's files go once they would crowd out a new send's", async () => {
-    const backend = chatBackend();
-    const chat = chatHarness(backend);
-    await cutOff(chat, [megabytes("a.pdf", 10), megabytes("b.pdf", 10)]);
-    using space = await chat.session();
-    using _queued = (await space.post("Queued", {attachments: [megabytes("c.pdf", 10), megabytes("d.pdf", 10)]})).message;
-    await chat.ageAttachments(2 * 60 * 60 * 1000);
-    // 40 MiB kept and 11 MiB more would pass the connection's 50 MiB.
-    using _crowding = (await space.post("Crowding", {attachments: [megabytes("e.pdf", 10), megabytes("f.pdf", 1)]})).message;
-    expect(await allocations(chat)).toHaveLength(4);
-    await expect(chat.applyAction(1)).rejects.toThrow(/cleared to make room for later messages/);
-    await chat.applyAction(3);
-    expect(backend.state.uploads.map(upload => upload.filename)).toEqual(["e.pdf", "f.pdf"]);
   });
 
   it("lets go of a send's files when the approval queue refuses it", async () => {
@@ -2535,7 +2676,7 @@ describe("Google Chat attachments", () => {
       .toEqual(Array.from({length: 10}, (_, index) => `impact-${index + 1}.png`));
   });
 
-  it("waits out an edit applied while a file send waits its turn", async () => {
+  it("applies an edit approved while a file send waits its turn once that send is posted", async () => {
     const backend = chatBackend();
     const chat = chatHarness(backend);
     using space = await chat.session();
@@ -2543,14 +2684,16 @@ describe("Google Chat attachments", () => {
     await chat.applyAction(1);
     using _second = (await space.post("Release 42", {attachments: [png()]})).message;
     await first.edit("Release 41, rolled back");
-    // The file send waits a second after the post; the edit lands partway through that wait.
+    // The file send waits a second after the post; the edit is approved partway through that wait,
+    // and a connection applies one action at a time.
     const sending = chat.applyAction(2);
     await new Promise(resolve => setTimeout(resolve, 600));
     await chat.applyAction(3);
     await sending;
-    const [, edited, uploaded] = backend.state.writeTimes;
-    expect(backend.state.writeTimes).toHaveLength(4);
-    expect(uploaded - edited).toBeGreaterThanOrEqual(1000);
+    expect(backend.state.writeKinds).toEqual(["create", "upload", "create", "edit"]);
+    const [, uploaded, posted] = backend.state.writeTimes;
+    expect(posted - uploaded).toBeGreaterThanOrEqual(1000);
+    expect(backend.state.edits).toEqual([{name: messageName("M1"), text: "Release 41, rolled back"}]);
   });
 
   it("sends files with no text, in order, and as a reply", async () => {
@@ -2605,5 +2748,431 @@ describe("Google Chat attachments", () => {
     expect(await kept(chat)).not.toEqual([]);
     await chat.rejectAction(1);
     expect(await kept(chat)).toEqual([]);
+  });
+});
+
+/** How many reads of a message capability the approval queue has seen. */
+const messageReads = async (chat: ReturnType<typeof chatHarness>) =>
+  (await chat.readQueue()).observations.filter(observation =>
+    (observation as {title?: string}).title === "Read a Google Chat message").length;
+
+/** Wait until a message capability's read past the first `seen` is observed, and a little longer. */
+async function readMessageObserved(chat: ReturnType<typeof chatHarness>, seen = 0): Promise<void> {
+  while (await messageReads(chat) <= seen) await new Promise(resolve => setTimeout(resolve, 5));
+  await new Promise(resolve => setTimeout(resolve, 20));
+}
+
+/** The texts a new session's read of the conversation's history returns. */
+const history = async (chat: ReturnType<typeof chatHarness>) =>
+  (await chat.call("space.listMessages", [{}]) as ChatMessageInfo[][]).flat().map(message => message.text);
+
+/** Queue a send whose submission the gatekeeper is stopped in the middle of, as action 1. */
+async function cutOff(chat: ReturnType<typeof chatHarness>): Promise<void> {
+  using space = await chat.session();
+  await chat.pauseNextSubmission();
+  const posting = Promise.resolve(space.post("Unconfirmed", {attachments: [tinyPng("cut-off.png")]}))
+    .catch(() => {});
+  await chat.submissionPaused();
+  await chat.restart();
+  await posting;
+}
+
+describe("Submitting Google Chat actions", () => {
+  it("reads a send only once the approval queue has it", async () => {
+    const chat = chatHarness(chatBackend());
+    using space = await chat.session();
+    await chat.pauseNextSubmission();
+    const posting = Promise.resolve(space.post("Unconfirmed"));
+    await chat.submissionPaused();
+    expect(await history(chat)).toEqual([]);
+    // Nothing can be built on it meanwhile, though its name is easy to guess.
+    await expect(Promise.resolve(space.getMessage("pending:send:1"))).rejects.toThrow(/never created/);
+    await chat.releaseSubmission();
+    using _message = (await posting).message;
+    expect(await history(chat)).toEqual(["Unconfirmed"]);
+  });
+
+  it("keeps a send whose submission failed when the queue holds it", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend, undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction(true);
+    using space = await chat.session();
+    const {info, message} = await space.post("Held", {attachments: [tinyPng("held.png")]});
+    using _message = message;
+    expect(info).toMatchObject({id: "pending:send:1", pending: true});
+    expect(await history(chat)).toEqual(["Held"]);
+    await chat.applyAction(1);
+    expect(backend.state.uploads.map(upload => upload.filename)).toEqual(["held.png"]);
+    expect(await kept(chat)).toEqual([]);
+  });
+
+  it("deletes a send whose submission failed, and its files, when the queue doesn't hold it", async () => {
+    const chat = chatHarness(chatBackend(), undefined, "space", "Refused by the test.");
+    using space = await chat.session();
+    await expect(Promise.resolve(space.post("Refused", {attachments: [tinyPng("refused.png")]})))
+      .rejects.toThrow(/Refused by the test/);
+    expect(await chat.storageKeys("chat:action:")).toEqual([]);
+    expect(await kept(chat)).toEqual([]);
+    expect(await history(chat)).toEqual([]);
+    // The Workshop never took it, so a discard of it changes nothing.
+    await chat.rejectAction(1);
+  });
+
+  it("keeps a send unread when the queue can't say whether it holds it, until a session learns", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend, undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction("fail");
+    using space = await chat.session();
+    await expect(Promise.resolve(space.post("Unknown", {attachments: [tinyPng("unknown.png")]})))
+      .rejects.toThrow(/reply was lost/);
+    expect(await kept(chat)).not.toEqual([]);
+    // The next session asks again, and reads nothing until it has an answer.
+    await expect(history(chat)).rejects.toThrow(/could not answer/);
+    await chat.answerHoldsAction(true);
+    expect(await history(chat)).toEqual(["Unknown"]);
+    await chat.applyAction(1);
+    expect(backend.state.uploads.map(upload => upload.filename)).toEqual(["unknown.png"]);
+  });
+
+  it.each([true, false])("settles a send a restart cut off before the next session reads (held: %s)", async held => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    await cutOff(chat);
+    expect(await kept(chat)).not.toEqual([]);
+    await chat.answerHoldsAction(held);
+    expect(await history(chat)).toEqual(held ? ["Unconfirmed"] : []);
+    if (held) {
+      await chat.applyAction(1);
+      expect(backend.state.uploads.map(upload => upload.filename)).toEqual(["cut-off.png"]);
+    } else {
+      expect(await chat.storageKeys("chat:action:")).toEqual([]);
+      await expect(chat.applyAction(1)).rejects.toThrow(/Unknown pending action/);
+    }
+    expect(await kept(chat)).toEqual([]);
+  });
+
+  it("asks again at the next session when settling a cut-off send fails", async () => {
+    const chat = chatHarness(chatBackend());
+    await cutOff(chat);
+    await chat.answerHoldsAction("fail");
+    await expect(history(chat)).rejects.toThrow(/could not answer/);
+    await chat.answerHoldsAction(false);
+    expect(await history(chat)).toEqual([]);
+    expect(await kept(chat)).toEqual([]);
+  });
+
+  it.each([true, false])("settles a send the store before the journal left unconfirmed (held: %s)", async held => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    {
+      using space = await chat.session();
+      using _message = (await space.post("Old", {attachments: [tinyPng("old.png")]})).message;
+    }
+    await chat.makeLegacy(1, {unconfirmed: true});
+    await chat.restart();
+    await chat.answerHoldsAction(held);
+    expect(await history(chat)).toEqual(held ? ["Old"] : []);
+    expect(await chat.storageKeys("chat:unsubmitted:")).toEqual([]);
+    if (held) {
+      await chat.applyAction(1);
+      expect(backend.state.uploads.map(upload => upload.filename)).toEqual(["old.png"]);
+    } else {
+      expect(await chat.storageKeys("chat:action:")).toEqual([]);
+    }
+    expect(await kept(chat)).toEqual([]);
+  });
+
+  it("counts an apply that finishes while settling an old unconfirmed send as settling it", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    {
+      using space = await chat.session();
+      using _message = (await space.post("Old")).message;
+    }
+    await chat.makeLegacy(1, {unconfirmed: true});
+    await chat.restart();
+    // The Workshop applies it while a session asks about it, so the queue no longer holds it pending.
+    await chat.pauseHoldsAction();
+    const reading = history(chat);
+    await chat.holdsActionPaused();
+    await chat.applyAction(1);
+    await chat.releaseHoldsAction();
+    expect(await reading).toEqual(["Old"]);
+    expect(await chat.storageKeys("chat:unsubmitted:")).toEqual([]);
+  });
+
+  it("rebases an edit the store before the journal queued when the send before it applies", async () => {
+    const backend = chatBackend();
+    backend.state.storeText = text => text.replace("<users/alice@example.com>", "<users/123>");
+    const chat = chatHarness(backend);
+    {
+      using space = await chat.session();
+      using message = (await space.post("Hi <users/alice@example.com>")).message;
+      await message.edit("All done");
+    }
+    await chat.makeLegacy(1);
+    await chat.makeLegacy(2);
+    await chat.restart();
+    await chat.applyAction(1);
+    await chat.applyAction(2);
+    expect(backend.state.edits.map(edit => edit.text)).toEqual(["All done"]);
+  });
+
+  it("applies no change ahead of an earlier one still waiting for the queue's answer", async () => {
+    const chat = chatHarness(chatBackend(), undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction(true);
+    using space = await chat.session();
+    using message = (await space.post("Hi")).message;
+    await chat.applyAction(1);
+    // The Workshop may hold the reaction, but neither its reply nor the question came back.
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(message.addReaction("👍"))).rejects.toThrow(/reply was lost/);
+    await chat.answerHoldsAction(true);
+    await message.removeReaction("👍");
+    await expect(chat.applyAction(3)).rejects.toThrow(/Apply the earlier queued change/);
+  });
+
+  it("fails an unconfirmed edit read from an edit denied before it is settled", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend, undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction(true);
+    using space = await chat.session();
+    using message = (await space.post("Working")).message;
+    await chat.applyAction(1);
+    await message.edit("Ready");
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(message.edit("Done"))).rejects.toThrow(/reply was lost/);
+    // The denied edit was shown, and the unconfirmed one was read from it.
+    expect(await chat.rejectAction(2)).toEqual({restart: true});
+    await chat.answerHoldsAction(true);
+    expect(await history(chat)).toEqual(["Working"]);
+    await expect(chat.applyAction(3)).rejects.toThrow(/was denied, or was itself read from one that was/);
+    expect(backend.state.edits).toEqual([]);
+  });
+
+  it("fails an approved edit read from a denied edit before it reads Google", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend, undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction(true);
+    using space = await chat.session();
+    using message = (await space.post("Working")).message;
+    await chat.applyAction(1);
+    await message.edit("Ready");
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(message.edit("Done"))).rejects.toThrow(/reply was lost/);
+    await chat.rejectAction(2);
+    // Approved before any session settles it, it is shown from then until the apply fails.
+    const reads = backend.state.gets.length;
+    await expect(chat.applyAction(3)).rejects.toThrow(/was denied, or was itself read from one that was/);
+    expect(backend.state.gets).toHaveLength(reads);
+    await chat.answerHoldsAction(true);
+    expect(await history(chat)).toEqual(["Working"]);
+  });
+
+  it("rewinds edits read from a denied edit for a session already open", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Working")).message;
+    await chat.applyAction(1);
+    await message.edit("Ready");
+    await message.edit("Done");
+    await message.edit("Final");
+    expect(await chat.rejectAction(2)).toEqual({restart: true});
+    expect((await message.getMetadata()).text).toBe("Working");
+    await expect(chat.applyAction(3)).rejects.toThrow(/was denied/);
+    await expect(chat.applyAction(4)).rejects.toThrow(/was denied/);
+    expect(backend.state.edits).toEqual([]);
+  });
+
+  it("keeps an edit approvable when an edit before it that changed nothing is denied", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Ready")).message;
+    await chat.applyAction(1);
+    await message.edit("Ready");
+    await message.edit("Done");
+    await chat.rejectAction(2);
+    expect((await message.getMetadata()).text).toBe("Done");
+    await chat.applyAction(3);
+    expect(backend.state.edits).toEqual([{name: messageName("M1"), text: "Done"}]);
+  });
+
+  it("asks no restart for dismissing an edit that had already failed", async () => {
+    const chat = chatHarness(chatBackend(), undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction(true);
+    using space = await chat.session();
+    using message = (await space.post("Working")).message;
+    await chat.applyAction(1);
+    await message.edit("Ready");
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(message.edit("Done"))).rejects.toThrow(/reply was lost/);
+    await chat.answerHoldsAction(true);
+    await chat.rejectAction(2);
+    // Settled by the next session, it fails there, unseen.
+    expect(await history(chat)).toEqual(["Working"]);
+    await message.edit("Fresh");
+    expect(await chat.rejectAction(3)).toBeUndefined();
+  });
+
+  it("takes no edit in Google Chat for the form Chat stored a retried send in", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Original")).message;
+    // The post lands, but its response is lost.
+    backend.state.createFailure = 503;
+    await expect(chat.applyAction(1)).rejects.toThrow();
+    backend.state.createFailure = 0;
+    await message.edit("Edited");
+    Object.assign(backend.state.messages[0],
+      {formattedText: "Manual", text: "Manual", lastUpdateTime: new Date().toISOString()});
+    await chat.applyAction(1);
+    await expect(chat.applyAction(2)).rejects.toThrow(/edited in Google Chat after this change was queued/);
+    expect(backend.state.edits).toEqual([]);
+  });
+
+  it("takes no edit made between an edit's write and its read-back for Chat's form of it", async () => {
+    const backend = chatBackend();
+    backend.state.editsOmitFormattedText = true;
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Working")).message;
+    await chat.applyAction(1);
+    await message.edit("Ready");
+    await message.edit("Done");
+    // Someone edits the message in Google Chat after the write and before the read of its stored form.
+    const held = chat.holdNextRequest((url, method) =>
+      method === "GET" && url.pathname === `/v1/${messageName("M1")}` && backend.state.edits.length > 0);
+    const applying = chat.applyAction(2);
+    const release = await held;
+    Object.assign(backend.state.messages[0], {formattedText: "Manual", text: "Manual",
+      lastUpdateTime: new Date(Date.now() + 1000).toISOString()});
+    release();
+    await applying;
+    await expect(chat.applyAction(3)).rejects.toThrow(/edited in Google Chat after this change was queued/);
+    expect(backend.state.edits.map(edit => edit.text)).toEqual(["Ready"]);
+  });
+
+  it("reads an edit from the saved text when the queued edits before it end on that text", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Ready")).message;
+    await chat.applyAction(1);
+    await message.edit("Draft");
+    await message.edit("Ready");
+    await message.edit("Done");
+    await chat.rejectAction(2);
+    await chat.applyAction(4);
+    expect(backend.state.edits).toEqual([{name: messageName("M1"), text: "Done"}]);
+  });
+
+  it("fails a send the Workshop denies while it is asked whether it holds it", async () => {
+    const chat = chatHarness(chatBackend(), undefined, "space", "The reply was lost.");
+    using space = await chat.session();
+    await chat.pauseHoldsAction();
+    const posting = Promise.resolve(space.post("Denied", {attachments: [tinyPng("denied.png")]}))
+      .then(() => "posted", (error: unknown) => String(error));
+    await chat.holdsActionPaused();
+    await chat.rejectAction(1);
+    await chat.releaseHoldsAction();
+    expect(await posting).toMatch(/denied before its submission finished/);
+    expect(await kept(chat)).toEqual([]);
+  });
+
+  it("fails an unconfirmed reply whose thread's first message is denied before it is settled", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend, undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction(true);
+    using space = await chat.session();
+    using root = (await space.post("Root")).message;
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(root.reply("Reply", {attachments: [tinyPng("reply.png")]})))
+      .rejects.toThrow(/reply was lost/);
+    await chat.answerHoldsAction(true);
+    await chat.rejectAction(1);
+    expect(await history(chat)).toEqual([]);
+    using _later = (await space.post("Later")).message;
+    await expect(chat.applyAction(2)).rejects.toThrow(/first message was rejected/);
+    expect(await chat.rejectAction(2)).toBeUndefined();
+    expect(backend.state.creates).toEqual([]);
+    expect(await kept(chat)).toEqual([]);
+  });
+
+  it("fails an approved reply whose thread's first message was denied before anything settles it", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend, undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction(true);
+    using space = await chat.session();
+    using root = (await space.post("Root")).message;
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(root.reply("Reply", {attachments: [tinyPng("reply.png")]})))
+      .rejects.toThrow(/reply was lost/);
+    await chat.answerHoldsAction(true);
+    await chat.rejectAction(1);
+    await expect(chat.applyAction(2)).rejects.toThrow(/first message was rejected/);
+    using _later = (await space.post("Later")).message;
+    expect(await chat.rejectAction(2)).toBeUndefined();
+    expect(backend.state.creates).toEqual([]);
+    expect(await kept(chat)).toEqual([]);
+  });
+
+  it("warns that a denied first message may have posted when failing a reply in its thread", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend, undefined, "space", "The reply was lost.");
+    await chat.answerHoldsAction(true);
+    using space = await chat.session();
+    using root = (await space.post("Root")).message;
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(root.reply("Reply"))).rejects.toThrow(/reply was lost/);
+    await chat.answerHoldsAction(true);
+    // The first message lands, but its response is lost, and it is denied.
+    backend.state.createFailure = 503;
+    await expect(chat.applyAction(1)).rejects.toThrow();
+    backend.state.createFailure = 0;
+    await chat.rejectAction(1);
+    expect(await history(chat)).toEqual(["Root"]);
+    await expect(chat.applyAction(2)).rejects.toThrow(/earlier attempt may already have posted it/);
+  });
+
+  it("asks no restart for denying a send no session was shown", async () => {
+    const chat = chatHarness(chatBackend(), undefined, "space", "The reply was lost.");
+    using space = await chat.session();
+    await chat.answerHoldsAction("fail");
+    await expect(Promise.resolve(space.post("Unconfirmed"))).rejects.toThrow(/reply was lost/);
+    await chat.answerHoldsAction(true);
+    using _later = (await space.post("Later")).message;
+    expect(await chat.rejectAction(1)).toBeUndefined();
+  });
+
+  it("forgets what Chat stored for an applied write once no edit can be read from it", async () => {
+    const backend = chatBackend();
+    backend.state.storeText = text => text.replace("<users/alice@example.com>", "<users/123>");
+    const chat = chatHarness(backend);
+    using space = await chat.session();
+    using message = (await space.post("Hi <users/alice@example.com>")).message;
+    await message.edit("All done");
+    await chat.applyAction(1);
+    // The queued edit was read from the send, so its note outlives the hour.
+    await chat.age(2 * 60 * 60 * 1000);
+    expect(await history(chat)).toEqual(["All done"]);
+    expect(await chat.storageKeys("chat:appliedWrite:1")).toHaveLength(1);
+    await chat.applyAction(2);
+    await chat.age(2 * 60 * 60 * 1000);
+    expect(await history(chat)).toEqual(["All done"]);
+    expect(await chat.storageKeys("chat:appliedWrite:")).toEqual([]);
+    expect(backend.state.edits.map(edit => edit.text)).toEqual(["All done"]);
+  });
+
+  it("applies a cut-off send the Workshop names before any session asks about it", async () => {
+    const backend = chatBackend();
+    const chat = chatHarness(backend);
+    await cutOff(chat);
+    await chat.applyAction(1);
+    expect(backend.state.creates.map(create => create.body.text)).toEqual(["Unconfirmed"]);
+    // Applied, it is no longer the queue's to answer for.
+    expect(await history(chat)).toEqual(["Unconfirmed"]);
   });
 });
