@@ -19867,6 +19867,19 @@ function requireLiveHook(impl: OverseerImpl, hookId: number): BoundHookRecord {
 // are not re-checked per call. That is deliberate: the holder is a gatekeeper bound by the session
 // contract, and this is a guard against a stale firing by mistake, not a revocable membrane.
 function makeHookFiringCallback(impl: OverseerImpl, hookId: number): NativeRpcStub<RpcTarget> {
+  // Each read of the record makes a new stub. Once called, a restored stub keeps the gadget, and so
+  // this DO, running (and billed) until it is disposed. An entrypoint stub (an agent's `self`, or
+  // one that `[restore]` returned) has no disposer, so the latter is held until it is garbage
+  // collected.
+  async function invoke(call: (callback: any) => unknown) {
+    let callback = requireLiveHook(impl, hookId).callback;
+    try {
+      return await call(callback);
+    } finally {
+      (callback as Partial<Disposable>)[Symbol.dispose]?.();
+    }
+  }
+
   // The proxy target must be callable for the `apply` trap to ever fire (a Proxy over a
   // non-callable target is itself non-callable), and the bindHook contract allows the bound
   // callback to be a function type, invoked by calling the firing's callback directly. An arrow
@@ -19878,20 +19891,14 @@ function makeHookFiringCallback(impl: OverseerImpl, hookId: number): NativeRpcSt
     // escaping into the RPC machinery that invokes the function (workerd reports that as
     // uncaught, too).
     async apply(_target, _thisArg, args: unknown[]) {
-      // Each read makes a new stub. Left to the garbage collector, it keeps the gadget, and so this
-      // DO, running (and billed) long after the call.
-      using callback = requireLiveHook(impl, hookId).callback;
-      return await Reflect.apply(callback as any, undefined, args);
+      return invoke(cb => Reflect.apply(cb, undefined, args));
     },
     get(_target, prop) {
       // All wildcard properties of a stub appear as functions, so `then` must come back
       // undefined (this is not a thenable) and symbols are never RPC methods -- the same
       // dispositions as getGadgetFacet's proxy over the gadget facet.
       if (typeof prop === "symbol" || prop === "then") return undefined;
-      return async (...args: unknown[]) => {
-        using callback = requireLiveHook(impl, hookId).callback;  // as in `apply`
-        return await Reflect.apply((callback as any)[prop], callback, args);
-      };
+      return (...args: unknown[]) => invoke(cb => Reflect.apply(cb[prop], cb, args));
     },
     getPrototypeOf() {
       return RpcTarget.prototype;
