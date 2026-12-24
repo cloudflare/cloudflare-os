@@ -13,7 +13,7 @@ import {
   boundProps, createFileOnce, isSimulated, UNCREATED_FILE_ID, type SimulatedFileProps,
 } from "./creation";
 import { DriveApi } from "./drive-api";
-import { unguardedNativeRead, type NativeRead } from "./drive-session";
+import { unguardedNativeRead, type NativeObservation, type NativeRead } from "./drive-session";
 import { requireFileSubresources } from "./file-subresources";
 import { verifyGoogleSubresourceAccess, type GoogleVerifierApi } from "./google-verifier-types";
 import { jsonLength } from "./json-length";
@@ -31,7 +31,7 @@ import {
   type SpreadsheetMetadata, type SpreadsheetReader,
 } from "./sheets-api";
 import type { BaseFormats, BaseSizes } from "./sheets-format";
-import { isLayoutChange, isRangeChange, prepareChanges } from "./sheets-input";
+import { isLayoutChange, isRangeChange, prepareChanges, type PreparedChange } from "./sheets-input";
 import { findSheet, parseRange, type EnteredValue, type Rect } from "./sheets-model";
 import { chunkedStream } from "./byte-stream";
 import { downloadFont, isFontRequest } from "./slides-media";
@@ -44,12 +44,11 @@ import type {
   SpreadsheetValueMode,
 } from "./sheets-read-types";
 import {
-  basePiecesOf, baseValues, enteredContent, gridOf, holdsFormula,
-  MAX_REWRITE_WORK, formatPiecesToFetch, overlayRange, rangesToFetch, replayQueue, resolveArea, rewriteWork,
-  simulatedFormats,
-  simulatedRange, SimulatedTextTooLong, textBudget, UnsimulatedFormula, type BaseCells, type Grid,
-  type PlannedChange, type QueuedChange, type SheetBatch, type SheetsAction, type SheetsActions,
-  type SimulatedArea,
+  basePiecesOf, baseValues, enteredContent, formatPiecesToFetch, gridOf, holdsFormula,
+  MAX_REWRITE_WORK, overlayRange, rangesToFetch, replayQueue, resolveArea, rewriteWork,
+  simulatedFormats, simulatedRange, SimulatedTextTooLong, textBudget, UnsimulatedFormula,
+  type BaseCells, type Grid, type QueuedChange, type SheetBatch, type SheetsAction,
+  type SheetsActions,
 } from "./sheets-simulation";
 import type { GoogleSpreadsheetRenderingReads, SpreadsheetDrawing } from "./sheets-rendering-types";
 import type {
@@ -77,7 +76,6 @@ function randomId(): number {
   while (id === 0) id = crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
   return id;
 }
-
 
 let sheetsTypesCode: string | undefined;
 
@@ -351,30 +349,42 @@ function formatsOf(
   };
 }
 
+/** How a call refuses cells that cannot be shown, or cost too much to, with queued changes applied. */
+type Refusals = { formulas: string; formula: string; text: string };
+
+const READ_REFUSALS: Refusals = {
+  formulas: "These ranges hold too many formulas to read with the queued changes to rows, columns and " +
+    "sheets applied. Read fewer cells, or approve or reject the queued changes first.",
+  formula: "These ranges hold a formula that cannot be shown with the queued changes to rows, columns " +
+    "and sheets applied. Read other cells, or approve or reject the queued changes first.",
+  text: "These ranges hold too much text to read with the queued changes to rows, columns and sheets " +
+    "applied. Read fewer cells, or approve or reject the queued changes first.",
+};
+const CHANGE_REFUSALS: Refusals = {
+  formulas: "These changes overwrite or delete too many formulas that the queued changes to rows, " +
+    "columns and sheets rewrite. Change fewer cells, or approve or reject the queued changes first.",
+  formula: "These changes overwrite or delete a formula that cannot be followed through the queued " +
+    "changes to rows, columns and sheets. Approve or reject the queued changes first.",
+  text: "These changes overwrite or delete cells holding too much text with the queued changes to " +
+    "rows, columns and sheets applied. Change fewer cells, or approve or reject the queued changes first.",
+};
+
 /**
  * What `simulate` makes of `areas` of `grid`, whose queued changes move rows, columns or sheets,
  * from `entered`, what Google holds in the cells they show. Throws `Error` for more formulas or
  * text than one read may rewrite or build.
  */
 function simulated<T>(
-  grid: Grid, areas: readonly SimulatedArea[], entered: BaseCells<EnteredValue>, simulate: () => T,
+  grid: Grid, areas: readonly SheetArea[], entered: BaseCells<EnteredValue>, simulate: () => T,
+  refusals = READ_REFUSALS,
 ): T {
-  if (rewriteWork(grid, areas, entered) > MAX_REWRITE_WORK) {
-    throw new Error("These ranges hold too many formulas to read with the queued changes to rows, " +
-      "columns and sheets applied. Read fewer cells, or approve or reject the queued changes first.");
-  }
+  if (rewriteWork(grid, areas, entered) > MAX_REWRITE_WORK) throw new Error(refusals.formulas);
   try {
     return simulate();
   } catch (error) {
-    if (error instanceof UnsimulatedFormula) {
-      throw new Error("These ranges hold a formula that cannot be shown with the queued changes to " +
-        "rows, columns and sheets applied. Read other cells, or approve or reject the queued changes " +
-        "first.", { cause: error });
-    }
-    if (!(error instanceof SimulatedTextTooLong)) throw error;
-    throw new Error("These ranges hold too much text to read with the queued changes to rows, " +
-      "columns and sheets applied. Read fewer cells, or approve or reject the queued changes first.",
-      { cause: error });
+    if (error instanceof UnsimulatedFormula) throw new Error(refusals.formula, { cause: error });
+    if (error instanceof SimulatedTextTooLong) throw new Error(refusals.text, { cause: error });
+    throw error;
   }
 }
 
@@ -399,15 +409,6 @@ function refusable<T>(work: () => T): T {
     throw new RefusedRead(error as Error);
   }
 }
-
-/** What `updateSpreadsheet()` read to queue a batch, or why it cannot queue one. */
-type Prepared = {
-  title: string;
-  editable: boolean;
-  conflict?: string;
-  refusal?: Error;
-  batch?: Omit<SheetBatch, "marker">;
-};
 
 /** A directly bound spreadsheet's session, exported for tests. */
 @validateRpc()
@@ -540,15 +541,11 @@ export class GoogleSpreadsheetSessionImpl extends RpcTarget
   async #movedRanges(
     grid: Grid, ranges: readonly { sheet?: string; rect: Rect }[], mode: SpreadsheetValueMode,
   ): Promise<SpreadsheetRange[]> {
-    let areas: ReturnType<typeof resolveArea>[];
-    let pieces: ReturnType<typeof rangesToFetch>;
-    try {
-      areas = ranges.map(range => resolveArea(grid, range));
-      pieces = rangesToFetch(grid, areas);
-    } catch (error) {
-      // These name the spreadsheet's sheets and sizes, so they wait for the read's authorization.
-      throw new RefusedRead(error as Error);
-    }
+    // A refusal here names the spreadsheet's sheets and sizes.
+    let { areas, pieces } = refusable(() => {
+      let areas = ranges.map(range => resolveArea(grid, range));
+      return { areas, pieces: rangesToFetch(grid, areas) };
+    });
     let [entered, shown] = await Promise.all([
       this.#api.readEntered(this.#spreadsheetId, pieces),
       this.#api.readAreas(this.#spreadsheetId, pieces, mode),
@@ -559,24 +556,37 @@ export class GoogleSpreadsheetSessionImpl extends RpcTarget
       () => areas.map(area => simulatedRange(grid, area, base, mode, budget)));
   }
 
+  /**
+   * What `work` reads with the changes awaiting a decision, reported as `observe` says. A
+   * `RefusedRead` is reported too, as `lookedUp`, before its refusal is thrown.
+   */
+  async #refusableRead<T>(
+    work: (pending: readonly QueuedChange[]) => Promise<T>,
+    lookedUp: NativeObservation,
+    observe: (result: T) => NativeObservation,
+  ): Promise<T> {
+    let read = await this.#read(
+      () => this.#changes.snapshot(work).catch((error: unknown) => {
+        if (error instanceof RefusedRead) return error;
+        throw error;
+      }),
+      result => result instanceof RefusedRead ? lookedUp : observe(result));
+    if (read instanceof RefusedRead) throw read.refusal;
+    return read;
+  }
+
   async #readRanges(
     ranges: string[],
     options?: { valueMode?: SpreadsheetValueMode },
   ): Promise<SpreadsheetRange[]> {
-    let read = await this.#read(
-      () => this.#changes.snapshot(pending => this.#simulatedRanges(ranges, pending, options?.valueMode))
-        .catch((error: unknown) => {
-          if (error instanceof RefusedRead) return error;
-          throw error;
-        }),
+    return this.#refusableRead(
+      pending => this.#simulatedRanges(ranges, pending, options?.valueMode),
+      {
+        title: "Read Google Sheets ranges",
+        description: `Looked up ${ranges.length} range(s) in the connected spreadsheet with the ` +
+          "queued changes applied.",
+      },
       result => {
-        if (result instanceof RefusedRead) {
-          return {
-            title: "Read Google Sheets ranges",
-            description: `Looked up ${ranges.length} range(s) in the connected spreadsheet with the ` +
-              "queued changes applied.",
-          };
-        }
         let cellCount = result.reduce(
           (total, range) => total + range.values.reduce((sum, row) => sum + row.length, 0),
           0,
@@ -590,25 +600,16 @@ export class GoogleSpreadsheetSessionImpl extends RpcTarget
             "in the connected spreadsheet.",
         };
       });
-    if (read instanceof RefusedRead) throw read.refusal;
-    return read;
   }
 
   async readFormats(range: string): Promise<SpreadsheetFormats> {
-    let read = await this.#read(
-      () => this.#changes.snapshot(pending => this.#simulatedFormats(range, pending))
-        .catch((error: unknown) => {
-          if (error instanceof RefusedRead) return error;
-          throw error;
-        }),
+    let read = await this.#refusableRead(
+      pending => this.#simulatedFormats(range, pending),
+      {
+        title: "Read Google Sheets formatting",
+        description: "Looked up a range in the connected spreadsheet with the queued changes applied.",
+      },
       result => {
-        if (result instanceof RefusedRead) {
-          return {
-            title: "Read Google Sheets formatting",
-            description: "Looked up a range in the connected spreadsheet with the queued changes " +
-              "applied.",
-          };
-        }
         let cellCount = result.formats.reduce((sum, row) => sum + row.length, 0);
         return {
           title: `Read Google Sheets formatting of ${result.range}`,
@@ -616,7 +617,6 @@ export class GoogleSpreadsheetSessionImpl extends RpcTarget
             "connected spreadsheet.",
         };
       });
-    if (read instanceof RefusedRead) throw read.refusal;
     // Queued formatting is repeated across every cell it covers, so the result can outgrow what
     // Google returned.
     if (jsonLength(read) > MAX_FORMATS_READ_LENGTH) {
@@ -648,19 +648,15 @@ export class GoogleSpreadsheetSessionImpl extends RpcTarget
       ]);
     }
     let { grid, conflict } = replayed(gridOf(metadata), pending);
-    let area: SimulatedArea;
-    let fetched: { pieces: SheetArea[]; linesOnly: boolean };
-    try {
-      area = resolveArea(grid, parsed);
-      fetched = grid.log.length > 0 ? formatPiecesToFetch(grid, area) : { pieces: [], linesOnly: false };
-    } catch (error) {
-      // These name the spreadsheet's sheets and sizes, so they wait for the read's authorization.
-      throw new RefusedRead(error as Error);
-    }
+    // A refusal here names the spreadsheet's sheets and sizes.
+    let { area, fetched } = refusable(() => {
+      let area = resolveArea(grid, parsed);
+      return { area, fetched: grid.log.length > 0 ? formatPiecesToFetch(grid, area) : undefined };
+    });
     // With no row, column or sheet moved, every cell is where Google holds it, so the range is
     // read as named. Otherwise the cells it shows are read by grid range, since its title or
     // bounds may name nothing Google holds.
-    let base = grid.log.length > 0
+    let base = fetched
       ? await this.#api.readFormatAreas(this.#spreadsheetId, fetched.pieces, { linesOnly: fetched.linesOnly })
       : formatsOf(read ?? await this.#api.readFormats(this.#spreadsheetId, range), area.sheetId, parsed.rect);
     let shown = simulatedFormats(grid, area, base.formats, base.sizes);
@@ -700,22 +696,17 @@ export class GoogleSpreadsheetSessionImpl extends RpcTarget
   async readDrawing(range: string, unfrozen?: ("rows" | "columns")[]): Promise<SpreadsheetDrawing> {
     // A malformed range is refused before anything is fetched.
     let parsed = parseRange(range);
-    let read = await this.#read(
-      () => this.#changes.snapshot(pending => this.#drawing(parsed, pending, unfrozen)).catch((error: unknown) => {
-        if (error instanceof RefusedRead) return error;
-        throw error;
-      }),
-      result => result instanceof RefusedRead
-        ? {
-            title: "Read a Google Sheets drawing",
-            description: "Looked up a range in the connected spreadsheet with the queued changes applied.",
-          }
-        : {
-            title: `Read a Google Sheets drawing of ${result.drawing.range}`,
-            description: `Read how ${(result.drawing.rows.length * result.drawing.columns.length).toLocaleString()} ` +
-              "cell(s) of the connected spreadsheet are drawn.",
-          });
-    if (read instanceof RefusedRead) throw read.refusal;
+    let read = await this.#refusableRead(
+      pending => this.#drawing(parsed, pending, unfrozen),
+      {
+        title: "Read a Google Sheets drawing",
+        description: "Looked up a range in the connected spreadsheet with the queued changes applied.",
+      },
+      ({ drawing }) => ({
+        title: `Read a Google Sheets drawing of ${drawing.range}`,
+        description: `Read how ${(drawing.rows.length * drawing.columns.length).toLocaleString()} ` +
+          "cell(s) of the connected spreadsheet are drawn.",
+      }));
     // Text is repeated as saved beside what a queued change enters, so the drawing can outgrow
     // what Google returned.
     if (jsonLength(read.drawing) > MAX_FORMATS_READ_LENGTH) {
@@ -770,85 +761,65 @@ export class GoogleSpreadsheetSessionImpl extends RpcTarget
     checkQueuedSize(prepared);
     return this.#changes.queue(batchKind(prepared), async () => {
       let read = await this.#read(
-        () => this.#changes.snapshot(async (pending): Promise<Prepared> => {
+        () => this.#changes.snapshot(async pending => {
           let [found, editable] = await Promise.all([
             this.#api.getMetadata(this.#spreadsheetId), this.#changes.editable(),
           ]);
-          if (!editable) return { title: found.title, editable };
-          // Only the sheets the queued changes and these act on are checked against their merges.
-          let names = prepared.flatMap(change =>
-            "sheet" in change && consultsMerges(change) ? [change.sheet] : []);
-          let metadata = await this.#api.withMerges(
-            this.#spreadsheetId, found, mergesConsulted(found, pending, names));
-          let { grid, conflict } = replayed(gridOf(metadata), pending);
-          if (conflict) return { title: metadata.title, editable, conflict };
-          let planned: PlannedChange[];
-          let cells: SheetArea[];
+          let { title } = found;
+          if (!editable) {
+            return { title, refusal: new Error(
+              `The connected Google account can view "${title}" but not edit it, so no change to ` +
+              "it can be queued.") };
+          }
           try {
-            planned = resolveChanges(grid, prepared, randomId);
-            checkProtections(metadata, grid, planned);
-            cells = guardCells(grid, planned);
+            return { title, batch: await this.#planned(prepared, found, pending) };
           } catch (error) {
-            // Reported after authorization, since it reveals the spreadsheet's sheets.
-            return { title: metadata.title, editable, refusal: error as Error };
+            if (error instanceof RefusedRead) return { title, refusal: error.refusal };
+            throw error;
           }
-          // What the batch overwrites or removes as it is to be when the batch applies: as Google
-          // holds it now, with the changes queued before it made.
-          let pieces = basePiecesOf(grid, cells);
-          let entered = baseValues(pieces, await this.#api.readEntered(this.#spreadsheetId, pieces));
-          if (rewriteWork(grid, cells, entered) > MAX_REWRITE_WORK) {
-            return {
-              title: metadata.title, editable,
-              refusal: new Error("These changes overwrite or delete too many formulas that the queued " +
-                "changes to rows, columns and sheets rewrite. Change fewer cells, or approve or reject " +
-                "the queued changes first."),
-            };
-          }
-          let content: EnteredValue[][][];
-          try {
-            content = enteredContent(grid, cells, entered);
-          } catch (error) {
-            if (error instanceof UnsimulatedFormula) {
-              return {
-                title: metadata.title, editable,
-                refusal: new Error("These changes overwrite or delete a formula that cannot be followed " +
-                  "through the queued changes to rows, columns and sheets. Approve or reject the queued " +
-                  "changes first.", { cause: error }),
-              };
-            }
-            if (!(error instanceof SimulatedTextTooLong)) throw error;
-            return {
-              title: metadata.title, editable,
-              refusal: new Error("These changes overwrite or delete cells holding too much text with the " +
-                "queued changes to rows, columns and sheets applied. Change fewer cells, or approve or " +
-                "reject the queued changes first.", { cause: error }),
-            };
-          }
-          let sha256 = await guardDigest(grid.sheets, guardOf({ changes: planned, guard: { cells } }), content);
-          let formulas = content.some(area => area.some(row => row.some(holdsFormula)));
-          let guard = { sha256, after: guardAfter(grid, pending, planned, cells, formulas), cells };
-          return {
-            title: metadata.title, editable,
-            batch: { changes: planned, sheets: sheetLabels(grid, planned), guard },
-          };
         }),
         ({ title }) => ({
           title: "Read Google Sheets cells to change them",
           description: `Read the cells ${prepared.length} change(s) write in "${title}" to queue them.`,
         }));
-      if (!read.editable) {
-        throw new Error(
-          `The connected Google account can view "${read.title}" but not edit it, so no change to ` +
-          "it can be queued.");
-      }
-      if (read.conflict) {
-        throw new Error(`${read.conflict} No more changes can be queued until it is rejected.`);
-      }
       if (read.refusal) throw read.refusal;
       // Minted here, so every attempt to apply the batch carries the same marker.
       let marker = { id: randomId(), token: crypto.randomUUID() };
-      return { payload: { ...read.batch!, marker }, result: undefined };
+      return { payload: { ...read.batch, marker }, result: undefined };
     });
+  }
+
+  /**
+   * The batch making `prepared` on the spreadsheet `found` describes, with `pending` made on it. A
+   * refusal says what the spreadsheet holds, so it is a `RefusedRead`.
+   */
+  async #planned(
+    prepared: PreparedChange[], found: SpreadsheetMetadata, pending: readonly QueuedChange[],
+  ): Promise<Omit<SheetBatch, "marker">> {
+    // Only the sheets the queued changes and these act on are checked against their merges.
+    let names = prepared.flatMap(change =>
+      "sheet" in change && consultsMerges(change) ? [change.sheet] : []);
+    let metadata = await this.#api.withMerges(
+      this.#spreadsheetId, found, mergesConsulted(found, pending, names));
+    let { grid, conflict } = replayed(gridOf(metadata), pending);
+    if (conflict) {
+      throw new RefusedRead(new Error(`${conflict} No more changes can be queued until it is rejected.`));
+    }
+    let { planned, cells } = refusable(() => {
+      let planned = resolveChanges(grid, prepared, randomId);
+      checkProtections(metadata, grid, planned);
+      return { planned, cells: guardCells(grid, planned) };
+    });
+    // What the batch overwrites or removes as it is to be when the batch applies: as Google holds
+    // it now, with the changes queued before it made.
+    let pieces = basePiecesOf(grid, cells);
+    let entered = baseValues(pieces, await this.#api.readEntered(this.#spreadsheetId, pieces));
+    let content = refusable(() => simulated(
+      grid, cells, entered, () => enteredContent(grid, cells, entered), CHANGE_REFUSALS));
+    let sha256 = await guardDigest(grid.sheets, guardOf({ changes: planned, guard: { cells } }), content);
+    let formulas = content.some(area => area.some(row => row.some(holdsFormula)));
+    let guard = { sha256, after: guardAfter(grid, pending, planned, cells, formulas), cells };
+    return { changes: planned, sheets: sheetLabels(grid, planned), guard };
   }
 }
 
