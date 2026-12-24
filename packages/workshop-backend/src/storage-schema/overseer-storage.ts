@@ -35,6 +35,7 @@ import type {
 } from "@gadgets/workshop-shared/gatekeeper";
 import type { SpawnCallableOptions } from "../agent-spawner-binding";
 import type { ListingPart } from "../workspace-listing";
+import type { ShareInvite } from "../share-email";
 
 // =======================================================================================
 // Workpieces
@@ -2103,6 +2104,12 @@ export type PendingUserUpdate = {
   hookIds?: number[];
   /** They are owed every hook, replacing those they hold (see WorkspaceListing.hooksFull). */
   hooksFull?: true;
+  /**
+   * Shares of this workspace or its gadgets to email them about, in the order given (see
+   * Overseer.addCollaborator()). Their User DO sends them (recordShareInvites()); a removal drops
+   * them, like everything else they were owed.
+   */
+  invites?: ShareInvite[];
   /**
    * Bumped by every write that queues something here, so that a delivery deletes the row only if
    * nothing was queued during its send.
