@@ -368,12 +368,22 @@ function gadgetRestartError(reason: string): Error {
   return Object.assign(new Error(reason), { gadgetRestart: true });
 }
 
+// What moving a gadget's facet onto chat `chatId`'s branch, or back off every branch (null), fails
+// the calls made on the variant it leaves with.
+function gadgetVariantError(chatId: number | null): Error {
+  return gadgetRestartError(chatId === null
+      ? "Gadget restarted to switch back to main version."
+      : "Gadget restarted to test proposed changes.");
+}
+
 // Wrap a gadget facet stub so it can be returned to a client. Since facet stubs currently can't
 // be sent over RPC, the stub is wrapped in a Proxy to make it look like an RpcTarget instead.
 // `onDispose` runs when the client disposes the stub, and `onError` receives each error one of
-// the gadget's methods throws, as a console log event.
+// the gadget's methods throws, as a console log event. `current`, if given, says before each call
+// which stub to make it on, in place of `facet` (see connectToGadget).
 function facetRpcStub(facet: Fetcher<DurableObject>, onDispose?: () => void,
-                      onError?: (event: ConsoleLogEvent) => void): RpcStub<any> {
+                      onError?: (event: ConsoleLogEvent) => void,
+                      current?: () => Promise<Fetcher<DurableObject>>): RpcStub<any> {
   // TODO: Make possible to return facet stub over RPC. This Proxy is a hack.
   let proxy = new Proxy(facet, {
     get(target, prop, receiver) {
@@ -405,7 +415,9 @@ function facetRpcStub(facet: Fetcher<DurableObject>, onDispose?: () => void,
       //   possibly a runtime bug which needs investigation.
       // TODO: Fix exception reporting it tail workers so we can remove this hack.
       return (...args: unknown[]) => {
-        let result: Promise<unknown> = Reflect.apply(method, target, args);
+        let result: Promise<unknown> = current
+            ? current().then(stub => Reflect.apply(Reflect.get(stub, prop, stub), stub, args))
+            : Reflect.apply(method, target, args);
         if (!onError) return result;
         return result.catch((err: unknown) => {
           if (err instanceof Error && "gadgetRestart" in err) throw err;
@@ -3699,6 +3711,7 @@ class OverseerImpl implements AgentHooks {
     let facetName = this.gadgetFacetName(id);
     this.storage.gadgets.delete(id);  // notifies workpiece subscribers
     this.#runningChatIds.delete(id);
+    this.#gadgetRestarts.delete(id);
     this.ctx.facets.delete(facetName);
     this.deleteGadgetSnapshots(Array.from(this.storage.gadgetSnapshots.list())
         .flatMap(snapshot => snapshot.gadgetId === id ? [snapshot.facetName] : []));
@@ -4793,10 +4806,21 @@ class OverseerImpl implements AgentHooks {
   // with no entry has never had its facet loaded this session.
   #runningChatIds = new Map<WorkpieceId, number | null>();
 
+  // How many times each gadget's facet has been restarted this session, by gadget ID. A stub to
+  // the facet is dead once it restarts, so one handed to a client goes by this to tell (see
+  // connectToGadget).
+  #gadgetRestarts = new Map<WorkpieceId, number>();
+
+  // Restarts gadget `gadgetId`'s facet, failing its calls in flight with `error`.
+  #restartGadget(gadgetId: WorkpieceId, error: Error): void {
+    this.#gadgetRestarts.set(gadgetId, (this.#gadgetRestarts.get(gadgetId) ?? 0) + 1);
+    this.ctx.facets.abort(this.gadgetFacetName(gadgetId), error);
+  }
+
   proposedChangesChanged(chatId: number) {
     for (let [gadgetId, runningChatId] of this.#runningChatIds) {
       if (runningChatId === chatId) {
-        this.ctx.facets.abort(this.gadgetFacetName(gadgetId), gadgetRestartError(
+        this.#restartGadget(gadgetId, gadgetRestartError(
             "Gadget restarted because the proposed changes changed."));
       }
     }
@@ -6905,10 +6929,7 @@ class OverseerImpl implements AgentHooks {
     let oldChat = this.#runningChatIds.get(gadgetId);
     let newChat = chatId ?? null;
     if (newChat !== oldChat) {
-      this.ctx.facets.abort(facetName, gadgetRestartError(
-          newChat === null
-            ? "Gadget restarted to switch back to main version."
-            : "Gadget restarted to test proposed changes."));
+      this.#restartGadget(gadgetId, gadgetVariantError(newChat));
       this.#runningChatIds.set(gadgetId, newChat);
     }
 
@@ -6937,6 +6958,63 @@ class OverseerImpl implements AgentHooks {
     let leaveSession = joinAs ? this.joinSession(joinAs, gadgetId) : undefined;
     return facetRpcStub(facet, leaveSession,
         event => this.deliverGadgetLogs(chatId ?? null, [event]));
+  }
+
+  // The stub connectToGadget() hands a client: getGadgetFacet()'s, except that it outlives the
+  // gadget's restarts. A restart leaves a facet stub dead, so each call is made on one minted since
+  // the gadget last restarted. Only while the gadget runs the variant the stub was opened on,
+  // though: main, or the branch of the chat `chatId` if the gadget ran there then. Minting a stub
+  // for the other variant restarts the gadget for whoever is using the one that runs (see
+  // #getGadgetFacetRaw), which stays the act of a client that connects. And which variant
+  // `chatId` means changes as its chat forks, leaves its branch or is deleted, while a client
+  // that opened the gadget to try the chat's changes must not go on to act outside them, nor one
+  // that opened it outside them go on to act among them. Until a client connects, the calls fail
+  // as the move to the variant that runs failed those in flight. Everything else keeps
+  // getGadgetFacet()'s stub, which dies with the facet: an export goes on with the code it
+  // started with, or not at all.
+  async connectToGadget(gadgetId: WorkpieceId, chatId: number | undefined, joinAs?: SessionHolder)
+      : Promise<RpcStub<any>> {
+    let opened = this.#resolveGadgetChatId(gadgetId, chatId) ?? null;
+    // Whether a stub minted now would be to the variant opened: main always is there to mint.
+    let mintable = () => opened === null || this.#resolveGadgetChatId(gadgetId, opened) === opened;
+    let restartsOf = () => this.#gadgetRestarts.get(gadgetId) ?? 0;
+    // A facet stub, with how many times the gadget had restarted when it was bound: it is good
+    // until the next. The count is read as soon as the stub is asked for, by when [restore]() has
+    // run and done any restarting of its own. Read once the stub arrives, it could count a restart
+    // that had killed the stub meanwhile.
+    let mint = async () => {
+      let facet = this.getGadgetFacetFetcher(gadgetId, opened ?? undefined);
+      let restarts = restartsOf();
+      return {facet: await facet, restarts};
+    };
+    let first = await mint();
+    let minted = first;
+    // facetRpcStub disposes `first.facet` along with the stub it returns.
+    let disposeMinted = () => {
+      if (minted !== first) (minted.facet as Partial<Disposable>)[Symbol.dispose]?.();
+    };
+    let reminting: Promise<void> | undefined;
+    let current = async () => {
+      if (minted.restarts !== restartsOf()) {
+        let running = this.#runningChatIds.get(gadgetId);
+        if (running === opened && mintable()) {
+          await (reminting ??= mint().then(next => {
+            disposeMinted();
+            minted = next;
+          }).finally(() => { reminting = undefined; }));
+        } else if (running === opened) {
+          // Nothing else took the gadget: the branch the stub was opened on is gone.
+          throw gadgetRestartError(
+              "Gadget restarted, and its chat no longer has proposed changes to test.");
+        } else if (running !== undefined) {
+          throw gadgetVariantError(running);
+        }
+      }
+      return minted.facet;
+    };
+    let leaveSession = joinAs ? this.joinSession(joinAs, gadgetId) : undefined;
+    return facetRpcStub(first.facet, () => { leaveSession?.(); disposeMinted(); },
+        event => this.deliverGadgetLogs(chatId ?? null, [event]), current);
   }
 
   // --- Static snapshots (see Overseer.getGadgetSnapshot) ---
@@ -7689,7 +7767,7 @@ class OverseerImpl implements AgentHooks {
           action.id <= through ? null : actionBranch(current);
       for (let [gadgetId, chatId] of this.#runningChatIds) {
         if (branch === null || (chatId !== null && branch === `chat:${chatId}`)) {
-          this.ctx.facets.abort(this.gadgetFacetName(gadgetId), new Error(
+          this.#restartGadget(gadgetId, new Error(
               "Gadget restarted because a change it was built on was denied."));
         }
       }
@@ -9928,8 +10006,7 @@ class OverseerImpl implements AgentHooks {
         .filter(record => record.type === "gadget")  // worktrees have no facet to restart
         .map(gadget => gadget.id);
     for (let id of ids) {
-      this.ctx.facets.abort(this.gadgetFacetName(id),
-          gadgetRestartError("Gadget restarted due to code update."));
+      this.#restartGadget(id, gadgetRestartError("Gadget restarted due to code update."));
     }
     this.bumpLastActive();
     return codeVersion;
@@ -19207,7 +19284,7 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
     });
     // The facet stub counts exactly as this capability does (joinedAs): it can outlive this
     // object, and it is the very stub a hook-enable widening's data flows through.
-    return this.impl.getGadgetFacet(this.id, chatId, this.joinedAs);
+    return this.impl.connectToGadget(this.id, chatId, this.joinedAs);
   }
 
   async getExportFormats(chatId?: number): Promise<GadgetExportFormat[]> {
@@ -19541,7 +19618,7 @@ class UseGadgetClientInterface extends RpcTarget implements GadgetClient {
     });
     // The facet stub counts as this interface does, for its own lifetime: it can outlive this
     // object, and it is the very stub a hook-enable widening's data flows through.
-    return this.impl.getGadgetFacet(this.id, undefined, this.joinedAs);
+    return this.impl.connectToGadget(this.id, undefined, this.joinedAs);
   }
 
   async getExportFormats(chatId?: number): Promise<GadgetExportFormat[]> {
