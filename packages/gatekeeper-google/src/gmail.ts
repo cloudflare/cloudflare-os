@@ -2173,6 +2173,12 @@ function pendingForwardSnapshot(
   return undefined;
 }
 
+function inlineForwardSnapshot(
+    store: GmailStore, state: GmailDraftState): GmailSourceAttachment | undefined {
+  return state.source?.kind === "forward" && state.source.format === "inline"
+    ? pendingForwardSnapshot(store, state.logicalId) : undefined;
+}
+
 // The draft's attachment list as this binding last wrote or queued it, read without Gmail: the
 // revision recorded at the last write, replaced by each valid pending create or update, in the
 // same order `overlayGmailDraft` applies them. Undefined once the draft is inactive or pending
@@ -2279,7 +2285,7 @@ async function draftOutputFingerprint(
  * revision instead.
  */
 async function freshDraftPrecondition(
-    ctx: GmailContext, loaded: LoadedGmailDraftBase & {resource: GmailDraftResource},
+    ctx: GmailContext, loaded: LoadedGmailDraft,
     snapshot: GmailSourceAttachment | undefined): Promise<string> {
   const fingerprint = await draftOutputFingerprint(ctx.api, ctx.store, loaded.state, snapshot);
   const provider = loaded.provider;
@@ -2554,6 +2560,8 @@ type LoadedGmailDraftBase = {
   full?: GmailDraftFull;
 };
 
+type LoadedGmailDraft = LoadedGmailDraftBase & {resource: GmailDraftResource};
+
 async function loadDraftBase(
     ctx: GmailContext, resource: GmailDraftResource, captureAttachments: boolean):
     Promise<LoadedGmailDraftBase | undefined> {
@@ -2580,7 +2588,7 @@ async function loadDraftBase(
 
 async function loadSimulatedDraft(
     ctx: GmailContext, logicalId: string,
-    captureAttachments = false): Promise<LoadedGmailDraftBase & {resource: GmailDraftResource}> {
+    captureAttachments = false): Promise<LoadedGmailDraft> {
   const canonicalId = ctx.store.resolveDraftId(logicalId);
   const resource = ctx.store.getDraft(canonicalId);
   if (!resource) throw new Error("Unknown Gmail draft capability.");
@@ -4749,9 +4757,7 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
 
   async getContent(): Promise<EmailContent> {
     const {state} = await loadSimulatedDraft(this.#ctx, this.#logicalId);
-    const sourceSnapshot = state.source?.kind === "forward" && state.source.format === "inline"
-      ? pendingForwardSnapshot(this.#ctx.store, state.logicalId)
-      : undefined;
+    const sourceSnapshot = inlineForwardSnapshot(this.#ctx.store, state);
     const message = sourceSnapshot
       ? await inlineForwardMessage(this.#ctx.api, this.#ctx.store, state, sourceSnapshot)
       : undefined;
@@ -5009,9 +5015,7 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
         ? {rfcMessageId: newGmailMessageId()} : {}),
     };
     validateDraftState(after);
-    const sourceSnapshot = state.source?.kind === "forward" && state.source.format === "inline"
-      ? pendingForwardSnapshot(this.#ctx.store, logicalId)
-      : undefined;
+    const sourceSnapshot = inlineForwardSnapshot(this.#ctx.store, state);
     const expectedBefore = await freshDraftPrecondition(this.#ctx, loaded, sourceSnapshot);
     const descriptionMessage = sourceSnapshot
       ? await inlineForwardMessage(this.#ctx.api, this.#ctx.store, after, sourceSnapshot)
@@ -5024,73 +5028,63 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
       "Replace this draft with the message below.", after, descriptionMessage))
       .inline("Draft ID", logicalId)
       .finish();
-    const previousVersion = resource.version;
-    const resolved = this.#ctx.store.resolveDraftId(logicalId);
-    const current = this.#ctx.store.getDraft(logicalId);
+    await this.#submitRevision(loaded, after.version, "this update was", sourceSnapshot,
+      {type: "draftUpdate", after, expectedBefore}, {
+        title: sanitizeTitle(`Update Gmail draft: ${after.subject || "(no subject)"}`),
+        ...described,
+      });
+  }
+
+  /**
+   * Submits an action built on the revision `loaded` holds, moving the draft to `version`. There
+   * is no await between the check that the draft is still at that revision and the move.
+   */
+  async #submitRevision(
+      {state, resource}: LoadedGmailDraft, version: number, preparing: string,
+      sourceSnapshot: GmailSourceAttachment | undefined,
+      action: Pick<GmailDraftUpdateAction, "type" | "after" | "expectedBefore"> |
+        Pick<GmailDraftDeleteAction, "type" | "expectedSnapshot"> |
+        Pick<GmailDraftSendAction, "type" | "approved" | "expectedSnapshot" | "messageId" | "submittedAt">,
+      description: {title: string} & RenderedDescription): Promise<void> {
+    const {store} = this.#ctx;
+    const {logicalId, version: previousVersion} = resource;
+    const resolved = store.resolveDraftId(logicalId);
+    const current = store.getDraft(logicalId);
     if (resolved !== logicalId || !current || current.logicalId !== logicalId ||
         current.status !== "active" || current.version !== previousVersion) {
-      throw new Error("The Gmail draft changed while this update was being prepared. Retry it.");
+      throw new Error(`The Gmail draft changed while ${preparing} being prepared. Retry it.`);
     }
-    const dependencies = dependenciesFor(this.#ctx.store, logicalId, "draft");
-    current.version = after.version;
-    this.#ctx.store.putDraft(current);
+    const dependencies = dependenciesFor(store, logicalId, "draft");
+    current.version = version;
+    store.putDraft(current);
     await submitAction(this.#ctx, {
-      type: "draftUpdate",
+      ...action,
       draftId: logicalId,
-      after,
-      expectedBefore,
       ...(dependencies.length === 0 && state.messageId
         ? {expectedProviderMessageId: state.messageId}
         : {}),
       ...(sourceSnapshot ? {sourceAttachment: sourceSnapshot} : {}),
       dependsOn: dependencies,
-    }, {
-      title: sanitizeTitle(`Update Gmail draft: ${after.subject || "(no subject)"}`),
-      ...described,
-    }, () => this.#ctx.store.restoreDraftVersion(
-      logicalId, after.version, previousVersion, dependencies));
+    }, description, () => store.restoreDraftVersion(
+      logicalId, version, previousVersion, dependencies));
   }
 
   async delete(): Promise<void> {
     const loaded = await loadSimulatedDraft(this.#ctx, this.#logicalId, true);
     const {state, resource} = loaded;
-    const logicalId = resource.logicalId;
-    const version = resource.version;
-    const sourceSnapshot = state.source?.kind === "forward" && state.source.format === "inline"
-      ? pendingForwardSnapshot(this.#ctx.store, logicalId)
-      : undefined;
+    const sourceSnapshot = inlineForwardSnapshot(this.#ctx.store, state);
     const expectedSnapshot = await freshDraftPrecondition(this.#ctx, loaded, sourceSnapshot);
-    const resolved = this.#ctx.store.resolveDraftId(logicalId);
-    const current = this.#ctx.store.getDraft(logicalId);
-    if (resolved !== logicalId || !current || current.logicalId !== logicalId ||
-        current.status !== "active" || current.version !== version) {
-      throw new Error("The Gmail draft changed while deletion was being prepared. Retry it.");
-    }
-    const dependencies = dependenciesFor(this.#ctx.store, logicalId, "draft");
-    current.version++;
-    const submittedVersion = current.version;
-    this.#ctx.store.putDraft(current);
-    await submitAction(this.#ctx, {
-      type: "draftDelete",
-      draftId: logicalId,
-      expectedSnapshot,
-      ...(dependencies.length === 0 && state.messageId
-        ? {expectedProviderMessageId: state.messageId}
-        : {}),
-      ...(sourceSnapshot ? {sourceAttachment: sourceSnapshot} : {}),
-      dependsOn: dependencies,
-    }, {
-      title: sanitizeTitle(`Delete Gmail draft: ${state.subject || "(no subject)"}`),
-      ...describeDraftDeletion(state),
-    }, () => this.#ctx.store.restoreDraftVersion(
-      logicalId, submittedVersion, version, dependencies));
+    await this.#submitRevision(loaded, resource.version + 1, "deletion was", sourceSnapshot,
+      {type: "draftDelete", expectedSnapshot}, {
+        title: sanitizeTitle(`Delete Gmail draft: ${state.subject || "(no subject)"}`),
+        ...describeDraftDeletion(state),
+      });
   }
 
   async send(): Promise<string> {
     const loaded = await loadSimulatedDraft(this.#ctx, this.#logicalId, true);
     const {state, resource} = loaded;
     const logicalId = resource.logicalId;
-    const version = resource.version;
     const recipients = [...state.to, ...state.cc, ...state.bcc];
     validateGmailRecipientCount(recipients);
     const importedWithNonTextContent = resource.providerId === resource.logicalId &&
@@ -5100,9 +5094,7 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
       throw new Error("A Gmail draft must contain a plain-text body before it can be sent.");
     }
     validateDraftState(state);
-    const sourceSnapshot = state.source?.kind === "forward" && state.source.format === "inline"
-      ? pendingForwardSnapshot(this.#ctx.store, logicalId)
-      : undefined;
+    const sourceSnapshot = inlineForwardSnapshot(this.#ctx.store, state);
     const expectedSnapshot = await freshDraftPrecondition(this.#ctx, loaded, sourceSnapshot);
     // A send action always owns a fresh identity. Imported drafts can reuse a Message-ID from an
     // already-delivered message, which would make ambiguous-send reconciliation unsafe.
@@ -5118,33 +5110,11 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
       "Send this exact draft snapshot.", approved, approvedMessage))
       .inline("Draft ID", logicalId)
       .finish();
-    const resolved = this.#ctx.store.resolveDraftId(logicalId);
-    const current = this.#ctx.store.getDraft(logicalId);
-    if (resolved !== logicalId || !current || current.logicalId !== logicalId ||
-        current.status !== "active" || current.version !== version) {
-      throw new Error("The Gmail draft changed while send was being prepared. Retry it.");
-    }
-    const dependencies = dependenciesFor(this.#ctx.store, logicalId, "draft");
-    current.version++;
-    const submittedVersion = current.version;
-    this.#ctx.store.putDraft(current);
-    await submitAction(this.#ctx, {
-      type: "draftSend",
-      draftId: logicalId,
-      approved,
-      expectedSnapshot,
-      ...(dependencies.length === 0 && state.messageId
-        ? {expectedProviderMessageId: state.messageId}
-        : {}),
-      messageId,
-      ...(sourceSnapshot ? {sourceAttachment: sourceSnapshot} : {}),
-      dependsOn: dependencies,
-      submittedAt: Date.now(),
-    }, {
-      title: sanitizeTitle(`Send Gmail draft: ${state.subject || "(no subject)"}`),
-      ...described,
-    }, () => this.#ctx.store.restoreDraftVersion(
-      logicalId, submittedVersion, version, dependencies));
+    await this.#submitRevision(loaded, resource.version + 1, "send was", sourceSnapshot,
+      {type: "draftSend", approved, expectedSnapshot, messageId, submittedAt: Date.now()}, {
+        title: sanitizeTitle(`Send Gmail draft: ${state.subject || "(no subject)"}`),
+        ...described,
+      });
     return messageId;
   }
 }
