@@ -73,6 +73,7 @@ export default defineConfig({
       "__tests__/workerd/gmail-observers.test.ts",
       "__tests__/workerd/gmail-pdf.test.ts",
       "__tests__/workerd/gmail-state.test.ts",
+      "__tests__/workerd/oauth-flow.test.ts",
       "__tests__/workerd/pdf-rendering.test.ts",
       "__tests__/workerd/stored-actions.test.ts",
       "__tests__/workerd/tasks.test.ts",

@@ -1,13 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import google, { type UserAccount } from "../../src/google";
 import {
   beginStoredOAuthFlow, claimStoredOAuthFlow, mergeGrantedResources, prepareOAuthFlow,
   shouldDeleteCredentialsOnAlarm, type OAuthFlowMode,
-} from "../src/oauth-flow";
+} from "../../src/oauth-flow";
 import {
   BIGQUERY_RESOURCE, DRIVE_WRITES_GRANT, GOOGLE_CHAT_SPACE_RESOURCE, GOOGLE_CHAT_THREAD_RESOURCE,
   GOOGLE_DOC_RESOURCE, GOOGLE_DRIVE_FOLDER_RESOURCE, IDENTITY_SCOPES, recordedResourceUrlPatterns,
-} from "../src/resources";
-import { FakeKv } from "./fake-kv";
+} from "../../src/resources";
+import { FakeKv } from "../fake-kv";
 
 const TEN_MINUTES = 10 * 60 * 1000;
 const OAUTH_REDIRECT_URI = "https://gatekeeper-google.example.workers.dev/oauth";
@@ -250,5 +253,66 @@ describe("stored OAuth flow", () => {
     kv.put("deleteCredentialsOnAlarm", true);
 
     expect(shouldDeleteCredentialsOnAlarm(kv)).toBe(true);
+  });
+});
+
+describe("connect links and the OAuth callback", () => {
+  const BASE_URL = "https://workshop.example/gatekeeper/google";
+  const NONCE = "a".repeat(64);
+  const accounts = (env as unknown as { UserAccount: DurableObjectNamespace<UserAccount> }).UserAccount;
+
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  const visit = (path: string) => google.fetch(
+    new Request(`${BASE_URL}${path}`), { ...env, BASE_URL } as Parameters<typeof google.fetch>[1],
+    { exports: { UserAccount: accounts } } as unknown as ExecutionContext);
+
+  /** An account whose reconnect link was opened: where it sends the browser, and the state it carries. */
+  async function consenting() {
+    // Google is asked nothing until a callback with a live nonce brings a code.
+    let google = vi.fn(async () => Response.json({ error: "invalid_grant" }, { status: 400 }));
+    vi.stubGlobal("fetch", google);
+    let account = accounts.get(accounts.newUniqueId());
+    await runInDurableObject(account, (instance: UserAccount) => instance.prepareReconnect(NONCE, []));
+    let link = `/${account.id}/${NONCE}`;
+    let consent = new URL((await visit(link)).headers.get("Location")!);
+    return { google, link, consent, state: consent.searchParams.get("state")! };
+  }
+
+  const expired = async (response: Response) => {
+    expect(response.headers.get("Referrer-Policy")).toBe("no-referrer");
+    expect(await response.text()).toContain("This link has expired");
+  };
+
+  it("sends the browser to Google once per connect link", async () => {
+    let { link, consent } = await consenting();
+    expect(consent.origin + consent.pathname).toBe("https://accounts.google.com/o/oauth2/v2/auth");
+    expect(consent.searchParams.get("redirect_uri")).toBe(`${BASE_URL}/oauth`);
+    await expired(await visit(link));
+    await expired(await visit(`/${"z".repeat(64)}/${NONCE}`));
+  });
+
+  it("ends the attempt when Google reports a refusal, so its state brings no code later", async () => {
+    let { google, state } = await consenting();
+    expect((await visit(`/oauth?state=${state}&error=access_denied`)).status).toBe(400);
+    await expired(await visit(`/oauth?state=${state}&error=access_denied`));
+    await expired(await visit(`/oauth?state=${state}&code=code`));
+    expect(google).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["no state", "/oauth?code=code"],
+    ["a state that is not one", "/oauth?state=nonsense&code=code"],
+    ["a state naming no account", `/oauth?state=${"f".repeat(64)}:${NONCE}&code=code`],
+  ])("refuses a callback with %s", async (_case, path) => {
+    let { google } = await consenting();
+    expect((await visit(path)).status).toBe(400);
+    expect(google).not.toHaveBeenCalled();
+  });
+
+  it("refuses a callback with no code, and keeps the attempt", async () => {
+    let { state } = await consenting();
+    expect((await visit(`/oauth?state=${state}`)).status).toBe(400);
+    expect((await visit(`/oauth?state=${state}&error=access_denied`)).status).toBe(400);
   });
 });

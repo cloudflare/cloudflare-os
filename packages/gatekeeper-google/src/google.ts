@@ -7,16 +7,15 @@ import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
 import { ActionFileStore, type ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
 import { cardExcerpt, html, type SafeHtml } from "@gadgets/gatekeeper-kit/action-card";
 import { buildDescription, codeSpan } from "@gadgets/gatekeeper-kit/action-description";
-import { connectHandoffPageHtml, htmlResponse } from "@gadgets/gatekeeper-kit/connect-pages";
+import { CONNECT_TIMEOUT_MS, generateNonce, hexEncode, NONCE_BYTES } from "@gadgets/gatekeeper-kit/connect-nonce";
+import {
+  connectHandoffPageHtml, errorPageHtml, htmlResponse, INVALID_LINK_HTML,
+} from "@gadgets/gatekeeper-kit/connect-pages";
 import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
 import { SingleFlight } from "@gadgets/gatekeeper-kit/single-flight";
 import { SerialTaskQueue } from "@gadgets/gatekeeper-kit/serial-queue";
 import { commitStagedCredentials, stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
-import {
-  PreviewOAuth,
-  PreviewOAuthConfigurationError,
-  type PreviewOAuthState,
-} from "@gadgets/gatekeeper-kit/preview-oauth";
+import { handleOAuthCallback, PreviewOAuth } from "@gadgets/gatekeeper-kit/preview-oauth";
 import { mapLimit } from "@gadgets/gatekeeper-kit/observers";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 import { exchangeAuthCode, getAccessToken, getGoogleAccountDescription, getGoogleAccountProfile, getGoogleVerifiedEmail, GoogleAccessToken, GoogleUserInfoError, RefreshFailure, revokeGoogleToken } from "./google-api";
@@ -285,8 +284,6 @@ const driveLogger = obsContext.createLogger({
   component: "gatekeeper.google.drive", vendorId: VENDOR_ID,
 });
 
-const NONCE_BYTES = 32;
-
 // Ceilings on the OAuth round trips that run while holding the credential mutex. Each must be
 // bounded: an unbounded hang keeps the mutex, and every caller waiting for a token then queues
 // behind it.
@@ -316,14 +313,6 @@ const DISCONNECTED_ACCOUNT_MESSAGE =
     "no longer works. Connecting Google again does not restore it: remove this connection and " +
     "connect the resource again under the same name.";
 
-function hexEncode(bytes: Uint8Array): string {
-  return [...bytes].map(b => b.toString(16).padStart(2, "0")).join("");
-}
-
-function generateNonce(): string {
-  return hexEncode(crypto.getRandomValues(new Uint8Array(NONCE_BYTES)));
-}
-
 /** The random bytes of a native copy's or a converted upload's token, by which a look finds what it made. */
 const TOKEN_BYTES = 16;
 
@@ -331,7 +320,6 @@ const TOKEN_BYTES = 16;
 function generateToken(): string {
   return hexEncode(crypto.getRandomValues(new Uint8Array(TOKEN_BYTES)));
 }
-
 
 // Declare optional environment variables here since they may be omitted from wrangler.jsonc.
 type Env = Cloudflare.Env & GoogleOAuthEnv & PushHooksEnv & {
@@ -344,38 +332,32 @@ type Env = Cloudflare.Env & GoogleOAuthEnv & PushHooksEnv & {
 
 // =======================================================================================
 
-const INVALID_LINK_HTML = `<!DOCTYPE html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Authorization Link Expired</title>
-  </head>
-  <body style="font-family: system-ui, -apple-system, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; background: #f5f5f5;">
-    <div style="max-width: 520px; padding: 2rem; background: white; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); text-align: center;">
-      <h1 style="color: #d97706; font-size: 1.5rem; margin: 0 0 1rem 0;">Authorization Link Expired</h1>
-      <p style="color: #555; line-height: 1.6; margin: 0 0 1.5rem 0;">This authorization link is invalid or has expired. Please return to Cloudflare OS and try again.</p>
-      <button onclick="window.close()" style="padding: 0.5rem 1.5rem; background: #d97706; color: white; border: none; border-radius: 4px; font-size: 1rem; cursor: pointer;">Close</button>
-    </div>
-  </body>
-</html>`;
-
-const NOT_CONFIGURED_HTML = `<!DOCTYPE html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Configuration Required</title>
-  </head>
-  <body style="font-family: system-ui, -apple-system, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; background: #f5f5f5;">
-    <div style="max-width: 520px; padding: 2rem; background: white; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); text-align: center;">
-      <h1 style="color: #d97706; font-size: 1.5rem; margin: 0 0 1rem 0;">Google Gatekeeper Not Configured</h1>
-      <p style="color: #555; line-height: 1.6; margin: 0;">Please see the README.md for instructions on configuring an OAuth client ID and secret so that this Cloudflare OS instance can access Google APIs.</p>
-    </div>
-  </body>
-</html>`;
+const NOT_CONFIGURED_HTML = errorPageHtml(
+  "Google Gatekeeper Not Configured",
+  "Please see the README.md for instructions on configuring an OAuth client ID and secret so that " +
+  "this Cloudflare OS instance can access Google APIs.");
 
 const GOOGLE_LOGO_URL = `data:image/svg+xml,${encodeURIComponent(GOOGLE_LOGO_SVG)}`;
+
+/** This deployment's OAuth callback configuration, or the refusal to send while it is unusable. */
+function previewOAuthFor(env: Env): PreviewOAuth | Response {
+  try {
+    return new PreviewOAuth({ callbackUri: getGoogleOAuthCallbackUri(env), env });
+  } catch (error) {
+    return new Response(
+      error instanceof Error ? error.message : "Google OAuth callback is not configured.",
+      { status: 503 });
+  }
+}
+
+/** The account a connect link or callback state names; null when the ID is no account's. */
+function linkedAccount(ctx: ExecutionContext, id: string): DurableObjectStub<UserAccount> | null {
+  try {
+    return userAccount(ctx.exports, id);
+  } catch {
+    return null;
+  }
+}
 
 /** Main HTTP entrypoint: OAuth flows and Pub/Sub pushes from Google. */
 export default {
@@ -389,35 +371,14 @@ export default {
     let path = relPath.slice(1).split("/");
 
     if (path.length === 2 && path[0].length === 64 && path[1].length === NONCE_BYTES * 2) {
-      if (!env.CLIENT_ID || !env.CLIENT_SECRET) {
-        return new Response(NOT_CONFIGURED_HTML, {
-          headers: {
-            "Content-Type": "text/html; charset=utf-8"
-          }
-        });
-      }
+      if (!env.CLIENT_ID || !env.CLIENT_SECRET) return htmlResponse(NOT_CONFIGURED_HTML);
 
-      let doId = path[0];
-      let initiationNonce = path[1];
-      let stub = userAccount(ctx.exports, doId);
-      let previewOAuth: PreviewOAuth;
-      try {
-        previewOAuth = new PreviewOAuth({
-          callbackUri: getGoogleOAuthCallbackUri(env),
-          env,
-        });
-      } catch (error) {
-        return new Response(
-          error instanceof Error ? error.message : "Google OAuth callback is not configured.",
-          { status: 503 },
-        );
-      }
-      const begun = await stub.beginOAuthFlow(initiationNonce, previewOAuth.redirectUri);
-      if (begun === null) {
-        return new Response(INVALID_LINK_HTML, {
-          headers: { "Content-Type": "text/html; charset=utf-8" }
-        });
-      }
+      let [userObjectId, initiationNonce] = path;
+      let previewOAuth = previewOAuthFor(env);
+      if (previewOAuth instanceof Response) return previewOAuth;
+      let begun = await linkedAccount(ctx, userObjectId)
+        ?.beginOAuthFlow(initiationNonce, previewOAuth.redirectUri);
+      if (!begun) return htmlResponse(INVALID_LINK_HTML);
 
       let newUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
       newUrl.searchParams.set("client_id", env.CLIENT_ID);
@@ -428,67 +389,22 @@ export default {
       newUrl.searchParams.set("prompt", "consent");
       // Add newly-requested scopes to any the user already granted, rather than replacing them.
       newUrl.searchParams.set("include_granted_scopes", "true");
-      const encodedState = await previewOAuth.createAuthorizationState({
-        userObjectId: doId,
-        oauthNonce: begun.oauthNonce,
-      });
-      newUrl.searchParams.set("state", encodedState);
+      newUrl.searchParams.set("state", await previewOAuth.createAuthorizationState({
+        userObjectId, oauthNonce: begun.oauthNonce,
+      }));
 
       return Response.redirect(newUrl.toString(), 302);
     } else if (relPath === "/pubsub" && req.method === "POST") {
       return handlePubSubPush(req, env, ctx.exports);
     } else if (relPath === "/oauth") {
-      // Completion redirect.
-
-      let state = url.searchParams.get("state");
-      if (!state) return new Response("Error: no 'state' provided", { status: 400 });
-
-      let oauthState: PreviewOAuthState;
-      try {
-        const previewOAuth = new PreviewOAuth({
-          callbackUri: getGoogleOAuthCallbackUri(env),
-          env,
-        });
-        const result = await previewOAuth.handleCallback(url);
-        if (result.kind === "relay") {
-          return result.response;
-        }
-        oauthState = result.state;
-      } catch (error) {
-        const configurationError = error instanceof PreviewOAuthConfigurationError;
-        return new Response(error instanceof Error ? error.message : "Invalid Google OAuth state", {
-          status: configurationError ? 500 : 400,
-        });
-      }
-
-      let userObjectId;
-      try {
-        userObjectId = ctx.exports.UserAccount.idFromString(oauthState.userObjectId);
-      } catch {
-        return new Response("Error: malformed state", { status: 400 });
-      }
-      let stub: DurableObjectStub<UserAccount> = ctx.exports.UserAccount.get(userObjectId);
-
-      let error = url.searchParams.get("error");
-      if (error) {
-        if (!await stub.consumeOAuthNonce(oauthState.oauthNonce)) {
-          return new Response(INVALID_LINK_HTML, {
-            headers: { "Content-Type": "text/html; charset=utf-8" }
-          });
-        }
-        return new Response("Google authorization was not completed.", { status: 400 });
-      }
-
-      let code = url.searchParams.get("code");
-      if (!code) return new Response("Error: no 'code' provided", { status: 400 });
-
-      let handoff = await stub.acceptAuthCode(code, oauthState.oauthNonce);
-      if (!handoff) {
-        return new Response(INVALID_LINK_HTML, {
-          headers: { "Content-Type": "text/html; charset=utf-8" }
-        });
-      }
-      return htmlResponse(connectHandoffPageHtml(handoff));
+      let previewOAuth = previewOAuthFor(env);
+      if (previewOAuth instanceof Response) return previewOAuth;
+      return handleOAuthCallback({
+        url, previewOAuth, accountFor: id => linkedAccount(ctx, id),
+        onProviderError: () => htmlResponse(errorPageHtml(
+          "Google authorization was not completed", "Start the connection again."), 400),
+        renderResult: handoff => htmlResponse(connectHandoffPageHtml(handoff)),
+      });
     } else {
       return new Response("Not Found", {status: 404});
     }
@@ -722,7 +638,7 @@ export class UserAccount extends DurableObject<Env> {
       callback: Fetcher<GatekeeperConnectCallback>, initiationNonce: string,
       requestedResources: string[], mode: OAuthFlowMode) {
     if (!this.ctx.storage.kv.get<string>("refreshToken")) {
-      this.ctx.storage.setAlarm(Date.now() + 3600 * 1000);
+      this.ctx.storage.setAlarm(Date.now() + CONNECT_TIMEOUT_MS);
     }
 
     this.ctx.storage.kv.put("callback", callback);
