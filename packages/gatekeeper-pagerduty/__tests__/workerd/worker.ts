@@ -10,7 +10,8 @@
 
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint, restore } from "cloudflare:workers";
 import type {
-  ActionDescription, ConnectHandoff, GatekeeperConnectCallback, HookController, HookDescription, ObservationDescription,
+  ActionDescription, ConnectHandoff, GatekeeperConnectCallback, GatekeeperUser, HookController, HookDescription,
+  ObservationDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import type { PagerDutyGatekeeperImplProps } from "../../src/pagerduty-env.js";
 import type { HookScope } from "../../src/pagerduty-session-shared.js";
@@ -54,7 +55,9 @@ type TestExports = {
 export class TestCallback extends WorkerEntrypoint<Cloudflare.Env, UserProps> {
   async credentialsExpired(): Promise<void> {}
 
-  async complete(): Promise<ConnectHandoff> {
+  /** Describes the account before issuing a ticket, as the Workshop's `stagePendingConnect` does. */
+  async complete(account: Fetcher<GatekeeperUser>): Promise<ConnectHandoff> {
+    await account.describe();
     return { targetOrigin: "http://localhost:8787", ticket: "connected" };
   }
 
