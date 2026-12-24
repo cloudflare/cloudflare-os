@@ -12,6 +12,39 @@ export function isGoogleDocsStrippedCharacter(code: number): boolean {
     code >= 0xe000 && code <= 0xf8ff;
 }
 
+export function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+export function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+/** The length of the common prefix of two texts that splits no surrogate pair. */
+export function commonPrefix(left: string, right: string): number {
+  let shortest = Math.min(left.length, right.length);
+  let prefix = 0;
+  while (prefix < shortest && left.charCodeAt(prefix) === right.charCodeAt(prefix)) prefix++;
+  while (prefix > 0 && isHighSurrogate(left.charCodeAt(prefix - 1))) prefix--;
+  return prefix;
+}
+
+/**
+ * The length of the common suffix of two texts that reaches no further back than `from` in
+ * either and splits no surrogate pair: two emoji can share a surrogate, and Google refuses to
+ * delete or insert half of a pair.
+ */
+export function commonSuffix(left: string, right: string, from: number): number {
+  let longest = Math.min(left.length, right.length) - from;
+  let suffix = 0;
+  while (suffix < longest &&
+      left.charCodeAt(left.length - 1 - suffix) === right.charCodeAt(right.length - 1 - suffix)) {
+    suffix++;
+  }
+  while (suffix > 0 && isLowSurrogate(left.charCodeAt(left.length - suffix))) suffix--;
+  return suffix;
+}
+
 const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 /**

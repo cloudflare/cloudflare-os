@@ -12,6 +12,7 @@
  * component reads as `round(component * 255)`, and a missing one as 0.
  */
 
+import { hexColor } from "./docs-table-look";
 import type { Rect } from "./sheets-model";
 import type {
   SheetBorder, SheetBorderStyle, SheetCellFormat, SheetColor, SheetNumberFormat,
@@ -150,19 +151,11 @@ export function isSheetColor(color: SheetColor): boolean {
   return HEX_COLOR.test(color) || THEME_COLORS.includes(color);
 }
 
-function hexByte(component: number | undefined): string {
-  return Math.round(Math.min(Math.max(component ?? 0, 0), 1) * 255).toString(16).padStart(2, "0");
-}
-
-function hex(color: RestColor): SheetColor {
-  return `#${hexByte(color.red)}${hexByte(color.green)}${hexByte(color.blue)}`;
-}
-
 /** A colour as an agent reads it: the style's when there is one, else the legacy colour's. */
 export function sheetColor(style?: RestColorStyle, legacy?: RestColor): SheetColor | undefined {
   if (style?.themeColor !== undefined && THEME_COLORS.includes(style.themeColor)) return style.themeColor;
-  if (style?.rgbColor) return hex(style.rgbColor);
-  return legacy ? hex(legacy) : undefined;
+  if (style?.rgbColor) return hexColor(style.rgbColor);
+  return legacy ? hexColor(legacy) : undefined;
 }
 
 /** `color` as Sheets' `ColorStyle`, each RGB component `n / 255`. */

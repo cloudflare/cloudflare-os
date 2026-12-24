@@ -7,9 +7,9 @@ import type {
   TableCell, TextRun, TextStyle,
 } from "./docs-api";
 import {
-  atGraphemeBoundary, BULLET_PRESETS, CHIP_PLACEHOLDER, holdsOwnSuggestion, holdsSuggestion,
-  isGoogleDocsStrippedCharacter, joinsGraphemes, LIST_LEVELS, loneChipCopy, madeByPreset,
-  wholeFootnoteNumber,
+  atGraphemeBoundary, BULLET_PRESETS, CHIP_PLACEHOLDER, commonPrefix, commonSuffix,
+  holdsOwnSuggestion, holdsSuggestion, isGoogleDocsStrippedCharacter, isHighSurrogate,
+  isLowSurrogate, joinsGraphemes, LIST_LEVELS, loneChipCopy, madeByPreset, wholeFootnoteNumber,
 } from "./docs-content";
 import { lookOfTable, renderLook } from "./docs-table-look";
 import type { TableLook } from "./docs-table-look";
@@ -1420,7 +1420,8 @@ function internalDocsDestination(kind: "bookmark" | "heading", id: string, tabId
   return `${tab}#${kind}=${encodeURIComponent(id)}`;
 }
 
-function docsLinkDestination(link: TextStyle["link"]): string | undefined {
+/** Where a link leads: an address, or a place in the document. */
+export function docsLinkDestination(link: TextStyle["link"]): string | undefined {
   if (!link) return undefined;
   if ("url" in link) return link.url;
   if ("tabId" in link) return `?tab=${encodeURIComponent(link.tabId)}`;
@@ -2122,7 +2123,7 @@ function escapeHtml(text: string): string {
 }
 
 /** Escape text for a double-quoted attribute value of the table markup. */
-export function escapeHtmlAttribute(text: string): string {
+function escapeHtmlAttribute(text: string): string {
   return escapeHtml(text).replaceAll('"', "&quot;");
 }
 
@@ -2285,7 +2286,7 @@ function emitParagraphContent(
 export type SuggestionMark = "insertion" | "deletion" | "both";
 
 /** What the text of `run` is as the rendering marks it; `undefined` for text it does not mark. */
-function suggestionMark(run: TextRun): SuggestionMark | undefined {
+export function suggestionMark(run: TextRun): SuggestionMark | undefined {
   let inserted = !!run.suggestedInsertionIds?.length;
   let deleted = !!run.suggestedDeletionIds?.length;
   return inserted && deleted ? "both" : inserted ? "insertion" : deleted ? "deletion" : undefined;
@@ -2673,9 +2674,7 @@ function markdownReplacementBounds(oldMarkdown: string, newMarkdown: string): {
 } {
   let oldTokenSplits = markdownTokenSplits(oldMarkdown);
   let newTokenSplits = markdownTokenSplits(newMarkdown);
-  let prefixLen = 0;
-  while (prefixLen < oldMarkdown.length && prefixLen < newMarkdown.length &&
-      oldMarkdown[prefixLen] === newMarkdown[prefixLen]) prefixLen++;
+  let prefixLen = commonPrefix(oldMarkdown, newMarkdown);
   while (prefixLen > 0 && (oldTokenSplits[prefixLen] || newTokenSplits[prefixLen] ||
       isHighSurrogate(oldMarkdown.charCodeAt(prefixLen - 1)) ||
       !atGraphemeBoundary(oldMarkdown, prefixLen) ||
@@ -2683,11 +2682,7 @@ function markdownReplacementBounds(oldMarkdown: string, newMarkdown: string): {
   let written = blockMarkerAround(newMarkdown, prefixLen, true);
   if (written && !blockMarkerAround(oldMarkdown, prefixLen, true)) prefixLen = written.start;
 
-  let suffixLen = 0;
-  while (suffixLen < oldMarkdown.length - prefixLen &&
-      suffixLen < newMarkdown.length - prefixLen &&
-      oldMarkdown[oldMarkdown.length - suffixLen - 1] ===
-        newMarkdown[newMarkdown.length - suffixLen - 1]) suffixLen++;
+  let suffixLen = commonSuffix(oldMarkdown, newMarkdown, prefixLen);
   let splitsToken = () => suffixLen > 0 &&
     (oldTokenSplits[oldMarkdown.length - suffixLen] ||
       newTokenSplits[newMarkdown.length - suffixLen] ||
@@ -2704,14 +2699,6 @@ function markdownReplacementBounds(oldMarkdown: string, newMarkdown: string): {
   }
 
   return { prefixLen, suffixLen };
-}
-
-function isHighSurrogate(code: number): boolean {
-  return code >= 0xd800 && code <= 0xdbff;
-}
-
-function isLowSurrogate(code: number): boolean {
-  return code >= 0xdc00 && code <= 0xdfff;
 }
 
 function canonicalizeMarkdownFragment(markdown: string): string {

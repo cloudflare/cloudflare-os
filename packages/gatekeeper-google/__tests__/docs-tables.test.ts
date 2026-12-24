@@ -5,11 +5,12 @@ import { describe, expect, it } from "vitest";
 import type {
   GoogleDocsRequest, GoogleDocsTab, Paragraph, ParagraphElement, StructuralElement, TableCell, TextStyle,
 } from "../src/docs-api";
+import { commonPrefix, commonSuffix } from "../src/docs-content";
 import { applyDocEdit, docEditRequests, renderTab } from "../src/docs-replay";
 import type { DocEdit } from "../src/docs-replay";
 import {
   addedTableCells, besideTableRefusal, changesTables, checkTabTableCells, checkTableTarget,
-  chipCopies, closesTableGate, commonPrefix, commonSuffix, headerAfterInsertion, hiddenContent, MAX_TAB_TABLE_CELLS,
+  chipCopies, closesTableGate, headerAfterInsertion, hiddenContent, MAX_TAB_TABLE_CELLS,
   MAX_TABLE_TEXT_REQUESTS, namesTable, parseCellInline, replacementPath, resolveTable,
   tableChangeRequests, tableGateRefusal, tableIdentity,
   tableShape, tableSize, tableTextRequests, textReplacementRequests,

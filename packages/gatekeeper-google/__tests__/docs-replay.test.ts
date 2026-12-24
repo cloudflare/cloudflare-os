@@ -6,7 +6,7 @@ import {
 } from "@gadgets/gatekeeper-kit/simulation-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  blankDocTabToKeep, googleDocDisplayLimit, logModelRefusal, type GoogleDocAddTabAction,
+  blankDocTabToKeep, googleDocDisplayLimit, logDocRefusal, type GoogleDocAddTabAction,
 } from "../src/doc-actions";
 import { blankDocsTab } from "../src/docs-api";
 import type { GoogleDocsRequest, GoogleDocsTab } from "../src/docs-api";
@@ -1697,7 +1697,7 @@ describe("a batch that reaches past the piece it was built from", () => {
     let thrown = refusalOf(() => docEditResult(store, base(), replaceWorld));
     faulty = undefined;
 
-    logModelRefusal("replaceText", thrown);
+    logDocRefusal("prepare", { operation: "replaceText" }, docRefusal(thrown));
 
     expect(logged(error, "google.doc.piece.overreach")).toEqual([{
       component: "gatekeeper.google", vendorId: "google", event: "google.doc.piece.overreach",

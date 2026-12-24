@@ -5,7 +5,7 @@
 import type { Dimension, OptionalColor, Table, TableCellBorder, TableCellStyle } from "./docs-api";
 
 /** The CSS longhands a cell's look is written with, in the order they are written. */
-export const LONGHANDS = [
+const LONGHANDS = [
   "background-color", "vertical-align",
   "padding-top", "padding-right", "padding-bottom", "padding-left",
   "border-top", "border-right", "border-bottom", "border-left",
@@ -72,7 +72,8 @@ const DASHES: Record<string, string> = { SOLID: "solid", DOT: "dotted", DASH: "d
 
 const ALIGNMENTS: Record<string, string> = { TOP: "top", MIDDLE: "middle", BOTTOM: "bottom" };
 
-function colorOf(color: OptionalColor | undefined): string | undefined {
+/** A color as `#rrggbb`; `undefined` for none. */
+export function colorOf(color: OptionalColor | undefined): string | undefined {
   return color?.color?.rgbColor ? hexColor(color.color.rgbColor) : undefined;
 }
 
@@ -312,7 +313,7 @@ export function cellStyleSteps(block: CellBlock, style: CellStyleChange): CellSt
 }
 
 /** A look's colour as Google's colour: `#rrggbb`, each component a fraction of 255. */
-export function googleColor(hex: string): OptionalColor {
+function googleColor(hex: string): OptionalColor {
   let component = (at: number) => parseInt(hex.slice(at, at + 2), 16) / 255;
   return { color: { rgbColor: { red: component(1), green: component(3), blue: component(5) } } };
 }
@@ -320,7 +321,7 @@ export function googleColor(hex: string): OptionalColor {
 const DASH_STYLES: Record<string, string> = { solid: "SOLID", dotted: "DOT", dashed: "DASH" };
 
 /** A look's border as Google stores one: `none` is drawn 0pt wide, in black. */
-export function googleBorder(value: string): TableCellBorder {
+function googleBorder(value: string): TableCellBorder {
   if (value === "none") {
     return {
       width: { magnitude: 0, unit: "PT" }, dashStyle: "SOLID", color: googleColor("#000000"),

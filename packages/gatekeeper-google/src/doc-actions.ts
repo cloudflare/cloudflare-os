@@ -303,7 +303,7 @@ export function adoptedGoogleDocTabId(kv: DurableObjectStorage["kv"], tabId: str
 }
 
 /** The entity id of the document's tab tree in the fold of the tab tree. */
-export const DOC_OUTLINE = "";
+const DOC_OUTLINE = "";
 
 /** What a connection keeps of one document for its activation. */
 export type GoogleDocSimulationCacheHolder = {
@@ -426,7 +426,7 @@ export type GoogleDocInvalidator = (record: GoogleDocPendingAction, reason: stri
  * (`assertDocEditReplayable`, asked first, as the tab reducer asks it), then once the document
  * has more than one tab, as `docEditTab` refuses it, and otherwise has no effect here.
  */
-export const googleDocOutlineReducer: SimulationStoreOptions<
+const googleDocOutlineReducer: SimulationStoreOptions<
   typeof DOC_OUTLINE, readonly GoogleDocTabIdentity[], readonly GoogleDocTabIdentity[],
   GoogleDocPendingAction, DocRefusal> = {
     initial: outline => outline,
@@ -481,7 +481,7 @@ export function blankDocTabToKeep(action: GoogleDocAddTabAction): GoogleDocsTab 
  * The reducer of one tab over `copy`'s store. An add makes the tab, blank, under its provisional
  * id (its place is the outline's to hold); an edit reduces as `docTabReducer` reduces it.
  */
-export function googleDocTabReducer(
+function googleDocTabReducer(
   copy: DocCopy["stored"],
 ): SimulationStoreOptions<string, DocVersion, DocVersion, GoogleDocPendingAction, DocRefusal> {
   let edits = docTabReducer(copy.store);
@@ -517,7 +517,7 @@ export type GoogleDocReplayQueue = {
 };
 
 /** The reason stored with an action that a replay dropped; `context` says which replay. */
-export function googleDocDroppedReason(context: string, reason: string): string {
+function googleDocDroppedReason(context: string, reason: string): string {
   return `${context}: ${reason} This edit was dropped from the document. ` +
     `Reject it and retry if it is still needed.`;
 }
@@ -549,30 +549,32 @@ export type GoogleDocReplay = {
 };
 
 /**
- * Logs what the model did where it refused `record`, or that the record's batch left the piece
- * of the tab it was built from. Nothing else is logged: an edit that no longer applies is the
- * ordinary case.
+ * Logs `refusal` of an edit replayed or prepared, where the model refused it or its batch left
+ * the piece of the tab it was built from. Any other is an edit that no longer applies, the
+ * ordinary case, and is not logged. What the model threw is not passed as `error`: its message
+ * may quote the document, so its class and frames alone say what failed and where.
  */
-function logReplayRefusal(record: GoogleDocPendingAction, refusal: DocRefusal): void {
-  if (refusal.unindexed) {
+export function logDocRefusal(
+  phase: "replay" | "prepare", edit: { readonly actionId?: number; readonly operation: string },
+  { unindexed, unmodelled, modelError, overreach }: DocRefusal,
+): void {
+  if (unindexed) {
     logger.warn("Google Doc tab cannot be indexed by the model", {
-      event: "google.doc.tab.unindexed", actionId: record.id, operation: record.action.type,
+      event: "google.doc.tab.unindexed", ...edit,
     });
-  } else if (refusal.unmodelled) {
-    logger.warn("Google Doc edit cannot be replayed by the model", {
-      event: "google.doc.replay.unmodelled", actionId: record.id,
-      modelShape: refusal.unmodelled.what, modelInvariant: refusal.unmodelled.invariant,
+  } else if (unmodelled) {
+    logger.warn("Google Doc edit cannot be shown by the model", {
+      event: `google.doc.${phase}.unmodelled`, ...edit,
+      modelShape: unmodelled.what, modelInvariant: unmodelled.invariant,
     });
-  } else if (refusal.modelError) {
+  } else if (modelError) {
     logger.error("Google Doc edit was refused by the model of Google Docs", {
-      event: "google.doc.replay.model-refused", actionId: record.id,
-      outcome: refusal.modelError.name,
-      ...(refusal.modelError.frames ? { modelStack: refusal.modelError.frames } : {}),
+      event: `google.doc.${phase}.model-refused`, ...edit, outcome: modelError.name,
+      ...(modelError.frames ? { modelStack: modelError.frames } : {}),
     });
-  } else if (refusal.overreach) {
+  } else if (overreach) {
     logger.error("Google Doc edit's batch reaches past the piece of the tab it was built from", {
-      event: "google.doc.piece.overreach", actionId: record.id, operation: record.action.type,
-      side: refusal.overreach,
+      event: "google.doc.piece.overreach", ...edit, side: overreach,
     });
   }
 }
@@ -598,7 +600,7 @@ function replayDoc(
     refused: readonly { readonly record: GoogleDocPendingAction; readonly refusal: DocRefusal }[],
   ) => {
     for (let { record, refusal } of refused) {
-      logReplayRefusal(record, refusal);
+      logDocRefusal("replay", { actionId: record.id, operation: record.action.type }, refusal);
       invalidated.add(record.id);
       queue.invalidate(record, googleDocDroppedReason(context, refusal.reason));
     }
@@ -692,33 +694,6 @@ export function invalidateTableChangesBehind(
     }
     queue.invalidate(
       record, googleDocDroppedReason(context, tableGateRefusal(action.type).message));
-  }
-}
-
-/**
- * Logs what the model of Google Docs did where it refused the edit a call to `operation` would
- * queue, or that the edit's batch left the piece of the tab it was built from (the operation
- * and the side, and nothing of the batch). The caught value is not passed as `error`, since
- * the logger writes its message and a fault of the model can word one from the document: the
- * class name and the frames of the throw say what failed and where. A refusal that carries
- * no mark (an edit the document refuses in words) logs nothing.
- */
-export function logModelRefusal(operation: string, error: unknown): void {
-  let { unmodelled, modelError, overreach } = docRefusal(error);
-  if (unmodelled) {
-    logger.warn("Google Doc edit cannot be shown by the model", {
-      event: "google.doc.prepare.unmodelled", operation,
-      modelShape: unmodelled.what, modelInvariant: unmodelled.invariant,
-    });
-  } else if (modelError) {
-    logger.error("Google Doc edit was refused by the model of Google Docs", {
-      event: "google.doc.prepare.model-refused", operation, outcome: modelError.name,
-      ...(modelError.frames ? { modelStack: modelError.frames } : {}),
-    });
-  } else if (overreach) {
-    logger.error("Google Doc edit's batch reaches past the piece of the tab it was built from", {
-      event: "google.doc.piece.overreach", operation, side: overreach,
-    });
   }
 }
 
@@ -1103,7 +1078,7 @@ async function applyDocEdit(action: GoogleDocAction, host: DocHost, id: number):
       // First what the refusal is marked with, where it is: a batch that left the piece it
       // was built from, or a piece that could not be made (logged as a preparation logs a
       // fault of the model: the fallback is the edit prepared again on the document read).
-      logModelRefusal(action.type, error);
+      logDocRefusal("prepare", { operation: action.type }, docRefusal(error));
       logger.error("Google Doc action cannot be applied", {
         event: "google.doc.action.apply.unapplyable",
         actionId: id, error,

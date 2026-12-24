@@ -10,6 +10,7 @@
 
 import type { EntityStep, SimulationStoreOptions } from "@gadgets/gatekeeper-kit/simulation-store";
 import type { GoogleDocsRequest, GoogleDocsTab } from "./docs-api";
+import { commonPrefix, commonSuffix } from "./docs-content";
 import {
   applyDocsRequests, applyDocsRequestsToSlice, batchReach, namedBy, NotModelledError, replayCost,
   SliceEdgeError, unindexedTabRefusal, type SliceResult,
@@ -23,8 +24,8 @@ import {
   type DocPiece, type DocSlice, type DocStore, type DocVersion, type RunPlaces,
 } from "./docs-store";
 import {
-  closesTableGate, commonPrefix, commonSuffix, namesTable, refuseSuggestionsTouched,
-  tableGateRefusal, tabOf, tabTableChangeRequests, textReplacementRequests, type TableChange,
+  closesTableGate, namesTable, refuseSuggestionsTouched, tableGateRefusal, tabOf,
+  tabTableChangeRequests, textReplacementRequests, type TableChange,
 } from "./docs-tables";
 import {
   docTabToMarkdown, isBlankDocTab, lineStart, markdownToDocRequests, MARKDOWN_RENDERING_VERSION,

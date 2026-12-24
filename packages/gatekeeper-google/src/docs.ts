@@ -34,7 +34,7 @@ import {
 import { docImageUris, docPendingDrawing, docTabDrawing } from "./docs-drawing";
 import { unindexedTabRefusal } from "./docs-model";
 import { storedTabReading, unwrapped } from "./docs-reading";
-import { replayableDocEdits, resolveDocTab } from "./docs-replay";
+import { docRefusal, replayableDocEdits, resolveDocTab } from "./docs-replay";
 import { isDocCopyUnreadable } from "./docs-replica";
 import { DocStore, type DocPending, type DocVersion, type HeldDoc } from "./docs-store";
 import {
@@ -80,7 +80,7 @@ import {
   GoogleDocPendingAction, googleDocPendingFingerprint, googleDocRevisionUnchanged,
   GoogleDocReplayQueue, GoogleDocSimulationCacheHolder, GoogleDocSnapshot,
   googleDocTabLabel, googleDocTabMetadata, GoogleDocWriteMarker, GoogleDocWriteReceipt,
-  invalidateGoogleDocAction, invalidateTableChangesBehind, logModelRefusal, MAX_DOC_ADDED_TABS,
+  invalidateGoogleDocAction, invalidateTableChangesBehind, logDocRefusal, MAX_DOC_ADDED_TABS,
   parseGoogleDocWriteReceipt, pendingDocKeys, PROVISIONAL_TAB_PREFIX, REPLAY_CONTEXT,
   replayGoogleDocActions,
   storeInvalidator, blankDocTabIdentity, docRevisionPins, replayGoogleDoc,
@@ -1247,7 +1247,7 @@ export class GoogleDocSessionImpl extends RpcTarget
           return { selected, value };
         });
       } catch (error) {
-        logModelRefusal(operation, error);
+        logDocRefusal("prepare", { operation }, docRefusal(error));
         return new ReadFailure(error);
       }
     };

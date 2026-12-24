@@ -53,11 +53,11 @@ export const DOC_GRANT_MISSING = "This Google account no longer grants what this
   "comments need. Reconnect it in Workshop, then approve again.";
 
 /** The refusal of every comment write, and the empty listing, of a Doc not created yet. */
-export const DOC_NOT_CREATED = "This Google Doc is not created yet, so it has no text to " +
+const DOC_NOT_CREATED = "This Google Doc is not created yet, so it has no text to " +
   "comment on. Comment once it is created.";
 
 /** The refusal for an account that can only view the Doc. */
-export const DOC_VIEW_ONLY = "The connected account can only view this Google Doc, and Google " +
+const DOC_VIEW_ONLY = "The connected account can only view this Google Doc, and Google " +
   "shows a Doc's comments only to accounts that can comment on it, so they can be neither read " +
   "nor written here.";
 
@@ -66,7 +66,7 @@ const DOC_COMMENT_UNKNOWN = "Google Drive did not say whether the connected acco
   "on this Doc, so nothing was queued. Reconnecting the Google account in Workshop may fix this.";
 
 /** The refusal for quoted text that is only in an edit still awaiting approval. */
-export const QUOTE_ONLY_PENDING = "That text is only in an edit waiting for approval, and a " +
+const QUOTE_ONLY_PENDING = "That text is only in an edit waiting for approval, and a " +
   "comment or suggestion is placed on the Doc as Google has saved it. Quote text the Doc has " +
   "now, or try again once the edit is approved.";
 
@@ -74,7 +74,7 @@ export const QUOTE_ONLY_PENDING = "That text is only in an edit waiting for appr
  * The refusal for a reply to, or a resolve of, a comment attached to no text. It ends with the URL
  * of the Drive connection that can answer it and nothing after it, so that the URL is copied whole.
  */
-export function unanchoredRefusal(documentId: string): string {
+function unanchoredRefusal(documentId: string): string {
   return "That comment is attached to no text in the Doc (it was made in Google Drive, or on the " +
     "whole file), and Google Docs takes replies only to comments attached to text. A Google " +
     "Drive connection to the file with read and write access can answer it. Request one with " +

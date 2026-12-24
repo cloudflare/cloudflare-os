@@ -4,7 +4,9 @@
 // reading answers of the tab as a whole; nothing mutates its input.
 
 import type { DocsLocation, GoogleDocsRequest, TableCellLocation, TextStyle } from "./docs-api";
-import { atGraphemeBoundary, isGoogleDocsStrippedCharacter, joinsGraphemes } from "./docs-content";
+import {
+  atGraphemeBoundary, commonPrefix, commonSuffix, isGoogleDocsStrippedCharacter, joinsGraphemes,
+} from "./docs-content";
 import {
   addRequest, canonicalizeMarkdownReplacement, canonicalLinkDestination, cellLinkDestination,
   computeReplaceOperations, docsLinkForDestination, isBlankDocTab, isSafeTableLink, lineStart,
@@ -29,7 +31,7 @@ export const MAX_TABLE_COLUMNS = 20;
  * The most cells one new row or column may hold. Filling new cells takes longer the larger
  * their table, and a change has to reach Google Docs as one batch that answers in time.
  */
-export const MAX_NEW_LINE_CELLS = 500;
+const MAX_NEW_LINE_CELLS = 500;
 
 /** The most requests one replacement of the text of table cells may send, for the same reason. */
 export const MAX_TABLE_TEXT_REQUESTS = 8_000;
@@ -1573,39 +1575,6 @@ export type ReplacementPath =
    * the form a read gives, and the rest are refused with `besideTableRefusal(side)`.
    */
   | { kind: "beside"; side: "before" | "after" | "around" };
-
-function isHighSurrogate(code: number): boolean {
-  return code >= 0xd800 && code <= 0xdbff;
-}
-
-function isLowSurrogate(code: number): boolean {
-  return code >= 0xdc00 && code <= 0xdfff;
-}
-
-/** The length of the common prefix of two texts that splits no surrogate pair. */
-export function commonPrefix(left: string, right: string): number {
-  let shortest = Math.min(left.length, right.length);
-  let prefix = 0;
-  while (prefix < shortest && left.charCodeAt(prefix) === right.charCodeAt(prefix)) prefix++;
-  while (prefix > 0 && isHighSurrogate(left.charCodeAt(prefix - 1))) prefix--;
-  return prefix;
-}
-
-/**
- * The length of the common suffix of two texts that reaches no further back than `from` in
- * either and splits no surrogate pair: two emoji can share a surrogate, and Google refuses to
- * delete or insert half of a pair.
- */
-export function commonSuffix(left: string, right: string, from: number): number {
-  let longest = Math.min(left.length, right.length) - from;
-  let suffix = 0;
-  while (suffix < longest &&
-      left.charCodeAt(left.length - 1 - suffix) === right.charCodeAt(right.length - 1 - suffix)) {
-    suffix++;
-  }
-  while (suffix > 0 && isLowSurrogate(left.charCodeAt(left.length - suffix))) suffix--;
-  return suffix;
-}
 
 /**
  * The lengths of the common prefix of two texts and of the common suffix of what remains,

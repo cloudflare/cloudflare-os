@@ -27,7 +27,7 @@ import {
   joinRenderedRun, namedListIds, noRenderedRuns, pieceRendering, renderRun, runCarryKey,
   runContextKey, type DocTabPart, type DocTabSnapshot, type OwnElements,
   type OwnRange, type PassCarry, type RenderCarry, type RenderContext, type RenderedRun,
-  type RunElements, type RunSummary,
+  type RunElements, type RunPlace, type RunSummary,
 } from "./markdown-converter";
 
 /**
@@ -1360,37 +1360,26 @@ function flagsGathered(): { add(flags: Uint8Array): void; all(): Uint8Array } {
   };
 }
 
+// Every run is rendered here, and counted (`runsRendered`). Where `marked`, what the renderer
+// throws is thrown as a `DocRunRenderError`: the run is rendered for an edit or is of a document
+// being stored, whose fault the throw is. A read outside any edit lets it pass as it is.
+function renderCounted(
+  elements: readonly StructuralElement[], context: RenderContext, carry: RenderCarry,
+  marked = true, at: RunPlace = { mdStart: 0 },
+): RenderedRun {
+  let run: RenderedRun;
+  try {
+    run = renderRun(elements, context, carry, at);
+  } catch (thrown) {
+    throw marked ? new DocRunRenderError(thrown) : thrown;
+  }
+  docStoreCost.runsRendered++;
+  return run;
+}
+
 // ---------------------------------------------------------------------------
 // A fetched document, in hand
 // ---------------------------------------------------------------------------
-
-// One place a run in hand is rendered: `renderRun` with `carry`, counted (`runsRendered`), and
-// what the renderer throws thrown as a `DocRunRenderError`.
-function renderedInHand(
-  elements: readonly StructuralElement[], context: RenderContext, carry: RenderCarry,
-): RenderedRun {
-  let rendered: RenderedRun;
-  try {
-    rendered = renderRun(elements, context, carry, { mdStart: 0 });
-  } catch (thrown) {
-    throw new DocRunRenderError(thrown);
-  }
-  docStoreCost.runsRendered++;
-  return rendered;
-}
-
-// What `render` answers of a stored run. Where `marked`, what the renderer throws is thrown
-// as a `DocRunRenderError`: the read is made for an edit (`DocStore.walk`, `DocStore.piece`),
-// whose refusal the renderer's throw is. Otherwise it passes as it is: a read is outside any
-// edit.
-function renderedStored(marked: boolean, render: () => RenderedRun): RenderedRun {
-  if (!marked) return render();
-  try {
-    return render();
-  } catch (thrown) {
-    throw new DocRunRenderError(thrown);
-  }
-}
 
 // How many bytes a chunk of a held document holds, and a frame's head.
 const HELD_CHUNK_BYTES = 1 << 20;
@@ -1824,10 +1813,8 @@ export class DocStore {
   // far. A tab in hand is keyed after its id is known (`putTab`: a version found keyed is not
   // rendered); a fetched tab is keyed in the cut's pass, as each run is cut (`readTab`), and
   // its list is decided at its end (`#putVersion`).
-  // What the renderer throws is a fault of the tab in hand, and is marked as one: every other
-  // throw of the caller's transaction is a fault of storage.
   #keyInHand(named: Named, run: RunInHand, state: Keying): RunRow {
-    let rendered = renderedInHand(run.elements, named, state.carry);
+    let rendered = renderCounted(run.elements, named, state.carry);
     return this.#keyRun(named.tabId, run, named, state, rendered);
   }
 
@@ -2642,7 +2629,7 @@ export class DocStore {
   // keys that come out are not the ones the list names: the list is then not what this code
   // makes of the version, which the caller keys again whole. What the renderer throws passes
   // as it is, a read being outside any edit, unless the read is `marked` as one made for an
-  // edit (`renderedStored`).
+  // edit (`renderCounted`).
   #renderAt(
     version: DocVersion, run: RunRow,
     at: { readonly place: number; readonly first: number; readonly carry: RenderCarry },
@@ -2652,9 +2639,7 @@ export class DocStore {
       version, run.run, { first: at.first, footnotes: at.carry.footnoteBase });
     let context = decoded && contexts(at.place, decoded.elements);
     if (!decoded || !context) return this.#unreadable(version.doc);
-    let { elements } = decoded;
-    let rendered = renderedStored(marked, () => renderRun(elements, context, at.carry, { mdStart: 0 }));
-    docStoreCost.runsRendered++;
+    let rendered = renderCounted(decoded.elements, context, at.carry, marked);
     let entry = listEntry(run.run, run.size, rendered.summary, context, at.carry);
     if (entry.context !== run.context || entry.carry !== run.carry) return undefined;
     this.#putMarkdown(
@@ -2673,7 +2658,7 @@ export class DocStore {
   // one page of the list, one run and one page's definitions. For a version not keyed under
   // the store's digest, and for one whose list a run rendered alone showed is not this
   // code's. Unreadable where a row is missing. What the renderer throws passes as it is
-  // unless the read is `marked` (`renderedStored`).
+  // unless the read is `marked` (`renderCounted`).
   #rekey(version: DocVersion, marked = false): void {
     let keyed = this.transaction(() => {
       let row = this.#rows<VersionRow>(VERSION, version.doc, version.id)[0];
@@ -2691,10 +2676,7 @@ export class DocStore {
           version, run, { first: state.first, footnotes: state.carry.footnoteBase });
         let context = decoded && contexts(place, decoded.elements);
         if (!decoded || !context) return false;
-        let { elements } = decoded;
-        let rendered = renderedStored(
-          marked, () => renderRun(elements, context, state.carry, { mdStart: 0 }));
-        docStoreCost.runsRendered++;
+        let rendered = renderCounted(decoded.elements, context, state.carry, marked);
         list.add(this.#keyRun(
           version.tabId, { id: run, size, holds: heldBy(decoded.elements) }, context, state,
           rendered));
@@ -2714,7 +2696,7 @@ export class DocStore {
   // (the version is not keyed under the store's digest, or its list is not what this code makes
   // of it), the version is keyed again whole, before any rendering is looked up for it, and
   // read once more; a version that answers nothing then is unreadable. `read` starts its
-  // answer afresh at each call. `marked` says the read is made for an edit (`renderedStored`).
+  // answer afresh at each call. `marked` says the read is made for an edit (`renderCounted`).
   #reading<T>(version: DocVersion, read: () => T | undefined, marked = false): T {
     let found = read();
     if (found !== undefined) return found;
@@ -2949,14 +2931,8 @@ export class DocStore {
     if (!decoded || !context || (decoded.elements.length === 0 && !at.alone)) {
       return this.#unreadable(version.doc);
     }
-    let rendered: RenderedRun;
-    try {
-      rendered = renderRun(
-        decoded.elements, context, state.carry, { mdStart: at.mdStart, elements: true });
-    } catch (thrown) {
-      throw new DocRunRenderError(thrown);
-    }
-    docStoreCost.runsRendered++;
+    let rendered = renderCounted(
+      decoded.elements, context, state.carry, true, { mdStart: at.mdStart, elements: true });
     let told = rendered.elements;
     if (!told) throw new Error("A run rendered for a piece says nothing of its elements");
     if (indexes) {
@@ -3601,7 +3577,7 @@ export class DocStore {
           parent, run, { first: state.first, footnotes: state.carry.footnoteBase }, true);
         let context = decoded && contexts(place, decoded.elements);
         if (!decoded || !context) return undefined;
-        let rendered = renderedInHand(decoded.elements, context, state.carry);
+        let rendered = renderCounted(decoded.elements, context, state.carry);
         list.add(this.#keyRun(
           piece.tabId, { id: run, size, holds: heldBy(decoded.elements) }, context, state, rendered));
         summary = rendered.summary;
