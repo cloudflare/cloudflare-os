@@ -986,9 +986,11 @@ export const getAdminAccessErrorCode = adminAccessErrors.getCode;
 /**
  * Stable error codes attached to expected refusals of the grant methods: AdminApi's content
  * access requests (requestContentAccess(), getContentAccessRequest(), approveContentAccess(),
- * denyContentAccess()) and endWorkspaceGrant(). A caller who is no longer a deployment admin, and
- * a workspace id that names no workspace, are refused with ADMIN_ACCESS_ERROR_CODES' `notAdmin`
- * and `workspaceNotFound`, and a level in force below "content" with its `contentOff`.
+ * denyContentAccess()), its ownership transfers (requestOwnershipTransfer(),
+ * approveOwnershipTransfer(), denyOwnershipTransfer()) and endWorkspaceGrant(). A caller who is no
+ * longer a deployment admin, and a workspace id that names no workspace, are refused with
+ * ADMIN_ACCESS_ERROR_CODES' `notAdmin` and `workspaceNotFound`, a level in force below "content"
+ * with its `contentOff`, and a transfer while admin writes are off with its `writesOff`.
  */
 export const ADMIN_GRANT_ERROR_CODES = {
   notFound: "ADMIN_GRANT_NOT_FOUND",
@@ -999,6 +1001,8 @@ export const ADMIN_GRANT_ERROR_CODES = {
   workspaceUnlisted: "ADMIN_GRANT_WORKSPACE_UNLISTED",
   workspaceChanged: "ADMIN_GRANT_WORKSPACE_CHANGED",
   superAdminRequired: "ADMIN_GRANT_SUPER_ADMIN_REQUIRED",
+  newOwnerNotFound: "ADMIN_GRANT_NEW_OWNER_NOT_FOUND",
+  alreadyOwner: "ADMIN_GRANT_ALREADY_OWNER",
 } as const;
 
 /** An expected refusal code from ADMIN_GRANT_ERROR_CODES. */
@@ -1007,23 +1011,26 @@ export type AdminGrantErrorCode =
 
 const adminGrantErrors = codedErrorFamily<AdminGrantErrorCode>({
   [ADMIN_GRANT_ERROR_CODES.notFound]: "No such grant.",
-  [ADMIN_GRANT_ERROR_CODES.requestNotFound]: "No such content access request.",
+  [ADMIN_GRANT_ERROR_CODES.requestNotFound]: "No such request.",
   [ADMIN_GRANT_ERROR_CODES.requestNotPending]:
-      "This content access request is no longer pending: it was approved, denied or has expired.",
+      "This request is no longer pending: it was approved, denied or has expired.",
   [ADMIN_GRANT_ERROR_CODES.requestPending]:
-      "A request to read this workspace's content is already pending, or its approval is still " +
-      "under way. A super admin can approve a pending request, and any admin can deny it.",
+      "A request for this workspace is already pending, or its approval is still under way. A " +
+      "super admin can approve a pending request, and any admin can deny it.",
   [ADMIN_GRANT_ERROR_CODES.tooManyRequests]:
-      "Too many content access requests are pending. Deny some, or wait for them to expire.",
+      "Too many requests are pending. Deny some, or wait for them to expire.",
   [ADMIN_GRANT_ERROR_CODES.workspaceUnlisted]:
-      "The deployment directory lists no such workspace, so its content cannot be requested: the " +
+      "The deployment directory lists no such workspace, so nothing can be requested of it: the " +
       "request must show the workspace's owner. A workspace is listed once one of its members " +
       "has opened it.",
   [ADMIN_GRANT_ERROR_CODES.workspaceChanged]:
-      "This workspace no longer belongs to the owner the request named, so no grant was given. " +
+      "This workspace no longer belongs to the owner the request named, so nothing was done. " +
       "Request it again.",
   [ADMIN_GRANT_ERROR_CODES.superAdminRequired]:
-      "Only a super admin can approve a content access request.",
+      "Only a super admin can approve a request.",
+  [ADMIN_GRANT_ERROR_CODES.newOwnerNotFound]:
+      "No user has that id, so the workspace cannot be transferred to them.",
+  [ADMIN_GRANT_ERROR_CODES.alreadyOwner]: "That user already owns this workspace.",
 });
 
 /** Creates an expected grant refusal with a machine-readable code. */
@@ -3000,13 +3007,37 @@ export type AdminContentRequestQuery = {
   ids?: string[];
 };
 
-/** A request to read a workspace's content without its owner's grant, as the AdminApi content
- * access methods return it. */
+/** How long a workspace holds an approved transfer for a new owner who must open it first (see
+ * AdminOwnershipTransfer.completed), in seconds: a day, for as long as its request is kept. */
+export const ADMIN_TRANSFER_LIFETIME_SECONDS = 24 * 60 * 60;
+
+/** What a request to transfer a workspace asks for (see AdminApi.requestOwnershipTransfer()). */
+export type AdminOwnershipTransfer = {
+  /** Who is to own the workspace, by canonical user id. */
+  newOwner: string;
+  /** Whether the owner it is taken from stays, as a collaborator who can edit it, or is left with
+   * no access. */
+  keepPreviousOwner: boolean;
+  /**
+   * Set once the workspace has answered the approval: true when the new owner owns it, false when
+   * it is theirs once they next open it, which they can for ADMIN_TRANSFER_LIFETIME_SECONDS. The
+   * workspace changes hands only to someone verified as an observer of everything it has read, so
+   * a new owner who must choose accounts for that does so on opening it.
+   */
+  completed?: boolean;
+};
+
+/** A request to read a workspace's content without its owner's grant or, with `transfer`, to
+ * give the workspace a new owner, as the AdminApi content access and ownership transfer methods
+ * return it. */
 export type AdminContentRequest = {
   /** Opaque. Names the request in its audit records and on the grant it gives. */
   id: string;
-  /** The workspace whose content it asks for. */
+  /** The workspace whose content it asks for, or which it asks to transfer. */
   workspaceId: string;
+  /** For a request to transfer the workspace: to whom, and what becomes of its owner. Absent on
+   * a request to read its content. */
+  transfer?: AdminOwnershipTransfer;
   /** The workspace's title as the deployment directory listed it when the request was made, cut
    * as an audit record cuts it (see AdminAccessRecord.workspaceTitle); "" for an untitled one.
    * The request never reads the workspace. */
@@ -3043,6 +3074,7 @@ export type AdminContentRequest = {
 /** The AdminApi methods an AdminGrantRecord records. */
 export const ADMIN_GRANT_METHODS = [
   "requestContentAccess", "approveContentAccess", "denyContentAccess", "endWorkspaceGrant",
+  "requestOwnershipTransfer", "approveOwnershipTransfer", "denyOwnershipTransfer",
 ] as const satisfies readonly (keyof AdminApi)[];
 
 /** One of ADMIN_GRANT_METHODS. */
@@ -3057,6 +3089,11 @@ export type AdminGrantMethod = typeof ADMIN_GRANT_METHODS[number];
  * owner as the request keeps them; the approval and the ending by the workspace, before it stores
  * or ends the grant, with its own. A step whose record cannot be written is not taken. A request
  * that runs out records nothing. Nothing of any step is shown in the workspace.
+ *
+ * The steps of an ownership transfer are recorded the same way, each naming the `transfer`: its
+ * request (requestOwnershipTransfer()), its denial (denyOwnershipTransfer()) and its approval
+ * (approveOwnershipTransfer()), which the workspace appends before it changes hands or holds the
+ * transfer for its new owner. A transfer is shown in the workspace by its new owner alone.
  */
 export type AdminGrantRecord = Pick<AdminAccessRecord,
     "at" | "admin" | "sessionId" | "via" | "workspaceId" | "workspaceOwner" | "workspaceTitle" |
@@ -3069,6 +3106,8 @@ export type AdminGrantRecord = Pick<AdminAccessRecord,
   requestId: string;
   /** The admin who made the request. */
   requestedBy: string;
+  /** For the steps of an ownership transfer: what was asked for, without `completed`. */
+  transfer?: Pick<AdminOwnershipTransfer, "newOwner" | "keepPreviousOwner">;
   /** For "approveContentAccess" and "endWorkspaceGrant": the grant the approval gives or the
    * admin ended (AdminAccessGrant.id), which is the `grantId` of every AdminAccessRecord made
    * under it. */
@@ -4016,6 +4055,59 @@ export interface AdminApi {
    * admin may deny one, its requester included, at any level. Refused `requestNotFound` and
    * `requestNotPending` (ADMIN_GRANT_ERROR_CODES). */
   denyContentAccess(requestId: string): Promise<void>;
+
+  // --- Ownership transfer ---
+  //
+  // A request to give a workspace a new owner, approved by a super admin, who may be that owner.
+  // It is a write: every method but denyOwnershipTransfer() is refused `writesOff`
+  // (ADMIN_ACCESS_ERROR_CODES) unless ADMIN_WORKSPACE_WRITES is on, and the level in force does
+  // not bound it. A transfer is requested, listed (listContentAccessRequests() lists both kinds),
+  // approved and denied as a content access request is, and each of these methods refuses a
+  // request of the other kind `requestNotFound`.
+
+  /**
+   * Ask for the workspace to be given to `newOwner`, a user's canonical id, for `reason`
+   * (required, as for inspectWorkspace()). `keepPreviousOwner` says whether its owner stays as a
+   * collaborator who can edit it. Making the request reads and changes nothing in the workspace,
+   * and is recorded (an AdminGrantRecord) before it is stored.
+   *
+   * A super admin's request is approved at once, as approveOwnershipTransfer() approves one,
+   * whoever the new owner is: a super admin transfers a workspace alone, to themself included.
+   * Anyone else's stays pending for ADMIN_CONTENT_REQUEST_LIFETIME_SECONDS.
+   *
+   * `expectedOwner`, when given, is the owner the caller means to take the workspace from, by
+   * canonical user id: the request is refused `workspaceChanged` unless the directory lists them
+   * as its owner, so that a workspace which changed hands since the caller looked is not taken
+   * from someone they never saw.
+   *
+   * Refused `writesOff`, `workspaceNotFound` for a malformed id, and (ADMIN_GRANT_ERROR_CODES)
+   * `newOwnerNotFound` for an id no user has, `alreadyOwner` for the user the directory lists as
+   * its owner, and `workspaceUnlisted`, `requestPending` and `tooManyRequests` as
+   * requestContentAccess() refuses them.
+   */
+  requestOwnershipTransfer(workspaceId: string, newOwner: string, keepPreviousOwner: boolean,
+                           reason: string, expectedOwner?: string): Promise<AdminContentRequest>;
+
+  /**
+   * Approve a pending transfer, the caller's own included, as a super admin. The workspace checks
+   * the request again, records the approval (an AdminGrantRecord) and then changes hands if its
+   * new owner is verified as an observer of everything it has read without being asked anything;
+   * otherwise it holds the transfer for ADMIN_TRANSFER_LIFETIME_SECONDS and changes hands when
+   * they next open it and are verified. On changing hands the new owner takes over everything
+   * its owner shared and every share link they made, the previous owner becomes a collaborator
+   * or loses access, its connections stay with the accounts that created them, and every session
+   * on it ends, to open again under the new owner.
+   *
+   * Refused (ADMIN_GRANT_ERROR_CODES) `superAdminRequired`, which leaves it pending,
+   * `requestNotFound` and `requestNotPending`, and `writesOff`. Resolves the
+   * request as it then stands: "approved" with `transfer.completed`, or "failed" with the
+   * workspace's refusal, `workspaceChanged` and `newOwnerNotFound` among them.
+   */
+  approveOwnershipTransfer(requestId: string): Promise<AdminContentRequest>;
+
+  /** Deny a pending transfer, as denyContentAccess() denies a content access request: any admin
+   * may, its requester included, whether or not admin writes are on. */
+  denyOwnershipTransfer(requestId: string): Promise<void>;
 
   /**
    * End a grant with source "admins" on a workspace, now, for `reason` (required, as for

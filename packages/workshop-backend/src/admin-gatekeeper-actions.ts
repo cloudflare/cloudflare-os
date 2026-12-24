@@ -9,8 +9,10 @@ import {
   defineActions,
 } from "@gadgets/gatekeeper-kit/actions";
 import {
-  ADMIN_ACCESS_ERROR_CODES, ADMIN_CONNECTION_ID, FEEDBACK_REPORT_ERROR_CODES, type AdminApi,
+  ADMIN_ACCESS_ERROR_CODES, ADMIN_CONNECTION_ID, ADMIN_GRANT_ERROR_CODES,
+  FEEDBACK_REPORT_ERROR_CODES, type AdminApi,
   type AdminWriteAction, type AdminWriteArgs, type FeedbackReportStatus, getAdminAccessErrorCode,
+  getAdminGrantErrorCode,
   getFeedbackReportErrorCode,
 } from "@gadgets/workshop-shared/api";
 
@@ -57,13 +59,15 @@ export type AdminActionSession = ActionSession<AdminActions>;
 /**
  * The coded refusals after which an action can never apply: the Admin API makes each before it
  * writes anything, and the action is not run again, even once what refused it has passed. For a
- * write, writes are off or the id names no workspace; for a write to a feedback report, the
+ * write, writes are off, the id names no workspace, or the workspace changed hands while the
+ * write's record was appended; for a write to a feedback report, the
  * deployment takes no feedback reports (an action queued before that changed), there is no such
  * report, its thread is full of the connection's entries, or another admin holds it.
  */
 export const TERMINAL_REFUSALS: ReadonlySet<string> = new Set([
   ADMIN_ACCESS_ERROR_CODES.writesOff,
   ADMIN_ACCESS_ERROR_CODES.workspaceNotFound,
+  ADMIN_GRANT_ERROR_CODES.workspaceChanged,
   FEEDBACK_REPORT_ERROR_CODES.off,
   FEEDBACK_REPORT_ERROR_CODES.notFound,
   FEEDBACK_REPORT_ERROR_CODES.threadFull,
@@ -95,7 +99,8 @@ const NOT_RUN_AGAIN = "This action will not run again: reject it, and ask for a 
  *     where to look, and which is never run again.
  */
 export function classifyApplyFailure(error: unknown, unknown = OUTCOME_UNKNOWN): unknown {
-  let code = getAdminAccessErrorCode(error) ?? getFeedbackReportErrorCode(error);
+  let code = getAdminAccessErrorCode(error) ?? getAdminGrantErrorCode(error)
+      ?? getFeedbackReportErrorCode(error);
   if (code !== undefined && TERMINAL_REFUSALS.has(code)) {
     return new ActionApplyError(`${error instanceof Error ? error.message : code} ${NOT_RUN_AGAIN}`,
         { cause: error });

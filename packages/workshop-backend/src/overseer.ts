@@ -4,7 +4,8 @@ import { skipRpcValidation, validateRpc } from "capnweb-validate";
 import { Overseer, WorkspaceMetadata, WorkspaceLook, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ModelKind, ADMIN_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetLook, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, BlueprintUnpublishedChanges, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, ChatMessageOptions, MessageFocus, MAX_FOCUS_ANCHOR_LENGTH, MAX_LOOK_NAME_LENGTH, MAX_FOCUS_LABEL_LENGTH, MAX_FOCUS_CONTEXT_LENGTH, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, WORKSPACE_FILE_QUOTA_BYTES, WORKSPACE_STORAGE_LIMIT_BYTES, WORKSPACE_STORAGE_WARNING_BYTES, WORKSPACE_TURN_QUOTA_BYTES } from '@gadgets/workshop-shared/api'
 import {
   ACCESS_CONFIRMATION_ERROR_CODES, ADMIN_ACCESS_ERROR_CODES, ADMIN_GRANT_ACCOUNT_CACHE_SECONDS,
-  ADMIN_GRANT_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, FEEDBACK_REPORT_ERROR_CODES,
+  ADMIN_GRANT_ERROR_CODES, ADMIN_GRANT_LIFETIME_SECONDS, ADMIN_TRANSFER_LIFETIME_SECONDS,
+  FEEDBACK_REPORT_ERROR_CODES,
   MAX_ADMIN_AUDIT_ARG_LENGTH, SNAPSHOT_SHARING_ERROR_CODES,
   createAccessConfirmationError, createAdminAccessError, createAdminGrantError,
   createFeedbackReportError, createSnapshotSharingError, getAccessConfirmationErrorCode,
@@ -42,7 +43,7 @@ import {
   type AiChatAgentContext, type BindingRecord,
   type BlueprintGadgetRecord, type BoundHookRecord, type ChatBindingEntry,
   type ChatChangeBoundaryRecord, type ChatChangeRecord, type ChatFanoutStart, type CompactionCheckpoint,
-  type GadgetRecord, type GatekeeperCaller, type PendingUserUpdate,
+  type GadgetRecord, type GatekeeperCaller, type PendingTransfer, type PendingUserUpdate,
   type GatekeeperClass, type GatekeeperRecord, type ObserverRecord, type OverseerStorage,
   isChatParticipation, type StoredAssistantMessage, type StoredChatMessage, type StoredChatMetadata,
   type StoredActionDescription, type WorkpieceRecord, type WorktreeRecord,
@@ -104,7 +105,7 @@ import {
   validateAdminAccessReason, withholdActionContent, withholdBlueprintContent,
   withholdChatContent, withholdChatStateContent, withholdCommitContent, withholdCreationContent,
   withholdHookContent, workpieceHoldsContent,
-  type AdminAccessPolicy, type AdminContentGrantCall, type AdminGrantActor,
+  type AdminAccessPolicy, type AdminContentGrantCall, type AdminGrantActor, type AdminTransferCall,
   type AdminWorkspaceViewTerms,
 } from "./admin-access";
 import { adminViewCall } from "./admin-view";
@@ -537,6 +538,13 @@ function defaultBlueprintBindingTitle(record: GatekeeperRecord, bindingName?: st
   return record.resourceTitle || bindingName || "Connection";
 }
 
+// Whether a connection acts as the workspace's owner rather than as whoever created it: an
+// ambient one, provisioned from the owner's own accounts, and the admin connection, which acts
+// in the name of the owner who added it. None outlives a change of owner.
+function actsAsOwner({creationSpec}: GatekeeperRecord): boolean {
+  return creationSpec.type === "ambient" || creationSpec.type === "admin";
+}
+
 function gatekeeperVendorId(record: GatekeeperRecord | undefined): string | undefined {
   return connectionVendorId(record)?.toLowerCase();
 }
@@ -769,6 +777,10 @@ const AGENT_KEEPALIVE_ALARM_MS = 60_000;
 // a Workers Runtime bug that aborts a Durable Object whose alarm handler runs for more than 15
 // minutes; remove once that is fixed. See runAlarmTasks.
 const ALARM_HANDLER_BUDGET_MS = 10 * 60_000;
+
+// The longest one pass of telling the feedback report store what it is owed may take (see
+// OverseerImpl.deliverGrantEnd()).
+const GRANT_END_TIMEOUT_MS = 30_000;
 
 // The platform retries a failed alarm six times. Other durable work must remain scheduled after
 // that budget is exhausted; agent resumes have their own per-execution budget below.
@@ -1566,8 +1578,10 @@ class OverseerImpl implements AgentHooks {
     if (this.#inAlarmHandler) return;
 
     if (this.storage.deleting.get()) {
-      // Even an empty removal queue must wake to finish an interrupted physical deletion.
-      this.#setAlarm(Math.max(notBefore, this.#userUpdatesRetryAt || Date.now() + 1_000));
+      // Even an empty removal queue must wake to finish an interrupted physical deletion: in a
+      // minute, where it waits only on a feedback report that could not be told (#grantEndRetryAt).
+      this.#setAlarm(Math.max(notBefore,
+          this.#userUpdatesRetryAt || this.#grantEndRetryAt || Date.now() + 1_000));
       return;
     }
 
@@ -1578,6 +1592,7 @@ class OverseerImpl implements AgentHooks {
     if ([...this.storage.dirtyChats.list({limit: 1})].length) {
       times.push(this.#unreadRetryAt || Date.now() + 1_000);
     }
+    if ([...this.storage.owedGrantEnds.list({limit: 1})].length) times.push(Date.now() + 1_000);
     if (this.#urlIdsPending()) times.push(this.#urlIdsRetryAt || Date.now() + 1_000);
 
     // Outstanding agent work: see #agentKeepAliveTime for why it is set once and held.
@@ -1652,6 +1667,9 @@ class OverseerImpl implements AgentHooks {
         await this.deliverUserUpdates();
         return;
       }
+      // A sync the directory never acknowledged, as one a restart cut short, is tried again: a
+      // no-op once it has (see #directorySyncNeeded()).
+      this.syncDirectory();
       do {
         this.#resumeInterruptedAgents();
         let results = await Promise.allSettled([
@@ -1659,6 +1677,7 @@ class OverseerImpl implements AgentHooks {
           this.drainAllPendingAgentCalls(),
           this.deliverDirtyChats(),
           this.deliverUserUpdates(),
+          this.deliverGrantEnd(),
           this.publishUrlIds(),
         ]);
         for (let result of results) {
@@ -1677,6 +1696,8 @@ class OverseerImpl implements AgentHooks {
   }
 
   #unreadRetryAt = 0;
+  // When a deleted workspace's wipe, held for a feedback report owed a grant's end, is due again.
+  #grantEndRetryAt = 0;
   #dirtyChatTokens = new Map<number, ChatFanoutStart>();
   #chatDeliveries = new Map<number, Promise<void>>();
   #chatDeliveryScheduled = false;
@@ -1809,10 +1830,21 @@ class OverseerImpl implements AgentHooks {
   // `role` when given (null: removal, which drops what they were owed), bumping the row's `seq`. A
   // new role, or removal, may take away what their account acknowledged, so it forgets that.
   #queueUserUpdate(userId: string, profileId: string | undefined,
-      {parts = [], hookIds = [], hooksFull, role}: {parts?: readonly ListingPart[],
-        hookIds?: readonly number[], hooksFull?: true, role?: CollaboratorRole | null}): void {
+      {parts = [], hookIds = [], hooksFull, role, owner, formerOwner}: {parts?: readonly ListingPart[],
+        hookIds?: readonly number[], hooksFull?: true, role?: CollaboratorRole | null,
+        owner?: AiChatAuthorInfo | null, formerOwner?: true}): void {
     let row = this.storage.pendingUserUpdates.get(userId);
     let update: PendingUserUpdate = {userId, seq: (row?.seq ?? 0) + 1};
+    // The latest change of hands stands: one queued before it never reached their account. An
+    // owner has no role, so one still owed to them from before is dropped.
+    owner = owner === undefined ? row?.owner : owner;
+    if (owner !== undefined) update.owner = owner;
+    if (owner === null) row = row && {...row, role: undefined};
+    // Kept across later changes of hands, until the account has taken one: an owner whose own
+    // taking over never reached their account still gets the listing a former owner is owed.
+    else if (owner !== undefined && (formerOwner || row?.formerOwner || row?.owner === null)) {
+      update.formerOwner = true;
+    }
     let owed = role === null ? [] : [...new Set([...row?.parts ?? [], ...parts])];
     let owedHooks = role === null ? [] : [...new Set([...row?.hookIds ?? [], ...hookIds])];
     role = role === undefined ? row?.role : role;
@@ -1949,7 +1981,8 @@ class OverseerImpl implements AgentHooks {
             if (update.hooksFull) listing.hooksFull = true;
           }
         }
-        if (!deleting && update.role === undefined && !sent.size && !listing.hooks) {
+        if (!deleting && update.role === undefined && update.owner === undefined && !sent.size &&
+            !listing.hooks) {
           // Owed nothing they have not acknowledged.
           this.storage.pendingUserUpdates.delete(userId);
           this.#userRetryAt.delete(userId);
@@ -1994,13 +2027,36 @@ class OverseerImpl implements AgentHooks {
       await Promise.allSettled(awaited);
       if (this.storage.deleting.get() && !this.#userSends.size &&
           ![...this.storage.pendingUserUpdates.list({limit: 1})].length) {
+        // A feedback report still owed the end a transfer gave the workspace's grant is told
+        // before the record of what it is owed goes (see deliverGrantEnd()).
+        await withTimeout(this.deliverGrantEnd(), 2_000, "Feedback report update timed out.")
+            .catch((error: unknown) => this.logger.warn(
+                "failed to update a feedback report's copy of its grant",
+                {event: "feedback.report.grant.sync.failed", error}));
+        let owed = Array.from(this.storage.owedGrantEnds.list());
         // Bounded, so that a write of url ids still under way can't hold the deletion up: an
         // entry the cleanup leaves behind opens nothing.
         await withTimeout(this.#unpublishUrlIds([this.storage.urlId.get(), ...this.#gadgetUrlIds()]),
             2_000, "URL id cleanup timed out.").catch((error: unknown) =>
             this.logger.warn("url id cleanup timed out", {event: "url-ids.delete.timed-out", error}));
-        await this.ctx.storage.deleteAll();
+        // Nothing is awaited between the wipe and what is written after it, so the storage
+        // commits them as one: a wipe that lands never lands without the tombstone, what the
+        // report is owed and the alarm that tells it.
+        let wiped = this.ctx.storage.deleteAll();
         this.#scheduledAlarm = undefined;
+        this.#grantEndRetryAt = 0;
+        if (owed.length) {
+          // Where it could not be told, the workspace's content is wiped all the same: only the
+          // tombstone and what the report is owed are kept, for a pass a minute on to tell it,
+          // until it can be told or the grant has run out, when those go too.
+          this.ctx.storage.transactionSync(() => {
+            this.storage.deleting.put(true);
+            for (let end of owed) this.storage.owedGrantEnds.put(end);
+          });
+          this.#grantEndRetryAt = Date.now() + 60_000;
+          this.#updateAlarm();
+        }
+        await wiped;
       }
     });
   }
@@ -2030,7 +2086,7 @@ class OverseerImpl implements AgentHooks {
   // as acknowledged: it may still land, having timed out, so what it replaced is no longer known
   // to be there.
   async #sendUserUpdate(workspaceId: string, deleting: boolean,
-      {update: {userId, profileId, role, seq}, listing, sent, acks, readers}: {
+      {update: {userId, profileId, role, owner, formerOwner, seq}, listing, sent, acks, readers}: {
     update: PendingUserUpdate, listing: WorkspaceListing, sent: Map<ListingPart, string>,
     acks: Map<ListingPart, string>, readers: ChatStateReaders | undefined,
   }): Promise<void> {
@@ -2038,6 +2094,10 @@ class OverseerImpl implements AgentHooks {
     let landed = false;
     try {
       let user = this.users.get(this.users.idFromString(userId));
+      // First, since it decides which kind of listing the rest lands in.
+      if (!deleting && owner !== undefined) {
+        await boundedUserUpdate(user.setWorkspaceOwner(workspaceId, owner, formerOwner === true));
+      }
       if (deleting) await boundedUserUpdate(user.workspaceRemoved(workspaceId));
       else if (role === null) await boundedUserUpdate(user.forgetSharedWorkspace(workspaceId));
       else if (role) await boundedUserUpdate(user.updateSharedWorkspaceRole(workspaceId, role));
@@ -3687,12 +3747,19 @@ class OverseerImpl implements AgentHooks {
       throw new Error(`No such workpiece: ${id}`);
     }
 
-    // Disable and delete hooks that wake this gadget.
-    let def = this.defaultGadgetId;
-    for (let hook of Array.from(this.storage.boundHooks.list())) {
-      if ((hook.gadgetId ?? def) === id) {
-        await this.deleteHook(hook.id);
+    // Disable and delete hooks that wake this gadget. The workspace does not change hands
+    // meanwhile (see completeTransfer()): what follows would otherwise delete a gadget of its
+    // new owner's on the word of one who no longer has it.
+    this.deletionsInProgress++;
+    try {
+      let def = this.defaultGadgetId;
+      for (let hook of Array.from(this.storage.boundHooks.list())) {
+        if ((hook.gadgetId ?? def) === id) {
+          await this.deleteHook(hook.id);
+        }
       }
+    } finally {
+      this.deletionsInProgress--;
     }
 
     let affectedChats = this.#chatsProposing(id);
@@ -8051,11 +8118,14 @@ class OverseerImpl implements AgentHooks {
       this.gitCache.clearPushMarks(id);
       this.storage.actions.put(record);
     });
-    this.#branchChanged(record);
-    this.traceAgentActionApproval(record, "denied");
-    if (record.caller.from === "agent") {
-      this.resumeAgentAfterDecision(record.caller.chatId, id);
-    }
+    // Nobody is told of a rejection that a rollback may yet undo (see effect()).
+    this.effect(() => {
+      this.#branchChanged(record);
+      this.traceAgentActionApproval(record, "denied");
+      if (record.caller.from === "agent") {
+        this.resumeAgentAfterDecision(record.caller.chatId, id);
+      }
+    });
   }
 
   // Leaves a pending action pending after an apply, clearing its reconciliation mark
@@ -8087,12 +8157,18 @@ class OverseerImpl implements AgentHooks {
   // gatekeeper double-applying an action (the DO's input gate is open across the apply await).
   async drainAutoApprovals(gatekeeperId: number): Promise<void> {
     if (!this.#owner) {
+      let ownerId = this.ownerId;
+      let owner;
       try {
-        this.#owner = await retryOnDoReset(() => this.ownerUserDo().whoami(), this.logger);
+        owner = await retryOnDoReset(() => this.ownerUserDo().whoami(), this.logger);
       } catch (error) {
         this.logger.error("auto-approval failed", {event: "auto.approval.failed", error});
         return;
       }
+      // The workspace changed hands while its owner was asked: the answer is its last owner's,
+      // whom nothing applies as now. Asked again.
+      if (this.ownerId !== ownerId) return this.drainAutoApprovals(gatekeeperId);
+      this.#owner = owner;
     }
     return this.#autoApprovalDrainer.drain(gatekeeperId);
   }
@@ -8257,6 +8333,7 @@ class OverseerImpl implements AgentHooks {
         createdAccountId?: number;
         afterPublish?: (id: WorkpieceId) => void;
       }): Promise<WorkpieceId> {
+    this.refuseWhileHandedOver();
     let id = this.allocateWorkpieceId();
     let gatekeeperRecord: GatekeeperRecord = {
       id,
@@ -8283,6 +8360,8 @@ class OverseerImpl implements AgentHooks {
       gatekeeperRecord.resourceTitle = description.title;
       gatekeeperRecord.resourceUrl = description.url;
       gatekeeperRecord.hasSlashCommands = description.hasSlashCommands;
+      // It may have changed hands while the connection was described.
+      this.refuseWhileHandedOver();
       this.storage.gatekeepers.put(gatekeeperRecord);
       options?.afterPublish?.(id);
     } catch (error) {
@@ -8348,6 +8427,9 @@ class OverseerImpl implements AgentHooks {
   // reconciliation). A removal by a user is refused before anything changes while a decision on
   // one of them is in flight, which would otherwise record its own outcome after this one (see
   // claimDecision).
+  //
+  // What storage cannot roll back (a hook's disable at its gatekeeper, the connection's facet,
+  // what sessions are told) goes through effect().
   removeGatekeeper(id: number, resolvedBy?: AiChatAuthorInfo) {
     let queued = Array.from(this.storage.actions.pendingByGatekeeper.get(id));
     if (resolvedBy && queued.some(action => this.#deciding.has(action.id))) {
@@ -8380,21 +8462,24 @@ class OverseerImpl implements AgentHooks {
     for (let hook of Array.from(this.storage.boundHooks.list())) {
       if (hook.gatekeeperId !== id) continue;
       this.storage.boundHooks.delete(hook.id);
-      this.sessionWatchers.end(`hook:${hook.id}`);
       stampBindHookAction(this.storage, hook.actionId, false, {clearHookId: true});
-      if (hook.enabled) {
+      this.effect(() => {
+        this.sessionWatchers.end(`hook:${hook.id}`);
+        if (!hook.enabled) return;
         this.ctx.waitUntil(hook.controller.disable().catch(error => {
           this.logger.warn("failed to disable hook for a removed connection", {
             event: "gatekeeper.hook.disable.failed", gatekeeperId: id, hookId: hook.id, error,
           });
         }));
-      }
+      });
     }
 
-    this.ctx.facets.delete(`gatekeeper${id}`);
     this.storage.gatekeepers.delete(id);
-    this.sessionWatchers.end(`gatekeeper:${id}`);
-    this.#rebroadcastChatMeta(affectedChats);
+    this.effect(() => {
+      this.ctx.facets.delete(`gatekeeper${id}`);
+      this.sessionWatchers.end(`gatekeeper:${id}`);
+      this.#rebroadcastChatMeta(affectedChats);
+    });
   }
 
   // Open the session behind a binding loopback.
@@ -9299,8 +9384,9 @@ class OverseerImpl implements AgentHooks {
       let account = () => this.users.get(this.users.idFromString(ownerId));
       let answer = await retryOnDoReset(() => account().liveAccountAdminGrant(), this.logger);
       // The account's word is not taken for the grant's liveness, scope or source, nor an
-      // answer that took the whole time one may be kept.
-      if (!isLiveAccountGrant(answer) ||
+      // answer that took the whole time one may be kept, nor the answer of an account that is no
+      // longer the owner's: the workspace changed hands while it was asked.
+      if (this.ownerId !== ownerId || !isLiveAccountGrant(answer) ||
           Date.now() - at >= ADMIN_GRANT_ACCOUNT_CACHE_SECONDS * 1000) {
         return undefined;
       }
@@ -9928,12 +10014,20 @@ class OverseerImpl implements AgentHooks {
         .filter(record => record.type === "gadget")  // worktrees have no facet to restart
         .map(gadget => gadget.id);
     for (let id of ids) {
-      this.ctx.facets.abort(this.gadgetFacetName(id),
-          gadgetRestartError("Gadget restarted due to code update."));
+      this.effect(() => this.ctx.facets.abort(this.gadgetFacetName(id),
+          gadgetRestartError("Gadget restarted due to code update.")));
     }
     this.bumpLastActive();
     return codeVersion;
   }
+
+  // Runs something storage cannot roll back: at once, unless a transaction that may yet be
+  // rolled back holds such things until it has committed (see completeTransfer()).
+  effect(run: () => void): void {
+    if (this.#heldEffects) this.#heldEffects.push(run);
+    else run();
+  }
+  #heldEffects?: (() => void)[];
 
   // Force every client to disconnect and re-authenticate, so that no session outlives a change to
   // what its holder is entitled to. Both checks that gate a session run only at open() (see the
@@ -11592,7 +11686,9 @@ class OverseerImpl implements AgentHooks {
   // identity to the vendor — so the capability is the account the user actually holds.
   async ensureAmbientCapsules(): Promise<void> {
     let ownerId = this.ownerId;
-    if (!ownerId) return;
+    // Nothing is provisioned between a change of owner and the restart it schedules: a session
+    // opened before it would reach the new owner's connection unverified. The next instance does.
+    if (!ownerId || this.#handedOver) return;
     let ownerDo = this.ownerUserDo();
     // listProvidedAccounts ensures the owner's auto-provisioned singleton accounts exist first, so this
     // single round trip both provisions them and reads them back before we wire up capsules.
@@ -11631,14 +11727,18 @@ class OverseerImpl implements AgentHooks {
       // getSingletonGatekeeperClass throws) must not block the others or the rest of open().
       try {
         let cls = await ownerDo.getSingletonGatekeeperClass(account.accountId);
-        if (!cls) return;
+        // The workspace may have changed hands meanwhile: these are the previous owner's.
+        if (!cls || this.ownerId !== ownerId) return;
         // Provision as an unnamed record: it reaches the agent through each chat's env (named from
         // the gatekeeper's suggested binding name when the chat takes it in; see
         // prepareChatBindings), not as any gadget's binding.
-        await this.addGatekeeper(
+        let added = await this.addGatekeeper(
             cls,
             {type: "ambient", vendorId: account.vendorId, accountId: account.accountId},
             ownerId);
+        // Published for an owner the workspace has since left: taken out again, as the transfer
+        // took out those it found (see completeTransfer()).
+        if (this.ownerId !== ownerId) this.removeGatekeeper(await added.getId());
       } catch (err) {
         this.logger.error("failed to provision ambient capsule", {
           event: "ambient.capsule.provision.failed",
@@ -14139,8 +14239,28 @@ class OverseerImpl implements AgentHooks {
         configureCb?: RpcStub<ObserverConfigCallback>;
         requireBuild?: boolean;
         open?: SharingOpen;
+        /** Whether a workspace held for them changes hands once they are verified: for their
+         * opening it and for the approval, not for a turn of theirs that is resumed. */
+        takeTransfer?: boolean;
       } = {}): Promise<CollaboratorAccess | null> {
     let sharing = await this.getSharingManager();
+    // A workspace held for them (see liveTransfer()) is opened as its owner is to be, whatever
+    // access they hold: verified as an observer of all of it, and theirs once that passes. Where
+    // it does not pass, or the transfer has gone by the time it does, they have the access the
+    // sharing graph gives them, read afresh, as anyone has.
+    if (opts.takeTransfer && this.liveTransfer()?.to.id === profileId) {
+      let leaveSession = this.joinSession({kind: "build", profileId});
+      try {
+        await this.ensureObserver(profileId, clientUser, "workspace", opts.configureCb, opts.open);
+        // Where it has to wait (see completeTransfer()), they have the access they had.
+        if (await this.completeTransfer(profileId)) return {role: "build"};
+      } catch (err) {
+        // Refused as an owner-to-be: a collaborator who only uses gadgets keeps those.
+        if (sharing.getEffectiveAccess(profileId)?.role !== "use") throw err;
+      } finally {
+        leaveSession();
+      }
+    }
     let access = sharing.getEffectiveAccess(profileId);
     if (!access || (opts.requireBuild && access.role !== "build")) return null;
     if (access.role !== "build") return access;
@@ -14791,8 +14911,8 @@ class OverseerImpl implements AgentHooks {
     return lines.join("\n");
   }
 
-  // Get the owner's profile ID, using the in-memory cache when available. The owner's
-  // profile ID never changes, so this is safe to cache for the lifetime of the DO instance.
+  // Get the owner's profile ID, using the in-memory cache when available. It changes only with
+  // the owner (see completeTransfer()), so this is safe to cache for the lifetime of the DO instance.
   // The cache is populated eagerly when the owner calls open(), but if only collaborators
   // have opened this instance we fetch it via RPC on first use: a pure read, made once more
   // through a fresh stub if a reset cut it off.
@@ -14802,12 +14922,20 @@ class OverseerImpl implements AgentHooks {
       return cached;
     }
 
-    const ownerId = this.ownerId;
-    if (!ownerId) throw new Error("Workspace is not initialized.");
-    const ownerProfile = await retryOnDoReset(
-        () => this.users.get(this.users.idFromString(ownerId)).whoami(), this.logger);
-    this.ownerProfileId = ownerProfile.id;
-    return ownerProfile.id;
+    // Asked again if the workspace changed hands while its owner was asked: an answer about the
+    // previous owner must not be kept as the owner's.
+    for (;;) {
+      let ownerId = this.ownerId;
+      if (!ownerId) throw new Error("Workspace is not initialized.");
+      let asked = ownerId;
+      let ownerProfile = await retryOnDoReset(
+          () => this.users.get(this.users.idFromString(asked)).whoami(), this.logger);
+      if (this.ownerProfileId !== undefined) return this.ownerProfileId;
+      // (A workspace deleted meanwhile has no owner to ask again: the answer is its last one's.)
+      if (this.ownerId && this.ownerId !== ownerId) continue;
+      this.ownerProfileId = ownerProfile.id;
+      return ownerProfile.id;
+    }
   }
 
   #sharingManager?: SharingManager;
@@ -14816,12 +14944,269 @@ class OverseerImpl implements AgentHooks {
   // Resolving the owner's profile ID may require an RPC on first use; thereafter it's cached.
   async getSharingManager(): Promise<SharingManager> {
     if (!this.#sharingManager) {
-      this.#sharingManager = new SharingManager(
-          this.storage, await this.getOwnerProfileId(), () => this.storage.ownerInvitesOnly.get(),
+      let ownerProfileId = await this.getOwnerProfileId();
+      // Another caller may have made it meanwhile, and a transfer re-rooted it: that one stands.
+      this.#sharingManager ??= new SharingManager(
+          this.storage, ownerProfileId, () => this.storage.ownerInvitesOnly.get(),
           gadgetId => this.isShareableGadget(gadgetId));
     }
     return this.#sharingManager;
   }
+
+  // --- Ownership transfer --------------------------------------------------------------
+  //
+  // An admin's approved transfer (OverseerDurableObject.transferOwnership()) is held as
+  // `pendingTransfer` until its new owner has been verified as an observer of everything this
+  // workspace has read, as any "build" collaborator is before they are let in: the owner alone is
+  // never verified, so nobody becomes one without it. While it is held they may open the
+  // workspace to be verified (see authorizeCollaborator()), and it changes hands the moment that
+  // passes: at the approval, if it needs nothing of them, or else when they open it. Until then
+  // they hold no access by it: the sharing graph knows nothing of a held transfer.
+
+  /** The transfer held for a new owner, unless it has run out, the workspace is gone, or admin
+   * writes have been turned off since it was approved: the switch that bounds an approval stops
+   * what it left to be done. A later approval replaces it. */
+  liveTransfer(): PendingTransfer | undefined {
+    let transfer = this.ownerId ? this.storage.pendingTransfer.get() : null;
+    return transfer && Date.now() < transfer.expiresAt.getTime() &&
+        adminWorkspaceWritesEnabled(this.env) ? transfer : undefined;
+  }
+
+  /**
+   * Give this workspace to `profileId`, the user the transfer held is for, who has just been
+   * verified as an observer of it (see authorizeCollaborator()). Resolves whether it changed
+   * hands: it changes nothing unless a live transfer names them.
+   *
+   * In one transaction: the owner changes; everything the previous owner shared becomes the new
+   * owner's, and the previous owner a "build" collaborator or nobody
+   * (SharingManager.transferOwnership()); the connections that act as the owner (ambient ones,
+   * which come from the owner's own accounts, and the admin connection, which acts in the name
+   * of the owner who added it) are removed as a disconnected account's are, bindings to them
+   * included, for open() to provision the new owner's ambient ones and the new owner to add the
+   * admin connection again; the new owner's observer record goes, as an owner has
+   * none; and every account that lists the workspace is owed the change
+   * (PendingUserUpdate.owner), the previous owner's followed by their removal unless they stay.
+   * Connections anyone created stay with the accounts
+   * that created them. The workspace's own grant to admins ends, as one its new owner did not
+   * give, and the feedback report it was given with is told.
+   *
+   * Every session is then ended, as after a revocation, so that each opens again under the new
+   * owner. It does not change hands while a decision is being applied on a connection it would
+   * remove: the transfer stays held.
+   */
+  async completeTransfer(profileId: string): Promise<boolean> {
+    let sharing = await this.getSharingManager();
+    let transfer = this.liveTransfer();
+    let previousUserId = this.ownerId;
+    if (!transfer || !previousUserId || transfer.to.id !== profileId) return false;
+    // The owner's deletion is disabling hooks (see deleteSelf()): a workspace that changed hands
+    // now would be refused its deletion and keep the hooks disabled. A gadget's removal waiting
+    // on its hooks (see removeWorkpiece()), or a chat's on its agent (see deleteChat()), would
+    // go on to delete it. It stays held.
+    if (this.deletionsInProgress) return false;
+    let {from, to, keepPreviousOwner} = transfer;
+    let userId = this.users.idFromName(to.id).toString();
+    let observer = this.storage.observers.get(to.id);
+    let gatekeepers = [...this.storage.gatekeepers.list()];
+    // Removing a connection rejects what is queued on it, which would misreport an action whose
+    // decision is being applied now, or was when an earlier instance was lost and whose outcome
+    // is still to be found out: the workspace stays held, for the next time they open it.
+    if (gatekeepers.some(gatekeeper => actsAsOwner(gatekeeper) &&
+        Array.from(this.storage.actions.pendingByGatekeeper.get(gatekeeper.id)).some(action =>
+            this.#deciding.has(action.id) || (action.type === "action" &&
+                (action.applying || action.applyError?.outcomeUnknown))))) {
+      this.logger.info("ownership transfer waits for a decision in progress",
+          {event: "workspace.ownership.transfer.deferred"});
+      return false;
+    }
+    let grant = this.storage.ownerAdminGrant.get();
+    let endedGrant = grant && isAdminGrantLive(grant) ? {...grant, revokedAt: new Date()} : undefined;
+    // The grant whose end its report is owed under this owner: the one ended now, or one its
+    // owner ended already, whose end the report may not have (see deliverGrantEnd()).
+    let owedEnd = endedGrant ??
+        (grant?.revokedAt && Date.now() < grant.expiresAt.getTime() ? grant : undefined);
+    // What removing a connection does that a rollback could not undo, held until the commit.
+    let effects: (() => void)[] = this.#heldEffects = [];
+    try {
+      this.ctx.storage.transactionSync(() => {
+        this.storage.ownerId.put(userId);
+        this.storage.pendingTransfer.put(null);
+        if (endedGrant) this.storage.ownerAdminGrant.put(endedGrant);
+        // Kept from the first change of hands: the account a spawner with no creator ran on.
+        if (!this.storage.legacySpawnerUserId.get()) {
+          this.storage.legacySpawnerUserId.put(previousUserId);
+        }
+        // The report it was given with is owed its end (see deliverGrantEnd()).
+        // One already owed stays owed under the owner it was given under: a grant an earlier
+        // change of hands ended is still the workspace's last, and was never this owner's.
+        if (owedEnd?.reportId !== undefined && !this.storage.owedGrantEnds.get(owedEnd.id)) {
+          this.storage.owedGrantEnds.put({id: owedEnd.id, owner: from.id, grant: owedEnd});
+        }
+        // The directory takes a new owner only with a newer revision.
+        this.storage.titleRev.put(Math.max(this.storage.titleRev.get() + 1, Date.now()));
+        sharing.transferOwnership(from, to.id, keepPreviousOwner);
+        if (observer) this.storage.observers.delete(to.id);
+        for (let gatekeeper of gatekeepers) {
+          if (actsAsOwner(gatekeeper)) this.removeGatekeeper(gatekeeper.id);
+        }
+        this.#queueUserUpdate(userId, undefined, {owner: null, parts: LISTING_PARTS, hooksFull: true});
+        this.#queueUserUpdate(previousUserId, from.id, keepPreviousOwner
+            ? {owner: to, formerOwner: true, parts: ["title", "outputs", "attention", "chatAccess"],
+              hooksFull: true}
+            : {owner: to, formerOwner: true, role: null});
+        // Everyone else who lists it is told whose it is now; one who never opened it lists nothing.
+        for (let {profile} of sharing.listCollaborators()) {
+          if (profile.id === from.id) continue;
+          this.#queueUserUpdate(this.users.idFromName(profile.id).toString(), profile.id, {owner: to});
+        }
+      });
+    } catch (err) {
+      // Storage is as it was, so the sharing graph's root is too.
+      sharing.restoreOwner(from.id);
+      throw err;
+    } finally {
+      this.#heldEffects = undefined;
+    }
+    this.ownerId = userId;
+    this.ownerProfileId = to.id;
+    this.completedTransferId = transfer.requestId;
+    this.#owner = undefined;
+    this.#accountGrant = undefined;
+    this.#handedOver = true;
+    this.handoffs++;
+    // The workspace is its new owner's whatever comes of these: one that fails is logged, and
+    // skips neither the rest nor the restart.
+    for (let run of effects) {
+      try {
+        run();
+      } catch (error) {
+        this.logger.error("cleanup after an ownership transfer failed",
+            {event: "workspace.ownership.transfer.cleanup.failed", error});
+      }
+    }
+    // Now, and from the alarm until the store has it.
+    if (owedEnd?.reportId !== undefined) this.#armAlarmSoon();
+    this.ctx.waitUntil(this.deliverGrantEnd().catch((error: unknown) => this.logger.warn(
+        "failed to update a feedback report's copy of its grant",
+        {event: "feedback.report.grant.sync.failed", error})));
+    this.#listingAcks.delete(userId);
+    this.#listingAcks.delete(previousUserId);
+    this.#requestUserUpdates();
+    this.syncDirectory();
+    if (observer) {
+      this.ctx.waitUntil(this.#removeObserverFromGatekeepers(observer.observerId, gatekeepers
+          .filter(gatekeeper => !actsAsOwner(gatekeeper))
+          .map(gatekeeper => gatekeeper.id)));
+    }
+    this.logger.info("workspace ownership transferred", {event: "workspace.ownership.transferred"});
+    // At once, as after any revocation: a previous owner who is left out holds a session until
+    // it. A directory sync it cuts short is tried again from the alarm the updates above arm.
+    this.scheduleAccessRestart("Gadget restarted because its ownership was transferred.");
+    return true;
+  }
+
+  /**
+   * Tells the feedback report store of the end a transfer gave the workspace's own grant, under
+   * the owner who gave it, which is how the store knows the grant (`owedGrantEnds`). Owed until
+   * the store has taken it, whatever grant the workspace has given since: the alarm calls this
+   * again after a failure, which rejects. It is owed no longer once the grant has run out, as
+   * the store's copy has too.
+   */
+  async deliverGrantEnd(): Promise<void> {
+    // One whose grant has run out is owed no longer, whatever a pass still out is waiting on:
+    // a store that never answers does not keep it, or a deleted workspace's tombstone, for good.
+    for (let {id, grant} of Array.from(this.storage.owedGrantEnds.list())) {
+      if (Date.now() >= grant.expiresAt.getTime()) this.storage.owedGrantEnds.delete(id);
+    }
+    if ([...this.storage.owedGrantEnds.list({limit: 1})].length === 0) return;
+    // A store that does not answer fails the call rather than hold it, and with it the alarm's
+    // other work, open: what is owed stays owed.
+    await withTimeout(this.#deliverGrantEnds(), GRANT_END_TIMEOUT_MS,
+        "Feedback report update timed out.");
+  }
+
+  // The calls now telling the store of an end, by grant id. A pass waits on the one out for a
+  // grant rather than make another, and makes its own for every other, so one the store never
+  // answers holds up no end but its own.
+  #grantEndSends = new Map<string, Promise<void>>();
+
+  async #deliverGrantEnds(): Promise<void> {
+    let results = await Promise.allSettled(Array.from(this.storage.owedGrantEnds.list(), owed => {
+      let {id, scope, expiresAt, revokedAt: endedAt} = owed.grant;
+      let send = this.#grantEndSends.get(id);
+      if (!send) {
+        send = (async () => {
+          // A grant still being linked to its report is linked first: the store takes an end
+          // only of a grant it already holds. Another grant's link is not waited for.
+          await Promise.allSettled(this.#grantLinks.get(id) ?? []);
+          if (Date.now() < expiresAt.getTime()) {
+            await this.feedbackReports.getByName("").noteGrant(
+                owed.owner, {id, scope, expiresAt, endedAt, workspaceId: this.ctx.id.toString()});
+          }
+          this.storage.owedGrantEnds.delete(id);
+        })().finally(() => { this.#grantEndSends.delete(id); });
+        this.#grantEndSends.set(id, send);
+      }
+      return send;
+    }));
+    // One that fails leaves the others told, and is owed still.
+    for (let result of results) {
+      if (result.status === "rejected") throw result.reason;
+    }
+  }
+
+  // The approval whose transfer this instance carried out, which is how transferOwnership() tells
+  // its own from a later one's to the same new owner. Not stored: the restart that follows a
+  // change of hands ends the calls that would ask.
+  completedTransferId?: string;
+
+  // The calls now linking the workspace's own grant to a feedback report (see
+  // OverseerClientInterface.grantAdminAccess()), by grant id: deliverGrantEnd() lets those for a
+  // grant land before it tells the store of that grant's end.
+  #grantLinks = new Map<string, Set<Promise<void>>>();
+
+  // Keeps `link`, a call linking the grant with this id to a report, until it settles.
+  linkGrant(id: string, link: Promise<void>): void {
+    let links = this.#grantLinks.get(id) ?? new Set();
+    this.#grantLinks.set(id, links.add(link));
+    let settled = () => {
+      links.delete(link);
+      if (!links.size && this.#grantLinks.get(id) === links) this.#grantLinks.delete(id);
+    };
+    link.then(settled, settled);
+  }
+
+  // Set once this instance has given the workspace to a new owner, until the restart replaces it.
+  #handedOver = false;
+
+  // How many times this instance has given the workspace to a new owner. A session keeps the
+  // count as of its admission (see refuseStaleSession()).
+  handoffs = 0;
+
+  // Refuses a session admitted when the workspace had changed hands `admitted` times, if it has
+  // again since: its holder may have no access any more, or none that was verified, and the
+  // restart that follows a handoff has yet to end it.
+  refuseStaleSession(admitted: number): void {
+    if (admitted !== this.handoffs) {
+      throw new Error("This workspace has just changed owner and is restarting. Try again in a moment.");
+    }
+  }
+
+  // No connection is published between a change of owner and the restart that follows it: the
+  // sessions opened under the previous owner are live until then, and were never verified
+  // against a connection that acts for the new one. Nor do those sessions open a gadget, delete
+  // one, or do anything in their holder's name, who may have no access any more.
+  refuseWhileHandedOver(): void {
+    if (this.#handedOver) {
+      throw new Error("This workspace has just changed owner and is restarting. Try again in a moment.");
+    }
+  }
+
+  // The deleteSelf() calls now between their owner check and beginDeletion(), the gadget
+  // removals now waiting on their hooks (see removeWorkpiece()) and the chat deletions under
+  // way (see deleteChat()), during which the workspace does not change hands (see
+  // completeTransfer()).
+  deletionsInProgress = 0;
 
   // The workspace's active share links (see Overseer.listShareLinks()). `ownerProfile` reads the
   // owner's profile from their account, and is called only when the owner created a link.
@@ -15091,13 +15476,17 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    * `named` is what the address named by a url id, where URL_IDS led here for one: the
    * workspace itself, which must still go by that url id (AuthenticatedApi.openWorkspace()), or
    * a gadget by its GadgetRecord.urlId (openGadget()). Without it the address named the workspace
-   * by its own id.
+   * by its own id. `writesOn` is whether ADMIN_WORKSPACE_WRITES is on where the caller runs: an
+   * open takes a transfer held for its caller only where it is, beside this object's own
+   * reading of it (see OverseerImpl.liveTransfer()), which a deployment under way can leave on
+   * an older version. Without it, as from a caller that predates it, the transfer stays held.
    */
   async open(userId: string, profileId: string,
              notifyClosed: NativeRpcStub<() => void>,
              shareKey?: string,
              configureObservers?: RpcStub<ObserverConfigCallback>,
-             named?: {workspace: string} | {gadget: string}): Promise<Overseer> {
+             named?: {workspace: string} | {gadget: string},
+             writesOn?: boolean): Promise<Overseer> {
     let open = new SharingOpen(
         this.impl, userId, "workspace", {source: shareKey ? "share_key" : "direct"});
     return await open.track(async () => {
@@ -15138,6 +15527,10 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       let gadgetUrlId = named && "gadget" in named ? named.gadget : undefined;
 
       let isOwner = (userId == this.impl.ownerId);
+      // How many times the workspace had changed hands as the caller was admitted: here for its
+      // owner, whom nothing else checks, and once they are authorized for anyone else. A handoff
+      // since then is refused below, and the session keeps the count (see refuseStaleSession()).
+      let admitted = this.impl.handoffs;
 
       // Cache the owner's profileId in memory when the owner opens.
       if (isOwner) {
@@ -15205,9 +15598,11 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
         // An unauthorized caller (no effective access -- never had any, or was removed) gets a
         // distinct denial without workspace metadata. A removed collaborator who reconnects after
         // their session is force-restarted lands here and sees the terminal access-denied page.
+        // Opening the workspace, not one gadget of it, is what takes a transfer held for them.
         let effectiveAccess = gadgetUrlId === undefined
             ? await this.impl.authorizeCollaborator(
-                profileId, clientUser, {configureCb: configureObservers, open})
+                profileId, clientUser,
+                {configureCb: configureObservers, open, takeTransfer: writesOn === true})
             : sharing.getEffectiveAccess(profileId);
         if (!effectiveAccess) {
           // A share key that granted nothing explains the denial better than its code does.
@@ -15217,10 +15612,17 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
         access = effectiveAccess;
         if (access.role === "use" || gadgetUrlId !== undefined) open.grant = "shell";
 
+        // A workspace held for them became theirs as they were verified (see
+        // OverseerImpl.completeTransfer()), which their account hears of from the workspace, not
+        // as a shared open. That handoff is the one this session is admitted under.
+        isOwner = userId === this.impl.ownerId;
+        admitted = this.impl.handoffs;
+
         // Fire-and-forget a call to the collaborator's user DO so the gadget appears on
         // (or is refreshed on) their home page.
         let gadgetId = this.impl.ctx.id.toString();
-        void (async () => {
+        let ownedBy = this.impl.ownerId;
+        if (!isOwner) void (async () => {
           let lateRole: CollaboratorRole | null | undefined;
           // Whether their chats' starting points were handed over: "build", and admitted.
           let seeded = false;
@@ -15268,6 +15670,9 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
             // listing takes nothing read before this check.
             current = sharing.getEffectiveAccess(profileId);
             if (!current || !this.impl.ownerId || this.impl.storage.deleting.get()) return;
+            // Nor is an owner the workspace has since left recorded as its owner: the restart a
+            // change of hands schedules has them open it again.
+            if (this.impl.ownerId !== ownedBy) return;
             // A chat deleted during the check is dropped, its starting point not read again: not
             // listed yet, they ignored its deletion notice, so its head would come back.
             let seed = current.role !== "build" ? null :
@@ -15316,6 +15721,10 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
         source: shareKey ? "share_key" : "direct",
       });
 
+      // The workspace changed hands while this waited, after the caller was admitted: who they
+      // are to it now was never checked, so they open it again once it has restarted.
+      this.impl.refuseStaleSession(admitted);
+
       if (access.role === "use" || gadgetUrlId !== undefined) {
         // A link naming no gadget here scopes the session to none (null), so it opens nothing.
         let onlyGadget = gadgetUrlId === undefined ? undefined
@@ -15324,12 +15733,11 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
         // hold. A link gives the owner one too, so they see the gadget as whoever they share it
         // with does.
         return new UseOverseerInterface(
-            this.impl, profileId, userId, isOwner, notifyClosed.dup(), access, onlyGadget);
+            this.impl, profileId, userId, isOwner, notifyClosed.dup(), access, admitted, onlyGadget);
       }
 
       return new OverseerClientInterface(
-          this.impl, profileId, userId, isOwner, notifyClosed.dup(),
-          ensureCapsules);
+          this.impl, profileId, userId, notifyClosed.dup(), ensureCapsules, admitted);
     });
   }
 
@@ -15368,7 +15776,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     }
 
     // The owner is resolved now, since a call's record is built before its first await (see
-    // AdminWorkspaceViewImpl), and never changes.
+    // AdminWorkspaceViewImpl): a view outlives no change of owner, which restarts the workspace.
     let ownerId = await this.impl.getOwnerProfileId();
     // Asked before the open is recorded: a refusal has read nothing of the workspace.
     let {forFeedbackReport} = terms;
@@ -15442,6 +15850,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     if (!impl.ownerId) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
     }
+    let owner = impl.ownerId;
 
     let record: AdminWriteRecord = {
       kind: "write",
@@ -15470,6 +15879,10 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     // Deleted while the record was appended.
     if (!impl.ownerId) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+    }
+    // Or given to a new owner, whom the record does not name: the write is not made under it.
+    if (impl.ownerId !== owner) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.workspaceChanged);
     }
 
     await runAdminWrite(impl, call.action, args);
@@ -15538,11 +15951,14 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       policy = adminAccessPolicy(
           await this.ctx.exports.AdminSettings.getByName("").committedAdminConfig(), impl.env);
     }
-    let ownerId = await impl.getOwnerProfileId();
     let admin = await adminProfile(impl, call.admin);
+    // The owner's two ids are read together, last: a workspace that changes hands between them
+    // would be checked against one owner here and another after the record.
+    let ownerId = await impl.getOwnerProfileId();
     if (!impl.ownerId) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
     }
+    let owner = impl.ownerId;
     if (policy.access !== "content") {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.contentOff);
     }
@@ -15583,9 +15999,13 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
 
     // Nothing is awaited from here on, so every check holds when the grant is put. The workspace
     // may have been deleted, or the request's grant given by a retry, while the record was
-    // appended: the record stands for the attempt.
+    // appended: the record stands for the attempt. So does it when the workspace changed hands
+    // meanwhile, as a transfer held for a new owner can: the approval was of its previous owner's.
     if (!impl.ownerId) {
       throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+    }
+    if (impl.ownerId !== owner) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.workspaceChanged);
     }
     if (grantedByRequest(impl, call.requestId)) {
       throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
@@ -15603,6 +16023,139 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     }));
     impl.logger.info("admin grant given", {event: "admin.grant.given"});
     return {grantId};
+  }
+
+  /**
+   * Carry out a claimed ownership transfer (AdminApiImpl.approveOwnershipTransfer()), recording
+   * the approval first. `call` carries the request, what it asked for and the admin who approved
+   * it, as an AdminGrantRecord keeps them. Reachable only over the Workshop's Durable Object
+   * binding.
+   *
+   * Refuses, writing and recording nothing, what grantAdminContent() refuses, with these
+   * differences: the write switch bounds it in place of the level (`writesOff`); the request is
+   * spent once this workspace holds its transfer, or one approved after it (`requestNotPending`);
+   * and the new owner must
+   * have an account (`newOwnerNotFound`) and not be the owner already (`alreadyOwner`). The
+   * approver may be the new owner: a super admin transfers a workspace alone.
+   *
+   * Then the AdminGrantRecord ("approveOwnershipTransfer") is appended to the deployment-wide
+   * log, and only then is the transfer held (`pendingTransfer`, replacing one held from an
+   * earlier approval) for ADMIN_TRANSFER_LIFETIME_SECONDS. The new owner is then verified as an
+   * observer without being asked anything, as a resumed turn's initiator is: if that passes, the
+   * workspace changes hands now (OverseerImpl.authorizeCollaborator()); if it is refused, because
+   * they must choose accounts or cannot be verified, it changes hands once they open the
+   * workspace and are verified there. Resolves which.
+   */
+  async transferOwnership(call: AdminTransferCall): Promise<{completed: boolean}> {
+    let impl = this.impl;
+    if (!impl.ownerId) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+    }
+    let reason = validateAdminAccessReason(call.reason);
+    if (call.via !== "api" && call.via !== "cli") {
+      throw new TypeError("An admin's via must be \"api\" or \"cli\".");
+    }
+    // Read from the OverseerImpl's environment, as grantAdminContent() reads its checks.
+    if (!isDeploymentAdmin(impl.env, call.admin) || !isDeploymentAdmin(impl.env, call.requestedBy)) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.notAdmin);
+    }
+    if (!isSuperAdmin(impl.env, call.admin)) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.superAdminRequired);
+    }
+    if (!adminWorkspaceWritesEnabled(impl.env)) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.writesOff);
+    }
+    // Its own, or one approved after it: an approval can reach the workspace long after its
+    // request was claimed, by when a later one may be held for someone else.
+    let supersededBy = (held: PendingTransfer | null | undefined) => held !== null && held !== undefined &&
+        (held.requestId === call.requestId || held.approvedAt.getTime() > call.approvedAt.getTime());
+    if (supersededBy(impl.storage.pendingTransfer.get())) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
+    }
+
+    // Resolved before the record, so that nothing but its append is awaited between the record
+    // and the transfer.
+    let ownerId = impl.ownerId;
+    let newOwner = impl.users.get(impl.users.idFromName(call.transfer.newOwner));
+    let [from, to] = await Promise.all([impl.ownerUserDo().whoami(), newOwner.whoamiIfExists()]);
+    if (!impl.ownerId) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+    }
+    if (call.workspaceOwner !== auditOwnerId(from.id)) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.workspaceChanged);
+    }
+    if (!to) throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.newOwnerNotFound);
+    if (to.id === from.id) throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.alreadyOwner);
+
+    let {keepPreviousOwner} = call.transfer;
+    let record: AdminGrantRecord = {
+      kind: "grant",
+      at: new Date(),
+      admin: call.admin,
+      sessionId: call.sessionId,
+      via: call.via,
+      workspaceId: impl.ctx.id.toString(),
+      workspaceOwner: from.id,
+      workspaceTitle: cutAdminAuditText(impl.storage.title.get(), MAX_ADMIN_AUDIT_ARG_LENGTH),
+      reason,
+      method: "approveOwnershipTransfer",
+      requestId: call.requestId,
+      requestedBy: call.requestedBy,
+      transfer: {newOwner: to.id, keepPreviousOwner},
+    };
+    try {
+      // No retention, as for a view's call (see adminViewCall()).
+      await impl.adminAudits.getByName("").append(record);
+    } catch (err) {
+      // Nothing was transferred.
+      impl.logger.warn("failed to append to the admin audit log", {
+        event: "admin.audit.append.failed", operation: "transferOwnership", error: err,
+      });
+      throw err;
+    }
+
+    // Nothing is awaited between these checks and the put. The workspace may have been deleted,
+    // or changed hands, while the record was appended: the record stands for the attempt.
+    if (!impl.ownerId) {
+      throw createAdminAccessError(ADMIN_ACCESS_ERROR_CODES.workspaceNotFound);
+    }
+    if (impl.ownerId !== ownerId) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.workspaceChanged);
+    }
+    let replaced = impl.liveTransfer();
+    // One approved after this was held while the record was appended.
+    if (supersededBy(replaced)) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
+    }
+    impl.storage.pendingTransfer.put({
+      requestId: call.requestId, from, to, keepPreviousOwner, approvedAt: call.approvedAt,
+      expiresAt: new Date(Date.now() + ADMIN_TRANSFER_LIFETIME_SECONDS * 1000),
+    });
+
+    try {
+      await impl.authorizeCollaborator(to.id, newOwner, {takeTransfer: true});
+    } catch {
+      // Held for them to open. What could not be verified is theirs to be told when they do, and
+      // names connections and accounts: none of it is logged.
+      impl.logger.info("ownership transfer waits for its new owner", {
+        event: "workspace.ownership.transfer.held",
+      });
+    }
+    // By this approval's own transfer: one that replaced it, for the same new owner on other
+    // terms, may have been the one carried out, and is refused below as replaced.
+    let completed = impl.completedTransferId === call.requestId;
+    // An approval that replaced this one while its new owner was being verified holds the
+    // workspace now: this one is not waiting, and is not reported as if it were.
+    if (!completed && impl.storage.pendingTransfer.get()?.requestId !== call.requestId) {
+      throw createAdminGrantError(ADMIN_GRANT_ERROR_CODES.requestNotPending);
+    }
+    // Someone else the workspace was held for may be part-way through being verified, which
+    // names its connections to them: every session is ended, theirs to be with it. (Changing
+    // hands ends them already.)
+    if (!completed && replaced && replaced.to.id !== to.id) {
+      impl.scheduleAccessRestart("Gadget restarted because a held transfer was replaced.");
+    }
+    return {completed};
   }
 
   /**
@@ -16254,19 +16807,28 @@ function boundHookInfos(impl: OverseerImpl, ids?: Iterable<number>): BoundHookIn
 class OverseerClientInterface extends RpcTarget implements Overseer {
   #clientProfilePromise: Promise<AiChatAuthorInfo> | undefined;
 
+  // Whether this session is the owner's, asked of the workspace as each owner-only call is made:
+  // ownership can change hands while a session is open (see OverseerImpl.completeTransfer()), and
+  // the previous owner's must not go on acting as the owner until the restart ends it.
+  private get isOwner(): boolean {
+    return this.clientUserId === this.impl.ownerId;
+  }
+
   constructor(private impl: OverseerImpl,
               private clientProfileId: string,
               private clientUserId: string,
-              private isOwner: boolean,
               private notifyClosed: NativeRpcStub<() => void>,
               // Ambient capsule reconciliation started during open(); listSlashCommands() waits for
               // this so ambient providers are attached when possible.
-               private slashCommandsReady: Promise<void>) {
+               private slashCommandsReady: Promise<void>,
+              // How many times the workspace had changed hands as open() admitted the caller.
+              admitted: number) {
     super();
+    this.#admitted = admitted;
     this.#leaveSession = this.isOwner
         ? () => {} : this.impl.joinSession({kind: "build", profileId: this.clientProfileId});
     this.#leavePresence = joinSessionPresence(
-        this.impl, this.clientProfileId, "build", () => this.#getClientProfile());
+        this.impl, this.clientProfileId, "build", () => this.#clientProfile());
     this.#leaveOutputsFanout = this.impl.joinOutputsFanout(this.clientUserId);
   }
 
@@ -16352,7 +16914,18 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     });
   }
 
+  // Who this session acts for, which everything it does in someone's name asks first. A session
+  // admitted before the workspace changed hands acts for no one: its holder may have no access
+  // any more, and the restart that follows the handoff has yet to end it.
   async #getClientProfile(): Promise<AiChatAuthorInfo> {
+    this.impl.refuseStaleSession(this.#admitted);
+    return await this.#clientProfile();
+  }
+
+  // How many times the workspace had changed hands as this session was admitted.
+  #admitted: number;
+
+  async #clientProfile(): Promise<AiChatAuthorInfo> {
     if (!this.#clientProfilePromise) {
       this.#clientProfilePromise = retryOnDoReset(
           () => this.#clientUser.whoami(), this.impl.logger)
@@ -16640,14 +17213,23 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     // TODO: If any disablement fails, deletion will be blocked. We could ignore failures, but that
     //   would leave gatekeepers pointing at gadgets that don't exist anymore, which is also bad.
     //   What do we really want here?
-    for (let record of Array.from(this.impl.storage.boundHooks.list())) {
-      if (record.enabled) {
-        await this.disableHook(record.id);
+    // The workspace stays its owner's meanwhile (see OverseerImpl.completeTransfer()): a new owner
+    // would be left the hooks this disabled.
+    let sharing;
+    this.impl.deletionsInProgress++;
+    try {
+      for (let record of Array.from(this.impl.storage.boundHooks.list())) {
+        if (record.enabled) {
+          await this.disableHook(record.id);
+        }
       }
+      sharing = await this.impl.getSharingManager();
+    } finally {
+      this.impl.deletionsInProgress--;
     }
-
-    let sharing = await this.impl.getSharingManager();
     if (!this.impl.ownerId) return; // Another deletion may have committed while hooks were disabled.
+    // A workspace that changed hands before this began is the new owner's to delete.
+    if (!this.isOwner) throw new Error("Only the workspace owner can delete it.");
     let readers = new Set([this.impl.ownerId, ...sharing.listCollaborators()
       .map(reader => this.impl.users.idFromName(reader.profile.id).toString())]);
     this.impl.beginDeletion(readers);
@@ -16679,22 +17261,34 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   // This session is the owner's or a collaborator's who can edit the workspace: one who can only
   // use it is refused all three methods by UseOverseerInterface. A collaborator is refused here
   // where only the owner adds people to the workspace: who lets people in lets admins in.
-  #requireGrantGiver(): void {
-    if (!this.isOwner && this.impl.storage.ownerInvitesOnly.get()) {
+  //
+  // It reads the caller's access as it stands, not as it stood when the session opened: a session
+  // outlives its access until the restart a removal schedules, so a caller whose access went
+  // meanwhile, as a previous owner's does when the workspace changes hands without them, is
+  // refused. Nothing is awaited between it and the grant a caller then writes.
+  #requireGrantGiver(sharing: SharingManager): void {
+    if (this.isOwner) return;
+    if (this.impl.storage.ownerInvitesOnly.get()) {
       throw new Error("Only the workspace owner can give admins access to it.");
+    }
+    if (sharing.getEffectiveAccess(this.clientProfileId)?.role !== "build") {
+      throw new Error("You no longer have access to this workspace.");
     }
   }
 
   // Refuses whoever may not give the grant, then reads the deployment's policy.
   async #ownerGrantPolicy(): Promise<AdminAccessPolicy> {
-    this.#requireGrantGiver();
+    this.#requireGrantGiver(await this.impl.getSharingManager());
     return adminAccessPolicy(await readAdminConfig(this.impl.env), this.impl.env);
   }
 
   // An ended grant kept for as long as the admin audit log keeps its records is deleted here.
   async getAdminGrant(): Promise<AdminAccessGrant | null> {
+    let sharing = await this.impl.getSharingManager();
     let policy = await this.#ownerGrantPolicy();
     if (!this.impl.ownerId) return null;
+    // Again, now that nothing more is awaited: the caller's access may have gone meanwhile.
+    this.#requireGrantGiver(sharing);
     let grant = this.impl.storage.ownerAdminGrant.get();
     if (!grant || !isAdminGrantPrunable(grant, policy.retentionDays)) return grant;
     this.impl.storage.ownerAdminGrant.put(null);
@@ -16703,10 +17297,11 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 
   // What the feedback report store is told of `grant` (FeedbackReportsDurableObject.noteGrant()):
   // with `reportId`, to link that report, which the caller filed, to it; without, to update the
-  // copy reports already show.
+  // copy reports already show. A grant a transfer ended is the previous owner's to the store.
   async #noteReportGrant(grant: AdminAccessGrant, reportId?: string): Promise<void> {
     let { id, scope, expiresAt, revokedAt: endedAt } = grant;
-    await this.impl.feedbackReports.getByName("").noteGrant(await this.impl.getOwnerProfileId(),
+    let owner = this.impl.storage.owedGrantEnds.get(id)?.owner ?? await this.impl.getOwnerProfileId();
+    await this.impl.feedbackReports.getByName("").noteGrant(owner,
         { id, scope, expiresAt, endedAt, workspaceId: this.impl.ctx.id.toString() }, reportId,
         this.clientProfileId);
   }
@@ -16738,6 +17333,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   async grantAdminAccess(options?: { reportId?: string }): Promise<AdminAccessGrant> {
     let policy = await this.#ownerGrantPolicy();
     let giver = await this.#getClientProfile();
+    let sharing = await this.impl.getSharingManager();
     let reportId = options?.reportId;
     if (!this.impl.ownerId) throw new Error("Workspace has been deleted.");
     // As the account-wide grant does: a report's switch is said first.
@@ -16759,7 +17355,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     // Nothing is awaited from here until the grant is put: the workspace is still its owner's,
     // and the caller may still give its grant.
     if (!this.impl.ownerId) throw new Error("Workspace has been deleted.");
-    this.#requireGrantGiver();
+    this.#requireGrantGiver(sharing);
     let stored = this.impl.storage.ownerAdminGrant.get();
     // The live grant with its later end and the caller as who gave it, still naming the report
     // it named before.
@@ -16776,8 +17372,10 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       await this.#syncReportGrant(grant);
       return grant;
     }
+    let link = this.#noteReportGrant(grant, reportId);
+    this.impl.linkGrant(grant.id, link);
     try {
-      await this.#noteReportGrant(grant, reportId);
+      await link;
     } catch (error) {
       // As in UserDurableObject.grantAccountAdminAccess(): a grant this call gave is ended, one
       // it renewed names the report it named before again, and the reports are told.
@@ -16801,8 +17399,9 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   // again: a report whose copy missed the end is put right by ending the grant again.
   async revokeAdminAccess(): Promise<void> {
     let caller = await this.#getClientProfile();
+    let sharing = await this.impl.getSharingManager();
     // Asked once nothing more is awaited before the grant is put, as grantAdminAccess() asks.
-    this.#requireGrantGiver();
+    this.#requireGrantGiver(sharing);
     if (!this.impl.ownerId) return;
     let grant = this.impl.storage.ownerAdminGrant.get();
     if (!grant) return;
@@ -17008,6 +17607,12 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         this.impl.ctx.exports.AdminGatekeeper({props}), {type: "admin"},
         this.clientUserId, this.#mintedCapabilityHolder(), undefined,
         await this.#getClientProfile());
+    // The workspace changed hands while it was added: it acts as an owner who is one no longer.
+    if (!this.isOwner) {
+      this.impl.removeGatekeeper(await result.getId());
+      throw new Error("Only a workspace owner who is a deployment admin can add the admin " +
+          "connection.");
+    }
     await this.recordConnectionCreated(result, "admin");
     return result;
   }
@@ -17384,12 +17989,19 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let disposed = false;
     subscriber.onRpcBroken(_ => unsubscribe());
 
+    // A change made in a transaction that may yet be rolled back is told only once it has
+    // committed (see effect()).
+    let impl = this.impl;
+    function tell(record: ActionRecord) {
+      let entry = actionRecordToLog(record);
+      impl.effect(() => {
+        if (!disposed) subscriber.entry(entry).catch(unsubscribe);
+      });
+    }
     let dbSubscriber = {
-      add(record: ActionRecord) {
-        subscriber.entry(actionRecordToLog(record)).catch(unsubscribe);
-      },
+      add: tell,
       update(_oldRecord: ActionRecord, newRecord: ActionRecord): void {
-        subscriber.entry(actionRecordToLog(newRecord)).catch(unsubscribe);
+        tell(newRecord);
       },
       remove(_record: ActionRecord): void {
         // Required by typed-storage's Subscriber interface; actions are append-only today.
@@ -17736,7 +18348,19 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     });
   }
 
+  // The workspace does not change hands while a chat's deletion waits on its agent and its
+  // branch (see OverseerImpl.completeTransfer()): it would otherwise go on to delete a chat of
+  // the new owner's on the word of someone who may no longer have access.
   async deleteChat(chatId: number): Promise<void> {
+    this.impl.deletionsInProgress++;
+    try {
+      await this.#deleteChat(chatId);
+    } finally {
+      this.impl.deletionsInProgress--;
+    }
+  }
+
+  async #deleteChat(chatId: number): Promise<void> {
     let startedAt = Date.now();
     // The chat's branch is discarded (below): nothing could accept a deleted chat's pending
     // actions, or show them. Its agent stops first, so that its turn is over before the chat goes.
@@ -18159,14 +18783,20 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
 // whether "use" callers may invoke it.
 @validateRpc()
 class UseOverseerInterface extends RpcTarget implements Overseer {
+  // How many times the workspace had changed hands as this session was admitted.
+  #admitted: number;
+
   constructor(private impl: OverseerImpl,
               private clientProfileId: string,
               private clientUserId: string,
               private isOwner: boolean,
               private notifyClosed: NativeRpcStub<() => void>,
               access: CollaboratorAccess,
+              // How many times the workspace had changed hands as open() admitted the caller.
+              admitted: number,
               private onlyGadget?: WorkpieceId | null) {
     super();
+    this.#admitted = admitted;
     this.#holder = isOwner ? undefined : {kind: "use", profileId: this.clientProfileId};
     // A "use" collaborator's workspace shell can get any gadget their access includes; a link's
     // can open nothing before it gets its gadget (see OverseerImpl.joinSession()).
@@ -18326,6 +18956,9 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   // workspace. Each call is recorded as a `sharing/v1` `open` of the gadget.
   async getGadget(id: WorkpieceId, configureObservers?: RpcStub<ObserverConfigCallback>)
       : Promise<RpcStub<GadgetClient>> {
+    // A session admitted under the owner the workspace has since left is ended by the restart
+    // that follows: until then it opens nothing, as `isOwner` no longer says who it is.
+    this.impl.refuseStaleSession(this.#admitted);
     let clientUser = this.impl.users.get(this.impl.users.idFromString(this.clientUserId));
     let open = new SharingOpen(this.impl, this.clientUserId, "gadget", {gadgetId: id});
     return await open.track(async (): Promise<RpcStub<GadgetClient>> => {
@@ -19191,6 +19824,8 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
   }
 
   async remove(): Promise<void> {
+    // Not on the word of a session admitted before the workspace changed hands.
+    this.impl.refuseWhileHandedOver();
     return this.impl.removeWorkpiece(this.id);
   }
 
@@ -20150,7 +20785,7 @@ class AgentSpawnerQueueImpl extends ApprovalQueueImpl implements AgentSpawnerQue
 
     // Resolve the model from the spawner's current model-owning user (stored on the record when
     // created or when a collaborator changes its model), falling back to the legacy facet prop or
-    // the workspace owner. Re-check after the await in case updateAgentSpawner() changed the model
+    // the workspace owner: its first owner, where it has changed hands (legacySpawnerUserId). Re-check after the await in case updateAgentSpawner() changed the model
     // or its owning user while getChatContext() was in flight, so initiatorUserId and modelId are
     // always a consistent pair.
     let initiatorUserId!: string;
@@ -20162,7 +20797,8 @@ class AgentSpawnerQueueImpl extends ApprovalQueueImpl implements AgentSpawnerQue
       if (spawnerRecord?.creationSpec?.type !== "agentSpawner") {
         throw new Error("This agent spawner has been deleted.");
       }
-      let resolveUserId = spawnerRecord.creatorUserId ?? creatorUserId ?? this.impl.ownerId;
+      let resolveUserId = spawnerRecord.creatorUserId ?? creatorUserId ??
+          this.impl.storage.legacySpawnerUserId.get() ?? this.impl.ownerId;
       let expectedModelId = spawnerRecord.creationSpec.config.modelId;
       let nextInitiatorUserId = this.impl.users.idFromString(resolveUserId).toString();
       let user = this.impl.users.get(this.impl.users.idFromString(resolveUserId));
@@ -20173,7 +20809,8 @@ class AgentSpawnerQueueImpl extends ApprovalQueueImpl implements AgentSpawnerQue
       if (afterRecord?.creationSpec?.type !== "agentSpawner") {
         throw new Error("This agent spawner has been deleted.");
       }
-      let afterResolveUserId = afterRecord.creatorUserId ?? creatorUserId ?? this.impl.ownerId;
+      let afterResolveUserId = afterRecord.creatorUserId ?? creatorUserId ??
+          this.impl.storage.legacySpawnerUserId.get() ?? this.impl.ownerId;
       let afterModelId = afterRecord.creationSpec.config.modelId;
       if (afterResolveUserId !== resolveUserId || afterModelId !== expectedModelId) {
         if (attempt < 3) continue;
