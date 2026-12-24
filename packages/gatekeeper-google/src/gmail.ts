@@ -62,7 +62,7 @@ import {
 } from "@gadgets/gatekeeper-kit/action-description";
 import {formatSubresourceId, parseSubresourceId} from "@gadgets/gatekeeper-kit/subresource-ids";
 import {AccessTokenCache, AccessTokenRequest} from "./auth-retry";
-import {CursorPager} from "./cursor";
+import {CursorPager, type CursorPage} from "./cursor";
 import {ApprovalQueueRpcTarget, RpcCursor, SharedApprovalQueue} from "./shared-approval-queue";
 import {verifyGoogleSubresourceAccess} from "./google-verifier-types";
 import {
@@ -2794,6 +2794,35 @@ async function fetchInBatches<Item, Result>(
   return results;
 }
 
+/**
+ * A cursor over entries that each hold a stub. `buildEntries` adds to `entries` as it goes, so that
+ * a page that fails partway, or is not authorized, releases the stubs it made.
+ */
+function stubCursor<Item, Entry>(
+    ctx: GmailContext, stubOf: (entry: Entry) => ApprovalQueueRpcTarget,
+    page: {
+      fetchPage(pageToken: string | undefined): Promise<CursorPage<Item>>;
+      buildEntries(items: Item[], entries: Entry[]): Promise<void>;
+      authorize(entries: Entry[]): Promise<void>;
+    }): RpcCursor<Entry> {
+  const disposeEntries = (entries: readonly Entry[]) => disposeEntryTargets(entries, stubOf);
+  return new RpcCursor(new CursorPager<Item, Entry>({
+    ...page,
+    provider: "Gmail",
+    async buildEntries(items) {
+      const entries: Entry[] = [];
+      try {
+        await page.buildEntries(items, entries);
+        return entries;
+      } catch (error) {
+        disposeEntries(entries);
+        throw error;
+      }
+    },
+    disposeEntries,
+  }), ctx.approvalQueue);
+}
+
 type OwnedGmailMessageEntry = Omit<GmailMessageEntry, "message"> & {message: GmailMessageStub};
 type OwnedGmailThreadEntry = Omit<GmailThreadEntry, "thread"> & {thread: GmailThreadStub};
 type OwnedGmailDraftEntry = Omit<GmailDraftEntry, "draft"> & {draft: GmailDraftStub};
@@ -2801,47 +2830,35 @@ type OwnedGmailDraftEntry = Omit<GmailDraftEntry, "draft"> & {draft: GmailDraftS
 function gmailMessageCursor(
     ctx: GmailContext, request: GmailListRequest,
     capabilityScope: GmailCapabilityScope): Cursor<GmailMessageEntry> {
-  return new RpcCursor(new CursorPager<{
-    id: string;
-    threadId: string;
-    snippet?: string;
-    }, OwnedGmailMessageEntry>({
-    provider: "Gmail",
+  return stubCursor<GmailMessageRef, OwnedGmailMessageEntry>(ctx, entry => entry.message, {
     async fetchPage(pageToken) {
       const page = await ctx.api.listMessages(20, request.query, pageToken, request.labelIds);
       return {items: page.messages, nextPageToken: page.nextPageToken};
     },
-    async buildEntries(messages) {
-      const entries: OwnedGmailMessageEntry[] = [];
-      try {
-        if (messages.length === 0) return entries;
-        const overlay = loadGmailOverlay(ctx.store);
-        // A draft's message can turn up in search results. One that is being sent or deleted is
-        // gone as far as reads go, and may be gone from Gmail by the time it is fetched.
-        const shown = messages.filter(ref => !overlay.hiddenMessageIds.has(ref.id));
-        const fetched = await fetchInBatches(shown, async ref => ({
-          ref,
-          provider: parseGmailMessageMetadata(await ctx.api.getMessageMetadata(ref.id)),
-        }));
-        // One label snapshot filters and renders the whole page. It is taken once the page's
-        // metadata is in, as overlayMessageInfo() requires; the overlay was loaded before it.
-        const labels = await currentLabels(ctx);
-        for (const {ref, provider} of fetched) {
-          if (!messageMayMatch(
-              overlayMessageInfo(overlay, provider, labels.resources).labelIds,
-              request.predicates)) {
-            continue;
-          }
-          const info = await messageInfo(ctx, provider, overlay, labels);
-          const scope = capabilityScope.kind === "mailbox"
-            ? capabilityScope
-            : gmailRestrictedScope([ref.id]);
-          entries.push({info, message: new GmailMessageStub(ctx, ref.id, ref.threadId, scope)});
+    async buildEntries(messages, entries) {
+      if (messages.length === 0) return;
+      const overlay = loadGmailOverlay(ctx.store);
+      // A draft's message can turn up in search results. One that is being sent or deleted is
+      // gone as far as reads go, and may be gone from Gmail by the time it is fetched.
+      const shown = messages.filter(ref => !overlay.hiddenMessageIds.has(ref.id));
+      const fetched = await fetchInBatches(shown, async ref => ({
+        ref,
+        provider: parseGmailMessageMetadata(await ctx.api.getMessageMetadata(ref.id)),
+      }));
+      // One label snapshot filters and renders the whole page. It is taken once the page's
+      // metadata is in, as overlayMessageInfo() requires; the overlay was loaded before it.
+      const labels = await currentLabels(ctx);
+      for (const {ref, provider} of fetched) {
+        if (!messageMayMatch(
+            overlayMessageInfo(overlay, provider, labels.resources).labelIds,
+            request.predicates)) {
+          continue;
         }
-        return entries;
-      } catch (error) {
-        disposeEntryTargets(entries, entry => entry.message);
-        throw error;
+        const info = await messageInfo(ctx, provider, overlay, labels);
+        const scope = capabilityScope.kind === "mailbox"
+          ? capabilityScope
+          : gmailRestrictedScope([ref.id]);
+        entries.push({info, message: new GmailMessageStub(ctx, ref.id, ref.threadId, scope)});
       }
     },
     authorize: async entries => {
@@ -2851,53 +2868,43 @@ function gmailMessageCursor(
       });
       for (const entry of entries) admitReturnedLabels(ctx, entry.info.labels);
     },
-    disposeEntries: entries =>
-      disposeEntryTargets(entries, entry => entry.message),
-  }), ctx.approvalQueue);
+  });
 }
 
 function gmailFullThreadCursor(
     ctx: GmailContext, request: GmailListRequest): Cursor<GmailThreadEntry> {
-  return new RpcCursor(new CursorPager<{id: string; snippet?: string}, OwnedGmailThreadEntry>({
-    provider: "Gmail",
+  return stubCursor<{id: string; snippet?: string}, OwnedGmailThreadEntry>(ctx, entry => entry.thread, {
     async fetchPage(pageToken) {
       const page = await ctx.api.listThreads(20, request.query, pageToken, request.labelIds);
       return {items: page.threads, nextPageToken: page.nextPageToken};
     },
-    async buildEntries(threads) {
-      const entries: OwnedGmailThreadEntry[] = [];
-      try {
-        if (threads.length === 0) return entries;
-        const overlay = loadGmailOverlay(ctx.store);
-        const fetched = await fetchInBatches(threads, async thread => ({
-          thread,
-          provider: await ctx.api.getThreadMetadata(thread.id),
-        }));
-        // After the page's metadata, as in gmailMessageCursor().
-        const labels = await currentLabels(ctx);
-        for (const {thread, provider} of fetched) {
-          // Judged by the messages of Gmail's that the thread still shows. A draft message
-          // that is being sent or deleted must not keep the thread listed. Nor must mail
-          // waiting to be sent: Gmail did not match it, and it could only keep a thread listed
-          // that the caller moved out. So a thread whose only message was such a draft is gone,
-          // even when the summary would show the message the draft is being sent as.
-          const matched = overlayThreadMessages(
-            overlay, provider.id, provider.messages, labels.resources, () => false);
-          if (matched.length === 0 || !threadMayMatch(matched, request.predicates)) continue;
-          const info = {
-            ...await threadInfo(ctx, provider, overlay, GMAIL_MAILBOX_SCOPE, labels),
-            ...(thread.snippet !== undefined ? {snippet: thread.snippet} : {}),
-          };
-          entries.push({
-            info,
-            thread: new GmailThreadStub(
-              ctx, thread.id, GMAIL_MAILBOX_SCOPE, {info, generation: overlay.generation}),
-          });
-        }
-        return entries;
-      } catch (error) {
-        disposeEntryTargets(entries, entry => entry.thread);
-        throw error;
+    async buildEntries(threads, entries) {
+      if (threads.length === 0) return;
+      const overlay = loadGmailOverlay(ctx.store);
+      const fetched = await fetchInBatches(threads, async thread => ({
+        thread,
+        provider: await ctx.api.getThreadMetadata(thread.id),
+      }));
+      // After the page's metadata, as in gmailMessageCursor().
+      const labels = await currentLabels(ctx);
+      for (const {thread, provider} of fetched) {
+        // Judged by the messages of Gmail's that the thread still shows. A draft message
+        // that is being sent or deleted must not keep the thread listed. Nor must mail
+        // waiting to be sent: Gmail did not match it, and it could only keep a thread listed
+        // that the caller moved out. So a thread whose only message was such a draft is gone,
+        // even when the summary would show the message the draft is being sent as.
+        const matched = overlayThreadMessages(
+          overlay, provider.id, provider.messages, labels.resources, () => false);
+        if (matched.length === 0 || !threadMayMatch(matched, request.predicates)) continue;
+        const info = {
+          ...await threadInfo(ctx, provider, overlay, GMAIL_MAILBOX_SCOPE, labels),
+          ...(thread.snippet !== undefined ? {snippet: thread.snippet} : {}),
+        };
+        entries.push({
+          info,
+          thread: new GmailThreadStub(
+            ctx, thread.id, GMAIL_MAILBOX_SCOPE, {info, generation: overlay.generation}),
+        });
       }
     },
     authorize: async entries => {
@@ -2907,9 +2914,7 @@ function gmailFullThreadCursor(
       });
       for (const entry of entries) admitReturnedLabels(ctx, entry.info.labels);
     },
-    disposeEntries: entries =>
-      disposeEntryTargets(entries, entry => entry.thread),
-  }), ctx.approvalQueue);
+  });
 }
 
 async function collectRestrictedThreadGroups(
@@ -2960,11 +2965,10 @@ function gmailRestrictedThreadCursor(
       throw error;
     }
   };
-  return new RpcCursor(new CursorPager<{
+  return stubCursor<{
     threadId: string;
     messages: GmailMessageRef[];
-  }, OwnedGmailThreadEntry>({
-    provider: "Gmail",
+  }, OwnedGmailThreadEntry>(ctx, entry => entry.thread, {
     async fetchPage(pageToken) {
       const groups = await getGroups();
       const offset = pageToken === undefined ? 0 : Number(pageToken);
@@ -2978,52 +2982,45 @@ function gmailRestrictedThreadCursor(
         ...(nextOffset < groups.length ? {nextPageToken: String(nextOffset)} : {}),
       };
     },
-    async buildEntries(groups) {
-      const entries: OwnedGmailThreadEntry[] = [];
-      try {
-        if (groups.length === 0) return entries;
-        const overlay = loadGmailOverlay(ctx.store);
-        const fetched: Array<{
-          group: typeof groups[number];
-          metadata: Array<{ref: GmailMessageRef; info: GmailMessageInfoRaw}>;
-        }> = [];
-        for (const group of groups) {
-          // Leaving out a draft message that is being sent or deleted, as gmailMessageCursor().
-          const shown = group.messages.filter(ref => !overlay.hiddenMessageIds.has(ref.id));
-          fetched.push({group, metadata: await fetchInBatches(shown, async ref => ({
-            ref,
-            info: parseGmailMessageMetadata(await ctx.api.getMessageMetadata(ref.id)),
-          }))});
-        }
-        // After the page's metadata, as in gmailMessageCursor().
-        const labels = await currentLabels(ctx);
-        for (const {group, metadata} of fetched) {
-          // The group is the messages Gmail matched, so each is checked on its own. Narrowing the
-          // thread's scope to the ones still listed is always safe.
-          const listed = metadata.filter(item => messageMayMatch(
-            overlayMessageInfo(overlay, item.info, labels.resources).labelIds,
-            request.predicates));
-          const first = listed[0];
-          if (!first) continue;
-          // The scope names only messages Gmail matched, so the summary leaves out mail waiting
-          // to be sent into the thread. A delivered reply counts here only if it matches the
-          // binding's restriction, which is not evaluated locally.
-          const scope = gmailRestrictedScope(listed.map(item => item.info.id));
-          const info = await threadInfo(ctx, {
-            id: group.threadId,
-            snippet: first.ref.snippet,
-            messages: listed.map(item => item.info),
-          }, overlay, scope, labels);
-          entries.push({
-            info,
-            thread: new GmailThreadStub(
-              ctx, group.threadId, scope, {info, generation: overlay.generation}),
-          });
-        }
-        return entries;
-      } catch (error) {
-        disposeEntryTargets(entries, entry => entry.thread);
-        throw error;
+    async buildEntries(groups, entries) {
+      if (groups.length === 0) return;
+      const overlay = loadGmailOverlay(ctx.store);
+      const fetched: Array<{
+        group: typeof groups[number];
+        metadata: Array<{ref: GmailMessageRef; info: GmailMessageInfoRaw}>;
+      }> = [];
+      for (const group of groups) {
+        // Leaving out a draft message that is being sent or deleted, as gmailMessageCursor().
+        const shown = group.messages.filter(ref => !overlay.hiddenMessageIds.has(ref.id));
+        fetched.push({group, metadata: await fetchInBatches(shown, async ref => ({
+          ref,
+          info: parseGmailMessageMetadata(await ctx.api.getMessageMetadata(ref.id)),
+        }))});
+      }
+      // After the page's metadata, as in gmailMessageCursor().
+      const labels = await currentLabels(ctx);
+      for (const {group, metadata} of fetched) {
+        // The group is the messages Gmail matched, so each is checked on its own. Narrowing the
+        // thread's scope to the ones still listed is always safe.
+        const listed = metadata.filter(item => messageMayMatch(
+          overlayMessageInfo(overlay, item.info, labels.resources).labelIds,
+          request.predicates));
+        const first = listed[0];
+        if (!first) continue;
+        // The scope names only messages Gmail matched, so the summary leaves out mail waiting
+        // to be sent into the thread. A delivered reply counts here only if it matches the
+        // binding's restriction, which is not evaluated locally.
+        const scope = gmailRestrictedScope(listed.map(item => item.info.id));
+        const info = await threadInfo(ctx, {
+          id: group.threadId,
+          snippet: first.ref.snippet,
+          messages: listed.map(item => item.info),
+        }, overlay, scope, labels);
+        entries.push({
+          info,
+          thread: new GmailThreadStub(
+            ctx, group.threadId, scope, {info, generation: overlay.generation}),
+        });
       }
     },
     authorize: async entries => {
@@ -3033,9 +3030,7 @@ function gmailRestrictedThreadCursor(
       });
       for (const entry of entries) admitReturnedLabels(ctx, entry.info.labels);
     },
-    disposeEntries: entries =>
-      disposeEntryTargets(entries, entry => entry.thread),
-  }), ctx.approvalQueue);
+  });
 }
 
 /**
@@ -4648,11 +4643,26 @@ async function createDraftFromMessage(
 
 type DraftCursorRef = {logicalId: string; providerId?: string};
 
+/** A draft's listing, or undefined for one that is gone, or will be once a pending action applies. */
+async function draftEntry(
+    ctx: GmailContext, logicalId: string): Promise<OwnedGmailDraftEntry | undefined> {
+  try {
+    const {state} = await loadSimulatedDraft(ctx, logicalId);
+    return {info: draftInfo(state), draft: new GmailDraftStub(ctx, logicalId)};
+  } catch (error) {
+    if (error instanceof Error &&
+        /pending deletion|already been sent|has been deleted|was rejected|uncertain send outcome/
+          .test(error.message)) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 function gmailDraftCursor(ctx: GmailContext): Cursor<GmailDraftEntry> {
   if (ctx.restricted) return restrictedDraftCursor(ctx);
   const emittedLogicalIds = new Set<string>();
-  return new RpcCursor(new CursorPager<DraftCursorRef, OwnedGmailDraftEntry>({
-    provider: "Gmail",
+  return stubCursor<DraftCursorRef, OwnedGmailDraftEntry>(ctx, entry => entry.draft, {
     async fetchPage(pageToken) {
       const page = await ctx.api.listDrafts(20, pageToken);
       const items: DraftCursorRef[] = [];
@@ -4673,25 +4683,10 @@ function gmailDraftCursor(ctx: GmailContext): Cursor<GmailDraftEntry> {
       }
       return {items, nextPageToken: page.nextPageToken};
     },
-    async buildEntries(items) {
-      const entries: OwnedGmailDraftEntry[] = [];
-      try {
-        for (const item of items) {
-          try {
-            const {state} = await loadSimulatedDraft(ctx, item.logicalId);
-            entries.push({info: draftInfo(state), draft: new GmailDraftStub(ctx, item.logicalId)});
-          } catch (error) {
-            if (!(error instanceof Error) ||
-                !/pending deletion|already been sent|has been deleted|was rejected|uncertain send outcome/
-                  .test(error.message)) {
-              throw error;
-            }
-          }
-        }
-        return entries;
-      } catch (error) {
-        disposeEntryTargets(entries, entry => entry.draft);
-        throw error;
+    async buildEntries(items, entries) {
+      for (const item of items) {
+        const entry = await draftEntry(ctx, item.logicalId);
+        if (entry) entries.push(entry);
       }
     },
     authorize: async entries => {
@@ -4701,57 +4696,34 @@ function gmailDraftCursor(ctx: GmailContext): Cursor<GmailDraftEntry> {
       });
       for (const entry of entries) emittedLogicalIds.add(entry.info.id);
     },
-    disposeEntries: entries =>
-      disposeEntryTargets(entries, entry => entry.draft),
-  }), ctx.approvalQueue);
+  });
 }
 
 function restrictedDraftCursor(ctx: GmailContext): Cursor<GmailDraftEntry> {
   const resources = ctx.store.listDrafts().filter(resource => resource.source &&
     resource.status === "active");
-  return new RpcCursor(new CursorPager<GmailDraftResource, OwnedGmailDraftEntry>({
-    provider: "Gmail",
+  return stubCursor<GmailDraftResource, OwnedGmailDraftEntry>(ctx, entry => entry.draft, {
     async fetchPage(pageToken) {
       const offset = pageToken ? Number(pageToken) : 0;
       const items = resources.slice(offset, offset + 20);
       const next = offset + items.length;
       return {items, ...(next < resources.length ? {nextPageToken: String(next)} : {})};
     },
-    async buildEntries(items) {
-      const entries: OwnedGmailDraftEntry[] = [];
-      try {
-        const sourceIds = new Set(items.flatMap(resource =>
-          resource.source ? [resource.source.messageId] : []));
-        const available = await messagesAvailableThroughRestriction(ctx, sourceIds);
-        for (const resource of items) {
-          if (!resource.source || !available.has(resource.source.messageId)) continue;
-          try {
-            const {state} = await loadSimulatedDraft(ctx, resource.logicalId);
-            entries.push({
-              info: draftInfo(state),
-              draft: new GmailDraftStub(ctx, resource.logicalId),
-            });
-          } catch (error) {
-            if (!(error instanceof Error) ||
-                !/pending deletion|already been sent|has been deleted|was rejected|uncertain send outcome/
-                  .test(error.message)) {
-              throw error;
-            }
-          }
-        }
-        return entries;
-      } catch (error) {
-        disposeEntryTargets(entries, entry => entry.draft);
-        throw error;
+    async buildEntries(items, entries) {
+      const sourceIds = new Set(items.flatMap(resource =>
+        resource.source ? [resource.source.messageId] : []));
+      const available = await messagesAvailableThroughRestriction(ctx, sourceIds);
+      for (const resource of items) {
+        if (!resource.source || !available.has(resource.source.messageId)) continue;
+        const entry = await draftEntry(ctx, resource.logicalId);
+        if (entry) entries.push(entry);
       }
     },
     authorize: entries => ctx.approvalQueue.authorizeObservation({
       title: `Read ${entries.length} restricted Gmail drafts`,
       description: "Read only same-binding drafts whose immutable source message remains admitted.",
     }),
-    disposeEntries: entries =>
-      disposeEntryTargets(entries, entry => entry.draft),
-  }), ctx.approvalQueue);
+  });
 }
 
 @validateRpc()
