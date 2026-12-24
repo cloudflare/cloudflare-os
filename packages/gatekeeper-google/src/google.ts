@@ -1487,63 +1487,25 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     resourceUrlPattern = resourceTypeUrlPattern(await this.getSupportedResources(), resourceUrlPattern);
     let { getToken, holds, getTasksSnapshot, getCredentialsId } = this.#configuratorAccess();
 
-    if (resourceUrlPattern === BIGQUERY_RESOURCE.urlPattern) {
-      return {
-        iframeHtml: BIGQUERY_CONFIGURATOR_HTML,
-        ui: new RpcStub(new BigQueryConfiguratorUI(getToken)),
-      };
-    }
-
-    if (resourceUrlPattern === GMAIL_RESOURCE.urlPattern) {
-      return {
-        iframeHtml: GMAIL_CONFIGURATOR_HTML,
-        ui: new RpcStub(new GmailConfiguratorUI()),
-      };
-    }
-
-    if (resourceUrlPattern === GOOGLE_GROUP_RESOURCE.urlPattern) {
-      return {
-        iframeHtml: GOOGLE_GROUP_CONFIGURATOR_HTML,
-        ui: new RpcStub(new GoogleGroupConfiguratorUI(getToken, holds)),
-      };
-    }
-
-    if (resourceUrlPattern === GOOGLE_CALENDAR_RESOURCE.urlPattern) {
-      return {
-        iframeHtml: CALENDAR_CONFIGURATOR_HTML,
-        ui: new RpcStub(new CalendarConfiguratorUI(getToken)),
-      };
-    }
-
-    if (resourceUrlPattern === GOOGLE_CHAT_RESOURCE.urlPattern) {
-      return {
-        iframeHtml: CHAT_ACCOUNT_CONFIGURATOR_HTML,
-        ui: new RpcStub(new ChatAccountConfiguratorUI()),
-      };
-    }
-
-    if (resourceUrlPattern === GOOGLE_CHAT_SPACE_RESOURCE.urlPattern) {
-      return {
-        iframeHtml: CHAT_SPACE_CONFIGURATOR_HTML,
-        ui: new RpcStub(new ChatSpaceConfiguratorUI(getToken)),
-      };
-    }
-
-    if (resourceUrlPattern === GOOGLE_CHAT_THREAD_RESOURCE.urlPattern) {
-      return {
-        iframeHtml: CHAT_THREAD_CONFIGURATOR_HTML,
-        ui: new RpcStub(new ChatThreadConfiguratorUI()),
-      };
-    }
-
-    if (
-      resourceUrlPattern === GOOGLE_TASKS_RESOURCE.urlPattern ||
-      resourceUrlPattern === GOOGLE_TASK_LIST_RESOURCE.urlPattern
-    ) {
-      return {
-        iframeHtml: TASKS_CONFIGURATOR_HTML,
-        ui: new RpcStub(new TasksConfiguratorUI(getTasksSnapshot, getCredentialsId)),
-      };
+    let frame = (iframeHtml: string, ui: RpcTarget) => ({ iframeHtml, ui: new RpcStub(ui) });
+    switch (resourceUrlPattern) {
+      case BIGQUERY_RESOURCE.urlPattern:
+        return frame(BIGQUERY_CONFIGURATOR_HTML, new BigQueryConfiguratorUI(getToken));
+      case GMAIL_RESOURCE.urlPattern:
+        return frame(GMAIL_CONFIGURATOR_HTML, new GmailConfiguratorUI());
+      case GOOGLE_GROUP_RESOURCE.urlPattern:
+        return frame(GOOGLE_GROUP_CONFIGURATOR_HTML, new GoogleGroupConfiguratorUI(getToken, holds));
+      case GOOGLE_CALENDAR_RESOURCE.urlPattern:
+        return frame(CALENDAR_CONFIGURATOR_HTML, new CalendarConfiguratorUI(getToken));
+      case GOOGLE_CHAT_RESOURCE.urlPattern:
+        return frame(CHAT_ACCOUNT_CONFIGURATOR_HTML, new ChatAccountConfiguratorUI());
+      case GOOGLE_CHAT_SPACE_RESOURCE.urlPattern:
+        return frame(CHAT_SPACE_CONFIGURATOR_HTML, new ChatSpaceConfiguratorUI(getToken));
+      case GOOGLE_CHAT_THREAD_RESOURCE.urlPattern:
+        return frame(CHAT_THREAD_CONFIGURATOR_HTML, new ChatThreadConfiguratorUI());
+      case GOOGLE_TASKS_RESOURCE.urlPattern:
+      case GOOGLE_TASK_LIST_RESOURCE.urlPattern:
+        return frame(TASKS_CONFIGURATOR_HTML, new TasksConfiguratorUI(getTasksSnapshot, getCredentialsId));
     }
 
     // One picker for the whole account and every type grouped with it: a folder, a file, or a Docs,
@@ -1552,11 +1514,8 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
       .find(resource => resource.urlPattern === resourceUrlPattern)?.groupedWith;
     if (resourceUrlPattern === GOOGLE_DRIVE_RESOURCE.urlPattern ||
         groupedWith === GOOGLE_DRIVE_RESOURCE.id) {
-      return {
-        iframeHtml: DRIVE_CONFIGURATOR_HTML,
-        ui: new RpcStub(
-          new DriveConfiguratorUI(getToken, holds, driveAccessCap(this.env) === "write")),
-      };
+      return frame(DRIVE_CONFIGURATOR_HTML,
+        new DriveConfiguratorUI(getToken, holds, driveAccessCap(this.env) === "write"));
     }
 
     throw new Error(`Unsupported resource configurator type: ${resourceUrlPattern}`);
