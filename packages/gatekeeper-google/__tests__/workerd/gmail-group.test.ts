@@ -10,6 +10,7 @@ import type {
   GmailAttachment, GmailGroupMessage, GmailGroupMessageInfo, GmailGroupSession, GmailGroupThread, GmailGroupThreadEntry,
   GmailGroupThreadInfo,
 } from "../../src/types";
+import {connectAccount, json} from "./connected-account";
 import type {TestHooks} from "./worker";
 
 const testEnv = env as unknown as {
@@ -29,9 +30,6 @@ const SIGNATURE = "J1MSAw4BYwbhRuTjoELVtm2BX1xZDrrrPB2pXf";
 const DMARC_PASS = "mx.google.com; dmarc=pass (p=REJECT) header.from=example.org";
 /** Authenticated as from the group's own domain: a colleague's mail. */
 const INSIDE_PASS = "mx.google.com; dmarc=pass (p=REJECT) header.from=example.com";
-
-const json = (value: unknown, status = 200) =>
-  new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
 
 const day = (iso: string) => Date.parse(`${iso}T12:00:00Z`);
 
@@ -221,13 +219,8 @@ function harness(binding: Pick<GmailGatekeeperImplProps, "groupOutsideSenders"> 
   };
   const queueId = `queue-${crypto.randomUUID()}`;
   const observerId = testEnv.UserAccount.idFromName(`${name}-observer`);
-  const seed = (userObject: DurableObjectId, token: string) =>
-    runInDurableObject(testEnv.UserAccount.get(userObject), (_instance: unknown, state: DurableObjectState) => {
-      state.storage.kv.put("refreshToken", `${token}-refresh`);
-      state.storage.kv.put("accessToken", {token, expires: new Date(Date.now() + 3_600_000)});
-    });
-  const ready = seed(testEnv.UserAccount.idFromName(name), "access-token")
-    .then(() => seed(observerId, "observer-token"))
+  const ready = connectAccount(name, "access-token")
+    .then(() => connectAccount(`${name}-observer`, "observer-token"))
     .then(() => hook.startSession(facetName, id, props, queueId));
   return {
     backend,

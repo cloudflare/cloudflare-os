@@ -7,6 +7,7 @@ import {SELF, runDurableObjectAlarm, runInDurableObject} from "cloudflare:test";
 import {SignJWT, exportJWK, generateKeyPair} from "jose";
 import {afterEach, beforeAll, beforeEach, expect, it, vi} from "vitest";
 import type {GmailGatekeeperImplProps} from "../../src/gmail";
+import {connectAccount, json} from "./connected-account";
 import type {TestHooks} from "./worker";
 
 const testEnv = env as unknown as {
@@ -25,9 +26,6 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const CLIENTS_LABEL = {id: "Label_7", name: "Clients", type: "user"};
 const GROUP = "team@example.com";
-
-const json = (value: unknown, status = 200) =>
-  new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
 
 let signingKey: CryptoKey;
 let jwks: unknown;
@@ -222,14 +220,13 @@ function arrive(gmail: MockGmail, {threadId, labelIds = ["INBOX", "UNREAD"], arr
 /** One connection to the mailbox, its hook subscribed through the restored facet. */
 async function connect(binding: {labelName?: string; searchQuery?: string; groupAddress?: string; threadId?: string} = {}) {
   const name = `gmail-hooks-${crypto.randomUUID()}`;
-  const userObject = testEnv.UserAccount.get(testEnv.UserAccount.idFromName(name));
-  await runInDurableObject(userObject, (_instance: unknown, state: DurableObjectState) => {
-    state.storage.kv.put("refreshToken", "refresh-token");
+  const token = `access-token-${name}`;
+  const userObjectId = await connectAccount(name, token, {
     // Valid for a week, so faking the clock forward to a renewal needs no token refresh.
-    state.storage.kv.put("accessToken", {token: `access-token-${name}`, expires: new Date(Date.now() + 7 * 24 * HOUR)});
+    accessToken: {token, expires: new Date(Date.now() + 7 * 24 * HOUR)},
   });
   const {threadId, ...resource} = binding;
-  const props: GmailGatekeeperImplProps = {userObjectId: userObject.id.toString(), ...resource};
+  const props: GmailGatekeeperImplProps = {userObjectId, ...resource};
   const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
   const facet = {facetName: `gmail-${name}`, id: testEnv.GmailGatekeeperImpl.idFromName(name).toString(), props};
   await hooks.gmailSubscribe(facet, threadId);

@@ -6,13 +6,11 @@ import {
   explainUnopenedFile, nativeCopyName, nonNativeFileError, OFFICE_KINDS,
   officeFileError, officeLabel, OfficeConversion, type OfficeKind,
 } from "../src/office-conversion";
+import { FakeDrive, GOOGLE_TEXT, type FakeFile } from "./office-drive";
 
 const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
-
-/** What Google says when it will not touch an Office file; code must never repeat it. */
-const GOOGLE_TEXT = "This operation is not supported for this document. The document must not be an Office file.";
 
 const KINDS: [OfficeKind, string, string, string][] = [
   ["sheets", XLSX, GOOGLE_SHEET_MIME_TYPE, "Sheets"],
@@ -139,107 +137,6 @@ describe("Office allowlists", () => {
     }
   });
 });
-
-type FakeFile = {
-  id: string;
-  name: string;
-  mimeType: string;
-  trashed?: boolean;
-  parents?: string[];
-  modifiedTime?: string;
-  size?: string;
-  canCopy?: boolean;
-  createdTime?: string;
-  /** Whether the account may edit it; a copy another user made reads as not. Defaults to true. */
-  canEdit?: boolean;
-  appProperties?: Record<string, string>;
-};
-
-/** A Drive that answers the requests a conversion makes, recording each. */
-class FakeDrive {
-  files = new Map<string, FakeFile>();
-  /** Folders the account may add to; any other folder reads as unwritable. */
-  writableFolders = new Set<string>();
-  maxImportSizes: Record<string, string> = {
-    [GOOGLE_DOC_MIME_TYPE]: "10485760",
-    [GOOGLE_SHEET_MIME_TYPE]: "104857600",
-    [GOOGLE_SLIDES_MIME_TYPE]: "104857600",
-  };
-  copyFailure: { status: number; reason: string } | undefined;
-  readonly requests: { method: string; url: URL; body?: unknown }[] = [];
-  #nextCopy = 1;
-
-  constructor(...files: FakeFile[]) {
-    for (let file of files) this.files.set(file.id, file);
-  }
-
-  get copies() {
-    return this.requests.filter(request => request.method === "POST");
-  }
-
-  install(): void {
-    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-      let url = new URL(String(input));
-      let method = init?.method ?? "GET";
-      let body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
-      this.requests.push({ method, url, ...(body === undefined ? {} : { body }) });
-      return this.#answer(method, url, body);
-    }));
-  }
-
-  #answer(method: string, url: URL, body: any): Response {
-    if (url.hostname !== "www.googleapis.com") throw new Error(`Unexpected request: ${url}`);
-    let path = url.pathname.replace("/drive/v3", "");
-    if (path === "/about") return Response.json({ maxImportSizes: this.maxImportSizes });
-    if (path === "/files") {
-      let sourceId = /value='([^']+)'/.exec(url.searchParams.get("q") ?? "")?.[1];
-      return Response.json({
-        files: [...this.files.values()].filter(file =>
-          file.appProperties?.gadgetsConvertedFrom === sourceId && !file.trashed).map(file => this.#copyFields(file)),
-      });
-    }
-    let copy = /^\/files\/([^/]+)\/copy$/.exec(path);
-    if (copy && method === "POST") {
-      if (this.copyFailure) {
-        let { status, reason } = this.copyFailure;
-        return Response.json({ error: { code: status, message: GOOGLE_TEXT, errors: [{ reason, message: GOOGLE_TEXT }] } }, { status });
-      }
-      let made: FakeFile = {
-        id: `copy-${this.#nextCopy++}`, name: body.name, mimeType: body.mimeType, trashed: false,
-        parents: body.parents, createdTime: "2026-10-15T10:00:00.000Z",
-        appProperties: body.appProperties,
-      };
-      this.files.set(made.id, made);
-      return Response.json(this.#copyFields(made));
-    }
-    let id = /^\/files\/([^/]+)$/.exec(path)?.[1];
-    let file = id === undefined ? undefined : this.files.get(id);
-    let fields = url.searchParams.get("fields") ?? "";
-    if (fields === "capabilities(canAddChildren)") {
-      if (!this.writableFolders.has(id!) && !id!.startsWith("readonly")) {
-        return Response.json({ error: { code: 404, errors: [{ reason: "notFound" }] } }, { status: 404 });
-      }
-      return Response.json({ capabilities: { canAddChildren: this.writableFolders.has(id!) } });
-    }
-    if (!file) return Response.json({ error: { code: 404, errors: [{ reason: "notFound" }] } }, { status: 404 });
-    if (fields.includes("appProperties")) return Response.json(this.#copyFields(file));
-    return Response.json({
-      id: file.id, name: file.name, mimeType: file.mimeType, trashed: file.trashed ?? false,
-      ...(file.parents ? { parents: file.parents } : {}),
-      ...(file.modifiedTime ? { modifiedTime: file.modifiedTime } : {}),
-      ...(file.size ? { size: file.size } : {}),
-      capabilities: { canCopy: file.canCopy ?? true },
-    });
-  }
-
-  #copyFields(file: FakeFile) {
-    return {
-      id: file.id, name: file.name, mimeType: file.mimeType, trashed: file.trashed ?? false,
-      parents: file.parents, createdTime: file.createdTime, appProperties: file.appProperties,
-      capabilities: { canEdit: file.canEdit ?? true },
-    };
-  }
-}
 
 const token = async () => "access-token";
 const granted = async () => true;

@@ -6,6 +6,7 @@ import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {GmailGatekeeperImplProps} from "../../src/gmail";
+import {connectAccount, json} from "./connected-account";
 import type {TestHooks} from "./worker";
 
 const testEnv = env as unknown as {
@@ -17,9 +18,6 @@ const testEnv = env as unknown as {
 const OWNER_TOKEN = "owner-token";
 /** The subresource the owner's mailbox reads report. */
 const OWNER = "gmail/user/owner-subject";
-
-const json = (value: unknown, status = 200) =>
-  new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
 
 type Observation = {title: string; subresources?: string[]};
 
@@ -69,14 +67,7 @@ function gmailHarness(backend: GoogleBackend) {
   const facetName = `gmail-${name}`;
   const queueId = `queue-${name}`;
   /** A connected Google account whose stored access token is `token`. */
-  const account = async (token: string): Promise<string> => {
-    const accountId = testEnv.UserAccount.idFromName(`${name}-${token}`);
-    await runInDurableObject(testEnv.UserAccount.get(accountId), (_instance: unknown, state: DurableObjectState) => {
-      state.storage.kv.put("refreshToken", `${token}-refresh`);
-      state.storage.kv.put("accessToken", {token, expires: new Date(Date.now() + 3_600_000)});
-    });
-    return accountId.toString();
-  };
+  const account = (token: string) => connectAccount(`${name}-${token}`, token);
   const props = account(OWNER_TOKEN).then((userObjectId): GmailGatekeeperImplProps => ({userObjectId}));
   return {
     session: async () => {

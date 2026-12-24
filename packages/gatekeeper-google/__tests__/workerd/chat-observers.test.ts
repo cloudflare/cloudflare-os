@@ -6,6 +6,7 @@ import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {GoogleChatGatekeeperImplProps} from "../../src/chat";
+import {connectAccount, json} from "./connected-account";
 import type {TestHooks} from "./worker";
 
 const testEnv = env as unknown as {
@@ -19,9 +20,6 @@ const OWNER_TOKEN = "owner-token";
 const SPACE = "chat/space/AAAA";
 const MEMBERS = "chat/spaceMembers/AAAA";
 const OWNER = "chat/user/100";
-
-const json = (value: unknown, status = 200, headers: Record<string, string> = {}) =>
-  new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json", ...headers}});
 
 type Observation = {title: string; subresources?: string[]};
 
@@ -102,14 +100,7 @@ function chatHarness(
   const facetName = `chat-${name}`;
   const queueId = `queue-${name}`;
   /** A connected Google account whose stored access token is `token`. */
-  const account = async (token: string): Promise<string> => {
-    const accountId = testEnv.UserAccount.idFromName(`${name}-${token}`);
-    await runInDurableObject(testEnv.UserAccount.get(accountId), (_instance: unknown, state: DurableObjectState) => {
-      state.storage.kv.put("refreshToken", `${token}-refresh`);
-      state.storage.kv.put("accessToken", {token, expires: new Date(Date.now() + 3_600_000)});
-    });
-    return accountId.toString();
-  };
+  const account = (token: string) => connectAccount(`${name}-${token}`, token);
   const props = account(OWNER_TOKEN).then(async (userObjectId) => {
     const bound: GoogleChatGatekeeperImplProps = {userObjectId, ...binding};
     await hook.chatStartSession(facetName, id, bound, queueId);

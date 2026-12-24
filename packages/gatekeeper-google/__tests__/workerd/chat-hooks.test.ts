@@ -9,6 +9,7 @@ import {afterEach, beforeAll, beforeEach, expect, it, vi} from "vitest";
 import type {GoogleChatGatekeeperImplProps} from "../../src/chat";
 import type {ChatMessageRaw} from "../../src/chat-api";
 import type {ChatSubscribeOptions} from "../../src/chat-types";
+import {connectAccount, json} from "./connected-account";
 import type {TestHooks} from "./worker";
 
 const testEnv = env as unknown as {
@@ -25,9 +26,6 @@ const PUSH_ACCOUNT = "push@test.iam.gserviceaccount.com";
 const PUSH_URL = "http://localhost:8787/gatekeeper/google/pubsub";
 const CREATED = "google.workspace.chat.message.v1.created";
 const BATCH_CREATED = "google.workspace.chat.message.v1.batchCreated";
-
-const json = (value: unknown, status = 200) =>
-  new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
 
 let signingKey: CryptoKey;
 let jwks: unknown;
@@ -160,14 +158,13 @@ function chatMessage(sender: string, thread = THREAD): ChatMessageRaw {
 /** One person's Chat connection, its hook subscribed through the restored facet and enabled. */
 async function connect(subject: string, binding: {threadId?: string} = {}, options?: ChatSubscribeOptions) {
   const name = `chat-hooks-${crypto.randomUUID()}`;
-  const userObject = testEnv.UserAccount.get(testEnv.UserAccount.idFromName(name));
-  await runInDurableObject(userObject, (_instance: unknown, state: DurableObjectState) => {
-    state.storage.kv.put("refreshToken", "refresh-token");
+  const token = `token-${subject}`;
+  const userObjectId = await connectAccount(name, token, {
     // Valid for a day, so faking the clock forward to a renewal needs no token refresh.
-    state.storage.kv.put("accessToken", {token: `token-${subject}`, expires: new Date(Date.now() + 24 * 3_600_000)});
+    accessToken: {token, expires: new Date(Date.now() + 24 * 3_600_000)},
   });
   const props: GoogleChatGatekeeperImplProps = {
-    userObjectId: userObject.id.toString(), spaceId: SPACE.slice("spaces/".length), ...binding,
+    userObjectId, spaceId: SPACE.slice("spaces/".length), ...binding,
   };
   const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
   const facet = {facetName: `chat-${name}`, id: testEnv.GoogleChatGatekeeperImpl.idFromName(name).toString(), props};

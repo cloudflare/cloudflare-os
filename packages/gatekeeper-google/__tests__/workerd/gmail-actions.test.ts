@@ -19,6 +19,7 @@ import type {
   GmailMessage, GmailMutableSystemLabel,
 } from "../../src/types";
 import {containsBytes} from "../gmail-test-utils";
+import {connectAccount, json} from "./connected-account";
 import type {TestHooks} from "./worker";
 
 // The field an approver reads under `label`, from a submitted description.
@@ -59,17 +60,19 @@ function gmailStorage(hook: DurableObjectStub<TestHooks>, facet: GmailFacet) {
 
 const SELF = {from: "me@example.com", replyTo: []};
 
-const json = (value: unknown, status = 200) =>
-  new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
-
 type FetchCall = {url: URL; init: RequestInit};
 
 async function until(condition: () => boolean): Promise<void> {
   while (!condition()) await new Promise(resolve => setTimeout(resolve, 1));
 }
 
+/**
+ * A Gmail binding on a connected account. `gmailFetch` is what Gmail answers beyond the account
+ * and its addresses; a request it has no answer for fails.
+ */
 function actionHarness(
-    gmailFetch: (url: URL, init: RequestInit) => Response | Promise<Response>,
+    gmailFetch: (url: URL, init: RequestInit) => Response | undefined | Promise<Response | undefined> =
+      () => undefined,
     options: {
       searchQuery?: string;
       labelName?: string;
@@ -94,7 +97,9 @@ function actionHarness(
         url.pathname === "/gmail/v1/users/me/settings/sendAs" && !init.method) {
       return json({sendAs: sendAs()});
     }
-    return gmailFetch(url, init);
+    const answer = await gmailFetch(url, init);
+    if (!answer) throw new Error(`Unexpected request: ${url}`);
+    return answer;
   });
   const name = `gmail-test-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
@@ -106,13 +111,7 @@ function actionHarness(
     },
   ];
   const storage = gmailStorage(hook, facet);
-  const ready = runInDurableObject(testEnv.UserAccount.get(testEnv.UserAccount.idFromName(name)),
-    (_instance: unknown, state: DurableObjectState) => {
-      state.storage.kv.put("refreshToken", "refresh-token");
-      state.storage.kv.put("accessToken", {
-        token: "access-token", expires: new Date(Date.now() + 60 * 60 * 1000),
-      });
-    });
+  const ready = connectAccount(name, "access-token");
   const gatekeeper = {
     describe: () => ready.then(() => hook.describe(...facet)),
     getAutoApprovableActions: () => ready.then(() => hook.getAutoApprovableActions(...facet)),
@@ -207,6 +206,14 @@ function base64Url(value: string): string {
   return btoa(value).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
+/** What a binding keeps of a pending draft: one plain message to one recipient, unless `state` says. */
+function draftState(state: Pick<GmailDraftState, "logicalId"> & Partial<GmailDraftState>): GmailDraftState {
+  return {
+    from: "me@example.com", replyTo: [], to: ["to@example.com"], cc: [], bcc: [], subject: "Subject",
+    text: "Body", timestamp: 1, attachments: [], version: 0, ...state,
+  };
+}
+
 function outboundSpec(messageId = "<forward@gadgets.invalid>"): GmailOutboundSpec {
   return {
     from: "me@example.com",
@@ -221,6 +228,12 @@ function outboundSpec(messageId = "<forward@gadgets.invalid>"): GmailOutboundSpe
     attachments: [],
   };
 }
+
+/** The MIME the binding writes for a draft of `state`, with `text` as its body. */
+const draftRaw = (state: GmailDraftState, text = state.text) =>
+  new GmailApi("me@example.com", async () => "token").buildOutbound({
+    ...outboundSpec(state.rfcMessageId), subject: state.subject, text,
+  }).raw;
 
 async function seedForwardSend(
     storage: TestStorage, bytes: Uint8Array, actionId = 1) {
@@ -241,18 +254,12 @@ async function seedForwardSend(
 
 function forwardDraftState(
     snapshot: GmailForwardSnapshotReference, logicalId = "provisional-draft"): GmailDraftState {
-  return {
+  return draftState({
     logicalId,
-    from: "me@example.com",
-    replyTo: [],
-    to: ["to@example.com"],
-    cc: [],
-    bcc: [],
     date: TEST_DRAFT_DATE,
     subject: "Fwd: Subject",
     text: "Forwarded message attached.",
     rfcMessageId: "<forward-draft@gadgets.invalid>",
-    timestamp: 1,
     source: {kind: "forward", messageId: "source-message"},
     attachments: [{
       key: "forward-source",
@@ -265,8 +272,7 @@ function forwardDraftState(
       },
       contentDigest: snapshot.digest,
     }],
-    version: 0,
-  };
+  });
 }
 
 async function seedForwardDraft(storage: TestStorage, bytes: Uint8Array, actionId = 1) {
@@ -295,15 +301,9 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("Gmail session API surface", () => {
   it("advertises scoped and mailbox session types according to the binding", async () => {
-    const mailbox = actionHarness(url => {
-      throw new Error(`Unexpected request: ${url}`);
-    });
-    const search = actionHarness(url => {
-      throw new Error(`Unexpected request: ${url}`);
-    }, {searchQuery: "is:unread"});
-    const label = actionHarness(url => {
-      throw new Error(`Unexpected request: ${url}`);
-    }, {labelName: "Important"});
+    const mailbox = actionHarness();
+    const search = actionHarness(() => undefined, {searchQuery: "is:unread"});
+    const label = actionHarness(() => undefined, {labelName: "Important"});
 
     await expect(mailbox.gatekeeper.describe()).resolves.toMatchObject({
       tsType: "GmailSession",
@@ -327,7 +327,6 @@ describe("Gmail session API surface", () => {
       if (url.pathname === "/gmail/v1/users/me/labels") {
         return json({labels: [{id: "Label_9", name: "Important", type: "user"}]});
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, scope);
     const queue = approvalQueue();
     using session = await gatekeeper.startSession(queue);
@@ -352,9 +351,7 @@ describe("Gmail session API surface", () => {
   });
 
   it("authorizes and returns the connected mailbox address through a restricted binding", async () => {
-    const {gatekeeper} = actionHarness(url => {
-      throw new Error(`Unexpected request: ${url}`);
-    }, {
+    const {gatekeeper} = actionHarness(() => undefined, {
       searchQuery: "is:unread",
       userInfo: () => ({sub: "account-subject", email: "owner@example.com"}),
     });
@@ -388,7 +385,6 @@ describe("Gmail session API surface", () => {
       if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
         return json({labels: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     using session = await gatekeeper.startSession(approvalQueue());
 
@@ -418,9 +414,7 @@ describe("Gmail session API surface", () => {
   });
 
   it("fails legacy outbound actions closed without writing", async () => {
-    const {calls, gatekeeper, storage, values} = actionHarness(url => {
-      throw new Error(`Unexpected request: ${url}`);
-    });
+    const {calls, gatekeeper, storage, values} = actionHarness();
     const actions = [
       {type: "send", to: ["to@example.com"], subject: "Subject", body: "Body"},
       {
@@ -443,9 +437,7 @@ describe("Gmail session API surface", () => {
   });
 
   it("does not migrate a legacy standalone send through a restricted binding", async () => {
-    const {calls, gatekeeper, storage} = actionHarness(url => {
-      throw new Error(`Unexpected request: ${url}`);
-    }, {searchQuery: "is:unread"});
+    const {calls, gatekeeper, storage} = actionHarness(() => undefined, {searchQuery: "is:unread"});
     await storage.kv.put("pending:action:1", {
       type: "send", to: ["to@example.com"], subject: "Subject", body: "Body",
     });
@@ -481,7 +473,6 @@ describe("Gmail session API surface", () => {
         delivered = true;
         throw new Error("connection lost after write");
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     using session = await gatekeeper.startSession(approvalQueue());
     await session.send(["to@example.com"], "Subject", "Body");
@@ -504,7 +495,6 @@ describe("Gmail session API surface", () => {
         writes++;
         throw new Error("connection lost after write");
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     using session = await gatekeeper.startSession(approvalQueue());
     await session.send(["to@example.com"], "Subject", "Body");
@@ -548,7 +538,6 @@ describe("Gmail session API surface", () => {
       if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
         return json({labels: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, {searchQuery: "from:someone-else@example.com"});
     using session = await gatekeeper.startSession(approvalQueue());
     using source = await session.getMessage(sourceId);
@@ -582,7 +571,6 @@ describe("Gmail auto-approval eligibility", () => {
       if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
         return json({labels: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const queue = approvalQueue();
     using session = await gatekeeper.startSession(queue);
@@ -638,7 +626,6 @@ describe("Gmail auto-approval eligibility", () => {
       if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
         return json({labels: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const queue = approvalQueue();
     using session = await gatekeeper.startSession(queue);
@@ -677,7 +664,6 @@ describe("Gmail auto-approval eligibility", () => {
       if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
         return json({labels: [{id: labelId, name: labelId, type: "system"}]});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const queue = approvalQueue();
     using session = await gatekeeper.startSession(queue);
@@ -701,7 +687,6 @@ describe("Gmail auto-approval eligibility", () => {
           id, name: id, type: "system",
         }))});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const queue = approvalQueue();
     using session = await gatekeeper.startSession(queue);
@@ -744,7 +729,6 @@ describe("Gmail auto-approval eligibility", () => {
           sizeEstimate: base64UrlDecodedByteLength(sourceRaw),
         });
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const queue = approvalQueue();
     using session = await gatekeeper.startSession(queue);
@@ -800,9 +784,7 @@ describe("Gmail auto-approval eligibility", () => {
 
 describe("Gmail forward action snapshots", () => {
   it("keeps large outbound bodies complete in approval descriptions", async () => {
-    const {gatekeeper} = actionHarness(url => {
-      throw new Error(`Unexpected request: ${url}`);
-    });
+    const {gatekeeper} = actionHarness();
     const queue = approvalQueue();
     using session = await gatekeeper.startSession(queue);
 
@@ -851,7 +833,6 @@ describe("Gmail forward action snapshots", () => {
       if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
         return json({labels: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const queue = approvalQueue();
     using session = await gatekeeper.startSession(queue);
@@ -868,9 +849,7 @@ describe("Gmail forward action snapshots", () => {
   });
 
   it("shows a draft body with an undisplayable character exactly, as JSON", async () => {
-    const {gatekeeper, values} = actionHarness(url => {
-      throw new Error(`Unexpected request: ${url}`);
-    });
+    const {gatekeeper, values} = actionHarness();
     const queue = approvalQueue();
     using session = await gatekeeper.startSession(queue);
 
@@ -935,7 +914,6 @@ describe("Gmail forward action snapshots", () => {
         sentRaw = (JSON.parse(String(init.body)) as {raw: string}).raw;
         return json({id: "sent-message", threadId: "sent-thread"});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     using session = await gatekeeper.startSession(approvalQueue());
     const messages = await (await session.listMessages()).next();
@@ -982,7 +960,6 @@ describe("Gmail forward action snapshots", () => {
           sizeEstimate: base64UrlDecodedByteLength(sourceRaw),
         });
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     using session = await gatekeeper.startSession(queue);
     using source = await session.getMessage(sourceId);
@@ -1010,7 +987,6 @@ describe("Gmail forward action snapshots", () => {
           {name: "References", value: "<root@example.com> <middle@example.com>"},
         ]}});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const queue = approvalQueue();
     using session = await gatekeeper.startSession(queue);
@@ -1082,7 +1058,6 @@ describe("Gmail forward action snapshots", () => {
           sizeEstimate: base64UrlDecodedByteLength(sourceRaw),
         });
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     using session = await gatekeeper.startSession(queue);
     await (await session.getMessage(sourceId)).forward(["recipient@example.com"], "Intro");
@@ -1113,9 +1088,7 @@ describe("Gmail forward action snapshots", () => {
   });
 
   it("shows a body's line breaks as the CRLF it is sent with, and stays complete", async () => {
-    const {gatekeeper} = actionHarness(url => {
-      throw new Error(`Unexpected request: ${url}`);
-    });
+    const {gatekeeper} = actionHarness();
     const queue = approvalQueue();
     using session = await gatekeeper.startSession(queue);
 
@@ -1187,7 +1160,6 @@ describe("Gmail forward action snapshots", () => {
         sentRaw = (JSON.parse(String(init.body)) as {message: {raw: string}}).message.raw;
         return json({id: "sent-message", threadId: "sent-thread"});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     using session = await gatekeeper.startSession(approvalQueue());
     const messages = await (await session.listMessages()).next();
@@ -1234,7 +1206,6 @@ describe("Gmail forward action snapshots", () => {
           id: "source-message", threadId: "source-thread", internalDate: "1", raw: "ZGlmZmVyZW50",
         });
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const snapshot = await seedForwardSend(storage, initial);
 
@@ -1257,7 +1228,6 @@ describe("Gmail forward action snapshots", () => {
         sentRaw = (JSON.parse(String(init.body)) as {raw: string}).raw;
         return json({id: "sent-message", threadId: "sent-thread"});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const snapshot = await storage.captureSnapshot(source);
     await storage.kv.put("pending:action:1", {
@@ -1286,7 +1256,6 @@ describe("Gmail forward action snapshots", () => {
         return json({messages: []});
       }
       if (init.method === "POST") writes++;
-      throw new Error(`Unexpected request: ${url}`);
     });
     const snapshot = await seedForwardSend(storage, new Uint8Array([1, 2, 3]));
     const chunkKey = (await values.keys()).find(key =>
@@ -1318,7 +1287,6 @@ describe("Gmail forward action snapshots", () => {
         sentRaw = (JSON.parse(String(init.body)) as {raw: string}).raw;
         throw new Error("connection lost after write");
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const snapshot = await seedForwardSend(storage, new TextEncoder().encode(
       "From: source@example.com\r\nTo: me@example.com\r\nSubject: Source\r\n\r\nBody"));
@@ -1344,9 +1312,7 @@ describe("Gmail forward action snapshots", () => {
   });
 
   it("cleans up a rejected direct forward snapshot", async () => {
-    const {gatekeeper, storage, values} = actionHarness(url => {
-      throw new Error(`Unexpected request: ${url}`);
-    });
+    const {gatekeeper, storage, values} = actionHarness();
     const snapshot = await seedForwardSend(storage, new Uint8Array([7, 7, 7]));
 
     await gatekeeper.rejectAction(1);
@@ -1362,7 +1328,6 @@ describe("Gmail forward action snapshots", () => {
         return json({messages: []});
       }
       if (init.method === "POST") writes++;
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put("pending:action:1", {
       type: "send",
@@ -1380,9 +1345,7 @@ describe("Gmail forward action snapshots", () => {
   });
 
   it("fails old forward-draft snapshot shapes closed", async () => {
-    const {gatekeeper, storage} = actionHarness(url => {
-      throw new Error(`Unexpected request: ${url}`);
-    });
+    const {gatekeeper, storage} = actionHarness();
     const digest = "0".repeat(64);
     const state = forwardDraftState({handle: crypto.randomUUID(), size: 3, digest});
     await storage.kv.put(`gmail:draft:${state.logicalId}`, {
@@ -1420,7 +1383,6 @@ describe("Gmail forward action snapshots", () => {
           },
         });
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const {snapshot, state} = await seedForwardDraft(storage, initial);
 
@@ -1474,7 +1436,6 @@ describe("Gmail forward action snapshots", () => {
         sentRaw = (JSON.parse(String(init.body)) as {message: {raw: string}}).message.raw;
         return json({id: "sent-message", threadId: "sent-thread"});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const {state} = await seedForwardDraft(storage, source);
     await storage.kv.put("pending:nextActionId", 2);
@@ -1508,9 +1469,7 @@ describe("Gmail forward action snapshots", () => {
   });
 
   it("cleans up a rejected forward draft snapshot", async () => {
-    const {gatekeeper, storage, values} = actionHarness(url => {
-      throw new Error(`Unexpected request: ${url}`);
-    });
+    const {gatekeeper, storage, values} = actionHarness();
     const {snapshot, state} = await seedForwardDraft(storage, new Uint8Array([10, 11]));
 
     await gatekeeper.rejectAction(1);
@@ -1547,7 +1506,6 @@ describe("Gmail forward action snapshots", () => {
           },
         });
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     using session = await gatekeeper.startSession(approvalQueue());
     using draft = await session.createDraft({to: ["to@example.com"], subject: "Subject", text: "Body"});
@@ -1573,7 +1531,6 @@ describe("Gmail forward action snapshots", () => {
         throw new Error("connection lost after draft create");
       }
       if (url.pathname === "/gmail/v1/users/me/messages" && !init.method) return json({messages: []});
-      throw new Error(`Unexpected request: ${url}`);
     });
     using session = await gatekeeper.startSession(approvalQueue());
     using draft = await session.createDraft({to: ["to@example.com"], subject: "Subject", text: "Body"});
@@ -1620,7 +1577,6 @@ describe("Gmail forward action snapshots", () => {
           },
         });
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     using session = await gatekeeper.startSession(approvalQueue());
     using draft = await session.createDraft({
@@ -1657,7 +1613,6 @@ describe("Gmail forward action snapshots", () => {
       if (url.pathname === "/gmail/v1/users/me/drafts" && !init.method) {
         return json({drafts: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await seedForwardDraft(storage, initial);
     using session = await gatekeeper.startSession(approvalQueue());
@@ -1709,7 +1664,6 @@ describe("Gmail forward action snapshots", () => {
       if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
         return json({labels: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const queue = approvalQueue("approval queue unavailable");
     using session = await gatekeeper.startSession(queue);
@@ -1772,7 +1726,6 @@ describe("Gmail draft lookup", () => {
           message: {id: providerMessageId, threadId, internalDate: "1", raw: base64Url(raw)},
         });
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${providerId}`, {
       logicalId: providerId, providerId, createdAt: 1, status: "active", version: 0,
@@ -1797,23 +1750,10 @@ describe("Gmail draft lookup", () => {
     const providerMessageId = "provider-message";
     const threadId = "provider-thread";
     const importedMessageId = "<already-delivered@example.com>";
-    const state: GmailDraftState = {
-      logicalId: providerId,
-      providerId,
-      messageId: providerMessageId,
-      threadId,
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      subject: "Imported",
-      text: "Body",
-      rfcMessageId: importedMessageId,
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
+    const state = draftState({
+      logicalId: providerId, providerId, messageId: providerMessageId, threadId,
+      subject: "Imported", rfcMessageId: importedMessageId,
+    });
     const raw = buildEncodedEmail({
       from: state.from,
       to: state.to,
@@ -1860,7 +1800,6 @@ describe("Gmail draft lookup", () => {
         }
         return json(messageMetadata("sent-message", threadId, reconciliationMessageId, ["SENT"]));
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${providerId}`, {
       logicalId: providerId, providerId, createdAt: 1, status: "active", version: 0,
@@ -1942,23 +1881,10 @@ describe("Gmail draft lookup", () => {
       "--outer--",
       "",
     ].join("\r\n");
-    const state: GmailDraftState = {
-      logicalId: providerId,
-      providerId,
-      messageId: "provider-message-1",
-      threadId,
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      subject: "Imported MIME",
-      text: "Body",
-      rfcMessageId: "<imported-mime@example.com>",
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
+    const state = draftState({
+      logicalId: providerId, providerId, messageId: "provider-message-1", threadId,
+      subject: "Imported MIME", rfcMessageId: "<imported-mime@example.com>",
+    });
     let providerMessageId = "provider-message-1";
     let providerRaw = base64Url(initialMime);
     let updatedRaw: string | undefined;
@@ -1980,7 +1906,6 @@ describe("Gmail draft lookup", () => {
         providerMessageId = "provider-message-2";
         return json({id: providerId, message: {id: providerMessageId}});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${providerId}`, {
       logicalId: providerId, providerId, createdAt: 1, status: "active", version: 0,
@@ -2001,9 +1926,7 @@ describe("Gmail draft lookup", () => {
   });
 
   it("reopens a stable logical ID with pending updates overlaid", async () => {
-    const {gatekeeper} = actionHarness(url => {
-      throw new Error(`Unexpected request: ${url}`);
-    });
+    const {gatekeeper} = actionHarness();
     using session = await gatekeeper.startSession(approvalQueue());
     using created = await session.createDraft({
       to: ["to@example.com"], subject: "Initial subject", text: "Body",
@@ -2027,9 +1950,7 @@ describe("Gmail draft lookup", () => {
   ] satisfies GmailDraftPatch[])(
     "rejects a recipient patch that duplicates a mailbox across fields: %j",
     async patch => {
-      const {gatekeeper, values} = actionHarness(url => {
-        throw new Error(`Unexpected request: ${url}`);
-      });
+      const {gatekeeper, values} = actionHarness();
       using session = await gatekeeper.startSession(approvalQueue());
       using draft = await session.createDraft({
         to: ["to@example.com"],
@@ -2048,9 +1969,7 @@ describe("Gmail draft lookup", () => {
   );
 
   it("preserves omitted recipient fields in a unique draft recipient patch", async () => {
-    const {gatekeeper} = actionHarness(url => {
-      throw new Error(`Unexpected request: ${url}`);
-    });
+    const {gatekeeper} = actionHarness();
     using session = await gatekeeper.startSession(approvalQueue());
     using draft = await session.createDraft({
       to: ["to@example.com"],
@@ -2071,23 +1990,8 @@ describe("Gmail draft lookup", () => {
     "restores a draft version when %s approval submission fails",
     async operation => {
       const logicalId = "provisional-draft";
-      const state: GmailDraftState = {
-        logicalId,
-        from: "me@example.com",
-        replyTo: [],
-        to: ["to@example.com"],
-        cc: [],
-        bcc: [],
-        subject: "Subject",
-        text: "Body",
-        rfcMessageId: "<submission-failure@gadgets.invalid>",
-        timestamp: 1,
-        attachments: [],
-        version: 0,
-      };
-      const {gatekeeper, storage, values} = actionHarness(url => {
-        throw new Error(`Unexpected request: ${url}`);
-      });
+      const state = draftState({logicalId, rfcMessageId: "<submission-failure@gadgets.invalid>"});
+      const {gatekeeper, storage, values} = actionHarness();
       await storage.kv.put(`gmail:draft:${logicalId}`, {
         logicalId, createdAt: 1, status: "active", version: 0,
       });
@@ -2108,24 +2012,11 @@ describe("Gmail draft lookup", () => {
 
   it("keeps the draft generation when a dependency applies during failed submission", async () => {
     const providerId = "provider-draft";
-    const before: GmailDraftState = {
-      logicalId: providerId,
-      providerId,
-      messageId: "provider-message-1",
-      threadId: "provider-thread",
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      date: TEST_DRAFT_DATE,
-      subject: "Subject",
-      text: "Before",
+    const before = draftState({
+      logicalId: providerId, providerId, messageId: "provider-message-1",
+      threadId: "provider-thread", date: TEST_DRAFT_DATE, text: "Before",
       rfcMessageId: "<submission-race@gadgets.invalid>",
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
+    });
     const firstUpdate: GmailDraftState = {...before, text: "First update", version: 1};
     const api = new GmailApi("me@example.com", async () => "token");
     const beforeRaw = api.buildOutbound({
@@ -2162,7 +2053,6 @@ describe("Gmail draft lookup", () => {
         providerRaw = firstUpdateRaw;
         return json({id: providerId, message: {id: providerMessageId}});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${providerId}`, {
       logicalId: providerId, providerId, createdAt: 1, status: "active", version: 1,
@@ -2198,24 +2088,11 @@ describe("Gmail draft lookup", () => {
     const providerId = "provider-draft";
     const providerMessageId = "provider-message";
     const threadId = "provider-thread";
-    const state: GmailDraftState = {
-      logicalId: providerId,
-      providerId,
-      messageId: providerMessageId,
-      threadId,
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      subject: "HTML only",
-      text: "",
-      html: "<p>Visible body</p>",
+    const state = draftState({
+      logicalId: providerId, providerId, messageId: providerMessageId, threadId,
+      subject: "HTML only", text: "", html: "<p>Visible body</p>",
       rfcMessageId: "<html-only@example.com>",
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
+    });
     const raw = new GmailApi("me@example.com", async () => "token").buildOutbound({
       ...outboundSpec(state.rfcMessageId),
       subject: state.subject,
@@ -2231,7 +2108,6 @@ describe("Gmail draft lookup", () => {
               message: {id: providerMessageId, threadId, internalDate: "1", raw},
             });
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${providerId}`, {
       logicalId: providerId, providerId, createdAt: 1, status: "active", version: 0,
@@ -2247,9 +2123,7 @@ describe("Gmail draft lookup", () => {
   });
 
   it("does not reopen an unscoped draft through a restricted binding", async () => {
-    const {gatekeeper, storage} = actionHarness(url => {
-      throw new Error(`Unexpected request: ${url}`);
-    }, {searchQuery: "from:sender@example.com"});
+    const {gatekeeper, storage} = actionHarness(() => undefined, {searchQuery: "from:sender@example.com"});
     await storage.kv.put("gmail:draft:provider-draft", {
       logicalId: "provider-draft",
       providerId: "provider-draft",
@@ -2263,24 +2137,11 @@ describe("Gmail draft lookup", () => {
   });
 
   it("tombstones a missing restricted draft and returns a later valid draft", async () => {
-    const validState: GmailDraftState = {
-      logicalId: "bbb",
-      providerId: "bbb",
-      messageId: "eee",
-      threadId: "fff",
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      subject: "Later draft",
-      text: "Body",
-      rfcMessageId: "<later-draft@example.com>",
-      timestamp: 1,
+    const validState = draftState({
+      logicalId: "bbb", providerId: "bbb", messageId: "eee", threadId: "fff",
+      subject: "Later draft", rfcMessageId: "<later-draft@example.com>",
       source: {kind: "reply", messageId: "ddd"},
-      attachments: [],
-      version: 0,
-    };
+    });
     const {calls, gatekeeper, storage, values} = actionHarness((url, init) => {
       if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
         return json({labels: [{id: "Label_1", name: "Review", type: "user"}]});
@@ -2302,7 +2163,6 @@ describe("Gmail draft lookup", () => {
       if (url.pathname === "/gmail/v1/users/me/drafts/bbb" && !init.method) {
         return json(draftFull("bbb", "eee", "fff", validState));
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, {labelName: "Review"});
     const snapshot = await storage.captureSnapshot(new Uint8Array([1, 2, 3]));
     await storage.kv.put("gmail:draft:aaa", {
@@ -2338,24 +2198,11 @@ describe("Gmail draft lookup", () => {
     const messageId = "def456";
     const threadId = "abc456";
     const sourceMessageId = "def123";
-    const state: GmailDraftState = {
-      logicalId: providerId,
-      providerId,
-      messageId,
-      threadId,
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      subject: "Subject",
-      text: "Body",
+    const state = draftState({
+      logicalId: providerId, providerId, messageId, threadId,
       rfcMessageId: "<uncertain-restricted-draft@gadgets.invalid>",
-      timestamp: 1,
       source: {kind: "reply", messageId: sourceMessageId},
-      attachments: [],
-      version: 0,
-    };
+    });
     const {gatekeeper, storage, values} = actionHarness((url, init) => {
       if (url.pathname === "/gmail/v1/users/me/messages" && !init.method) {
         return json({messages: [{id: sourceMessageId, threadId}]});
@@ -2363,7 +2210,6 @@ describe("Gmail draft lookup", () => {
       if (url.pathname === `/gmail/v1/users/me/drafts/${providerId}` && !init.method) {
         return json({error: "draft consumed"}, 404);
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, {searchQuery: "from:sender@example.com"});
     await storage.kv.put(`gmail:draft:${providerId}`, {
       logicalId: providerId,
@@ -2399,7 +2245,6 @@ describe("Gmail draft lookup", () => {
           nextPageToken: String(pages),
         });
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, {searchQuery: "from:sender@example.com"});
     await storage.kv.put("gmail:draft:provider-draft", {
       logicalId: "provider-draft",
@@ -2416,9 +2261,7 @@ describe("Gmail draft lookup", () => {
   });
 
   it("rejects malformed and unknown logical IDs", async () => {
-    const {gatekeeper} = actionHarness(url => {
-      throw new Error(`Unexpected request: ${url}`);
-    });
+    const {gatekeeper} = actionHarness();
     using session = await gatekeeper.startSession(approvalQueue());
 
     await expect(Promise.resolve(session.getDraft("not/a/draft"))).rejects.toThrow(/Invalid Gmail draft ID/);
@@ -2479,7 +2322,6 @@ describe("Gmail message lookup", () => {
           labelReads++;
           return json({labels: [{id: "Label_1", name: "Page label", type: "user"}]});
         }
-        throw new Error(`Unexpected request: ${url}`);
       });
       using session = await gatekeeper.startSession(approvalQueue());
 
@@ -2531,7 +2373,6 @@ describe("Gmail message lookup", () => {
           {id: "Label_1", name: "Project", type: "user"},
         ]});
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, {userInfo: () => ({sub: "account-subject", email: "owner@example.com"})});
     using session = await gatekeeper.startSession(approvalQueue());
 
@@ -2569,7 +2410,6 @@ describe("Gmail message lookup", () => {
       if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
         return json({labels: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     using session = await gatekeeper.startSession(approvalQueue());
 
@@ -2597,7 +2437,6 @@ describe("Gmail message lookup", () => {
         metadata.payload.headers = headers;
         return json(metadata);
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const queue = approvalQueue();
     using session = await gatekeeper.startSession(queue);
@@ -2630,7 +2469,6 @@ describe("Gmail message lookup", () => {
       if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
         return json({labels: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     using session = await gatekeeper.startSession(approvalQueue());
     using message = await session.getMessage(messageId);
@@ -2657,7 +2495,6 @@ describe("Gmail message lookup", () => {
         const name = labelReads++ === 0 ? "Before" : "After";
         return json({labels: [{id: "Label_1", name, type: "user"}]});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     using session = await gatekeeper.startSession(approvalQueue());
 
@@ -2685,7 +2522,6 @@ describe("Gmail message lookup", () => {
       if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
         return json({labels: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     using session = await gatekeeper.startSession(approvalQueue());
 
@@ -2706,7 +2542,6 @@ describe("Gmail message lookup", () => {
       if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
         return json({labels: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     using session = await gatekeeper.startSession(approvalQueue());
     const entries = await (await session.listMessages()).next();
@@ -2731,7 +2566,6 @@ describe("Gmail message lookup", () => {
       if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
         return json({labels: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     using session = await gatekeeper.startSession(approvalQueue());
     const entries = await (await session.listMessages()).next();
@@ -2755,7 +2589,6 @@ describe("Gmail message lookup", () => {
       if (url.pathname === "/gmail/v1/users/me/messages" && !init.method) {
         return json({messages: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, {searchQuery: "from:sender@example.com"});
     using session = await gatekeeper.startSession(approvalQueue());
 
@@ -2774,7 +2607,6 @@ describe("Gmail message lookup", () => {
       if (url.pathname === "/gmail/v1/users/me/messages" && !init.method) {
         return json({messages: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, {searchQuery: "from:sender@example.com"});
     using session = await gatekeeper.startSession(approvalQueue());
 
@@ -2793,7 +2625,6 @@ describe("Gmail message lookup", () => {
       if (url.pathname === "/gmail/v1/users/me/messages" && !init.method) {
         return json({messages: [{id: decoyId, threadId}, {id: messageId, threadId}]});
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, {searchQuery: "from:sender@example.com"});
     using session = await gatekeeper.startSession(approvalQueue());
 
@@ -2814,7 +2645,6 @@ describe("Gmail message lookup", () => {
       if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
         return json({labels: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, {searchQuery: "from:sender@example.com"});
     using session = await gatekeeper.startSession(approvalQueue());
 
@@ -2830,7 +2660,6 @@ describe("Gmail message lookup", () => {
       if (url.pathname === `/gmail/v1/users/me/messages/${messageId}` && !init.method) {
         return json({error: "missing"}, 404);
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, {searchQuery: "from:sender@example.com"});
     using session = await gatekeeper.startSession(approvalQueue());
     const errors: string[] = [];
@@ -2860,7 +2689,6 @@ describe("Gmail message lookup", () => {
       if (url.pathname === `/gmail/v1/users/me/threads/${threadId}` && !init.method) {
         return json({error: "missing"}, 404);
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, {searchQuery: "from:sender@example.com"});
     using session = await gatekeeper.startSession(approvalQueue());
     const errors: string[] = [];
@@ -2892,7 +2720,6 @@ describe("Gmail message lookup", () => {
       if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
         return json({labels: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     using session = await gatekeeper.startSession(approvalQueue());
 
@@ -2932,7 +2759,6 @@ describe("Gmail message lookup", () => {
       if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
         return json({labels: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     using session = await gatekeeper.startSession(approvalQueue());
     using thread = await session.getThread(threadId);
@@ -2980,7 +2806,6 @@ describe("Gmail message lookup", () => {
           {id: "Label_secret", name: "Secret", type: "user"},
         ]});
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, {
       searchQuery: "from:allowed@example.com",
       userInfo: () => ({sub: "account-subject", email: "owner@example.com"}),
@@ -3024,7 +2849,6 @@ describe("Gmail message lookup", () => {
       if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
         return json({labels: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, {searchQuery: "from:sender@example.com"});
     using session = await gatekeeper.startSession(approvalQueue());
 
@@ -3058,7 +2882,6 @@ describe("Gmail message lookup", () => {
           nextPageToken: String(page + 1),
         });
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, {searchQuery: "after:1970/01/01"});
     using session = await gatekeeper.startSession(approvalQueue());
 
@@ -3083,7 +2906,6 @@ describe("Gmail message lookup", () => {
       if (url.pathname === "/gmail/v1/users/me/messages" && !init.method) {
         return json({messages: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, {searchQuery: "from:sender@example.com"});
     using session = await gatekeeper.startSession(approvalQueue());
 
@@ -3118,7 +2940,6 @@ describe("Gmail message lookup", () => {
       if (url.pathname === `/gmail/v1/users/me/messages/${excludedMessageId}` && !init.method) {
         return json(messageMetadata(excludedMessageId, threadId, "<unlabeled@example.com>"));
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, {labelName: "Team"});
     using session = await gatekeeper.startSession(approvalQueue());
 
@@ -3140,7 +2961,6 @@ describe("Gmail message lookup", () => {
       if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
         return json({labels: [{id: "SENT", name: "SENT", type: "system"}]});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const queue = approvalQueue();
     using session = await gatekeeper.startSession(queue);
@@ -3154,9 +2974,7 @@ describe("Gmail message lookup", () => {
   });
 
   it("rejects malformed message IDs before contacting Gmail", async () => {
-    const {calls, gatekeeper} = actionHarness(url => {
-      throw new Error(`Unexpected request: ${url}`);
-    });
+    const {calls, gatekeeper} = actionHarness();
     using session = await gatekeeper.startSession(approvalQueue());
 
     await expect(Promise.resolve(session.getMessage("INVALID_MSG_ID_12345")))
@@ -3165,9 +2983,7 @@ describe("Gmail message lookup", () => {
   });
 
   it("rejects malformed thread IDs before contacting Gmail", async () => {
-    const {calls, gatekeeper} = actionHarness(url => {
-      throw new Error(`Unexpected request: ${url}`);
-    });
+    const {calls, gatekeeper} = actionHarness();
     using session = await gatekeeper.startSession(approvalQueue());
 
     await expect(Promise.resolve(session.getThread("INVALID_THREAD_ID_12345")))
@@ -3183,7 +2999,6 @@ describe("Gmail account identity", () => {
       if (url.pathname === "/gmail/v1/users/me/messages" && !init.method) {
         return json({messages: []});
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, {userInfo: () => ({sub: "stable-subject", email})});
     using firstSession = await gatekeeper.startSession(approvalQueue());
     await (await firstSession.listMessages()).next();
@@ -3200,9 +3015,7 @@ describe("Gmail account identity", () => {
   });
 
   it("rejects a mismatching email on a legacy binding without a pinned subject", async () => {
-    const {gatekeeper, storage, values} = actionHarness(url => {
-      throw new Error(`Unexpected request: ${url}`);
-    }, {userInfo: () => ({sub: "current-subject", email: "new@example.com"})});
+    const {gatekeeper, storage, values} = actionHarness(() => undefined, {userInfo: () => ({sub: "current-subject", email: "new@example.com"})});
     await storage.kv.put("selfEmail", "old@example.com");
 
     await expect(gatekeeper.startSession(approvalQueue())).rejects.toThrow(/different Google account/);
@@ -3237,7 +3050,6 @@ describe("Gmail message mutations", () => {
       if (url.pathname === batchModifyPath && init.method === "POST") {
         return new Response(null, {status: 204});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     return harness;
   }
@@ -3325,7 +3137,6 @@ describe("Gmail message mutations", () => {
       if (url.pathname === batchModifyPath && init.method === "POST") {
         return new Response(null, {status: 204});
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, {searchQuery: "from:sender@example.com"});
     using session = await gatekeeper.startSession(approvalQueue());
     using thread = await session.getThread("abc");
@@ -3354,7 +3165,6 @@ describe("Gmail message mutations", () => {
       if (url.pathname === batchModifyPath && init.method === "POST") {
         return new Response(null, {status: 204});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put("pending:action:1", {
       type: "messageMutation",
@@ -3373,7 +3183,6 @@ describe("Gmail message mutations", () => {
       if (url.pathname === batchModifyPath && init.method === "POST") {
         return new Response(null, {status: 204});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const messageIds = Array.from({length: 1001}, (_, i) => `m${i}`);
     await storage.kv.put("pending:action:1", {
@@ -3399,7 +3208,6 @@ describe("Gmail message mutations", () => {
       if (url.pathname === `/gmail/v1/users/me/threads/thread${suffix}` && init.method === "POST") {
         return new Response(null, {status: 204});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put("pending:action:1", {
       type: "messageMutation",
@@ -3428,7 +3236,6 @@ describe("Gmail message mutations", () => {
         }
         return new Response(null, {status: 204});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put("pending:action:1", {
       type: "messageMutation",
@@ -3455,7 +3262,6 @@ describe("Gmail message mutations", () => {
         writes.push(first);
         return first === "m1000" ? json({error: "invalid mutation"}, 400) : new Response(null, {status: 204});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put("pending:action:1", {
       type: "messageMutation",
@@ -3478,7 +3284,6 @@ describe("Gmail message mutations", () => {
       if (url.pathname === batchModifyPath && init.method === "POST") {
         return json({error: "invalid mutation"}, 400);
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put("pending:action:1", {
       type: "messageMutation",
@@ -3507,7 +3312,6 @@ describe("Gmail message mutations", () => {
       if (url.pathname === "/gmail/v1/users/me/messages/bbb" && !init.method) {
         return json(messageMetadata("bbb", "thread"));
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put("pending:action:1", {
       type: "messageMutation",
@@ -3610,7 +3414,7 @@ describe("Gmail pending label changes", () => {
         (spamTrash || !message.labelIds.some(id => id === "TRASH" || id === "SPAM")) &&
         (!query.includes("is:unread") || message.labelIds.includes("UNREAD")));
     };
-    const respond = (url: URL, init: RequestInit): Response => {
+    const respond = (url: URL, init: RequestInit): Response | undefined => {
       const [collection, id] = url.pathname.replace("/gmail/v1/users/me/", "").split("/");
       if (collection === "labels" && !init.method) {
         return json({labels: [
@@ -3653,7 +3457,6 @@ describe("Gmail pending label changes", () => {
           ? threadMinimal(id, thread.map(candidate => candidate.id))
           : {id, messages: thread.map(metadata)});
       }
-      throw new Error(`Unexpected request: ${url}`);
     };
     return actionHarness(async (url, init) => {
       await options.beforeRequest?.(url, init);
@@ -3999,7 +3802,6 @@ describe("Gmail pending label changes", () => {
       if (url.pathname === "/gmail/v1/users/me/labels" && !init.method) {
         return json({labels: [systemLabel("INBOX")]});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     using session = await gatekeeper.startSession(approvalQueue());
 
@@ -4133,7 +3935,7 @@ describe("Gmail pending sends", () => {
       return mailbox.filter(mail => labelIds.every(id => mail.labelIds.includes(id)) &&
         (!url.searchParams.has("q") || (options.matches?.(mail) ?? true)));
     };
-    const respond = async (url: URL, init: RequestInit): Promise<Response> => {
+    const respond = async (url: URL, init: RequestInit): Promise<Response | undefined> => {
       const [collection, id] = url.pathname.replace("/gmail/v1/users/me/", "").split("/");
       const format = url.searchParams.get("format");
       const body = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
@@ -4220,7 +4022,6 @@ describe("Gmail pending sends", () => {
           ? threadMinimal(id, thread.map(candidate => candidate.id))
           : {id, messages: await Promise.all(thread.map(metadata))});
       }
-      throw new Error(`Unexpected request: ${url}`);
     };
     return {...actionHarness(respond, options), mailbox, drafts, receive, saveDraft};
   }
@@ -6346,7 +6147,6 @@ describe("Gmail label action reconciliation", () => {
         currentName = (JSON.parse(String(init.body)) as {name: string}).name;
         return json({id: "Label_1", name: currentName, type: "user"});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const firstQueue = approvalQueue();
     const secondQueue = approvalQueue();
@@ -6398,7 +6198,6 @@ describe("Gmail label action reconciliation", () => {
           labels: created ? [{id: "Label_1", name: "Review", type: "user"}] : [],
         });
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const resource = {logicalId: "provisional-label", name: "Review", status: "active"};
     await storage.kv.put("gmail:label:provisional-label", resource);
@@ -6426,7 +6225,6 @@ describe("Gmail label action reconciliation", () => {
         currentName = "After";
         return new Response("not-json", {headers: {"Content-Type": "application/json"}});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put("gmail:label:stable-label", {
       logicalId: "stable-label",
@@ -6455,23 +6253,10 @@ describe("Gmail draft dependency reconciliation", () => {
   it("emits a logical draft only once when Gmail repeats it across provider pages", async () => {
     const logicalId = "stable-draft";
     const providerId = "provider-draft";
-    const state: GmailDraftState = {
-      logicalId,
-      providerId,
-      messageId: "provider-message",
-      threadId: "provider-thread",
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      subject: "Subject",
-      text: "Body",
+    const state = draftState({
+      logicalId, providerId, messageId: "provider-message", threadId: "provider-thread",
       rfcMessageId: "<stable-draft@example.com>",
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
+    });
     const pageTokens: Array<string | null> = [];
     const {gatekeeper, storage} = actionHarness((url, init) => {
       if (url.pathname === "/gmail/v1/users/me/drafts" && !init.method) {
@@ -6485,7 +6270,6 @@ describe("Gmail draft dependency reconciliation", () => {
       if (url.pathname === `/gmail/v1/users/me/drafts/${providerId}` && !init.method) {
         return json(draftFull(providerId, state.messageId!, state.threadId!, state));
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${logicalId}`, {
       logicalId, providerId, createdAt: 1, status: "active", version: 0,
@@ -6512,26 +6296,10 @@ describe("Gmail draft dependency reconciliation", () => {
     const providerId = "provider-draft";
     const messageId = "provider-message";
     const threadId = "provider-thread";
-    const state: GmailDraftState = {
-      logicalId,
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      date: TEST_DRAFT_DATE,
-      subject: "Subject",
-      text: "Body",
-      rfcMessageId: "<proactive-draft@gadgets.invalid>",
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
-    const raw = new GmailApi("me@example.com", async () => "token").buildOutbound({
-      ...outboundSpec(state.rfcMessageId),
-      subject: state.subject,
-      text: state.text,
-    }).raw;
+    const state = draftState({
+      logicalId, date: TEST_DRAFT_DATE, rfcMessageId: "<proactive-draft@gadgets.invalid>",
+    });
+    const raw = draftRaw(state);
     const {gatekeeper, storage, values} = actionHarness((url, init) => {
       if (url.pathname === "/gmail/v1/users/me/drafts" && !init.method) {
         return json({drafts: [{id: providerId, message: {id: messageId}}]});
@@ -6552,7 +6320,6 @@ describe("Gmail draft dependency reconciliation", () => {
               message: {id: messageId, threadId, internalDate: "1", raw},
             });
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${logicalId}`, {
       logicalId, createdAt: 1, status: "active", version: 0,
@@ -6588,22 +6355,11 @@ describe("Gmail draft dependency reconciliation", () => {
       "",
       "Source body",
     ].join("\r\n"));
-    const state: GmailDraftState = {
-      logicalId,
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      date: TEST_DRAFT_DATE,
-      subject: "Fwd: Source",
-      text: "Intro",
+    const state = draftState({
+      logicalId, date: TEST_DRAFT_DATE, subject: "Fwd: Source", text: "Intro",
       rfcMessageId: "<inline-forward@gadgets.invalid>",
-      timestamp: 1,
       source: {kind: "forward", messageId: "source-message", format: "inline"},
-      attachments: [],
-      version: 0,
-    };
+    });
     const api = new GmailApi("me@example.com", async () => "token");
     const providerRaw = (await api.buildForwardFromBytes(
       SELF, source, state.to, state.text, {}, state.rfcMessageId, state.subject, state.date)).raw;
@@ -6627,7 +6383,6 @@ describe("Gmail draft dependency reconciliation", () => {
               message: {id: providerMessageId, threadId, internalDate: "1", raw: providerRaw},
             });
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const snapshot = await storage.captureSnapshot(source);
     await storage.kv.put(`gmail:draft:${logicalId}`, {
@@ -6676,13 +6431,11 @@ describe("Gmail draft dependency reconciliation", () => {
           description: "Invitation",
         }],
       }));
-      const state: GmailDraftState = {
-        logicalId, from: "me@example.com", replyTo: [], to: ["to@example.com"], cc: [], bcc: [],
-        date: TEST_DRAFT_DATE, subject: "Fwd: Source", text: "Intro",
-        rfcMessageId: "<inline-forward@gadgets.invalid>", timestamp: 1,
+      const state = draftState({
+        logicalId, date: TEST_DRAFT_DATE, subject: "Fwd: Source", text: "Intro",
+        rfcMessageId: "<inline-forward@gadgets.invalid>",
         source: {kind: "forward", messageId: "source-message", format: "inline"},
-        attachments: [], version: 0,
-      };
+      });
       // The old builder wrote the forwarded calendar as CRLF UTF-8 before its response was lost.
       const providerRaw = (await new GmailApi("me@example.com", async () => "token").buildForwardFromBytes(
         SELF, source, state.to, state.text, {}, state.rfcMessageId, state.subject, state.date, true)).raw;
@@ -6736,20 +6489,7 @@ describe("Gmail draft dependency reconciliation", () => {
     const logicalId = "provisional-draft";
     const providerId = "provider-draft";
     const rfcMessageId = "<normalized-draft@gadgets.invalid>";
-    const state: GmailDraftState = {
-      logicalId,
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      subject: "Subject",
-      text: "Original",
-      rfcMessageId,
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
+    const state = draftState({logicalId, text: "Original", rfcMessageId});
     const after: GmailDraftState = {...state, text: "Approved update", version: 1};
     const api = new GmailApi("me@example.com", async () => "token");
     let providerMessageId = "provider-message-1";
@@ -6791,7 +6531,6 @@ describe("Gmail draft dependency reconciliation", () => {
         deletes++;
         return new Response(null, {status: 204});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     const expectedBefore = await gmailDraftStateFingerprint(state);
     const expectedAfter = await gmailDraftStateFingerprint(after);
@@ -6847,23 +6586,8 @@ describe("Gmail draft dependency reconciliation", () => {
   it("retries provider-baseline capture from a durable create receipt without another write", async () => {
     const logicalId = "provisional-draft";
     const providerId = "provider-draft";
-    const state: GmailDraftState = {
-      logicalId,
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      subject: "Subject",
-      text: "Body",
-      rfcMessageId: "<receipt-draft@gadgets.invalid>",
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
-    const raw = new GmailApi("me@example.com", async () => "token").buildOutbound({
-      ...outboundSpec(state.rfcMessageId), subject: state.subject, text: state.text + "\n",
-    }).raw;
+    const state = draftState({logicalId, rfcMessageId: "<receipt-draft@gadgets.invalid>"});
+    const raw = draftRaw(state, state.text + "\n");
     let creates = 0;
     let readable = false;
     const {gatekeeper, storage, values} = actionHarness((url, init) => {
@@ -6881,7 +6605,6 @@ describe("Gmail draft dependency reconciliation", () => {
             })
           : json({error: "temporarily unavailable"}, 400);
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${logicalId}`, {
       logicalId, createdAt: 1, status: "active", version: 0,
@@ -6903,24 +6626,11 @@ describe("Gmail draft dependency reconciliation", () => {
 
   it("retries provider-baseline capture from an update receipt without another write", async () => {
     const providerId = "provider-draft";
-    const before: GmailDraftState = {
-      logicalId: providerId,
-      providerId,
-      messageId: "provider-message-1",
-      threadId: "provider-thread",
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      date: TEST_DRAFT_DATE,
-      subject: "Subject",
-      text: "Before",
+    const before = draftState({
+      logicalId: providerId, providerId, messageId: "provider-message-1",
+      threadId: "provider-thread", date: TEST_DRAFT_DATE, text: "Before",
       rfcMessageId: "<update-receipt@gadgets.invalid>",
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
+    });
     const after: GmailDraftState = {...before, text: "After", version: 1};
     const api = new GmailApi("me@example.com", async () => "token");
     const beforeRaw = api.buildOutbound({
@@ -6965,7 +6675,6 @@ describe("Gmail draft dependency reconciliation", () => {
         providerMessageId = "provider-message-2";
         return json({id: providerId, message: {id: providerMessageId}});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${providerId}`, {
       logicalId: providerId, providerId, createdAt: 1, status: "active", version: 2,
@@ -7015,24 +6724,11 @@ describe("Gmail draft dependency reconciliation", () => {
 
   it("invalidates an update prepared while an earlier draft write completes", async () => {
     const providerId = "provider-draft";
-    const before: GmailDraftState = {
-      logicalId: providerId,
-      providerId,
-      messageId: "provider-message-1",
-      threadId: "provider-thread",
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      date: TEST_DRAFT_DATE,
-      subject: "Subject",
-      text: "Before",
+    const before = draftState({
+      logicalId: providerId, providerId, messageId: "provider-message-1",
+      threadId: "provider-thread", date: TEST_DRAFT_DATE, text: "Before",
       rfcMessageId: "<authorization-race@gadgets.invalid>",
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
+    });
     const firstUpdate: GmailDraftState = {...before, text: "First update", version: 1};
     const api = new GmailApi("me@example.com", async () => "token");
     const beforeRaw = api.buildOutbound({
@@ -7070,7 +6766,6 @@ describe("Gmail draft dependency reconciliation", () => {
         providerMessageId = "provider-message-2";
         return json({id: providerId, message: {id: providerMessageId}});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${providerId}`, {
       logicalId: providerId, providerId, createdAt: 1, status: "active", version: 1,
@@ -7103,28 +6798,12 @@ describe("Gmail draft dependency reconciliation", () => {
 
   it("completes an already-matching update without creating a write receipt", async () => {
     const providerId = "provider-draft";
-    const state: GmailDraftState = {
-      logicalId: providerId,
-      providerId,
-      messageId: "provider-message",
-      threadId: "provider-thread",
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      date: TEST_DRAFT_DATE,
-      subject: "Subject",
-      text: "Already current",
-      rfcMessageId: "<noop-update@gadgets.invalid>",
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
+    const state = draftState({
+      logicalId: providerId, providerId, messageId: "provider-message", threadId: "provider-thread",
+      date: TEST_DRAFT_DATE, text: "Already current", rfcMessageId: "<noop-update@gadgets.invalid>",
+    });
     const after = {...state, version: 1};
-    const raw = new GmailApi("me@example.com", async () => "token").buildOutbound({
-      ...outboundSpec(state.rfcMessageId), subject: state.subject, text: state.text,
-    }).raw;
+    const raw = draftRaw(state);
     let updates = 0;
     const {gatekeeper, storage, values} = actionHarness((url, init) => {
       if (url.pathname === `/gmail/v1/users/me/drafts/${providerId}` && !init.method) {
@@ -7136,7 +6815,6 @@ describe("Gmail draft dependency reconciliation", () => {
         });
       }
       if (init.method === "PUT") updates++;
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${providerId}`, {
       logicalId: providerId, providerId, createdAt: 1, status: "active", version: 1,
@@ -7159,24 +6837,11 @@ describe("Gmail draft dependency reconciliation", () => {
 
   it("marks an update draft deleted when receipt reconciliation finds a provider 404", async () => {
     const providerId = "provider-draft";
-    const before: GmailDraftState = {
-      logicalId: providerId,
-      providerId,
-      messageId: "provider-message-1",
-      threadId: "provider-thread",
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      date: TEST_DRAFT_DATE,
-      subject: "Subject",
-      text: "Before",
+    const before = draftState({
+      logicalId: providerId, providerId, messageId: "provider-message-1",
+      threadId: "provider-thread", date: TEST_DRAFT_DATE, text: "Before",
       rfcMessageId: "<discard-update@gadgets.invalid>",
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
+    });
     const after = {...before, text: "After", version: 1};
     const api = new GmailApi("me@example.com", async () => "token");
     const beforeRaw = api.buildOutbound({
@@ -7200,7 +6865,6 @@ describe("Gmail draft dependency reconciliation", () => {
         wrote = true;
         return json({id: providerId, message: {id: "provider-message-2"}});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${providerId}`, {
       logicalId: providerId, providerId, createdAt: 1, status: "active", version: 1,
@@ -7229,24 +6893,10 @@ describe("Gmail draft dependency reconciliation", () => {
 
   it("refuses to bless a different provider revision after draft creation", async () => {
     const logicalId = "provisional-draft";
-    const state: GmailDraftState = {
-      logicalId,
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      date: TEST_DRAFT_DATE,
-      subject: "Subject",
-      text: "Body",
-      rfcMessageId: "<edited-draft@gadgets.invalid>",
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
-    const raw = new GmailApi("me@example.com", async () => "token").buildOutbound({
-      ...outboundSpec(state.rfcMessageId), subject: state.subject, text: "Externally edited",
-    }).raw;
+    const state = draftState({
+      logicalId, date: TEST_DRAFT_DATE, rfcMessageId: "<edited-draft@gadgets.invalid>",
+    });
+    const raw = draftRaw(state, "Externally edited");
     let creates = 0;
     const {gatekeeper, storage, values} = actionHarness((url, init) => {
       if (url.pathname === "/gmail/v1/users/me/drafts" && init.method === "POST") {
@@ -7261,7 +6911,6 @@ describe("Gmail draft dependency reconciliation", () => {
           },
         });
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${logicalId}`, {
       logicalId, createdAt: 1, status: "active", version: 0,
@@ -7288,20 +6937,7 @@ describe("Gmail draft dependency reconciliation", () => {
 
   it("marks a created draft deleted when receipt reconciliation finds a provider 404", async () => {
     const logicalId = "provisional-draft";
-    const state: GmailDraftState = {
-      logicalId,
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      subject: "Subject",
-      text: "Body",
-      rfcMessageId: "<deleted-create@gadgets.invalid>",
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
+    const state = draftState({logicalId, rfcMessageId: "<deleted-create@gadgets.invalid>"});
     const {gatekeeper, storage, values} = actionHarness((url, init) => {
       if (url.pathname === "/gmail/v1/users/me/drafts" && init.method === "POST") {
         return json({id: "provider-draft", message: {id: "provider-message"}});
@@ -7309,7 +6945,6 @@ describe("Gmail draft dependency reconciliation", () => {
       if (url.pathname === "/gmail/v1/users/me/drafts/provider-draft" && !init.method) {
         return json({error: "missing"}, 404);
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${logicalId}`, {
       logicalId, createdAt: 1, status: "active", version: 0,
@@ -7331,25 +6966,11 @@ describe("Gmail draft dependency reconciliation", () => {
   it("rolls back provider mapping when dependent rebasing validation fails", async () => {
     const logicalId = "provisional-draft";
     const providerId = "provider-draft";
-    const state: GmailDraftState = {
-      logicalId,
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      date: TEST_DRAFT_DATE,
-      subject: "Subject",
-      text: "Body",
-      rfcMessageId: "<rollback-draft@gadgets.invalid>",
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
+    const state = draftState({
+      logicalId, date: TEST_DRAFT_DATE, rfcMessageId: "<rollback-draft@gadgets.invalid>",
+    });
     const after: GmailDraftState = {...state, text: "After", version: 1};
-    const raw = new GmailApi("me@example.com", async () => "token").buildOutbound({
-      ...outboundSpec(state.rfcMessageId), subject: state.subject, text: state.text + "\n",
-    }).raw;
+    const raw = draftRaw(state, state.text + "\n");
     const {gatekeeper, storage, values} = actionHarness((url, init) => {
       if (url.pathname === "/gmail/v1/users/me/drafts" && init.method === "POST") {
         return json({id: providerId, message: {id: "provider-message"}});
@@ -7362,7 +6983,6 @@ describe("Gmail draft dependency reconciliation", () => {
           },
         });
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${logicalId}`, {
       logicalId, createdAt: 1, status: "active", version: 1,
@@ -7400,27 +7020,14 @@ describe("Gmail draft dependency reconciliation", () => {
   it("skips descendants invalidated by a rejected intermediate draft action", async () => {
     const logicalId = "provisional-draft";
     const providerId = "provider-draft";
-    const state: GmailDraftState = {
-      logicalId,
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      date: TEST_DRAFT_DATE,
-      subject: "Subject",
-      text: "Created",
+    const state = draftState({
+      logicalId, date: TEST_DRAFT_DATE, text: "Created",
       rfcMessageId: "<rejected-middle@gadgets.invalid>",
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
+    });
     const firstUpdate = {...state, text: "First update", version: 1};
     const secondUpdate = {...state, text: "Second update", version: 2};
     const expectedSecondBase = await gmailDraftStateFingerprint(firstUpdate);
-    const raw = new GmailApi("me@example.com", async () => "token").buildOutbound({
-      ...outboundSpec(state.rfcMessageId), subject: state.subject, text: state.text,
-    }).raw;
+    const raw = draftRaw(state);
     const {gatekeeper, storage, values} = actionHarness((url, init) => {
       if (url.pathname === "/gmail/v1/users/me/drafts" && init.method === "POST") {
         return json({id: providerId, message: {id: "provider-message"}});
@@ -7433,7 +7040,6 @@ describe("Gmail draft dependency reconciliation", () => {
           },
         });
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${logicalId}`, {
       logicalId, createdAt: 1, status: "active", version: 2,
@@ -7468,21 +7074,7 @@ describe("Gmail draft dependency reconciliation", () => {
     const logicalId = "provisional-draft";
     const providerId = "provider-draft";
     const rfcMessageId = "<draft@gadgets.invalid>";
-    const state: GmailDraftState = {
-      logicalId,
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      date: TEST_DRAFT_DATE,
-      subject: "Subject",
-      text: "Original",
-      rfcMessageId,
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
+    const state = draftState({logicalId, date: TEST_DRAFT_DATE, text: "Original", rfcMessageId});
     const after: GmailDraftState = {
       ...state,
       logicalId: providerId,
@@ -7528,7 +7120,6 @@ describe("Gmail draft dependency reconciliation", () => {
         writes.push("delete");
         return new Response(null, {status: 204});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${logicalId}`, {
       logicalId, createdAt: 1, status: "active", version: 2,
@@ -7581,24 +7172,11 @@ describe("Gmail draft dependency reconciliation", () => {
 
   it("allows rejection when a retry finds an externally changed draft", async () => {
     const providerId = "provider-draft";
-    const state: GmailDraftState = {
-      logicalId: providerId,
-      providerId,
-      messageId: "provider-message-1",
-      threadId: "provider-thread",
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      date: TEST_DRAFT_DATE,
-      subject: "Subject",
-      text: "Body",
+    const state = draftState({
+      logicalId: providerId, providerId, messageId: "provider-message-1",
+      threadId: "provider-thread", date: TEST_DRAFT_DATE,
       rfcMessageId: "<ambiguous-delete@gadgets.invalid>",
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
+    });
     const api = new GmailApi("me@example.com", async () => "token");
     const originalRaw = api.buildOutbound({
       ...outboundSpec(state.rfcMessageId), subject: state.subject, text: state.text,
@@ -7624,7 +7202,6 @@ describe("Gmail draft dependency reconciliation", () => {
         deletes++;
         return json({error: "failed"}, 500);
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${providerId}`, {
       logicalId: providerId, providerId, createdAt: 1, status: "active", version: 1,
@@ -7650,24 +7227,10 @@ describe("Gmail draft dependency reconciliation", () => {
 
   it("allows rejection when a retry finds a draft that cannot be parsed", async () => {
     const providerId = "provider-draft";
-    const state: GmailDraftState = {
-      logicalId: providerId,
-      providerId,
-      messageId: "provider-message",
-      threadId: "provider-thread",
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      date: TEST_DRAFT_DATE,
-      subject: "Subject",
-      text: "Body",
-      rfcMessageId: "<ambiguous-delete-parse@gadgets.invalid>",
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
+    const state = draftState({
+      logicalId: providerId, providerId, messageId: "provider-message", threadId: "provider-thread",
+      date: TEST_DRAFT_DATE, rfcMessageId: "<ambiguous-delete-parse@gadgets.invalid>",
+    });
     const originalRaw = new GmailApi("me@example.com", async () => "token").buildOutbound({
       ...outboundSpec(state.rfcMessageId), subject: state.subject, text: state.text,
     }).raw;
@@ -7700,7 +7263,6 @@ describe("Gmail draft dependency reconciliation", () => {
         deletes++;
         return json({error: "failed"}, 500);
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${providerId}`, {
       logicalId: providerId, providerId, createdAt: 1, status: "active", version: 1,
@@ -7727,27 +7289,11 @@ describe("Gmail draft dependency reconciliation", () => {
 
   it("retries an ambiguous delete after verifying the draft is unchanged", async () => {
     const providerId = "provider-draft";
-    const state: GmailDraftState = {
-      logicalId: providerId,
-      providerId,
-      messageId: "provider-message",
-      threadId: "provider-thread",
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      date: TEST_DRAFT_DATE,
-      subject: "Subject",
-      text: "Body",
-      rfcMessageId: "<retry-delete@gadgets.invalid>",
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
-    const raw = new GmailApi("me@example.com", async () => "token").buildOutbound({
-      ...outboundSpec(state.rfcMessageId), subject: state.subject, text: state.text,
-    }).raw;
+    const state = draftState({
+      logicalId: providerId, providerId, messageId: "provider-message", threadId: "provider-thread",
+      date: TEST_DRAFT_DATE, rfcMessageId: "<retry-delete@gadgets.invalid>",
+    });
+    const raw = draftRaw(state);
     let deletes = 0;
     const {gatekeeper, storage, values} = actionHarness((url, init) => {
       if (url.pathname === `/gmail/v1/users/me/drafts/${providerId}` && !init.method) {
@@ -7767,7 +7313,6 @@ describe("Gmail draft dependency reconciliation", () => {
           ? json({error: "failed"}, 500)
           : new Response(null, {status: 204});
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${providerId}`, {
       logicalId: providerId, providerId, createdAt: 1, status: "active", version: 1,
@@ -7795,29 +7340,11 @@ describe("Gmail draft dependency reconciliation", () => {
     const providerId = "provider-draft";
     const messageId = "provider-message";
     const threadId = "provider-thread";
-    const state: GmailDraftState = {
-      logicalId: providerId,
-      providerId,
-      messageId,
-      threadId,
-      from: "me@example.com",
-      replyTo: [],
-      to: ["to@example.com"],
-      cc: [],
-      bcc: [],
-      date: TEST_DRAFT_DATE,
-      subject: "Subject",
-      text: "Body",
+    const state = draftState({
+      logicalId: providerId, providerId, messageId, threadId, date: TEST_DRAFT_DATE,
       rfcMessageId: "<draft-delete@gadgets.invalid>",
-      timestamp: 1,
-      attachments: [],
-      version: 0,
-    };
-    const raw = new GmailApi("me@example.com", async () => "token").buildOutbound({
-      ...outboundSpec(state.rfcMessageId),
-      subject: state.subject,
-      text: state.text,
-    }).raw;
+    });
+    const raw = draftRaw(state);
     let deletes = 0;
     let gone = false;
     const {gatekeeper, storage, values} = actionHarness((url, init) => {
@@ -7837,7 +7364,6 @@ describe("Gmail draft dependency reconciliation", () => {
         deletes++;
         return json({error: "failed"}, 500);
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${providerId}`, {
       logicalId: providerId, providerId, createdAt: 1, status: "active", version: 0,
@@ -7869,7 +7395,6 @@ describe("Gmail draft dependency reconciliation", () => {
       if (url.pathname === `/gmail/v1/users/me/drafts/${providerId}` && !init.method) {
         return json({error: "missing"}, 404);
       }
-      throw new Error(`Unexpected request: ${url}`);
     });
     await storage.kv.put(`gmail:draft:${providerId}`, {
       logicalId: providerId, providerId, createdAt: 1, status: "active", version: 0,
@@ -7966,7 +7491,6 @@ describe("Gmail Send mail as addresses", () => {
         sent.push((JSON.parse(String(init.body)) as {message: {raw: string}}).message.raw);
         return json({id: `sent${sent.length}`, threadId: "sent-thread"});
       }
-      throw new Error(`Unexpected request: ${url}`);
     }, {
       sendAs: options.sendAs,
       ...(options.labelName !== undefined ? {labelName: options.labelName} : {}),

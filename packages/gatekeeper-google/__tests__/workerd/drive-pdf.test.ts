@@ -6,6 +6,7 @@ import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import {faxMarks, imagePdf} from "../pdf-fixture";
+import {connectAccount} from "./connected-account";
 import type {TestHooks} from "./worker";
 
 const testEnv = env as unknown as {
@@ -51,17 +52,13 @@ function installDrive(bytes: Uint8Array) {
 async function driveBinding() {
   const name = `drive-pdf-test-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  const accountId = testEnv.UserAccount.idFromName(name);
-  await runInDurableObject(testEnv.UserAccount.get(accountId), (_instance: unknown, state: DurableObjectState) => {
-    state.storage.kv.put("refreshToken", "owner-refresh");
-    state.storage.kv.put("accessToken", {token: "owner-token", expires: new Date(Date.now() + 3_600_000)});
-  });
+  const userObjectId = await connectAccount(name, "owner-token");
   // A facet's ID only names its storage, so any namespace serves.
   const id = testEnv.GoogleDocGatekeeperImpl.idFromName(name).toString();
   const queueId = `queue-${name}`;
   return {
     session: () => hook.openDriveSession(
-      `drive-${name}`, id, {userObjectId: accountId.toString(), scope: {kind: "account"}}, queueId),
+      `drive-${name}`, id, {userObjectId, scope: {kind: "account"}}, queueId),
     observations: async (): Promise<string[]> => {
       const {observations} = await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
       return (observations as {description: string}[]).map(({description}) => description);

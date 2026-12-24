@@ -11,6 +11,7 @@ import type { Cursor, GoogleTask, GoogleTaskInfo, GoogleTaskList, GoogleTaskList
 import type { GoogleTasksSession } from "../../src/tasks-types";
 import { TasksConfiguratorUI } from "../../src/google-configurators";
 import type { UserAccount } from "../../src/google";
+import { connectAccount, json } from "./connected-account";
 import type { TestHooks as TestHooksImpl } from "./worker";
 
 async function drainCursor<T>(cursor: Cursor<T>): Promise<T[]> {
@@ -99,9 +100,6 @@ const testEnv = env as unknown as {
   TestHooks: DurableObjectNamespace<TestHooksImpl>;
 };
 
-const json = (value: unknown, status = 200) =>
-  new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
-
 async function seedAccount(
   name: string,
   token: string,
@@ -110,18 +108,10 @@ async function seedAccount(
     "https://tasks.google.com/#list/:listId",
   ],
 ): Promise<string> {
-  const id = testEnv.UserAccount.idFromName(name);
-  await runInDurableObject(testEnv.UserAccount.get(id), async (_inst, state) => {
-    state.storage.kv.put("refreshToken", `refresh-${name}`);
-    state.storage.kv.put("accessToken", {
-      token,
-      expires: new Date(Date.now() + 3_600_000),
-    });
-    state.storage.kv.put("credentialsId", `cred-${name}`);
-    state.storage.kv.put("grantedScopes", ["https://www.googleapis.com/auth/tasks"]);
-    state.storage.kv.put("grantedResources", requestedResources);
+  return await connectAccount(name, token, {
+    refreshToken: `refresh-${name}`, credentialsId: `cred-${name}`,
+    grantedScopes: ["https://www.googleapis.com/auth/tasks"], grantedResources: requestedResources,
   });
-  return id.toString();
 }
 
 type FakeTask = {

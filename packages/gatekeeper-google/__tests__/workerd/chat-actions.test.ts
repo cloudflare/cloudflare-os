@@ -10,6 +10,7 @@ import {afterEach, describe, expect, it, vi} from "vitest";
 import type {GoogleChatGatekeeperImpl, GoogleChatGatekeeperImplProps} from "../../src/chat";
 import type {ChatListMessagesOptions} from "../../src/chat-types";
 import type {ChatMessageRaw, ChatReactionRaw, ChatMembershipRaw} from "../../src/chat-api";
+import {connectAccount, json} from "./connected-account";
 import type {TestHooks} from "./worker";
 import { ChatSpaceConfiguratorUI } from "../../src/google-configurators";
 
@@ -18,9 +19,6 @@ const testEnv = env as unknown as {
   UserAccount: DurableObjectNamespace;
   TestHooks: DurableObjectNamespace<TestHooks>;
 };
-
-const json = (value: unknown, status = 200) =>
-  new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
 
 const SPACE_ID = "AAAA";
 const SPACE_NAME = `spaces/${SPACE_ID}`;
@@ -421,14 +419,8 @@ function chatHarness(
   };
   const queueId = `queue-${crypto.randomUUID()}`;
   const userObject = testEnv.UserAccount.get(testEnv.UserAccount.idFromName(name));
-  const ready = runInDurableObject(userObject,
-    (_instance: unknown, state: DurableObjectState) => {
-      state.storage.kv.put("refreshToken", "refresh-token");
-      state.storage.kv.put("accessToken",
-        {token: "access-token", expires: new Date(Date.now() + 3_600_000)});
-    })
+  const ready = connectAccount(name, "access-token")
     .then(() => hook.chatStartSession(facetName, id, props, queueId, rejection));
-  const observerId = testEnv.UserAccount.idFromName(`${name}-observer`);
   return {
     setToken: (token: string) => runInDurableObject(userObject, (_instance: unknown, state: DurableObjectState) => {
       state.storage.kv.put("accessToken", {token, expires: new Date(Date.now() + 3_600_000)});
@@ -439,11 +431,8 @@ function chatHarness(
     describe: () => ready.then(() => hook.chatDescribe(facetName, id, props)),
     addObserver: async () => {
       await ready;
-      await runInDurableObject(testEnv.UserAccount.get(observerId), (_instance: unknown, state: DurableObjectState) => {
-        state.storage.kv.put("refreshToken", "observer-refresh-token");
-        state.storage.kv.put("accessToken", {token: "observer-token", expires: new Date(Date.now() + 3_600_000)});
-      });
-      await hook.chatAddObserver(facetName, id, props, queueId, "viewer", observerId.toString());
+      const observer = await connectAccount(`${name}-observer`, "observer-token");
+      await hook.chatAddObserver(facetName, id, props, queueId, "viewer", observer);
     },
     restart: async () => {
       await ready;

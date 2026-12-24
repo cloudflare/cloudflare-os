@@ -13,6 +13,7 @@ import {
 } from "../../src/resources";
 import {docsGetResponse} from "../docs-fields";
 import {presentation, shape, slide, text} from "../slides-fixture";
+import {connectAccount, json} from "./connected-account";
 import type {TestHooks, UserAccount, WorkspaceBinding} from "./worker";
 
 const testEnv = env as unknown as {
@@ -39,9 +40,6 @@ const OPEN = "open-folder";
 const RESTRICTED = "restricted-file";
 /** A file its viewers can download. */
 const REPORT = "report-file";
-
-const json = (value: unknown, status = 200) =>
-  new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
 
 type FileNode = {
   id: string;
@@ -264,18 +262,10 @@ function workspaceHarness<K extends WorkspaceBinding["kind"]>(
   const facetName = `${kind}-${name}`;
   const queueId = `queue-${name}`;
   /** A connected Google account whose stored access token is `token`, with any `resources` granted. */
-  const account = async (token: string, resources?: string[]): Promise<string> => {
-    const accountId = testEnv.UserAccount.idFromName(`${name}-${token}`);
-    await runInDurableObject(testEnv.UserAccount.get(accountId), (_instance: unknown, state: DurableObjectState) => {
-      state.storage.kv.put("refreshToken", `${token}-refresh`);
-      state.storage.kv.put("accessToken", {token, expires: new Date(Date.now() + 3_600_000)});
-      if (resources) {
-        state.storage.kv.put("grantedResources", resources);
-        state.storage.kv.put("grantedScopes", resourceUrlPatternsToOAuthScopes(resources));
-      }
+  const account = (token: string, resources?: string[]) =>
+    connectAccount(`${name}-${token}`, token, resources && {
+      grantedResources: resources, grantedScopes: resourceUrlPatternsToOAuthScopes(resources),
     });
-    return accountId.toString();
-  };
   const unowned = scope as object;
   const binding = account(OWNER_TOKEN, ownerGrants).then(userObjectId =>
     ({kind, props: "creation" in unowned ? unowned : {userObjectId, ...unowned}}) as WorkspaceBinding);

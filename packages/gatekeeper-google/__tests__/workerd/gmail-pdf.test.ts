@@ -12,6 +12,7 @@ import {buildEncodedEmail, MAX_GMAIL_ATTACHMENT_BYTES} from "../../src/gmail-mim
 import {READ_AHEAD} from "../../src/pdf-read-ahead";
 import type {GmailAttachmentEntry, GmailDraftInput, GmailMessage, GmailPdfText} from "../../src/types";
 import {faxMarks, imagePdf, scanPage} from "../pdf-fixture";
+import {connectAccount} from "./connected-account";
 import type {TestHooks} from "./worker";
 
 const testEnv = env as unknown as {
@@ -222,12 +223,8 @@ async function pdfOf(source: Pick<GmailMessage, "attachments">, index = 0): Prom
 async function gmailBinding() {
   const name = `gmail-pdf-test-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  const accountId = testEnv.UserAccount.idFromName(name);
-  await runInDurableObject(testEnv.UserAccount.get(accountId), (_instance: unknown, state: DurableObjectState) => {
-    state.storage.kv.put("refreshToken", "owner-refresh");
-    state.storage.kv.put("accessToken", {token: "owner-token", expires: new Date(Date.now() + 3_600_000)});
-  });
-  const props: GmailGatekeeperImplProps = {userObjectId: accountId.toString()};
+  const userObjectId = await connectAccount(name, "owner-token");
+  const props: GmailGatekeeperImplProps = {userObjectId};
   const facet = {facetName: `gmail-${name}`, id: testEnv.GmailGatekeeperImpl.idFromName(name).toString(), props};
   const queueId = `queue-${name}`;
   await hook.startSession(facet.facetName, facet.id, props, queueId);

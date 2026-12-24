@@ -9,6 +9,7 @@ import {stageCredentials} from "@gadgets/gatekeeper-kit/credential-stage";
 import type {
   GoogleCalendarGatekeeperImpl, GoogleCalendarGatekeeperImplProps, UserAccount,
 } from "../../src/google";
+import {json} from "./connected-account";
 import type {TestHooks} from "./worker";
 
 const testEnv = env as unknown as {
@@ -16,9 +17,6 @@ const testEnv = env as unknown as {
   UserAccount: DurableObjectNamespace<UserAccount>;
   TestHooks: DurableObjectNamespace<TestHooks>;
 };
-
-const json = (value: unknown, status = 200) =>
-  new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
 
 const BOUND = "team@group.calendar.google.com";
 const ALICE = "alice@example.com";
