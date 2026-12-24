@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 import { createFileRoute, notFound, useLocation, useNavigate, useRouter } from '@tanstack/react-router'
-import { formatAsideRef, isApp, itemPage, spotFor, validateAsideParam } from '@/aside/asideItems'
+import { formatAsideRef, isApp, itemPage, parseAsideRef, spotFor, validateAsideParam } from '@/aside/asideItems'
 import { ChatLibraryPicker } from '@/aside/ChatLibraryPicker'
 import { carryAside, useAsideNavigation } from '@/aside/useAsideNavigation'
 import { paneFocus } from '@/aside/PaneFocus'
@@ -49,6 +49,8 @@ function WorkspaceChat() {
     (output: OutputItem) => aside.show(formatAsideRef({ kind: 'output', workpieceId: output.workpieceId }), { workspaceId, chatId }),
     [aside, workspaceId, chatId],
   )
+  // Read when asked, so that showing something does not render the chat again.
+  const besideTaken = useCallback(() => parseAsideRef(router.state.location.search.open) !== undefined, [router])
   const openConnection = useCallback(
     ({ gatekeeperId, item }: { gatekeeperId: number; item?: string }) => aside.show(formatAsideRef({ kind: 'connection', gatekeeperId, item }), { workspaceId, chatId }),
     [aside, workspaceId, chatId],
@@ -98,6 +100,7 @@ function WorkspaceChat() {
       headerEnd={<ChatLibraryPicker workspaceId={workspaceId} chatId={chatId} />}
       onOpenAttachment={openAttachment}
       onOpenOutput={openOutput}
+      besideTaken={besideTaken}
       onOpenConnection={openConnection}
       onOpenFocus={openFocus}
       outputHref={outputHref}
