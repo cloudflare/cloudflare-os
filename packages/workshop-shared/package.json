@@ -62,6 +62,10 @@
     "./ui-page": {
       "types": "./src/ui-page.ts",
       "import": "./src/ui-page.ts"
+    },
+    "./chat-activity": {
+      "types": "./src/chat-activity.ts",
+      "import": "./src/chat-activity.ts"
     }
   },
   "scripts": {

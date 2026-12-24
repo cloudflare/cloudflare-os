@@ -726,6 +726,17 @@ export function chatKeyPrefix(chatId: number, ...leading: number[]): string {
 }
 
 /**
+ * Persisted quick-model title for one settled work phase. Keyed by `(chatId, firstSequence,
+ * lastSequence)` so different UIs grouping the same chat differently do not thrash each other.
+ */
+export interface ChatActivityTitleRecord {
+  chatId: number;
+  firstSequence: number;
+  lastSequence: number;
+  title: string;
+}
+
+/**
  * A stored chat metadata row. Rows written before proposed-ness became derived (see
  * Overseer.proposedChangeWorkpieceIds) carried a cached `hasProposedChanges` flag; nothing
  * writes or reads it anymore, but old rows still hold stale values, so the stored shape admits
@@ -1941,6 +1952,22 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
         uniqueIndexes: {
           byTimestamp(msg: StoredChatMessage) { return msg.timestamp.valueOf(); }
         }
+      }),
+
+      // Persisted quick-model titles for collapsed work phases, kept outside `chats` so messages
+      // stay append-only and naming triggers no unread fan-out or model replay. Keyed by
+      // `(chatId, firstSequence, lastSequence)` so history pages read only their own sequence
+      // range, different UI groupings never thrash each other, and deleteChat() sweeps by
+      // chatKeyPrefix(chatId). Needs no storage version bump.
+      chatActivityTitles: collection<ChatActivityTitleRecord>()({
+        primaryKey: (r: ChatActivityTitleRecord) =>
+            chatKey(r.chatId, r.firstSequence, r.lastSequence),
+      }),
+
+      // Per-chat passive activity-naming call counter used on usage-limited deployments so
+      // passive viewing has its own atomic allowance instead of spending daily agent turns.
+      chatActivityNamingBudget: collection<{ chatId: number; used: number }>()({
+        primaryKey: (r: { chatId: number; used: number }) => r.chatId,
       }),
 
       // READ-ONLY LEGACY: pre-git-storage live drafts. Retained only as migration input (the

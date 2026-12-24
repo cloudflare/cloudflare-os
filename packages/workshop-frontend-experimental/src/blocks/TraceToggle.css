@@ -24,3 +24,17 @@
 :root[data-motion='off'] .trace-toggle-enter {
   animation: none;
 }
+
+.trace-title-fade {
+  animation: trace-title-fade 180ms ease-out;
+}
+
+@keyframes trace-title-fade {
+  from {
+    opacity: 0.35;
+  }
+}
+
+:root[data-motion='off'] .trace-title-fade {
+  animation: none;
+}

@@ -55,7 +55,7 @@ export type AssistantMessageProps = {
     open: boolean
     content: ReactNode
     shownAlready?: boolean
-    toggle?: { label: string; visible: boolean; disabled?: boolean; onToggle: () => void }
+    toggle?: { label: string; visible: boolean; disabled?: boolean; animated?: boolean; seenKey?: string; onSeen?: () => void; onToggle: () => void }
   }
   /** Its text was already streaming inline right before it committed: keep it in place without re-animating. */
   streamedAlready?: boolean

@@ -140,6 +140,7 @@ const DENIED_OVERSEER: Record<Exclude<keyof Overseer, keyof RpcTarget | UseSurfa
     return await ws.subscribeToChat(sink);
   },
   viewChat: ws => ws.viewChat(1),
+  nameChatActivity: ws => ws.nameChatActivity(1, []),
   listSlashCommands: ws => ws.listSlashCommands(),
   newChat: ws => ws.newChat("Hello", null, "auto"),
   sendChatMessage: ws => ws.sendChatMessage(1, "Hello", null),

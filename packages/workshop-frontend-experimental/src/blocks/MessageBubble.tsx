@@ -59,7 +59,7 @@ export type MessageBubbleProps = {
     content: ReactNode
     shownAlready?: boolean
     /** Compact expand/collapse summary header shown above the trace when thinking is not hidden. */
-    toggle?: { label: string; visible: boolean; disabled?: boolean; onToggle: () => void }
+    toggle?: { label: string; visible: boolean; disabled?: boolean; animated?: boolean; seenKey?: string; onSeen?: () => void; onToggle: () => void }
   }
   /**
    * For an inline assistant response whose prose was already streaming live right before commit:
@@ -272,6 +272,9 @@ export const MessageBubble = ({ role, children, media, view, bleed, joins, copyT
               controls={traceId}
               disabled={thought!.toggle!.disabled}
               quiet={thought!.shownAlready || streamedAlready}
+              animated={thought!.toggle!.animated}
+              seenKey={thought!.toggle!.seenKey}
+              onSeen={thought!.toggle!.onSeen}
             />
           </div>
         )}

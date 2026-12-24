@@ -169,7 +169,7 @@ describe('toChatFeed', () => {
         parts: [{ type: 'text', text: 'Done' }],
         sender: 'Mock Model',
         sentAt: messages[0].timestamp,
-        trace: [{ type: 'thinking', key: 'thinking:0', text: 'Thinking it through' }],
+        trace: [{ type: 'thinking', key: 'thinking:0', text: 'Thinking it through', label: 'Thinking it through' }],
       }])
       expect(result.work).toEqual([])
     })
@@ -279,6 +279,15 @@ describe('toChatFeed', () => {
         { sections: [{ label: 'Code', text: 'run()' }, { label: 'Output', text: '42' }] },
         { error: 'Timed out' },
       ])
+    })
+
+    it('uses the leading // comment of executeCode as its row label', () => {
+      const { work } = feed(agent({
+        toolCalls: [
+          call('executeCode', { code: '// Fetch open pull requests\nexport default async function() {}' }),
+        ],
+      }))
+      expect(work).toMatchObject([{ label: 'Fetch open pull requests' }])
     })
 
     it('keeps each step’s key as more are taken, so what was opened stays open', () => {
@@ -780,6 +789,61 @@ describe('toChatFeed', () => {
       expect(after.items).toBe(before.items)
       expect(after.pinned).toMatchObject([{ kind: 'hook', enabled: false }])
       expect(after.pinned[0]).not.toBe(before.pinned[0])
+    })
+
+    it('attaches traceSpan for multi-step traces, skips single-step traces, and hydrates traceTitle from activityTitles', () => {
+      const messages = history([
+        user('Check webhook'),
+        agent({ toolCalls: [read('a.ts'), read('b.ts')] }),
+        agent({ text: 'Checked both files.' }),
+        user('Read one more'),
+        agent({ toolCalls: [read('c.ts')] }),
+        agent({ text: 'Checked one file.' }),
+      ])
+      const unnamed = toChatFeed(messages, viewer)
+      const replies = unnamed.items.filter((item) => item.kind === 'assistant')
+      expect(replies[0].traceSpan).toEqual({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
+      expect(replies[0].traceTitle).toBeUndefined()
+      expect(replies[1].traceSpan).toBeUndefined()
+
+      const named = toChatFeed(messages, { ...viewer, activityTitles: new Map([['p:1:1', 'Checked webhook modules']]) }, unnamed)
+      const namedReplies = named.items.filter((item) => item.kind === 'assistant')
+      expect(namedReplies[0].traceTitle).toBe('Checked webhook modules')
+      expect(namedReplies[0]).not.toBe(replies[0])
+      expect(namedReplies[1]).toBe(replies[1])
+    })
+
+    it('groups thought + single tool call into one collapsible phase while keeping all interim replies visible', () => {
+      const messages = history([
+        user('Update the dashboard'),
+        agent({ toolCalls: [read('src/schema.ts')] }),
+        agent({ reasoning: '**Inspecting schema**\nChecking fields.', text: 'Checked the schema.' }),
+        agent({
+          toolCalls: [edit('src/worker.ts'), edit('src/chart.tsx')],
+        }),
+        agent({ text: 'Updated worker and chart.' }),
+        agent({
+          toolCalls: [call('executeCode', { code: '// Verify chart output\nexport default async () => 1' }, { output: 'ok' })],
+        }),
+        agent({ text: 'All set and verified.' }),
+      ])
+
+      const settled = toChatFeed(messages, {
+        ...viewer,
+        agentActive: false,
+        activityTitles: new Map([
+          ['p:1:1', 'Checked database schema'],
+          ['p:3:3', 'Updated worker and chart'],
+        ]),
+      })
+      expect(settled.items.map((item) => item.kind)).toEqual(['user', 'assistant', 'assistant', 'assistant'])
+      const replies = settled.items.filter((item) => item.kind === 'assistant')
+      expect(replies.map((r) => r.text)).toEqual(['Checked the schema.', 'Updated worker and chart.', 'All set and verified.'])
+      expect(replies[0].traceSpan).toEqual({ kind: 'phase', firstSequence: 1, lastSequence: 1 })
+      expect(replies[0].traceTitle).toBe('Checked database schema')
+      expect(replies[1].traceSpan).toEqual({ kind: 'phase', firstSequence: 3, lastSequence: 3 })
+      expect(replies[1].traceTitle).toBe('Updated worker and chart')
+      expect(replies[2].traceSpan).toBeUndefined()
     })
   })
 

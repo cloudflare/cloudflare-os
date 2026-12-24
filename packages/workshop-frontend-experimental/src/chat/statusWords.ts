@@ -1,4 +1,5 @@
 import type { AiToolCall } from '@gadgets/workshop-shared/api'
+import { extractCodeIntent } from '@gadgets/workshop-shared/chat-activity'
 
 type ToolName = AiToolCall['toolName']
 
@@ -20,9 +21,8 @@ const READING = 'Reading your project'
 const RESEARCHING = 'Searching the web'
 const CHANGING = 'Making changes'
 const CONNECTING = 'Connecting services'
-// `executeCode` runs anything, from a service call that does the work to a test of what was made, so
-// this says only what is true of all of it: that code is being run. It is the one place that names what
-// is happening, as there is nothing more to say that is not sometimes wrong.
+// Fallback when an `executeCode` call has not yet finished streaming its leading `//` intent
+// comment (or has none).
 const RUNNING = 'Running code'
 
 const TOOLS: Partial<Record<ToolName, string>> = {
@@ -45,9 +45,17 @@ const TOOLS: Partial<Record<ToolName, string>> = {
   executeCode: RUNNING,
 }
 
-/** What it says while a call is under way. `noun` is what a `createGadget` is making ("Document", said "document"). */
-export const toolStatus = (toolName: ToolName | undefined, noun?: string): string => {
+/**
+ * What it says while a call is under way. `noun` is what a `createGadget` is making ("Document",
+ * said "document"); `written` is any streamed `executeCode` source whose leading `//` intent
+ * replaces the generic "Running code" fallback.
+ */
+export const toolStatus = (toolName: ToolName | undefined, noun?: string, written?: string): string => {
   if (toolName === 'createGadget' && noun) return `Creating your ${noun.toLowerCase()}`
+  if (toolName === 'executeCode') {
+    const intent = extractCodeIntent(written, { streaming: true })
+    if (intent) return intent
+  }
   return (toolName && TOOLS[toolName]) || WORKING
 }
 

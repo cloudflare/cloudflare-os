@@ -53,3 +53,16 @@
 :root[data-motion='off'] .row-quiets {
   animation: none;
 }
+
+.work-summary-fade {
+  animation: work-summary-fade 180ms ease-out;
+}
+
+@keyframes work-summary-fade {
+  from { opacity: 0.35; }
+  to { opacity: 1; }
+}
+
+:root[data-motion='off'] .work-summary-fade {
+  animation: none;
+}

@@ -1,5 +1,6 @@
 import { memo } from 'react'
-import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID } from '@gadgets/workshop-shared/api'
+import { AGENT_SPAWNER_CONNECTION_ID, AI_MODEL_CONNECTION_ID, type ChatActivitySpan } from '@gadgets/workshop-shared/api'
+import { activityTitleKey } from '@gadgets/workshop-shared/chat-activity'
 import { ActionCard } from '@/blocks/ActionCard'
 import type { PinSource } from '@/blocks/pinDrag'
 import { AssistantMessage, type MessageFiles } from '@/blocks/AssistantMessage'
@@ -96,6 +97,8 @@ export type ChatItemHandlers = {
   blocked?: () => boolean
   onRetry: () => ActionResult
   onContinue: () => ActionResult
+  /** Notifies the session when a settled unnamed multi-step trace enters the viewport. */
+  onActivityVisible?: (span: ChatActivitySpan) => void
 }
 
 export type ChatItemViewProps = {
@@ -237,7 +240,12 @@ export const ChatItemView = memo(function ChatItemView({ item, disclosure, handl
                   content: thinkingOf({ steps: item.trace, toggledSteps: open, onToggleStep: disclosure.toggle, startOpen: stepsOpen }),
                   shownAlready: !disabled && tracedWhileShown === true,
                   toggle: {
-                    label: traceSummary(item.trace),
+                    label: item.traceTitle ?? traceSummary(item.trace),
+                    animated: Boolean(item.traceTitle),
+                    seenKey: item.traceSpan ? activityTitleKey(item.traceSpan) : undefined,
+                    onSeen: item.traceSpan && !item.traceTitle && handlers.onActivityVisible
+                      ? () => handlers.onActivityVisible?.(item.traceSpan!)
+                      : undefined,
                     visible: traceToggleVisible,
                     disabled,
                     onToggle: toggleThinking,

@@ -959,6 +959,34 @@ const autoEdits: Scenario = {
   ),
 }
 
+const multiPhaseRun = call(
+  'executeCode',
+  { code: '// Add paragraph to decisions doc\nexport default async function (env) {\n  return await env.DECISIONS.appendText("Shipped unified activity rollups.")\n}\n' },
+  { output: 'Appended paragraph.\n' },
+)
+
+const multiPhase: Scenario = {
+  id: 'multi-phase',
+  title: 'Multi-phase rollup & live intent',
+  description:
+    'Shows live mid-turn mascot status and executeCode // intent while working, collapsing multi-step phases above each visible assistant reply.',
+  history: history([user('Review the decisions doc, add a summary paragraph, and update the chart.')]),
+  script: turn(
+    streamReasoning('Checking the existing decisions doc and chart files before editing.'),
+    streamTool(reads[0]),
+    { message: agent({ reasoning: 'Checking the existing decisions doc and chart files before editing.', toolCalls: [reads[0]] }), delay: 300 },
+    say(agent({ text: 'Reviewed the worker query.' })),
+    streamTool(edit),
+    streamTool(write),
+    { message: agent({ toolCalls: [edit, write] }), delay: 300 },
+    say(agent({ text: 'Updated the chart and trend helpers.' })),
+    streamTool(multiPhaseRun),
+    { stream: { type: 'toolOutputDelta', toolCallId: multiPhaseRun.toolCallId, delta: '' }, delay: 1400 },
+    { message: agent({ toolCalls: [multiPhaseRun] }), delay: 300 },
+    say(agent({ text: 'All done — I updated the chart to 12 weeks and appended the summary paragraph to the decisions doc.' })),
+  ),
+}
+
 const JIRA_LOGO = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M21 2H11a4.5 4.5 0 0 0 4.5 4.5h2V8.5A4.5 4.5 0 0 0 22 13V3a1 1 0 0 0-1-1z' fill='%232684FF'/%3E%3Cpath d='M16 7H6a4.5 4.5 0 0 0 4.5 4.5h2v2A4.5 4.5 0 0 0 17 18V8a1 1 0 0 0-1-1z' fill='%230052CC'/%3E%3Cpath d='M11 12H1a4.5 4.5 0 0 0 4.5 4.5h2v2A4.5 4.5 0 0 0 12 23V13a1 1 0 0 0-1-1z' fill='%232684FF'/%3E%3C/svg%3E"
 const PAGERDUTY_LOGO = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='2' y='2' width='20' height='20' rx='5' fill='%2306AC38'/%3E%3Cpath d='M9 7h3.6a3.2 3.2 0 0 1 0 6.4H9V7zm0 6.4V18' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
 const GOOGLE_LOGO = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='9' fill='%234285F4'/%3E%3C/svg%3E"
@@ -1453,6 +1481,7 @@ export const SCENARIOS: Scenario[] = [
   output,
   docEdit,
   autoEdits,
+  multiPhase,
   resourceCards,
   gadgetAsks,
   worktree,
