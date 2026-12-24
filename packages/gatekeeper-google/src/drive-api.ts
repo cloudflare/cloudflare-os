@@ -1,7 +1,8 @@
 // Structured Google Drive API client shared by configurators, sessions, and observer verification.
 
+import { readTextCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import type { DriveUnit } from "./file-subresources";
-import { AccessTokenProvider, fetchWithAuthRetry } from "./auth-retry";
+import { AccessTokenProvider, discard, fetchWithAuthRetry } from "./auth-retry";
 import { obsContext } from "./observability";
 
 const logger = obsContext.createLogger({ component: "gatekeeper.google.drive", vendorId: "google" });
@@ -42,6 +43,12 @@ function requireDriveFileId(id: string): void {
   if (!isDriveFileId(id)) throw new Error("Not a Google Drive file ID.");
 }
 
+/** A file's request path. Throws for an ID that is not one. */
+function filePath(fileId: string): string {
+  requireDriveFileId(fileId);
+  return `/files/${encodeURIComponent(fileId)}`;
+}
+
 /**
  * Loose on purpose: Docs and Sheets name comments `doco.…` and Slides an 11-character token. At
  * least one letter or digit, so a `.` or `..` segment cannot climb the request path.
@@ -56,8 +63,9 @@ export function isDriveCommentId(id: string): boolean {
   return DRIVE_COMMENT_ID_PATTERN.test(id);
 }
 
-function requireDriveCommentId(id: string): void {
-  if (!isDriveCommentId(id)) throw new Error("Not a Google Drive comment ID.");
+function commentPath(fileId: string, commentId: string): string {
+  if (!isDriveCommentId(commentId)) throw new Error("Not a Google Drive comment ID.");
+  return `${filePath(fileId)}/comments/${encodeURIComponent(commentId)}`;
 }
 
 const DRIVE_PERMISSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
@@ -70,8 +78,9 @@ export function isDrivePermissionId(id: string): boolean {
   return DRIVE_PERMISSION_ID_PATTERN.test(id);
 }
 
-function requireDrivePermissionId(id: string): void {
-  if (!isDrivePermissionId(id)) throw new Error("Not a Google Drive access ID.");
+function permissionPath(fileId: string, permissionId: string): string {
+  if (!isDrivePermissionId(permissionId)) throw new Error("Not a Google Drive access ID.");
+  return `${filePath(fileId)}/permissions/${encodeURIComponent(permissionId)}`;
 }
 
 /** Exact MIME type Drive gives a native folder. A shortcut to one has its own type, not this. */
@@ -122,24 +131,18 @@ export type DriveScopeNode = {
   parents?: string[];
   driveId?: string;
   trashed?: boolean;
-  canListChildren?: boolean;
-  canDownload?: boolean;
-  canComment?: boolean;
-  canShare?: boolean;
-  canAddChildren?: boolean;
-  canMoveItemWithinDrive?: boolean;
-  canRename?: boolean;
-  canCopy?: boolean;
-  canEdit?: boolean;
-  canModifyContent?: boolean;
   /** A shortcut's target, which a folder binding's reads follow from the folder it sits in. */
   shortcutTargetId?: string;
-};
+} & Capabilities<typeof SCOPE_NODE_CAPABILITIES[number]>;
+
+const SCOPE_NODE_CAPABILITIES = [
+  "canListChildren", "canDownload", "canComment", "canShare", "canAddChildren",
+  "canMoveItemWithinDrive", "canRename", "canCopy", "canEdit", "canModifyContent",
+] as const;
 
 /** Field mask for the facts {@link DriveApi.getScopeNodes} uses to prove scope. */
 const DRIVE_SCOPE_NODE_FIELDS = "id,mimeType,parents,driveId,trashed,shortcutDetails(targetId)," +
-  "capabilities(canListChildren,canDownload,canComment,canShare,canAddChildren," +
-  "canMoveItemWithinDrive,canRename,canCopy,canEdit,canModifyContent)";
+  `capabilities(${SCOPE_NODE_CAPABILITIES.join(",")})`;
 
 /** Field mask for {@link DriveApi.findShortcut}: what proves a shortcut a folder's child. */
 const SHORTCUT_NODE_FIELDS = "id,mimeType,parents,driveId,trashed,shortcutDetails(targetId)";
@@ -413,32 +416,20 @@ function googleErrorReason(value: unknown): string | undefined {
   return typeof reason === "string" && /^\w{1,64}$/.test(reason) ? reason : undefined;
 }
 
-async function readBoundedText(
-  response: Response,
-  maxBytes: number,
-  tooLargeMessage: string,
-): Promise<string> {
-  if (!response.body) return "";
-  let reader = response.body.getReader();
-  let decoder = new TextDecoder();
-  let chunks: string[] = [];
-  let totalBytes = 0;
+/** A body of at most `maxBytes`. `what` names a longer one in its refusal. */
+async function readBoundedText(response: Response, maxBytes: number, what: string): Promise<string> {
   try {
-    for (;;) {
-      let { done, value } = await reader.read();
-      if (done) break;
-      totalBytes += value.byteLength;
-      if (totalBytes > maxBytes) {
-        await reader.cancel();
-        throw new Error(tooLargeMessage);
-      }
-      chunks.push(decoder.decode(value, { stream: true }));
-    }
-  } finally {
-    reader.releaseLock();
+    return await readTextCapped(response, maxBytes);
+  } catch (error) {
+    if (!(error instanceof ResponseTooLargeError)) throw error;
+    throw new Error(`${what} was too large`, { cause: error });
   }
-  chunks.push(decoder.decode());
-  return chunks.join("");
+}
+
+/** Drive's JSON answer, without exposing its metadata in failures. */
+async function readDriveJson(response: Response): Promise<unknown> {
+  return parseDriveJson(
+    await readBoundedText(response, MAX_JSON_RESPONSE_BYTES, "Google Drive response"), "response");
 }
 
 /**
@@ -481,7 +472,7 @@ function parseDriveJson(text: string, context: string): unknown {
 /** The reason Drive gives for the failure `response` is, reading its body. */
 export async function driveErrorReason(response: Response): Promise<string | undefined> {
   let text = await readBoundedText(
-    response, MAX_ERROR_BODY_BYTES, "Google Drive error response was too large").catch(() => "");
+    response, MAX_ERROR_BODY_BYTES, "Google Drive error response").catch(() => "");
   return googleErrorReasonFromText(text);
 }
 
@@ -541,7 +532,7 @@ async function putUploadChunk(
     }).catch(() => undefined);
     if (response?.ok) {
       // The file is made by now, so a body that fails to arrive is asked for again, not given up.
-      let made = await readBoundedText(response, MAX_JSON_RESPONSE_BYTES, "Google Drive response was too large")
+      let made = await readBoundedText(response, MAX_JSON_RESPONSE_BYTES, "Google Drive response")
         .catch(() => undefined);
       if (made !== undefined) return made;
       response = undefined;
@@ -627,29 +618,35 @@ function optionalParents(value: unknown): string[] | undefined {
   return value as string[];
 }
 
-function optionalCapabilities(value: unknown): DriveFile["capabilities"] {
-  if (value === undefined) return undefined;
-  if (!isRecord(value)) throw new Error("Invalid Google Drive file capabilities");
-  let canListChildren = optionalBoolean(value.canListChildren, "file capabilities.canListChildren");
-  let canDownload = optionalBoolean(value.canDownload, "file capabilities.canDownload");
-  let canAddChildren = optionalBoolean(value.canAddChildren, "file capabilities.canAddChildren");
-  return {
-    ...(canListChildren === undefined ? {} : { canListChildren }),
-    ...(canDownload === undefined ? {} : { canDownload }),
-    ...(canAddChildren === undefined ? {} : { canAddChildren }),
-  };
-}
+type Capabilities<Name extends string> = { [name in Name]?: boolean };
 
-function optionalCapability(value: unknown, capability: string): boolean | undefined {
-  if (value === undefined) return undefined;
+/** Those of `names` that Drive answered among a file's capabilities. */
+function parseCapabilities<Name extends string>(
+  value: unknown, names: readonly Name[],
+): Capabilities<Name> {
+  if (value === undefined) return {};
   if (!isRecord(value)) throw new Error("Invalid Google Drive file capabilities");
-  return optionalBoolean(value[capability], `file capabilities.${capability}`);
-}
-
-function parseDriveFile(value: unknown): DriveFile {
-  if (!isRecord(value) || typeof value.id !== "string" || typeof value.name !== "string") {
-    throw new Error("Invalid Google Drive file response");
+  let result: Capabilities<Name> = {};
+  for (let name of names) {
+    let has = optionalBoolean(value[name], `file capabilities.${name}`);
+    if (has !== undefined) result[name] = has;
   }
+  return result;
+}
+
+function requireId(value: unknown): Record<string, unknown> & { id: string } {
+  if (!isRecord(value) || typeof value.id !== "string") throw new Error("Invalid Google Drive file response");
+  return { ...value, id: value.id };
+}
+
+function requireIdAndName(value: unknown): Record<string, unknown> & { id: string; name: string } {
+  let file = requireId(value);
+  if (typeof file.name !== "string") throw new Error("Invalid Google Drive file response");
+  return { ...file, name: file.name };
+}
+
+function parseDriveFile(raw: unknown): DriveFile {
+  let value = requireIdAndName(raw);
   let owners: DriveFile["owners"];
   if (value.owners !== undefined) {
     if (!Array.isArray(value.owners)) throw new Error("Invalid Google Drive file owners");
@@ -663,7 +660,8 @@ function parseDriveFile(value: unknown): DriveFile {
     if (!isRecord(value.shortcutDetails)) throw new Error("Invalid Google Drive shortcut details");
     shortcutDetails = optionalFields(value.shortcutDetails, ["targetId", "targetMimeType"]);
   }
-  let capabilities = optionalCapabilities(value.capabilities);
+  let capabilities = value.capabilities === undefined ? undefined
+    : parseCapabilities(value.capabilities, ["canListChildren", "canDownload", "canAddChildren"]);
   let parents = optionalParents(value.parents);
   let trashed = optionalBoolean(value.trashed, "file trashed");
   return {
@@ -688,20 +686,8 @@ function optionalAppProperties(value: unknown): Record<string, string> | undefin
   return value as Record<string, string>;
 }
 
-function requireIdAndName(value: unknown): Record<string, unknown> & { id: string; name: string } {
-  if (!isRecord(value) || typeof value.id !== "string" || typeof value.name !== "string") {
-    throw new Error("Invalid Google Drive file response");
-  }
-  return value as Record<string, unknown> & { id: string; name: string };
-}
-
 function parseConversionSource(value: unknown): DriveConversionSource {
   let file = requireIdAndName(value);
-  let canCopy: boolean | undefined;
-  if (file.capabilities !== undefined) {
-    if (!isRecord(file.capabilities)) throw new Error("Invalid Google Drive file capabilities");
-    canCopy = optionalBoolean(file.capabilities.canCopy, "file capabilities.canCopy");
-  }
   let parents = optionalParents(file.parents);
   let trashed = optionalBoolean(file.trashed, "file trashed");
   return {
@@ -710,17 +696,12 @@ function parseConversionSource(value: unknown): DriveConversionSource {
     ...optionalFields(file, ["mimeType", "modifiedTime", "size", "driveId"]),
     ...(parents ? { parents } : {}),
     ...(trashed === undefined ? {} : { trashed }),
-    ...(canCopy === undefined ? {} : { canCopy }),
+    ...parseCapabilities(file.capabilities, ["canCopy"]),
   };
 }
 
 function parseConvertedCopy(value: unknown): DriveConvertedCopy {
   let file = requireIdAndName(value);
-  let canEdit: boolean | undefined;
-  if (file.capabilities !== undefined) {
-    if (!isRecord(file.capabilities)) throw new Error("Invalid Google Drive file capabilities");
-    canEdit = optionalBoolean(file.capabilities.canEdit, "file capabilities.canEdit");
-  }
   let parents = optionalParents(file.parents);
   let trashed = optionalBoolean(file.trashed, "file trashed");
   let appProperties = optionalAppProperties(file.appProperties);
@@ -730,7 +711,7 @@ function parseConvertedCopy(value: unknown): DriveConvertedCopy {
     ...optionalFields(file, ["mimeType", "createdTime"]),
     ...(parents ? { parents } : {}),
     ...(trashed === undefined ? {} : { trashed }),
-    ...(canEdit === undefined ? {} : { canEdit }),
+    ...parseCapabilities(file.capabilities, ["canEdit"]),
     ...(appProperties ? { appProperties } : {}),
   };
 }
@@ -808,17 +789,6 @@ function parseDriveScopeNode(body: string, fileId: string): DriveScopeNode {
 function scopeNodeFrom(value: Record<string, unknown>, fileId: string): DriveScopeNode {
   let parents = optionalParents(value.parents);
   let trashed = optionalBoolean(value.trashed, "file trashed");
-  let capabilities = optionalCapabilities(value.capabilities);
-  let canListChildren = capabilities?.canListChildren;
-  let canDownload = capabilities?.canDownload;
-  let canComment = optionalCapability(value.capabilities, "canComment");
-  let canShare = optionalCapability(value.capabilities, "canShare");
-  let canAddChildren = optionalCapability(value.capabilities, "canAddChildren");
-  let canMoveItemWithinDrive = optionalCapability(value.capabilities, "canMoveItemWithinDrive");
-  let canRename = optionalCapability(value.capabilities, "canRename");
-  let canCopy = optionalCapability(value.capabilities, "canCopy");
-  let canEdit = optionalCapability(value.capabilities, "canEdit");
-  let canModifyContent = optionalCapability(value.capabilities, "canModifyContent");
   let shortcutTargetId: string | undefined;
   if (value.shortcutDetails !== undefined) {
     if (!isRecord(value.shortcutDetails)) throw new Error("Invalid Google Drive shortcut details");
@@ -829,16 +799,7 @@ function scopeNodeFrom(value: Record<string, unknown>, fileId: string): DriveSco
     ...optionalFields(value, ["name", "mimeType", "driveId"]),
     ...(parents ? { parents } : {}),
     ...(trashed === undefined ? {} : { trashed }),
-    ...(canListChildren === undefined ? {} : { canListChildren }),
-    ...(canDownload === undefined ? {} : { canDownload }),
-    ...(canComment === undefined ? {} : { canComment }),
-    ...(canShare === undefined ? {} : { canShare }),
-    ...(canAddChildren === undefined ? {} : { canAddChildren }),
-    ...(canMoveItemWithinDrive === undefined ? {} : { canMoveItemWithinDrive }),
-    ...(canRename === undefined ? {} : { canRename }),
-    ...(canCopy === undefined ? {} : { canCopy }),
-    ...(canEdit === undefined ? {} : { canEdit }),
-    ...(canModifyContent === undefined ? {} : { canModifyContent }),
+    ...parseCapabilities(value.capabilities, SCOPE_NODE_CAPABILITIES),
     ...(shortcutTargetId === undefined ? {} : { shortcutTargetId }),
   };
 }
@@ -932,7 +893,7 @@ async function parseBatchAccessParts(
   let responseBoundary = boundaryMatch?.[1] ?? boundaryMatch?.[2];
   if (!responseBoundary) throw new Error("Invalid Google Drive batch response boundary");
   let text = await readBoundedText(
-    response, MAX_BATCH_RESPONSE_BYTES, "Google Drive batch response was too large");
+    response, MAX_BATCH_RESPONSE_BYTES, "Google Drive batch response");
   let responseParts = text.split(`--${responseBoundary}`).filter(part => /HTTP\/1\.[01] \d{3}/.test(part));
   if (responseParts.length !== count) {
     throw new Error("Google Drive batch response did not contain one result per file");
@@ -951,12 +912,8 @@ async function parseBatchAccessParts(
     if (!parsed) throw new Error("Google Drive batch response part was missing a status line");
     placed[index] = parsed;
   }
-  return placed.map(part => {
-    if (part === undefined) {
-      throw new Error("Google Drive batch response did not contain one result per file");
-    }
-    return part;
-  });
+  // `count` parts under `count` distinct indexes leave none out.
+  return placed as BatchAccessPart[];
 }
 
 function batchPartAllowed(part: BatchAccessPart): boolean {
@@ -1395,24 +1352,16 @@ export class DriveApi {
     params.set("corpora", corpus.kind);
     if (corpus.kind === "drive") params.set("driveId", corpus.driveId);
     let body = await this.#getUnknown("/files", params, signal);
-    if (!isRecord(body)) throw new Error("Invalid Google Drive file-list response");
     // A cross-corpus search Drive could not finish is indistinguishable from a complete one.
-    if (optionalBoolean(body.incompleteSearch, "incompleteSearch")) {
+    if (isRecord(body) && optionalBoolean(body.incompleteSearch, "incompleteSearch")) {
       throw new Error("Google Drive could not complete this search. Try again.");
     }
-    let files: DriveFile[] = [];
-    if (body.files !== undefined) {
-      if (!Array.isArray(body.files)) throw new Error("Invalid Google Drive file-list response");
-      files = body.files.map(parseDriveFile);
-    }
-    let nextPageToken = optionalString(body.nextPageToken, "nextPageToken");
-    return { files, ...(nextPageToken ? { nextPageToken } : {}) };
+    return parseListPage(body, "files", parseDriveFile);
   }
 
   /** Current metadata for one file. */
   async getFile(fileId: string): Promise<DriveFile> {
-    let params = new URLSearchParams({ fields: DRIVE_FILE_ITEM_FIELDS, supportsAllDrives: "true" });
-    return parseDriveFile(await this.#getUnknown(`/files/${encodeURIComponent(fileId)}`, params));
+    return parseDriveFile(await this.#getFields(fileId, DRIVE_FILE_ITEM_FIELDS));
   }
 
   /**
@@ -1452,12 +1401,7 @@ export class DriveApi {
   async moveFile(fileId: string, parentId: string, removeParentIds: readonly string[]): Promise<void> {
     let params = new URLSearchParams({ addParents: parentId, fields: "id", supportsAllDrives: "true" });
     if (removeParentIds.length > 0) params.set("removeParents", removeParentIds.join(","));
-    let response = await fetchWithAuthRetry(
-      `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?${params}`,
-      { method: "PATCH", headers: { "Content-Type": "application/json" }, body: "{}" },
-      this.getAccessToken);
-    if (!response.ok) throw await driveError(response);
-    await response.body?.cancel();
+    await this.#writeJson("PATCH", filePath(fileId), params, {}, { statusOnly: true });
   }
 
   /** One page of the shared drives this account is a member of. */
@@ -1468,20 +1412,14 @@ export class DriveApi {
       fields: "nextPageToken,drives(id,name,capabilities(canAddChildren))",
     });
     if (options.pageToken) params.set("pageToken", options.pageToken);
-    let body = await this.#getUnknown("/drives", params);
-    let rawDrives = isRecord(body) ? body.drives ?? [] : undefined;
-    if (!isRecord(body) || !Array.isArray(rawDrives)) {
-      throw new Error("Invalid Google Drive shared-drive list response");
-    }
-    let drives = rawDrives.map((drive: unknown): DriveSharedDrive => {
+    return parseListPage(await this.#getUnknown("/drives", params), "drives", (drive): DriveSharedDrive => {
       if (!isRecord(drive) || typeof drive.id !== "string" || typeof drive.name !== "string") {
         throw new Error("Invalid Google Drive shared drive");
       }
-      let { canAddChildren } = optionalCapabilities(drive.capabilities) ?? {};
-      return { id: drive.id, name: drive.name, ...(canAddChildren === undefined ? {} : { canAddChildren }) };
+      return {
+        id: drive.id, name: drive.name, ...parseCapabilities(drive.capabilities, ["canAddChildren"]),
+      };
     });
-    let nextPageToken = optionalString(body.nextPageToken, "nextPageToken");
-    return { drives, ...(nextPageToken ? { nextPageToken } : {}) };
   }
 
   /**
@@ -1538,11 +1476,10 @@ export class DriveApi {
    * read for its reason.
    */
   async openExport(fileId: string, mimeType: string): Promise<ReadableStream<Uint8Array>> {
-    requireDriveFileId(fileId);
     let params = new URLSearchParams({ mimeType });
     let response = await beginTimed(async signal => {
       let answer = await fetchWithAuthRetry(
-        `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/export?${params}`, { signal },
+        `${DRIVE_API_BASE}${filePath(fileId)}/export?${params}`, { signal },
         this.getAccessToken);
       if (!answer.ok) throw await driveError(answer);
       return answer;
@@ -1555,10 +1492,9 @@ export class DriveApi {
    * `timeoutMs`, the whole answer is timed, its body included.
    */
   async #fetchMedia(fileId: string, init: RequestInit = {}, timeoutMs?: number): Promise<Response> {
-    requireDriveFileId(fileId);
     let params = new URLSearchParams({ alt: "media", supportsAllDrives: "true" });
     let response = await fetchWithAuthRetry(
-      `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?${params}`, init,
+      `${DRIVE_API_BASE}${filePath(fileId)}?${params}`, init,
       this.getAccessToken, timeoutMs === undefined ? {} : { timeoutMs });
     if (!response.ok) throw await driveError(response);
     return response;
@@ -1566,26 +1502,17 @@ export class DriveApi {
 
   /** Whether the connected account may edit a file's content, as Drive reports it. */
   async canEdit(fileId: string): Promise<boolean> {
-    let params = new URLSearchParams({ fields: "capabilities(canEdit)", supportsAllDrives: "true" });
-    let body = await this.#getUnknown(`/files/${encodeURIComponent(fileId)}`, params);
-    let capabilities = isRecord(body) ? body.capabilities : undefined;
-    if (capabilities !== undefined && !isRecord(capabilities)) {
-      throw new Error("Invalid Google Drive file capabilities");
-    }
-    return optionalBoolean(capabilities?.canEdit, "file capabilities") === true;
+    return this.#hasCapability(fileId, "canEdit");
   }
 
   /** What converting `fileId` needs to know about it, given up on when `signal` aborts. */
   async getConversionSource(fileId: string, signal?: AbortSignal): Promise<DriveConversionSource> {
-    let params = new URLSearchParams({ fields: CONVERSION_SOURCE_FIELDS, supportsAllDrives: "true" });
-    return parseConversionSource(
-      await this.#getUnknown(`/files/${encodeURIComponent(fileId)}`, params, signal));
+    return parseConversionSource(await this.#getFields(fileId, CONVERSION_SOURCE_FIELDS, signal));
   }
 
   /** A copy {@link copyAsNative} may have made, with the app properties that say what from. */
   async getConvertedCopy(fileId: string): Promise<DriveConvertedCopy> {
-    let params = new URLSearchParams({ fields: CONVERTED_COPY_FIELDS, supportsAllDrives: "true" });
-    return parseConvertedCopy(await this.#getUnknown(`/files/${encodeURIComponent(fileId)}`, params));
+    return parseConvertedCopy(await this.#getFields(fileId, CONVERTED_COPY_FIELDS));
   }
 
   /**
@@ -1605,11 +1532,8 @@ export class DriveApi {
       supportsAllDrives: "true",
       includeItemsFromAllDrives: "true",
     });
-    let body = await this.#getUnknown("/files", params);
-    if (!isRecord(body)) throw new Error("Invalid Google Drive file-list response");
-    if (body.files === undefined) return [];
-    if (!Array.isArray(body.files)) throw new Error("Invalid Google Drive file-list response");
-    return body.files.map(parseConvertedCopy).filter(copy =>
+    let { files } = parseListPage(await this.#getUnknown("/files", params), "files", parseConvertedCopy);
+    return files.filter(copy =>
       copy.appProperties?.[CONVERTED_FROM_PROPERTY] === sourceId &&
       copy.mimeType === nativeMimeType && copy.trashed !== true && copy.canEdit === true);
   }
@@ -1635,34 +1559,20 @@ export class DriveApi {
       });
       if (corpus.kind === "drive") params.set("driveId", corpus.driveId);
       if (pageToken) params.set("pageToken", pageToken);
-      let body = await this.#getUnknown("/files", params);
-      if (!isRecord(body)) throw new Error("Invalid Google Drive file-list response");
-      if (body.files !== undefined && !Array.isArray(body.files)) {
-        throw new Error("Invalid Google Drive file-list response");
-      }
-      for (let value of (body.files ?? []) as unknown[]) {
-        if (!isRecord(value) || typeof value.id !== "string") {
-          throw new Error("Invalid Google Drive file-list response");
-        }
-        let node = scopeNodeFrom(value, value.id);
-        if (node.shortcutTargetId === targetId) return node;
-      }
-      pageToken = optionalString(body.nextPageToken, "nextPageToken");
+      let page = parseListPage(await this.#getUnknown("/files", params), "files", value => {
+        let file = requireId(value);
+        return scopeNodeFrom(file, file.id);
+      });
+      let found = page.files.find(node => node.shortcutTargetId === targetId);
+      if (found) return found;
+      pageToken = page.nextPageToken;
     } while (pageToken);
     return undefined;
   }
 
   /** Whether the connected account may add files to folder `folderId`, as Drive reports it. */
   async canAddChildren(folderId: string): Promise<boolean> {
-    let params = new URLSearchParams({
-      fields: "capabilities(canAddChildren)", supportsAllDrives: "true",
-    });
-    let body = await this.#getUnknown(`/files/${encodeURIComponent(folderId)}`, params);
-    let capabilities = isRecord(body) ? body.capabilities : undefined;
-    if (capabilities !== undefined && !isRecord(capabilities)) {
-      throw new Error("Invalid Google Drive file capabilities");
-    }
-    return optionalBoolean(capabilities?.canAddChildren, "file capabilities") === true;
+    return this.#hasCapability(folderId, "canAddChildren");
   }
 
   /**
@@ -1715,9 +1625,9 @@ export class DriveApi {
     let session: string | undefined;
     let proofFailed = false;
     try {
-      if (asked !== undefined) requireDriveFileId(asked);
+      if (create?.id !== undefined) requireDriveFileId(create.id);
       for (let parent of create?.parents ?? []) requireDriveFileId(parent);
-      let path = replace === undefined ? "/files" : `/files/${encodeURIComponent(replace)}`;
+      let path = replace === undefined ? "/files" : filePath(replace);
       // Opening a session makes no file, so it is safe to send again.
       let opened = await fetchWithAuthRetry(`${DRIVE_UPLOAD_BASE}${path}?${params}`, {
         method: replace === undefined ? "POST" : "PATCH",
@@ -1783,23 +1693,9 @@ export class DriveApi {
     appProperties: Record<string, string>;
   }): Promise<DriveConvertedCopy> {
     let params = new URLSearchParams({ supportsAllDrives: "true", fields: CONVERTED_COPY_FIELDS });
-    let response = await fetchWithAuthRetry(
-      `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/copy?${params}`,
-      {
-        method: "POST",
-        headers: { Accept: "application/json", "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: copy.name,
-          mimeType: copy.mimeType,
-          parents: copy.parents,
-          appProperties: copy.appProperties,
-        }),
-      },
-      this.getAccessToken);
-    if (!response.ok) throw await driveError(response);
-    let text = await readBoundedText(
-      response, MAX_JSON_RESPONSE_BYTES, "Google Drive response was too large");
-    let made = parseConvertedCopy(parseDriveJson(text, "response"));
+    let { name, mimeType, parents, appProperties } = copy;
+    let made = parseConvertedCopy(await this.#writeJson(
+      "POST", `${filePath(fileId)}/copy`, params, { name, mimeType, parents, appProperties }, {}));
     if (made.mimeType !== copy.mimeType) {
       throw new Error("Google Drive made a copy of a different type than was asked for");
     }
@@ -1872,34 +1768,21 @@ export class DriveApi {
     mimeType?: string;
     appProperties?: Record<string, string | null>;
   }): Promise<DriveMadeFile | undefined> {
-    requireDriveFileId(fileId);
     requireDriveFileId(copy.parents[0]);
     if (copy.id !== undefined) requireDriveFileId(copy.id);
     let params = new URLSearchParams({
       supportsAllDrives: "true", ignoreDefaultVisibility: "true", fields: MADE_FILE_FIELDS,
     });
-    let response = await fetchWithAuthRetry(
-      `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/copy?${params}`,
-      {
-        method: "POST",
-        headers: { Accept: "application/json", "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...(copy.id === undefined ? {} : { id: copy.id }),
-          name: copy.name,
-          parents: copy.parents,
-          ...(copy.mimeType === undefined ? {} : { mimeType: copy.mimeType }),
-          ...(copy.appProperties === undefined ? {} : { appProperties: copy.appProperties }),
-        }),
-      },
-      this.getAccessToken, { retries: 1, timeoutMs: WRITE_TIMEOUT_MS });
-    if (copy.id !== undefined && response.status === 409) {
-      await response.body?.cancel();
-      return undefined;
+    let { id, name, parents, mimeType, appProperties } = copy;
+    let made: unknown;
+    try {
+      // What is undefined here is left out of the JSON.
+      made = await this.#writeJson(
+        "POST", `${filePath(fileId)}/copy`, params, { id, name, parents, mimeType, appProperties });
+    } catch (error) {
+      if (id !== undefined && error instanceof DriveApiRequestError && error.status === 409) return undefined;
+      throw error;
     }
-    if (!response.ok) throw await driveError(response);
-    let text = await readBoundedText(
-      response, MAX_JSON_RESPONSE_BYTES, "Google Drive response was too large");
-    let made = parseDriveJson(text, "response");
     if (!isRecord(made) || typeof made.id !== "string" ||
         (copy.id !== undefined && made.id !== copy.id)) {
       throw new Error("Google Drive answered a copy with another file than the one asked for");
@@ -1957,19 +1840,10 @@ export class DriveApi {
       });
       if (corpus.kind === "drive") params.set("driveId", corpus.driveId);
       if (pageToken) params.set("pageToken", pageToken);
-      let body = await this.#getUnknown("/files", params, signal);
-      if (!isRecord(body)) throw new Error("Invalid Google Drive file-list response");
-      if (body.files !== undefined && !Array.isArray(body.files)) {
-        throw new Error("Invalid Google Drive file-list response");
-      }
-      for (let file of (body.files ?? []) as unknown[]) {
-        if (!isRecord(file) || typeof file.id !== "string") {
-          throw new Error("Invalid Google Drive file-list response");
-        }
-        if (optionalAppProperties(file.appProperties)?.[property] !== token) continue;
-        return madeFile(file.id, file.mimeType);
-      }
-      pageToken = optionalString(body.nextPageToken, "nextPageToken");
+      let page = parseListPage(await this.#getUnknown("/files", params, signal), "files", requireId);
+      let found = page.files.find(file => optionalAppProperties(file.appProperties)?.[property] === token);
+      if (found) return madeFile(found.id, found.mimeType);
+      pageToken = page.nextPageToken;
     } while (pageToken);
     return undefined;
   }
@@ -2018,17 +1892,12 @@ export class DriveApi {
    */
   async getContentVersion(fileId: string, signal?: AbortSignal): Promise<DriveContentVersion> {
     requireDriveFileId(fileId);
-    let params = new URLSearchParams({ fields: CONTENT_VERSION_FIELDS, supportsAllDrives: "true" });
-    let body = await this.#getUnknown(`/files/${encodeURIComponent(fileId)}`, params, signal);
-    if (!isRecord(body) || typeof body.id !== "string") throw new Error("Invalid Google Drive file response");
-    let version: DriveContentVersion = { id: body.id };
-    for (let field of ["headRevisionId", "sha256Checksum", "size", "modifiedTime"] as const) {
-      let value = optionalString(body[field], `file ${field}`);
-      if (value !== undefined) version[field] = value;
-    }
-    let canModifyContent = optionalCapability(body.capabilities, "canModifyContent");
-    if (canModifyContent !== undefined) version.canModifyContent = canModifyContent;
-    return version;
+    let file = requireId(await this.#getFields(fileId, CONTENT_VERSION_FIELDS, signal));
+    return {
+      id: file.id,
+      ...optionalFields(file, ["headRevisionId", "sha256Checksum", "size", "modifiedTime"]),
+      ...parseCapabilities(file.capabilities, ["canModifyContent"]),
+    };
   }
 
   /**
@@ -2039,19 +1908,10 @@ export class DriveApi {
    * request has the write deadline: an approval holds the binding's decisions while it waits.
    */
   async keepRevision(fileId: string, revisionId: string): Promise<void> {
-    requireDriveFileId(fileId);
     requireDriveFileId(revisionId);
     let params = new URLSearchParams({ fields: "id" });
-    let response = await fetchWithAuthRetry(
-      `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/revisions/${encodeURIComponent(revisionId)}?${params}`,
-      {
-        method: "PATCH",
-        headers: { Accept: "application/json", "Content-Type": "application/json" },
-        body: JSON.stringify({ keepForever: true }),
-      },
-      this.getAccessToken, { retries: 1, timeoutMs: WRITE_TIMEOUT_MS });
-    if (!response.ok) throw await driveError(response);
-    await response.body?.cancel();
+    await this.#writeJson("PATCH", `${filePath(fileId)}/revisions/${encodeURIComponent(revisionId)}`,
+      params, { keepForever: true }, { timeoutMs: WRITE_TIMEOUT_MS, statusOnly: true });
   }
 
   /** Whether the connected account may comment on a file, as Drive reports it. */
@@ -2065,14 +1925,13 @@ export class DriveApi {
   }
 
   /** One named capability of one file. Absent reads as no. */
-  async #hasCapability(fileId: string, capability: "canComment" | "canShare"): Promise<boolean> {
+  async #hasCapability(
+    fileId: string, capability: typeof SCOPE_NODE_CAPABILITIES[number],
+  ): Promise<boolean> {
     requireDriveFileId(fileId);
-    let params = new URLSearchParams({
-      fields: `capabilities(${capability})`, supportsAllDrives: "true",
-    });
-    let body = await this.#getUnknown(`/files/${encodeURIComponent(fileId)}`, params);
+    let body = await this.#getFields(fileId, `capabilities(${capability})`);
     if (!isRecord(body)) throw new Error("Invalid Google Drive file response");
-    return optionalCapability(body.capabilities, capability) === true;
+    return parseCapabilities(body.capabilities, [capability])[capability] === true;
   }
 
   /**
@@ -2104,14 +1963,13 @@ export class DriveApi {
    */
   async listPermissions(fileId: string, options: { pageToken?: string } = {})
       : Promise<DrivePermissionList> {
-    requireDriveFileId(fileId);
     let params = new URLSearchParams({
       pageSize: "100", fields: `nextPageToken,permissions(${PERMISSION_FIELDS})`,
       supportsAllDrives: "true",
     });
     if (options.pageToken) params.set("pageToken", options.pageToken);
     let page = parseListPage(
-      await this.#getUnknown(`/files/${encodeURIComponent(fileId)}/permissions`, params),
+      await this.#getUnknown(`${filePath(fileId)}/permissions`, params),
       "permissions", value => value);
     let hasMetadataView = page.permissions.some(value =>
       isRecord(value) && value.view === "metadata" && value.deleted !== true);
@@ -2134,7 +1992,6 @@ export class DriveApi {
   async createPermission(
     fileId: string, grant: DrivePermissionGrant, options: { notify: boolean; message?: string },
   ): Promise<DrivePermissionRecord> {
-    requireDriveFileId(fileId);
     requireGivableRole(grant.role);
     let body: Record<string, unknown> = { type: grant.type, role: grant.role };
     if (grant.type === "user" || grant.type === "group") {
@@ -2154,7 +2011,7 @@ export class DriveApi {
     });
     if (options.message !== undefined) params.set("emailMessage", options.message);
     return parseWrittenPermission(await this.#writeJson(
-      "POST", `/files/${encodeURIComponent(fileId)}/permissions`, params, body));
+      "POST", `${filePath(fileId)}/permissions`, params, body));
   }
 
   /**
@@ -2164,13 +2021,11 @@ export class DriveApi {
   async updatePermission(
     fileId: string, permissionId: string, role: DriveGivableRole,
   ): Promise<DrivePermissionRecord> {
-    requireDriveFileId(fileId);
-    requireDrivePermissionId(permissionId);
     requireGivableRole(role);
     let params = new URLSearchParams({ fields: PERMISSION_FIELDS, supportsAllDrives: "true" });
     return parseWrittenPermission(await this.#writeJson(
       "PATCH",
-      `/files/${encodeURIComponent(fileId)}/permissions/${encodeURIComponent(permissionId)}`,
+      permissionPath(fileId, permissionId),
       params, { role }));
   }
 
@@ -2180,11 +2035,9 @@ export class DriveApi {
    * prove the access is gone. Never replayed on a 429, a 5xx or a timeout.
    */
   async deletePermission(fileId: string, permissionId: string): Promise<void> {
-    requireDriveFileId(fileId);
-    requireDrivePermissionId(permissionId);
     await this.#writeJson(
       "DELETE",
-      `/files/${encodeURIComponent(fileId)}/permissions/${encodeURIComponent(permissionId)}`,
+      permissionPath(fileId, permissionId),
       new URLSearchParams({ supportsAllDrives: "true" }));
   }
 
@@ -2197,14 +2050,13 @@ export class DriveApi {
   async swapParent(
     fileId: string, move: { addParent: string; removeParent: string },
   ): Promise<{ id: string; parents: string[] }> {
-    requireDriveFileId(fileId);
     requireDriveFileId(move.addParent);
     requireDriveFileId(move.removeParent);
     let params = new URLSearchParams({
       addParents: move.addParent, removeParents: move.removeParent, fields: "id,parents",
       supportsAllDrives: "true",
     });
-    let body = await this.#writeJson("PATCH", `/files/${encodeURIComponent(fileId)}`, params, {});
+    let body = await this.#writeJson("PATCH", filePath(fileId), params, {});
     if (!isRecord(body) || body.id !== fileId) {
       throw new Error("Google Drive answered a move for a different file");
     }
@@ -2221,10 +2073,9 @@ export class DriveApi {
    * Never replayed on a 429, a 5xx or a timeout (see {@link driveWriteFailure}).
    */
   async renameFile(fileId: string, name: string): Promise<{ id: string; name: string }> {
-    requireDriveFileId(fileId);
     let params = new URLSearchParams({ fields: "id,name", supportsAllDrives: "true" });
     let body = await this.#writeJson(
-      "PATCH", `/files/${encodeURIComponent(fileId)}`, params, { name });
+      "PATCH", filePath(fileId), params, { name });
     if (!isRecord(body) || body.id !== fileId) {
       throw new Error("Google Drive answered a rename for a different file");
     }
@@ -2241,24 +2092,21 @@ export class DriveApi {
   async listComments(
     fileId: string, options: { pageToken?: string; startModifiedTime?: string } = {},
   ): Promise<DriveCommentList> {
-    requireDriveFileId(fileId);
     let params = new URLSearchParams({
       pageSize: "100", fields: `nextPageToken,comments(${COMMENT_FIELDS})`,
     });
     if (options.pageToken) params.set("pageToken", options.pageToken);
     if (options.startModifiedTime) params.set("startModifiedTime", options.startModifiedTime);
     return parseListPage(
-      await this.#getUnknown(`/files/${encodeURIComponent(fileId)}/comments`, params),
+      await this.#getUnknown(`${filePath(fileId)}/comments`, params),
       "comments", parseComment);
   }
 
   /** One comment and its replies. */
   async getComment(fileId: string, commentId: string): Promise<DriveCommentRecord> {
-    requireDriveFileId(fileId);
-    requireDriveCommentId(commentId);
     let params = new URLSearchParams({ fields: COMMENT_FIELDS });
     let comment = parseComment(await this.#getUnknown(
-      `/files/${encodeURIComponent(fileId)}/comments/${encodeURIComponent(commentId)}`, params));
+      commentPath(fileId, commentId), params));
     if (comment.id !== commentId) throw new Error("Google Drive returned a different comment");
     return comment;
   }
@@ -2266,15 +2114,13 @@ export class DriveApi {
   /** One page of a comment's replies, deleted ones left out. */
   async listReplies(fileId: string, commentId: string, options: { pageToken?: string } = {})
       : Promise<DriveReplyList> {
-    requireDriveFileId(fileId);
-    requireDriveCommentId(commentId);
     let params = new URLSearchParams({
       pageSize: "100", fields: `nextPageToken,replies(${REPLY_FIELDS})`,
     });
     if (options.pageToken) params.set("pageToken", options.pageToken);
     return parseListPage(
       await this.#getUnknown(
-        `/files/${encodeURIComponent(fileId)}/comments/${encodeURIComponent(commentId)}/replies`,
+        `${commentPath(fileId, commentId)}/replies`,
         params),
       "replies", parseReply);
   }
@@ -2287,10 +2133,9 @@ export class DriveApi {
    * prove nothing was posted (see {@link driveWriteFailure}).
    */
   async createComment(fileId: string, content: string): Promise<DriveCommentRecord> {
-    requireDriveFileId(fileId);
     checkCommentContent(content);
     return parseComment(await this.#writeJson(
-      "POST", `/files/${encodeURIComponent(fileId)}/comments`,
+      "POST", `${filePath(fileId)}/comments`,
       new URLSearchParams({ fields: COMMENT_FIELDS }), { content }));
   }
 
@@ -2304,15 +2149,13 @@ export class DriveApi {
   async createReply(
     fileId: string, commentId: string, reply: { content?: string; action?: "resolve" },
   ): Promise<DriveReplyRecord> {
-    requireDriveFileId(fileId);
-    requireDriveCommentId(commentId);
     // Only a resolve may go without content.
     if (reply.content !== undefined || reply.action !== "resolve") {
       checkCommentContent(reply.content ?? "", "reply");
     }
     return parseReply(await this.#writeJson(
       "POST",
-      `/files/${encodeURIComponent(fileId)}/comments/${encodeURIComponent(commentId)}/replies`,
+      `${commentPath(fileId, commentId)}/replies`,
       new URLSearchParams({ fields: REPLY_FIELDS }),
       {
         ...(reply.content === undefined ? {} : { content: reply.content }),
@@ -2443,15 +2286,17 @@ export class DriveApi {
   }
 
   /**
-   * One write request, with its own timeout on each attempt, whose answer is read through the
-   * mask in `params`; a 204 answers `undefined`. It is never replayed on a 429, a 5xx or a
-   * timeout. The auth retry sends it again after a 401 or a 403 only when the token provider
-   * hands back another token than the one Google refused, so which writes can go out twice is
-   * decided by the provider this client was built over.
+   * One write request, with its own timeout on each attempt unless `options` says otherwise, whose
+   * answer is read through the mask in `params`; a 204 answers `undefined`. With `statusOnly`, a
+   * success is one whatever becomes of its body, which is not read. It is never replayed on a 429,
+   * a 5xx or a timeout. The auth retry sends it again after a 401 or a 403 only when the token
+   * provider hands back another token than the one Google refused, so which writes can go out twice
+   * is decided by the provider this client was built over.
    */
   async #writeJson(
     method: "POST" | "PATCH" | "DELETE", path: string, params: URLSearchParams,
     body?: Record<string, unknown>,
+    options: { timeoutMs?: number; statusOnly?: boolean } = { timeoutMs: WRITE_TIMEOUT_MS },
   ): Promise<unknown> {
     let response = await fetchWithAuthRetry(
       `${DRIVE_API_BASE}${path}?${params}`,
@@ -2463,12 +2308,19 @@ export class DriveApi {
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       },
-      this.getAccessToken, { timeoutMs: WRITE_TIMEOUT_MS });
+      this.getAccessToken, options);
     if (!response.ok) throw await driveError(response);
-    if (response.status === 204) return undefined;
-    let text = await readBoundedText(
-      response, MAX_JSON_RESPONSE_BYTES, "Google Drive response was too large");
-    return parseDriveJson(text, "response");
+    if (options.statusOnly || response.status === 204) {
+      discard(response);
+      return undefined;
+    }
+    return readDriveJson(response);
+  }
+
+  /** The fields of one file's metadata `fields` names. */
+  #getFields(fileId: string, fields: string, signal?: AbortSignal): Promise<unknown> {
+    return this.#getUnknown(`/files/${encodeURIComponent(fileId)}`,
+      new URLSearchParams({ fields, supportsAllDrives: "true" }), signal);
   }
 
   async #getUnknown(path: string, params: URLSearchParams, signal?: AbortSignal): Promise<unknown> {
@@ -2477,8 +2329,6 @@ export class DriveApi {
       { headers: { Accept: "application/json" }, ...(signal ? { signal } : {}) },
       this.getAccessToken);
     if (!response.ok) throw await driveError(response);
-    let text = await readBoundedText(
-      response, MAX_JSON_RESPONSE_BYTES, "Google Drive response was too large");
-    return parseDriveJson(text, "response");
+    return readDriveJson(response);
   }
 }

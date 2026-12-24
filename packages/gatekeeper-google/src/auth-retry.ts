@@ -292,7 +292,7 @@ async function releasingOnFailure(response: Response, token: Promise<string>): P
  * Lets go of an answer that is not returned, without waiting on it: cancelling a body can stall,
  * or fail with the body's own error, and neither may hold up or replace what the call does next.
  */
-function discard(response: Response): void {
+export function discard(response: Response): void {
   void response.body?.cancel().catch(() => undefined);
 }
 

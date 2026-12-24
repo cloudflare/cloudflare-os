@@ -3158,6 +3158,21 @@ describe("findNamed, getContentVersion and keepRevision", () => {
     expect(JSON.parse(calls[0].body ?? "")).toEqual({ keepForever: true });
   });
 
+  it.each([
+    ["a pin", (drive: DriveApi) => drive.keepRevision("F", "r2")],
+    ["a created file's move", (drive: DriveApi) => drive.moveFile("F", "P", [])],
+  ])("takes %s as done on Drive's status, whatever becomes of the answer's body", async (_name, write) => {
+    let broken = new ReadableStream({
+      pull: controller => controller.error(new TypeError("network lost")),
+    }, { highWaterMark: 0 });
+    let failed = new ReadableStream({ start: controller => controller.error(new TypeError("network lost")) });
+    for (let body of [broken, failed, "{\"id\":", ""]) {
+      let calls = stubFetch([new Response(body)]);
+      await expect(write(api())).resolves.toBeUndefined();
+      expect(calls).toHaveLength(1);
+    }
+  });
+
   it("sends a pin only once, leaving a failure Drive could retry to the approval that sent it", async () => {
     let calls = stubFetch([
       new Response(JSON.stringify({ error: { code: 503, errors: [{ reason: "backendError" }] } }),
