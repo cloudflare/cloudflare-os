@@ -8,7 +8,8 @@ import {
   overlayGmailDraft,
   overlayGmailLabels,
 } from "../../src/gmail-state";
-import {GmailApi, parseGmailDraft} from "../../src/google-api";
+import { parseGmailDraft } from "../../src/gmail-mime";
+import {GmailApi} from "../../src/google-api";
 
 const testEnv = env as unknown as {TestHooks: DurableObjectNamespace};
 const TEST_DRAFT_DATE = "Thu, 1 Jan 1970 00:00:00 +0000";

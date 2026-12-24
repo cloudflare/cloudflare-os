@@ -5,21 +5,21 @@ import type {
   GatekeeperUserVerifier, GitCache, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
-  base64UrlDecodedByteLength, bytesToBase64, decodeBase64UrlToBytes, enumerateGmailAttachments, foldBase64,
-  emailRecipientToAddress, getGoogleAccountDescription, getGoogleAccountSubject, GmailApi,
-  GmailApiError, GmailAttachmentSnapshot,
-  GmailDraftFull, GmailDraftRaw, GmailDraftRef, GmailLabelRaw, GmailMessageFull, GmailMessageInfoRaw,
-  GmailMessageRaw,
-  GmailMessageRef,
-  GmailNormalizedRecipients, GmailOutboundAttachment, GmailOutboundMessage, GmailOutboundSpec, GmailParsedDraft,
-  GmailParsedDraftSnapshot, GMAIL_BATCH_MODIFY_MAX_IDS, MAX_GMAIL_ATTACHMENT_BYTES,
-  MAX_GMAIL_FORWARD_SOURCE_BYTES,
-  gmailMessageIdQueryValue, newGmailMessageId,
-  gmailAttachmentInputToOutbound, normalizeGmailAttachmentInput,
-  normalizeContentId, normalizeEmailRecipients, normalizeMessageIdHeader, normalizeReferencesHeader,
-  normalizeTextBody, parseGmailDraft, parseGmailDraftAttachments, parseLegacyGmailDraft,
-  parseGmailMessageMetadata, parseMimeMessage, GmailThreadMetadataRaw,
-  shouldIncludeSpamTrash, summarizeGmailThread,
+  base64UrlDecodedByteLength, bytesToBase64, decodeBase64UrlToBytes, emailRecipientToAddress,
+  enumerateGmailAttachments, foldBase64, gmailAttachmentInputToOutbound, gmailMessageIdQueryValue,
+  MAX_GMAIL_ATTACHMENT_BYTES, MAX_GMAIL_FORWARD_SOURCE_BYTES, newGmailMessageId,
+  normalizeContentId, normalizeEmailRecipients, normalizeGmailAttachmentInput,
+  normalizeMessageIdHeader, normalizeReferencesHeader, normalizeTextBody, parseGmailDraft,
+  parseGmailDraftAttachments, parseGmailMessageMetadata, parseLegacyGmailDraft, parseMimeMessage,
+  summarizeGmailThread, type GmailAttachmentSnapshot, type GmailDraftFull, type GmailDraftRaw,
+  type GmailDraftRef, type GmailLabelRaw, type GmailMessageFull, type GmailMessageInfoRaw,
+  type GmailMessageRaw, type GmailMessageRef, type GmailNormalizedRecipients,
+  type GmailOutboundAttachment, type GmailOutboundMessage, type GmailOutboundSpec,
+  type GmailParsedDraft, type GmailParsedDraftSnapshot, type GmailThreadMetadataRaw,
+} from "./gmail-mime";
+import {
+  getGoogleAccountDescription, getGoogleAccountSubject, GmailApi, GmailApiError,
+  GMAIL_BATCH_MODIFY_MAX_IDS, shouldIncludeSpamTrash,
 } from "./google-api";
 import type {
   EmailAddress, EmailContent, GmailAttachment, GmailAttachmentEntry, GmailAttachmentInfo, GmailAttachmentInput,

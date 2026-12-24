@@ -5,9 +5,10 @@ import type {
   ActionDescription, ActionField, ActionKind, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
-  base64UrlDecodedByteLength, buildEncodedEmail, decodeBase64UrlToBytes,
-  GmailApi, GmailApiError, GmailOutboundSpec, parseGmailDraft, parseGmailDraftAttachments, parseMimeMessage,
-} from "../../src/google-api";
+  base64UrlDecodedByteLength, buildEncodedEmail, decodeBase64UrlToBytes, parseGmailDraft,
+  parseGmailDraftAttachments, parseMimeMessage, type GmailOutboundSpec,
+} from "../../src/gmail-mime";
+import {GmailApi, GmailApiError} from "../../src/google-api";
 import {
   GmailDraftResource, GmailDraftState, GmailForwardSnapshotReference,
   gmailDraftFingerprint, gmailDraftStateFingerprint,

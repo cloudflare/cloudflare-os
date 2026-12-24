@@ -4,8 +4,8 @@ import type {
 import {
   ACTION_FILE_CHUNK_BYTES, ActionFileStore, type ActionFileReference,
 } from "@gadgets/gatekeeper-kit/action-files";
-import {emailRecipientToAddress, MAX_GMAIL_FORWARD_SOURCE_BYTES} from "./google-api";
-import type {GmailLabelRaw, GmailNormalizedRecipients, GmailParsedDraft} from "./google-api";
+import {emailRecipientToAddress, MAX_GMAIL_FORWARD_SOURCE_BYTES} from "./gmail-mime";
+import type {GmailLabelRaw, GmailNormalizedRecipients, GmailParsedDraft} from "./gmail-mime";
 
 /** Bytes per stored forward-source chunk, leaving ample headroom below the 2 MiB value limit. */
 export const GMAIL_FORWARD_SNAPSHOT_CHUNK_BYTES = ACTION_FILE_CHUNK_BYTES;

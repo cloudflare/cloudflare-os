@@ -1,14 +1,13 @@
 import {afterEach, describe, expect, it, vi} from "vitest";
 import {
-  base64UrlDecodedByteLength, buildEncodedEmail, decodeBase64UrlToBytes,
-  enumerateGmailAttachments, gmailAttachmentInputToOutbound, gmailMessageIdQueryValue, GmailApi,
-  GmailApiError,
-  MAX_GMAIL_ATTACHMENT_BYTES, MAX_GMAIL_FORWARD_SOURCE_BYTES,
-  normalizeAggregateRecipients, normalizeContentId, normalizeMessageIdHeader,
-  normalizeReferencesHeader, normalizeTextBody, parseGmailDraft, parseGmailDraftSnapshot, parseGmailPayloadContent,
-  parseLegacyGmailDraft, parseMimeMessage, gmailAttachmentBytes,
-  type GmailAttachmentSnapshot, type GmailPayloadPart,
-} from "../src/google-api";
+  base64UrlDecodedByteLength, buildEncodedEmail, decodeBase64UrlToBytes, enumerateGmailAttachments,
+  gmailAttachmentBytes, gmailAttachmentInputToOutbound, gmailMessageIdQueryValue,
+  MAX_GMAIL_ATTACHMENT_BYTES, MAX_GMAIL_FORWARD_SOURCE_BYTES, normalizeAggregateRecipients,
+  normalizeContentId, normalizeMessageIdHeader, normalizeReferencesHeader, normalizeTextBody,
+  parseGmailDraft, parseGmailDraftSnapshot, parseGmailPayloadContent, parseLegacyGmailDraft,
+  parseMimeMessage, type GmailAttachmentSnapshot, type GmailPayloadPart,
+} from "../src/gmail-mime";
+import {GmailApi, GmailApiError} from "../src/google-api";
 import {containsBytes} from "./gmail-test-utils";
 
 const json = (value: unknown, status = 200) =>

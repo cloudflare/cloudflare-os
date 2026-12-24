@@ -253,9 +253,9 @@ differs from Drive is how the bytes are had.
 
 Gmail gives an attachment only whole, as a JSON object whose `data` member holds the bytes in
 base64url (`users.messages.attachments.get`), and has no ranged read.
-`GmailApi.openAttachmentContent()` asks for it with `?fields=data` and resolves once Gmail has
-begun its answer, having read none of it. `gmailAttachmentBytes()` (both in `src/google-api.ts`)
-decodes `data` as it arrives: a chunk of the answer is read only when the stream is, decoded and
+`GmailApi.openAttachmentContent()` (`src/google-api.ts`) asks for it with `?fields=data` and
+resolves once Gmail has begun its answer, having read none of it. `gmailAttachmentBytes()`
+(`src/gmail-mime.ts`) decodes `data` as it arrives: a chunk of the answer is read only when the stream is, decoded and
 handed on, and nothing is kept of it but the parser's place and the bits of an unfinished
 quartet. It takes whitespace, other members around `data` (strings, numbers, `true`, `false`,
 `null`), either base64 alphabet, padding or none, and a base64 character written as a JSON

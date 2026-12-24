@@ -1,5 +1,5 @@
 import {describe, expect, it} from "vitest";
-import {summarizeGmailThread, type GmailMessageInfoRaw} from "../src/google-api";
+import {summarizeGmailThread, type GmailMessageInfoRaw} from "../src/gmail-mime";
 import type {GmailDecision, GmailLabelResource, PendingOverlayAction} from "../src/gmail-state";
 import {
   compileListFilter, messageMayMatch, mutationLabelChanges, overlayMessageInfo,

@@ -8,7 +8,7 @@ import {runInDurableObject} from "cloudflare:test";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {RENDER_LIMITS} from "@gadgets/pdf-renderer/api";
 import {PDF_FIRST_READ, type GmailGatekeeperImplProps} from "../../src/gmail";
-import {buildEncodedEmail, MAX_GMAIL_ATTACHMENT_BYTES} from "../../src/google-api";
+import {buildEncodedEmail, MAX_GMAIL_ATTACHMENT_BYTES} from "../../src/gmail-mime";
 import {READ_AHEAD} from "../../src/pdf-read-ahead";
 import type {GmailDraftInfo, GmailPdfText} from "../../src/types";
 import {faxMarks, imagePdf, scanPage} from "../pdf-fixture";

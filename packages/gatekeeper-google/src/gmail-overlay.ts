@@ -15,8 +15,8 @@
 //
 // Every function here is pure, which lets the simulation be tested without a Durable Object.
 
-import {emailRecipientToAddress} from "./google-api";
-import type {GmailMessageInfoRaw} from "./google-api";
+import {emailRecipientToAddress} from "./gmail-mime";
+import type {GmailMessageInfoRaw} from "./gmail-mime";
 import type {GmailMutationTarget} from "./gmail-scope";
 import type {GmailDecision, GmailLabelResource, PendingOverlayAction} from "./gmail-state";
 

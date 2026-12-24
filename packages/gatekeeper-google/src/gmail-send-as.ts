@@ -1,4 +1,4 @@
-import {emailRecipientToAddress, formatEmailAddress} from "./google-api";
+import {emailRecipientToAddress, formatEmailAddress} from "./gmail-mime";
 
 /** An address Gmail's compose menu offers to send from: the primary address or a verified alias. */
 export type GmailSendAs = {
