@@ -19,9 +19,7 @@
 //   2. Transient failures (429 / 5xx / network timeout). Retried with exponential backoff plus full
 //      jitter, honoring `Retry-After` when present, on requests that are safe to replay: GETs, and
 //      non-GETs that opt in via `idempotent`. A 429, a 5xx and a timeout all leave it ambiguous
-//      whether the server already applied a write. Retrying writes needs a per-request idempotency
-//      key (`X-Goog-Client-Request-Id` on Gmail send, a client-supplied event id on
-//      `events.insert`); that is a follow-up, not this change.
+//      whether the server already applied a write.
 //
 // Both concerns share a single attempt counter, so the worst case is a predictable `retries + 2`
 // requests: `retries` transient attempts plus one each for the 401 refresh and the 403 reload.
@@ -51,7 +49,7 @@ export type AccessTokenProvider = (opts?: AccessTokenRequest) => Promise<string>
 export type FetchWithAuthRetryOptions = {
   /**
    * Total attempts for transient failures, including the first. Defaults to 3. The one-shot 401
-   * refresh does not consume this budget, so the worst case is `retries + 1` requests.
+   * refresh and 403 reload do not consume this budget, so the worst case is `retries + 2` requests.
    */
   retries?: number;
   /** Per-attempt abort timeout in milliseconds. Omitted means no timeout is imposed. */
@@ -85,17 +83,6 @@ export type FetchWithAuthRetryOptions = {
 
 const BASE_DELAY_MS = 500;
 const MAX_DELAY_MS = 10_000;
-
-/**
- * Whether a transient failure status is worth replaying.
- *
- * Neither a 429 nor a 5xx tells us whether the request took effect before the response, so both are
- * only replayed when the caller has asserted the request is safe to send twice.
- */
-function canRetry(status: number, idempotent: boolean): boolean {
-  if (status === 429 || (status >= 500 && status <= 599)) return idempotent;
-  return false;
-}
 
 function backoffDelayMs(attempt: number, retryAfter: string | null): number {
   // Prefer the server's Retry-After when present, capped. Only the delta-seconds form is parsed;
@@ -273,7 +260,8 @@ export async function fetchWithAuthRetry(
       }
     }
 
-    if (replayable && canRetry(response.status, idempotent) && attempt < retries - 1) {
+    let transient = response.status === 429 || (response.status >= 500 && response.status <= 599);
+    if (transient && replayable && idempotent && attempt < retries - 1) {
       let retryAfter = response.headers.get("Retry-After");
       let delay = backoffDelayMs(attempt, retryAfter);
       if (response.status === 429 && !retryAfter && opts.rateLimitDelayMs !== undefined) {

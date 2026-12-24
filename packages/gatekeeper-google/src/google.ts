@@ -2206,9 +2206,9 @@ export class GoogleCalendarGatekeeperImpl
     extends DurableObject<Env, GoogleCalendarGatekeeperImplProps>
     implements Gatekeeper<GoogleCalendarReader | GoogleCalendarSession> {
   #getToken = accountTokens(this.ctx.exports, () => this.ctx.props.userObjectId);
+  #pendingActions = new PendingActionStore<GoogleCalendarAction>(this.ctx.storage.kv);
 
-  // Revert data for already-applied actions, keyed by action id. The overseer no longer round-trips
-  // revert info through applyAction()/revertAction(), so we persist it in our own storage.
+  // Where an applied action's revert data is kept.
   #revertKey(actionId: number): string {
     return `revert:info:${actionId}`;
   }
@@ -2233,7 +2233,7 @@ export class GoogleCalendarGatekeeperImpl
 
   async renderActionCard(actionId: number, _description: ActionDescription): Promise<string | null> {
     if (this.ctx.props.readOnly) return null;
-    const action = new PendingActionStore<GoogleCalendarAction>(this.ctx.storage.kv).get(actionId);
+    const action = this.#pendingActions.get(actionId);
     if (!action) return null;
     switch (action.type) {
       case "createEvent":
@@ -2256,35 +2256,33 @@ export class GoogleCalendarGatekeeperImpl
 
   async startSession(approvalQueue: RpcStub<ApprovalQueue>)
       : Promise<GoogleCalendarReader | GoogleCalendarSession> {
-    let pendingActions = new PendingActionStore<GoogleCalendarAction>(this.ctx.storage.kv);
     let account = userAccount(this.ctx.exports, this.ctx.props.userObjectId);
     let session = new GoogleCalendarSessionImpl(
       this.#getToken,
       this.ctx.props.calendarId,
       this.ctx.props.availabilityMode,
       approvalQueue.dup(),
-      pendingActions,
+      this.#pendingActions,
       (subresources, token, startedAt) => account.recordSharedEvents(subresources, token, startedAt),
     );
     return this.ctx.props.readOnly ? new GoogleCalendarReaderImpl(session) : session;
   }
 
   async applyAction(actionId: number): Promise<void> {
-    let pendingActions = new PendingActionStore<GoogleCalendarAction>(this.ctx.storage.kv);
-    let action = pendingActions.get(actionId);
+    let action = this.#pendingActions.get(actionId);
     if (!action) {
       // The overseer records completion only after this returns, so an apply that already ran can
       // be delivered again after a lost reply or a restart; it has nothing left to do.
       if (this.ctx.storage.kv.get(this.#revertKey(actionId)) !== undefined) return;
       throw new Error(`Unknown pending Google Calendar action: ${actionId}`);
     }
-    pendingActions.markApplying(actionId);
+    this.#pendingActions.markApplying(actionId);
 
     let api = new GoogleCalendarApi(this.#getToken);
     switch (action.type) {
       case "createEvent": {
         let created = await api.createEvent(action.calendarId, action.event, action.sendUpdates);
-        pendingActions.remove(actionId);
+        this.#pendingActions.remove(actionId);
         this.ctx.storage.kv.put<GoogleCalendarRevertInfo>(this.#revertKey(actionId), {
           type: "createdEvent",
           calendarId: action.calendarId,
@@ -2331,7 +2329,7 @@ export class GoogleCalendarGatekeeperImpl
           if (error instanceof GoogleCalendarApiError && error.status === 412) throw changedError;
           throw error;
         }
-        pendingActions.remove(actionId);
+        this.#pendingActions.remove(actionId);
         this.ctx.storage.kv.put<GoogleCalendarRevertInfo>(this.#revertKey(actionId), {
           type: "updatedEvent",
           calendarId: action.calendarId,
@@ -2349,8 +2347,7 @@ export class GoogleCalendarGatekeeperImpl
   }
 
   async rejectAction(actionId: number): Promise<void | {restart?: boolean}> {
-    let pendingActions = new PendingActionStore<GoogleCalendarAction>(this.ctx.storage.kv);
-    pendingActions.remove(actionId);
+    this.#pendingActions.remove(actionId);
   }
 
   async revertAction(actionId: number)
@@ -2380,10 +2377,6 @@ export class GoogleCalendarGatekeeperImpl
       }
     }
     this.ctx.storage.kv.delete(this.#revertKey(actionId));
-  }
-
-  async setHook(_hook: Fetcher | null): Promise<void> {
-    // No hooks for Google Calendar.
   }
 
   // Observers: every read reports what it returned from Google as subresources (see
@@ -2633,35 +2626,27 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     validateEventTimes(event.start, event.end);
     if (event.colorId !== undefined) validateColorId(event.colorId);
     await this.#requireWriteRole();
-    let action: GoogleCalendarAction = {
+    let sendUpdates = opts?.sendUpdates ?? "all";
+    await this.#submit({
       type: "createEvent",
       calendarId: this.#calendarId,
       submittedAt: Date.now(),
-      sendUpdates: opts?.sendUpdates ?? "all",
+      sendUpdates,
       event,
-    };
-    let actionId = this.#pendingActions.submit(action);
-
-    try {
-      await this.#approvalQueue.submitAction(actionId, {
-        title: `Create calendar event: ${event.title}`,
-        // The JSON is the event exactly as it will be created, so the title, times, description,
-        // location, attendee names and reminders are all there to read. None of them sits in the
-        // prose, where agent text could open Markdown or HTML structure.
-        ...buildDescription(
-          `Create an event on calendar ${codeSpan(this.#calendarId)}.`)
-          .inline("Calendar ID", this.#calendarId)
-          .inline("Send updates", action.sendUpdates)
-          .json("Event", event)
-          .finish(),
-        implementsRevert: true,
-        ...createEventVerdict(event),
-      });
-    } catch (error) {
-      if (this.#receivedDespite(actionId)) return;
-      this.#pendingActions.remove(actionId);
-      throw error;
-    }
+    }, {
+      title: `Create calendar event: ${event.title}`,
+      // The JSON is the event exactly as it will be created, so the title, times, description,
+      // location, attendee names and reminders are all there to read. None of them sits in the
+      // prose, where agent text could open Markdown or HTML structure.
+      ...buildDescription(
+        `Create an event on calendar ${codeSpan(this.#calendarId)}.`)
+        .inline("Calendar ID", this.#calendarId)
+        .inline("Send updates", sendUpdates)
+        .json("Event", event)
+        .finish(),
+      implementsRevert: true,
+      ...createEventVerdict(event),
+    });
   }
 
   async updateEvent(
@@ -2687,36 +2672,28 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     }
     if (patch.colorId !== undefined) validateColorId(patch.colorId, current);
     let verdict = updateEventVerdict(simulatedCalendarEvent(current, pending), patch);
-    let action: GoogleCalendarAction = {
+    let sendUpdates = opts?.sendUpdates ?? "all";
+    await this.#submit({
       type: "updateEvent",
       calendarId: this.#calendarId,
       submittedAt: Date.now(),
-      sendUpdates: opts?.sendUpdates ?? "all",
+      sendUpdates,
       eventId,
       patch,
       autoApprovable: verdict.autoApprovable,
       invitation: verdict.actionKind === CALENDAR_INVITATIONS_ACTION,
-    };
-    let actionId = this.#pendingActions.submit(action);
-
-    try {
-      await this.#approvalQueue.submitAction(actionId, {
-        title: `Update calendar event ${eventId}`,
-        ...buildDescription(
-          `Update an event on calendar ${codeSpan(this.#calendarId)}.`)
-          .inline("Calendar ID", this.#calendarId)
-          .inline("Event", eventId)
-          .inline("Send updates", action.sendUpdates)
-          .json("Changes", patch)
-          .finish(),
-        implementsRevert: true,
-        ...verdict,
-      });
-    } catch (error) {
-      if (this.#receivedDespite(actionId)) return;
-      this.#pendingActions.remove(actionId);
-      throw error;
-    }
+    }, {
+      title: `Update calendar event ${eventId}`,
+      ...buildDescription(
+        `Update an event on calendar ${codeSpan(this.#calendarId)}.`)
+        .inline("Calendar ID", this.#calendarId)
+        .inline("Event", eventId)
+        .inline("Send updates", sendUpdates)
+        .json("Changes", patch)
+        .finish(),
+      implementsRevert: true,
+      ...verdict,
+    });
   }
 
   // Read for the refusal, before anything is queued: Google would refuse the write anyway, but
@@ -2731,12 +2708,19 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     return calendar;
   }
 
-  // An auto-approval can apply an action before its submit reply arrives. Its pending record goes
-  // only once the overseer has applied or rejected it, and is marked while an apply is under way
-  // or has failed, so a lost reply then is no failure: reporting one would invite a repeated write,
-  // and dropping the record would take away the retry.
-  #receivedDespite(actionId: number): boolean {
-    return this.#pendingActions.get(actionId) === undefined || this.#pendingActions.isApplying(actionId);
+  async #submit(action: GoogleCalendarAction, description: ActionDescription): Promise<void> {
+    let actionId = this.#pendingActions.submit(action);
+    try {
+      await this.#approvalQueue.submitAction(actionId, description);
+    } catch (error) {
+      // An auto-approval can apply an action before its submit reply arrives. Its pending record
+      // goes only once the overseer has applied or rejected it, and is marked while an apply is
+      // under way or has failed, so a lost reply then is no failure: reporting one would invite a
+      // repeated write, and dropping the record would take away the retry.
+      if (!this.#pendingActions.get(actionId) || this.#pendingActions.isApplying(actionId)) return;
+      this.#pendingActions.remove(actionId);
+      throw error;
+    }
   }
 }
 
