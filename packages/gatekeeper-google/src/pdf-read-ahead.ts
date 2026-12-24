@@ -15,8 +15,8 @@ export const READ_AHEAD = {
   /**
    * Bytes of drawn pixels held in the isolate, over every text: never more. A quarter of the
    * memory an isolate has. One text at eight calls, of pages cut into four bands, holds some
-   * 15 MB at most, so two are read at full pace and more wait their turn for room (the README
-   * has what that was measured to cost).
+   * 15 MB at most, so two are read at full pace and more wait their turn for room
+   * (`plans/google-gatekeeper.md` has what that was measured to cost).
    */
   isolateBytes: 32 * 1024 * 1024,
   /** How often a hold that waits its turn for room in the isolate says that it does. */
