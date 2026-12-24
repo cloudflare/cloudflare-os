@@ -89,6 +89,8 @@ const mocks = vi.hoisted(() => {
       gadgetOpenFailure: string | null
       onRetryGadget: () => void
     },
+    // The props the open-error page was last rendered with, if it was.
+    openErrorPage: null as null | { kind: string; accessRequest?: { subject: string; load: () => Promise<unknown> } },
     // The props the account prompt was last rendered with.
     observerModal: null as null | { subject: 'workspace' | 'gadget' },
     workspace: {
@@ -128,6 +130,7 @@ const mocks = vi.hoisted(() => {
     authenticatedApi: {
       whoami: async () => ({ type: 'user', id: 'dev', name: 'Dev' }),
       listWorkspaces: async () => [],
+      getMyAccessRequest: vi.fn<(kind: 'workspace' | 'gadget', id: string) => Promise<null>>(async () => null),
     },
   }
 })
@@ -275,7 +278,12 @@ vi.mock('./components/UserMenu', () => ({
 vi.mock('./features/feedback-reports/ReportFeedbackHost', () => ({
   useReportFeedback: () => mocks.openReport,
 }))
-vi.mock('./components/WorkspaceOpenErrorPage', () => ({ default: () => null }))
+vi.mock('./components/WorkspaceOpenErrorPage', () => ({
+  default: (props: NonNullable<typeof mocks.openErrorPage>) => {
+    mocks.openErrorPage = props
+    return null
+  },
+}))
 vi.mock('./features/notifications/WorkspaceNotificationsMenu', () => ({ WorkspaceNotificationsMenu: () => null }))
 // A gadget's tab with its menu's Delete beside it, and the confirmation as one button.
 vi.mock('./features/gadget-deletion/GadgetContextMenu', () => ({
@@ -836,6 +844,16 @@ describe('GadgetEditor, admitting a use-only collaborator to gadgets', () => {
     expect(localStorage.getItem(key)).toBe(JSON.stringify({ mode: 'app', appId: GADGET.id }))
     expect(mocks.navigate.mock.calls.filter(([options]) => 'to' in options && options.to === '/workspace/$id'))
       .toEqual([])
+  })
+
+  it('refuses a link to a gadget the session lists it not, offering to ask for that gadget', async () => {
+    mocks.openErrorPage = null
+    mocks.urlId = BUDGET.urlId
+    listed = [GADGET]
+    await openEditor('desktop')
+    expect(mocks.openErrorPage).toMatchObject({ kind: 'access-denied', accessRequest: { subject: 'gadget' } })
+    await mocks.openErrorPage!.accessRequest!.load()
+    expect(mocks.authenticatedApi.getMyAccessRequest).toHaveBeenLastCalledWith('gadget', BUDGET.urlId)
   })
 
   it('shows nothing while a gadget it left is admitted again', async () => {

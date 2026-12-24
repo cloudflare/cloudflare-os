@@ -100,7 +100,7 @@ import { usePendingConnectionPreviews } from './features/connection-preview/useP
 import { usePreviewFocus } from './features/connection-preview/usePreviewFocus'
 import DeleteConfirmationDialog from './components/DeleteConfirmationDialog'
 import ReconnectingChip from './components/ReconnectingChip'
-import WorkspaceOpenErrorPage from './components/WorkspaceOpenErrorPage'
+import WorkspaceOpenErrorPage, { type WorkspaceAccessRequester } from './components/WorkspaceOpenErrorPage'
 import { observerOpenFailureMessage, useWorkspaceOpen } from './useWorkspaceOpen'
 import { useWorkspaceAddress, useWorkspaceId } from './workspaceUrlIds'
 import { reportIssue } from './errorReporting'
@@ -2005,6 +2005,16 @@ export default function GadgetEditor() {
     ...(selectedGadgetId !== null && gadgetPaneShown && { gadgetId: selectedGadgetId }),
   }), [id, reportAccess, metadata?.title, shownChatId, selectedGadgetId, gadgetPaneShown])
 
+  // How someone refused asks for access to what the address names: the gadget a link to one names,
+  // else the workspace, by whichever id the address has.
+  const accessRequestId = linkedUrlId ?? routeId
+  const accessRequestKind = linkedUrlId !== null ? 'gadget' : 'workspace'
+  const accessRequest = useMemo<WorkspaceAccessRequester | undefined>(() => accessRequestId === undefined ? undefined : {
+    subject: accessRequestKind,
+    load: () => authenticatedApi.getMyAccessRequest(accessRequestKind, accessRequestId),
+    send: message => authenticatedApi.requestAccess(accessRequestKind, accessRequestId, message),
+  }, [authenticatedApi, accessRequestId, accessRequestKind])
+
   // ── error / loading states ────────────────────────────────────────────────────
   if (error?.kind === 'open') {
     return (
@@ -2012,6 +2022,7 @@ export default function GadgetEditor() {
         kind={error.failure}
         onGoToWorkspaces={handleGoToWorkspaces}
         onRetry={retryOpen}
+        accessRequest={accessRequest}
       />
     )
   }
@@ -2047,6 +2058,34 @@ export default function GadgetEditor() {
     )
   }
 
+  // A link to a gadget their access doesn't include opens a session that lists it no gadget: they
+  // are refused that gadget, and may ask for it. A link's session lists what it may open as it
+  // opens, so access given since is found by opening it again.
+  if (linkedUrlId !== null && linkedGadgetId === null) {
+    if (linkRetryFrom !== null && error === null) {
+      return (
+        <div className="flex min-h-full items-center justify-center bg-kumo-base">
+          <div className="flex flex-col items-center gap-3">
+            <div className="w-8 h-8 border-2 border-kumo-brand border-t-transparent rounded-full animate-spin" />
+            <p className="text-sm text-kumo-subtle">Loading workspace…</p>
+          </div>
+          {observerConfigModal}
+        </div>
+      )
+    }
+    return (
+      <WorkspaceOpenErrorPage
+        kind="access-denied"
+        onGoToWorkspaces={handleGoToWorkspaces}
+        onRetry={() => {
+          setLinkRetryFrom(overseer)
+          retryOpen()
+        }}
+        accessRequest={accessRequest}
+      />
+    )
+  }
+
   // ── "use"-role collaborators get the minimal UI: top bar + gadget iframe only ──
   if (isUseOnly) {
     return (
@@ -2061,18 +2100,7 @@ export default function GadgetEditor() {
           gadgetFocus={gadgetFocus}
           gadgets={visibleGadgets}
           onSelectGadget={handleSelectWorkpiece}
-          // A link's session lists what it may open as it opens, so access given since is found
-          // by opening it again.
-          empty={linkedUrlId === null
-            ? { message: 'This workspace has no gadgets yet.' }
-            : {
-                message: 'This gadget isn’t available to you.',
-                onRetry: () => {
-                  setLinkRetryFrom(overseer)
-                  retryOpen()
-                },
-                retrying: linkRetryFrom !== null && error === null,
-              }}
+          emptyMessage="This workspace has no gadgets yet."
           // A lost connection breaks the stub too; reconnecting reopens the gadget.
           gadgetOpenFailure={!showReconnecting && gadgetOpenFailure?.id === selectedGadgetId
             ? gadgetOpenFailure.message

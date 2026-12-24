@@ -53,9 +53,8 @@ type Props = {
   // Use-role subscriptions receive gadgets only (worktrees, like pending gadgets, are withheld).
   gadgets: GadgetSummary[]
   onSelectGadget: (id: WorkpieceId) => void
-  // What to show when no gadget is selected because none is listed, and how to look again, where
-  // access given since could list one, while that is under way (`retrying`).
-  empty: { message: string; onRetry?: () => void; retrying?: boolean }
+  // What to show when no gadget is selected because none is listed.
+  emptyMessage: string
   metadata: WorkspaceMetadata
   authenticatedApi: RpcStub<AuthenticatedApi>
   currentUserId: string | null
@@ -72,7 +71,7 @@ export default function GadgetUseView({
   gadgetFocus,
   gadgets,
   gadgetOpenFailure,
-  empty,
+  emptyMessage,
   onRetryGadget,
   onSelectGadget,
   metadata,
@@ -196,13 +195,8 @@ export default function GadgetUseView({
         ) : (
           <div className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center">
             <p className="text-sm text-kumo-subtle">
-              {selectedGadgetId === null ? empty.message : 'Loading gadget…'}
+              {selectedGadgetId === null ? emptyMessage : 'Loading gadget…'}
             </p>
-            {selectedGadgetId === null && empty.onRetry && (
-              <WorkshopButton tone="primary" loading={empty.retrying} onClick={empty.onRetry}>
-                Try again
-              </WorkshopButton>
-            )}
           </div>
         )}
       </div>

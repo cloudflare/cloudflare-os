@@ -3,7 +3,7 @@ import { validateRpc } from "capnweb-validate";
 import type { JWTPayload } from "jose";
 import { PublicApi, ROUTER_TAG_PROBE_PATH, VERSION_PATH, AuthenticatedApi, Overseer, WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, RedactedAiModelConfig, AiGatewayInfo, ModelKind, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, ObserverConfigCallback, BlueprintLibrarySummary, BlueprintPublicInfo, BlueprintUserSummary, BlueprintBindingAssignment, AgentSpawnerConfig, WorkpieceId, BLUEPRINT_SCREENSHOT_PATH_PREFIX, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ServerConfig, CloudflareUsageInfo, CloudflareAccountOption, LoginAttempt, GatekeeperAppInfo, AdminApi, GatekeeperVendorInfo, OutputFormatOffer, ListOutputsResult, UserDirectoryRecord, createOpenWorkspaceError, getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES, isUrlId, AUTH_ERROR_CODES, createAuthError, ConnectFlowStart, NotificationSubscriber, NotificationMute, WebPushSubscription, type UnreadStateSubscriber, AdminVia, type AdminAccessGrant, type FeedbackReportEntry, type FeedbackReportImage, type FeedbackReportInput, type OwnFeedbackReport, type OwnFeedbackReportPage, FEEDBACK_REPORT_ERROR_CODES, createFeedbackReportError } from '@gadgets/workshop-shared/api';
 import type { UiFeatureFlags } from "@gadgets/workshop-shared/feature-flags";
-import type { FrequentVisit, OutputsSubscriber, OwnBlueprintsSubscriber, UnreadStateScope, UserPreferencesUpdate, UserPreferencesSubscriber, VisitTarget, WorkspaceHooksSubscriber, WorkspaceSummarySubscriber, WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
+import type { AccessRequest, FrequentVisit, OutputsSubscriber, OwnBlueprintsSubscriber, UnreadStateScope, UserPreferencesUpdate, UserPreferencesSubscriber, VisitTarget, WorkspaceHooksSubscriber, WorkspaceSummarySubscriber, WorkspacesSubscriber } from "@gadgets/workshop-shared/api";
 import { backendVersion, getServerConfig } from "./deployment-config.js";
 import { isDeploymentAdmin, isPasswordAuthEnabled, getAuthGatekeeperAllowlist } from "./auth/config.js";
 import { getAuthVendorBinding } from "./auth/auth-vendors.js";
@@ -352,31 +352,41 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     return resolveUiFeatureFlags(this.env, this.#userId.name!);
   }
 
-  // `id` names a workspace by its id or its url id, or, with `gadget`, one gadget by its url id
-  // (see openGadget()). URL_IDS says which workspace a url id leads to, and that workspace
-  // whether it names anything there.
-  async #openWorkspaceInternal(id: string, shareKey?: string,
-                            configureObservers?: RpcStub<ObserverConfigCallback>,
-                            gadget = false)
-      : Promise<NativeRpcStub<Overseer>> {
-    let userId = this.#userId.toString();
-    let profileId = this.#userId.name!;
-    let named: {workspace: string} | {gadget: string} | undefined;
-    if (gadget || isUrlId(id)) {
-      named = gadget ? {gadget: id} : {workspace: id};
+  // The Overseer of the workspace `id` names, and that workspace's id: `id` is its id or, with
+  // `byUrlId`, a url id, its own or one of its gadgets'. URL_IDS says which workspace a url id
+  // leads to, and that workspace whether it names anything there.
+  async #findOverseer(id: string, byUrlId: boolean) {
+    if (byUrlId) {
       let workspaceId = isUrlId(id) ? await readUrlId(this.env, id) : null;
       if (!workspaceId) {
         throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
       }
       id = workspaceId;
     }
-    let overseerId;
     try {
-      overseerId = this.overseers.idFromString(id);
+      return {id, overseer: this.overseers.get(this.overseers.idFromString(id))};
     } catch {
       throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
     }
-    let overseer = this.overseers.get(overseerId);
+  }
+
+  // What `id` names by a url id, as Overseer.open() is told it: with `gadget`, one gadget (see
+  // openGadget()), else the workspace where `id` is a url id rather than its id.
+  #namedBy(id: string, gadget: boolean) {
+    return gadget ? {gadget: id} : isUrlId(id) ? {workspace: id} : undefined;
+  }
+
+  // `id` names a workspace by its id or its url id, or, with `gadget`, one gadget by its url id
+  // (see openGadget()).
+  async #openWorkspaceInternal(id: string, shareKey?: string,
+                            configureObservers?: RpcStub<ObserverConfigCallback>,
+                            gadget = false)
+      : Promise<NativeRpcStub<Overseer>> {
+    let userId = this.#userId.toString();
+    let profileId = this.#userId.name!;
+    let named = this.#namedBy(id, gadget);
+    let overseer;
+    ({id, overseer} = await this.#findOverseer(id, named !== undefined));
 
     // HACK: Detect loss of the connection to the DO by:
     // - Pass a callback to overseer.open() which it should call when the session is disposed.
@@ -430,6 +440,20 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
   async openGadget(gadgetUrlId: string, shareKey?: string): Promise<RpcStub<Overseer>> {
     // @ts-expect-error As for openWorkspace().
     return this.#openWorkspaceInternal(gadgetUrlId, shareKey, undefined, true);
+  }
+
+  async requestAccess(kind: "workspace" | "gadget", id: string, message?: string)
+      : Promise<AccessRequest> {
+    let named = this.#namedBy(id, kind === "gadget");
+    let {overseer} = await this.#findOverseer(id, named !== undefined);
+    return overseer.requestAccess(this.#userId.toString(), named, message);
+  }
+
+  async getMyAccessRequest(kind: "workspace" | "gadget", id: string)
+      : Promise<AccessRequest | null> {
+    let named = this.#namedBy(id, kind === "gadget");
+    let {overseer} = await this.#findOverseer(id, named !== undefined);
+    return overseer.getAccessRequest(this.#userId.name!, named);
   }
 
   async newWorkspace(): Promise<RpcStub<Overseer>> {

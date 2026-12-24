@@ -6,6 +6,7 @@ import { CaretDown, CaretLeft, CaretRight, Check, Copy, Eye, Info, Link, LockSim
 import { RpcStub } from 'capnweb'
 import {
   Overseer,
+  AccessRequestInfo,
   AuthenticatedApi,
   CollaboratorAccess,
   CollaboratorInfo,
@@ -272,6 +273,10 @@ export default function ShareModal({
   const [collaborators, setCollaborators] = useState<CollaboratorInfo[]>([])
   const [membershipStatus, setMembershipStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [shareLinks, setShareLinks] = useState<ShareLinkInfo[]>([])
+  // Who asked for access to what this dialog shares, first asked first.
+  const [accessRequests, setAccessRequests] = useState<AccessRequestInfo[]>([])
+  // Whose request is being decided on.
+  const [deciding, setDeciding] = useState<string | null>(null)
   const [addUsername, setAddUsername] = useState('')
   const [staged, setStaged] = useState<StagedRecipient[]>([])
   // Resources an invite that went ahead could not verify for those it added (keyed for Review).
@@ -506,12 +511,18 @@ export default function ShareModal({
 
   const loadData = useCallback(async () => {
     try {
-      const [collabs, keys] = await Promise.all([
+      const [collabs, keys, requests] = await Promise.all([
         overseer.listCollaborators(),
         overseer.listShareLinks(),
+        // Requests are only shown: failing to read them stops nothing else.
+        overseer.listAccessRequests(gadgetId === undefined ? 'workspace' : { gadgetId }).catch((err: unknown) => {
+          console.error('Failed to load access requests:', err)
+          return []
+        }),
       ])
       setCollaborators(collabs)
       setShareLinks(keys)
+      setAccessRequests(requests)
       setMembershipStatus('ready')
       return { collaborators: collabs, shareLinks: keys }
     } catch (err) {
@@ -520,7 +531,7 @@ export default function ShareModal({
       setMembershipStatus(current => current === 'ready' ? current : 'failed')
       return null
     }
-  }, [overseer])
+  }, [overseer, gadgetId])
 
   // Refresh on focus as well as open: bindings cannot change in this modal, but they can change in
   // another tab while it remains open. A failed refresh is informational and never blocks sharing.
@@ -586,6 +597,35 @@ export default function ShareModal({
     }
     wasOpenRef.current = open
   }, [open, loadData])
+
+  // Approving invites the requester as the viewer, with `access` of a gadget; denying ends the
+  // request, which the requester is not told, and does nothing where it was answered meanwhile.
+  // Either way the lists are read again, with any request made since.
+  const decideRequest = (request: AccessRequestInfo, access: GadgetAccess | null) => {
+    if (deciding !== null) return
+    const { profile } = request
+    setDeciding(profile.id)
+    const decided: Promise<{ title: string; variant: 'success' | 'info' }> = access === null
+      ? overseer.denyAccessRequest(profile.id, request.id, gadgetId === undefined ? 'workspace' : { gadgetId })
+          .then(denied => denied
+            ? { title: `Denied ${profile.name}’s request`, variant: 'success' }
+            : { title: `${profile.name}’s request was already answered, so nothing was denied`, variant: 'info' })
+      : overseer.approveAccessRequest(profile.id, request.id, grantFor(gadgetId, access)).then(() => ({
+          title: gadgetId === undefined ? `${profile.name} is now a member`
+            : `${profile.name} ${ACCESS_LABELS[access].toLowerCase()} this gadget`,
+          variant: 'success',
+        }))
+    decided.then(
+      toast => toasts.add(toast),
+      (err: unknown) => {
+        logRpcFailure('Failed to decide on access request', err)
+        toasts.add({ title: err instanceof Error ? err.message : 'Couldn’t decide on the request', variant: 'error' })
+      },
+    ).finally(() => {
+      setDeciding(null)
+      void loadData()
+    })
+  }
 
   const ownerProfile: AiChatAuthorInfo | null = isOwner ? currentUser : (metadata.owner ?? null)
   // The workspace dialog lists the workspace's members. A gadget's lists the people given that
@@ -1737,6 +1777,55 @@ export default function ShareModal({
                 {gadgetId !== undefined ? 'Share anyway' : 'Invite anyway'}
               </WorkshopButton>
             </ShareWarning>
+          )}
+
+          {accessRequests.length > 0 && (
+            <section aria-labelledby="requests-heading" className="mt-3">
+              <h3 id="requests-heading" className="px-2 text-[12px] leading-4 font-medium text-kumo-subtle">Pending requests</h3>
+              {accessRequests.map(request => {
+                const { profile, message, access } = request
+                const holds = access?.role === 'build' ? 'Member'
+                  : access ? `Can use ${access.gadgetIds.length} ${access.gadgetIds.length === 1 ? 'gadget' : 'gadgets'}` : undefined
+                return (
+                  <AccessRow
+                    key={profile.id}
+                    avatar={<PersonAvatar api={authenticatedApi} userId={profile.id} name={profile.name} size={32} />}
+                    title={profile.name}
+                    // Their account id tells apart people who share a display name.
+                    detail={[profile.id, holds, 'Requested access'].filter(Boolean).join(' · ')}
+                    trailing={!canInvite ? null : deciding === profile.id ? (
+                      <span role="status" className={ACCESS_LABEL}>Deciding…</span>
+                    ) : (
+                      <div className="flex shrink-0 items-center gap-1">
+                        <WorkshopButton size="sm" disabled={deciding !== null} onClick={() => decideRequest(request, null)}>Deny</WorkshopButton>
+                        {gadgetId !== undefined && offeredAccess.length > 1 ? (
+                          <DropdownMenu>
+                            <DropdownMenu.Trigger
+                              render={(
+                                <WorkshopButton tone="primary" size="sm" className="!h-8" disabled={deciding !== null}>
+                                  Approve <CaretDown size={13} />
+                                </WorkshopButton>
+                              )}
+                            />
+                            <DropdownMenu.Content container={menuPortalContainer} align="end" className="whitespace-nowrap">
+                              {offeredAccess.map(each => (
+                                <DropdownMenu.Item key={each} onClick={() => decideRequest(request, each)}>{ACCESS_LABELS[each]}</DropdownMenu.Item>
+                              ))}
+                            </DropdownMenu.Content>
+                          </DropdownMenu>
+                        ) : (
+                          <WorkshopButton tone="primary" size="sm" className="!h-8" disabled={deciding !== null} onClick={() => decideRequest(request, 'use')}>Approve</WorkshopButton>
+                        )}
+                      </div>
+                    )}
+                  >
+                    {message && (
+                      <p className="mt-1.5 ml-11 border-l-2 border-kumo-line pl-2.5 text-[12px] leading-4 whitespace-pre-wrap text-kumo-default">{message}</p>
+                    )}
+                  </AccessRow>
+                )
+              })}
+            </section>
           )}
 
           <section aria-labelledby="people-heading" className="mt-3">
