@@ -79,6 +79,32 @@ export function validateChatBotName(name: string): string {
   return name;
 }
 
+/** At most this many people besides its owner may be allowed to prompt one Chat bot connection's gadget. */
+export const MAX_CHAT_BOT_ASKERS = 50;
+
+/** A bare Chat user ID (`123` of `users/123`). Never an email: an alias would never match the `users/{id}` a message's sender is named by. */
+export const CHAT_ASKER_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** Check a bare Chat user ID (see CHAT_ASKER_ID_RE), returning it unchanged. */
+export function validateChatAskerId(id: string): string {
+  if (!CHAT_ASKER_ID_RE.test(id)) throw new Error("Allowed askers must be Google Chat user IDs.");
+  return id;
+}
+
+/**
+ * The people a Chat bot connection's `askers` parameter allows to prompt its gadget besides its
+ * owner, as sorted, distinct `users/{id}` names: none for an empty value. Refused when it names more
+ * than MAX_CHAT_BOT_ASKERS, counting repeats, so that an oversized URL fails rather than shrinks.
+ */
+export function parseChatBotAskers(raw: string): string[] {
+  if (raw === "") return [];
+  const ids = raw.split(",");
+  if (ids.length > MAX_CHAT_BOT_ASKERS) {
+    throw new Error(`At most ${MAX_CHAT_BOT_ASKERS} people besides you can be allowed to prompt a Chat bot connection.`);
+  }
+  return [...new Set(ids.map(validateChatAskerId))].toSorted().map(id => `users/${id}`);
+}
+
 /** The conversation's joined people and apps other than the connected user, in Chat's order. */
 async function otherParticipants(api: ChatApi, spaceName: string, selfId: string): Promise<ChatUser[]> {
   const others = new Map<string, ChatUser>();

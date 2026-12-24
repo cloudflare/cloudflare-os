@@ -4,7 +4,7 @@ import {
   type SubserviceTally,
 } from "@gadgets/observability/metrics";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AccessTokenCache, fetchWithAuthRetry, type AccessTokenRequest } from "../src/auth-retry";
+import { AccessTokenCache, fetchWithAuthRetry, parseRetryAfter, type AccessTokenRequest } from "../src/auth-retry";
 import { GOOGLE_API_SOURCE, summedInto } from "../src/call-metrics";
 import { ChatApi } from "../src/chat-api";
 import { DriveApi } from "../src/drive-api";
@@ -54,6 +54,21 @@ describe("AccessTokenCache", () => {
 
     expect(await account.cache.get()).toBe("widened");
     expect(account.requests).toHaveLength(2);
+  });
+});
+
+describe("parseRetryAfter", () => {
+  it.for([
+    ["30", 30_000],
+    ["Wed, 21 Oct 2026 07:28:30 GMT", 30_000],
+    // Already past.
+    ["Wed, 21 Oct 2026 07:27:00 GMT", 0],
+    ["soon", undefined],
+    ["", undefined],
+    [null, undefined],
+  ] as const)("reads %j as a wait of %s ms", ([header, wait]) => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 9, 21, 7, 28));
+    expect(parseRetryAfter(header)).toBe(wait);
   });
 });
 
@@ -234,6 +249,42 @@ describe("fetchWithAuthRetry", () => {
       await vi.waitFor(() => expect(failed, what).toBe(reason));
       expect(requests, what).toBe(status === 200 ? 0 : 1);
     }
+  });
+
+  it("hands back a 401 without its body, if asked to, once its caller's signal aborts the wait for a fresh token", async () => {
+    let cancels = 0;
+    vi.stubGlobal("fetch", async () => new Response(
+      new ReadableStream({ cancel: () => { cancels++; } }), { status: 401, statusText: "Unauthorized" }));
+    let caller = new AbortController();
+    let never = new Promise<string>(() => {});
+    let provider = vi.fn(async (opts?: AccessTokenRequest) => opts?.forceRefresh ? never : "stale");
+    let answered = fetchWithAuthRetry("https://chat.googleapis.com/v1/spaces/AAAA",
+      { signal: caller.signal }, provider, { return401OnAbort: true });
+    await vi.waitFor(() => expect(provider).toHaveBeenCalledTimes(2));
+    caller.abort(new Error("stop"));
+    let response = await answered;
+    expect(response).toMatchObject({ status: 401, statusText: "Unauthorized", body: null });
+    expect(cancels).toBe(1);
+  });
+
+  it.for<[string, (abort: () => void, failure: Error) => Promise<string>]>([
+    ["throws once aborted", (abort, failure) => { abort(); throw failure; }],
+    ["rejects once aborted", async (abort, failure) => { abort(); throw failure; }],
+    ["rejects just before the abort", (abort, failure) => {
+      let refresh = Promise.withResolvers<string>();
+      queueMicrotask(() => { refresh.reject(failure); abort(); });
+      return refresh.promise;
+    }],
+  ])("rejects with a refresh's own failure, though asked to hand back a 401, when it %s", async ([, refresh]) => {
+    let cancels = 0;
+    vi.stubGlobal("fetch", async () => new Response(
+      new ReadableStream({ cancel: () => { cancels++; } }), { status: 401 }));
+    let caller = new AbortController();
+    let failure = new Error("refresh failed");
+    await expect(fetchWithAuthRetry("https://chat.googleapis.com/v1/spaces/AAAA", { signal: caller.signal },
+      opts => opts?.forceRefresh ? refresh(() => caller.abort(new Error("stop")), failure) : Promise.resolve("stale"),
+      { return401OnAbort: true })).rejects.toBe(failure);
+    expect(cancels).toBe(1);
   });
 
   // The refused answer is let go, but neither a cancel that stalls nor one that fails with the
