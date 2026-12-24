@@ -2570,21 +2570,22 @@ async function runAgentPass(
     let msgTimestamp = msg.timestamp.getTime();
     switch (msg.type) {
       case "message": {
-        // Rewrite the content to replace each pasted resource with `[<title>](env.<name>)`,
-        // where <name> is the binding name stamped onto the message at the turn-start naming
-        // chokepoint (see prepareChatBindings). If the same workpiece already had a name in
-        // scope, the stamp reused it, so the map entry is a no-op.
-        let content = substituteCapsules(msg.message, msg.capsules, capsule => {
-          let name = capsule.bindingName;
-          if (name !== undefined && !chatBindings.has(name)) {
-            chatBindings.set(name, {type: "workpiece", id: capsule.gatekeeperId});
+        // Each pasted resource is bound under the name stamped onto the message at the turn-start
+        // naming chokepoint (see prepareChatBindings). If the same workpiece already had a name
+        // in scope, the stamp reused it, so the map entry is a no-op. They are taken in the
+        // order they stand in the text, so that of two that carry one name the first still wins.
+        for (let capsule of msg.capsules?.toSorted((a, b) => a.position - b.position) ?? []) {
+          if (capsule.bindingName !== undefined && !chatBindings.has(capsule.bindingName)) {
+            chatBindings.set(capsule.bindingName, {type: "workpiece", id: capsule.gatekeeperId});
           }
-          // A missing name should be impossible (the chokepoint stamps before replay), but
-          // never let it break the whole turn: degrade to a plain title.
-          return name !== undefined
-              ? `[${capsule.description.title}](env.${name})`
-              : `[${capsule.description.title}]`;
-        });
+        }
+        // The content names each one as `[<title>](env.<name>)`. A missing name should be
+        // impossible (the chokepoint stamps before replay), but never let it break the whole
+        // turn: degrade to a plain title.
+        let content = substituteCapsules(msg.message, msg.capsules, capsule =>
+            capsule.bindingName !== undefined
+                ? `[${capsule.description.title}](env.${capsule.bindingName})`
+                : `[${capsule.description.title}]`);
         // What the message was focused on is bound as a pasted resource is, where the chat held
         // no binding for it (see ChatMessageOptions.focus).
         if (msg.focus?.bindingName !== undefined && !chatBindings.has(msg.focus.bindingName)) {
@@ -5077,20 +5078,37 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
+// The longest a capsule's title is quoted at by capsuleLabel().
+const MAX_CAPSULE_LABEL_LENGTH = 120;
+
+/**
+ * A capsule's title as one short line: runs of whitespace collapsed, cut at
+ * MAX_CAPSULE_LABEL_LENGTH, and "resource" if nothing is left. A title is whatever the resource
+ * is called, which the message's sender did not write, so this is how it is quoted where only the
+ * message's words are wanted: to the title generators, and in a message's one-line preview.
+ */
+export function capsuleLabel(capsule: CapsuleSpecifier): string {
+  return capsule.description.title.replace(/\s+/g, " ").trim()
+      .slice(0, MAX_CAPSULE_LABEL_LENGTH) || "resource";
+}
+
 /**
  * Replace each capsule's placeholder text in `message` with `render(capsule)`, in position order.
  * Capsules are located by their position and length alone, never by the placeholder's content
- * (see CapsuleSpecifier). `render` defaults to the capsule's title in square brackets, which is
- * what a model that has no bindings (such as the title generator) should see.
+ * (see CapsuleSpecifier). One that starts before the one before it ends is left out, as the chat
+ * leaves it out: a message stored before spans were checked (see assertCapsuleSpans) must not give
+ * a model text the chat hides. `render` defaults to the capsule's label in square brackets, which
+ * is what a model that has no bindings (such as the title generator) should see.
  */
 export function substituteCapsules(
     message: string, capsules: readonly CapsuleSpecifier[] | undefined,
-    render: (capsule: CapsuleSpecifier) => string =
-        capsule => `[${capsule.description.title}]`): string {
+    render: (capsule: CapsuleSpecifier) => string = capsule => `[${capsuleLabel(capsule)}]`)
+    : string {
   if (!capsules?.length) return message;
   let parts: string[] = [];
   let pos = 0;
   for (let capsule of capsules.toSorted((a, b) => a.position - b.position)) {
+    if (capsule.position < pos) continue;
     parts.push(message.slice(pos, capsule.position), render(capsule));
     pos = capsule.position + capsule.length;
   }
