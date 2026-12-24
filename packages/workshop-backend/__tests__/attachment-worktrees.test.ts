@@ -1135,6 +1135,34 @@ describe("attachment worktree ingress", () => {
       "env.ATTACHMENTS/long.pdf; 18 bytes, not shown to you: the model's provider refused a request with it.]");
   }));
 
+  // A refusal right after an image read, mid-turn: the model answered nothing after the read.
+  it("replays the image reads of a refused request as a note from then on", () => inKernel(crypto.randomUUID(), async impl => {
+    const user = env.TEST_USER.getByName(crypto.randomUUID());
+    const dot = impl.gitCache.writeBlob(pngOfSize(24, 100));
+    const chatId = await impl.newChat(user, {profile: USER}, "Look at this", "auto", {attachments:
+      [{oid: dot.oid, mimeType: "image/png", name: "dot.png"}]});
+    const faux = createFauxCore({models: [{id: "faux-model"}]});
+    const requests: Message[][] = [];
+    const turn = (...responses: ReturnType<typeof fauxAssistantMessage>[]) => {
+      faux.setResponses(responses);
+      return runAgent(impl, {model: faux.getModel(), stream: (model, context, options) => {
+        requests.push(structuredClone(context.messages));
+        return faux.stream(model, context, options);
+      }}, chatId, AUTHOR, new AbortController().signal, USER,
+      {provider: "cloudflare", model: "faux-model", apiToken: ""});
+    };
+    await expect(turn(
+      fauxAssistantMessage(fauxToolCall("readFile", {workpiece: "ATTACHMENTS", filename: "dot.png"}),
+                           {stopReason: "toolUse"}),
+      fauxAssistantMessage([], {stopReason: "error", errorMessage: "400 invalid image"}),
+    )).rejects.toThrow("Retrying shows the images the agent read as a note instead.");
+    expect(imageParts(requests[1])).toHaveLength(2);
+    await turn(fauxAssistantMessage(fauxText("Done")));
+    expect(imageParts(requests[2])).toHaveLength(1);
+    expect(fileToolResults(requests[2])).toEqual([{toolName: "readFile", isError: false, content:
+      [{type: "text", text: "dot.png: image not shown to you: the model's provider refused a request with it."}]}]);
+  }));
+
   it("never scans attachment payloads on text-only sends or namespace allocation", () => inKernel(crypto.randomUUID(), async impl => {
     const list = vi.spyOn(impl.storage.chatAttachmentContent, "list")
       .mockImplementation(() => { throw new Error("Unexpected workspace-wide payload scan"); });
