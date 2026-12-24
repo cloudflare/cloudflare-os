@@ -415,7 +415,6 @@ type GmailThreadMetadata = {
   messages?: GmailMessageFull[];
 };
 
-// Decode a base64url-encoded string to raw bytes.
 /** Maximum attachment content exposed through Gmail capabilities. */
 export const MAX_GMAIL_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 /** Conservative raw-message ceiling aligned with Gmail's documented 25 MB personal limit. */
@@ -925,18 +924,8 @@ export function normalizeTextBody(body: string): string {
   return body.replace(/\r\n|\r|\n/g, '\r\n');
 }
 
-function foldBase64(value: string): string {
+export function foldBase64(value: string): string {
   return value.match(/.{1,76}/g)?.join('\r\n') ?? '';
-}
-
-function utf8ToBase64(value: string): string {
-  const bytes = new TextEncoder().encode(value);
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
 }
 
 function encodeHeaderWords(value: string): string[] {
@@ -953,7 +942,7 @@ function encodeHeaderWords(value: string): string[] {
     }
   }
   if (chunk || chunks.length === 0) chunks.push(chunk);
-  return chunks.map(chunkValue => `=?utf-8?B?${utf8ToBase64(chunkValue)}?=`);
+  return chunks.map(chunkValue => `=?utf-8?B?${bytesToBase64(new TextEncoder().encode(chunkValue))}?=`);
 }
 
 function encodeSubjectHeader(subject: string): string {
@@ -1202,7 +1191,7 @@ export function normalizeContentId(value: string): string {
 }
 
 function base64UrlEncodeUtf8(value: string): string {
-  return utf8ToBase64(value).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  return base64UrlEncodeBytes(new TextEncoder().encode(value));
 }
 
 function base64ToBytes(value: string): Uint8Array {
@@ -1685,14 +1674,14 @@ export function buildEncodedEmail(options: GmailOutboundSpec, historical = false
   }
   msg.addMessage({
     contentType: 'text/plain',
-    data: foldBase64(utf8ToBase64(normalizeTextBody(options.text))),
+    data: foldBase64(bytesToBase64(new TextEncoder().encode(normalizeTextBody(options.text)))),
     encoding: 'base64',
   });
 
   if (options.html !== undefined) {
     msg.addMessage({
       contentType: 'text/html',
-      data: foldBase64(utf8ToBase64(normalizeTextBody(options.html))),
+      data: foldBase64(bytesToBase64(new TextEncoder().encode(normalizeTextBody(options.html)))),
       encoding: 'base64',
     });
   }
@@ -2259,7 +2248,7 @@ export function enumerateGmailAttachments(
   return result;
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
+export function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 0x8000) {
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));

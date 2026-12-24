@@ -5,7 +5,7 @@ import type {
   GatekeeperUserVerifier, GitCache, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {
-  base64UrlDecodedByteLength, decodeBase64UrlToBytes, enumerateGmailAttachments,
+  base64UrlDecodedByteLength, bytesToBase64, decodeBase64UrlToBytes, enumerateGmailAttachments, foldBase64,
   emailRecipientToAddress, getGoogleAccountDescription, getGoogleAccountSubject, GmailApi,
   GmailApiError, GmailAttachmentSnapshot,
   GmailDraftFull, GmailDraftRaw, GmailDraftRef, GmailLabelRaw, GmailMessageFull, GmailMessageInfoRaw,
@@ -550,9 +550,7 @@ class GmailStore {
   setSendFingerprint(id: number, rfcMessageId: string, fingerprint: string): void {
     this.#storage.transactionSync(() => {
       const action = this.getAction(id);
-      const expectedMessageId = action?.type === "send"
-        ? ("spec" in action ? action.spec.messageId : undefined)
-        : action?.type === "draftSend" ? action.messageId : undefined;
+      const expectedMessageId = action && outboundMessageId(action);
       const current = this.#kv.get<GmailSendFingerprint>(this.#sendFingerprintKey(id));
       // A pre-upgrade fingerprint left by a definitively rejected attempt is replaced on the
       // retry; while an attempt's outcome is uncertain, its fingerprint stays as it was sent.
@@ -602,9 +600,7 @@ class GmailStore {
       message: {id: string; threadId: string}): void {
     this.#storage.transactionSync(() => {
       const action = this.getAction(actionId);
-      const expectedMessageId = action?.type === "send"
-        ? ("spec" in action ? action.spec.messageId : undefined)
-        : action?.type === "draftSend" ? action.messageId : undefined;
+      const expectedMessageId = action && outboundMessageId(action);
       if (!action || !this.isApplying(actionId) || expectedMessageId !== rfcMessageId) {
         throw new Error("The pending Gmail send changed before completion.");
       }
@@ -622,10 +618,7 @@ class GmailStore {
         delete resource.forwardHtml;
         this.putDraft(resource);
       }
-      this.setDecision(actionId, "applied");
-      this.removeAction(actionId);
-      this.clearApplying(actionId);
-      this.pruneDecisions();
+      this.completeAction(actionId);
     });
   }
 
@@ -677,11 +670,15 @@ class GmailStore {
       delete resource.forwardBody;
       delete resource.forwardHtml;
       this.putDraft(resource);
-      this.setDecision(actionId, "applied");
-      this.removeAction(actionId);
-      this.clearApplying(actionId);
-      this.pruneDecisions();
+      this.completeAction(actionId);
     });
+  }
+
+  completeAction(id: number): void {
+    this.setDecision(id, "applied");
+    this.removeAction(id);
+    this.clearApplying(id);
+    this.pruneDecisions();
   }
 
   setDecision(id: number, decision: GmailDecision): void {
@@ -970,10 +967,7 @@ class GmailStore {
     if (!successor) resource.version++;
     this.putDraft(resource);
 
-    this.setDecision(actionId, "applied");
-    this.removeAction(actionId);
-    this.clearApplying(actionId);
-    this.pruneDecisions();
+    this.completeAction(actionId);
   }
 
   captureFile(bytes: Uint8Array): Promise<GmailForwardSnapshotReference> {
@@ -992,6 +986,13 @@ class GmailStore {
     if (this.listDrafts().some(resource =>
         draftFileReferences(resource).some(other => other.handle === file.handle))) return;
     this.#files.delete(file);
+  }
+
+  endDraft(resource: GmailDraftResource, status: "deleted" | "sent"): void {
+    resource.status = status;
+    resource.version++;
+    this.putDraft(resource);
+    this.clearDraftForwardSnapshot(resource.logicalId);
   }
 
   clearDraftForwardSnapshot(id: string): void {
@@ -1096,12 +1097,14 @@ function isLegacyGmailAction(action: StoredGmailAction): action is LegacyGmailAc
     (action.type === "send" && !("spec" in action));
 }
 
+/** The Message-ID an action sends mail under, for one that sends any and was given one. */
+function outboundMessageId(action: StoredGmailAction): string | undefined {
+  if (action.type === "send" && "spec" in action) return action.spec.messageId;
+  return action.type === "draftSend" ? action.messageId : undefined;
+}
+
 function actionSourceAttachment(action: StoredGmailAction): GmailSourceAttachment | undefined {
-  if (action.type === "draftCreate") return action.sourceAttachment;
-  if (action.type === "draftUpdate" || action.type === "draftDelete" ||
-      action.type === "draftSend") return action.sourceAttachment;
-  if (action.type === "send" && "spec" in action) return action.sourceAttachment;
-  return undefined;
+  return "sourceAttachment" in action ? action.sourceAttachment : undefined;
 }
 
 function actionFileReferences(action: StoredGmailAction): GmailForwardSnapshotReference[] {
@@ -1236,10 +1239,6 @@ function draftPending(store: GmailStore): PendingOverlayAction<GmailDraftOverlay
       }});
       break;
     case "draftDelete":
-      pending.push({id, action: {
-        type: action.type, draftId: logicalId, dependsOn: action.dependsOn,
-      }});
-      break;
     case "draftSend":
       pending.push({id, action: {
         type: action.type, draftId: logicalId, dependsOn: action.dependsOn,
@@ -1433,7 +1432,7 @@ function describeMessage(
 function describeAttachment(
     builder: ActionDescriptionBuilder, label: string, attachment: {
       filename: string | null; contentType: string; size: number; digest: string | undefined;
-      disposition: string | null | undefined; contentId: string | undefined;
+      disposition?: string | null; contentId?: string;
       origin?: "provider" | "agent";
     }): void {
   builder.file(label, {
@@ -1456,13 +1455,7 @@ async function describeOutboundAttachments(
 ): Promise<void> {
   for (const [index, attachment] of attachments.entries()) {
     describeAttachment(builder, `Attachment ${index + 1}`, {
-      filename: attachment.filename,
-      contentType: attachment.contentType,
-      size: atob(attachment.data.replace(/\s/g, "")).length,
-      digest: await attachmentDigest(attachment),
-      disposition: attachment.disposition,
-      contentId: attachment.contentId,
-      ...(attachment.origin ? {origin: attachment.origin} : {}),
+      ...attachment, size: attachmentSize(attachment), digest: await attachmentDigest(attachment),
     });
   }
 }
@@ -1579,20 +1572,7 @@ function renderGmailCardFromDescription(description: ActionDescription): SafeHtm
 async function describeOutboundMessage(
     sender: DescribedSender, intro: string, message: GmailOutboundMessage,
     threadId?: string): Promise<ActionDescriptionBuilder> {
-  const builder = describeMessage(sender, intro, {
-    from: message.from,
-    replyTo: message.replyTo,
-    to: message.to,
-    cc: message.cc,
-    bcc: message.bcc,
-    subject: message.subject,
-    messageId: message.messageId,
-    ...(message.inReplyTo ? {inReplyTo: message.inReplyTo} : {}),
-    ...(message.references ? {references: message.references} : {}),
-    ...(threadId !== undefined ? {threadId} : {}),
-    text: message.body,
-    ...(message.html !== undefined ? {html: message.html} : {}),
-  });
+  const builder = describeMessage(sender, intro, {...message, text: message.body, threadId});
   await describeOutboundAttachments(builder, message.attachments);
   return builder;
 }
@@ -1622,12 +1602,6 @@ function inlineForwardSpec(
     text: body ?? "",
     ...(options.html !== undefined ? {html: options.html} : {}),
   };
-}
-
-function validateForwardFields(
-    message: GmailOutboundMessage, body: string | undefined,
-    options: GmailComposeOptions): void {
-  validateOutboundFields(message, message.subject, body ?? "", options.html);
 }
 
 function hexDigest(digest: ArrayBuffer): string {
@@ -1703,14 +1677,6 @@ async function readDraftProviderBaseline(
     appliedAttachments: await captureDraftAttachmentIdentities(
       exactState.attachments, parsed, current.message.id),
   };
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  }
-  return btoa(binary).match(/.{1,76}/g)?.join("\r\n") ?? "";
 }
 
 /** Capture each upload's exact bytes. On failure, releases whatever this call captured. */
@@ -1813,7 +1779,7 @@ async function refreshLegacyDraftAttachments(
         ...attachment.info,
         mimeType: match.part.contentType,
         disposition: match.part.disposition ?? null,
-        size: atob(match.part.data.replace(/\s/g, "")).length,
+        size: attachmentSize(match.part),
       },
     };
   });
@@ -1933,7 +1899,7 @@ function materializeSourceAttachment(
   return {
     filename: "forwarded-message.eml",
     contentType: snapshot.contentType ?? "message/rfc822",
-    data: bytesToBase64(bytes),
+    data: foldBase64(bytesToBase64(bytes)),
     disposition: "attachment",
     description: snapshot.description,
   };
@@ -1978,9 +1944,30 @@ function validateDraftRecipientPatch(
   }
 }
 
-async function attachmentDigest(attachment: GmailOutboundAttachment): Promise<string> {
-  const encoded = attachment.data.replace(/\s/g, "");
-  return digestBytes(Uint8Array.from(atob(encoded), char => char.charCodeAt(0)));
+type AttachmentData = Pick<GmailOutboundAttachment, "data">;
+
+function attachmentBytes({data}: AttachmentData): Uint8Array<ArrayBuffer> {
+  return Uint8Array.from(atob(data.replace(/\s/g, "")), char => char.charCodeAt(0));
+}
+
+function attachmentSize({data}: AttachmentData): number {
+  return atob(data.replace(/\s/g, "")).length;
+}
+
+function attachmentDigest(attachment: AttachmentData): Promise<string> {
+  return digestBytes(attachmentBytes(attachment));
+}
+
+function outboundAttachmentInfo(attachment: GmailOutboundAttachment): GmailAttachmentInfo {
+  const size = attachmentSize(attachment);
+  return {
+    filename: attachment.filename || null,
+    mimeType: attachment.contentType,
+    size,
+    disposition: attachment.disposition ?? null,
+    ...(attachment.contentId ? {contentId: attachment.contentId} : {}),
+    readable: size <= MAX_GMAIL_ATTACHMENT_BYTES,
+  };
 }
 
 function matchesDraftAttachment(
@@ -2027,33 +2014,14 @@ function providerAttachmentIdentity(
     ? resource.appliedAttachments?.[index] : undefined) ?? {key: `provider-${messageId}-${index}`};
 }
 
-async function parsedDraftToState(
-    logicalId: string, resource: GmailDraftResource, draft: GmailDraftRaw,
-    parsed: GmailParsedDraft, fallbackFrom: string): Promise<GmailDraftState> {
-  const attachments: GmailDraftAttachmentState[] = await Promise.all(parsed.attachments.map(
-    async (attachment, index) => {
-      const encoded = attachment.data.replace(/\s/g, "");
-      const size = atob(encoded).length;
-      const contentDigest = await attachmentDigest(attachment);
-      const applied = providerAttachmentIdentity(resource, draft.message.id, index);
-      return {
-        key: applied.key,
-        info: {
-          filename: attachment.filename || null,
-          mimeType: attachment.contentType,
-          size,
-          disposition: attachment.disposition ?? null,
-          ...(attachment.contentId ? {contentId: attachment.contentId} : {}),
-          readable: size <= MAX_GMAIL_ATTACHMENT_BYTES,
-        },
-        contentDigest,
-        ...(applied.file && applied.contentDigest === contentDigest ? {file: applied.file} : {}),
-      };
-    }));
+function parsedDraftState(
+    resource: GmailDraftResource, draft: GmailDraftRaw | GmailDraftFull,
+    parsed: Omit<GmailParsedDraft, "attachments">, fallbackFrom: string,
+    attachments: GmailDraftAttachmentState[]): GmailDraftState {
   const inlineForward = resource.source?.kind === "forward" && resource.source.format === "inline" &&
     resource.forwardSnapshot;
   return {
-    logicalId,
+    logicalId: resource.logicalId,
     providerId: draft.id,
     from: parsed.from ?? fallbackFrom,
     replyTo: parsed.replyTo,
@@ -2078,38 +2046,26 @@ async function parsedDraftToState(
   };
 }
 
-function parsedDraftSnapshotToState(
-    logicalId: string, resource: GmailDraftResource, draft: GmailDraftFull,
-    parsed: GmailParsedDraftSnapshot, fallbackFrom: string): GmailDraftState {
-  const inlineForward = resource.source?.kind === "forward" && resource.source.format === "inline" &&
-    resource.forwardSnapshot;
-  return {
-    logicalId,
-    providerId: draft.id,
-    from: parsed.from ?? fallbackFrom,
-    replyTo: parsed.replyTo,
-    messageId: draft.message.id,
-    threadId: draft.message.threadId,
-    to: parsed.to,
-    cc: parsed.cc,
-    bcc: parsed.bcc,
-    ...(parsed.date !== undefined ? {date: parsed.date} : {}),
-    subject: parsed.subject,
-    text: inlineForward && resource.forwardBody !== undefined ? resource.forwardBody : parsed.text,
-    ...(inlineForward && resource.forwardHtml !== undefined
-      ? {html: resource.forwardHtml}
-      : !inlineForward && parsed.html !== undefined ? {html: parsed.html} : {}),
-    ...(parsed.messageId ? {rfcMessageId: parsed.messageId} : {}),
-    ...(parsed.inReplyTo ? {inReplyTo: parsed.inReplyTo} : {}),
-    ...(parsed.references ? {references: parsed.references} : {}),
-    timestamp: Number(draft.message.internalDate) || resource.createdAt,
-    ...(resource.source ? {source: resource.source} : {}),
-    attachments: parsed.attachments.map((snapshot, index) => {
-      const {key, contentDigest, file} = providerAttachmentIdentity(resource, draft.message.id, index);
-      return {key, info: snapshot.info, ...(contentDigest ? {contentDigest} : {}), ...(file ? {file} : {})};
-    }),
-    version: resource.version,
-  };
+/** The attachments of a draft revision whose bytes were read. */
+function rawDraftAttachments(
+    resource: GmailDraftResource, messageId: string,
+    parsed: GmailParsedDraft): Promise<GmailDraftAttachmentState[]> {
+  return Promise.all(parsed.attachments.map(async (attachment, index) => {
+    const info = outboundAttachmentInfo(attachment);
+    const contentDigest = await attachmentDigest(attachment);
+    const {key, file, contentDigest: applied} = providerAttachmentIdentity(resource, messageId, index);
+    return {key, info, contentDigest, ...(file && applied === contentDigest ? {file} : {})};
+  }));
+}
+
+/** The attachments of a draft revision whose parts were only listed. */
+function listedDraftAttachments(
+    resource: GmailDraftResource, messageId: string,
+    parsed: GmailParsedDraftSnapshot): GmailDraftAttachmentState[] {
+  return parsed.attachments.map(({info}, index) => {
+    const {key, contentDigest, file} = providerAttachmentIdentity(resource, messageId, index);
+    return {key, info, ...(contentDigest ? {contentDigest} : {}), ...(file ? {file} : {})};
+  });
 }
 
 function draftInfo(state: GmailDraftState): GmailDraftInfo {
@@ -2243,7 +2199,7 @@ async function rebuiltForwardAttachments(
     const index = attachment.file ? upload++ : exact[position] >= 0 ? exact[position] : claim(attachment, false);
     const part = rebuilt.attachments[index];
     if (index < 0 || !part) return [];
-    const size = atob(part.data.replace(/\s/g, "")).length;
+    const size = attachmentSize(part);
     return [{attachment: {...attachment, info: {
       ...attachment.info, mimeType: part.contentType, size, readable: size <= MAX_GMAIL_ATTACHMENT_BYTES,
     }}, part}];
@@ -2577,13 +2533,19 @@ async function loadDraftBase(
     }
     const draft = await ctx.api.getDraft(resource.providerId);
     const parsed = await parseSafeGmailDraft(draft.message);
-    return {state: await parsedDraftToState(resource.logicalId, resource, draft, parsed, ctx.selfEmail),
-      provider: {message: draft.message, parsed}};
+    return {
+      state: parsedDraftState(resource, draft, parsed, ctx.selfEmail,
+        await rawDraftAttachments(resource, draft.message.id, parsed)),
+      provider: {message: draft.message, parsed},
+    };
   }
   const full = await ctx.api.getDraftFull(resource.providerId);
-  return {state: parsedDraftSnapshotToState(
-    resource.logicalId, resource, full, await ctx.api.parseDraftSnapshot(full.message),
-    ctx.selfEmail), full};
+  const parsed = await ctx.api.parseDraftSnapshot(full.message);
+  return {
+    state: parsedDraftState(resource, full, parsed, ctx.selfEmail,
+      listedDraftAttachments(resource, full.message.id, parsed)),
+    full,
+  };
 }
 
 async function loadSimulatedDraft(
@@ -2608,10 +2570,7 @@ async function loadSimulatedDraft(
     if (ctx.store.hasApplyingDraftSend(canonicalId)) {
       throw new Error("This Gmail draft has an uncertain send outcome.", {cause: error});
     }
-    current.status = "deleted";
-    current.version++;
-    ctx.store.putDraft(current);
-    ctx.store.clearDraftForwardSnapshot(canonicalId);
+    ctx.store.endDraft(current, "deleted");
     throw new Error("This Gmail draft has been deleted.", {cause: error});
   }
   const resolvedAfterRead = ctx.store.resolveDraftId(logicalId);
@@ -2683,10 +2642,6 @@ async function messageStillAvailable(ctx: GmailContext, messageId: string): Prom
   return matched.has(messageId);
 }
 
-async function sourceStillAvailable(ctx: GmailContext, source: GmailDraftSource): Promise<boolean> {
-  return messageStillAvailable(ctx, source.messageId);
-}
-
 async function restrictedThreadMessageIds(ctx: GmailContext, threadId: string): Promise<string[]> {
   const matched = new Set<string>();
   await walkRestrictedMessages(ctx, messages => {
@@ -2730,20 +2685,13 @@ async function restrictedThreadScope(
   if (!admitted.length) {
     throw new Error("This Gmail thread is not available through this restricted binding.");
   }
-  for (let i = 0; i < admitted.length; i += 5) {
-    await Promise.all(admitted.slice(i, i + 5).map(async messageId => {
-      const metadata = await ctx.api.getMessageMetadata(messageId);
-      if (metadata.threadId !== threadId) {
-        throw new Error("Gmail message thread identity changed unexpectedly.");
-      }
-      return undefined;
-    }));
-  }
+  await fetchInBatches(admitted, async messageId => {
+    const metadata = await ctx.api.getMessageMetadata(messageId);
+    if (metadata.threadId !== threadId) {
+      throw new Error("Gmail message thread identity changed unexpectedly.");
+    }
+  });
   return gmailRestrictedScope(admitted);
-}
-
-function effectiveListQuery(ctx: GmailReadContext, caller?: string): string | undefined {
-  return combineGmailQueries(ctx.searchQuery, caller);
 }
 
 function listLabelIds(ctx: GmailReadContext, defaultInbox: boolean): string[] | undefined {
@@ -2767,7 +2715,7 @@ type GmailListRequest = {
 
 function listRequest(
     ctx: GmailReadContext, defaultInbox: boolean, callerQuery?: string): GmailListRequest {
-  const query = effectiveListQuery(ctx, callerQuery);
+  const query = combineGmailQueries(ctx.searchQuery, callerQuery);
   const labelIds = listLabelIds(ctx, defaultInbox);
   return {
     query,
@@ -2792,7 +2740,7 @@ function disposeEntryTargets<Entry>(
   }
 }
 
-// A cursor page's Gmail reads, five at a time.
+/** Gmail reads, five at a time. */
 async function fetchInBatches<Item, Result>(
     items: readonly Item[], fetch: (item: Item) => Promise<Result>): Promise<Result[]> {
   const results: Result[] = [];
@@ -3217,7 +3165,7 @@ class GmailSessionImpl extends ApprovalQueueRpcTarget implements GmailSession {
     const resource = this.#ctx.store.getDraft(id);
     if (!resource) throw new Error("Unknown Gmail draft ID for this binding.");
     if (this.#ctx.restricted &&
-        (!resource.source || !await sourceStillAvailable(this.#ctx, resource.source))) {
+        (!resource.source || !await messageStillAvailable(this.#ctx, resource.source.messageId))) {
       throw new Error("This Gmail draft is not available through this restricted binding.");
     }
     const {state} = await loadSimulatedDraft(this.#ctx, resource.logicalId);
@@ -3507,11 +3455,7 @@ class GmailThreadStub extends ApprovalQueueRpcTarget implements GmailThread {
     }
     // A draft message that is being sent or deleted may be gone from Gmail already.
     const admitted = scope.admittedMessageIds.filter(id => !overlay.hiddenMessageIds.has(id));
-    const metadata: GmailMessageFull[] = [];
-    for (let i = 0; i < admitted.length; i += 5) {
-      metadata.push(...await Promise.all(
-        admitted.slice(i, i + 5).map(id => this.#ctx.api.getMessageMetadata(id))));
-    }
+    const metadata = await fetchInBatches(admitted, id => this.#ctx.api.getMessageMetadata(id));
     const info = await threadInfo(this.#ctx, {
       id: this.#threadId,
       snippet: metadata[0]?.snippet,
@@ -3572,15 +3516,8 @@ class GmailThreadStub extends ApprovalQueueRpcTarget implements GmailThread {
         `${MAX_GMAIL_VISIBLE_THREAD_MESSAGES} can be filtered by participant.`);
     }
     const target = emailRecipientToAddress(normalized).address.toLowerCase();
-    const visible: string[] = [];
-    for (let i = 0; i < ids.length; i += 5) {
-      const batch = ids.slice(i, i + 5);
-      const participants = await Promise.all(
-        batch.map(id => this.#ctx.api.getMessageParticipants(id)));
-      for (let j = 0; j < batch.length; j++) {
-        if (participants[j].has(target)) visible.push(batch[j]);
-      }
-    }
+    const participants = await fetchInBatches(ids, id => this.#ctx.api.getMessageParticipants(id));
+    const visible = ids.filter((_, i) => participants[i].has(target));
     // Mail waiting to be sent is matched on the sender and recipients it will be sent with.
     const visiblePending = pending.filter(({info}) =>
       [info.from, ...info.to, ...info.cc, ...info.bcc].some(
@@ -3858,13 +3795,29 @@ class GmailMessageStub extends ApprovalQueueRpcTarget implements GmailMessage {
     }));
   }
 
-  async #reply(body: string, replyAll: boolean, options: GmailReplyOptions = {}): Promise<string> {
-    validateGmailBody(body);
-    if (options.html !== undefined) validateGmailBody(options.html);
+  async #buildReply(body: string, replyAll: boolean, options: GmailReplyOptions):
+      Promise<{sender: GmailSender; message: GmailOutboundMessage}> {
     const source = await this.#ctx.api.getMessageMetadata(this.#messageId);
     const sender = await resolveSender(this.#ctx, options.from);
     const message = await this.#ctx.api.buildReplyFromMetadata(sender, source, body, replyAll, options);
     validateOutboundFields(message, message.subject, message.body, message.html);
+    return {sender, message};
+  }
+
+  async #buildForward(to: string[], body: string | undefined, options: GmailComposeOptions):
+      Promise<{sender: GmailSender; message: GmailOutboundMessage; snapshot: GmailSourceAttachment}> {
+    const source = await this.#forwardSource();
+    const sender = await resolveSender(this.#ctx, options.from);
+    const message = await this.#ctx.api.buildForwardRaw(sender, source, to, body, options);
+    validateOutboundFields(message, message.subject, body ?? "", options.html);
+    const snapshot = await captureSourceAttachment(this.#ctx.store, source, message);
+    return {sender, message, snapshot};
+  }
+
+  async #reply(body: string, replyAll: boolean, options: GmailReplyOptions = {}): Promise<string> {
+    validateGmailBody(body);
+    if (options.html !== undefined) validateGmailBody(options.html);
+    const {sender, message} = await this.#buildReply(body, replyAll, options);
     await submitSendAction(this.#ctx, {
       type: "send",
       mode: "reply",
@@ -3894,11 +3847,7 @@ class GmailMessageStub extends ApprovalQueueRpcTarget implements GmailMessage {
 
   async forward(
       to: string[], body?: string, options: GmailComposeOptions = {}): Promise<string> {
-    const source = await this.#forwardSource();
-    const sender = await resolveSender(this.#ctx, options.from);
-    const message = await this.#ctx.api.buildForwardRaw(sender, source, to, body, options);
-    validateForwardFields(message, body, options);
-    const snapshot = await captureSourceAttachment(this.#ctx.store, source, message);
+    const {sender, message, snapshot} = await this.#buildForward(to, body, options);
     try {
       await submitSendAction(this.#ctx, {
         type: "send",
@@ -3926,10 +3875,7 @@ class GmailMessageStub extends ApprovalQueueRpcTarget implements GmailMessage {
   async #createReplyDraft(
       body: string, replyAll: boolean, options: GmailReplyOptions = {}): Promise<GmailDraft> {
     validateGmailBody(body);
-    const source = await this.#ctx.api.getMessageMetadata(this.#messageId);
-    const sender = await resolveSender(this.#ctx, options.from);
-    const message = await this.#ctx.api.buildReplyFromMetadata(sender, source, body, replyAll, options);
-    validateOutboundFields(message, message.subject, message.body, message.html);
+    const {sender, message} = await this.#buildReply(body, replyAll, options);
     return createDraftFromMessage(this.#ctx, sender, message, {
       source: {kind: "reply", messageId: this.#messageId},
       threadId: this.#threadId,
@@ -3947,11 +3893,7 @@ class GmailMessageStub extends ApprovalQueueRpcTarget implements GmailMessage {
 
   async createForwardDraft(
       to: string[], body?: string, options: GmailComposeOptions = {}): Promise<GmailDraft> {
-    const source = await this.#forwardSource();
-    const sender = await resolveSender(this.#ctx, options.from);
-    const message = await this.#ctx.api.buildForwardRaw(sender, source, to, body, options);
-    validateForwardFields(message, body, options);
-    const snapshot = await captureSourceAttachment(this.#ctx.store, source, message);
+    const {sender, message, snapshot} = await this.#buildForward(to, body, options);
     return createDraftFromMessage(this.#ctx, sender, message, {
       source: {kind: "forward", messageId: this.#messageId, format: "inline"},
       sourceSnapshot: snapshot,
@@ -4121,29 +4063,17 @@ class GmailPendingMessageStub extends ApprovalQueueRpcTarget implements GmailMes
     const current = this.#current();
     if ("delivered" in current) return current.delivered.attachments();
     const parsed = await parseSafeGmailDraft(await this.#pendingEmail(current.sent));
-    const attachments = parsed.attachments.map(attachment => {
-      const data = attachment.data.replace(/\s/g, "");
-      const size = atob(data).length;
-      const contentId = attachment.contentId?.replace(/^<|>$/g, "");
-      const info: GmailAttachmentInfo = {
-        filename: attachment.filename || null,
-        mimeType: attachment.contentType,
-        size,
-        disposition: attachment.disposition ?? null,
-        ...(contentId ? {contentId} : {}),
-        readable: size <= MAX_GMAIL_ATTACHMENT_BYTES,
-      };
-      return {info, data};
-    });
+    const attachments = parsed.attachments.map(attachment => ({
+      attachment,
+      info: outboundAttachmentInfo(
+        {...attachment, contentId: attachment.contentId?.replace(/^<|>$/g, "")}),
+    }));
     await this.#ctx.approvalQueue.authorizeObservation({
       title: `List ${attachments.length} Gmail attachments`,
       description: "Read attachment and inline MIME-part metadata for this message.",
     });
-    return attachments.map(({info, data}) => {
-      const read = async () => {
-        const bytes = Uint8Array.from(atob(data), char => char.charCodeAt(0));
-        return bytes.buffer as ArrayBuffer;
-      };
+    return attachments.map(({info, attachment}) => {
+      const read = async () => attachmentBytes(attachment).buffer;
       return {
         info, attachment: new GmailAttachmentStub(this.#ctx, info, read, storedAttachmentOpener(read, info.size)),
       };
@@ -4514,23 +4444,13 @@ class GmailHookDeliveryImpl extends RpcTarget implements GmailHookDelivery {
 async function describeDraftAction(
     sender: DescribedSender, intro: string, state: GmailDraftState,
     message?: GmailOutboundMessage): Promise<ActionDescriptionBuilder> {
-  const threading = message ?? state;
-  const described: DescribedMessage = {
-    from: message?.from ?? state.from,
-    replyTo: message?.replyTo ?? state.replyTo,
-    to: message?.to ?? state.to,
-    cc: message?.cc ?? state.cc,
-    bcc: message?.bcc ?? state.bcc,
-    subject: message?.subject ?? state.subject,
-    ...(state.rfcMessageId !== undefined ? {messageId: state.rfcMessageId} : {}),
-    ...(state.date !== undefined ? {date: state.date} : {}),
-    ...(threading.inReplyTo ? {inReplyTo: threading.inReplyTo} : {}),
-    ...(threading.references ? {references: threading.references} : {}),
-    ...(state.threadId !== undefined ? {threadId: state.threadId} : {}),
-    text: message?.body ?? state.text,
-    ...((message?.html ?? state.html) !== undefined ? {html: message?.html ?? state.html} : {}),
-  };
-  const builder = describeMessage(sender, intro, described);
+  const builder = describeMessage(sender, intro, {
+    ...(message ? {...message, text: message.body} : state),
+    html: message?.html ?? state.html,
+    messageId: state.rfcMessageId,
+    date: state.date,
+    threadId: state.threadId,
+  });
   if (message) {
     await describeOutboundAttachments(builder, message.attachments);
   } else {
@@ -4577,19 +4497,8 @@ async function createDraftFromMessage(
     const now = Date.now();
     const attachments: GmailDraftAttachmentState[] = await Promise.all(
       message.attachments.filter(attachment => !attachment.origin).map(async (attachment, index) => {
-        const bytes = atob(attachment.data.replace(/\s/g, "")).length;
-        return {
-          key: String(index),
-          info: {
-            filename: attachment.filename || null,
-            mimeType: attachment.contentType,
-            size: bytes,
-            disposition: attachment.disposition ?? null,
-            ...(attachment.contentId ? {contentId: attachment.contentId} : {}),
-            readable: bytes <= MAX_GMAIL_ATTACHMENT_BYTES,
-          },
-          contentDigest: await attachmentDigest(attachment),
-        };
+        const info = outboundAttachmentInfo(attachment);
+        return {key: String(index), info, contentDigest: await attachmentDigest(attachment)};
       }));
     attachments.push(...uploaded);
     const state: GmailDraftState = {
@@ -4802,8 +4711,7 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
         (!identified && /^\d+$/.test(attachment.key) ? providerSnapshots[Number(attachment.key)] : undefined);
       const read = async (): Promise<ArrayBuffer> => {
         if (part) {
-          return Uint8Array.from(atob(part.data.replace(/\s/g, "")), char => char.charCodeAt(0))
-            .buffer as ArrayBuffer;
+          return attachmentBytes(part).buffer;
         }
         if (snapshot) return this.#ctx.api.getAttachmentContent(snapshot);
         if (source) return (await this.#ctx.store.readFile(source)).buffer as ArrayBuffer;
@@ -4956,8 +4864,7 @@ class GmailDraftStub extends ApprovalQueueRpcTarget implements GmailDraft {
     // rewritten, not from being read. A part is the upload only with the upload's digest, so where
     // the exact parse cannot take the draft's parts apart, a lenient one's parts are tried.
     const parts = await parseGmailDraftAttachments(message).then(
-      exact => exact.map(part =>
-        Uint8Array.from(atob(part.data.replace(/\s/g, "")), char => char.charCodeAt(0))),
+      exact => exact.map(attachmentBytes),
       async () => (await parseMimeMessage(message.raw)).attachments.map(({content}) =>
         typeof content === "string" ? new TextEncoder().encode(content) : new Uint8Array(content)));
     for (const bytes of parts) {
@@ -5333,22 +5240,20 @@ async function applyMessageMutation(
 }
 
 async function existingMessageIds(api: GmailApi, ids: readonly string[]): Promise<string[]> {
-  const existing: string[] = [];
-  for (let i = 0; i < ids.length; i += 5) {
-    const batch = ids.slice(i, i + 5);
-    const found = await Promise.all(batch.map(async id => {
-      try {
-        await api.getMessageMetadata(id);
-        return true;
-      } catch (error) {
-        if (error instanceof GmailApiError && error.status === 404) return false;
-        throw error;
-      }
-    }));
-    existing.push(...batch.filter((_, j) => found[j]));
-  }
-  return existing;
+  const found = await fetchInBatches(ids, async id => {
+    try {
+      await api.getMessageMetadata(id);
+      return true;
+    } catch (error) {
+      if (error instanceof GmailApiError && error.status === 404) return false;
+      throw error;
+    }
+  });
+  return ids.filter((_, i) => found[i]);
 }
+
+const DIFFERENT_ACCOUNT =
+  "This Gmail binding belongs to a different Google account. Reconnect the original account.";
 
 @validateRpc()
 export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplProps>
@@ -5376,8 +5281,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
     if (token !== this.#verifiedToken) {
       const pinned = this.ctx.storage.kv.get<string>("gmail:accountSubject");
       if (pinned && pinned !== await this.#getTokenSubject(token)) {
-        throw new Error(
-          "This Gmail binding belongs to a different Google account. Reconnect the original account.");
+        throw new Error(DIFFERENT_ACCOUNT);
       }
       this.#verifiedToken = token;
     }
@@ -5394,14 +5298,12 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
     if (!description.uniqueName) throw new Error("Google account has no email address.");
     const pinned = this.ctx.storage.kv.get<string>("gmail:accountSubject");
     if (pinned && pinned !== subject) {
-      throw new Error(
-        "This Gmail binding belongs to a different Google account. Reconnect the original account.");
+      throw new Error(DIFFERENT_ACCOUNT);
     }
     // Legacy bindings predate subject pinning. Verify their last known email once before adopting
     // a stable subject; after that, Workspace primary-email renames are safe to accept.
     if (!pinned && cached && cached.toLowerCase() !== description.uniqueName.toLowerCase()) {
-      throw new Error(
-        "This Gmail binding belongs to a different Google account. Reconnect the original account.");
+      throw new Error(DIFFERENT_ACCOUNT);
     }
     if (!pinned) this.ctx.storage.kv.put("gmail:accountSubject", subject);
     this.ctx.storage.kv.put("selfEmail", description.uniqueName);
@@ -5944,10 +5846,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
             throw new Error(
               "The Gmail draft resource disappeared while being deleted.", {cause: error});
           }
-          resource.status = "deleted";
-          resource.version++;
-          store.putDraft(resource);
-          store.clearDraftForwardSnapshot(action.draftId);
+          store.endDraft(resource, "deleted");
           store.clearApplying(actionId);
           break;
         }
@@ -5969,11 +5868,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
         } catch (error) {
           if (!(error instanceof GmailApiError && error.status === 404)) throw error;
         }
-        const resource = store.getDraft(action.draftId)!;
-        resource.status = "deleted";
-        resource.version++;
-        store.putDraft(resource);
-        store.clearDraftForwardSnapshot(action.draftId);
+        store.endDraft(store.getDraft(action.draftId)!, "deleted");
         break;
       }
       case "draftSend": {
@@ -6046,10 +5941,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
           store.completeSentAction(actionId, action.messageId, sent);
           return;
         }
-        resource.status = "sent";
-        resource.version++;
-        store.putDraft(resource);
-        store.clearDraftForwardSnapshot(action.draftId);
+        store.endDraft(resource, "sent");
         break;
       }
       case "labelCreate": {
@@ -6127,10 +6019,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
         throw new Error(`Unknown Gmail action type: ${(action as {type: string}).type}`);
       }
 
-      store.setDecision(actionId, "applied");
-      store.removeAction(actionId);
-      store.clearApplying(actionId);
-      store.pruneDecisions();
+      store.completeAction(actionId);
     } finally {
       this.#applying.delete(actionId);
     }
@@ -6150,8 +6039,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
       // reconciliation. Preserve that provider draft while rejecting the local pending action.
       store.mapDraftToProvider(action.draft.logicalId, receipt.draftId, actionId);
     }
-    const sentMessageId = action.type === "send" ? ("spec" in action ? action.spec.messageId : undefined)
-      : action.type === "draftSend" ? action.messageId : undefined;
+    const sentMessageId = outboundMessageId(action);
     if (uncertain && sentMessageId) store.markSendWithdrawn(sentMessageId);
     store.setDecision(actionId, "rejected");
     store.removeAction(actionId);
