@@ -2460,7 +2460,7 @@ class GoogleCalendarSessionImpl extends RpcTarget implements GoogleCalendarSessi
     // A listing leaves cancelled events out, so each event it shows shared is just what verifying it
     // would ask the connected account, and one bearer answered for them all. Only a warmup: a failure
     // to record them leaves verification to ask.
-    let shared = subresources.filter(subresource => parseAccountSubresource(subresource).kind === "event");
+    let shared = subresources.filter(subresource => parseCalendarSubresource(subresource).kind === "event");
     let bearers = [...served].filter(([, requests]) => requests > 0);
     if (shared.length > 0 && bearers.length === 1) {
       try {
