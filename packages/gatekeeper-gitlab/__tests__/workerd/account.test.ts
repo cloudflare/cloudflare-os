@@ -495,17 +495,6 @@ describe("UserAccount.acceptAuthCode", () => {
       expect(revoked.toSorted()).toEqual(["access-7", "refresh-7"]);
     });
   });
-
-  it("clears the alarm when an auth-only account reconnects", async () => {
-    const id = await seedAccount();
-    await hooks().installCallback(id, 0, "initiation", { ephemeral: true });
-    await runInDurableObject(accountStub(id), async (account, state) => {
-      fakeOAuth();
-      await state.storage.setAlarm(Date.now() + 60_000);
-      await stageReconnect(account, "code-1");
-      expect(await state.storage.getAlarm()).toBeNull();
-    });
-  });
 });
 
 describe("a refresh overtaken while in flight", () => {

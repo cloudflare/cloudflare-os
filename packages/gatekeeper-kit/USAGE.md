@@ -91,7 +91,9 @@ even one that threw or lost its reply. A single-use nonce does not ensure this: 
 link, and a link armed again after the grant went live starts under the new connection generation, so
 it passes every fence. Unless every connect link gets a new account, record the attempt: refuse when
 `isConnectAttempted(kv)` (early, to skip provider work, and again where the live credential is
-written), then mark it in that same synchronous section. `completeOAuthAttempt()` does this itself.
+written), then mark it in that same synchronous section. `completeOAuthAttempt()` does this itself
+with only the early check, because a newer link replaces the nonce it rechecks after the exchange.
+Do not give an account a second completion path beside it.
 
 ```ts
 if (isConnectAttempted(kv)) return refuse();
@@ -160,10 +162,14 @@ For standard OAuth `UserAccount` flows, `completeOAuthAttempt()` and `commitOAut
 rechecks of the callback and the claimed attempt, fencing on the connection generation each attempt
 must record as `startedUnder`, reconnect staging, first-connect rollback on `complete()` failure,
 the once-only `complete()`, and exact-stage commit) while letting each provider supply its own
-exchange, pinning, extra stage fields, and disposal policy. The account settles its own alarm from
-the result: clear the incomplete-connect timeout, or replace it for a transient sign-in.
+exchange, pinning, extra stage fields, and disposal policy. `dispose` receives only authorized grants
+that cannot be kept, each with the reason; whether to revoke is still the provider's call. `exchange`
+cleans up any grant it refuses. The account settles its own alarm from the result, whose
+`firstConnect` tells the two paths apart: clear the incomplete-connect timeout, or replace it for a
+transient sign-in.
 `handleOAuthCallback()` in `@gadgets/gatekeeper-kit/preview-oauth` pairs with it on the
-`/oauth` HTTP route. They do not run all of it: they pass no refreshability expiry to `complete()` or
+`/oauth` HTTP route, and answers a spent or expired link with the kit's `INVALID_LINK_HTML` unless
+given an `invalidLinkHtml`. They do not run all of it: they pass no refreshability expiry to `complete()` or
 `reconnectComplete()`, a new stage overwrites a displaced one without handing its grant to
 `dispose`, and a commit does not hand over the live grant it retires. A provider that needs any of
 those drives the primitives below.
@@ -221,9 +227,10 @@ its recorded stage id to `commitReconnect`. The stage TTL controls how long the 
 The optional `expiresAt` passed to `complete()` or `reconnectComplete()` is a separate absolute
 estimate of when the credentials stop being refreshable, not the access-token or stage expiry.
 
-An RPC rejection from `reconnectComplete()` is ambiguous: Workshop may already hold the `stageId`, so
-the stage must stay committable. Nothing expires it locally — `commitStagedCredentials` refuses it
-once the TTL passes, but the record survives until the next stage replaces it.
+After an RPC rejection from `reconnectComplete()` the stage is left unused: Workshop may have recorded
+the `stageId`, but the browser never received the ticket that would commit it. It needs no cleanup.
+`commitStagedCredentials` refuses it once the TTL passes, and the record survives until the next stage
+replaces it.
 
 `disposeMintIfSafe` belongs to the gatekeeper and must not throw. It revokes only when the provider
 guarantees cleanup cannot invalidate live or successor credentials. For grant-wide revocation, it

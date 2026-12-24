@@ -191,7 +191,6 @@ export default {
         url,
         previewOAuth,
         accountFor: doId => accountFor(ctx, doId),
-        invalidLinkHtml: INVALID_LINK_HTML,
         onProviderError: () => htmlResponse(errorPageHtml(
           "GitLab authorization failed", "Please restart the connection flow from Cloudflare OS."), 400),
         renderResult: handoff => htmlResponse(connectHandoffPageHtml(handoff)),
@@ -390,15 +389,8 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
         return { kind: "authorized", grant };
       },
       createUser: () => this.ctx.exports.GatekeeperUserImpl({ props: { userObjectId: this.ctx.id.toString() } }),
-      dispose: async (grant, reason) => {
-        // Follow discardMint's policy on overtaken reconnects: revoke only when the account was
-        // disconnected (nothing live to harm), since older self-hosted GitLab (Doorkeeper token
-        // reuse) can return the live pair on a reconnect.
-        if (reason === "superseded" && this.#creds.stored() !== undefined) return;
-        await this.#revokeTokens(grant.refreshToken, grant.accessToken);
-      },
+      dispose: grant => this.#revokeUnlessLive(grant),
       messages: {
-        missingCallback: "Took too long to complete authorization. Please try again.",
         disconnected: "The GitLab account was disconnected while it was being authorized. Please connect it again.",
         superseded: "This GitLab account was reconnected again while this reconnect was finishing, so this one was discarded.",
       },
@@ -425,11 +417,7 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
       kv: this.ctx.storage.kv,
       creds: this.#creds,
       stageId,
-      dispose: async grant => {
-        if (this.#creds.stored() === undefined) {
-          await this.#revokeTokens(grant.refreshToken, grant.accessToken);
-        }
-      },
+      dispose: grant => this.#revokeUnlessLive(grant),
       messages: {
         superseded: "This GitLab account was reconnected again while this reconnect was finishing, so this one was discarded.",
       },
@@ -584,6 +572,14 @@ export class UserAccount extends DurableObject<Env> implements AccountCredential
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
     if (grant) await this.#revokeTokens(grant.refreshToken, grant.accessToken);
+  }
+
+  /**
+   * Revokes a grant that will not be kept, as `discardMint` does: only when no grant is live, since
+   * older self-hosted GitLab (Doorkeeper token reuse) can return the live pair on a reconnect.
+   */
+  async #revokeUnlessLive(grant: GitLabGrant): Promise<void> {
+    if (this.#creds.stored() === undefined) await this.#revokeTokens(grant.refreshToken, grant.accessToken);
   }
 
   /**

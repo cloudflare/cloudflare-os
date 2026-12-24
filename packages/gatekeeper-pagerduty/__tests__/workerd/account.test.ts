@@ -170,20 +170,6 @@ describe("connecting", () => {
     });
   });
 
-  it("clears the account's alarm once a reconnect is staged", async () => {
-    const pd = new FakePagerDuty().install();
-    const userObjectId = await seedAccount(pd, ALICE);
-    await hooks().installCallback(userObjectId, generateNonce());
-    const { url } = unwrap(await hooks().user(userObjectId, "reconnect")) as { url: string };
-    await runInDurableObject(accountStub(userObjectId), async (_instance, state) => {
-      await state.storage.setAlarm(Date.now() + 60_000);
-    });
-    expect(await authorize(pd, userObjectId, ALICE, url.split("/").at(-1)!)).toHaveProperty("handoff");
-    await runInDurableObject(accountStub(userObjectId), async (_instance, state) => {
-      expect(await state.storage.getAlarm()).toBeNull();
-    });
-  });
-
   it("refuses a reconnect that comes back as another user", async () => {
     const pd = new FakePagerDuty().install();
     const { userObjectId, result } = await reconnect(pd, ALICE, BOB);

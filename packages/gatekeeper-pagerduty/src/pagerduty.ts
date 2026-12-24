@@ -234,7 +234,6 @@ export default {
         url,
         previewOAuth,
         accountFor: doId => accountFor(ctx, doId),
-        invalidLinkHtml: INVALID_LINK_HTML,
         onProviderError: () => htmlResponse(errorPageHtml(
           "PagerDuty authorization was not granted", "Start the connection again from the Workshop."), 400),
         renderResult: result => "refused" in result

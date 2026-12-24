@@ -1,5 +1,5 @@
 import { SignJWT, jwtVerify, type JWTPayload } from "jose";
-import { htmlResponse } from "./connect-pages";
+import { htmlResponse, INVALID_LINK_HTML } from "./connect-pages";
 
 const OAUTH_STATE_MAX_AGE = "10m";
 const HEX_64 = /^[0-9a-f]{64}$/i;
@@ -321,8 +321,8 @@ export type HandleOAuthCallbackOptions<Account extends OAuthCallbackAccount> = {
   previewOAuth: PreviewOAuth;
   /** Resolves `userObjectId` to an account stub, or `null` if malformed. */
   accountFor(userObjectId: string): Account | null;
-  /** HTML page rendered when the OAuth nonce is expired, already used, or unknown. */
-  invalidLinkHtml: string;
+  /** Page for an expired, already used, or unknown nonce. Defaults to the kit's `INVALID_LINK_HTML`. */
+  invalidLinkHtml?: string;
   /** Renders the error response after a provider refusal (`error` query parameter) has consumed the nonce. */
   onProviderError(oauthError: string, url: URL): Response;
   /** Renders the response for a non-null `acceptAuthCode()` result (handoff or refusal page). */
@@ -339,7 +339,9 @@ export type HandleOAuthCallbackOptions<Account extends OAuthCallbackAccount> = {
 export async function handleOAuthCallback<Account extends OAuthCallbackAccount>(
   options: HandleOAuthCallbackOptions<Account>,
 ): Promise<Response> {
-  const { url, previewOAuth, accountFor, invalidLinkHtml, onProviderError, renderResult } = options;
+  const {
+    url, previewOAuth, accountFor, invalidLinkHtml = INVALID_LINK_HTML, onProviderError, renderResult,
+  } = options;
 
   let userObjectId: string;
   let oauthNonce: string;

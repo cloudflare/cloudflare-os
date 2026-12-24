@@ -15,10 +15,10 @@ import { ConnectionSupersededError, isConnectionSuperseded, type CredentialCoord
 import type { KvMutable, KvReadWrite } from "./kv";
 
 /**
- * Why an authorized grant could not be kept and is handed back to provider disposal:
+ * Why an authorized grant could not be kept, for provider policy and logs:
  * - `disconnected`: the Workshop callback is gone, so the account was wiped.
- * - `superseded`: another attempt or connection got ahead. A live grant may exist, and at some
- *   providers it can share tokens with this one, so check before revoking.
+ * - `superseded`: another attempt replaced this one, or the connection changed under it. Another
+ *   grant may be stored, or a disconnect may not have removed the callback yet.
  * - `complete-failed`: a first connect failed after its grant was installed, usually because
  *   `callback.complete()` rejected, and the grant was rolled back.
  */
@@ -28,9 +28,9 @@ export type OAuthDisposalReason = "disconnected" | "superseded" | "complete-fail
  * Structural subset of `Fetcher<GatekeeperConnectCallback>` used by completion flows, read from the
  * account's `"callback"` KV key. Neither call is given a refreshability expiry.
  */
-export type ConnectCompletionCallback<User = Fetcher<GatekeeperUser>> = {
+export type ConnectCompletionCallback = {
   /** Delivers a first-connected user handle and returns the browser handoff. */
-  complete(user: User): Promise<ConnectHandoff>;
+  complete(user: Fetcher<GatekeeperUser>): Promise<ConnectHandoff>;
   /** Reports a staged reconnect and returns the browser handoff. */
   reconnectComplete(stageId: string): Promise<ConnectHandoff>;
 };
@@ -46,13 +46,13 @@ export type OAuthCompletionAttempt = {
 // Keep the already-deployed stage payload flat; the helper owns the grant and fence.
 type OAuthStage<Grant> = { grant: Grant; startedUnder: string };
 
-/**
- * Bound for the fields a provider stages beside its grant: a plain object type, which cannot declare
- * the two fields the helper stores itself.
- */
+/** Fields a provider stages beside its grant; the helper stores the two reserved ones itself. */
 export type OAuthStageExtra = Record<string, unknown> & { grant?: never; startedUnder?: never };
 
-/** Provider exchange and validation outcome handed to {@link completeOAuthAttempt}. */
+/**
+ * Provider exchange and validation outcome handed to {@link completeOAuthAttempt}. `stageExtra` is
+ * stored beside a reconnect's grant for {@link commitOAuthReconnect} to write.
+ */
 export type OAuthCompletionOutcome<Grant, Extra extends OAuthStageExtra = Record<never, never>, Refusal = never> =
   | {
     /** Provider policy refused the grant (missing scopes, wrong pinned user, etc.). */
@@ -77,19 +77,7 @@ export type OAuthCompletionOutcome<Grant, Extra extends OAuthStageExtra = Record
      * `writeMetadata`, it cannot be async.
      */
     clearMetadata?(): undefined;
-  } & ({} extends Extra ? {
-    /**
-     * Fields stored beside the grant if this is a reconnect, for `commitOAuthReconnect` to write.
-     * A plain object of storable values: only its own enumerable fields are kept.
-     */
-    stageExtra?: Extra;
-  } : {
-    /**
-     * Fields stored beside the grant if this is a reconnect, for `commitOAuthReconnect` to write.
-     * A plain object of storable values: only its own enumerable fields are kept.
-     */
-    stageExtra: Extra;
-  }));
+  } & ({} extends Extra ? { stageExtra?: Extra } : { stageExtra: Extra }));
 
 /** Inputs to {@link completeOAuthAttempt}. */
 export type CompleteOAuthAttemptOptions<
@@ -97,7 +85,6 @@ export type CompleteOAuthAttemptOptions<
   Grant,
   Extra extends OAuthStageExtra = Record<never, never>,
   Refusal = never,
-  User = Fetcher<GatekeeperUser>,
 > = {
   /** Account Durable Object KV storage. */
   kv: KvReadWrite;
@@ -105,29 +92,25 @@ export type CompleteOAuthAttemptOptions<
   creds: CredentialCoordinator<Grant>;
   /** OAuth callback nonce received from the provider redirect. */
   oauthNonce: string;
-  /** Optional clock override in Unix milliseconds (defaults to `Date.now()`). */
-  now?: number;
   /**
    * Exchanges the authorization code and validates provider policy (scopes, identity, pinning).
    * `firstConnect` is how the helper will treat the attempt; use it, not the stored field.
    */
   exchange(attempt: Attempt, firstConnect: boolean): Promise<OAuthCompletionOutcome<Grant, Extra, Refusal>>;
   /** Constructs the `GatekeeperUser` handle passed to `callback.complete()` on first connect. */
-  createUser(): User;
+  createUser(): Fetcher<GatekeeperUser>;
   /**
    * Optional provider disposal for a grant that cannot be kept (disconnect, overtake, or failed
-   * `complete()` rollback). Always invoked after any local rollback writes have already completed.
-   * Disposal should log and swallow provider errors if the caller wants to preserve the primary
-   * completion error.
+   * `complete()` rollback), called once local state is settled. Whether to revoke is the provider's
+   * policy: `creds.stored()` tells whether another grant is stored, and at some providers revoking
+   * this one would revoke that too. Log and swallow provider errors to preserve the primary error.
    */
   dispose?(grant: Grant, reason: OAuthDisposalReason): Promise<void>;
-  /** Provider-facing error messages for connection races and missing callbacks. */
+  /** Provider-facing error messages for connection races. */
   messages: {
-    /** Message when the callback is already absent before calling `exchange()` (defaults to `disconnected`). */
-    missingCallback?: string;
     /**
-     * Message when the account was disconnected before or during the exchange, or when a first
-     * connect finds the connection changed under it.
+     * Message when the account was disconnected during the exchange, or when a first connect finds
+     * the connection changed under it.
      */
     disconnected: string;
     /** Message when a newer connect attempt or reconnect overtook this one during the exchange. */
@@ -150,10 +133,7 @@ export type CompleteOAuthAttemptResult<Refusal = never> =
   | {
     /** Authorization completed (first connect installed or reconnect staged). */
     kind: "handoff";
-    /**
-     * Whether this was a first connect rather than a reconnect. The account settles its own alarm,
-     * such as the incomplete-connect timeout, once it has this result.
-     */
+    /** Whether a first connect was installed, rather than a reconnect staged. */
     firstConnect: boolean;
     /** Workshop handoff returned by `complete()` or `reconnectComplete()`. */
     handoff: ConnectHandoff;
@@ -167,8 +147,6 @@ export type CommitOAuthReconnectOptions<Grant, Extra extends OAuthStageExtra = R
   creds: CredentialCoordinator<Grant>;
   /** Stage identifier confirmed by the Workshop. */
   stageId: string;
-  /** Optional clock override in Unix milliseconds (defaults to `Date.now()`). */
-  now?: number;
   /**
    * Writes the stage's extra fields after install. Must not throw; the stage is consumed. They come
    * from storage unchecked, so name the same `Extra` type here as in {@link completeOAuthAttempt}.
@@ -191,11 +169,12 @@ export type CommitOAuthReconnectOptions<Grant, Extra extends OAuthStageExtra = R
  * first-connect grant.
  *
  * `complete()` is attempted at most once per account, so a later first-connect link on the same
- * account is an invalid nonce, even after the RPC rejected. A rejection clears the grant this call
- * installed if it is still the live connection. That is a cleanup policy, not proof the Workshop
- * did not take the account: use the primitives if a callback may link the account before replying,
- * or needs a refreshability expiry. A provider refusal returns before the post-exchange fences and
- * is not disposed; `exchange` cleans up any grant it refuses.
+ * account is an invalid nonce, even after the RPC rejected. That holds only if nothing else
+ * completes the account. A rejection clears the grant this call installed if it is still the live
+ * connection. That is a cleanup policy, not proof the Workshop did not take the account: use the
+ * primitives if a callback may link the account before replying, or needs a refreshability expiry.
+ * A provider refusal returns before the post-exchange fences and is not disposed; `exchange` cleans
+ * up any grant it refuses.
  * @param options Completion storage, coordinator, exchange callback, and provider messages.
  * @returns Whether the nonce was invalid, provider policy refused the grant, or a handoff was minted.
  */
@@ -204,21 +183,20 @@ export async function completeOAuthAttempt<
   Grant,
   Extra extends OAuthStageExtra = Record<never, never>,
   Refusal = never,
-  User = Fetcher<GatekeeperUser>,
 >(
-  options: CompleteOAuthAttemptOptions<Attempt, Grant, Extra, Refusal, User>,
+  options: CompleteOAuthAttemptOptions<Attempt, Grant, Extra, Refusal>,
 ): Promise<CompleteOAuthAttemptResult<Refusal>> {
   const { kv, creds, oauthNonce, exchange, createUser, dispose, messages } = options;
 
-  const attempt = claimOAuth<Attempt>(kv, oauthNonce, options.now ?? Date.now());
+  const attempt = claimOAuth<Attempt>(kv, oauthNonce, Date.now());
   if (attempt === null) return { kind: "invalid-nonce" };
 
   // Anything but a recorded `true` is a reconnect, whose grant is staged rather than made live.
   const firstConnect = attempt.firstConnect === true;
   if (firstConnect && isConnectAttempted(kv)) return { kind: "invalid-nonce" };
 
-  if (kv.get<ConnectCompletionCallback<User>>("callback") === undefined) {
-    throw new Error(messages.missingCallback ?? messages.disconnected);
+  if (kv.get("callback") === undefined) {
+    throw new Error("Took too long to complete authorization. Please try again.");
   }
 
   const { startedUnder } = attempt;
@@ -230,7 +208,7 @@ export async function completeOAuthAttempt<
   const outcome = await exchange(attempt, firstConnect);
   if (outcome.kind === "refused") return { kind: "refused", refusal: outcome.refusal };
 
-  const liveCallback = kv.get<ConnectCompletionCallback<User>>("callback");
+  const liveCallback = kv.get<ConnectCompletionCallback>("callback");
   if (liveCallback === undefined) {
     await dispose?.(outcome.grant, "disconnected");
     throw new Error(messages.disconnected);
@@ -244,21 +222,15 @@ export async function completeOAuthAttempt<
   }
 
   if (!firstConnect) {
-    const stageId = stageCredentials(kv, { ...outcome.stageExtra, grant: outcome.grant, startedUnder },
-      options.now ?? Date.now());
+    const stageId = stageCredentials(kv, { ...outcome.stageExtra, grant: outcome.grant, startedUnder }, Date.now());
     return { kind: "handoff", firstConnect, handoff: await liveCallback.reconnectComplete(stageId) };
   }
 
-  if (isConnectAttempted(kv)) {
-    await dispose?.(outcome.grant, "superseded");
-    return { kind: "invalid-nonce" };
-  }
   try {
     creds.connect(outcome.grant, { ifGeneration: startedUnder });
   } catch (error) {
     if (!isConnectionSuperseded(error)) throw error;
-    // Either a disconnect that has not wiped the callback yet, or another connection now live.
-    // Disposal has to allow for the live one.
+    // The connection moved while the callback and nonce survived, as mid-disconnect.
     await dispose?.(outcome.grant, "superseded");
     throw new Error(messages.disconnected, { cause: error });
   }
@@ -298,7 +270,7 @@ export async function commitOAuthReconnect<Grant, Extra extends OAuthStageExtra 
 ): Promise<void> {
   const { kv, creds, stageId, writeMetadata, dispose, messages } = options;
   const staged = commitStagedCredentials<OAuthStage<Grant> & Record<string, unknown>>(
-    kv, options.now ?? Date.now(), stageId,
+    kv, Date.now(), stageId,
   );
   if (staged === null) {
     throw new Error("No reconnect is awaiting confirmation. Please try again.");
