@@ -12,21 +12,18 @@ import {
   CONNECT_FORM_NONCE_FIELD, INVALID_LINK_HTML, connectFormHtml, connectHandoffPageHtml, errorPageHtml,
   formPageResponse, htmlResponse, readConnectForm,
 } from "@gadgets/gatekeeper-kit/connect-pages";
-import {
-  NONCE_KEY, advanceToOAuth, claimOAuth, peekOAuth, putInitiation,
-} from "@gadgets/gatekeeper-kit/connect-handshake";
+import { commitOAuthReconnect, completeOAuthAttempt } from "@gadgets/gatekeeper-kit/connect-completion";
+import { advanceToOAuth, peekOAuth, putInitiation } from "@gadgets/gatekeeper-kit/connect-handshake";
 import { CONNECT_TIMEOUT_MS, NONCE_BYTES } from "@gadgets/gatekeeper-kit/connect-nonce";
 import {
   CredentialCoordinator,
   CredentialSource,
   CredentialsExpiredError,
-  isConnectionSuperseded,
   isCredentialsExpired,
   type CredentialsWithIdentity,
   type RejectionVerdict,
 } from "@gadgets/gatekeeper-kit/credentials";
 import { notifyCredentialsExpiredOnce } from "@gadgets/gatekeeper-kit/credential-expiry";
-import { commitStagedCredentials, discardStagedCredentials, stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
 import { createApi, isAuthError, isDenial } from "./acme-api";
 import { KEY_HELP, MAX_KEY_LENGTH } from "./acme-auth";
 import { RECONNECT_MESSAGE, accountStub, identityOf, type Identity, type PublicGrant } from "./acme-credentials";
@@ -58,8 +55,8 @@ type ConnectAttempt = {
   firstConnect?: true;
 };
 
-/** A reconnect's key, staged until the Workshop confirms the browser that finished it. */
-type ReconnectStage = { grant: Grant; identity: Identity; startedUnder: string };
+/** What a reconnect stages beside its key until the Workshop confirms the browser that finished it. */
+type ReconnectExtra = { identity: Identity };
 
 /**
  * How a submission ended: a handoff for the browser, the form again with what was wrong with a
@@ -69,6 +66,9 @@ type CallbackResult =
   | { handoff: ConnectHandoff }
   | { retry: string }
   | { refused: { title: string; detail: string } };
+
+const SUPERSEDED = "This Acme Service account was reconnected again while this reconnect was finishing, " +
+  "so this one was discarded.";
 
 // STOP(identity): How the provider says whose key this is. `userId` is what the connection and
 // every binding are pinned to, so where a key acts in one tenant (organization, workspace) of the
@@ -178,10 +178,11 @@ export class UserAccount extends DurableObject<Env> {
   });
 
   // This account's answers about its own access to subresources, partitioned by the connection
-  // that learned them, so none outlives a disconnect or survives a reconnect. Bypassed while the
-  // account holds no grant.
+  // that learned them and read through its live credentials on every use, so a disconnected
+  // account or a dead grant serves no cached answer but throws.
   readonly #access = new KvTtlCache(this.ctx.storage.kv,
-    () => this.#creds.stored() ? this.#creds.connectionGeneration() : undefined, { name: "access" });
+    async () => (await this.getCredentials()).generation,
+    { name: "access", onAuthorityChange: "throw" });
 
   async setCallback(callback: Fetcher<GatekeeperConnectCallback>, initiationNonce: string): Promise<void> {
     if (!this.#creds.stored()) await this.ctx.storage.setAlarm(Date.now() + CONNECT_TIMEOUT_MS);
@@ -200,12 +201,9 @@ export class UserAccount extends DurableObject<Env> {
    * @returns The form's nonce, or null when the link's doesn't match.
    */
   async beginKeyForm(initiationNonce: string): Promise<string | null> {
-    // Reading the generation below writes one, which an old link to a deleted account must not.
-    if (this.ctx.storage.kv.get(NONCE_KEY) === undefined) return null;
     // The kit's two-stage handshake, its second stage being the form rather than an OAuth redirect.
-    return advanceToOAuth<ConnectAttempt>(this.ctx.storage.kv, initiationNonce, Date.now(), {
-      startedUnder: this.#creds.connectionGeneration(),
-    });
+    return advanceToOAuth<ConnectAttempt>(this.ctx.storage.kv, initiationNonce, Date.now(),
+      () => ({ startedUnder: this.#creds.connectionGeneration() }));
   }
 
   /**
@@ -233,54 +231,45 @@ export class UserAccount extends DurableObject<Env> {
       throw new Error("Could not read which Acme Service user the key belongs to. Please try again.", { cause: error });
     }
 
-    // A newer link, a disconnect or the attempt's expiry while the provider was asked ends it here.
-    const attempt = claimOAuth<ConnectAttempt>(kv, formNonce, Date.now());
-    if (attempt === null) return null;
-
-    const callback = kv.get<Fetcher<GatekeeperConnectCallback>>("callback");
-    if (callback === undefined) {
-      throw new Error("The Acme Service account was disconnected while it was being connected. Connect it again.");
-    }
-
-    let handoff: ConnectHandoff;
-    if (!attempt.firstConnect) {
-      const pinned = kv.get<Identity>("identity");
-      if (pinned !== undefined && pinned.userId !== identity.userId) {
+    // The kit's OAuth completion, whose code exchange is already done: the provider took the key. It
+    // spends the form's nonce, so a newer link, a disconnect or the attempt's expiry while the
+    // provider was asked ends it here.
+    const result = await completeOAuthAttempt<
+      ConnectAttempt, Grant, ReconnectExtra, { title: string; detail: string }
+    >({
+      kv,
+      creds: this.#creds,
+      oauthNonce: formNonce,
+      exchange: async (_attempt, firstConnect) => {
+        const pinned = firstConnect ? undefined : kv.get<Identity>("identity");
+        if (pinned !== undefined && pinned.userId !== identity.userId) {
+          return {
+            kind: "refused",
+            refusal: {
+              title: "That's a different Acme Service user",
+              detail: `This connection is for ${pinned.name}, but that key belongs to ${identity.name}. ` +
+                `Reconnect with a key of ${pinned.name}'s, or connect the other user as a separate account.`,
+            },
+          };
+        }
         return {
-          refused: {
-            title: "That's a different Acme Service user",
-            detail: `This connection is for ${pinned.name}, but that key belongs to ${identity.name}. ` +
-              `Reconnect with a key of ${pinned.name}'s, or connect the other user as a separate account.`,
-          },
+          kind: "authorized",
+          grant,
+          stageExtra: { identity },
+          writeMetadata: () => { kv.put<Identity>("identity", identity); },
+          clearMetadata: () => { kv.delete("identity"); },
         };
-      }
-      // The reconnect URL is a bearer capability, so the new key is only staged until the
-      // Workshop has confirmed the browser that finished the flow is the owner's.
-      discardStagedCredentials<ReconnectStage>(kv);
-      const stageId = stageCredentials<ReconnectStage>(kv,
-        { grant, identity, startedUnder: attempt.startedUnder }, Date.now());
-      handoff = await callback.reconnectComplete(stageId);
-    } else {
-      try {
-        this.#creds.connect(grant, { ifGeneration: attempt.startedUnder });
-      } catch (error) {
-        if (!isConnectionSuperseded(error)) throw error;
-        throw new Error("The Acme Service account was disconnected while it was being connected. Connect it again.",
-          { cause: error });
-      }
-      kv.put<Identity>("identity", identity);
-      try {
-        const props = { userObjectId: this.ctx.id.toString() };
-        handoff = await callback.complete(this.ctx.exports.GatekeeperUserImpl({ props }));
-      } catch (error) {
-        // A connection the Workshop never took leaves its grant with nobody: drop it.
-        this.#creds.clear();
-        kv.delete("identity");
-        throw error;
-      }
-    }
+      },
+      createUser: () => this.ctx.exports.GatekeeperUserImpl({ props: { userObjectId: this.ctx.id.toString() } }),
+      messages: {
+        disconnected: "The Acme Service account was disconnected while it was being connected. Connect it again.",
+        superseded: SUPERSEDED,
+      },
+    });
+    if (result.kind === "invalid-nonce") return null;
+    if (result.kind === "refused") return { refused: result.refusal };
     await this.ctx.storage.deleteAlarm();
-    return { handoff };
+    return { handoff: result.handoff };
   }
 
   /**
@@ -288,16 +277,13 @@ export class UserAccount extends DurableObject<Env> {
    * the connection stays pinned to the user it was made with.
    */
   async commitReconnect(stageId: string): Promise<void> {
-    const staged = commitStagedCredentials<ReconnectStage>(this.ctx.storage.kv, Date.now(), stageId);
-    if (!staged) throw new Error("No reconnect is awaiting confirmation. Please try again.");
-    try {
-      this.#creds.connect(staged.grant, { ifGeneration: staged.startedUnder });
-    } catch (error) {
-      if (!isConnectionSuperseded(error)) throw error;
-      throw new Error("This Acme Service account was reconnected again while this reconnect was finishing, " +
-        "so this one was discarded.", { cause: error });
-    }
-    this.ctx.storage.kv.put<Identity>("identity", staged.identity);
+    await commitOAuthReconnect<Grant, ReconnectExtra>({
+      kv: this.ctx.storage.kv,
+      creds: this.#creds,
+      stageId,
+      writeMetadata: ({ identity }) => { this.ctx.storage.kv.put<Identity>("identity", identity); },
+      messages: { superseded: SUPERSEDED },
+    });
   }
 
   /** The credential triple a facet's `CredentialSource` reads. */
@@ -324,11 +310,15 @@ export class UserAccount extends DurableObject<Env> {
     const stored = this.ctx.storage.kv.get<Identity>("identity");
     if (stored === undefined || !this.#creds.stored()) throw new CredentialsExpiredError(RECONNECT_MESSAGE);
     if (Date.now() - stored.fetchedAt < IDENTITY_TTL_MS) return stored;
+    const generation = this.#creds.connectionGeneration();
     try {
       const fresh = await this.#source.run(creds => fetchUser(creds.accessToken), { replayable: true });
+      if (!this.#creds.isCurrentConnection(generation)) throw new CredentialsExpiredError(RECONNECT_MESSAGE);
       this.ctx.storage.kv.put<Identity>("identity", fresh);
       return fresh;
     } catch (error) {
+      // A disconnect or reconnect landed during the read: neither user is this connection's to name.
+      if (!this.#creds.isCurrentConnection(generation)) throw error;
       logger.warn("failed to refresh the Acme Service identity", { event: "acme.identity.refresh.failed", error });
       return stored;
     }
@@ -343,17 +333,18 @@ export class UserAccount extends DurableObject<Env> {
   async checkSubresourceAccess(subresources: string[]): Promise<boolean[]> {
     // Parsed before anything is asked, so an ID this account can't check is refused outright.
     const items = subresources.map(id => parseSubresource(id).itemId);
-    // A connection that is gone fails the check outright, rather than serve answers it cached.
-    await this.getCredentials();
-    const unique = [...new Set(items)];
-    const allowed = new Map<string, boolean>();
-    for (let start = 0; start < unique.length; start += PROBE_CONCURRENCY) {
-      await Promise.all(unique.slice(start, start + PROBE_CONCURRENCY).map(async itemId => {
-        allowed.set(itemId, await this.#access.cached(itemId, accessTtl, () =>
-          this.#source.run(creds => probe(creds.accessToken, itemId), { replayable: true })));
-      }));
-    }
-    return items.map(itemId => allowed.get(itemId)!);
+    // One connection answers for them all: the check fails if it is gone, or changes meanwhile.
+    return await this.#access.fenced(async access => {
+      const unique = [...new Set(items)];
+      const allowed = new Map<string, boolean>();
+      for (let start = 0; start < unique.length; start += PROBE_CONCURRENCY) {
+        await Promise.all(unique.slice(start, start + PROBE_CONCURRENCY).map(async itemId => {
+          allowed.set(itemId, await access.cached(itemId, accessTtl, () =>
+            this.#source.run(creds => probe(creds.accessToken, itemId), { replayable: true })));
+        }));
+      }
+      return items.map(itemId => allowed.get(itemId)!);
+    });
   }
 
   async alarm(): Promise<void> {

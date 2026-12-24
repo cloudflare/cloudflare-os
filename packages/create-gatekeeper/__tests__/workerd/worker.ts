@@ -3,7 +3,7 @@
 // the Workshop's connect callback and reach the account's entrypoint.
 
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import type { Gatekeeper } from "@gadgets/workshop-shared/gatekeeper";
+import type { Gatekeeper, GatekeeperUser } from "@gadgets/workshop-shared/gatekeeper";
 import {
   GatekeeperTestHost, outcome, runBranchHarness, type Outcome,
 } from "@gadgets/gatekeeper-kit/testing";
@@ -27,6 +27,12 @@ export class TestUser extends GatekeeperUserImpl {}
 /** A stand-in for the Workshop's connect callback. */
 export class TestCallback extends WorkerEntrypoint<unknown, UserProps> {
   async credentialsExpired(): Promise<void> {}
+
+  /** Describes the account before issuing a ticket, as the Workshop does. */
+  async complete(account: Fetcher<GatekeeperUser>) {
+    await account.describe();
+    return { targetOrigin: "https://gadgets.test", ticket: "connected" };
+  }
 
   /** A reconnect's handoff carries its stage id as the ticket, so a test can commit that stage. */
   async reconnectComplete(stageId: string) {

@@ -13,7 +13,8 @@ export type AuthEnv = PreviewOAuthEnv & {
 };
 
 // STOP(oauth-endpoints): The provider's authorization and token endpoints, and its revocation
-// endpoint if it has one (then call it in `UserAccount.revoke`).
+// endpoint if it has one (then call it in `UserAccount.revoke`, and as the `dispose` of
+// `completeOAuthAttempt` and `commitOAuthReconnect`, for a grant that is authorized but not kept).
 /** The browser-facing authorization page. */
 export const AUTHORIZE_URL = "https://acme.example/oauth/authorize";
 /** The token endpoint, for code exchange and refresh. */

@@ -1,8 +1,6 @@
 // The pasted-key connect flow of a generated gatekeeper, through its HTTP routes and its account
-// Durable Object, against the template's invented provider faked at `fetch`.
-//
-// A first connect can be followed only up to the Workshop's `complete()`: the account mints its
-// entrypoint for that call, which this pool cannot (see `TestUser`). A reconnect goes all the way.
+// Durable Object, against the template's invented provider faked at `fetch`; and what the account
+// answers when its connection changes while the provider is asked.
 
 import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -50,6 +48,13 @@ async function connectLink(): Promise<{ id: string; url: string }> {
   const nonce = generateNonce();
   await hooks().installCallback(id, nonce);
   return { id, url: `${BASE_URL}/${id}/${nonce}` };
+}
+
+/** Lets the account mint its entrypoint for `complete()`, which this pool cannot: see `TestUser`. */
+async function withTestUser(id: string): Promise<void> {
+  await runInDurableObject(account(id), async (_instance: unknown, state: DurableObjectState) => {
+    Object.defineProperty(state.exports, "GatekeeperUserImpl", { value: Reflect.get(state.exports, "TestUser") });
+  });
 }
 
 /** An account connected as `who` with `key`, the way a completed connect leaves one. */
@@ -186,6 +191,27 @@ describe("a submitted key", () => {
     expect(nonceOf(refused.html)).toBeDefined();
   });
 
+  it("connects a new account, once however many links it is given", async () => {
+    fakeProvider({ "key-alice": ALICE });
+    const { id, url } = await connectLink();
+    await withTestUser(id);
+    const alarm = () => runInDurableObject(account(id), (_instance: unknown, state: DurableObjectState) => state.storage.getAlarm());
+    const { nonce } = await openForm(url);
+    expect(await alarm()).not.toBeNull();
+
+    expect(ticketOf((await submit(id, nonce!, "key-alice")).html)).toBe("connected");
+    expect((await account(id).getCredentials()).creds.accessToken).toBe("key-alice");
+    expect(await account(id).getIdentity()).toMatchObject({ userId: ALICE.id });
+    // The timeout that drops an account nobody finished connecting.
+    expect(await alarm()).toBeNull();
+
+    // A second `complete()` would mint a ticket whose expiry revokes the connection the first made.
+    const again = generateNonce();
+    await hooks().installCallback(id, again);
+    const { nonce: second } = await openForm(`${BASE_URL}/${id}/${again}`);
+    expect(ticketOf((await submit(id, second!, "key-alice")).html)).toBeUndefined();
+  });
+
   it("finishes once when one form is submitted twice at the same time", async () => {
     fakeProvider({ "key-alice": ALICE });
     const id = await connected(ALICE, "old-key");
@@ -237,6 +263,34 @@ describe("a submitted key", () => {
     expect(answer.html).toContain("This connection is for Alice, but that key belongs to Bob.");
     expect(nonceOf(answer.html)).toBeUndefined();
     expect((await account(id).getCredentials()).creds.accessToken).toBe("old-key");
+  });
+});
+
+describe("a connection that changes while the provider is asked", () => {
+  it("is not written back by a profile read a disconnect overtook", async () => {
+    const id = await connected(ALICE, "key-alice");
+    const left = await runInDurableObject(account(id), async (instance: any, state: DurableObjectState) => {
+      state.storage.kv.put("identity", { userId: ALICE.id, name: ALICE.name, fetchedAt: 0 });
+      fakeProvider({ "key-alice": ALICE }, () => instance.revoke());
+      await expect(instance.getIdentity()).rejects.toThrow(/Reconnect/);
+      return [...state.storage.kv.list()].map(([key]) => key);
+    });
+    expect(left).toEqual([]);
+  });
+
+  it("answers no observer check a reconnect overtook", async () => {
+    const id = await connected(ALICE, "key-alice");
+    let reconnect: (() => void) | undefined;
+    vi.stubGlobal("fetch", async () => {
+      reconnect?.();
+      return Response.json({ id: "item1", title: "First", updated_at: "2026-01-01T00:00:00Z" });
+    });
+    await runInDurableObject(account(id), async (instance: any, state: DurableObjectState) => {
+      reconnect = () => seedCredentials(state.storage.kv, { accessToken: "key-new" });
+      await expect(instance.checkSubresourceAccess(["item/item1"])).rejects.toThrow(/authority changed/);
+      reconnect = undefined;
+      expect(await instance.checkSubresourceAccess(["item/item1"])).toEqual([true]);
+    });
   });
 });
 
