@@ -1,0 +1,31 @@
+{
+  "name": "@gadgets/emdash-gatekeeper",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "./src/emdash.ts",
+  "scripts": {
+    "dev": "echo \"run 'pnpm dev-server' in the root directory instead\" >&2 && exit 1",
+    "deploy": "vp run --no-cache build:configurator && wrangler deploy",
+    "clean": "rm -rf dist src/generated",
+    "test:run": "vp run -F @gadgets/emdash-gatekeeper build:configurator && vitest run && vitest run -c vitest.worker.config.ts",
+    "test:workerd": "vp run -F @gadgets/emdash-gatekeeper build:configurator && vitest run -c vitest.worker.config.ts"
+  },
+  "dependencies": {
+    "@cf-wasm/photon": "0.4.2",
+    "@gadgets/configurator-ui": "workspace:*",
+    "@gadgets/gatekeeper-kit": "workspace:*",
+    "@gadgets/mcp-shared": "workspace:*",
+    "@gadgets/observability": "workspace:*",
+    "@gadgets/workshop-shared": "workspace:*",
+    "capnweb": "catalog:",
+    "capnweb-validate": "catalog:",
+    "image-size": "2.3.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "catalog:",
+    "@gadgets/scripts": "workspace:*",
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "wrangler": "catalog:"
+  }
+}
