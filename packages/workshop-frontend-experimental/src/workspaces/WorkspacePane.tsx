@@ -76,7 +76,7 @@ export type WorkspacePaneProps = {
   /** An output's own page, which sharing it from its row's more menu lets people in to. */
   outputHref?: (output: OutputSummary) => string
   /** Goes to an output's settings, from its row's more menu. */
-  onOpenSettings?: (output: OutputSummary, pickingIcon?: boolean) => void
+  onOpenSettings?: (output: OutputSummary) => void
   /** Opens an app on its own page, for someone who can only use the workspace's apps shared with them. */
   onOpenOutput: (output: OutputSummary) => void
   /** Goes to the Library, where what was shared with the viewer is. */

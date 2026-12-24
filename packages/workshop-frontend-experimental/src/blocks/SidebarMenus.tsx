@@ -1,8 +1,9 @@
 import {
-  Folder02Icon, LinkSquare02Icon, Notification01Icon, NotificationOff01Icon, PaintBoardIcon, PinIcon,
+  Folder02Icon, LinkSquare02Icon, Notification01Icon, NotificationOff01Icon, PinIcon,
   PinOffIcon, PlusSignIcon, Tick02Icon, ViewOffSlashIcon,
 } from '@/components/icons'
 import { DropdownMenu } from '@gadgets/ui'
+import { GadgetLookSubmenu, type GadgetLookChange } from './GadgetIconPicker'
 import { MUTE_DURATIONS, type MuteDuration } from './muteDurations'
 import type { PinnedApp } from './PinnedWorkspaces'
 import type { SidebarChat } from './SidebarChatItem'
@@ -23,8 +24,8 @@ export type SidebarActions = {
   onHideChat?: (chat: SidebarChat) => void
   /** Pins an app, by its `appPinKey`, at a place among everything pinned (`at`, else first), or unpins it. */
   onPinApp?: (app: Pick<PinnedApp, 'id' | 'title' | 'icon' | 'look'>, pinned: boolean, at?: number) => void
-  /** Goes to where an app's icon is changed, its settings: only for one the user can change the settings of. */
-  changeAppIcon?: (app: Pick<PinnedApp, 'id' | 'title'>) => (() => void) | undefined
+  /** An app's icon, to change from its menu: only for one the user can change the settings of. */
+  changeAppIcon?: (app: Pick<PinnedApp, 'id' | 'title' | 'icon' | 'look'>) => GadgetLookChange | undefined
 }
 
 /** An app pinned to the sidebar, as its menu says it. */
@@ -100,7 +101,7 @@ export const AppMenuItems = ({ app, actions }: { app: MenuApp; actions: SidebarA
   return (
     <>
       {app.href && <DropdownMenu.Item icon={LinkSquare02Icon} onSelect={() => openInNewTab(app.href!)}>Open in new tab</DropdownMenu.Item>}
-      {changeIcon && <DropdownMenu.Item icon={PaintBoardIcon} onSelect={changeIcon}>Change icon</DropdownMenu.Item>}
+      {changeIcon && <GadgetLookSubmenu {...changeIcon} />}
       {(app.href || changeIcon) && actions.onPinApp && <DropdownMenu.Separator />}
       {actions.onPinApp && <DropdownMenu.Item icon={PinOffIcon} onSelect={() => actions.onPinApp?.(app, false)}>Unpin from sidebar</DropdownMenu.Item>}
     </>

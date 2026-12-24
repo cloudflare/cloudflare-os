@@ -40,8 +40,10 @@ const SLIDE = { duration: 300, easing: 'cubic-bezier(0, 0, 0.2, 1)' }
  * the bubble is still in the document.
  */
 const popOut = (element: HTMLElement, name: string | undefined) => {
-  // One that cannot be seen has nothing to show leaving, as when what it is in faded out first.
-  if (element.checkVisibility?.({ opacityProperty: true }) === false) return
+  // One that cannot be seen has nothing to show leaving, as when what it is in faded out first; nor
+  // has one in something that is itself leaving (`inert` on its way out, as a pane closing), which
+  // goes with it rather than on its own, where whatever replaces it may be.
+  if (element.checkVisibility?.({ opacityProperty: true }) === false || element.closest('[inert]')) return
   const box = element.getBoundingClientRect()
   // By the middle of its left edge, which it scales from, so it is placed right even when it is
   // caught still popping in.

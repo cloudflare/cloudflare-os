@@ -433,3 +433,13 @@
 :root[data-motion='off'] .dropdown-menu-items {
   transition: none;
 }
+
+/* Gone with what it was in (`removesMenu`): at once, with nothing left to close back into. */
+.dropdown-menu[data-gone] {
+  visibility: hidden;
+}
+.dropdown-menu[data-gone],
+.dropdown-menu[data-gone] * {
+  transition: none !important;
+  animation: none !important;
+}

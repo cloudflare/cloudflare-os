@@ -58,6 +58,7 @@ class MetadataRecorder extends RpcTarget implements AiChatSubscriber {
   message() {}
   changeApplied() {}
   stream() {}
+  bindings() {}
 }
 
 const queued = (chat: AiChatMetadata | undefined) => chat?.queuedSteers?.map(steer => steer.text);

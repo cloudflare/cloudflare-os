@@ -111,6 +111,7 @@ const fakeOverseer = (chats: Promise<AiChatMetadata[]>, histories: Record<number
     markChatRead: vi.fn<Overseer['markChatRead']>(async () => {}),
     markChatUnread: vi.fn<Overseer['markChatUnread']>(async () => true),
     viewChat: vi.fn<Overseer['viewChat']>(async () => ({ [Symbol.dispose]: viewDispose }) as unknown as RpcStub<{}>),
+    listChatBindings: vi.fn<Overseer['listChatBindings']>(async () => [{ name: 'DOC', target: 1, inherited: true }]),
   }
 
   const broken = new Set<(error: unknown) => void>()
@@ -262,6 +263,17 @@ describe('ChatSession', () => {
 
       expect(fake.getChatHistory).toHaveBeenCalledExactlyOnceWith(1, undefined, 50)
       expect(ready(session)).toMatchObject({ title: 'Opened chat', items: [{ kind: 'user', text: 'hello' }] })
+    })
+
+    it('has what its env binds, read with it, then as the workspace says it changed', async () => {
+      const fake = fakeOverseer(Promise.resolve([chat(1, 'Opened chat', 50)]))
+      const session = await started(fake, 1)
+      expect(fake.listChatBindings).toHaveBeenCalledExactlyOnceWith(1)
+      expect(ready(session).bindings).toEqual([{ name: 'DOC', target: 1, inherited: true }])
+
+      fake.server().bindings(2, [])
+      fake.server().bindings(1, [{ name: 'DOC', target: 1, inherited: true }, { name: 'SLIDES', target: 5, inherited: false }])
+      expect(ready(session).bindings).toEqual([{ name: 'DOC', target: 1, inherited: true }, { name: 'SLIDES', target: 5, inherited: false }])
     })
 
     it('reports a chat that is not in the workspace', async () => {

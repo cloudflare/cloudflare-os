@@ -53,7 +53,7 @@ export type LibraryPaneProps = {
   /** Goes to the templates there are to start something from. */
   onExplore: () => void
   /** Goes to an output's settings, from its more menu, for whoever builds in its workspace. */
-  onOpenSettings?: (output: OutputSummary, pickingIcon?: boolean) => void
+  onOpenSettings?: (output: OutputSummary) => void
 }
 
 /**
