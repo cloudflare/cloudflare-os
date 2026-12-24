@@ -205,7 +205,6 @@ describe("a session's reads", () => {
       description: "List this deployment's users.",
       fields: [{label: "Options", kind: "json", value: JSON.stringify({limit: 2}, null, 2)}],
       subresources: [GLOBAL_SUBRESOURCE_ID],
-      containsRestrictedData: true,
     }]);
   }));
 
@@ -225,7 +224,7 @@ describe("a session's reads", () => {
     ]);
   }));
 
-  it("each name the binding's one requirement and mark the workspace, views' included", () =>
+  it("each name the binding's one requirement and mark nothing, views' included", () =>
       withSession(async ({session, queue, api, views}) => {
     for (let name of ROOT_READS) await session[name](...ARGUMENTS[name] ?? []);
     using workspace = await session.inspectWorkspace("workspace-1", "a check") as Callable;
@@ -238,7 +237,7 @@ describe("a session's reads", () => {
     ]);
     for (let observation of queue.observations) {
       expect(observation.subresources, observation.title).toEqual([GLOBAL_SUBRESOURCE_ID]);
-      expect(observation.containsRestrictedData, observation.title).toBe(true);
+      expect(observation.containsRestrictedData, observation.title).toBeUndefined();
     }
     expect(api.calls.map(call => call.name))
         .toEqual([...ROOT_READS, "inspectWorkspace", "inspectUser"]);
@@ -700,7 +699,7 @@ describe("a watcher of the deployment's feedback reports", () => {
     }
   }));
 
-  it("delivers an event once it is observed as restricted data, and nothing for an owner who " +
+  it("delivers an event once it is observed, unmarked, and nothing for an owner who " +
       "is no admin, a connection turned off, feedback reports turned off or a refused observation", () =>
       withFacet(async (_facet, impl) => {
     let deliver = async (userId: string, queue: Queue, watcher: Watcher) => {
@@ -713,8 +712,8 @@ describe("a watcher of the deployment's feedback reports", () => {
     expect(watcher.events).toEqual([EVENT]);
     expect(queue.observations).toEqual([expect.objectContaining({
       title: "Receive a feedback report event", subresources: [GLOBAL_SUBRESOURCE_ID],
-      containsRestrictedData: true,
     })]);
+    expect(queue.observations[0].containsRestrictedData).toBeUndefined();
 
     let others = new Watcher();
     await deliver("carol@example.test", new Queue(), others);

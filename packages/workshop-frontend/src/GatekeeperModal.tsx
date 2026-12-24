@@ -95,6 +95,7 @@ export type GatekeeperModalEditMode = {
       modelId: string | null
       modelName?: string
       envRows: SpawnerEnvRow[]
+      webAccess: boolean
       onSave: (config: AgentSpawnerConfig, bindingName: string) => Promise<void>
     }
 )
@@ -420,6 +421,7 @@ export default function GatekeeperModal({
     ? spawnerModelPick.modelId
     : getStoredSelectedModel(userId, availableModels) ?? availableModels[0]?.id ?? null
   const [spawnerEnv, setSpawnerEnv] = useState<SpawnerEnvRow[]>([])
+  const [spawnerWebAccess, setSpawnerWebAccess] = useState(true)
   const spawnerEnvError = validateSpawnerEnv(spawnerEnv)
 
   // Read only when the modal opens, so a caller that rebuilds the candidate array on every render
@@ -630,6 +632,7 @@ export default function GatekeeperModal({
       editMode?.kind === 'agentSpawner'
         ? editMode.envRows.map(entry => ({ ...entry }))
         : (spawnerEnvCandidatesRef.current ?? []).map(entry => ({ ...entry, enabled: true })))
+    setSpawnerWebAccess(editMode?.kind === 'agentSpawner' ? editMode.webAccess : true)
 
     if (editMode?.kind === 'bindingName') {
       setVendorsLoaded(true)
@@ -1061,6 +1064,9 @@ export default function GatekeeperModal({
       displayName: spawnerDisplayName.trim(),
       modelId: spawnerModelId,
       env: spawnerEnvFromRows(spawnerEnv),
+      // Sent on an edit only once changed, so a stale form can't undo another session's change.
+      ...(editMode?.kind === 'agentSpawner' && spawnerWebAccess === editMode.webAccess
+        ? {} : { webAccess: spawnerWebAccess }),
     }
 
     setCreating(true)
@@ -1392,9 +1398,11 @@ export default function GatekeeperModal({
                     modelId={spawnerModelId}
                     env={spawnerEnv}
                     envError={spawnerEnvError}
+                    webAccess={spawnerWebAccess}
                     onDisplayNameChange={setSpawnerDisplayName}
                     onModelIdChange={modelId => setSpawnerModelPick({ modelId })}
                     onEnvChange={setSpawnerEnv}
+                    onWebAccessChange={setSpawnerWebAccess}
                     selectContainer={selectPortalContainer}
                   />
                 )}

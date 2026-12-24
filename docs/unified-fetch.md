@@ -86,6 +86,9 @@ type FetchPolicy = {
   query string and no `/cdn-cgi/` path segment.
 - **Approvals.** Where `AdminConfig.restrictedWebFetchApprovals` is on, a user may approve a URL
   the trusted hosts refuse. Only an agent can ask (see below).
+- **Spawner switch.** Every agent-driven request of an agent run whose spawner sets
+  `AgentSpawnerConfig.webAccess: false` is refused, restricted or not, and before any approval is
+  asked for; the gatekeepers it drives and the gadgets it calls fetch as they otherwise would.
 
 `fetchPolicyRefusal(policy, href)` in `fetch-loopback.ts` turns a policy into a refusal message, or
 none. The host, query-string and `/cdn-cgi/` checks themselves are `validateWebFetchUrl()`'s,

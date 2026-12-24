@@ -69,9 +69,12 @@ export interface AgentSpawnerConfigFormProps {
   modelId: string | null
   env: SpawnerEnvRow[]
   envError: string | null
+  /** AgentSpawnerConfig.webAccess, with absent shown as on. */
+  webAccess: boolean
   onDisplayNameChange: (value: string) => void
   onModelIdChange: (id: string | null) => void
   onEnvChange: (env: SpawnerEnvRow[]) => void
+  onWebAccessChange: (on: boolean) => void
   selectContainer?: PortalContainer
 }
 
@@ -82,9 +85,11 @@ export function AgentSpawnerConfigForm({
   modelId,
   env,
   envError,
+  webAccess,
   onDisplayNameChange,
   onModelIdChange,
   onEnvChange,
+  onWebAccessChange,
   selectContainer,
 }: AgentSpawnerConfigFormProps) {
   const updateRow = (index: number, updates: Partial<SpawnerEnvRow>) => {
@@ -187,6 +192,17 @@ export function AgentSpawnerConfigForm({
             )}
           </div>
         )}
+      </ConnectionConfigField>
+
+      <ConnectionConfigField
+        label="Web access"
+        description="When off, new runs can't fetch web pages themselves. Their connections and gadgets still can, and runs already started keep their setting."
+      >
+        <Checkbox
+          label={<span className="text-sm">Spawned agents can fetch web pages</span>}
+          checked={webAccess}
+          onCheckedChange={(checked) => onWebAccessChange(checked === true)}
+        />
       </ConnectionConfigField>
     </section>
   )

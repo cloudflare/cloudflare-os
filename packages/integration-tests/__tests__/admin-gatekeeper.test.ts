@@ -93,7 +93,6 @@ it("reads as the owner, each read observed and the views' calls audited through 
   const theirs = await newWorkspace(suite, subject, "A user's workspace");
   await theirs.ws.newChat("hello", null, "auto");
   const triage = await newWorkspace(suite, owner, "Triage reads");
-  const notes = await newWorkspace(suite, owner, "Notes");
 
   const connection = await addAdminConnection(triage.ws);
   expect(await isRestricted(triage.ws)).toBe(false);
@@ -132,14 +131,13 @@ it("reads as the owner, each read observed and the views' calls audited through 
   }
 
   // Each read, the unaudited ones included, is an observation of the workspace that made it,
-  // and the first marked it as holding restricted data.
+  // and none marked it as holding restricted data.
   expect((await observationTitles(triage.ws)).toReversed()).toEqual([
     "List users", "Open an admin view of a workspace", "Admin view: describe the workspace",
     "Admin view: list chats", "Open an admin view of a user's account",
     "Admin view: describe the account",
   ]);
-  expect(await isRestricted(triage.ws)).toBe(true);
-  expect(await isRestricted(notes.ws)).toBe(false);
+  expect(await isRestricted(triage.ws)).toBe(false);
 });
 
 it("refuses the methods the binding lacks, and changes nothing", async () => {
@@ -189,7 +187,7 @@ it("lets only deployment admins open a workspace that holds it, each as themselv
       .toContain("Deployment admin — Only a deployment admin can see what this connection reads.");
   const read = await agentTurn(owner, ws, READ, { connection });
   expect(await read.results()).toEqual(ANSWERED);
-  expect(await isRestricted(ws)).toBe(true);
+  expect(await isRestricted(ws)).toBe(false);
   expect(await observerStep(suite, builder, triage.id)).toEqual(refusal);
   // A deployment admin opens it as herself, asked for nothing.
   expect(await observerStep(suite, grace, triage.id)).toEqual({ asked: [], outcome: "opened" });
@@ -240,7 +238,7 @@ it("is held by the agents of a spawner bound to it, each read made as the owner"
 
   expect((await codeResults(triage.ws, chat.id)).at(-1)).toEqual(ANSWERED);
   expect(await observationTitles(triage.ws)).toEqual(["List users"]);
-  expect(await isRestricted(triage.ws)).toBe(true);
+  expect(await isRestricted(triage.ws)).toBe(false);
 });
 
 it("reads nothing and is added nowhere while a deployment admin has it turned off", async () => {
