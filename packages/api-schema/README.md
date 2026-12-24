@@ -146,7 +146,7 @@ everything else goes to stderr. A method the CLI cannot represent fails either, 
 
 - `src/schema.ts` and `src/extract.ts` (the format and the extractor) are meant for capnweb, next
   to capnweb-validate, whose type rules the extractor follows. The extractor imports only
-  `typescript6` (TypeScript 7 ships no JavaScript compiler API) and `node:path`, and takes the
+  TypeScript's compiler API (`typescript/sync`, `typescript/ast`) and `node:` modules, and takes the
   entry file, its tsconfig, the entry interface and the constants as options. It recognises Cap'n
   Web's and the Workers runtime's own declarations by install path, or by an `isRuntimeFile`
   option for a linked or vendored copy.

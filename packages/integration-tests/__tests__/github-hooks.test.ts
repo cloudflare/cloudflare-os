@@ -129,8 +129,11 @@ it("runs a hook from enabling, through a delivery and its write, to its removal"
   expect(await ws.listHooks()).toEqual([]);
   await waitFor("the removed connection's webhook to be deleted", async () =>
     github.deletedWebhooks.includes(again!.id) || null);
-  expect(await github.deliver(harness, "issues", github.issueEvent("opened", repo.name, 44), { to: [again!] }))
-    .toEqual([404]);
+  // The driver forgets its webhook only once GitHub has deleted it, so a delivery in between finds
+  // it, watched by no hook, and is answered 204 with nothing queued.
+  await waitFor("a late delivery to be refused", async () =>
+    (await github.deliver(harness, "issues", github.issueEvent("opened", repo.name, 44), { to: [again!] }))[0] === 404
+      || null);
   expect(await pendingTitles(ws)).toEqual([]);
 
   // Disconnecting the account revokes its token.
