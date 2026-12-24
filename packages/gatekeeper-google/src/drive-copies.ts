@@ -26,7 +26,7 @@ import { buildDescription, codeSpan } from "@gadgets/gatekeeper-kit/action-descr
 import type { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
 import {
   CONVERTED_FROM_PROPERTY, COPY_TOKEN_PROPERTY, DriveApiRequestError, FOLDER_MIME_TYPE,
-  isListableFolderNode, megabytes, SAVED_PROPERTY, SOURCE_MODIFIED_PROPERTY, UPLOAD_TOKEN_PROPERTY,
+  megabytes, SAVED_PROPERTY, SOURCE_MODIFIED_PROPERTY, UPLOAD_TOKEN_PROPERTY,
   type DriveApi, type DriveMadeFile, type DriveScopeNode,
 } from "./drive-api";
 import { editedFile } from "./drive-editors";
@@ -38,9 +38,9 @@ import {
 } from "./drive-session";
 import type { DriveExportFormat, DriveNativeType } from "./drive-types";
 import {
-  driveRefusal, isPendingId, lookForToken, PENDING_PREFIX, pendingId, provePath, readForApproval,
-  requireWritable, sendOnce, type DriveWritesHost, type QueuedWrite, type RefusalRow,
-  type ScopeNodeReads, type SendCommit,
+  destinationRefusals, driveRefusal, isPendingId, lookForReserved, lookForToken, PENDING_PREFIX,
+  pendingId, proveDestination, readForApproval, requireWritable, sendOnce, type DriveWritesHost,
+  type QueuedWrite, type RefusalRow, type SendCommit,
 } from "./drive-writes";
 import { nativeCopyName, officeLabel, type OfficeKind } from "./office-conversion";
 import { obsContext } from "./observability";
@@ -239,15 +239,7 @@ const COPY_REFUSALS: readonly RefusalRow[] = [
       "account.",
   },
   { status: 403, reason: "insufficientFilePermissions", message: CANNOT_COPY },
-  { status: 403, reason: "parentNotAFolder", message: "The destination is not a folder." },
-  {
-    status: 403, reason: "teamDriveFileLimitExceeded",
-    message: "That shared drive already holds as many items as Google allows.",
-  },
-  {
-    status: 403, reason: "storageQuotaExceeded",
-    message: "There is no Drive storage left for this copy.",
-  },
+  ...destinationRefusals("copy"),
 ];
 
 /** What Drive refuses an exported copy for: its export, or the upload of it. */
@@ -414,44 +406,6 @@ export async function importLimitRefusal(
 }
 
 /**
- * The folder a copy or an upload goes into, as the binding's scope reaches it now, with the nodes
- * of `ids` read in the same batch as `reads` says, or `undefined` when the folder is out of scope
- * or invisible. A folder binding re-proves its saved path in the same batch, then that the
- * destination is a folder a write may go into from there: the positioned folder itself, a live
- * listable direct child folder of it, or the folder it was opened from; `positioned` is the
- * positioned folder. Whether the folder is in the trash, and what the account may do, is the
- * caller's to require.
- */
-export async function proveDestination(
-  host: Pick<DriveWritesHost, "api" | "scope">,
-  payload: { toFolderId: string; folderIds?: string[] }, ids: readonly string[],
-  reads: ScopeNodeReads,
-): Promise<{
-  destination: DriveScopeNode; positioned?: DriveScopeNode; nodes: (DriveScopeNode | undefined)[];
-} | undefined> {
-  let { toFolderId, folderIds } = payload;
-  let scope = host.scope();
-  // A single-file binding holds no folder to write into.
-  if (scope.kind === "file") return undefined;
-  if (scope.kind === "account") {
-    let read = await host.api.getScopeNodes([...ids, toFolderId], reads);
-    let destination = read.pop();
-    return destination && { destination, nodes: read };
-  }
-  let proved = await provePath(host, folderIds, [...ids, toFolderId], reads);
-  if (!proved) return undefined;
-  let { path, extras } = proved;
-  let child = extras.pop();
-  let positioned = path.at(-1);
-  if (!positioned) return undefined;
-  let destination = toFolderId === positioned.id ? positioned
-    : folderIds?.at(-2) === toFolderId ? path.at(-2)
-    : child && isListableFolderNode(child) && isDirectChild(child, positioned) ? child
-    : undefined;
-  return destination && { destination, positioned, nodes: extras };
-}
-
-/**
  * The file of a copy and the folder it goes into, as {@link proveDestination} reaches them, or
  * `undefined` when either is out of scope or invisible, given up on when `signal` aborts. On a
  * folder binding the file must be a live direct child of the positioned folder.
@@ -534,17 +488,8 @@ async function requireStillCopyable(
 }
 
 /**
- * Makes one approved copy under its reserved ID: an ordinary copy, or an exported one. A look
- * reads that ID, with the folder the copy goes into: found, the copy was made; not found while the
- * account can list that folder's contents, it was not, since a copy made there takes the folder's
- * access, and a send under the same ID could make no second one anyway. Drive answers 404 for a
- * file the account cannot read as for one that does not exist
- * (https://developers.google.com/workspace/drive/api/guides/handle-errors#notFound), and answers a
- * folder whose contents the account's access no longer reaches with `canListChildren` false
- * (https://developers.google.com/workspace/drive/api/guides/limited-expansive-access#list-children-of-a-folder-with-limited-access),
- * so while the folder is not seen, or seen without its contents, the copy may be there out of the
- * account's sight, and the look proves nothing; nor does one Drive does not answer by the
- * {@link readForApproval} deadline.
+ * Makes one approved copy under its reserved ID, by which a look finds it: an ordinary copy, or an
+ * exported one.
  */
 function copyUnderId(
   host: DriveCopiesHost, id: number,
@@ -556,11 +501,7 @@ function copyUnderId(
   return sendOnce<string>(host, id, {
     log: logger.with({ actionId: id, actionKind: exported ? "exportCopy" : "copyFile", fileId }),
     events: "drive.copies",
-    look: () => readForApproval(async signal => {
-      let [made, destination] = await host.api.getScopeNodes([copyId, toFolderId], { signal });
-      return made ? { found: copyId }
-        : { conclusive: destination !== undefined && isListableFolderNode(destination) };
-    }, () => ({ conclusive: false })),
+    look: () => lookForReserved(host.api, copyId, toFolderId),
     check: async () => {
       await requireStillCopyable(host, id, payload);
       return {};
@@ -596,10 +537,7 @@ async function copyNative(
   let made = await sendOnce<DriveMadeFile>(host, id, {
     log: logger.with({ actionId: id, actionKind: "copyNative", fileId }),
     events: "drive.copies",
-    look: async () => {
-      let found = await lookForToken(host.api, COPY_TOKEN_PROPERTY, token, corpusOf(driveId));
-      return found ? { found } : { conclusive: false };
-    },
+    look: () => lookForToken(host.api, COPY_TOKEN_PROPERTY, token, corpusOf(driveId)),
     check: async () => {
       await requireStillCopyable(host, id, payload);
       return {};
@@ -688,10 +626,7 @@ const COPY_NATIVE: ActionDefinition<DriveCopyActions["copyNative"], DriveCopiesH
 
 /** The declared Drive copies, which drive-actions.ts combines with the other Drive writes. */
 export const DRIVE_COPY_DEFINITIONS: {
-  copyFile: ActionDefinition<DriveCopyActions["copyFile"], DriveCopiesHost>;
-  copyNative: ActionDefinition<DriveCopyActions["copyNative"], DriveCopiesHost>;
-  copyNativeSheet: ActionDefinition<DriveCopyActions["copyNativeSheet"], DriveCopiesHost>;
-  exportCopy: ActionDefinition<DriveCopyActions["exportCopy"], DriveCopiesHost>;
+  [K in keyof DriveCopyActions]: ActionDefinition<DriveCopyActions[K], DriveCopiesHost>;
 } = {
   copyFile: {
     kind: DRIVE_COPIES,

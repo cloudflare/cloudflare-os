@@ -15,7 +15,7 @@ import {
 import type { Logger } from "@gadgets/observability/logger";
 import {
   APPROVAL_READ_MAX_MS, DriveApiDisabledError, DriveApiRequestError, driveWriteFailure,
-  isInsufficientScope, type DriveWriteFailure, type DriveApi,
+  isInsufficientScope, isListableFolderNode, type DriveWriteFailure, type DriveApi,
   type DriveCorpus, type DriveMadeFile, type DriveScopeNode, type TokenProperty,
 } from "./drive-api";
 import { docsLacksScope, type GoogleDocsApi } from "./docs-api";
@@ -331,6 +331,44 @@ export async function provePath(
 }
 
 /**
+ * The folder a move, a copy or an upload goes into, as the binding's scope reaches it now, with the
+ * nodes of `ids` read in the same batch as `reads` says, or `undefined` when the folder is out of
+ * scope or invisible. A folder binding re-proves its saved path in the same batch, then that the
+ * destination is a folder a write may go into from there: the positioned folder itself, a live
+ * listable direct child folder of it, or the folder it was opened from; `positioned` is the
+ * positioned folder. Whether the folder is in the trash, and what the account may do, is the
+ * caller's to require.
+ */
+export async function proveDestination(
+  host: Pick<DriveWritesHost, "api" | "scope">,
+  payload: { toFolderId: string; folderIds?: string[] }, ids: readonly string[],
+  reads: ScopeNodeReads = {},
+): Promise<{
+  destination: DriveScopeNode; positioned?: DriveScopeNode; nodes: (DriveScopeNode | undefined)[];
+} | undefined> {
+  let { toFolderId, folderIds } = payload;
+  let scope = host.scope();
+  // A single-file binding holds no folder to write into.
+  if (scope.kind === "file") return undefined;
+  if (scope.kind === "account") {
+    let read = await readScopeNodes(host, [...ids, toFolderId], reads);
+    let destination = read.pop();
+    return destination && { destination, nodes: read };
+  }
+  let proved = await provePath(host, folderIds, [...ids, toFolderId], reads);
+  if (!proved) return undefined;
+  let { path, extras } = proved;
+  let child = extras.pop();
+  let positioned = path.at(-1);
+  if (!positioned) return undefined;
+  let destination = toFolderId === positioned.id ? positioned
+    : folderIds?.at(-2) === toFolderId ? path.at(-2)
+    : child && isListableFolderNode(child) && isDirectChild(child, positioned) ? child
+    : undefined;
+  return destination && { destination, positioned, nodes: extras };
+}
+
+/**
  * The target as the binding's scope reaches it at apply, or `undefined` when it is out of scope
  * or invisible. A folder binding re-proves every saved link in one batch, and then that
  * the target is a live direct child of the last folder, or, with `self`, that it is that folder.
@@ -391,15 +429,38 @@ export async function requireWritable(host: Pick<DriveWritesHost, "writeRefusal"
 }
 
 /**
- * The file made with `token` in app property `property`, as an approval's look searches `corpus`
- * for it (see DriveApi.findByToken): every corpus and page within one {@link readForApproval}
- * deadline. A search Drive does not finish by then finds nothing, which, as when it finishes
- * without finding it, proves nothing.
+ * Looks in `corpus` for the file made with `token` in app property `property` (see
+ * DriveApi.findByToken): every corpus and page within one {@link readForApproval} deadline. A
+ * search Drive does not finish by then finds nothing, which, as when it finishes without finding
+ * it, proves nothing.
  */
-export function lookForToken(
+export async function lookForToken(
   api: Pick<DriveApi, "findByToken">, property: TokenProperty, token: string, corpus: DriveCorpus,
-): Promise<DriveMadeFile | undefined> {
-  return readForApproval(signal => api.findByToken(property, token, corpus, signal), () => undefined);
+): Promise<{ found: DriveMadeFile } | { conclusive: false }> {
+  let found = await readForApproval(
+    signal => api.findByToken(property, token, corpus, signal), () => undefined);
+  return found ? { found } : { conclusive: false };
+}
+
+/**
+ * Looks for the file a send made in folder `toFolderId` under `fileId`, the ID reserved for it.
+ * Not finding it proves none was made only while the account can list that folder's contents, whose
+ * access such a file takes. Drive answers 404 for a file the account cannot read as for one that
+ * does not exist
+ * (https://developers.google.com/workspace/drive/api/guides/handle-errors#notFound), and answers a
+ * folder whose contents the account's access no longer reaches with `canListChildren` false
+ * (https://developers.google.com/workspace/drive/api/guides/limited-expansive-access#list-children-of-a-folder-with-limited-access),
+ * so the file may be there out of the account's sight. Nor does a look Drive does not answer by the
+ * {@link readForApproval} deadline prove anything.
+ */
+export function lookForReserved(
+  api: Pick<DriveApi, "getScopeNodes">, fileId: string, toFolderId: string,
+): Promise<{ found: string } | { conclusive: boolean }> {
+  return readForApproval<{ found: string } | { conclusive: boolean }>(async signal => {
+    let [made, destination] = await api.getScopeNodes([fileId, toFolderId], { signal });
+    return made ? { found: fileId }
+      : { conclusive: destination !== undefined && isListableFolderNode(destination) };
+  }, () => ({ conclusive: false }));
 }
 
 /**
@@ -624,6 +685,21 @@ export async function sendOnce<Sent>(
 
 /** One refusal Drive can give a write: a status and reason, and what the approver is told. */
 export type RefusalRow = { status: number; reason: string; message: string };
+
+/** What Drive refuses a write that puts a file in a folder for, whichever kind of `write` it is. */
+export function destinationRefusals(write: "move" | "copy" | "upload"): RefusalRow[] {
+  return [
+    { status: 403, reason: "parentNotAFolder", message: "The destination is not a folder." },
+    {
+      status: 403, reason: "teamDriveFileLimitExceeded",
+      message: "That shared drive already holds as many items as Google allows.",
+    },
+    {
+      status: 403, reason: "storageQuotaExceeded",
+      message: `There is no Drive storage left for this ${write}.`,
+    },
+  ];
+}
 
 /**
  * Drive's refusal of a send that changed nothing, in our words, ending with the status and reason

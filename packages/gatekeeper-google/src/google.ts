@@ -69,7 +69,7 @@ import {
   type DriveCommentActions,
 } from "./drive-comments";
 import {
-  hasPendingMove, MOVE_DESTINATION_WAITING, MOVE_PENDING, MOVE_WAITING,
+  hasPendingMove, moveAhead, MOVE_PENDING, MOVE_WAITING,
 } from "./drive-moves";
 import {
   hasPendingRename, newFileName, RENAME_PENDING, RENAME_SAME_NAME, RENAME_TRASHED,
@@ -115,8 +115,8 @@ import {
   GOOGLE_DOC_MIME_TYPE, GOOGLE_SHEET_MIME_TYPE, GOOGLE_SLIDES_MIME_TYPE, MOVE_INTO_ITSELF,
   MOVE_SINGLE_FILE, PDF_MIME_TYPE, requireDriveBindingScope, type DriveBindingScope,
   type DriveCore, type DriveFolderSessionCoreOptions, type DriveUploadDestination,
-  type DriveWriteTarget, type NativeRead, type NativeReadOptions, type SimulatedEntry,
-  type SimulatedListing, UPLOAD_SINGLE_FILE,
+  type DriveCopyTarget, type DriveWriteTarget, type NativeRead, type NativeReadOptions,
+  type SimulatedEntry, type SimulatedListing, UPLOAD_SINGLE_FILE,
 } from "./drive-session";
 import type {
   DocSuggestion, DriveAccess, DriveComment, DriveCommentOptions, DriveCommentReply,
@@ -4157,12 +4157,7 @@ export class GoogleDriveSessionImpl extends RpcTarget
     let actor = await this.#writes.actor();
     let target = await this.#core.moveTarget(source, destination);
     await this.#refuseQueued(pending => {
-      if (hasPendingMove([target.fileId], pending)) return MOVE_PENDING;
-      // A folder binding proves the move again at approval along the saved path, and the
-      // destination as a child of the source, so a move of either would leave it unprovable.
-      if (!target.folderIds) return undefined;
-      if (hasPendingMove(target.folderIds, pending)) return MOVE_WAITING;
-      return hasPendingMove([target.toFolderId], pending) ? MOVE_DESTINATION_WAITING : undefined;
+      return hasPendingMove([target.fileId], pending) ? MOVE_PENDING : moveAhead(target, pending);
     });
     await this.#writes.submit(this.#approvalQueue, "moveFile", {
       fileId: target.fileId,
@@ -4195,8 +4190,8 @@ export class GoogleDriveSessionImpl extends RpcTarget
     // A write waiting for this file was reported with it when it was queued. The path is asked
     // again, for a move of one of its folders queued while the file was read.
     await this.#refuseQueued(pending => {
-      if (path && hasPendingMove([...path, target.fileId], pending)) return MOVE_WAITING;
-      return hasPendingRename(target.fileId, pending) ? RENAME_PENDING : undefined;
+      return moveAhead(target, pending) ??
+        (hasPendingRename(target.fileId, pending) ? RENAME_PENDING : undefined);
     });
     await this.#writes.submit(this.#approvalQueue, "renameFile", {
       fileId: target.fileId,
@@ -4218,15 +4213,7 @@ export class GoogleDriveSessionImpl extends RpcTarget
     let actor = await this.#writes.actor();
     let target = await this.#core.copyTarget(source, folderId);
     this.#refuseEditsWaiting(target.fileId, COPY_EDITS_WAITING);
-    let { folderIds } = target;
-    if (folderIds) {
-      // As for a move: a folder binding proves the copy again at approval along the saved path,
-      // and the destination from there, so a move of any of them would leave it unprovable.
-      await this.#refuseQueued(pending => {
-        if (hasPendingMove([...folderIds, target.fileId], pending)) return MOVE_WAITING;
-        return hasPendingMove([target.toFolderId], pending) ? MOVE_DESTINATION_WAITING : undefined;
-      });
-    }
+    await this.#refuseBehindMove(target);
     let plan = planCopy(target, options);
     if (plan.kind === "copyNative" && plan.convertTo !== undefined) {
       let refused = await importLimitRefusal(
@@ -4286,13 +4273,8 @@ export class GoogleDriveSessionImpl extends RpcTarget
       let folderId = options.folderId === undefined ? undefined : await this.#fileId(options.folderId);
       let actor = await this.#writes.actor();
       let target = await this.#core.uploadTarget(folderId, fileName);
-      let { folderIds } = target;
-      let refusal = (pending: readonly QueuedWrite[]) => {
-        // As for a copy: a folder binding proves the folder again at approval along the saved path.
-        if (folderIds && hasPendingMove(folderIds, pending)) return MOVE_WAITING;
-        if (folderIds && hasPendingMove([target.toFolderId], pending)) return MOVE_DESTINATION_WAITING;
-        return pendingNameInto(target.toFolderId, fileName, pending) ? NAME_WAITING : undefined;
-      };
+      let refusal = (pending: readonly QueuedWrite[]) => moveAhead(target, pending) ??
+        (pendingNameInto(target.toFolderId, fileName, pending) ? NAME_WAITING : undefined);
       await this.#refuseQueued(refusal);
       let replacing = replacedFile(target.named, options.overwrite, conversion?.name);
       let replaced = replacing &&
@@ -4528,16 +4510,9 @@ export class GoogleDriveSessionImpl extends RpcTarget
     return permissions;
   }
 
-  /**
-   * Refuses a write on a folder binding while a move waits for anything its proof at approval
-   * rests on: its file, or a folder of the saved path to it.
-   */
-  async #refuseBehindMove(target: { fileId: string; folderIds?: readonly string[] }): Promise<void> {
-    // An account or file binding proves no path.
-    let { fileId, folderIds } = target;
-    if (!folderIds) return;
-    await this.#refuseQueued(pending =>
-      hasPendingMove([...folderIds, fileId], pending) ? MOVE_WAITING : undefined);
+  /** Refuses a write a waiting move is {@link moveAhead} of; only a folder binding's queue is read. */
+  async #refuseBehindMove(target: DriveWriteTarget | DriveCopyTarget): Promise<void> {
+    if (target.folderIds) await this.#refuseQueued(pending => moveAhead(target, pending));
   }
 
   /** Access to `fileId` named by a string or a grantee, checked before Google is asked anything. */

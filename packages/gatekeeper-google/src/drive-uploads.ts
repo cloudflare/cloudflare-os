@@ -22,18 +22,20 @@ import { buildDescription, codeSpan } from "@gadgets/gatekeeper-kit/action-descr
 import type { ActionFileReference, ActionFileStore } from "@gadgets/gatekeeper-kit/action-files";
 import type { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
 import {
-  DriveApiRequestError, driveWriteFailure, FOLDER_MIME_TYPE, isListableFolderNode, UPLOAD_TOKEN_PROPERTY,
+  DriveApiRequestError, driveWriteFailure, FOLDER_MIME_TYPE, UPLOAD_TOKEN_PROPERTY,
   type DriveApi, type DriveContentVersion, type DriveFile, type DriveMadeFile, type DriveScopeNode,
+  type DriveUploadTarget,
 } from "./drive-api";
 import {
-  NATIVE_TYPES, nativeConversion, proveDestination, SHEET_FORMULAS_UNCHECKED, type MadeFiles,
+  NATIVE_TYPES, nativeConversion, SHEET_FORMULAS_UNCHECKED, type MadeFiles,
 } from "./drive-copies";
 import { GOOGLE_NATIVE_PREFIX, readTimed } from "./drive-file-read";
 import { corpusOf, type SimulatedEntry } from "./drive-session";
 import type { DriveEntry, DriveNativeType } from "./drive-types";
 import {
-  driveRefusal, lookForToken, pendingId, readForApproval, requireWritable, sendOnce,
-  type DriveWritesHost, type QueuedWrite, type RefusalRow,
+  destinationRefusals, driveRefusal, lookForReserved, lookForToken, pendingId, proveDestination,
+  readForApproval, requireWritable, sendOnce, type DriveWritesHost, type QueuedWrite,
+  type RefusalRow, type SendCommit,
 } from "./drive-writes";
 import { nativeCopyName, officeLabel } from "./office-conversion";
 import { obsContext } from "./observability";
@@ -314,15 +316,7 @@ const UPLOAD_REFUSALS: readonly RefusalRow[] = [
       "account.",
   },
   { status: 403, reason: "insufficientFilePermissions", message: CANNOT_UPLOAD },
-  { status: 403, reason: "parentNotAFolder", message: "The destination is not a folder." },
-  {
-    status: 403, reason: "teamDriveFileLimitExceeded",
-    message: "That shared drive already holds as many items as Google allows.",
-  },
-  {
-    status: 403, reason: "storageQuotaExceeded",
-    message: "There is no Drive storage left for this upload.",
-  },
+  ...destinationRefusals("upload"),
 ];
 
 /** The refusal of an upload larger than one holds. */
@@ -673,27 +667,41 @@ async function requireStillUploadable(
   }
 }
 
+/** What each kind of upload's step shares. */
+const UPLOAD_STEP = {
+  events: "drive.uploads",
+  // An upload makes nothing until its last chunk.
+  markAtCommit: true,
+  refusal: (error: unknown) =>
+    driveRefusal(error, UPLOAD_REFUSALS, "Google Drive refused this upload."),
+};
+
 /**
- * Makes one approved new file under its reserved ID. A look reads that ID with the folder the
- * upload goes into, as an ordinary copy's look does: found, the upload was made; not found while
- * the folder is seen with its contents, it was not, and a send under the same ID could make no
- * second one anyway. While the folder is not seen, or seen without its contents, the file may be
- * there out of the account's sight, and the look proves nothing; nor does one Drive does not
- * answer by the {@link readForApproval} deadline.
+ * Sends `bytes` as `target`, proving its folder, and the file replaced, again before each request
+ * that can make the change.
+ */
+function sendUpload(
+  host: DriveUploadsHost, payload: DriveUploadPayload, bytes: ReadableStream<Uint8Array>,
+  target: DriveUploadTarget, commit: SendCommit,
+): Promise<DriveMadeFile | undefined> {
+  return host.api.upload(bytes, payload.contentType, target, async () => {
+    await requireUploadScope(host, payload, "replace" in target ? target.replace : undefined);
+    commit();
+  }, commit.undo);
+}
+
+/**
+ * Makes one approved new file under its reserved ID, by which a look finds it.
  */
 function uploadReserved(
   host: DriveUploadsHost, id: number, payload: DriveUploadActions["uploadFile"],
 ): Promise<string> {
-  let { fileId, name, toFolderId, contentType, file } = payload;
+  let { fileId, name, toFolderId, file } = payload;
   let bytes: ReadableStream<Uint8Array> | undefined;
   return sendOnce<string>(host, id, {
     log: logger.with({ actionId: id, actionKind: "uploadFile", fileId }),
-    events: "drive.uploads",
-    look: () => readForApproval(async signal => {
-      let [made, destination] = await host.api.getScopeNodes([fileId, toFolderId], { signal });
-      return made ? { found: fileId }
-        : { conclusive: destination !== undefined && isListableFolderNode(destination) };
-    }, () => ({ conclusive: false })),
+    ...UPLOAD_STEP,
+    look: () => lookForReserved(host.api, fileId, toFolderId),
     check: async () => {
       await requireStillUploadable(host, payload);
       bytes = await storedBytes(host, file);
@@ -701,16 +709,11 @@ function uploadReserved(
     },
     send: async commit => {
       // `undefined`: Drive refused the ID as used, so an earlier send made the file.
-      await host.api.upload(bytes!, contentType, { create: { id: fileId, name, parents: [toFolderId] } },
-        async () => {
-          await requireUploadScope(host, payload);
-          commit();
-        }, commit.undo);
+      await sendUpload(
+        host, payload, bytes!, { create: { id: fileId, name, parents: [toFolderId] } }, commit);
       return fileId;
     },
-    markAtCommit: true,
     repeatable: true,
-    refusal: error => driveRefusal(error, UPLOAD_REFUSALS, "Google Drive refused this upload."),
     unconfirmed: UNCONFIRMED_UPLOAD,
   });
 }
@@ -725,35 +728,27 @@ function uploadReserved(
 async function uploadConverted(
   host: DriveUploadsHost, id: number, payload: DriveUploadActions["uploadConverted"],
 ): Promise<void> {
-  let { token, name, toFolderId, contentType, file, convertTo } = payload;
+  let { token, name, toFolderId, file, convertTo } = payload;
   let { mimeType } = NATIVE_TYPES[convertTo];
   let bytes: ReadableStream<Uint8Array> | undefined;
   let made = await sendOnce<DriveMadeFile>(host, id, {
     log: logger.with({ actionId: id, actionKind: "uploadConverted" }),
-    events: "drive.uploads",
-    look: async () => {
-      let found = await lookForToken(host.api, UPLOAD_TOKEN_PROPERTY, token, corpusOf(payload.driveId));
-      return found ? { found } : { conclusive: false };
-    },
+    ...UPLOAD_STEP,
+    look: () => lookForToken(host.api, UPLOAD_TOKEN_PROPERTY, token, corpusOf(payload.driveId)),
     check: async () => {
       await requireStillUploadable(host, payload);
       bytes = await storedBytes(host, file);
       return {};
     },
     send: async commit => {
-      let uploaded = await host.api.upload(bytes!, contentType, {
+      let uploaded = await sendUpload(host, payload, bytes!, {
         create: { name, parents: [toFolderId], mimeType, appProperties: { [UPLOAD_TOKEN_PROPERTY]: token } },
-      }, async () => {
-        await requireUploadScope(host, payload);
-        commit();
-      }, commit.undo);
+      }, commit);
       // Not Drive's error class, so the outcome is read as open: the next approval looks.
       if (!uploaded) throw new Error("Google Drive answered an upload made without an ID as already made");
       return uploaded;
     },
-    markAtCommit: true,
     repeatable: false,
-    refusal: error => driveRefusal(error, UPLOAD_REFUSALS, "Google Drive refused this upload."),
     unconfirmed: UNCONFIRMED_CONVERTED,
     logFields: made => ({ fileId: made.id }),
   });
@@ -781,11 +776,11 @@ async function uploadConverted(
 function replaceContent(
   host: DriveUploadsHost, id: number, payload: DriveUploadActions["replaceFile"],
 ): Promise<string> {
-  let { fileId, replaced, contentType, file } = payload;
+  let { fileId, replaced, file } = payload;
   let bytes: ReadableStream<Uint8Array> | undefined;
   return sendOnce<string>(host, id, {
     log: logger.with({ actionId: id, actionKind: "replaceFile", fileId }),
-    events: "drive.uploads",
+    ...UPLOAD_STEP,
     look: async () => {
       let version = await readForApproval(
         signal => host.api.getContentVersion(fileId, signal), () => undefined);
@@ -828,15 +823,10 @@ function replaceContent(
       return {};
     },
     send: async commit => {
-      await host.api.upload(bytes!, contentType, { replace: fileId }, async () => {
-        await requireUploadScope(host, payload, fileId);
-        commit();
-      }, commit.undo);
+      await sendUpload(host, payload, bytes!, { replace: fileId }, commit);
       return fileId;
     },
-    markAtCommit: true,
     repeatable: true,
-    refusal: error => driveRefusal(error, UPLOAD_REFUSALS, "Google Drive refused this upload."),
     unconfirmed: UNCONFIRMED_REPLACE,
   });
 }
@@ -902,10 +892,7 @@ const UPLOAD_CONVERTED: ActionDefinition<DriveUploadActions["uploadConverted"], 
 
 /** The declared Drive uploads, which drive-actions.ts combines with the other Drive writes. */
 export const DRIVE_UPLOAD_DEFINITIONS: {
-  uploadFile: ActionDefinition<DriveUploadActions["uploadFile"], DriveUploadsHost>;
-  uploadConverted: ActionDefinition<DriveUploadActions["uploadConverted"], DriveUploadsHost>;
-  uploadConvertedSheet: ActionDefinition<DriveUploadActions["uploadConvertedSheet"], DriveUploadsHost>;
-  replaceFile: ActionDefinition<DriveUploadActions["replaceFile"], DriveUploadsHost>;
+  [K in keyof DriveUploadActions]: ActionDefinition<DriveUploadActions[K], DriveUploadsHost>;
 } = {
   uploadFile: {
     kind: DRIVE_UPLOADS,
