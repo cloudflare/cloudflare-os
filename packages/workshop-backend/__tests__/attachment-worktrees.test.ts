@@ -1160,7 +1160,8 @@ describe("attachment worktree ingress", () => {
     await turn(fauxAssistantMessage(fauxText("Done")));
     expect(imageParts(requests[2])).toHaveLength(1);
     expect(fileToolResults(requests[2])).toEqual([{toolName: "readFile", isError: false, content:
-      [{type: "text", text: "dot.png: image not shown to you: the model's provider refused a request with it."}]}]);
+      [{type: "text", text: "dot.png: image not shown to you: " +
+        "the model's provider refused a request with it."}]}]);
   }));
 
   it("never scans attachment payloads on text-only sends or namespace allocation", () => inKernel(crypto.randomUUID(), async impl => {
