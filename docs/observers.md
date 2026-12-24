@@ -192,10 +192,13 @@ The compensating controls are:
 
 An admin write (`AdminApi.writeWorkspace()`, run by
 `OverseerDurableObject.applyAdminWrite()`) also runs without the admin being verified as an
-observer or registered with the workspace's gatekeepers. The two writes (stop an agent, restart
-the workspace) each do what their operation does for a member, and the workspace's members see
-only that effect, with nothing naming an admin. They give the admin access to nothing in the
-workspace. Their compensating controls are their own:
+observer or registered with the workspace's gatekeepers. A stop and a restart each do what their
+operation does for a member, and give the admin access to nothing in the workspace. A rollback,
+or the undoing of one, which only a super admin may make, puts the workspace back as it was at
+another time, its
+collaborators and observer records with it: every session ends, and is admitted again against the
+restored records, so whoever had access then has it again. The workspace's members see only that
+effect, with nothing naming an admin. Their compensating controls are their own:
 
 - `ADMIN_WORKSPACE_WRITES`, off by default and out of an admin session's reach;
 - the record written before the effect, in the deployment-wide audit log.
@@ -1215,7 +1218,12 @@ The gatekeeper's side of the contract (ID rules and limits, `verifyObserverAcces
   `WorkspaceMetadata.chatAccessRequired` and marks the listing to seed, on the next admitted open,
   the chats begun meanwhile. Every later handoff withholds, calling nothing, until a workspace
   admission re-verifies the choice and clears the mark, or an admission replaces the account;
-  either write sends the part again, now empty. An admission refused by
+  either write sends the part again, now empty. An admin's rollback of the workspace puts the
+  choices back as they stood at an earlier time, a denial recorded since erased: the first
+  instance after it leaves every choice without a watermark, so each is withheld the same
+  way until an admission verifies it again, and no handoff is made while that instance
+  cannot tell whether it was rolled back (see [admin access](admin-access.md#rolling-back)).
+  An admission refused by
   a definitive denial (the account gone, or `addObserver()` or `verifyObserverAccess()` refusing
   it; any `addObserver()` throw counts, since gatekeepers don't tell a refusal from an outage,
   except one the runtime raised for the call itself: a reset or lost connection that its one retry

@@ -8,7 +8,7 @@
 // is replaced with a fake whose model config makes the turn fail before any network access, so
 // the real turn machinery -- including the `finally` that drains -- runs without a model.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { env, RpcStub as NativeRpcStub } from "cloudflare:workers";
 import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { keyString } from "@gadgets/typed-storage";
@@ -62,6 +62,8 @@ function fakeUsers(impl: any): void {
     idFromName: (id: string) => id,
     get: () => ({
       messageArrived: async () => {}, whoami: async () => OWNER, syncWorkspaceListing: async () => {},
+      // Asked of a call or a turn from before this instance started: never rolled back.
+      workspaceRolledBackAt: async () => null,
       getChatContext: async (modelId: string | null) => ({
         profile: OWNER,
         ...(modelId ? { aiModel: { profile: MODEL, config: BROKEN_MODEL_CONFIG } } : {}),
@@ -79,7 +81,7 @@ function gatedFakeUsers(impl: any): () => void {
   let realGet = impl.users.get;
   impl.users.get = () => {
     let user = realGet();
-    return { messageArrived: async () => {}, whoami: async () => OWNER, syncWorkspaceListing: async () => {}, getChatContext: async (modelId: string | null) => {
+    return { messageArrived: async () => {}, workspaceRolledBackAt: async () => null, whoami: async () => OWNER, syncWorkspaceListing: async () => {}, getChatContext: async (modelId: string | null) => {
       await gate;
       return user.getChatContext(modelId);
     } };
@@ -272,12 +274,331 @@ describe("durable agent calls", () => {
     expect(impl.storage.chatMeta.get(CHAT_ID).activeAgent).toBeUndefined();
   }));
 
+  // What a rollback restores holds the calls that were waiting at the instant restored, though
+  // they were handled since: handling them again by itself would repeat what that did. So each
+  // is held: its chat shows it, and no turn but one a member retries for is given it.
+  it("a call made before the workspace was rolled back is held: appended for its chat to " +
+      "show, and no agent is started for it", () => freshImpl(async impl => {
+    seedChat(impl);
+    fakeUsers(impl);
+    let started: unknown[][] = [];
+    impl.startAgent = (...args: unknown[]) => { started.push(args); };
+    // Made a minute before this instance started, and the workspace rolled back since.
+    let made = impl.streamGeneration - 60_000;
+    let asked = vi.spyOn(impl, "rolledBackAt").mockResolvedValue(made + 30_000);
+    impl.storage.pendingAgentCalls.put({
+      chatId: CHAT_ID, callId: 0, methodName: "composeEmail", args: [], argsSummary: "",
+      initiatorUserId: OWNER_USER_ID, initiatorModelId: "m", at: made,
+    });
+    impl.storage.nextAgentCallId.put(1);
+
+    await impl.drainPendingAgentCalls(CHAT_ID);
+
+    expect(pendingCalls(impl)).toEqual([]);
+    expect(messages(impl)).toMatchObject([
+      { type: "agentCallback", methodName: "composeEmail", held: true },
+      { type: "error", code: "workspace_restored" },
+    ]);
+    expect(started).toEqual([]);
+
+    // One made since starts the agent, for itself alone: the other stays held. It is not asked
+    // about, since nothing made since this instance started came back with a rollback.
+    asked.mockClear();
+    await deliver(impl, "refresh", []);
+    await waitFor(() => started.length > 0);
+    expect(asked).not.toHaveBeenCalled();
+    expect(started).toHaveLength(1);
+    let [held, since] = messages(impl).filter(msg => msg.type === "agentCallback");
+    expect(held).toMatchObject({ methodName: "composeEmail", held: true });
+    expect(since).toMatchObject({ methodName: "refresh" });
+    expect(since).not.toHaveProperty("held");
+  }));
+
+  it("a call made before a rollback waits for the turn the calls made since start, and is " +
+      "held once it ends", () => freshImpl(async impl => {
+    seedChat(impl);
+    fakeUsers(impl);
+    let started: unknown[][] = [];
+    impl.startAgent = (...args: unknown[]) => { started.push(args); };
+    let made = impl.streamGeneration - 60_000;
+    vi.spyOn(impl, "rolledBackAt").mockResolvedValue(made + 30_000);
+    for (let [callId, methodName, at] of [[0, "composeEmail", made], [1, "refresh", Date.now()]]) {
+      impl.storage.pendingAgentCalls.put({
+        chatId: CHAT_ID, callId, methodName, args: [], argsSummary: "",
+        initiatorUserId: OWNER_USER_ID, initiatorModelId: "m", at,
+      });
+    }
+    impl.storage.nextAgentCallId.put(2);
+
+    await impl.drainPendingAgentCalls(CHAT_ID);
+
+    // Only the one made since is handed to the agent: the other is not in the log it reads.
+    expect(messages(impl)).toMatchObject([{ type: "agentCallback", methodName: "refresh" }]);
+    expect(messages(impl)[0]).not.toHaveProperty("held");
+    expect(pendingCalls(impl).map(call => call.methodName)).toEqual(["composeEmail"]);
+    expect(started).toHaveLength(1);
+
+    // The turn's end drains again, with none left but the one that came back.
+    let { activeAgent: _, ...idle } = impl.storage.chatMeta.get(CHAT_ID);
+    impl.storage.chatMeta.put(idle);
+    await impl.drainPendingAgentCalls(CHAT_ID);
+
+    expect(pendingCalls(impl)).toEqual([]);
+    expect(messages(impl).slice(1)).toMatchObject([
+      { type: "agentCallback", methodName: "composeEmail", held: true },
+      { type: "error", code: "workspace_restored" },
+    ]);
+    expect(started).toHaveLength(1);
+  }));
+
+  // The turn is charged to the initiator of the calls it handles, and runs their model.
+  it("a call made since that arrives while a held call's model is looked up runs under its " +
+      "own initiator's", () => freshImpl(async impl => {
+    seedChat(impl);
+    fakeUsers(impl);
+    let started: unknown[][] = [];
+    impl.startAgent = (...args: unknown[]) => { started.push(args); };
+    let made = impl.streamGeneration - 60_000;
+    vi.spyOn(impl, "rolledBackAt").mockResolvedValue(made + 30_000);
+    // The model of whoever made the call that came back is gone, which is found out slowly.
+    let user = impl.users.get(), looked = Promise.withResolvers<void>(), asked: string[] = [];
+    impl.users.get = (id: string) => ({ ...user, getChatContext: async (modelId: string | null) => {
+      asked.push(id);
+      if (id !== "gone-user-do" || modelId === null) return user.getChatContext(modelId);
+      await looked.promise;
+      throw new Error(`No such model: ${modelId}`);
+    } });
+    impl.storage.pendingAgentCalls.put({
+      chatId: CHAT_ID, callId: 0, methodName: "composeEmail", args: [], argsSummary: "",
+      initiatorUserId: "gone-user-do", initiatorModelId: "gone", at: made,
+    });
+    impl.storage.nextAgentCallId.put(1);
+
+    let drain = impl.drainPendingAgentCalls(CHAT_ID);
+    await waitFor(() => asked.length === 1);
+    await deliver(impl, "refresh", []);
+    looked.resolve();
+    await drain;
+
+    // Handled alone, under its own initiator's model, and with no word of the other's.
+    expect(messages(impl)).toMatchObject([{ type: "agentCallback", methodName: "refresh" }]);
+    expect(pendingCalls(impl).map(call => call.methodName)).toEqual(["composeEmail"]);
+    expect(started).toHaveLength(1);
+    expect(started[0]).toMatchObject([CHAT_ID, { profile: MODEL }, expect.anything(), OWNER_USER_ID, true]);
+  }));
+
+  // What the first instance after a restore does once (restoredSince()): in every chat, the
+  // calls the agent had not finished with at the instant restored are held, whatever then
+  // becomes of the turn that was handling them. The next call's turn reads the whole chat.
+  describe("the calls that had no answer at the instant restored", () => {
+    // A chat as it was restored: `log` oldest first, each record a second after the last, all
+    // from before the rollback but those marked `since`.
+    function restored(impl: any, log: (object & { since?: true })[]) {
+      seedChat(impl);
+      fakeUsers(impl);
+      let rolledBackAt = impl.streamGeneration - 30_000;
+      vi.spyOn(impl, "rolledBackAt").mockResolvedValue(rolledBackAt);
+      log.forEach(({ since, ...message }, index) => impl.storage.chats.put({
+        chatId: CHAT_ID, sequence: impl.nextChatSequence(CHAT_ID), author: MODEL,
+        timestamp: new Date(since ? Date.now() + index : rolledBackAt - 60_000 + index * 1_000),
+        ...message,
+      }));
+    }
+    let call = (methodName: string, more: object = {}) => ({
+      author: OWNER, type: "agentCallback", methodName, argsSummary: "",
+      bindingName: `${methodName}_ARGS`, ...more,
+    });
+    let step = { type: "message", message: "", toolCalls: [{ toolCallId: "t", toolName: "readFile", input: {} }] };
+    let answer = { type: "message", message: "Done." };
+    let request = { type: "connectionRequest", requestId: "1:connection", vendorId: "mail",
+                    vendorName: "Mail", reason: "To send it", state: "pending" };
+    let held = (impl: any) => messages(impl)
+        .flatMap(msg => msg.type === "agentCallback" && msg.held ? [msg.methodName] : []);
+
+    it("are held when the restore is detected, and a call made since is then handled alone",
+        () => freshImpl(async impl => {
+      restored(impl, [call("composeEmail"), step, request]);
+      let started: unknown[][] = [];
+      impl.startAgent = (...args: unknown[]) => { started.push(args); };
+
+      await impl.restoredSince();
+
+      expect(held(impl)).toEqual(["composeEmail"]);
+      // No turn is left to say so when it is stopped: an error does, which offers the Retry.
+      expect(messages(impl).at(-1)).toMatchObject({ type: "error", code: "workspace_restored" });
+
+      await deliver(impl, "refresh", []);
+      await waitFor(() => started.length > 0);
+      expect(held(impl)).toEqual(["composeEmail"]);
+      expect(messages(impl).at(-1)).toMatchObject({ type: "agentCallback", methodName: "refresh" });
+      expect(messages(impl).at(-1)).not.toHaveProperty("held");
+    }));
+
+    it.each<[string, object[], string[]]>([
+      ["a turn that was under way, whose record says so when it is stopped",
+        [call("composeEmail"), step], ["composeEmail"]],
+      ["a turn that waited where held calls had since been put under its request",
+        [call("composeEmail"), step, request, call("older", { held: true }),
+          { type: "error", message: "Held.", code: "workspace_restored" }], ["composeEmail", "older"]],
+      ["a turn that had failed", [call("composeEmail"), step, { type: "error", message: "Failed." }],
+        ["composeEmail"]],
+      ["none once the agent had answered", [call("composeEmail"), step, answer], []],
+      ["none once it had answered, though a steer set it going again",
+        [call("composeEmail"), answer, { author: OWNER, type: "message", message: "And?", steered: true }, step], []],
+      ["none under a member's prompt",
+        [call("composeEmail"), answer, { author: OWNER, type: "message", message: "Go on." }, step], []],
+      ["none made since", [{ ...call("composeEmail"), since: true }, { ...step, since: true }], []],
+    ])("are those of %s", (_name, log, expected) => freshImpl(async impl => {
+      restored(impl, log);
+      impl.storage.activeAgents.put({
+        chatId: CHAT_ID, modelId: MODEL.id, initiatorUserId: OWNER_USER_ID, initiator: OWNER,
+        callbackInitiated: true, startedAt: impl.streamGeneration - 90_000,
+      });
+      let before = messages(impl).length;
+
+      await impl.restoredSince();
+
+      expect(held(impl).toSorted()).toEqual(expected.toSorted());
+      // The turn's own stop says so.
+      expect(messages(impl)).toHaveLength(before);
+      // Once: an instance that already keeps the restore holds nothing more.
+      for (let msg of messages(impl)) {
+        if (msg.type === "agentCallback" && msg.methodName === "composeEmail") {
+          let { held: _, ...released } = msg;
+          impl.storage.chats.put(released);
+        }
+      }
+      await impl.restoredSince();
+      expect(held(impl)).not.toContain("composeEmail");
+    }));
+
+    // The older held calls lie under the turn's request, after the call that started it: a
+    // Retry that handed over only those would leave that call held for good behind them.
+    it("are all handed back by a Retry, with the older held calls put under the turn's request",
+        () => freshImpl(async impl => {
+      restored(impl, [call("composeEmail"), step, request, call("older", { held: true }),
+        { type: "error", message: "Held.", code: "workspace_restored" }]);
+      await impl.restoredSince();
+      expect(held(impl).toSorted()).toEqual(["composeEmail", "older"]);
+
+      impl.releaseHeldAgentCalls(CHAT_ID);
+
+      expect(held(impl)).toEqual([]);
+    }));
+
+    // A checkpoint's summary and bindings were made of the log as it read then.
+    it("drop the checkpoints made over them, and those made past them when they are handed over",
+        () => freshImpl(async impl => {
+      restored(impl, [answer, call("composeEmail"), step, step]);
+      let checkpoint = (compactedTo: number) => impl.storage.chatCompactions.put(
+          { chatId: CHAT_ID, compactedTo, summary: "", chatBindings: [], nextChangeId: 0 });
+      let compactedTo = () => impl.storage.chatMeta.get(CHAT_ID).compactedTo;
+      let point = (to: number) => impl.storage.chatMeta.put(
+          { ...impl.storage.chatMeta.get(CHAT_ID), compactedTo: to, totalTokens: 9_000 });
+      // One before the call, at sequence 1, and one past it.
+      checkpoint(1); checkpoint(3); point(3);
+
+      await impl.restoredSince();
+
+      expect(held(impl)).toEqual(["composeEmail"]);
+      expect([...impl.storage.chatCompactions.list()].map(c => c.compactedTo)).toEqual([1]);
+      expect(compactedTo()).toBe(1);
+      expect(impl.storage.chatMeta.get(CHAT_ID)).not.toHaveProperty("totalTokens");
+
+      // Compacted past it while it was held, which left it out.
+      checkpoint(4); point(4);
+      impl.releaseHeldAgentCalls(CHAT_ID);
+      expect(held(impl)).toEqual([]);
+      expect(compactedTo()).toBe(1);
+    }));
+  });
+
+  // The calls a turn was handling are found from the end of the log: past what the turn wrote
+  // and the steers it read, which a member sent it while it ran, and no further than a prompt.
+  it("the calls a turn was handling are held past its steers, and not past a prompt",
+      () => freshImpl(async impl => {
+    seedChat(impl);
+    let put = (message: object) => impl.storage.chats.put({
+      chatId: CHAT_ID, sequence: impl.nextChatSequence(CHAT_ID), timestamp: impl.getChatTimestamp(),
+      ...message,
+    });
+    let held = () => messages(impl)
+        .flatMap(msg => msg.type === "agentCallback" && msg.held ? [msg.methodName] : []);
+    let callback = (methodName: string) => put({
+      author: OWNER, type: "agentCallback", methodName, argsSummary: "",
+      bindingName: `${methodName}_ARGS`,
+    });
+    let step = () => put({ author: MODEL, type: "message", message: "",
+      toolCalls: [{ toolCallId: "t", toolName: "readFile", input: {} }] });
+    callback("answered");
+    put({ author: MODEL, type: "message", message: "Done." });
+    put({ author: OWNER, type: "message", message: "Now the report." });
+    step();
+
+    // A member's prompt started the turn under way: no call is its to hold.
+    expect(impl.holdAgentCalls(CHAT_ID)).toHaveLength(0);
+
+    callback("composeEmail");
+    step();
+    put({ author: OWNER, type: "message", message: "Keep it short.", steered: true });
+    step();
+
+    expect(impl.holdAgentCalls(CHAT_ID)).toHaveLength(1);
+    expect(held()).toEqual(["composeEmail"]);
+  }));
+
+  // A member's Retry hands over the held calls that end the log, under the error that offers it.
+  it("held calls are released while they end the log, and stay held once anything follows",
+      () => freshImpl(async impl => {
+    seedChat(impl);
+    let callback = (methodName: string, held?: true) => impl.storage.chats.put({
+      chatId: CHAT_ID, sequence: impl.nextChatSequence(CHAT_ID),
+      timestamp: impl.getChatTimestamp(), author: OWNER, type: "agentCallback", methodName,
+      argsSummary: "", bindingName: `${methodName}_ARGS`, ...held && { held },
+    });
+    let heldCalls = () => messages(impl)
+        .flatMap(msg => msg.type === "agentCallback" && msg.held ? [msg.methodName] : []);
+    callback("first", true);
+    callback("second", true);
+    impl.postAgentErrorMessage(CHAT_ID, OWNER, "Held.", "workspace_restored");
+    callback("since");
+    callback("third", true);
+    impl.postAgentErrorMessage(CHAT_ID, OWNER, "Held.", "workspace_restored");
+
+    impl.releaseHeldAgentCalls(CHAT_ID);
+
+    // The agent went on from "since" without the two before it.
+    expect(heldCalls()).toEqual(["first", "second"]);
+    expect(messages(impl).find(msg => msg.type === "agentCallback" && msg.methodName === "third"))
+        .not.toHaveProperty("held");
+    impl.releaseHeldAgentCalls(CHAT_ID);
+    expect(heldCalls()).toEqual(["first", "second"]);
+  }));
+
+  it("a call it cannot tell the age of stays recorded while the owner's account cannot say " +
+      "whether the workspace was rolled back", () => freshImpl(async impl => {
+    seedChat(impl);
+    fakeUsers(impl);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(impl, "rolledBackAt").mockResolvedValue(undefined);
+    impl.storage.pendingAgentCalls.put({
+      chatId: CHAT_ID, callId: 0, methodName: "composeEmail", args: [], argsSummary: "",
+      initiatorUserId: OWNER_USER_ID, initiatorModelId: "m", at: impl.streamGeneration - 60_000,
+    });
+    impl.storage.nextAgentCallId.put(1);
+
+    await impl.drainPendingAgentCalls(CHAT_ID);
+
+    expect(pendingCalls(impl)).toHaveLength(1);
+    expect(messages(impl)).toEqual([]);
+  }));
+
   it("a model that no longer resolves is final: the calls are appended with an error, no agent",
       () => freshImpl(async impl => {
     seedChat(impl);
     impl.users = {
       idFromString: (id: string) => id,
-      get: () => ({ messageArrived: async () => {}, whoami: async () => OWNER, syncWorkspaceListing: async () => {}, getChatContext: async (modelId: string | null) => {
+      get: () => ({ messageArrived: async () => {}, workspaceRolledBackAt: async () => null, whoami: async () => OWNER, syncWorkspaceListing: async () => {}, getChatContext: async (modelId: string | null) => {
         if (modelId) throw new Error(`No such model: ${modelId}`);
         return { profile: OWNER };
       } }),
@@ -300,7 +621,7 @@ describe("durable agent calls", () => {
     seedChat(impl);
     impl.users = {
       idFromString: (id: string) => id,
-      get: () => ({ messageArrived: async () => {}, whoami: async () => OWNER, syncWorkspaceListing: async () => {}, getChatContext: async () => { throw new Error("user DO unreachable"); } }),
+      get: () => ({ messageArrived: async () => {}, workspaceRolledBackAt: async () => null, whoami: async () => OWNER, syncWorkspaceListing: async () => {}, getChatContext: async () => { throw new Error("user DO unreachable"); } }),
     };
 
     await impl.deliverDirtyChats();
@@ -366,7 +687,7 @@ describe("durable agent calls", () => {
     let realGet = impl.users.get;
     impl.users.get = () => {
       let user = realGet();
-      return { messageArrived: async () => {}, whoami: async () => OWNER, syncWorkspaceListing: async () => {}, getChatContext: async (modelId: string | null) => {
+      return { messageArrived: async () => {}, workspaceRolledBackAt: async () => null, whoami: async () => OWNER, syncWorkspaceListing: async () => {}, getChatContext: async (modelId: string | null) => {
         if (++lookups === 2) await lookupGate;
         return user.getChatContext(modelId);
       } };
@@ -415,7 +736,7 @@ describe("durable agent calls", () => {
     seedChat(impl);
     impl.users = {
       idFromString: (id: string) => id,
-      get: () => ({ messageArrived: async () => {}, whoami: async () => OWNER, syncWorkspaceListing: async () => {}, getChatContext: async () => { throw new Error("user DO unreachable"); } }),
+      get: () => ({ messageArrived: async () => {}, workspaceRolledBackAt: async () => null, whoami: async () => OWNER, syncWorkspaceListing: async () => {}, getChatContext: async () => { throw new Error("user DO unreachable"); } }),
     };
     await deliver(impl, "stillUnreachable", []);
     await new Promise(resolve => setTimeout(resolve, 20));
@@ -631,7 +952,9 @@ describe("durable agent calls", () => {
     expect(started).toEqual([]);
 
     // The call resolves once recorded; the drain then appends it and starts the agent.
-    await impl.deliverAgentCallback(meta.id, "composeEmail", ["a@example.com"], OWNER_USER_ID, "m");
+    // As the stub does: with the identity the chat was allocated with.
+    await impl.deliverAgentCallback(meta.id, "composeEmail", ["a@example.com"], OWNER_USER_ID, "m",
+        impl.identityOf("chat", meta.id));
     await waitFor(() => started.length > 0);
     expect([...impl.storage.chats.list()]).toMatchObject([{
       chatId: meta.id, type: "agentCallback", methodName: "composeEmail",
@@ -651,7 +974,8 @@ describe("durable agent calls", () => {
 
     await binding.spawnCallable("Drafts", SPAWNER_TYPES);
     let [meta] = [...impl.storage.chatMeta.list()];
-    await impl.deliverAgentCallback(meta.id, "composeEmail", ["a@example.com"], OWNER_USER_ID, null);
+    await impl.deliverAgentCallback(meta.id, "composeEmail", ["a@example.com"], OWNER_USER_ID, null,
+        impl.identityOf("chat", meta.id));
     await waitFor(() => pendingCalls(impl).length === 0);
 
     expect(callbackNames(impl)).toEqual([["composeEmail", "composeEmail_ARGS"]]);
@@ -710,6 +1034,7 @@ describe("durable agent calls", () => {
     let [meta] = [...impl.storage.chatMeta.list()];
     let params = {
       type: "spawnedAgent", chatId: meta.id, initiatorUserId: OWNER_USER_ID, initiatorModelId: "m",
+      identity: impl.identityOf("chat", meta.id),
     };
     expect(impl.restore(params).getChatToken()).toBe(meta.chatToken);
 
@@ -731,7 +1056,9 @@ describe("durable agent calls", () => {
 
     // Gate getChatContext after spawnAgent so drainPendingAgentCalls pauses mid-drain.
     let release = gatedFakeUsers(impl);
-    await impl.deliverAgentCallback(meta.id, "review", [1], OWNER_USER_ID, "m");
+    // As the stub does: with the identity the chat was allocated with.
+    await impl.deliverAgentCallback(meta.id, "review", [1], OWNER_USER_ID, "m",
+        impl.identityOf("chat", meta.id));
     expect([...impl.storage.pendingAgentCalls.list()]).toHaveLength(1);
 
     // stop() returns without waiting for the in-flight drain and clears pending calls synchronously.
@@ -762,12 +1089,14 @@ describe("durable agent calls", () => {
     let release!: () => void;
     let held: Promise<void> | undefined = new Promise<void>(resolve => { release = resolve; });
     impl.reconcilePendingGadgets = async () => { await held; };
-    await impl.deliverAgentCallback(chatId, "first", [], OWNER_USER_ID, "m");
+    await impl.deliverAgentCallback(chatId, "first", [], OWNER_USER_ID, "m",
+        impl.identityOf("chat", chatId));
     await waitFor(() => impl.storage.chatMeta.get(chatId).activeAgent !== undefined);
     let meta = impl.storage.chatMeta.get(chatId);
     meta.queuedSteers = [{ text: "Focus on auth", author: OWNER }];
     impl.storage.chatMeta.put(meta);
-    await impl.deliverAgentCallback(chatId, "second", [], OWNER_USER_ID, "m");
+    await impl.deliverAgentCallback(chatId, "second", [], OWNER_USER_ID, "m",
+        impl.identityOf("chat", chatId));
 
     await spawned.stop();
     held = undefined;
@@ -787,7 +1116,8 @@ describe("durable agent calls", () => {
 
     // The chat stays, and a later call starts a fresh turn (which fails on the broken model).
     expect(await spawned.getChatToken()).toBe(meta.chatToken);
-    await impl.deliverAgentCallback(chatId, "third", [], OWNER_USER_ID, "m");
+    await impl.deliverAgentCallback(chatId, "third", [], OWNER_USER_ID, "m",
+        impl.identityOf("chat", chatId));
     await waitFor(() => messages(impl).filter(msg => msg.type === "error").length === 2);
     expect(callbackNames(impl).map(([name]) => name)).toEqual(["first", "third"]);
   }));
@@ -802,6 +1132,7 @@ describe("durable agent calls", () => {
     let [meta] = [...impl.storage.chatMeta.list()];
     let handle = impl.restore({
       type: "spawnedAgent", chatId: meta.id, initiatorUserId: OWNER_USER_ID, initiatorModelId: "m",
+      identity: impl.identityOf("chat", meta.id),
     });
     impl.storage.chatMeta.delete(meta.id);
     impl.storage.chatContext.delete(meta.id);

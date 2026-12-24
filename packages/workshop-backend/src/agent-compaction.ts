@@ -95,10 +95,11 @@ export function isTurnPrompt(message: AiChatMessage): boolean {
 
 /**
  * A message that ends the search back through a chat's log for decisions the current turn has
- * not consumed: a prompt, a callback, a nudge or a built-in /compact.
+ * not consumed: a prompt, a callback, a nudge or a built-in /compact. A callback held since a
+ * rollback is none: it starts no turn, so one that waits on a decision still does.
  */
 export function isDecisionBoundary(msg: AiChatMessage): boolean {
-  return msg.type === "agentCallback" || msg.type === "agentNudge" ||
+  return (msg.type === "agentCallback" && !msg.held) || msg.type === "agentNudge" ||
       (msg.type === "slashCommand" && msg.request.id.builtin === true &&
        msg.request.id.commandId === "compact") || isTurnPrompt(msg);
 }
@@ -106,12 +107,13 @@ export function isDecisionBoundary(msg: AiChatMessage): boolean {
 /**
  * A message that begins an agent turn: the user or a gadget prompted, a callback or a nudge with
  * text arrived, or an accepted connection or approved web fetch resumed the agent. Each produces a
- * `user` model message, so cutting here keeps the retained messages from opening mid-turn.
+ * `user` model message, so cutting here keeps the retained messages from opening mid-turn. A
+ * callback held since a rollback begins none and produces none (see agent.ts).
  */
 export function startsAgentTurn(message: AiChatMessage): boolean {
   switch (message.type) {
     case "message": return isTurnPrompt(message);
-    case "agentCallback": return true;
+    case "agentCallback": return !message.held;
     case "agentNudge": return message.text !== undefined;
     case "connectionRequest": return message.state === "accepted";
     case "webFetchRequest": return message.state === "approved";
@@ -409,8 +411,8 @@ export function buildCompactionState(
       }
     } else if (message.type === "agentCallback") {
       // The name was stamped when the call was appended; a message without one predates durable
-      // calls and binds nothing (its arguments are gone).
-      if (message.bindingName !== undefined) {
+      // calls and binds nothing (its arguments are gone). Nor does a held one, as in agent.ts.
+      if (message.bindingName !== undefined && !message.held) {
         chatBindings.set(message.bindingName, {type: "value", messageSequence: message.sequence});
       }
     } else if (message.type === "connectionRequest" && message.state === "accepted" &&

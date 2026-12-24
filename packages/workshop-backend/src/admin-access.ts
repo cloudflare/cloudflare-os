@@ -195,8 +195,11 @@ export type AdminSettingActor = Pick<AdminSettingRecord, "admin" | "sessionId" |
 export type AdminGrantActor = Pick<AdminGrantRecord, "admin" | "sessionId" | "via">;
 
 /** Where an AdminApiImpl's calls come from: a client of the API, as its User-Agent labels it, or
- * the admin connection of the workspace `workspaceId`, whose agents make them. */
-export type AdminCaller = { via: "api" | "cli" } | { via: "gatekeeper"; workspaceId: string };
+ * the admin connection of the workspace `workspaceId`, whose agents make them. `askedAt` is when
+ * the action the capability is opened to apply was asked for, in milliseconds: it waited for
+ * its approval since. */
+export type AdminCaller =
+    { via: "api" | "cli" } | { via: "gatekeeper"; workspaceId: string; askedAt?: number };
 
 /** The `agent` a write made by `caller` records: the workspace of the admin connection it came
  * through, and nothing for a client of the API. */

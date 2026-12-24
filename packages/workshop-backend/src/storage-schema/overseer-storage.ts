@@ -687,6 +687,23 @@ export type BoundHookRecord = {
   callback: NativeRpcStub<RpcTarget>;
   description: HookDescription;
   enabled: boolean;
+
+  /**
+   * A random identity given when the hook is bound, which the initiator its service fires it
+   * through carries (see OverseerDurableObject.startHook()). An id is not enough to name a hook
+   * for good: a rollback gives the ids of the hooks it discards out again. Absent on a hook
+   * bound before hooks had one.
+   */
+  binding?: string;
+
+  /**
+   * When the hook was turned on and off, in milliseconds, oldest first: the last is when it took
+   * its present state (`enabled`), and each one before it the other state. A rollback reads from
+   * them whether the hook was on at the instant it restores, which the present state alone does
+   * not say. Kept for as long as the platform keeps what a rollback restores from. Absent on a
+   * hook not turned on or off since they were kept: its action says when it last changed.
+   */
+  toggledAt?: number[];
 };
 
 /** A user opt-in to auto-approve actions carrying a given `actionKind` on a given gatekeeper, in
@@ -995,6 +1012,13 @@ export type ActiveAgentRecord = {
   callbackInitiated: boolean;
   /** Resume attempts since the turn last persisted a step, bounded across DO resets. */
   resumeAttempts?: number;
+  /**
+   * When the turn began, in milliseconds, which nothing done to its chat since moves: a turn
+   * that began before the workspace was last rolled back came back with what was restored, and
+   * is not resumed (see OverseerImpl.restoredUpTo()). Absent on a record from before turns kept
+   * it, and on one made for a turn that paused before they did.
+   */
+  startedAt?: number;
 };
 
 /**
@@ -1039,6 +1063,10 @@ type PendingAgentCallRecord = {
   argsSummary: string;        // depth-limited summary string (see summarizeArgs)
   initiatorUserId: string;    // hex durable object ID of user DO
   initiatorModelId: string | null;  // null when the spawner has no model (see spawnAgent)
+  // When the call was made, in milliseconds: one made before the workspace was last rolled back
+  // came back with what was restored, and starts no turn by itself (see
+  // OverseerImpl.restoredUpTo()). Absent on a call made before calls kept it.
+  at?: number;
 };
 
 type ChatAttachmentContentRecord = {
@@ -1582,6 +1610,18 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // OverseerImpl.publishUrlIds()), so that none is lost to a restart in between.
       unpublishedUrlIds: [] as string[],
 
+      // The url ids of gadgets deleted, each with when, in milliseconds: its URL_IDS entry is
+      // taken out then, and a rollback to before it brings the gadget back, so the rollback
+      // writes the entry again (see OverseerImpl.scheduleRollback()). Kept for as long as the
+      // platform keeps what a rollback restores from.
+      retiredUrlIds: [] as {urlId: string; at: number}[],
+
+      // When the first instance of this workspace after its last rollback started, with when
+      // that rollback was recorded, both in milliseconds (see OverseerImpl.restoredSince()). A
+      // restore puts back an older one or none, by which the next instance knows to write its
+      // own.
+      restoredSince: <{rolledBackAt: number; since: number} | null>null,
+
       // If present, this gadget was migrated from version zero, when a workspace had only one
       // gadget. Many stored records that normally contain a `gadgetId` might be missing it; they
       // should be treated as referring to this gadget ID.
@@ -1716,6 +1756,17 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
          * delivery deletes the row.
          */
         failedRecipients?: (ChatFanoutStart & {userId: string})[];
+        /**
+         * Set while it is not yet known whether a restore brought this row back (see
+         * OverseerImpl.restoreSettled()): from which sequence the chat's records were appended
+         * since, which is all a restored row may still send. Each instance that starts with
+         * the row waiting adds the chat's next sequence, with when it started, unless the last
+         * one says the same; the instance that makes the row says 0. Which entry counts is
+         * known with the restore: the first from an instance that started after the rollback
+         * was recorded, since an earlier one came back with the row. Taken off once that is
+         * known, and kept here so that it survives a restart before then.
+         */
+        appendedFrom?: {at: number; sequence: number}[];
       }>()({primaryKey: "chatId"}),
       // Notifications ("task completed" or "permission requested") to send to a user. They're
       // delivered to the user's User DO along with the chat's next unread update (see dirtyChats).
@@ -2070,6 +2121,15 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
             return record.state.type === "staged" ? record.state.uploadedAt : null;
           },
         },
+      }),
+
+      // The identity each workpiece and chat was allocated with: a random string beside the id
+      // that names it, under "workpiece:<id>" or "chat:<id>", which every persistent handle to
+      // it carries (see OverseerImpl.identityOf()). An id alone does not name a thing for good: a
+      // rollback puts the counters back, so the ids of what it discards are given out again.
+      // New, so no version bump: one allocated before has none, and neither do its handles.
+      identities: collection<{key: string; identity: string}>()({
+        primaryKey: "key",
       }),
 
       // Non-owner collaborators' observer identities, reserved at their first admission and kept,

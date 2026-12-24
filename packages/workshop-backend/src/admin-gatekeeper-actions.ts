@@ -14,9 +14,13 @@ import {
   getFeedbackReportErrorCode,
 } from "@gadgets/workshop-shared/api";
 
-/** A write to make, as AdminBinding.writeWorkspace() takes it once its arguments are checked. */
+/** A write to make, as AdminBinding.writeWorkspace() takes it once its arguments are checked, and
+ * when it was asked for, in milliseconds: it names what it acts on by an id (a chat's), which a
+ * rollback of its workspace, or the undoing of one, may give to something else while it waits
+ * for its approval. Absent on a write queued before they carried it. */
 export type WritePayload = {
   workspaceId: string; action: AdminWriteAction; args: AdminWriteArgs; reason: string;
+  askedAt?: number;
 };
 
 /** An entry to write in a feedback report's thread, its text checked. */
@@ -44,11 +48,11 @@ export type ActionAdminApi = Pick<AdminApi, "writeWorkspace" | "addFeedbackRepor
 /** What the actions need of the facet they are bound to. */
 export interface AdminActionHost {
   /**
-   * The Admin API, acting as the workspace's owner through the admin connection. Refused, with
-   * nothing called, while the owner is no deployment admin (`notAdmin`) or the deployment has the
-   * connection turned off.
+   * The Admin API, acting as the workspace's owner through the admin connection, to apply an
+   * action asked for at `askedAt` (see WritePayload). Refused, with nothing called, while the
+   * owner is no deployment admin (`notAdmin`) or the deployment has the connection turned off.
    */
-  openAdminApi(): Promise<ActionAdminApi>;
+  openAdminApi(askedAt?: number): Promise<ActionAdminApi>;
 }
 
 /** One session's use of the actions bound to a facet's journal, under the session's branch. */
@@ -57,13 +61,17 @@ export type AdminActionSession = ActionSession<AdminActions>;
 /**
  * The coded refusals after which an action can never apply: the Admin API makes each before it
  * writes anything, and the action is not run again, even once what refused it has passed. For a
- * write, writes are off or the id names no workspace; for a write to a feedback report, the
+ * write, writes are off, the id names no workspace, it is a rollback, which the Admin API
+ * makes for no one through the connection, or its workspace was rolled back while it waited;
+ * for a write to a feedback report, the
  * deployment takes no feedback reports (an action queued before that changed), there is no such
  * report, its thread is full of the connection's entries, or another admin holds it.
  */
 export const TERMINAL_REFUSALS: ReadonlySet<string> = new Set([
   ADMIN_ACCESS_ERROR_CODES.writesOff,
   ADMIN_ACCESS_ERROR_CODES.workspaceNotFound,
+  ADMIN_ACCESS_ERROR_CODES.superAdminRequired,
+  ADMIN_ACCESS_ERROR_CODES.rolledBackSince,
   FEEDBACK_REPORT_ERROR_CODES.off,
   FEEDBACK_REPORT_ERROR_CODES.notFound,
   FEEDBACK_REPORT_ERROR_CODES.threadFull,
@@ -88,8 +96,9 @@ const NOT_RUN_AGAIN = "This action will not run again: reject it, and ask for a 
  * What an action's handler throws for `error`, the rejection of its one call on the Admin API:
  *   - a coded refusal in TERMINAL_REFUSALS: an ActionApplyError with the refusal's message and
  *     NOT_RUN_AGAIN. Nothing was done and nothing will be.
- *   - the refusal of an owner who is no longer a deployment admin: `error` itself. Nothing was
- *     done, and the action is pending again, to be approved once they are an admin.
+ *   - the refusal of an owner who is no longer a deployment admin, or of a workspace that
+ *     cannot tell yet whether it has been rolled back: `error` itself. Nothing was done, and
+ *     the action is pending again, to be approved once they are an admin, or once it can.
  *   - anything else (a broken call, an error with no code, a code this list does not know): the
  *     call may have been carried out, so an ActionOutcomeUnknownError with `unknown`, which says
  *     where to look, and which is never run again.
@@ -100,7 +109,10 @@ export function classifyApplyFailure(error: unknown, unknown = OUTCOME_UNKNOWN):
     return new ActionApplyError(`${error instanceof Error ? error.message : code} ${NOT_RUN_AGAIN}`,
         { cause: error });
   }
-  if (code === ADMIN_ACCESS_ERROR_CODES.notAdmin) return error;
+  if (code === ADMIN_ACCESS_ERROR_CODES.notAdmin ||
+      code === ADMIN_ACCESS_ERROR_CODES.rollbackUnknown) {
+    return error;
+  }
   return new ActionOutcomeUnknownError(unknown, { cause: error });
 }
 
@@ -108,8 +120,8 @@ export function classifyApplyFailure(error: unknown, unknown = OUTCOME_UNKNOWN):
 // was demoted, the connection turned off) refuses before any call, so the action stays pending.
 async function callAdminApi(host: AdminActionHost,
                             call: (admin: ActionAdminApi) => Promise<unknown>,
-                            unknown = OUTCOME_UNKNOWN): Promise<void> {
-  let admin = await host.openAdminApi();
+                            unknown = OUTCOME_UNKNOWN, askedAt?: number): Promise<void> {
+  let admin = await host.openAdminApi(askedAt);
   try {
     await call(admin);
   } catch (error) {
@@ -126,6 +138,9 @@ function card(title: string, rendered: ReturnType<typeof buildDescription>): Act
 const WRITE_TITLES: Record<AdminWriteAction, (workspaceId: string) => string> = {
   stopAgent: workspaceId => `Stop an agent in workspace ${workspaceId}`,
   restartWorkspace: workspaceId => `Restart workspace ${workspaceId}`,
+  // Never queued: the connection takes no rollback (see AdminBinding.writeWorkspace()).
+  rollbackWorkspace: workspaceId => `Roll back workspace ${workspaceId}`,
+  undoRollback: workspaceId => `Undo the last rollback of workspace ${workspaceId}`,
 };
 
 // A write to a feedback report's thread: the report it is made on and what it says, both shown.
@@ -161,8 +176,9 @@ export const ADMIN_ACTIONS = defineActions<AdminActionHost, AdminActions>({
             .inline("Action", action)
             .json("Arguments", args)
             .verbatim("Reason", reason)),
-    apply: ({ workspaceId, action, args, reason }, host) =>
-      callAdminApi(host, admin => admin.writeWorkspace(workspaceId, action, args, reason)),
+    apply: ({ workspaceId, action, args, reason, askedAt }, host) =>
+      callAdminApi(host, admin => admin.writeWorkspace(workspaceId, action, args, reason),
+          OUTCOME_UNKNOWN, askedAt),
   },
 
   feedbackReportReply: {
