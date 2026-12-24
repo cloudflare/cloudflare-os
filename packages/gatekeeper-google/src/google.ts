@@ -506,8 +506,8 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
  */
 export type HookDriverRef = { kind: "gmail" | "chat"; name: string };
 
-/** What a reconnect flow obtains, held in escrow until commitReconnect() writes it live. */
-type StagedGoogleCredentials = {
+/** What an OAuth flow obtains; a reconnect's is held in escrow until commitReconnect(). */
+type GrantedGoogleCredentials = {
   refreshToken: string;
   accessToken: GoogleAccessToken;
   grantedScopes: string[];
@@ -729,25 +729,18 @@ export class UserAccount extends DurableObject<Env> {
         throw new Error("OAuth exchange didn't return refresh token?");
       }
 
+      let granted: GrantedGoogleCredentials = {
+        refreshToken: response.refreshToken, accessToken: response.accessToken,
+        grantedScopes: response.grantedScopes, requestedResources: flow.requestedResources,
+      };
       if (flow.mode === "reconnect") {
         // The reconnect URL is a bearer capability, so the new grant is only staged until the
         // Workshop has confirmed the browser that finished the flow is the owner's (see
         // commitReconnect). Bound gadgets keep reading the current token meanwhile.
-        let staged: StagedGoogleCredentials = {
-          refreshToken: response.refreshToken, accessToken: response.accessToken,
-          grantedScopes: response.grantedScopes, requestedResources: flow.requestedResources,
-        };
-        let stageId = stageCredentials(this.ctx.storage.kv, staged, Date.now());
+        let stageId = stageCredentials(this.ctx.storage.kv, granted, Date.now());
         return { callback, mode: flow.mode, stageId };
       }
-
-      this.ctx.storage.kv.put<string>("refreshToken", response.refreshToken);
-      this.ctx.storage.kv.put<GoogleAccessToken>("accessToken", response.accessToken);
-      this.ctx.storage.kv.put<string>("credentialsId", crypto.randomUUID());
-      // These credentials are new, so any recorded permanent failure no longer applies
-      this.#mintFailure = undefined;
-      this.ctx.storage.kv.put<string[]>("grantedScopes", response.grantedScopes);
-      mergeGrantedResources(this.ctx.storage.kv, flow.requestedResources);
+      this.#install(granted);
       return { callback, mode: flow.mode, stageId: undefined };
     });
 
@@ -778,17 +771,23 @@ export class UserAccount extends DurableObject<Env> {
   /** Makes the grant staged under `stageId` live; see GatekeeperUser.commitReconnect. */
   async commitReconnect(stageId: string): Promise<void> {
     await this.#credentials.run(async () => {
-      let staged = commitStagedCredentials<StagedGoogleCredentials>(
+      let staged = commitStagedCredentials<GrantedGoogleCredentials>(
           this.ctx.storage.kv, Date.now(), stageId);
       if (!staged) throw new Error("No reconnect is awaiting confirmation. Please try again.");
-      this.ctx.storage.kv.put<string>("refreshToken", staged.refreshToken);
-      this.ctx.storage.kv.put<GoogleAccessToken>("accessToken", staged.accessToken);
-      this.ctx.storage.kv.put<string>("credentialsId", crypto.randomUUID());
-      // These credentials are new, so any recorded permanent failure no longer applies
-      this.#mintFailure = undefined;
-      this.ctx.storage.kv.put<string[]>("grantedScopes", staged.grantedScopes);
-      mergeGrantedResources(this.ctx.storage.kv, staged.requestedResources);
+      this.#install(staged);
     });
+  }
+
+  /** Makes a grant the account's live one, under a new credentials name; held under `#credentials`. */
+  #install(granted: GrantedGoogleCredentials): void {
+    let kv = this.ctx.storage.kv;
+    kv.put<string>("refreshToken", granted.refreshToken);
+    kv.put<GoogleAccessToken>("accessToken", granted.accessToken);
+    kv.put<string>("credentialsId", crypto.randomUUID());
+    // These credentials are new, so any recorded permanent failure no longer applies
+    this.#mintFailure = undefined;
+    kv.put<string[]>("grantedScopes", granted.grantedScopes);
+    mergeGrantedResources(kv, granted.requestedResources);
   }
 
   /**
@@ -1018,7 +1017,6 @@ export class UserAccount extends DurableObject<Env> {
 
   /** Current credential generation ID, or undefined when disconnected. */
   async getCredentialsId(): Promise<string | undefined> {
-    if (!this.ctx.storage.kv.get<string>("refreshToken")) return undefined;
     return this.#credentialsId();
   }
 
@@ -1032,35 +1030,27 @@ export class UserAccount extends DurableObject<Env> {
     acceptedUrlPatterns: string[],
     opts?: AccessTokenRequest,
   ): Promise<{ token: GoogleAccessToken; credentialsId: string }> {
-    let credBefore = this.#credentialsId();
-    if (!credBefore || !this.ctx.storage.kv.get<string>("refreshToken")) {
-      throw new Error(DISCONNECTED_ACCOUNT_MESSAGE);
-    }
-    let hasGrant = () => {
+    let credentialsId = this.#credentialsId();
+    if (!credentialsId) throw new Error(DISCONNECTED_ACCOUNT_MESSAGE);
+    let requireGrant = () => {
       let granted = grantedResourceUrlPatterns(this.#recordedGrant());
-      return acceptedUrlPatterns.some(pattern => granted.includes(pattern));
+      if (!acceptedUrlPatterns.some(pattern => granted.includes(pattern))) {
+        throw new Error(
+          "This Google account has not granted access to the requested resource. Reconnect to grant it.");
+      }
     };
-    if (!hasGrant()) {
-      throw new Error(
-        "This Google account has not granted access to the requested resource. Reconnect to grant it.",
-      );
-    }
+    requireGrant();
     let token: GoogleAccessToken;
     try {
       token = await this.getAccessToken(opts);
     } catch (error) {
       throw sanitizeTokenRefreshError(error);
     }
-    let credAfter = this.#credentialsId();
-    if (!credAfter || credAfter !== credBefore) {
+    if (this.#credentialsId() !== credentialsId) {
       throw new Error("Google account credentials changed while loading token.");
     }
-    if (!hasGrant()) {
-      throw new Error(
-        "This Google account has not granted access to the requested resource. Reconnect to grant it.",
-      );
-    }
-    return { token, credentialsId: credAfter };
+    requireGrant();
+    return { token, credentialsId };
   }
 
   /**
@@ -1698,14 +1688,6 @@ type GoogleVerifierProps = {
   userObjectId: string;
 };
 
-// Extract the HTTP status from the ad-hoc Error messages thrown by the Google API helpers
-// (which embed it as `: <status> ` or `[http=<status>]`). Returns undefined if not found.
-function httpStatusFromError(error: unknown): number | undefined {
-  if (!(error instanceof Error)) return undefined;
-  let m = error.message.match(/\[http=(\d{3})\]/) ?? error.message.match(/:\s(\d{3})(?:\s|$)/);
-  return m ? Number(m[1]) : undefined;
-}
-
 /**
  * Whether `api`'s account can open a BigQuery dataset: false when BigQuery denies it (403
  * `accessDenied`, which also hides whether it exists) or doesn't hold it (404), and a throw for any
@@ -1822,10 +1804,9 @@ async function hasNativeFileAccess(
     }
     return true;
   } catch (error) {
-    let status = httpStatusFromError(error);
     if (error instanceof GoogleApiError &&
-        (status === 404 ||
-          (status === 403 && error.providerErrorRead && error.providerReasons.length === 0))) {
+        (error.httpStatus === 404 ||
+          (error.httpStatus === 403 && error.providerErrorRead && error.providerReasons.length === 0))) {
       return false;
     }
     throw error;
