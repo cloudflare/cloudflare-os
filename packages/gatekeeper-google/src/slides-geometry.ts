@@ -177,16 +177,6 @@ export function roundedPlacement({ bounds, rotation, flipped }: Placement): Plac
   };
 }
 
-/** The matrix undoing `m`, which must not collapse. */
-export function inverse(m: Matrix): Matrix {
-  let det = m.a * m.d - m.b * m.c;
-  let a = m.d / det;
-  let b = -m.b / det;
-  let c = -m.c / det;
-  let d = m.a / det;
-  return { a, b, c, d, tx: -(a * m.tx + c * m.ty), ty: -(b * m.tx + d * m.ty) };
-}
-
 /**
  * The matrix that puts `box` at `placement`, as `placementOf` reads it. A zero-width or zero-height
  * box (a line) keeps `current`'s scale along that axis, since no scale gives it another length.

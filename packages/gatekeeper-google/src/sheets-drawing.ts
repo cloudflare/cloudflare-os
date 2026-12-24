@@ -406,7 +406,7 @@ function textLines(text: string, { wrap, fontSize = 10, bold }: SheetDrawnFormat
 }
 
 /** The family Google Fonts would know a cell's font by: the first that its `fontFamily` lists. */
-export const fontFamilyOf = (named: string) => named.split(",")[0].replace(/["']/g, "").trim();
+const fontFamilyOf = (named: string) => named.split(",")[0].replace(/["']/g, "").trim();
 
 /** The font families the cells of `rests` are set in, as Google holds them. */
 export function fontFamiliesOf(rests: readonly RestDrawing[]): string[] {

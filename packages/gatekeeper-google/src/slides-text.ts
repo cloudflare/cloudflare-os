@@ -377,7 +377,7 @@ export const TEXT_STYLE_FIELDS = "backgroundColor,baselineOffset,bold,fontFamily
   "foregroundColor,italic,link,smallCaps,strikethrough,underline,weightedFontFamily";
 
 /** Every writable `ParagraphStyle` field, likewise. */
-export const PARAGRAPH_STYLE_FIELDS = "alignment,direction,indentEnd,indentFirstLine,indentStart," +
+const PARAGRAPH_STYLE_FIELDS = "alignment,direction,indentEnd,indentFirstLine,indentStart," +
   "lineSpacing,spaceAbove,spaceBelow,spacingMode";
 
 /** A `Range` of provider indices. */

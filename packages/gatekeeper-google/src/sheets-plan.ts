@@ -34,9 +34,9 @@ import {
 import type { SheetCellInput, SheetFormatChange } from "./sheets-types";
 
 /** The rows of a sheet added with none given, as in Google Sheets. */
-export const DEFAULT_ROW_COUNT = 1000;
+const DEFAULT_ROW_COUNT = 1000;
 /** The columns of a sheet added with none given, as in Google Sheets. */
-export const DEFAULT_COLUMN_COUNT = 26;
+const DEFAULT_COLUMN_COUNT = 26;
 /** The most cells a batch may overwrite or delete, which its guard covers. */
 export const MAX_GUARDED_CELLS = 50_000;
 /**
@@ -50,7 +50,7 @@ export const MAX_QUEUED_ENTRIES = 100_000;
  */
 export const MAX_QUEUED_STEPS = 50;
 /** The most cells a sheet deleted here may have, so the guard can cover them. */
-export const MAX_DELETED_SHEET_CELLS = 50_000;
+const MAX_DELETED_SHEET_CELLS = 50_000;
 
 /** `count` and `noun`, plural unless one: "1 row", "1,000 rows". */
 export function plural(count: number, noun: string): string {
@@ -310,7 +310,7 @@ function contains(outer: Rect, inner: Rect): boolean {
 }
 
 /** The merged cells a merge of `rect` makes: the range whole, or each of its rows or columns. */
-export function mergeBlocks(rect: Rect, merge: MergeType): Rect[] {
+function mergeBlocks(rect: Rect, merge: MergeType): Rect[] {
   if (merge === "ALL") return [rect];
   let rows = merge === "ROWS";
   let [start, end] = rows ? [rect.startRow, rect.endRow] : [rect.startColumn, rect.endColumn];
@@ -322,7 +322,7 @@ export function mergeBlocks(rect: Rect, merge: MergeType): Rect[] {
  * The cells of `rect` a merge clears, as a scratch spreadsheet showed Google clearing them: every
  * cell of each merged block but its top-left, whose value the block shows.
  */
-export function mergeCleared(rect: Rect, merge: MergeType): Rect[] {
+function mergeCleared(rect: Rect, merge: MergeType): Rect[] {
   let below = { ...rect, startRow: rect.startRow + 1 };
   let right = { ...rect, startColumn: rect.startColumn + 1 };
   let pieces = merge === "ALL" ? [{ ...right, endRow: rect.startRow + 1 }, below] : merge === "ROWS" ? [right] : [below];

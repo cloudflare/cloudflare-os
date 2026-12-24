@@ -511,7 +511,7 @@ export function overlayRange(
 /** The most pieces of the spreadsheet Google holds that one simulated read may fetch. */
 export const MAX_READ_PIECES = 20;
 /** The most cells one simulated read may fetch. */
-export const MAX_READ_CELLS = 50_000;
+const MAX_READ_CELLS = 50_000;
 /**
  * The most formula text one simulated read or guard may rewrite, in characters, counting each
  * formula it shows once for every queued change to rows, columns or sheets: each costs a pass over
@@ -523,7 +523,7 @@ export const MAX_REWRITE_WORK = 5_000_000;
  * answers at 5 MiB: a rewritten formula can be longer than the one Google holds, as when a sheet it
  * names is renamed to a longer title.
  */
-export const MAX_SIMULATED_TEXT = 5 * 1024 * 1024;
+const MAX_SIMULATED_TEXT = 5 * 1024 * 1024;
 
 /** Thrown when a simulated read or guard would build more than `MAX_SIMULATED_TEXT`. */
 export class SimulatedTextTooLong extends Error {}

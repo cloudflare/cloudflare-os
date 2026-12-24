@@ -10,7 +10,7 @@ import type { SpreadsheetCellValue, SpreadsheetValueMode } from "./sheets-read-t
 import type { SheetCellInput } from "./sheets-types";
 
 /** The longest A1 range accepted. */
-export const MAX_RANGE_LENGTH = 500;
+const MAX_RANGE_LENGTH = 500;
 
 /** A bounded A1 range, with its size in rows and columns. */
 export type ValidatedRange = {

@@ -379,7 +379,7 @@ export const STRUCTURE_SENSITIVE_FUNCTIONS: ReadonlySet<string> = new Set([
  * functions, whose definition can hold references or structure-sensitive calls the formula does not
  * show.
  */
-export const ARGUMENT_ONLY_FUNCTIONS: ReadonlySet<string> = new Set([
+const ARGUMENT_ONLY_FUNCTIONS: ReadonlySet<string> = new Set([
   // Logic.
   "IF", "IFS", "IFERROR", "IFNA", "AND", "OR", "NOT", "XOR", "SWITCH", "CHOOSE",
   "ISBLANK", "ISNUMBER", "ISTEXT", "ISNONTEXT", "ISLOGICAL", "ISERROR", "ISERR", "ISNA", "ISEVEN",
