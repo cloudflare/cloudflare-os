@@ -151,25 +151,15 @@ export class GoogleSheetsGatekeeperImpl
 
   async describe(): Promise<ResourceDescription> {
     let props = this.ctx.props;
-    if (isSimulated(props)) {
-      let { title } = props.creation;
-      return {
-        url: nativeFileUrl("sheets"),
-        title,
-        snippet: `Google Spreadsheet: ${title} (read-only; not created yet)`,
-        suggestedBindingName: "GOOGLE_SHEET",
-        tsType: "GoogleSpreadsheetSession",
-        hasGadgetUi: true,
-      };
-    }
-    let spreadsheet = await this.#api.getSpreadsheet(props.spreadsheetId).catch(async (error: unknown) => {
-      throw await explainUnopenedFile(
-        "sheets", error, async () => (await this.#drive.getFile(props.spreadsheetId)).mimeType);
-    });
+    let { title } = isSimulated(props) ? props.creation
+      : await this.#api.getSpreadsheet(props.spreadsheetId).catch(async (error: unknown) => {
+        throw await explainUnopenedFile(
+          "sheets", error, async () => (await this.#drive.getFile(props.spreadsheetId)).mimeType);
+      });
     return {
-      url: nativeFileUrl("sheets", props.spreadsheetId),
-      title: spreadsheet.title,
-      snippet: `Google Spreadsheet: ${spreadsheet.title}`,
+      url: nativeFileUrl("sheets", isSimulated(props) ? undefined : props.spreadsheetId),
+      title,
+      snippet: `Google Spreadsheet: ${title}${isSimulated(props) ? " (read-only; not created yet)" : ""}`,
       suggestedBindingName: "GOOGLE_SHEET",
       tsType: "GoogleSpreadsheetSession",
       hasGadgetUi: true,
@@ -237,12 +227,9 @@ export class GoogleSheetsGatekeeperImpl
   }
 
   /**
-   * Observer tracking — strategy B (ACL check, single unit). Google applies sharing permissions at
-   * spreadsheet granularity, so an observer must be able to open this spreadsheet with their own
-   * account. The overseer re-runs this check on every open, catching revoked access.
-   *
-   * Reads now also report the spreadsheet as a `sheets/spreadsheet/<spreadsheetId>` subresource,
-   * which verifyObserverAccess checks; this check stays for the reads made before they did.
+   * Google shares a spreadsheet as a whole, so an observer must be able to open it with their own
+   * account. Reads now also report it as a subresource, which `verifyObserverAccess` checks; this
+   * check is for the reads made before they did.
    */
   async addObserver(_id: string, user: Fetcher<GatekeeperUserVerifier>): Promise<void> {
     let verifier = user as unknown as Fetcher<GoogleVerifierApi>;
@@ -256,11 +243,7 @@ export class GoogleSheetsGatekeeperImpl
 
   async removeObserver(_id: string): Promise<void> {}
 
-  /**
-   * Checks the spreadsheet subresource every read reports, failing the whole call for any other ID.
-   * Each observer's UserAccount answers whether the Sheets API opens the spreadsheet for their own
-   * account, reusing recent answers (see UserAccount.checkSubresourceAccess).
-   */
+  /** Checks the spreadsheet subresource every read reports, failing the whole call for any other ID. */
   async verifyObserverAccess(
     observers: { id: string; verifier: Fetcher<GatekeeperUserVerifier> }[],
     subresources: string[],

@@ -119,26 +119,15 @@ export class GoogleSlidesGatekeeperImpl
 
   async describe(): Promise<ResourceDescription> {
     let props = this.ctx.props;
-    if (isSimulated(props)) {
-      let { title } = props.creation;
-      return {
-        url: nativeFileUrl("slides"),
-        title,
-        snippet: `Google Slides presentation: ${title} (not created yet)`,
-        suggestedBindingName: "GOOGLE_SLIDES",
-        tsType: "GooglePresentationSession",
-        hasGadgetUi: true,
-      };
-    }
-    let title = await this.#api.getPresentationTitle(props.presentationId)
-      .catch(async (error: unknown) => {
+    let title = isSimulated(props) ? props.creation.title
+      : await this.#api.getPresentationTitle(props.presentationId).catch(async (error: unknown) => {
         throw await explainUnopenedFile(
           "slides", error, async () => (await this.#drive.getFile(props.presentationId)).mimeType);
       }) ?? "Untitled presentation";
     return {
-      url: nativeFileUrl("slides", props.presentationId),
+      url: nativeFileUrl("slides", isSimulated(props) ? undefined : props.presentationId),
       title,
-      snippet: `Google Slides presentation: ${title}`,
+      snippet: `Google Slides presentation: ${title}${isSimulated(props) ? " (not created yet)" : ""}`,
       suggestedBindingName: "GOOGLE_SLIDES",
       tsType: "GooglePresentationSession",
       hasGadgetUi: true,
@@ -203,13 +192,9 @@ export class GoogleSlidesGatekeeperImpl
   }
 
   /**
-   * Observer tracking — strategy B (ACL check, single unit). Google applies sharing permissions at
-   * presentation granularity, so an observer must be able to open this presentation with their
-   * own account. The overseer re-runs this check on every open, catching revoked access.
-   *
-   * Reads now also report the presentation as a `slides/presentation/<presentationId>`
-   * subresource, which verifyObserverAccess checks; this check stays for the reads made before
-   * they did.
+   * Google shares a presentation as a whole, so an observer must be able to open it with their own
+   * account. Reads now also report it as a subresource, which `verifyObserverAccess` checks; this
+   * check is for the reads made before they did.
    */
   async addObserver(_id: string, user: Fetcher<GatekeeperUserVerifier>): Promise<void> {
     let verifier = user as unknown as Fetcher<GoogleVerifierApi>;
@@ -223,11 +208,7 @@ export class GoogleSlidesGatekeeperImpl
 
   async removeObserver(_id: string): Promise<void> {}
 
-  /**
-   * Checks the presentation subresource every read reports, failing the whole call for any other
-   * ID. Each observer's UserAccount answers whether the Slides API opens the presentation for their
-   * own account, reusing recent answers (see UserAccount.checkSubresourceAccess).
-   */
+  /** Checks the presentation subresource every read reports, failing the whole call for any other ID. */
   async verifyObserverAccess(
     observers: { id: string; verifier: Fetcher<GatekeeperUserVerifier> }[],
     subresources: string[],
