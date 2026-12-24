@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import {
   ArrowLeftRightIcon, Bug01Icon, LibrariesIcon, Folder02Icon, Logout05Icon, PuzzleIcon,
   Search01Icon, Settings01Icon,
@@ -6,6 +6,7 @@ import {
 import { cn } from '@cloudflare/kumo/utils'
 import { Avatar, Button, DropdownMenu, Markdown, Tooltip, useNarrowScreen } from '@gadgets/ui'
 import { ConnectButton, expiredConnectionsSummary } from '@/components/ConnectButton'
+import { closeHoverCards } from '@/components/HoverCard'
 import { LogoIcon } from '@/components/LogoIcon'
 import { ServiceLogo } from '@/components/ServiceLogo'
 import { FOCUS_RING } from '@/components/focusRing'
@@ -34,6 +35,7 @@ export type SidebarProps = {
   onSelectApp?: (id: string) => void
   /** Workspaces listed as rows before the chats: in the app, the latest, while there is nothing else to list. */
   workspaces: SidebarWorkspace[]
+  /** The workspace that is open: its tile, row or rail icon is marked, whether or not a chat of it is marked too. */
   selectedWorkspaceId?: string
   onSelectWorkspace: (id: string) => void
   /** The viewer's recent chats, after the workspaces (`WorkspaceNav`). */
@@ -206,14 +208,23 @@ export const Sidebar = ({
   const rows = layout === 'rows'
   // Hovering a dragged workspace or gadget over the Home button navigates home so it can be dropped into StartShortcuts.
   const homeHover = usePinHover(onGoHome)
+  // A button that is its icon alone says what it is while pointed at or focused: beside the rail and
+  // at once, as its workspaces' icons do, taking the place of a card of chats left open beside one.
+  const named = (name: ReactNode, button: ReactElement) => (
+    <Tooltip content={name} side={collapsed ? 'right' : 'top'} delay={collapsed ? 0 : undefined}>{button}</Tooltip>
+  )
+  const leaveCards = collapsed ? closeHoverCards : undefined
   const home = (
     <span ref={homeHover.ref} className="inline-flex">
-      <Button
-        icon={logoUrl ? <img src={logoUrl} alt="" className="size-[1.5em] object-contain" /> : <LogoIcon />}
-        aria-label="Home"
-        onClick={onGoHome}
-        className={cn('[&>svg]:size-[1.5em]', homeHover.hovering && 'bg-kumo-tint ring-2 ring-kumo-brand/50')}
-      />
+      {named('Home', (
+        <Button
+          icon={logoUrl ? <img src={logoUrl} alt="" className="size-[1.5em] object-contain" /> : <LogoIcon />}
+          aria-label="Home"
+          onClick={onGoHome}
+          onPointerEnter={leaveCards}
+          className={cn('[&>svg]:size-[1.5em]', homeHover.hovering && 'bg-kumo-tint ring-2 ring-kumo-brand/50')}
+        />
+      ))}
     </span>
   )
   // In from the edge as a workspace's title is, and quiet, as it is said to everyone all along.
@@ -222,29 +233,37 @@ export const Sidebar = ({
       <Markdown>{announcement}</Markdown>
     </div>
   )
-  const workspacesButton = (
+  const workspacesButton = named('Workspaces', (
     <Button
       icon={Folder02Icon}
       aria-label="Workspaces"
       aria-current={workspacesPage?.current ? 'page' : undefined}
       onClick={workspacesPage?.onOpen}
+      onPointerEnter={leaveCards}
       className="aria-[current=page]:bg-kumo-tint"
     />
-  )
+  ))
   const waiting = library?.waiting ?? 0
   const libraryButton = (
     <span className="relative flex">
-      <Button
-        icon={LibrariesIcon}
-        aria-label={waitingLabel('Library', waiting) ?? 'Library'}
-        aria-current={library?.current ? 'page' : undefined}
-        onClick={library?.onOpen}
-        className="aria-[current=page]:bg-kumo-tint"
-      />
+      {named(waitingLabel('Library', waiting) ?? 'Library', (
+        <Button
+          icon={LibrariesIcon}
+          aria-label={waitingLabel('Library', waiting) ?? 'Library'}
+          aria-current={library?.current ? 'page' : undefined}
+          onClick={library?.onOpen}
+          onPointerEnter={leaveCards}
+          className="aria-[current=page]:bg-kumo-tint"
+        />
+      ))}
       {waiting > 0 && <WaitingCount count={waiting} className="pointer-events-none absolute -top-1 -right-1 ring-2 ring-kumo-canvas" />}
     </span>
   )
-  const search = <Button icon={Search01Icon} aria-label="Search" onClick={onSearch} />
+  // With the keys that open it from anywhere, where there is a keyboard to press them on.
+  const search = named(
+    narrow ? 'Search' : <>Search <kbd className="ml-1 font-sans text-kumo-subtle">{searchKeys()}</kbd></>,
+    <Button icon={Search01Icon} aria-label="Search" onClick={onSearch} onPointerEnter={leaveCards} />,
+  )
   const unseen = feedbackPage?.unseen ?? 0
   const account = (
     <DropdownMenu
@@ -323,12 +342,14 @@ export const Sidebar = ({
             <Tooltip
               content={expiredConnections.length > 0 ? expiredConnectionsSummary(expiredConnections) : 'Connections'}
               side="right"
+              delay={0}
             >
               <Button
                 icon={PuzzleIcon}
                 aria-label={expiredConnections.length > 0 ? `Connections (${expiredConnections.length} ${expiredConnections.length === 1 ? 'connection needs' : 'connections need'} reconnection)` : 'Connections'}
                 aria-current={connectionsPage?.current ? 'page' : undefined}
                 onClick={connectionsPage?.onOpen}
+                onPointerEnter={closeHoverCards}
                 className="aria-[current=page]:bg-kumo-tint"
               />
             </Tooltip>
