@@ -18,7 +18,7 @@ import { requireFileSubresources } from "./file-subresources";
 import { verifyGoogleSubresourceAccess, type GoogleVerifierApi } from "./google-verifier-types";
 import { jsonLength } from "./json-length";
 import { explainUnopenedFile } from "./office-conversion";
-import { QueuedChanges } from "./queued-changes";
+import { ChangeConflict, conflictReason, QueuedChanges } from "./queued-changes";
 import { PREVIEW_FILES } from "./previews/files";
 import { nativeFileUrl } from "./resources";
 import { batchKind, SLIDES_ACTIONS } from "./slides-actions";
@@ -43,12 +43,11 @@ import type {
 import { designDeck, pageOf, slideIdOf, type DesignChange, type DesignStep } from "./slides-design";
 import { prepareChanges } from "./slides-design-input";
 import {
-  batchSlides, conflictReason, createReplay, instantiatedPlaceholders, isDesignBatch, mintObjectId,
-  movedOrder, newSlidePlace, slidesToFetch, slidesToRead, type Deck, type QueuedChange,
+  batchSlides, instantiatedPlaceholders, isDesignBatch, mintObjectId,
+  movedOrder, newSlidePlace, replayQueue, slidesToFetch, slidesToRead, type Deck, type QueuedChange,
   type SlideLabel, type SlidesAction, type SlidesActions, type ThemeLabel,
 } from "./slides-simulation";
 import { elementIdsOf, locate } from "./slides-target";
-import { ChangeConflict } from "./slides-text";
 import type { GooglePresentationReadSession } from "./slides-read-types";
 import type {
   DrawnElement, DrawnSlide, GooglePresentationRenderingReads, SlideDrawing, SlideDrawings, SlideFont,
@@ -297,6 +296,19 @@ function pendingChange(
   }
 }
 
+/**
+ * A read with queued changes applied, and the first that no longer applies. `stale` are that one
+ * and those queued after it, which the read leaves out.
+ */
+function replayed(
+  base: Deck, changes: readonly QueuedChange[],
+): { deck: Deck; conflict?: string; stale: readonly QueuedChange[] } {
+  let { entity: deck, stopped } = replayQueue(base, changes);
+  return stopped
+    ? { deck, conflict: conflictReason(stopped), stale: changes.slice(changes.indexOf(stopped.record)) }
+    : { deck, stale: [] };
+}
+
 /** Which of `changes` touched an element, by its ID or the ID of a group holding it. */
 function elementChanges(changes: readonly QueuedChange[]): ElementChanges {
   let touched = new Map<string, { id: number; op: string }[]>();
@@ -364,10 +376,6 @@ export class GooglePresentationSessionImpl extends RpcTarget
   #approvalQueue: RpcStub<ApprovalQueue>;
   #read: NativeRead;
   #changes: SlidesChangeQueue;
-  // Replays the queued changes over the deck of each read, as one entity under the presentation's
-  // ID. It keeps nothing between reads: each folds every queued change again, on a deck of the
-  // fold's own, and leaves the deck it fetched as it was.
-  #replay = createReplay();
   /** The masters and layouts whole, as last read, and when and at which revision they were. */
   #theme?: { revisionId?: string; at: number; theme: RestPresentation };
   /**
@@ -401,22 +409,6 @@ export class GooglePresentationSessionImpl extends RpcTarget
   }
 
   /**
-   * A read with queued changes applied, and the first that no longer applies. `stale` are that one
-   * and those queued after it, which the read leaves out.
-   */
-  #replayed(
-    base: Deck, changes: readonly QueuedChange[],
-  ): { deck: Deck; conflict?: string; stale: readonly QueuedChange[] } {
-    let { entity, stopped } = this.#replay.fold(this.#presentationId, base, changes);
-    // The fold of a fetched deck always holds one: no queued change deletes the deck.
-    let deck = entity!;
-    return stopped ? {
-      deck, conflict: conflictReason(stopped.record, stopped.reason),
-      stale: changes.slice(changes.indexOf(stopped.record)),
-    } : { deck, stale: [] };
-  }
-
-  /**
    * The slide order, every master and layout, the content of the slides among `pages`, and of
    * those among `labelled` what labels them (see `slidesToRead`), with queued changes applied. A
    * slide that no longer exists, or never did, is absent from `deck.order`.
@@ -431,7 +423,7 @@ export class GooglePresentationSessionImpl extends RpcTarget
         // Google reports the revision only to an account that can edit the presentation.
         editable: outline.revisionId !== undefined,
         layouts: layoutNames(outline),
-        ...this.#replayed({
+        ...replayed({
           order,
           slides: await this.#api.getSlides(this.#presentationId, needed, order, labelOnly),
           ...mastersOf(outline),
@@ -474,7 +466,7 @@ export class GooglePresentationSessionImpl extends RpcTarget
       ...(rest.slides ?? []).map(slide => [slide.objectId!, slide] as const),
       ...await this.#api.getSlides(this.#presentationId, slidesToFetch(edited, changes), order),
     ]);
-    let { deck, conflict, stale } = this.#replayed(
+    let { deck, conflict, stale } = replayed(
       { order, slides, ...mastersOf(rest), themePages: themePagesOf(rest) }, changes);
     return {
       rest, deck, stale,
@@ -653,7 +645,7 @@ export class GooglePresentationSessionImpl extends RpcTarget
           ...page, ...whole.get(id), pageProperties: { ...page.pageProperties, ...whole.get(id)?.pageProperties },
         }])),
       };
-      let { deck, stale } = this.#replayed(base, changes);
+      let { deck, stale } = replayed(base, changes);
       return { outline, theme, changes, base, deck, touched: elementChanges(changes.filter(change => !stale.includes(change))) };
     });
     // Drive's export is waited for once the snapshot is let go: a decision waits for neither.

@@ -139,3 +139,41 @@ export class QueuedChanges<A, C = A> {
     });
   }
 }
+
+/**
+ * Why a queued change cannot apply to the file as it now is. Its message is a lowercase clause,
+ * which callers prefix with the change it is about.
+ */
+export class ChangeConflict extends Error {}
+
+/** What a read fetched with queued changes made on it, and the first that no longer applies. */
+export type Replayed<State, C> = { entity: State; stopped?: { record: C; reason: string } };
+
+/**
+ * Replays `changes`, oldest first, stopping at the first that no longer applies. `begin` copies
+ * what a read fetched and returns the copy, which `apply` changes in place: nothing is copied for
+ * each change. `apply` throws `ChangeConflict` for a change that does not apply. A batch may have
+ * written a part of itself by then, so the changes before it are made again on another copy.
+ */
+export function replayInPlace<State, C>(
+  changes: readonly C[], begin: () => { entity: State; apply(change: C): void },
+): Replayed<State, C> {
+  let { entity, apply } = begin();
+  for (let [i, record] of changes.entries()) {
+    try {
+      apply(record);
+    } catch (error) {
+      if (!(error instanceof ChangeConflict)) throw error;
+      let before = begin();
+      for (let earlier of changes.slice(0, i)) before.apply(earlier);
+      return { entity: before.entity, stopped: { record, reason: error.message } };
+    }
+  }
+  return { entity };
+}
+
+/** The reason a read shows only some queued changes: the first that no longer applies. */
+export function conflictReason({ record, reason }: { record: { id: number }; reason: string }): string {
+  return `Queued change ${record.id} no longer applies, so it and the changes queued after it are ` +
+    `not shown: ${reason}.`;
+}

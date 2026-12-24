@@ -19,7 +19,7 @@ import { verifyGoogleSubresourceAccess, type GoogleVerifierApi } from "./google-
 import { jsonLength } from "./json-length";
 import { explainUnopenedFile } from "./office-conversion";
 import { PREVIEW_FILES } from "./previews/files";
-import { checkQueuedSize, QueuedChanges } from "./queued-changes";
+import { checkQueuedSize, conflictReason, QueuedChanges } from "./queued-changes";
 import { nativeFileUrl } from "./resources";
 import { batchKind, retainedMarkers, SHEETS_ACTIONS, type MarkerEntry } from "./sheets-actions";
 import {
@@ -44,8 +44,8 @@ import type {
   SpreadsheetValueMode,
 } from "./sheets-read-types";
 import {
-  basePiecesOf, baseValues, conflictReason, createReplay, enteredContent, gridOf, holdsFormula,
-  MAX_REWRITE_WORK, formatPiecesToFetch, overlayRange, rangesToFetch, resolveArea, rewriteWork,
+  basePiecesOf, baseValues, enteredContent, gridOf, holdsFormula,
+  MAX_REWRITE_WORK, formatPiecesToFetch, overlayRange, rangesToFetch, replayQueue, resolveArea, rewriteWork,
   simulatedFormats,
   simulatedRange, SimulatedTextTooLong, textBudget, UnsimulatedFormula, type BaseCells, type Grid,
   type PlannedChange, type QueuedChange, type SheetBatch, type SheetsAction, type SheetsActions,
@@ -378,6 +378,12 @@ function simulated<T>(
   }
 }
 
+/** A read with queued changes applied, and the first that no longer applies. */
+function replayed(base: Grid, changes: readonly QueuedChange[]): { grid: Grid; conflict?: string } {
+  let { entity: grid, stopped } = replayQueue(base, changes);
+  return { grid, ...(stopped ? { conflict: conflictReason(stopped) } : {}) };
+}
+
 /** A read refused for what it found, which is reported only once the read is authorized. */
 class RefusedRead extends Error {
   constructor(readonly refusal: Error) {
@@ -413,10 +419,6 @@ export class GoogleSpreadsheetSessionImpl extends RpcTarget
   #approvalQueue: RpcStub<ApprovalQueue>;
   #read: NativeRead;
   #changes: SheetsChangeQueue;
-  // Replays the queued changes over the grid of each read, as one entity under the spreadsheet's
-  // ID. It keeps nothing between reads: each folds every queued change again, on a grid of the
-  // fold's own, and leaves the grid it fetched as it was.
-  #replay = createReplay();
   /** The font families of the cells drawn so far, as Google holds them. */
   #fonts = new Set<string>();
 
@@ -459,20 +461,12 @@ export class GoogleSpreadsheetSessionImpl extends RpcTarget
     return this.#api.withMerges(this.#spreadsheetId, metadata, mergesConsulted(metadata, pending, names));
   }
 
-  /** A read with queued changes applied, and the first that no longer applies. */
-  #replayed(base: Grid, changes: readonly QueuedChange[]): { grid: Grid; conflict?: string } {
-    let { entity, stopped } = this.#replay.fold(this.#spreadsheetId, base, changes);
-    // The fold of a fetched grid always holds one: no queued change deletes the grid.
-    let grid = entity!;
-    return stopped ? { grid, conflict: conflictReason(stopped.record, stopped.reason) } : { grid };
-  }
-
   async getSpreadsheet(): Promise<SpreadsheetInfo> {
     return this.#read(
       () => this.#changes.snapshot(async pending => {
         if (pending.length === 0) return this.#reader.getSpreadsheet(this.#spreadsheetId);
         let metadata = await this.#metadata(pending);
-        let { grid, conflict } = this.#replayed(gridOf(metadata), pending);
+        let { grid, conflict } = replayed(gridOf(metadata), pending);
         return {
           id: metadata.id,
           title: metadata.title,
@@ -521,7 +515,7 @@ export class GoogleSpreadsheetSessionImpl extends RpcTarget
     let conflict: string | undefined;
     if (mayMoveCells(pending)) {
       validateRanges(ranges);
-      let replay = this.#replayed(gridOf(await this.#metadata(pending)), pending);
+      let replay = replayed(gridOf(await this.#metadata(pending)), pending);
       conflict = replay.conflict;
       shown = replay.grid.log.length > 0
         ? await this.#movedRanges(replay.grid, parsed, mode ?? "formatted")
@@ -530,7 +524,7 @@ export class GoogleSpreadsheetSessionImpl extends RpcTarget
       let [metadata, read] = await Promise.all([
         this.#metadata(pending), this.#api.readRanges(this.#spreadsheetId, ranges, mode),
       ]);
-      let replay = this.#replayed(gridOf(metadata), pending);
+      let replay = replayed(gridOf(metadata), pending);
       conflict = replay.conflict;
       shown = overlaid(read, parsed, replay.grid, mode);
     }
@@ -653,7 +647,7 @@ export class GoogleSpreadsheetSessionImpl extends RpcTarget
         this.#metadata(pending), this.#api.readFormats(this.#spreadsheetId, range),
       ]);
     }
-    let { grid, conflict } = this.#replayed(gridOf(metadata), pending);
+    let { grid, conflict } = replayed(gridOf(metadata), pending);
     let area: SimulatedArea;
     let fetched: { pieces: SheetArea[]; linesOnly: boolean };
     try {
@@ -740,7 +734,7 @@ export class GoogleSpreadsheetSessionImpl extends RpcTarget
     parsed: { sheet?: string; rect: Rect }, pending: readonly QueuedChange[], unfrozen?: ("rows" | "columns")[],
   ): Promise<{ drawing: SpreadsheetDrawing; fonts: string[] }> {
     let saved = await this.#saved(pending);
-    let { grid, conflict } = this.#replayed(gridOf(saved), pending);
+    let { grid, conflict } = replayed(gridOf(saved), pending);
     // A refusal here names the spreadsheet's sheets and sizes.
     let drawn = refusable(() => drawnCells(grid, resolveArea(grid, parsed), pending, unfrozen));
     let rest = await this.#reader.readDrawing(this.#spreadsheetId, drawn.pieces, saved.sheets);
@@ -786,7 +780,7 @@ export class GoogleSpreadsheetSessionImpl extends RpcTarget
             "sheet" in change && consultsMerges(change) ? [change.sheet] : []);
           let metadata = await this.#api.withMerges(
             this.#spreadsheetId, found, mergesConsulted(found, pending, names));
-          let { grid, conflict } = this.#replayed(gridOf(metadata), pending);
+          let { grid, conflict } = replayed(gridOf(metadata), pending);
           if (conflict) return { title: metadata.title, editable, conflict };
           let planned: PlannedChange[];
           let cells: SheetArea[];

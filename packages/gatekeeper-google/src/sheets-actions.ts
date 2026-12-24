@@ -38,6 +38,7 @@ import {
 import type { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
 import { WriteRefused } from "./batch-update";
 import { obsContext } from "./observability";
+import { ChangeConflict } from "./queued-changes";
 import type { GoogleSheetsApi } from "./sheets-api";
 import { callsOnlySpreadsheetFunctions } from "./sheets-formula";
 import { cellName, columnLetters, isFormula, rectName } from "./sheets-model";
@@ -47,7 +48,6 @@ import {
 import { gridOf, type PlannedChange, type SheetBatch, type SheetsActions } from "./sheets-simulation";
 import type { SheetBorder, SheetNumberFormat } from "./sheets-read-types";
 import type { SheetCellInput, SheetFormatChange } from "./sheets-types";
-import { ChangeConflict } from "./slides-text";
 
 const logger = obsContext.createLogger({ component: "gatekeeper.google.sheets", vendorId: "google" });
 

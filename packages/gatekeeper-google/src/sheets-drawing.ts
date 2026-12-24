@@ -26,7 +26,7 @@ import {
 import { cellKey, lineKey, mergedSheets, planSheet } from "./sheets-plan";
 import type { SheetCellFormat, SheetColor } from "./sheets-read-types";
 import {
-  formulaAt, insertedLine, MAX_READ_PIECES, rangesToFetch, replayChanges, simulatedFormats, simulatedRange, textBudget,
+  formulaAt, insertedLine, MAX_READ_PIECES, rangesToFetch, replayQueue, simulatedFormats, simulatedRange, textBudget,
   type BaseCells,
   type BaseRead, type Grid, type PlannedChange, type QueuedChange, type SheetMeta, type SimSheet, type SimulatedArea,
 } from "./sheets-simulation";
@@ -711,10 +711,9 @@ const touching = (change: PlannedChange) =>
 export function pendingChangesOf(
   base: Grid, pending: readonly QueuedChange[], name: string,
 ): SpreadsheetPendingChanges | undefined {
-  let replay = replayChanges(base, pending);
-  let grid = replay.kind === "complete" ? replay.value : replay.partial;
+  let { entity: grid, stopped } = replayQueue(base, pending);
   // The first change that no longer applies stops the replay, so it and those after it are stale.
-  let fits = replay.kind === "complete" ? pending.length : pending.indexOf(replay.unsupported);
+  let fits = stopped ? pending.indexOf(stopped.record) : pending.length;
   let sheetId = (findSheet(grid.sheets, name) ?? findSheet(base.sheets, name))?.id;
   if (sheetId === undefined) return undefined;
   let touches = (change: PlannedChange) => touching(change).includes(sheetId);

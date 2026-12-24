@@ -13,6 +13,7 @@
 
 import { createHash } from "node:crypto";
 import { editorCost } from "./editor-cost";
+import { ChangeConflict } from "./queued-changes";
 import type { SheetArea, SheetProtection } from "./sheets-api";
 import { colorStyle, wrapStrategy, type Axis, type BorderSide, type FormatEntry } from "./sheets-format";
 import { canonicalFormula, compactFormula } from "./sheets-formula";
@@ -31,7 +32,6 @@ import {
   baseIndexOf, deleteLines, insertLines, lineAt, lineCount, linesAt, positionOf, positionsIn, type Lines,
 } from "./sheets-structure";
 import type { SheetCellInput, SheetFormatChange } from "./sheets-types";
-import { ChangeConflict } from "./slides-text";
 
 /** The rows of a sheet added with none given, as in Google Sheets. */
 export const DEFAULT_ROW_COUNT = 1000;
@@ -1126,7 +1126,7 @@ function resolveLines(
  * the Sheets requests that make them. Throws `ChangeConflict` for a change that no longer applies,
  * as `planSheet` does. The change that throws has written nothing, since each decides before it
  * writes, but the changes of the batch before it have: after a throw `work` may hold a part of
- * the batch, and its caller drops it or puts it back.
+ * the batch, and its caller drops it.
  */
 export function planInPlace(work: Working, changes: readonly PlannedChange[], by: number): unknown[] {
   try {

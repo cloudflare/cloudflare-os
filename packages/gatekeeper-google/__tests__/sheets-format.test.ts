@@ -8,10 +8,10 @@ import { BlankSpreadsheet } from "../src/sheets-api";
 import { formatRequests, gridRange } from "../src/sheets-plan";
 import type { SheetCellFormat } from "../src/sheets-read-types";
 import {
-  applyChange, formatPiecesToFetch, gridOf, resolveArea, simulatedFormats, type Grid, type PlannedChange,
+  formatPiecesToFetch, gridOf, resolveArea, simulatedFormats, type Grid, type PlannedChange,
 } from "../src/sheets-simulation";
 import type { SheetFormatChange } from "../src/sheets-types";
-import { FORMAT_READBACK, formatSheet, rect, sheet } from "./sheets-fixture";
+import { FORMAT_READBACK, applyChange, formatSheet, rect, sheet } from "./sheets-fixture";
 
 /** `grid` with `changes` queued as one batch. */
 function withChanges(grid: Grid, changes: PlannedChange[]): Grid {

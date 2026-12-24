@@ -1,13 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { editorCost } from "../src/editor-cost";
 import {
-  createReplay, replayChanges, type Grid, type PlannedChange, type QueuedChange,
+  replayQueue, type Grid, type PlannedChange, type QueuedChange,
 } from "../src/sheets-simulation";
 import { diceOf, type Dice } from "./doc-fixture";
-import { grid, rect, sheet } from "./sheets-fixture";
-
-/** The ID a session folds its spreadsheet's grid under: Google's own. */
-const SPREADSHEET = "spreadsheet-1";
+import { grid, rect, replayChanges, sheet } from "./sheets-fixture";
 
 /** A queued batch of `changes`, recording the titles in `sheets` of the sheets it acts on. */
 function queued(id: number, changes: PlannedChange[], sheets: Record<string, string> = {}): QueuedChange {
@@ -35,16 +32,15 @@ function writeA1(value: number): PlannedChange {
  * reason. Returns the fold.
  */
 function foldedAsReplayed(base: () => Grid, changes: readonly QueuedChange[]) {
-  let fold = createReplay().fold(SPREADSHEET, base(), changes);
+  let fold = replayQueue(base(), changes);
   let result = replayChanges(base(), changes);
   let expected = result.kind === "complete" ? result.value : result.partial;
-  expect(fold.refused).toEqual([]);
   expect(fold.stopped).toEqual(
     result.kind === "complete" ? undefined : { record: result.unsupported, reason: result.reason });
   expect(fold.entity).toEqual(expected);
-  expect(Object.keys(fold.entity!)).toEqual(["sheets", "cells", "formats", "sizes", "log"]);
+  expect(Object.keys(fold.entity)).toEqual(["sheets", "cells", "formats", "sizes", "log"]);
   for (let map of ["cells", "formats", "sizes"] as const) {
-    expect([...fold.entity![map].keys()]).toEqual([...expected[map].keys()]);
+    expect([...fold.entity[map].keys()]).toEqual([...expected[map].keys()]);
   }
   return fold;
 }
@@ -142,27 +138,23 @@ function generatedQueue(dice: Dice): QueuedChange[] {
   });
 }
 
-describe("Sheets replay store", () => {
-  // A session folds every read through one store, and its reads list the same journal IDs over
-  // whatever Google then holds.
+describe("Sheets replay", () => {
   it("folds each read's own grid, whatever it folded before under the same IDs", () => {
-    let replay = createReplay();
     let pending = [queued(1, [writeA1(1)], { 0: "Sales" })];
 
-    let first = replay.fold(SPREADSHEET, grid([sheet(0, "Sales")]), pending);
+    let first = replayQueue(grid([sheet(0, "Sales")]), pending);
     expect(first.stopped).toBeUndefined();
-    expect(first.refused).toEqual([]);
-    expect(first.entity?.cells.get("0:b0:b0")).toEqual({ input: 1, at: 0, by: 1 });
+    expect(first.entity.cells.get("0:b0:b0")).toEqual({ input: 1, at: 0, by: 1 });
 
     // The sheet was renamed in Sheets since.
-    let renamed = replay.fold(SPREADSHEET, grid([sheet(0, "Revenue")]), pending);
+    let renamed = replayQueue(grid([sheet(0, "Revenue")]), pending);
     expect(renamed.stopped?.reason).toBe('the sheet "Sales" it acts on has been renamed "Revenue"');
     expect(renamed.stopped?.record).toBe(pending[0]);
-    expect(renamed.entity?.cells.size).toBe(0);
+    expect(renamed.entity.cells.size).toBe(0);
 
-    let restored = replay.fold(SPREADSHEET, grid([sheet(0, "Sales")]), pending);
+    let restored = replayQueue(grid([sheet(0, "Sales")]), pending);
     expect(restored.stopped).toBeUndefined();
-    expect(restored.entity?.cells.get("0:b0:b0")).toEqual({ input: 1, at: 0, by: 1 });
+    expect(restored.entity.cells.get("0:b0:b0")).toEqual({ input: 1, at: 0, by: 1 });
   });
 
   it("folds a queue as replayChanges replays it: the same grid, stopped at the same change", () => {
@@ -174,9 +166,8 @@ describe("Sheets replay store", () => {
       [queued(1, [writeA1(1)]), gone, queued(3, [writeA1(3)])],
     ];
     for (let changes of queues) {
-      let fold = createReplay().fold(SPREADSHEET, grid([sheet(0, "Sales")]), changes);
+      let fold = replayQueue(grid([sheet(0, "Sales")]), changes);
       let result = replayChanges(grid([sheet(0, "Sales")]), changes);
-      expect(fold.refused).toEqual([]);
       if (result.kind === "complete") {
         expect(fold.stopped).toBeUndefined();
         expect(fold.entity).toEqual(result.value);
@@ -191,7 +182,7 @@ describe("Sheets replay store", () => {
   it("gives a grid of its own equal to the fetched one when nothing queued changes it", () => {
     let base = grid([sheet(0, "Sales")], { "0:0:0": 1 });
     for (let changes of [[], [queued(1, [])]]) {
-      let { entity } = createReplay().fold(SPREADSHEET, base, changes);
+      let { entity } = replayQueue(base, changes);
       expect(entity).toEqual(base);
       expect(entity).not.toBe(base);
     }
@@ -201,13 +192,13 @@ describe("Sheets replay store", () => {
   it("writes the fold's grid and never the fetched one", () => {
     let base = grid([sheet(0, "Sales")]);
     let { sheets, log } = base;
-    let { entity } = createReplay().fold(SPREADSHEET, base, [
+    let { entity } = replayQueue(base, [
       queued(1, [writeA1(1)]),
       queued(2, [{ op: "renameSheet", sheetId: 0, title: "Revenue" }, writeA1(2)]),
     ]);
 
-    expect(entity?.cells.get("0:b0:b0")).toEqual({ input: 2, at: 1, by: 2 });
-    expect(entity?.sheets[0].title).toBe("Revenue");
+    expect(entity.cells.get("0:b0:b0")).toEqual({ input: 2, at: 1, by: 2 });
+    expect(entity.sheets[0].title).toBe("Revenue");
     expect(base.cells.size).toBe(0);
     expect(base.sheets).toBe(sheets);
     expect(base.log).toBe(log);
@@ -218,10 +209,10 @@ describe("Sheets replay store", () => {
     let changes = Array.from({ length: 5 }, (_batch, i) => queued(i + 1, [writeA1(i)]));
     let before = editorCost.overlayCopies;
 
-    let { entity } = createReplay().fold(SPREADSHEET, grid([sheet(0, "Sales")]), changes);
+    let { entity } = replayQueue(grid([sheet(0, "Sales")]), changes);
 
     expect(editorCost.overlayCopies - before).toBe(1);
-    expect(entity?.cells.get("0:b0:b0")).toEqual({ input: 4, at: 0, by: 5 });
+    expect(entity.cells.get("0:b0:b0")).toEqual({ input: 4, at: 0, by: 5 });
   });
 
   it("leaves the grid as the batches before made it when a batch stops at a later change", () => {
@@ -232,8 +223,8 @@ describe("Sheets replay store", () => {
     let fold = foldedAsReplayed(() => grid([sheet(0, "Sales")]), [queued(1, [writeA1(1)]), stopped, queued(3, [writeA1(3)])]);
 
     expect(fold.stopped).toEqual({ record: stopped, reason: "change 2 (clearRange): the spreadsheet has no sheet with ID 5" });
-    expect([...fold.entity!.cells]).toEqual([["0:b0:b0", { input: 1, at: 0, by: 1 }]]);
-    expect("keys" in fold.entity!).toBe(false);
+    expect([...fold.entity.cells]).toEqual([["0:b0:b0", { input: 1, at: 0, by: 1 }]]);
+    expect("keys" in fold.entity).toBe(false);
   });
 
   it("leaves the grid as it was when a batch of several stops at its first change", () => {
@@ -241,7 +232,7 @@ describe("Sheets replay store", () => {
     let fold = foldedAsReplayed(() => grid([sheet(0, "Sales")]), [queued(1, [writeA1(1)]), stopped]);
 
     expect(fold.stopped?.record).toBe(stopped);
-    expect([...fold.entity!.cells]).toEqual([["0:b0:b0", { input: 1, at: 0, by: 1 }]]);
+    expect([...fold.entity.cells]).toEqual([["0:b0:b0", { input: 1, at: 0, by: 1 }]]);
   });
 
   it("puts the grid back through inserted rows and a copied sheet", () => {
@@ -266,34 +257,33 @@ describe("Sheets replay store", () => {
     ]);
 
     expect(fold.stopped).toEqual({ record: stopped, reason: "change 4 (resizeRows): the spreadsheet has no sheet with ID 9" });
-    expect(fold.entity?.sheets.map(({ id, title, rowCount }) => [id, title, rowCount]))
+    expect(fold.entity.sheets.map(({ id, title, rowCount }) => [id, title, rowCount]))
       .toEqual([[0, "Sales", 22], [5, "Copy", 22]]);
     // The six cells written, their copies, the cell written between the copy's inserted rows, and
     // the three formats and their copies; the row given a size, and its copy.
-    expect(fold.entity?.cells.size).toBe(13);
-    expect([...fold.entity!.cells.values()].filter(entry => entry.by > 1)).toEqual([{ input: "between", at: 2, by: 3 }]);
-    expect(fold.entity?.formats.size).toBe(6);
-    expect([...fold.entity!.sizes]).toEqual([["0:rows:b2", 30], ["5:rows:b2", 30]]);
-    expect(fold.entity?.log).toHaveLength(2);
+    expect(fold.entity.cells.size).toBe(13);
+    expect([...fold.entity.cells.values()].filter(entry => entry.by > 1)).toEqual([{ input: "between", at: 2, by: 3 }]);
+    expect(fold.entity.formats.size).toBe(6);
+    expect([...fold.entity.sizes]).toEqual([["0:rows:b2", 30], ["5:rows:b2", 30]]);
+    expect(fold.entity.log).toHaveLength(2);
   });
 
   it("folds the same queue twice to the same grid", () => {
-    let replay = createReplay();
     let base = grid([sheet(0, "Sales")]);
     let changes = [
       queued(1, [writeA1(1), { op: "insertRows", sheetId: 0, start: 0, count: 1 }]),
       queued(2, [writeA1(2), { op: "clearRange", sheetId: 5, rect: rect(0, 0) }]),
     ];
 
-    let first = replay.fold(SPREADSHEET, base, changes);
-    let second = replay.fold(SPREADSHEET, base, changes);
+    let first = replayQueue(base, changes);
+    let second = replayQueue(base, changes);
 
     expect(first.stopped?.record).toBe(changes[1]);
     expect(second.stopped).toEqual(first.stopped);
     expect(second.entity).toEqual(first.entity);
-    expect([...second.entity!.cells]).toEqual([...first.entity!.cells]);
+    expect([...second.entity.cells]).toEqual([...first.entity.cells]);
     expect(second.entity).not.toBe(first.entity);
-    expect(second.entity?.cells).not.toBe(first.entity?.cells);
+    expect(second.entity.cells).not.toBe(first.entity.cells);
   });
 
   // Only a change that no longer applies stops a fold with its grid kept: any other error is a
@@ -307,7 +297,7 @@ describe("Sheets replay store", () => {
     ]) {
       let base = grid([sheet(0, "Sales")]);
       expect(() => replayChanges(grid([sheet(0, "Sales")]), changes)).toThrow(TypeError);
-      expect(() => createReplay().fold(SPREADSHEET, base, changes)).toThrow(TypeError);
+      expect(() => replayQueue(base, changes)).toThrow(TypeError);
       expect(base).toEqual(grid([sheet(0, "Sales")]));
     }
   });

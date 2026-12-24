@@ -6,16 +6,16 @@ import type { EnteredValue, Rect } from "../src/sheets-model";
 import { planSheet } from "../src/sheets-plan";
 import type { SpreadsheetCellValue, SpreadsheetValueMode } from "../src/sheets-read-types";
 import {
-  applyChange, basePiecesOf, baseValues, conflictReason, enteredContent, formulaAt, gridOf,
-  overlayRange, rangesToFetch, replayChanges, resolveArea, rewriteWork, simulatedFormats, simulatedRange,
+  basePiecesOf, baseValues, enteredContent, formulaAt, gridOf,
+  overlayRange, rangesToFetch, resolveArea, rewriteWork, simulatedFormats, simulatedRange,
   SimulatedTextTooLong, UnsimulatedFormula,
   type BaseCells, type Grid, type PlannedChange, type QueuedChange, type SheetMeta, type SheetsAction,
 } from "../src/sheets-simulation";
 import { positionOf } from "../src/sheets-structure";
 import type { SheetFormatChange } from "../src/sheets-types";
-import { ChangeConflict } from "../src/slides-text";
+import { ChangeConflict, conflictReason } from "../src/queued-changes";
 import { seeded } from "./doc-fixture";
-import { ERROR_VALUE_READS, grid, rect, sheet } from "./sheets-fixture";
+import { ERROR_VALUE_READS, applyChange, grid, rect, replayChanges, sheet } from "./sheets-fixture";
 
 // Every export calls through to its own code; the spies only count calls from other modules.
 vi.mock("../src/sheets-formula", { spy: true });
@@ -162,11 +162,6 @@ describe("Sheets queued changes in reads", () => {
     expect([...result.value.cells.values()].map(({ by }) => by)).toEqual([1, 2]);
   });
 
-  it("counts a batch of no changes as having no effect", () => {
-    let base = grid([SALES]);
-    expect(replayChanges(base, [queued(1, [])])).toEqual({ kind: "complete", value: base, appliedCount: 0 });
-  });
-
   it("stops at a change whose sheet is gone, or whose cells the sheet no longer has", () => {
     let first = queued(1, [{ op: "writeCells", sheetId: 0, rect: rect(0, 0), values: [[1]] }]);
     let gone = queued(2, [
@@ -180,7 +175,7 @@ describe("Sheets queued changes in reads", () => {
     });
     if (result.kind !== "incomplete") throw new Error("the replay completed");
     expect(result.partial.cells.get("0:b0:b0")).toEqual({ input: 1, at: 0, by: 1 });
-    expect(conflictReason(gone, "change 2 (clearRange): the spreadsheet has no sheet with ID 5")).toBe(
+    expect(conflictReason({ record: gone, reason: result.reason })).toBe(
       "Queued change 2 no longer applies, so it and the changes queued after it are not shown: " +
       "change 2 (clearRange): the spreadsheet has no sheet with ID 5.");
 

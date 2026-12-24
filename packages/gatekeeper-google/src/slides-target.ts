@@ -3,9 +3,10 @@
  * the text of a shape, a table cell, or the speaker notes, with the text edit that rewrites it.
  */
 
+import { ChangeConflict } from "./queued-changes";
 import type { RestPageElement, RestSlide, RestText, RestTextStyle } from "./slides-api";
 import {
-  ChangeConflict, changeRange, narrowChange, projectedText, providerRange, replaceRequests,
+  changeRange, narrowChange, projectedText, providerRange, replaceRequests,
   restTextOf, richTextOf, spliceText, type IndexRange, type TextLocation,
 } from "./slides-text";
 import type { SlideTextEdit } from "./slides-types";

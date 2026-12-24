@@ -4,13 +4,13 @@ import { presentationInfo, slideOf, themePagesOf } from "../src/slides-model";
 import { batchKind } from "../src/slides-actions";
 import type { DesignChange } from "../src/slides-design";
 import {
-  applyChange, batchSlides, createReplay, slidesToFetch, slidesToRead, type CreatedPlaceholder,
+  batchSlides, replayQueue, slidesToFetch, slidesToRead, type CreatedPlaceholder,
   type Deck, type SlidesAction,
 } from "../src/slides-simulation";
 import type { ShapeElement } from "../src/slides-read-types";
 import { editSlide } from "../src/slides-target";
-import { ChangeConflict } from "../src/slides-text";
-import { layout, master, presentation, shape, slide, text } from "./slides-fixture";
+import { ChangeConflict } from "../src/queued-changes";
+import { applyChange, layout, master, presentation, shape, slide, text } from "./slides-fixture";
 
 /** A deck as `getPresentation()` would project it. */
 function read(deck: Deck) {
@@ -350,9 +350,9 @@ describe("Slides change replay", () => {
       { kind: "skipSlides", payload: { slideIds: ["s1", "gone", "missing"], skipped: true, slides: [] } };
 
     expect(() => applyChange(deck, skip)).toThrow('slide "gone" no longer exists');
-    let { entity, stopped } = createReplay().fold("deck-1", deck, [{ id: 1, action: skip }]);
+    let { entity, stopped } = replayQueue(deck, [{ id: 1, action: skip }]);
     expect(stopped?.reason).toBe('slide "gone" no longer exists');
-    expect(entity?.slides.get("s1")).toBe(first);
+    expect(entity.slides.get("s1")).toBe(first);
     expect(first.slideProperties).not.toHaveProperty("isSkipped");
   });
 

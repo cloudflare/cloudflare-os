@@ -19,6 +19,7 @@ import {
 import type { ActionKind } from "@gadgets/workshop-shared/gatekeeper";
 import { WriteRefused } from "./batch-update";
 import { obsContext } from "./observability";
+import { ChangeConflict } from "./queued-changes";
 import type { GoogleSlidesApi, RestSlide } from "./slides-api";
 import {
   designDeck, pageOf, slideIdOf, type DesignChange, type DesignPage, type DesignStep,
@@ -32,7 +33,7 @@ import {
   type DesignBatch, type SlideLabel, type SlidesActions, type ThemeLabel,
 } from "./slides-simulation";
 import { elementIdsOf, locate, textOfTarget, type TextAddress } from "./slides-target";
-import { ChangeConflict, projectedText, richTextOf } from "./slides-text";
+import { projectedText, richTextOf } from "./slides-text";
 import type { ShapeOutline, TextFormatChange } from "./slides-types";
 
 const logger = obsContext.createLogger({ component: "gatekeeper.google.slides", vendorId: "google" });

@@ -22,10 +22,7 @@
  */
 
 import type { TaggedAction } from "@gadgets/gatekeeper-kit/actions";
-import {
-  replaySimulation, type SimulationResult, type SimulationStep,
-} from "@gadgets/gatekeeper-kit/simulation";
-import { createSimulationStore, type SimulationStore } from "@gadgets/gatekeeper-kit/simulation-store";
+import { ChangeConflict, replayInPlace, type Replayed } from "./queued-changes";
 import type { SheetArea } from "./sheets-api";
 import {
   DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT, mergeFormat, type Axis, type BaseFormats, type BaseSizes,
@@ -39,12 +36,11 @@ import {
   a1Of, byPosition, cellCount, cellName, enteredOf, findSheet, intersection, isFormula, rectName, shownValue, type EnteredValue,
   type Rect,
 } from "./sheets-model";
-import { cellKey, lineKey, planInPlace, planSheet, working, type Working } from "./sheets-plan";
+import { cellKey, lineKey, planInPlace, working, type Working } from "./sheets-plan";
 import type {
   SpreadsheetCellValue, SpreadsheetFormats, SpreadsheetRange, SpreadsheetValueMode,
 } from "./sheets-read-types";
 import { baseIndexOf, baseLines, basePieces, linesAt, type Lines } from "./sheets-structure";
-import { ChangeConflict } from "./slides-text";
 import type { SheetCellInput, SheetFormatChange } from "./sheets-types";
 
 /** A sheet as the spreadsheet's metadata describes it. */
@@ -188,94 +184,18 @@ function requireTitles(grid: Grid, action: SheetsAction): void {
   }
 }
 
-/**
- * Applies one queued change to `grid`, returning a new grid. `id` is the change's action ID, which
- * the cells it enters record. Throws `ChangeConflict`, also for a sheet it acts on that is no longer
- * titled as when it was queued, which its guard would refuse.
- */
-export function applyChange(grid: Grid, action: SheetsAction, id = 0): Grid {
-  requireTitles(grid, action);
-  return planSheet(grid, action.payload.changes, id).grid;
-}
-
-function replayStep(grid: Grid, change: QueuedChange): SimulationStep<Grid> {
-  try {
-    let next = applyChange(grid, change.action, change.id);
-    return next === grid ? { kind: "known-no-effect" } : { kind: "applied", value: next };
-  } catch (error) {
-    if (error instanceof ChangeConflict) return { kind: "unsupported", reason: error.message };
-    throw error;
-  }
-}
-
-// The queued changes a fold's grid has applied, oldest first: what puts the grid back when a
-// batch stops after an earlier change of it wrote. It is that grid's own bookkeeping, a part of
-// the fold's draft kept beside it so the grid stays a `Grid` and nothing more: reached only
-// through the grid, and gone with it. The store holds nothing, and no fold reads another's.
-const APPLIED = new WeakMap<Working, QueuedChange[]>();
-
-// Makes `work` what a fold of `applied` over `base` is, in the same object: what `base` holds,
-// then each change again, under its own ID. They applied once over this base, so they apply again
-// and write the same entries in the same order.
-function restore(work: Working, base: Grid, applied: readonly QueuedChange[]): void {
-  Object.assign(work, working(base));
-  for (let { id, action } of applied) planInPlace(work, action.payload.changes, id);
-}
-
-// One queued change applied to a fold's grid in place. A batch of several changes cannot decide
-// before it writes, since each change is checked against what the one before it wrote: when one
-// of them no longer applies, the grid is put back as the batches before made it.
-function replayInPlace(work: Working, change: QueuedChange, base: Grid): SimulationStep<Working> {
-  let { changes } = change.action.payload;
-  try {
-    requireTitles(work, change.action);
-    if (changes.length === 0) return { kind: "known-no-effect" };
-    planInPlace(work, changes, change.id);
-  } catch (error) {
-    if (!(error instanceof ChangeConflict)) throw error;
-    // The title check and a batch's one change both throw before they write.
-    if (changes.length > 1) restore(work, base, APPLIED.get(work)!);
-    return { kind: "unsupported", reason: error.message };
-  }
-  APPLIED.get(work)!.push(change);
-  return { kind: "applied", value: work };
-}
-
-/**
- * Creates a store that replays queued changes over the grid a read fetched, stopping at the first
- * that no longer applies. The grid is its one entity, folded under the spreadsheet's own ID. The
- * store keeps nothing: every call folds the changes it is given from the first. Each fold works
- * on one grid of its own, which every batch changes in place: nothing is copied for a batch, and
- * the fetched grid is left as it was. A batch that stops part-way leaves that grid as the batches
- * before it made it.
- */
-export function createReplay(): SimulationStore<string, Grid, Working, QueuedChange> {
-  return createSimulationStore<string, Grid, Working, QueuedChange>({
-    initial: grid => {
-      let work = working(grid);
-      APPLIED.set(work, []);
-      return work;
-    },
-    // A grid is always given: every fold has one for its base, and no change deletes it.
-    reduce: (work, change, { base }) => replayInPlace(work!, change, base!),
+/** Replays queued changes over the grid a read fetched, stopping at the first that no longer applies. */
+export function replayQueue(base: Grid, changes: readonly QueuedChange[]): Replayed<Working, QueuedChange> {
+  return replayInPlace(changes, () => {
+    let work = working(base);
+    return {
+      entity: work,
+      apply: ({ id, action }) => {
+        requireTitles(work, action);
+        planInPlace(work, action.payload.changes, id);
+      },
+    };
   });
-}
-
-/**
- * Replays queued changes over a grid, stopping at the first that no longer applies: what the
- * store of `createReplay()` folds, and how many of the changes had an effect. `base` is left as
- * it was.
- */
-export function replayChanges(
-  base: Grid, changes: readonly QueuedChange[],
-): SimulationResult<Grid, QueuedChange> {
-  return replaySimulation(base, changes, replayStep);
-}
-
-/** The reason a read shows only some queued changes: the first that no longer applies. */
-export function conflictReason(change: QueuedChange, reason: string): string {
-  return `Queued change ${change.id} no longer applies, so it and the changes queued after it are ` +
-    `not shown: ${reason}.`;
 }
 
 // Whether `formula` has a reference naming the sheet titled `title`, ignoring case.

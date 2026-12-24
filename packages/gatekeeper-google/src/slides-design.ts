@@ -11,6 +11,7 @@
  */
 
 import { editorCost } from "./editor-cost";
+import { ChangeConflict } from "./queued-changes";
 import type { RestPageBackgroundFill, RestPageElement, RestShapeProperties, RestSlide, RestThemePage } from "./slides-api";
 import {
   paragraphStyleChange, pointsDimension, reshaped, restBackgroundOf, restFillOf,
@@ -22,10 +23,10 @@ import {
   transformOf, type Placement,
 } from "./slides-geometry";
 import type { SlideBounds } from "./slides-read-types";
-import type { Deck, DeckDraft } from "./slides-simulation";
+import type { Deck } from "./slides-simulation";
 import { editSlide, locate, textSlot, type Located, type TextSlot } from "./slides-target";
 import {
-  ChangeConflict, changeRange, fixedRange, isGraphemeBoundary, paragraphAt, paragraphRange,
+  changeRange, fixedRange, isGraphemeBoundary, paragraphAt, paragraphRange,
   projectedText, providerRange, restTextOf, richTextOf, spliceText, styledText, type RichText,
 } from "./slides-text";
 import type { SlideChange, SlideTextTarget } from "./slides-types";
@@ -94,16 +95,36 @@ const LEVEL_INDENT = 36;
 const PLACEMENT_TOLERANCE = 0.005;
 
 /**
+ * A deck being changed in place, which its maker alone holds: its own order and maps. Its pages are
+ * the fetched deck's until a change writes one, which is copied first.
+ */
+export type DeckDraft = {
+  order: string[];
+  slides: Map<string, RestSlide>;
+  masters: Map<string, string>;
+  firstMaster?: string;
+  themePages: Map<string, RestThemePage>;
+};
+
+/** A deck of the caller's own holding what `deck` holds: its order and maps copied, its pages not. */
+export function draftOf(deck: Deck): DeckDraft {
+  return {
+    order: [...deck.order],
+    slides: new Map(deck.slides),
+    masters: new Map(deck.masters),
+    firstMaster: deck.firstMaster,
+    themePages: new Map(deck.themePages),
+  };
+}
+
+/**
  * Applies `changes` in order. Returns the edited deck, and what each change did: null for one on a
  * slide the deck does not hold. Throws `ChangeConflict`.
  */
 export function designDeck(
   deck: Deck, changes: readonly DesignChange[],
 ): { deck: Deck; steps: (DesignStep | null)[] } {
-  let draft: DeckDraft = {
-    ...deck, order: [...deck.order], slides: new Map(deck.slides), masters: new Map(deck.masters),
-    themePages: new Map(deck.themePages),
-  };
+  let draft = draftOf(deck);
   let own = new Set<string>();
   let steps = designInPlace(draft, changes, own);
   return { deck: own.size === 0 ? deck : draft, steps };
@@ -114,7 +135,7 @@ export function designDeck(
  * `deck.slides` or `deck.themePages`, copied first unless `own` holds its ID, and `own` gains the
  * ID of each page copied. Returns what each change did: null for one on a slide the deck does not
  * hold. Throws `ChangeConflict` as `designDeck` does; the deck may then hold a part of the batch,
- * and its caller drops it or puts it back.
+ * and its caller drops it.
  */
 export function designInPlace(
   deck: DeckDraft, changes: readonly DesignChange[], own: Set<string>,
