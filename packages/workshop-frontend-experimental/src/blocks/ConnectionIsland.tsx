@@ -16,7 +16,12 @@ export type ConnectionIslandState =
       /** The device has no network. */
       offline: boolean
     }
-  | { status: 'reconnected'; name?: string }
+  | {
+      status: 'reconnected'
+      name?: string
+      /** It is back because the viewer signed in again. */
+      signedIn?: boolean
+    }
   /**
    * One of the viewer's tasks finished, or waits for their approval, in the chat of this title,
    * which `onOpen` goes to. Only while the connection has nothing to say.
@@ -24,6 +29,12 @@ export type ConnectionIslandState =
   | { status: 'notified'; kind: 'finished' | 'approval'; title: string; onOpen: () => void }
   /** A connected service's credentials expired during the current session. */
   | { status: 'expired'; name: string; onReconnect: () => void }
+  /**
+   * The viewer's sign-in to the deployment ran out, so the connection cannot be made again until
+   * they sign in, which `onSignIn` opens a window for beside the page: one the browser `blocked`
+   * the last time, which is then what it says.
+   */
+  | { status: 'signedOut'; blocked: boolean; onSignIn: () => void }
 
 export type ConnectionIslandProps = {
   /** What there is to say; left out, it goes. */
@@ -75,12 +86,14 @@ const INSTANT = { duration: 0 } as const
 
 /**
  * Over the top of the window, in the middle: that the connection to the backend is being made
- * again, then that it is back, or else that one of the viewer's tasks finished or waits for their
- * approval, with the way to its chat. It opens the way a menu does (`ConnectionIsland.css`), out of a
+ * again, or that the viewer is signed out, with the way to sign in again, then that it is back, or
+ * else that one of the viewer's tasks finished or waits for their approval, with the way to its
+ * chat. It opens the way a menu does (`ConnectionIsland.css`), out of a
  * point at the top edge of the window and along a curve, its contents feathered at the moving
  * edges, scaled up and brought into focus, and closes back into it. The mascot is shaken by each
  * alarm, then thinks while it reconnects and is sad once it is offline or cannot reach the server,
- * and happy once the connection is back, or a task is done. A swipe up flings it away sooner; pulled any other way,
+ * waits while the viewer is signed out, and is happy once the connection is back, or a task is
+ * done. A swipe up flings it away sooner; pulled any other way,
  * it gives a little and springs back.
  */
 export const ConnectionIsland = ({ state, onDismiss }: ConnectionIslandProps) => (
@@ -143,13 +156,15 @@ const Island = ({ state, onDismiss }: ConnectionIslandProps & { state: Connectio
 
   const label = state.status === 'notified' ? `${state.title}\n${state.kind}`
     : state.status === 'expired' ? `${state.name}\nexpired`
-      : state.status === 'reconnected' ? (state.name ? `${state.name} reconnected` : 'Reconnected')
+    : state.status === 'signedOut' ? (state.blocked ? 'Allow pop-ups to sign in' : 'You’re signed out')
+      : state.status === 'reconnected' ? (state.name ? `${state.name} reconnected` : state.signedIn ? 'Signed in' : 'Reconnected')
         : state.offline ? 'You’re offline'
           : state.long ? 'Can’t reach the server'
             : 'Reconnecting…'
   const notified = state.status === 'notified' ? state : undefined
   const expired = state.status === 'expired' ? state : undefined
-  const hasAction = notified !== undefined || expired !== undefined
+  const signedOut = state.status === 'signedOut' ? state : undefined
+  const hasAction = notified !== undefined || expired !== undefined || signedOut !== undefined
 
   const geometry = {
     '--island-from-x': `${target / 2}px`,
@@ -243,12 +258,12 @@ const Island = ({ state, onDismiss }: ConnectionIslandProps & { state: Connectio
           {hasAction && (
             <button
               type="button"
-              onClick={notified ? notified.onOpen : expired!.onReconnect}
+              onClick={notified ? notified.onOpen : expired ? expired.onReconnect : signedOut!.onSignIn}
               // A press on it is not the start of a swipe.
               onPointerDownCapture={(event) => event.stopPropagation()}
               className="h-7 shrink-0 cursor-pointer rounded-full bg-(--text-color-kumo-inverse) px-3 text-sm font-medium text-(--color-island) outline-none hover:opacity-85 focus-visible:ring-2 focus-visible:ring-kumo-focus"
             >
-              {notified ? 'Open' : 'Reconnect'}
+              {notified ? 'Open' : expired ? 'Reconnect' : 'Sign in'}
             </button>
           )}
         </div>
@@ -260,7 +275,7 @@ const Island = ({ state, onDismiss }: ConnectionIslandProps & { state: Connectio
 /**
  * Thinking from the start while it reconnects, or sad once it is offline or cannot reach the
  * server, and shaken by each alarm meanwhile; happy once the connection is back, or a task is
- * done, and waiting on one that asks for the viewer's approval.
+ * done, and waiting on one that asks for the viewer's approval, or on the viewer to sign in again.
  */
 const useEmotion = (state: ConnectionIslandState): MascotEmotion => {
   const alarms = state.status === 'reconnecting' ? state.alarms : 0
@@ -275,6 +290,7 @@ const useEmotion = (state: ConnectionIslandState): MascotEmotion => {
   }, [alarms])
   if (state.status === 'notified') return state.kind === 'finished' ? 'happy' : 'idle'
   if (state.status === 'expired') return 'sad'
+  if (state.status === 'signedOut') return 'idle'
   if (state.status === 'reconnected') return 'happy'
   if (alarms !== settled) return 'error'
   return state.offline || state.long ? 'sad' : 'thinking'
