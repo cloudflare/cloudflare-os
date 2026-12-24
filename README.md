@@ -219,6 +219,7 @@ Each gatekeeper package contains instructions for how to set it up:
 * [PagerDuty API](packages/gatekeeper-pagerduty/README.md)
 * [X API](packages/gatekeeper-x/README.md)
 * [ZoomInfo API](packages/gatekeeper-zoominfo/README.md)
+* [AlphaSense API](packages/gatekeeper-alphasense/README.md)
 
 ## Developing
 
