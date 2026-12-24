@@ -181,7 +181,6 @@ import TASKS_CONFIGURATOR_HTML from "./generated/tasks-configurator-ui.txt";
 import GOOGLE_LOGO_SVG from "./google-logo.svg";
 import { obsContext } from "./observability.js";
 import { AccessTokenCache, AccessTokenRequest, ACCESS_TOKEN_EXPIRY_SAFETY_MS, type AccessTokenProvider } from "./auth-retry";
-import { Mutex } from "./mutex";
 import { PendingActionStore } from "./pending-actions";
 import type { GoogleDocSnapshot } from "./doc-actions";
 import {
@@ -212,7 +211,7 @@ import {
   shouldDeleteCredentialsOnAlarm, type OAuthFlowMode,
 } from "./oauth-flow";
 import {
-  DEFAULT_CONCURRENCY, mapWithConcurrency, type ObserverBatchResult, ObserverTracker,
+  DEFAULT_CONCURRENCY, type ObserverBatchResult, ObserverTracker,
 } from "./observers";
 import type {Pager} from "./cursor";
 import {
@@ -684,7 +683,7 @@ export class UserAccount extends DurableObject<Env> {
   // without this a single invalidated token has every concurrent caller mint its own — a burst
   // against Google's token endpoint that may get rate-limited, turning a recoverable 401 into a hard
   // failure. It also keeps a mint from interleaving with credentials being replaced or wiped.
-  #credentials = new Mutex();
+  #credentials = new SerialTaskQueue();
 
   // The last mint that failed permanently — revoked credentials, or a scope an admin has blocked.
   #mintFailure: { error: Error; at: number } | undefined;
@@ -988,7 +987,7 @@ export class UserAccount extends DurableObject<Env> {
       let chat = new ChatApi(getToken);
       // Chat answers for one space per request, so a few run at a time.
       let entries = [...conversations];
-      let answers = await mapWithConcurrency(entries, DEFAULT_CONCURRENCY,
+      let answers = await mapLimit(entries, DEFAULT_CONCURRENCY,
         ([subresource, { spaceName, members }]) =>
           this.#access.cached(subresource, ttl, () => hasChatAccess(chat, spaceName, members)));
       entries.forEach(([subresource], index) => access.set(subresource, answers[index]));
@@ -1009,7 +1008,7 @@ export class UserAccount extends DurableObject<Env> {
     if (nativeFiles.size > 0) {
       // Docs, Sheets and Slides answer for one file per request, so a few run at a time.
       let entries = [...nativeFiles];
-      let answers = await mapWithConcurrency(entries, DEFAULT_CONCURRENCY, ([subresource, file]) =>
+      let answers = await mapLimit(entries, DEFAULT_CONCURRENCY, ([subresource, file]) =>
           this.#access.cached(subresource, ttl, () => hasNativeFileAccess(getToken, file)));
       entries.forEach(([subresource], index) => access.set(subresource, answers[index]));
     }
@@ -3103,7 +3102,7 @@ export type GoogleDriveGatekeeperImplProps = {
 export class GoogleDriveGatekeeperImpl
     extends DurableObject<Env, GoogleDriveGatekeeperImplProps>
     implements Gatekeeper<GoogleDriveSessionImpl | UncreatedDriveFolderSessionImpl> {
-  #creating = new Mutex();
+  #creating = new SerialTaskQueue();
   #tokens = new AccessTokenCache(opts => this.#account().getAccessToken(opts));
   #api = new DriveApi(opts => this.#getAccessToken(opts));
   #journal = new ActionJournal<DriveAction>(this.ctx.storage.kv, { namespace: "drive" });

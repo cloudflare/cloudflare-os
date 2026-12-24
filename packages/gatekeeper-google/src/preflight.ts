@@ -1,9 +1,10 @@
 import type { AccessDescription, AccessPrincipal, ResourceAccess } from "@gadgets/workshop-shared/gatekeeper";
+import { mapLimit } from "@gadgets/gatekeeper-kit/observers";
 import type { AccessTokenProvider } from "./auth-retry";
 import { UNCREATED_FILE_ID } from "./creation";
 import { DriveApi } from "./drive-api";
 import { parseFileSubresource, type FileSubresource } from "./file-subresources";
-import { DEFAULT_CONCURRENCY, mapWithConcurrency } from "./observers";
+import { DEFAULT_CONCURRENCY } from "./observers";
 import { obsContext } from "./observability";
 import { driveResourceUrl, nativeFileUrl, type parseResourceUrl } from "./resources";
 
@@ -95,7 +96,7 @@ export async function describeDriveAccess(
   }
 
   let drive = new DriveApi(getToken);
-  let results = new Map(await mapWithConcurrency([...files.values()], DEFAULT_CONCURRENCY, async file => {
+  let results = new Map(await mapLimit([...files.values()], DEFAULT_CONCURRENCY, async file => {
     return [file.fileId, { ...await readAudience(drive, file.fileId), url: fileUrl(file) }] as const;
   }));
   // One folder can appear as both a metadata read and a listing. Only the former can be

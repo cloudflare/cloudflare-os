@@ -1,6 +1,7 @@
 import { DurableObject, RpcStub, RpcTarget } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
 import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
+import { SerialTaskQueue } from "@gadgets/gatekeeper-kit/serial-queue";
 import type {
   ActionKind, ApprovalQueue, Gatekeeper, GatekeeperUserVerifier, GitCache, AccessDescription,
   ResourceDescription,
@@ -16,7 +17,6 @@ import { unguardedNativeRead, type NativeRead } from "./drive-session";
 import { requireFileSubresources } from "./file-subresources";
 import { verifyGoogleSubresourceAccess, type GoogleVerifierApi } from "./google-verifier-types";
 import { jsonLength } from "./json-length";
-import { Mutex } from "./mutex";
 import { explainUnopenedFile } from "./office-conversion";
 import { QueuedChanges } from "./queued-changes";
 import { PREVIEW_FILES } from "./previews/files";
@@ -115,7 +115,7 @@ export type SlidesChangeQueue = {
 export class GoogleSlidesGatekeeperImpl
     extends DurableObject<Env, GoogleSlidesGatekeeperImplProps>
     implements Gatekeeper<GooglePresentationSession> {
-  #creating = new Mutex();
+  #creating = new SerialTaskQueue();
   #tokens = new AccessTokenCache(opts => {
     let account = this.ctx.exports.UserAccount.get(
       this.ctx.exports.UserAccount.idFromString(this.#bound.userObjectId),

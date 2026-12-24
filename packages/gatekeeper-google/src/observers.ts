@@ -17,6 +17,8 @@
  * high-cardinality units (one entry per file, say) needs a different answer, not a longer TTL.
  */
 
+import { mapLimit } from "@gadgets/gatekeeper-kit/observers";
+
 const OBSERVER_PREFIX = "observer:";
 const OBSERVER_ATTEMPT_PREFIX = "observer-attempt:";
 const OBSERVER_NONCE_PREFIX = "observer-nonce:";
@@ -103,23 +105,6 @@ export type ObserverTrackerOptions<T, V> = {
 const DEFAULT_MAX_TRACKED_SETS = 1000;
 /** Verifier round trips kept in flight by default, bounded to stay inside the Workers limits. */
 export const DEFAULT_CONCURRENCY = 6;
-
-/** Runs `fn` over `items` with at most `limit` in flight, preserving input order in the result. */
-export async function mapWithConcurrency<In, Out>(
-  items: readonly In[],
-  limit: number,
-  fn: (item: In) => Promise<Out>,
-): Promise<Out[]> {
-  let results: Out[] = Array.from({ length: items.length });
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      let index = next++;
-      results[index] = await fn(items[index]);
-    }
-  }));
-  return results;
-}
 
 /**
  * Tracks the sets a binding has observed and gates observers against them.
@@ -224,7 +209,7 @@ export class ObserverTracker<T, V> {
     let denied = new Set<string>();
     if (this.#options.verifyBatch) {
       let verifyBatch = this.#options.verifyBatch;
-      let results = await mapWithConcurrency(
+      let results = await mapLimit(
         observers, this.#concurrency, ([, verifier]) => verifyBatch(verifier, pendingSets));
       for (let [index, [id]] of observers.entries()) {
         let result = results[index];
@@ -237,7 +222,7 @@ export class ObserverTracker<T, V> {
       // unbounded number of concurrent round trips.
       let pairs = observers.flatMap(
         ([id, verifier]) => pendingSets.map(value => ({ id, verifier, value })));
-      let access = await mapWithConcurrency(
+      let access = await mapLimit(
         pairs, this.#concurrency, pair => hasAccess(pair.verifier, pair.value));
       for (let [index, pair] of pairs.entries()) {
         if (!access[index]) denied.add(pair.id);
@@ -341,7 +326,7 @@ export class ObserverTracker<T, V> {
         if (recordObservers) this.#kv.put(observerKey, verifier);
         return;
       }
-      let access = await mapWithConcurrency(
+      let access = await mapLimit(
         pending, this.#concurrency, value => hasAccess(verifier, value));
       let deniedIndex = access.indexOf(false);
       if (deniedIndex >= 0) throw new Error(this.#options.deniedMessage(pending[deniedIndex]));

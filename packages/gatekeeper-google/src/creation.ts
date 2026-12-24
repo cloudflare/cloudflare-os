@@ -190,7 +190,7 @@ const CREATED_FILE_KEY = "createdFile";
  * file's ID is logged once its create's reply arrives; an orphan whose reply was lost has to be
  * found in the approver's Drive.
  *
- * Callers serialize calls with a Mutex.
+ * Callers serialize calls with a SerialTaskQueue.
  */
 export async function createFileOnce(
   ctx: DurableObjectState<object>,

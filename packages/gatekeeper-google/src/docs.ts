@@ -65,7 +65,6 @@ import COMMENT_TYPES_CODE from "./comment-types.txt";
 import { PREVIEW_FILES } from "./previews/files";
 import { obsContext } from "./observability.js";
 import { AccessTokenCache, AccessTokenRequest } from "./auth-retry";
-import { Mutex } from "./mutex";
 import { cappedStream, chunkedStream } from "./byte-stream";
 import { downloadFont, isFontRequest } from "./slides-media";
 import { ReadGate } from "./read-gate";
@@ -229,7 +228,7 @@ export class GoogleDocGatekeeperImpl
   // of it both see it pending. Interleaved, both fetch the document and the loser writes content the
   // winner already committed; the write marker is no defence, since the winner's cleanup deletes it
   // before the loser looks. Two approvals of a creation would likewise create two documents.
-  #actions = new Mutex();
+  #actions = new SerialTaskQueue();
   #tokens = new AccessTokenCache(opts => {
     let stub: DurableObjectStub<UserAccount> = this.ctx.exports.UserAccount.get(
         this.ctx.exports.UserAccount.idFromString(this.#bound.userObjectId));
