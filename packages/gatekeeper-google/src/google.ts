@@ -180,7 +180,7 @@ import CREATION_LOCATION_CONFIGURATOR_HTML from "./generated/creation-location-c
 import TASKS_CONFIGURATOR_HTML from "./generated/tasks-configurator-ui.txt";
 import GOOGLE_LOGO_SVG from "./google-logo.svg";
 import { obsContext } from "./observability.js";
-import { AccessTokenCache, AccessTokenRequest, ACCESS_TOKEN_EXPIRY_SAFETY_MS, type AccessTokenProvider } from "./auth-retry";
+import { AccessTokenCache, accountTokens, AccessTokenRequest, ACCESS_TOKEN_EXPIRY_SAFETY_MS, userAccount, type AccessTokenProvider } from "./auth-retry";
 import { PendingActionStore } from "./pending-actions";
 import type { GoogleDocSnapshot } from "./doc-actions";
 import {
@@ -399,7 +399,7 @@ export default {
 
       let doId = path[0];
       let initiationNonce = path[1];
-      let stub = ctx.exports.UserAccount.get(ctx.exports.UserAccount.idFromString(doId));
+      let stub = userAccount(ctx.exports, doId);
       let previewOAuth: PreviewOAuth;
       try {
         previewOAuth = new PreviewOAuth({
@@ -1388,11 +1388,13 @@ type GatekeeperUserImplProps = {
 @validateRpc()
 export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImplProps>
                                 implements GatekeeperUser {
+  get #account() {
+    return userAccount(this.ctx.exports, this.ctx.props.userObjectId);
+  }
+
   async describe(): Promise<AccountDescription> {
-    let id = this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId);
-    let obj = this.ctx.exports.UserAccount.get(id);
-    let tokenPromise = obj.getAccessToken();
-    let grantedResourcesPromise = obj.getGrantedResourceUrlPatterns();
+    let tokenPromise = this.#account.getAccessToken();
+    let grantedResourcesPromise = this.#account.getGrantedResourceUrlPatterns();
     let token = await tokenPromise;
     let description = await getGoogleAccountDescription(token.token);
 
@@ -1408,9 +1410,7 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     // (possibly transient sign-in) grant has been cleaned up, and the userinfo call can throw on a
     // non-2xx response — treat any failure as "no email available".
     try {
-      let id = this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId);
-      let obj = this.ctx.exports.UserAccount.get(id);
-      let token = await obj.getAccessToken();
+      let token = await this.#account.getAccessToken();
       if (!token) return null;
       return await getGoogleVerifiedEmail(token.token);
     } catch {
@@ -1497,9 +1497,7 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
       }
       case "tasksAccount":
       case "taskList": {
-        let account = this.ctx.exports.UserAccount.get(
-          this.ctx.exports.UserAccount.idFromString(userObjectId),
-        );
+        let account = this.#account;
         // Enforce the exact parsed resource's recorded grant (grouped grants are independent).
         let granted = await account.getGrantedResourceUrlPatterns();
         if (!granted.includes(resource.urlPattern)) {
@@ -1552,9 +1550,7 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     let target = parseResourceUrl(url);
     let resource = RESOURCE_BY_KIND[target.kind];
     if (resource.ownerOnly) return undefined;
-    let account = this.ctx.exports.UserAccount.get(
-      this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId),
-    );
+    let account = this.#account;
     let tokens = new AccessTokenCache(
       async opts => (await account.getGrantedCredentialSnapshot([resource.urlPattern], opts)).token,
     );
@@ -1566,8 +1562,7 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
    * one arrives through a pop-up while the dialog is open.
    */
   #configuratorAccess() {
-    let account = this.ctx.exports.UserAccount.get(
-      this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
+    let account = this.#account;
     return {
       getToken: async (opts?: AccessTokenRequest) => await account.getAccessToken(opts),
       holds: async (grant: string) => (await account.getGrantedResourceUrlPatterns()).includes(grant),
@@ -1689,41 +1684,34 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
   }
 
   async revoke(): Promise<void> {
-    let id = this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId);
-    let obj = this.ctx.exports.UserAccount.get(id);
-    await obj.revoke();
+    await this.#account.revoke();
   }
 
   async reconnect(): Promise<{url: string}> {
-    let id = this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId);
-    let obj = this.ctx.exports.UserAccount.get(id);
+    return this.#startReconnect(await this.#account.getRequestableResourceUrlPatterns());
+  }
+
+  async #startReconnect(resourceUrlPatterns: string[]): Promise<{url: string}> {
     let initiationNonce = generateNonce();
-    let requestable = await obj.getRequestableResourceUrlPatterns();
-    await obj.prepareReconnect(initiationNonce, requestable);
+    await this.#account.prepareReconnect(initiationNonce, resourceUrlPatterns);
     return { url: `${getBaseUrl(this.env)}/${this.ctx.props.userObjectId}/${initiationNonce}` };
   }
 
   async commitReconnect(stageId: string): Promise<void> {
-    let id = this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId);
-    await this.ctx.exports.UserAccount.get(id).commitReconnect(stageId);
+    await this.#account.commitReconnect(stageId);
   }
 
   async ensureResources(resourceUrlPatterns: string[]): Promise<{url?: string}> {
     resourceUrlPatterns = resourceUrlPatterns.map(value => isPrivateGrant(value) ? value : resourceTypeUrlPattern(SUPPORTED_RESOURCES, value));
-    let id = this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId);
-    let obj = this.ctx.exports.UserAccount.get(id);
-    let granted = new Set(await obj.getGrantedResourceUrlPatterns());
+    let granted = new Set(await this.#account.getGrantedResourceUrlPatterns());
     if (resourceUrlPatterns.every(pattern => granted.has(pattern))) {
       return {};
     }
 
     // Union the recorded intent, not the covered subset: a resource whose scope requirements grew
     // is missing from `granted`, and asking only for what this call requested would drop it.
-    let requestable = await obj.getRequestableResourceUrlPatterns();
-    let unionPatterns = [...new Set([...requestable, ...resourceUrlPatterns])];
-    let initiationNonce = generateNonce();
-    await obj.prepareReconnect(initiationNonce, unionPatterns);
-    return { url: `${getBaseUrl(this.env)}/${this.ctx.props.userObjectId}/${initiationNonce}` };
+    let requestable = await this.#account.getRequestableResourceUrlPatterns();
+    return this.#startReconnect([...new Set([...requestable, ...resourceUrlPatterns])]);
   }
 
   /**
@@ -1940,13 +1928,15 @@ export type { GoogleVerifierApi } from "./google-verifier-types";
 @validateRpc()
 export class GoogleVerifier extends WorkerEntrypoint<Env, GoogleVerifierProps>
     implements GoogleVerifierApi {
+  get #account() {
+    return userAccount(this.ctx.exports, this.ctx.props.userObjectId);
+  }
+
   // What the verifier throws reaches whoever is being admitted and the logs, so a failed refresh of
   // this account's credentials reports Google's error code, never its prose.
   async #getToken(opts?: AccessTokenRequest): Promise<string> {
-    let account = this.ctx.exports.UserAccount.get(
-      this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
     try {
-      return (await account.getAccessToken(opts)).token;
+      return (await this.#account.getAccessToken(opts)).token;
     } catch (error) {
       throw sanitizeTokenRefreshError(error);
     }
@@ -1989,9 +1979,7 @@ export class GoogleVerifier extends WorkerEntrypoint<Env, GoogleVerifierProps>
   }
 
   async checkSubresourceAccess(subresources: string[]): Promise<boolean[]> {
-    let account = this.ctx.exports.UserAccount.get(
-      this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
-    return await account.checkSubresourceAccess(subresources);
+    return await this.#account.checkSubresourceAccess(subresources);
   }
 
   async hasDatasetAccess(projectId: string, datasetId: string): Promise<boolean> {
@@ -2007,9 +1995,7 @@ export class GoogleVerifier extends WorkerEntrypoint<Env, GoogleVerifierProps>
   async verifyDriveObservations(
     observations: DriveObservation[],
   ): Promise<ObserverBatchResult> {
-    let account = this.ctx.exports.UserAccount.get(
-      this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
-    let granted = await account.getGrantedResourceUrlPatterns();
+    let granted = await this.#account.getGrantedResourceUrlPatterns();
     let baselineAllowed = hasDriveResourceGrant(granted);
     if (!baselineAllowed) return { baselineAllowed, allowed: observations.map(() => false) };
 
@@ -2353,11 +2339,7 @@ function parseCalendarSubresource(subresource: string):
 export class GoogleCalendarGatekeeperImpl
     extends DurableObject<Env, GoogleCalendarGatekeeperImplProps>
     implements Gatekeeper<GoogleCalendarReader | GoogleCalendarSession> {
-  #tokens = new AccessTokenCache(opts => {
-    let stub: DurableObjectStub<UserAccount> = this.ctx.exports.UserAccount.get(
-        this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
-    return stub.getAccessToken(opts);
-  });
+  #getToken = accountTokens(this.ctx.exports, () => this.ctx.props.userObjectId);
 
   // Revert data for already-applied actions, keyed by action id. The overseer no longer round-trips
   // revert info through applyAction()/revertAction(), so we persist it in our own storage.
@@ -2365,12 +2347,8 @@ export class GoogleCalendarGatekeeperImpl
     return `revert:info:${actionId}`;
   }
 
-  async #getAccessToken(opts?: AccessTokenRequest): Promise<string> {
-    return this.#tokens.get(opts);
-  }
-
   async describe(): Promise<ResourceDescription> {
-    let api = new GoogleCalendarApi(opts => this.#getAccessToken(opts));
+    let api = new GoogleCalendarApi(this.#getToken);
     let calendar = await api.getCalendar(this.ctx.props.calendarId);
     let availability = this.ctx.props.availabilityMode === "allVisible"
         ? " Availability lookup covers all calendars visible to the account."
@@ -2413,10 +2391,9 @@ export class GoogleCalendarGatekeeperImpl
   async startSession(approvalQueue: RpcStub<ApprovalQueue>)
       : Promise<GoogleCalendarReader | GoogleCalendarSession> {
     let pendingActions = new PendingActionStore<GoogleCalendarAction>(this.ctx.storage.kv);
-    let account = this.ctx.exports.UserAccount.get(
-        this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
+    let account = userAccount(this.ctx.exports, this.ctx.props.userObjectId);
     let session = new GoogleCalendarSessionImpl(
-      opts => this.#getAccessToken(opts),
+      this.#getToken,
       this.ctx.props.calendarId,
       this.ctx.props.availabilityMode,
       approvalQueue.dup(),
@@ -2437,7 +2414,7 @@ export class GoogleCalendarGatekeeperImpl
     }
     pendingActions.markApplying(actionId);
 
-    let api = new GoogleCalendarApi(opts => this.#getAccessToken(opts));
+    let api = new GoogleCalendarApi(this.#getToken);
     switch (action.type) {
       case "createEvent": {
         let created = await api.createEvent(action.calendarId, action.event, action.sendUpdates);
@@ -2521,7 +2498,7 @@ export class GoogleCalendarGatekeeperImpl
       };
     }
 
-    let api = new GoogleCalendarApi(opts => this.#getAccessToken(opts));
+    let api = new GoogleCalendarApi(this.#getToken);
     switch (revertInfo.type) {
       case "createdEvent":
         await api.deleteEvent(revertInfo.calendarId, revertInfo.eventId, revertInfo.sendUpdates);
@@ -2637,9 +2614,8 @@ export class GoogleCalendarGatekeeperImpl
       rest = rest.filter(({id}) => possible.includes(id));
       if (rest.length === 0) return {allowedObserverIds: allowed};
     }
-    let account = this.ctx.exports.UserAccount.get(
-        this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
-    let answers = await account.checkSubresourceAccess(events);
+    let answers = await userAccount(this.ctx.exports, this.ctx.props.userObjectId)
+      .checkSubresourceAccess(events);
     let {allowedObserverIds: readers} = await verifyGoogleSubresourceAccess(
         rest, required(new Set(events.filter((_, index) => answers[index]))));
     return {allowedObserverIds: observers.map(({id}) => id)
@@ -3103,8 +3079,8 @@ export class GoogleDriveGatekeeperImpl
     extends DurableObject<Env, GoogleDriveGatekeeperImplProps>
     implements Gatekeeper<GoogleDriveSessionImpl | UncreatedDriveFolderSessionImpl> {
   #creating = new SerialTaskQueue();
-  #tokens = new AccessTokenCache(opts => this.#account().getAccessToken(opts));
-  #api = new DriveApi(opts => this.#getAccessToken(opts));
+  #getToken = accountTokens(this.ctx.exports, () => this.#bound.userObjectId);
+  #api = new DriveApi(this.#getToken);
   #journal = new ActionJournal<DriveAction>(this.ctx.storage.kv, { namespace: "drive" });
   #attempts = writeAttempts(this.ctx.storage.kv);
   #madeFiles = madeFiles(this.ctx.storage.kv);
@@ -3123,11 +3099,11 @@ export class GoogleDriveGatekeeperImpl
    * nothing the approval sends after its identity read goes a second time under other credentials. Otherwise it is the connection's own
    * provider, under which a comment is applied.
    */
-  #applyApi = new DriveApi(async opts => this.#approvalToken ?? this.#getAccessToken(opts));
+  #applyApi = new DriveApi(async opts => this.#approvalToken ?? this.#getToken(opts));
   #host = {
     api: this.#applyApi,
     // Comments that quote a Doc and suggested edits are sent through Docs, under the same token.
-    docs: new GoogleDocsApi(async opts => this.#approvalToken ?? this.#getAccessToken(opts)),
+    docs: new GoogleDocsApi(async opts => this.#approvalToken ?? this.#getToken(opts)),
     scope: () => this.#scope, writeRefusal: () => this.#writeRefusal(),
     attempts: this.#attempts,
     madeFiles: this.#madeFiles,
@@ -3143,9 +3119,9 @@ export class GoogleDriveGatekeeperImpl
     },
   };
   #editApis = {
-    slides: new GoogleSlidesApi(opts => this.#getAccessToken(opts)),
-    sheets: new GoogleSheetsApi(opts => this.#getAccessToken(opts)),
-    docs: new GoogleDocsApi(opts => this.#getAccessToken(opts)),
+    slides: new GoogleSlidesApi(this.#getToken),
+    sheets: new GoogleSheetsApi(this.#getToken),
+    docs: new GoogleDocsApi(this.#getToken),
   };
   #actions = DRIVE_ACTIONS.bind(this.#journal, this.#host);
   #reads = new ReadGate();
@@ -3168,11 +3144,6 @@ export class GoogleDriveGatekeeperImpl
     docStore: this.#docs,
   });
 
-  #account() {
-    return this.ctx.exports.UserAccount.get(
-      this.ctx.exports.UserAccount.idFromString(this.#bound.userObjectId));
-  }
-
   /**
    * Whether the connection may make changes: it was made read and write, and the deployment lets
    * Drive connections write. Anything else is read-only in every respect, a folder not created yet
@@ -3191,10 +3162,9 @@ export class GoogleDriveGatekeeperImpl
    * write on it fails there as every read of the binding does, rather than name that step.
    */
   async #holdsWritesGrant(): Promise<boolean> {
-    if ((await this.#account().getGrantedResourceUrlPatterns()).includes(DRIVE_WRITES_GRANT)) {
-      return true;
-    }
-    await this.#getAccessToken({ reloadStored: true });
+    let account = userAccount(this.ctx.exports, this.#bound.userObjectId);
+    if ((await account.getGrantedResourceUrlPatterns()).includes(DRIVE_WRITES_GRANT)) return true;
+    await this.#getToken({ reloadStored: true });
     return false;
   }
 
@@ -3204,10 +3174,6 @@ export class GoogleDriveGatekeeperImpl
       deployment: driveAccessCap(this.env), access: this.#bound.access, scope: this.#scope,
       holdsGrant: () => this.#holdsWritesGrant(),
     });
-  }
-
-  #getAccessToken(opts?: AccessTokenRequest): Promise<string> {
-    return this.#tokens.get(opts);
   }
 
   /** The account, scope and access this binding has, which a folder not yet created has not. */
@@ -3234,7 +3200,7 @@ export class GoogleDriveGatekeeperImpl
    */
   async #actor(): Promise<DriveActor> {
     // Replaces the kept token with the account's stored one, minting nothing while that is good.
-    await this.#getAccessToken({ reloadStored: true });
+    await this.#getToken({ reloadStored: true });
     return this.#identity(this.#api);
   }
 
@@ -3337,14 +3303,13 @@ export class GoogleDriveGatekeeperImpl
     this.#attempts.sweep(new Set(pending.map(({ id }) => id)));
     this.#pruneUploads();
     this.#editors.sweep();
-    let getDriveAccessToken = (opts?: AccessTokenRequest) => this.#getAccessToken(opts);
     let convertPdf = pdfConverter(this.env);
     let writes: DriveQueue = {
       access: this.#writes ? "write" : "read",
       writeRefusal: () => this.#writeRefusal(),
       actor: () => this.#actor(),
       useStoredToken: async () => {
-        await this.#getAccessToken({ reloadStored: true });
+        await this.#getToken({ reloadStored: true });
       },
       submit: (queue, kind, payload, fence, refuse) => this.#submissions.run(async () => {
         let refused = refuse && await this.#reads.read(async () => refuse(this.#journal.listPending()));
@@ -3363,9 +3328,9 @@ export class GoogleDriveGatekeeperImpl
     };
     return new GoogleDriveSessionImpl(
       this.#api,
-      new GoogleDocsApi(getDriveAccessToken),
-      new GoogleSheetsApi(getDriveAccessToken),
-      new GoogleSlidesApi(getDriveAccessToken),
+      new GoogleDocsApi(this.#getToken),
+      new GoogleSheetsApi(this.#getToken),
+      new GoogleSlidesApi(this.#getToken),
       convertPdf,
       this.#scope,
       approvalQueue.dup(),
@@ -3473,7 +3438,7 @@ export class GoogleDriveGatekeeperImpl
     let verified: string | undefined;
     // The request's first token, asked with no options, is the stored one; a retry asks its own.
     let api = new DriveApi(async opts =>
-      (verified = await this.#getAccessToken(opts ?? { reloadStored: true })));
+      (verified = await this.#getToken(opts ?? { reloadStored: true })));
     let actor = await readForApproval(signal => this.#identity(api, signal), error => {
       throw new Error(this.#attempts.get(actionId) === undefined
         ? IDENTITY_UNANSWERED : IDENTITY_UNANSWERED_IN_DOUBT, { cause: error });
@@ -3595,7 +3560,7 @@ export class GoogleDriveGatekeeperImpl
   async describeAccess(subresources: string[]): Promise<AccessDescription> {
     if (isSimulated(this.ctx.props)) return {};
     // Legacy tracked reads and the withholding fence remain checks for addObserver(), not preflight.
-    return describeDriveAccess(opts => this.#getAccessToken(opts), scopeRoot(this.#scope), subresources);
+    return describeDriveAccess(this.#getToken, scopeRoot(this.#scope), subresources);
   }
 }
 
@@ -5127,15 +5092,7 @@ export type BigQueryGatekeeperImplProps = {
 export class BigQueryGatekeeperImpl
     extends DurableObject<Env, BigQueryGatekeeperImplProps>
     implements Gatekeeper<BigQuerySession> {
-  #tokens = new AccessTokenCache(opts => {
-      let stub: DurableObjectStub<UserAccount> = this.ctx.exports.UserAccount.get(
-        this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
-    return stub.getAccessToken(opts);
-  });
-
-  async #getAccessToken(opts?: AccessTokenRequest): Promise<string> {
-    return this.#tokens.get(opts);
-  }
+  #getToken = accountTokens(this.ctx.exports, () => this.ctx.props.userObjectId);
 
   async describe(): Promise<ResourceDescription> {
     let { scopedProjectId: p, scopedDatasetId: d, scopedTableId: t, queryProjectId } = this.ctx.props;
@@ -5168,7 +5125,7 @@ export class BigQueryGatekeeperImpl
   }
 
   async startSession(approvalQueue: RpcStub<ApprovalQueue>): Promise<BigQuerySession> {
-    let api = new BigQueryApi(opts => this.#getAccessToken(opts));
+    let api = new BigQueryApi(this.#getToken);
     return new BigQuerySessionImpl(
       api,
       approvalQueue.dup(),

@@ -61,7 +61,7 @@ import {
   ActionDescriptionBuilder, buildDescription, plainInline, RenderedDescription, sanitizeTitle,
 } from "@gadgets/gatekeeper-kit/action-description";
 import {formatSubresourceId, parseSubresourceId} from "@gadgets/gatekeeper-kit/subresource-ids";
-import {AccessTokenCache, AccessTokenRequest} from "./auth-retry";
+import {accountTokens, AccessTokenRequest} from "./auth-retry";
 import {CursorPager, type CursorPage} from "./cursor";
 import {ApprovalQueueRpcTarget, RpcCursor, SharedApprovalQueue} from "./shared-approval-queue";
 import {verifyGoogleSubresourceAccess} from "./google-verifier-types";
@@ -5262,11 +5262,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
   #verifiedToken?: string;
   #subjectToken?: string;
   #tokenSubject?: string;
-  #tokens = new AccessTokenCache(opts => {
-    const account = this.ctx.exports.UserAccount.get(
-      this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId));
-    return account.getAccessToken(opts);
-  });
+  #getToken = accountTokens(this.ctx.exports, () => this.ctx.props.userObjectId);
 
   async #getTokenSubject(token: string): Promise<string> {
     if (token !== this.#subjectToken) {
@@ -5277,7 +5273,7 @@ export class GmailGatekeeperImpl extends DurableObject<Env, GmailGatekeeperImplP
   }
 
   async #getAccessToken(opts?: AccessTokenRequest): Promise<string> {
-    const token = await this.#tokens.get(opts);
+    const token = await this.#getToken(opts);
     if (token !== this.#verifiedToken) {
       const pinned = this.ctx.storage.kv.get<string>("gmail:accountSubject");
       if (pinned && pinned !== await this.#getTokenSubject(token)) {

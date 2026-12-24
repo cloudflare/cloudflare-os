@@ -64,7 +64,7 @@ import type {
 import COMMENT_TYPES_CODE from "./comment-types.txt";
 import { PREVIEW_FILES } from "./previews/files";
 import { obsContext } from "./observability.js";
-import { AccessTokenCache, AccessTokenRequest } from "./auth-retry";
+import { AccessTokenRequest, accountTokens } from "./auth-retry";
 import { cappedStream, chunkedStream } from "./byte-stream";
 import { downloadFont, isFontRequest } from "./slides-media";
 import { ReadGate } from "./read-gate";
@@ -72,7 +72,6 @@ import { nativeFileUrl } from "./resources";
 import { officeFileError, officeLabel } from "./office-conversion";
 import { DOCS_TYPES_MODULE_PREFIX, stripTypeModulePrefix } from "./type-bundle";
 import { PENDING_NEXT_ACTION_ID_KEY, PendingActionStore } from "./pending-actions";
-import type { UserAccount } from "./google";
 import {
   ADD_DOCUMENT_TAB_ACTION, adoptedGoogleDocTabId, assertGoogleDocActionMarkdownSize,
   assertGoogleDocDisplaySize, describeDocEdit, DOC_ADDED_TABS_KEY, DOC_METADATA_REVISION_KEY,
@@ -229,11 +228,7 @@ export class GoogleDocGatekeeperImpl
   // winner already committed; the write marker is no defence, since the winner's cleanup deletes it
   // before the loser looks. Two approvals of a creation would likewise create two documents.
   #actions = new SerialTaskQueue();
-  #tokens = new AccessTokenCache(opts => {
-    let stub: DurableObjectStub<UserAccount> = this.ctx.exports.UserAccount.get(
-        this.ctx.exports.UserAccount.idFromString(this.#bound.userObjectId));
-    return stub.getAccessToken(opts);
-  });
+  #tokens = accountTokens(this.ctx.exports, () => this.#bound.userObjectId);
   // Comment writes keep the comment engine's own records. Their journal takes its IDs from the
   // edit store's counter, which holds the next unused ID and starts at 1 as a journal's does, so an
   // approval ID names one action of this binding, edit or comment: applyAction() and rejectAction()
@@ -296,7 +291,7 @@ export class GoogleDocGatekeeperImpl
   }
 
   async #getAccessToken(opts?: AccessTokenRequest): Promise<string> {
-    return this.#tokens.get(opts);
+    return this.#tokens(opts);
   }
 
   #readDocWriteReceipt(): GoogleDocWriteReceipt | undefined {

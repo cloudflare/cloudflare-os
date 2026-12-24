@@ -8,7 +8,7 @@ import type {
 } from "@gadgets/workshop-shared/gatekeeper";
 import type { UiModule } from "@gadgets/workshop-shared/gadget-ui";
 import { describeDriveAccess } from "./preflight";
-import { AccessTokenCache, type AccessTokenRequest } from "./auth-retry";
+import { accountTokens } from "./auth-retry";
 import {
   boundProps, createFileOnce, isSimulated, UNCREATED_FILE_ID, type SimulatedFileProps,
 } from "./creation";
@@ -137,16 +137,11 @@ export class GoogleSheetsGatekeeperImpl
     extends DurableObject<Env, GoogleSheetsGatekeeperImplProps>
     implements Gatekeeper<GoogleSpreadsheetSession> {
   #creating = new SerialTaskQueue();
-  #tokens = new AccessTokenCache(opts => {
-    let account = this.ctx.exports.UserAccount.get(
-      this.ctx.exports.UserAccount.idFromString(this.#bound.userObjectId),
-    );
-    return account.getAccessToken(opts);
-  });
+  #getToken = accountTokens(this.ctx.exports, () => this.#bound.userObjectId);
   #spreadsheetId = isSimulated(this.ctx.props) ? UNCREATED_FILE_ID : this.ctx.props.spreadsheetId;
 
-  #api = new GoogleSheetsApi((opts?: AccessTokenRequest) => this.#tokens.get(opts));
-  #drive = new DriveApi((opts?: AccessTokenRequest) => this.#tokens.get(opts));
+  #api = new GoogleSheetsApi(this.#getToken);
+  #drive = new DriveApi(this.#getToken);
   #journal = new ActionJournal<SheetsAction>(this.ctx.storage.kv, { namespace: "sheets" });
   #actions = SHEETS_ACTIONS.bind(this.#journal, {
     api: this.#api,
@@ -293,7 +288,7 @@ export class GoogleSheetsGatekeeperImpl
   }
 
   async describeAccess(subresources: string[]): Promise<AccessDescription> {
-    return describeDriveAccess(opts => this.#tokens.get(opts),
+    return describeDriveAccess(this.#getToken,
         { kind: "spreadsheet", fileId: this.#spreadsheetId }, subresources);
   }
 }

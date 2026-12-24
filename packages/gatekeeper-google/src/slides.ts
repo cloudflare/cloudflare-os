@@ -8,7 +8,7 @@ import type {
 } from "@gadgets/workshop-shared/gatekeeper";
 import type { UiModule } from "@gadgets/workshop-shared/gadget-ui";
 import { describeDriveAccess } from "./preflight";
-import { AccessTokenCache, type AccessTokenRequest } from "./auth-retry";
+import { accountTokens } from "./auth-retry";
 import {
   boundProps, createFileOnce, isSimulated, UNCREATED_FILE_ID, type SimulatedFileProps,
 } from "./creation";
@@ -116,15 +116,10 @@ export class GoogleSlidesGatekeeperImpl
     extends DurableObject<Env, GoogleSlidesGatekeeperImplProps>
     implements Gatekeeper<GooglePresentationSession> {
   #creating = new SerialTaskQueue();
-  #tokens = new AccessTokenCache(opts => {
-    let account = this.ctx.exports.UserAccount.get(
-      this.ctx.exports.UserAccount.idFromString(this.#bound.userObjectId),
-    );
-    return account.getAccessToken(opts);
-  });
+  #getToken = accountTokens(this.ctx.exports, () => this.#bound.userObjectId);
 
-  #api = new GoogleSlidesApi((opts?: AccessTokenRequest) => this.#tokens.get(opts));
-  #drive = new DriveApi((opts?: AccessTokenRequest) => this.#tokens.get(opts));
+  #api = new GoogleSlidesApi(this.#getToken);
+  #drive = new DriveApi(this.#getToken);
   #presentationId = isSimulated(this.ctx.props) ? UNCREATED_FILE_ID : this.ctx.props.presentationId;
   #journal = new ActionJournal<SlidesAction>(this.ctx.storage.kv, { namespace: "slides" });
   #actions = SLIDES_ACTIONS.bind(this.#journal, { api: this.#api, presentationId: this.#presentationId });
@@ -260,7 +255,7 @@ export class GoogleSlidesGatekeeperImpl
   }
 
   async describeAccess(subresources: string[]): Promise<AccessDescription> {
-    return describeDriveAccess(opts => this.#tokens.get(opts),
+    return describeDriveAccess(this.#getToken,
         { kind: "presentation", fileId: this.#presentationId }, subresources);
   }
 }

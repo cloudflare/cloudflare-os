@@ -15,7 +15,7 @@ import { TokenCursor } from "@gadgets/gatekeeper-kit/cursors";
 import { ProvisionalIds } from "@gadgets/gatekeeper-kit/simulation";
 import { simulatedList } from "@gadgets/gatekeeper-kit/simulation-store";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
-import type { AccessTokenRequest } from "./auth-retry";
+import { userAccount, type AccessTokenRequest } from "./auth-retry";
 import { getGoogleAccountProfile, type GoogleAccessToken } from "./google-api";
 import { verifyGoogleSubresourceAccess } from "./google-verifier-types";
 import { GOOGLE_TASK_LIST_RESOURCE, GOOGLE_TASKS_RESOURCE } from "./resources";
@@ -2104,9 +2104,7 @@ export class GoogleTasksGatekeeperImpl
   #verifiedSession: { credentialsId: string; token: string } | undefined;
   #defaultListCache: { credentialsId: string; id: string } | undefined;
   #account() {
-    return this.ctx.exports.UserAccount.get(
-      this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId),
-    );
+    return userAccount(this.ctx.exports, this.ctx.props.userObjectId);
   }
 
   #requiredUrlPattern(): string {

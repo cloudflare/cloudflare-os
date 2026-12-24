@@ -316,6 +316,11 @@ function discard(response: Response): void {
  */
 export const ACCESS_TOKEN_EXPIRY_SAFETY_MS = 60 * 1000;
 
+/** The account a binding, an entrypoint or a connect link names; throws for an ID that is no account's. */
+export function userAccount(exports: Cloudflare.Exports, userObjectId: string) {
+  return exports.UserAccount.get(exports.UserAccount.idFromString(userObjectId));
+}
+
 /**
  * Mints an access token, bypassing any cache of its own when `forceRefresh` is set.
  */
@@ -375,4 +380,14 @@ export class AccessTokenCache {
     }
     return cached.token;
   }
+}
+
+/**
+ * The tokens of the account `userObjectId` names, through one memo: make it once per Durable
+ * Object. Asked for the account at each mint, since a binding of a file not created yet has none.
+ */
+export function accountTokens(
+    exports: Cloudflare.Exports, userObjectId: () => string): AccessTokenProvider {
+  let cache = new AccessTokenCache(opts => userAccount(exports, userObjectId()).getAccessToken(opts));
+  return opts => cache.get(opts);
 }
