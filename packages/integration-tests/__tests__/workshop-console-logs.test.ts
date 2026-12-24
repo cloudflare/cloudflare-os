@@ -177,7 +177,9 @@ it.concurrent("a call cut short by a code update is not logged, but the gadget's
       change: diffFiles(files(gadgetId, MAINLINE), files(gadgetId, server("updated", "log"))),
     });
     expect(await ws.mergeChanges(update)).toEqual({ outcome: "merged" });
-    await expect(hung).rejects.toThrow("Gadget restarted due to code update.");
+    // Marked as a restart, which the Workshop's pages go by to connect to the gadget again.
+    await expect(hung).rejects.toMatchObject(
+        { message: "Gadget restarted due to code update.", gadgetRestart: true });
 
     using updated = await gadget.connectToGadget() as RpcStub<Methods>;
     await expect(updated.fail()).rejects.toThrow("updated failed");

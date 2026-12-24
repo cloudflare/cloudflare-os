@@ -611,6 +611,23 @@ describe('GadgetUI RPC recovery', () => {
     const reloadedChild = connectIframe(container.querySelector('iframe')!)
     await expect(reloadedChild.read()).resolves.toBe('reloaded')
   })
+
+  it('loads the frame again when the head of the gadget shown moves', async () => {
+    const gadget = fakeGadget('first', 'document.body.textContent = "first"')
+    await act(async () => {
+      root.render(<GadgetUI gadget={gadget.stub} height="100px" head="a" />)
+    })
+    await vi.waitFor(() => expect(container.querySelector('iframe')).not.toBeNull())
+    const iframe = container.querySelector('iframe')!
+    expect(gadget.getUiBundle).toHaveBeenCalledOnce()
+
+    // As when another chat's changes to it are accepted.
+    await act(async () => {
+      root.render(<GadgetUI gadget={gadget.stub} height="100px" head="b" />)
+    })
+    await vi.waitFor(() => expect(gadget.getUiBundle).toHaveBeenCalledTimes(2))
+    expect(container.querySelector('iframe')).not.toBe(iframe)
+  })
 })
 
 // GadgetEditor auto-switches to the code tab only while this reports true, so a gadget whose UI

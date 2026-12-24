@@ -180,6 +180,8 @@ export default function GadgetUseView({
               key={snapshot ? `${selectedGadgetId}@${snapshot.refreshedAt.getTime()}` : selectedGadgetId}
               gadget={gadget}
               renderMode={snapshot ? 'snapshot' : undefined}
+              // A snapshot's code is as of its refresh, which its key says.
+              head={snapshot ? undefined : gadgets.find(listed => listed.id === selectedGadgetId)?.commitId}
               height="100%"
               isVisible={true}
               focus={gadgetFocus}
