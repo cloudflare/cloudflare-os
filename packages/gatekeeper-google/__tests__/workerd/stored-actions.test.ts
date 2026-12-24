@@ -570,9 +570,10 @@ describe("Google Drive, Slides and Sheets", () => {
   });
 
   it("checks an observer against the files and folders recorded before reads reported them", async () => {
-    const seen = await drive({"observedDriveFile:doc-1": "observed", "observedDriveFile:folder:other": "observed"});
+    const recorded = {"observedDriveFile:doc-1": "observed", "observedDriveFile:folder:other": "observed"};
+    const seen = await drive(recorded);
     expect(await seen.observe("viewer")).toBeUndefined();
-    expect(await seen.rows()).toHaveProperty(["observer:viewer"]);
+    expect(await seen.rows()).toEqual(recorded);
     for (const key of ["gone", "folder:gone"]) {
       const unseen = await drive({[`observedDriveFile:${key}`]: "observed"});
       expect(await unseen.observe("viewer"), key).toMatch(/cannot access Drive data this workspace has read/);

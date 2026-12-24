@@ -12,8 +12,7 @@
 
 import type { GatekeeperUserVerifier } from "@gadgets/workshop-shared/gatekeeper";
 import { observerAccessVerifier } from "@gadgets/gatekeeper-kit/observers";
-import type { ObserverBatchResult } from "./observers";
-import type { DriveObservation } from "./drive-observers";
+import type { DriveObservation, DriveObserverVerdicts } from "./drive-observers";
 
 /**
  * Non-standard methods implemented by `GoogleVerifier`. Each access check is answered with the
@@ -43,7 +42,7 @@ export interface GoogleVerifierApi extends GatekeeperUserVerifier {
    * list each folder, asking Drive every time, for the units addObserver still guards from before
    * reads reported them.
    */
-  verifyDriveObservations(observations: DriveObservation[]): Promise<ObserverBatchResult>;
+  verifyDriveObservations(observations: DriveObservation[]): Promise<DriveObserverVerdicts>;
   /**
    * The connected account this verifier stands for, so applyCreation() can create a file in it and
    * bind the result. Unlike the checks above, it asserts nothing about an observer.

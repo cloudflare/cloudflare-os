@@ -101,7 +101,9 @@ import {
   downloadableFile, exactRange, exportMimeType, fileReadRange, FILE_CHANGED, fromByte, handOver,
   idleTimed, type OpenedFileRead,
 } from "./drive-file-read";
-import { driveObserverTracker, scopeRoot, type DriveObservation } from "./drive-observers";
+import {
+  requireDriveObserver, scopeRoot, type DriveObservation, type DriveObserverVerdicts,
+} from "./drive-observers";
 import {
   DOCS_SUBRESOURCE_NAMESPACE, DRIVE_SUBRESOURCE_NAMESPACE, parseFileSubresource,
   requireFileSubresources, SHEETS_SUBRESOURCE_NAMESPACE, SLIDES_SUBRESOURCE_NAMESPACE,
@@ -209,9 +211,7 @@ import {
   beginStoredOAuthFlow, claimStoredOAuthFlow, mergeGrantedResources, prepareOAuthFlow,
   shouldDeleteCredentialsOnAlarm, type OAuthFlowMode,
 } from "./oauth-flow";
-import {
-  DEFAULT_CONCURRENCY, type ObserverBatchResult, ObserverTracker,
-} from "./observers";
+import { DEFAULT_CONCURRENCY, forgetObserver, recordedUnits } from "./observers";
 import type {Pager} from "./cursor";
 import {
   getBasePath,
@@ -1908,9 +1908,7 @@ export class GoogleVerifier extends WorkerEntrypoint<Env, GoogleVerifierProps>
       (!options.members || await hasChatAccess(api, spaceName, true));
   }
 
-  async verifyDriveObservations(
-    observations: DriveObservation[],
-  ): Promise<ObserverBatchResult> {
+  async verifyDriveObservations(observations: DriveObservation[]): Promise<DriveObserverVerdicts> {
     let granted = await this.#account.getGrantedResourceUrlPatterns();
     let baselineAllowed = hasDriveResourceGrant(granted);
     if (!baselineAllowed) return { baselineAllowed, allowed: observations.map(() => false) };
@@ -2443,26 +2441,10 @@ export class GoogleCalendarGatekeeperImpl
   // addObserver() covers what no read reports: describe() put the calendar's name and ID in the
   // connection's record, so every observer of a binding made since reads reported subresources
   // must be able to read the calendar, asked live. An older binding's observers still need the
-  // writer or owner role, for the event reads it made before reads reported them.
+  // writer or owner role, for the event reads it made before reads reported them, and the
+  // free/busy of each other calendar its availability checks recorded then.
 
-  // Guards only legacy history: the foreign calendars availability checks recorded before they
-  // reported them as subresources, which addObserver() keeps checking. No read records more or
-  // forward-checks observers, so none are recorded. The prefix and encoding must match what earlier
-  // versions recorded.
-  get #observers(): ObserverTracker<string, Fetcher<GoogleVerifierApi>> {
-    return new ObserverTracker(this.ctx.storage.kv, {
-      setPrefix: "observedAvailabilityCalendar:",
-      encode: calendarId => encodeURIComponent(calendarId),
-      decode: encoded => decodeURIComponent(encoded),
-      hasAccess: (verifier, calendarId) => verifier.hasCalendarFreeBusyAccess(calendarId),
-      deniedMessage: calendarId =>
-        `This collaborator cannot see free/busy availability for ${calendarId}, whose ` +
-        "availability this workspace has read, so they cannot be allowed to observe it.",
-      recordObservers: false,
-    });
-  }
-
-  async addObserver(id: string, user: Fetcher<GatekeeperUserVerifier>): Promise<void> {
+  async addObserver(_id: string, user: Fetcher<GatekeeperUserVerifier>): Promise<void> {
     let verifier = user as unknown as Fetcher<GoogleVerifierApi>;
     let {calendarId, reportsSubresources} = this.ctx.props;
     if (calendarId.endsWith(CONTACTS_CALENDAR_SUFFIX)) {
@@ -2481,11 +2463,20 @@ export class GoogleCalendarGatekeeperImpl
         "This collaborator does not have writer access to the bound Google Calendar, so they " +
         "cannot be allowed to observe its event details.");
     }
-    await this.#observers.addObserver(id, verifier);
+    let calendars = recordedUnits(
+      this.ctx.storage.kv, "observedAvailabilityCalendar:", decodeURIComponent);
+    let visible = await mapLimit(calendars, DEFAULT_CONCURRENCY,
+      recorded => verifier.hasCalendarFreeBusyAccess(recorded));
+    let denied = visible.indexOf(false);
+    if (denied >= 0) {
+      throw new Error(
+        `This collaborator cannot see free/busy availability for ${calendars[denied]}, whose ` +
+        "availability this workspace has read, so they cannot be allowed to observe it.");
+    }
   }
 
   async removeObserver(id: string): Promise<void> {
-    this.#observers.removeObserver(id);
+    forgetObserver(this.ctx.storage.kv, id);
   }
 
   /**
@@ -3433,29 +3424,21 @@ export class GoogleDriveGatekeeperImpl
   // cannot see, comment on or share, the top level of its own My Drive named as a sharing
   // target, or a move it may not make) reports `[]`; a folder binding's search reports its
   // folders even when empty. Account-binding invisible-file 403/404 probes return one generic
-  // error without Google's per-file reason. The tracker no longer records what reads reveal. It
-  // keeps what addObserver() still enforces: a Drive grant, the bound folder or file (seeded
-  // below), the units reads recorded before they reported subresources, and the admission fence
-  // earlier releases latched after owner-relative reads.
-
-  #observerTracker(): ObserverTracker<DriveObservation, Fetcher<GoogleVerifierApi>> {
-    return driveObserverTracker<Fetcher<GoogleVerifierApi>>(
-      this.ctx.storage.kv, this.#scope,
-      (verifier, observations) => verifier.verifyDriveObservations([...observations]));
-  }
+  // error without Google's per-file reason. addObserver() enforces what no read reports: a Drive
+  // grant, the bound folder or file, the units reads recorded before they reported subresources,
+  // and the admission fence earlier releases latched after owner-relative reads.
 
   get #scope(): DriveBindingScope {
     return requireDriveBindingScope(this.#bound.scope);
   }
 
-  async addObserver(id: string, user: Fetcher<GatekeeperUserVerifier>): Promise<void> {
-    await this.#observerTracker().addObserver(id, user as unknown as Fetcher<GoogleVerifierApi>);
+  async addObserver(_id: string, user: Fetcher<GatekeeperUserVerifier>): Promise<void> {
+    await requireDriveObserver(
+      this.ctx.storage.kv, this.#scope, user as unknown as Fetcher<GoogleVerifierApi>);
   }
 
   async removeObserver(id: string): Promise<void> {
-    // A folder not created yet tracks no observer.
-    if (isSimulated(this.ctx.props)) return;
-    this.#observerTracker().removeObserver(id);
+    forgetObserver(this.ctx.storage.kv, id);
   }
 
   /**
@@ -3475,7 +3458,7 @@ export class GoogleDriveGatekeeperImpl
 
   async describeAccess(subresources: string[]): Promise<AccessDescription> {
     if (isSimulated(this.ctx.props)) return {};
-    // Legacy tracked reads and the withholding fence remain checks for addObserver(), not preflight.
+    // Legacy recorded reads and the withholding fence remain checks for addObserver(), not preflight.
     return describeDriveAccess(this.#getToken, scopeRoot(this.#scope), subresources);
   }
 }
@@ -5060,39 +5043,29 @@ export class BigQueryGatekeeperImpl
   }
 
   // -------------------------------------------------------------------------
-  // Observer tracking — strategy C, by dataset. Even a project- or table-scoped binding is checked
+  // Observers — strategy C, by dataset. Even a project- or table-scoped binding is checked
   // at dataset granularity: users may have IAM access to different datasets. Reads report each
   // dataset they reveal as a subresource, which the Workshop checks through verifyObserverAccess().
-  //
-  // This tracker now guards only legacy history: the datasets reads recorded before they reported
-  // subresources, or that a read still running that code records. Reads no longer feed it, so
-  // addObserver() verifies each observer against that history alone, through hasDatasetAccess,
-  // which reuses no answers.
+  // addObserver() checks only the datasets reads recorded before they reported them, through
+  // hasDatasetAccess, which reuses no answers.
 
-  get #observers(): ObserverTracker<BigQueryDatasetRef, Fetcher<GoogleVerifierApi>> {
-    return new ObserverTracker(this.ctx.storage.kv, {
-      setPrefix: "observedDataset:",
-      // "/" cannot appear in either id, so it is an unambiguous separator.
-      encode: ({ projectId, datasetId }) => `${projectId}/${datasetId}`,
-      decode: encoded => {
-        let slash = encoded.indexOf("/");
-        return { projectId: encoded.slice(0, slash), datasetId: encoded.slice(slash + 1) };
-      },
-      hasAccess: (verifier, { projectId, datasetId }) =>
-        verifier.hasDatasetAccess(projectId, datasetId),
-      deniedMessage: ({ projectId, datasetId }) =>
+  async addObserver(_id: string, user: Fetcher<GatekeeperUserVerifier>): Promise<void> {
+    let verifier = user as unknown as Fetcher<GoogleVerifierApi>;
+    // Recorded as `<projectId>/<datasetId>`; "/" cannot appear in either ID.
+    let datasets = recordedUnits(this.ctx.storage.kv, "observedDataset:", key => key.split("/"));
+    let readable = await mapLimit(datasets, DEFAULT_CONCURRENCY,
+      ([projectId, datasetId]) => verifier.hasDatasetAccess(projectId, datasetId));
+    let denied = readable.indexOf(false);
+    if (denied >= 0) {
+      throw new Error(
         "This collaborator does not have access to the BigQuery dataset " +
-        `\`${projectId}.${datasetId}\`, whose data this workspace has read, so they cannot be ` +
-        "allowed to observe it.",
-    });
-  }
-
-  async addObserver(id: string, user: Fetcher<GatekeeperUserVerifier>): Promise<void> {
-    await this.#observers.addObserver(id, user as unknown as Fetcher<GoogleVerifierApi>);
+        `\`${datasets[denied].join(".")}\`, whose data this workspace has read, so they cannot be ` +
+        "allowed to observe it.");
+    }
   }
 
   async removeObserver(id: string): Promise<void> {
-    this.#observers.removeObserver(id);
+    forgetObserver(this.ctx.storage.kv, id);
   }
 
   /**
