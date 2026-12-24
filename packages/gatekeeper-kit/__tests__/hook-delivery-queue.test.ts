@@ -21,12 +21,12 @@ describe("HookDeliveryQueue", () => {
 
   it("delivers each queued message once, and collapses a duplicate push", async () => {
     const queue = new HookDeliveryQueue<string>(fakeKv(), () => {});
-    queue.enqueue("hook", "m1", "first", Date.now());
-    queue.enqueue("hook", "m1", "duplicate", Date.now());
+    expect(queue.enqueue("hook", "m1", "first", Date.now())).toBe(true);
+    expect(queue.enqueue("hook", "m1", "duplicate", Date.now())).toBe(false);
     const deliver = vi.fn(async () => {});
 
     await queue.run(Date.now(), deliver);
-    queue.enqueue("hook", "m1", "redelivered", Date.now());
+    expect(queue.enqueue("hook", "m1", "redelivered", Date.now())).toBe(false);
     await queue.run(Date.now(), deliver);
 
     expect(deliver.mock.calls).toEqual([["hook", "first"]]);
@@ -35,7 +35,8 @@ describe("HookDeliveryQueue", () => {
   it("retries a failed delivery with backoff, then drops it after the last attempt", async () => {
     const onDrop = vi.fn();
     const queue = new HookDeliveryQueue<string>(fakeKv(), onDrop);
-    queue.enqueue("hook", "m1", "message", Date.now());
+    // A message id may contain the `:` that ends the hook key.
+    queue.enqueue("hook", "m:1", "message", Date.now());
     const deliver = vi.fn(async () => { throw new Error("the gadget failed"); });
 
     await queue.run(Date.now(), deliver);
@@ -49,7 +50,7 @@ describe("HookDeliveryQueue", () => {
       await queue.run(Date.now(), deliver);
     }
     expect(deliver).toHaveBeenCalledTimes(MAX_DELIVERY_ATTEMPTS);
-    expect(onDrop).toHaveBeenCalledOnce();
+    expect(onDrop).toHaveBeenCalledExactlyOnceWith("hook", "m:1");
     // Finished, so only its expiry remains due.
     expect(queue.nextDue()).toBe(Date.now() + DELIVERED_RETENTION_MS);
   });

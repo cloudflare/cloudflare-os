@@ -72,7 +72,10 @@ class CardReader {
 
   #widget(widget: Json, nested: boolean): void {
     const paragraph = record(widget.textParagraph);
-    if (paragraph) this.text(paragraph.text);
+    // Markdown is kept as written, since its leading indentation can make a code block.
+    if (paragraph?.textSyntax === "MARKDOWN" && typeof paragraph.text === "string") {
+      if (paragraph.text.trim()) this.lines.push(paragraph.text);
+    } else if (paragraph) this.text(paragraph.text);
 
     const decorated = record(widget.decoratedText) ?? record(widget.keyValue);
     if (decorated) {
@@ -89,7 +92,10 @@ class CardReader {
     if (image) this.onClick(image.onClick, image.altText);
 
     for (const chip of list(record(widget.chipList)?.chips)) {
-      if (chip.disabled !== true) this.onClick(chip.onClick, chip.label);
+      // A chip that does nothing on a click is text the card shows, as a notice is; one that
+      // opens a link does so only while enabled.
+      if (chip.onClick === undefined) this.text(chip.label);
+      else if (chip.disabled !== true) this.onClick(chip.onClick, chip.label);
     }
 
     const grid = record(widget.grid);
