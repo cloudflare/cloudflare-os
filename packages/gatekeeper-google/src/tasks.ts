@@ -40,7 +40,7 @@ import type {
   GoogleTaskListInfo, GoogleTaskPatch, GoogleTaskPosition, GoogleTaskStatus,
 } from "./task-list-types";
 import type { GoogleTasksSession } from "./tasks-types";
-import { stripTypeModulePrefix, TASKS_TYPES_MODULE_PREFIX } from "./type-bundle";
+import { stripTypeModulePrefix } from "./type-bundle";
 import TASK_LIST_TYPES_CODE from "./task-list-types.txt";
 import TASKS_TYPES_CODE from "./tasks-types.txt";
 
@@ -58,7 +58,7 @@ export function getGoogleTaskListTypesCode(): string {
 /** Combined self-contained agent declaration for an account-wide binding (`GoogleTasksSession`). */
 export function getGoogleTasksTypesCode(): string {
   return tasksAgentTypesCode ??=
-    `${TASK_LIST_TYPES_CODE}\n${stripTypeModulePrefix(TASKS_TYPES_CODE, TASKS_TYPES_MODULE_PREFIX)}`;
+    `${TASK_LIST_TYPES_CODE}\n${stripTypeModulePrefix(TASKS_TYPES_CODE)}`;
 }
 
 // -- Subresources (Strategy A: private to the connected Google account) -----

@@ -57,9 +57,7 @@ import type {
 import type {
   GooglePresentationSession, PresentationPendingChange, PresentationPendingChanges, SlideChange,
 } from "./slides-types";
-import {
-  SLIDES_RENDERING_TYPES_MODULE_PREFIX, SLIDES_TYPES_MODULE_PREFIX, stripTypeModulePrefix,
-} from "./type-bundle";
+import { stripTypeModulePrefix } from "./type-bundle";
 import SLIDES_READ_TYPES_CODE from "./slides-read-types.txt";
 import SLIDES_RENDERING_TYPES_CODE from "./slides-rendering-types.txt";
 import SLIDES_TYPES_CODE from "./slides-types.txt";
@@ -85,7 +83,7 @@ let slidesTypesCode: string | undefined;
 export function getGoogleSlidesTypesCode(): string {
   return slidesTypesCode ??= [
     SLIDES_READ_TYPES_CODE,
-    stripTypeModulePrefix(SLIDES_TYPES_CODE, SLIDES_TYPES_MODULE_PREFIX),
+    stripTypeModulePrefix(SLIDES_TYPES_CODE),
   ].join("\n");
 }
 
@@ -691,7 +689,7 @@ export class GooglePresentationSessionImpl extends RpcTarget
 
   async getRenderingTypes(): Promise<string> {
     // The same text for every presentation, saying nothing of this one, so no read of it is reported.
-    return stripTypeModulePrefix(SLIDES_RENDERING_TYPES_CODE, SLIDES_RENDERING_TYPES_MODULE_PREFIX);
+    return stripTypeModulePrefix(SLIDES_RENDERING_TYPES_CODE);
   }
 
   async readSlideDrawings(ids: string[]): Promise<SlideDrawings> {

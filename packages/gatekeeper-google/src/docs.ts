@@ -70,7 +70,7 @@ import { downloadFont, isFontRequest } from "./slides-media";
 import { ReadGate } from "./read-gate";
 import { nativeFileUrl } from "./resources";
 import { officeFileError, officeLabel } from "./office-conversion";
-import { DOCS_TYPES_MODULE_PREFIX, stripTypeModulePrefix } from "./type-bundle";
+import { stripTypeModulePrefix } from "./type-bundle";
 import { PENDING_NEXT_ACTION_ID_KEY, PendingActionStore } from "./pending-actions";
 import {
   ADD_DOCUMENT_TAB_ACTION, adoptedGoogleDocTabId, assertGoogleDocActionMarkdownSize,
@@ -100,7 +100,7 @@ let googleDocTypesCode: string | undefined;
 export function getGoogleDocTypesCode(): string {
   return googleDocTypesCode ??= [
     DOCS_READ_TYPES_CODE, COMMENT_TYPES_CODE,
-    stripTypeModulePrefix(DOCS_TYPES_CODE, DOCS_TYPES_MODULE_PREFIX),
+    stripTypeModulePrefix(DOCS_TYPES_CODE),
   ].join("\n");
 }
 

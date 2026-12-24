@@ -55,9 +55,7 @@ import type { GoogleSpreadsheetRenderingReads, SpreadsheetDrawing } from "./shee
 import type {
   GoogleSpreadsheetSession, SheetChange, SpreadsheetPendingChanges,
 } from "./sheets-types";
-import {
-  SHEETS_RENDERING_TYPES_MODULE_PREFIX, SHEETS_TYPES_MODULE_PREFIX, stripTypeModulePrefix,
-} from "./type-bundle";
+import { stripTypeModulePrefix } from "./type-bundle";
 import SHEETS_READ_TYPES_CODE from "./sheets-read-types.txt";
 import SHEETS_RENDERING_TYPES_CODE from "./sheets-rendering-types.txt";
 import SHEETS_TYPES_CODE from "./sheets-types.txt";
@@ -87,7 +85,7 @@ let sheetsTypesCode: string | undefined;
 export function getGoogleSheetsTypesCode(): string {
   return sheetsTypesCode ??= [
     SHEETS_READ_TYPES_CODE,
-    stripTypeModulePrefix(SHEETS_TYPES_CODE, SHEETS_TYPES_MODULE_PREFIX),
+    stripTypeModulePrefix(SHEETS_TYPES_CODE),
   ].join("\n");
 }
 
@@ -702,7 +700,7 @@ export class GoogleSpreadsheetSessionImpl extends RpcTarget
 
   async getRenderingTypes(): Promise<string> {
     // The same text for every spreadsheet, saying nothing of this one, so no read of it is reported.
-    return stripTypeModulePrefix(SHEETS_RENDERING_TYPES_CODE, SHEETS_RENDERING_TYPES_MODULE_PREFIX);
+    return stripTypeModulePrefix(SHEETS_RENDERING_TYPES_CODE);
   }
 
   async readDrawing(range: string, unfrozen?: ("rows" | "columns")[]): Promise<SpreadsheetDrawing> {

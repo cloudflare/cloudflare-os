@@ -220,11 +220,7 @@ import {
   getGoogleOAuthCallbackUri,
   type GoogleOAuthEnv,
 } from "./oauth";
-import {
-  DOCS_TYPES_MODULE_PREFIX, DRIVE_READ_TYPES_MODULE_PREFIX, DRIVE_TYPES_MODULE_PREFIX,
-  GMAIL_TYPES_MODULE_PREFIX, SHEETS_TYPES_MODULE_PREFIX, SLIDES_TYPES_MODULE_PREFIX,
-  stripTypeModulePrefix, TASK_LIST_TYPES_MODULE_PREFIX,
-} from "./type-bundle";
+import { stripTypeModulePrefix } from "./type-bundle";
 
 
 export { GoogleDocGatekeeperImpl } from "./docs";
@@ -235,13 +231,12 @@ let driveAgentTypesCode: string | undefined;
 
 /** The Drive read declarations, which every Drive binding's bundle holds. */
 function getDriveReadAgentTypesCode(): string {
-  return driveReadAgentTypesCode ??= stripTypeModulePrefix(
-    DRIVE_READ_TYPES_CODE, DRIVE_READ_TYPES_MODULE_PREFIX);
+  return driveReadAgentTypesCode ??= stripTypeModulePrefix(DRIVE_READ_TYPES_CODE);
 }
 
 /** The Drive write declarations, which only a read and write binding's bundle adds. */
 function getDriveAgentTypesCode(): string {
-  return driveAgentTypesCode ??= stripTypeModulePrefix(DRIVE_TYPES_CODE, DRIVE_TYPES_MODULE_PREFIX);
+  return driveAgentTypesCode ??= stripTypeModulePrefix(DRIVE_TYPES_CODE);
 }
 
 /**
@@ -253,9 +248,9 @@ function getGoogleDriveTypesCode(write: boolean): string {
     DOCS_READ_TYPES_CODE, SHEETS_READ_TYPES_CODE, SLIDES_READ_TYPES_CODE, COMMENT_TYPES_CODE,
     getDriveReadAgentTypesCode(),
     ...(write ? [
-      stripTypeModulePrefix(DOCS_TYPES_CODE, DOCS_TYPES_MODULE_PREFIX),
-      stripTypeModulePrefix(SHEETS_TYPES_CODE, SHEETS_TYPES_MODULE_PREFIX),
-      stripTypeModulePrefix(SLIDES_TYPES_CODE, SLIDES_TYPES_MODULE_PREFIX),
+      stripTypeModulePrefix(DOCS_TYPES_CODE),
+      stripTypeModulePrefix(SHEETS_TYPES_CODE),
+      stripTypeModulePrefix(SLIDES_TYPES_CODE),
       getDriveAgentTypesCode(),
     ] : []),
   ].join("\n");
@@ -492,10 +487,10 @@ export class GatekeeperVendor extends WorkerEntrypoint<Env> implements Gatekeepe
 
   async getTypeScriptTypes(): Promise<string> {
     return [
-      stripTypeModulePrefix(TYPES_CODE, GMAIL_TYPES_MODULE_PREFIX), getGoogleDocTypesCode(),
+      stripTypeModulePrefix(TYPES_CODE), getGoogleDocTypesCode(),
       getGoogleSheetsTypesCode(), getGoogleSlidesTypesCode(), CALENDAR_TYPES_CODE,
       BIGQUERY_TYPES_CODE, getDriveReadAgentTypesCode(), getDriveAgentTypesCode(), CHAT_TYPES_CODE,
-      stripTypeModulePrefix(getGoogleTasksTypesCode(), TASK_LIST_TYPES_MODULE_PREFIX),
+      stripTypeModulePrefix(getGoogleTasksTypesCode()),
     ].join("\n");
   }
 }
