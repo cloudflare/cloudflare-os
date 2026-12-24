@@ -79,11 +79,9 @@ function gmailHarness(backend: GoogleBackend) {
   };
   const props = account(OWNER_TOKEN).then((userObjectId): GmailGatekeeperImplProps => ({userObjectId}));
   return {
-    /** Start a session on the owner's mailbox, returning a way to run operations through it. */
     session: async () => {
       await hook.startSession(facetName, id, await props, queueId);
-      return async (operation: string, args: unknown[] = []) =>
-        hook.runSessionOperation(facetName, id, await props, queueId, operation, args);
+      return hook.openGmailSession(facetName, id, await props, queueId);
     },
     observations: async (): Promise<Observation[]> => {
       const {observations} = await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
@@ -106,9 +104,10 @@ afterEach(() => {
 describe("Gmail observations", () => {
   it("report the mailbox owner's account, from the session and the capabilities it hands out", async () => {
     const gmail = gmailHarness(googleBackend());
-    const run = await gmail.session();
-    expect(await run("session.getMailboxAddress")).toEqual({address: "owner-subject@example.com"});
-    expect(await run("message.getMetadata", ["abc123"])).toMatchObject({subject: "Quarterly numbers"});
+    using session = await gmail.session();
+    expect(await session.getMailboxAddress()).toEqual({address: "owner-subject@example.com"});
+    using message = await session.getMessage("abc123");
+    expect(await message.getMetadata()).toMatchObject({subject: "Quarterly numbers"});
 
     const observations = await gmail.observations();
     expect(observations.map(observation => observation.title))

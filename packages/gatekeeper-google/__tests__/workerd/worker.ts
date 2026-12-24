@@ -1,5 +1,5 @@
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint, restore } from "cloudflare:workers";
-import { GmailForwardSnapshotStore } from "../../src/gmail-state";
+import { GmailForwardSnapshotStore, type GmailForwardSnapshotReference } from "../../src/gmail-state";
 import { GmailGatekeeperImpl, type GmailGatekeeperImplProps } from "../../src/gmail";
 import { GoogleChatGatekeeperImpl, type GoogleChatGatekeeperImplProps } from "../../src/chat";
 import { GoogleTasksGatekeeperImpl, type GoogleTasksGatekeeperImplProps } from "../../src/tasks";
@@ -21,17 +21,16 @@ import type { GoogleSlidesGatekeeperImplProps } from "../../src/slides";
 import type { GooglePresentationSession } from "../../src/slides-types";
 import type {
   ActionDescription, ActionKind, ApplyActionsResult, ApprovalQueue, BranchView, GitCache,
-  HookController, ResourceDescription,
+  HookController, ObservationDescription, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import {TestGitCache} from "../test-git-cache";
 import type {
-  GmailAttachmentEntry, GmailAttachmentInput, GmailComposeOptions, GmailDraftAttachment, GmailDraftAttachmentEntry,
-  GmailDraftInput, GmailDraftPatch, GmailMessage, GmailMessageEntry,
-  GmailMessageInfo, GmailPdfText, GmailReplyOptions, GmailScopedSession, GmailSession, GmailThread,
+  GmailAttachmentEntry, GmailDraft, GmailMessage, GmailMessageEntry, GmailMessageInfo, GmailPdfText,
+  GmailScopedSession, GmailSession, GmailThread,
 } from "../../src/types";
 import type { GoogleCalendarSession } from "../../src/calendar-types";
 import type {
-  ChatListMessagesOptions, ChatMessageInfo, ChatNewMessageEntry, ChatSession, ChatSpace, ChatSubscribeOptions,
+  ChatMessageInfo, ChatNewMessageEntry, ChatSession, ChatSpace, ChatSubscribeOptions,
   ChatThread,
 } from "../../src/chat-types";
 import type { ChatMessageRaw } from "../../src/chat-api";
@@ -102,38 +101,13 @@ type StorageOperation =
 type TestGmail = GmailGatekeeperImpl & {
   applyTestStorage(operations: StorageOperation[]): void;
   readTestStorage(): Array<[string, unknown]>;
-  captureTestSnapshot(bytes: Uint8Array): Promise<unknown>;
-  runTestOperation(queue: unknown, operation: string, args: unknown[]): Promise<unknown>;
+  captureTestSnapshot(bytes: Uint8Array): Promise<GmailForwardSnapshotReference>;
+  testCancelPdf(queue: unknown, messageId: string): Promise<string>;
+  testReadPdfAcrossRemoval(queue: unknown, draftId: string, asked: boolean): Promise<{text?: string; error?: string}>;
   testGmailDeliver(params: GmailHookParams, callback: unknown, queue: unknown, messageId: string): Promise<void>;
   testGmailScreen(messageId: string): Promise<boolean>;
   testGmailRestoreThrough(hooks: string, facet: GmailFacet): void;
 };
-
-async function withMessage<T>(
-    session: GmailSession, id: string, callback: (message: GmailMessage) => Promise<T>,
-): Promise<T> {
-  if (/^[a-f0-9]{1,256}$/i.test(id) || /^<[^<>\s@]+@[^<>\s@]+>$/.test(id)) {
-    const message = await session.getMessage(id);
-    try {
-      return await callback(message);
-    } finally {
-      disposeRpc(message);
-    }
-  }
-  const cursor = await session.listMessages();
-  try {
-    const entries = await cursor.next();
-    const entry = entries?.find(candidate => candidate.info.id === id);
-    try {
-      if (!entry) throw new Error(`Test message was not found: ${id}`);
-      return await callback(entry.message);
-    } finally {
-      for (const candidate of entries ?? []) disposeRpc(candidate.message);
-    }
-  } finally {
-    disposeRpc(cursor);
-  }
-}
 
 function disposeRpc(value: unknown): void {
   if ((typeof value !== "object" && typeof value !== "function") || value === null) return;
@@ -155,8 +129,8 @@ async function readPdfOf(entries: GmailAttachmentEntry[], index: number): Promis
 }
 
 class TestApprovalQueue extends RpcTarget {
-  #submissions: Array<{actionId: number; description: unknown}> = [];
-  #observations: unknown[] = [];
+  #submissions: Array<{actionId: number; description: ActionDescription}> = [];
+  #observations: ObservationDescription[] = [];
   #rejection?: string;
   #pausedTitle?: string;
   #pausedSkipCount = 0;
@@ -184,20 +158,16 @@ class TestApprovalQueue extends RpcTarget {
     this.#failTitle = title;
   }
 
-  async authorizeObservation(description: unknown): Promise<void> {
+  async authorizeObservation(description: ObservationDescription): Promise<void> {
     this.#observations.push(description);
-    if (typeof description === "object" && description !== null && "excludeObservers" in description &&
-        Array.isArray(description.excludeObservers) &&
-        description.excludeObservers.some(id => this.#activeObservers.has(id))) {
+    if (description.excludeObservers?.some(id => this.#activeObservers.has(id))) {
       throw new Error("An active observer cannot see this observation.");
     }
-    if (this.#failTitle !== undefined && typeof description === "object" && description !== null &&
-        "title" in description && description.title === this.#failTitle) {
+    if (description.title === this.#failTitle) {
       this.#failTitle = undefined;
       throw new Error("This observation was denied by the test.");
     }
-    if (this.#pausedTitle && typeof description === "object" && description !== null &&
-        "title" in description && description.title === this.#pausedTitle) {
+    if (description.title === this.#pausedTitle) {
       if (this.#pausedSkipCount > 0) {
         this.#pausedSkipCount--;
       } else {
@@ -212,7 +182,7 @@ class TestApprovalQueue extends RpcTarget {
     }
   }
 
-  async submitAction(actionId: number, description: unknown): Promise<void> {
+  async submitAction(actionId: number, description: ActionDescription): Promise<void> {
     this.#submissions.push({actionId, description});
     if (this.#pausedSubmission) {
       this.#markSubmissionPaused?.();
@@ -478,6 +448,11 @@ export class TestGmailHookDelivery extends WorkerEntrypoint<Cloudflare.Env, Test
 export class TestHooks extends DurableObject<Cloudflare.Env> {
   #queues = new Map<string, TestApprovalQueue>();
 
+  #queue(queueId: string): TestApprovalQueue {
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    return queue;
+  }
 
   #gatekeeper(
       facetName: string, id: string, props: GmailGatekeeperImplProps,
@@ -489,12 +464,6 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     return this.ctx.facets.get<GmailGatekeeperImpl>(facetName, () => ({
       id, class: exports.GmailGatekeeperImpl({props}),
     }));
-  }
-
-  async initialize(
-      facetName: string, id: string, props: GmailGatekeeperImplProps,
-  ): Promise<void> {
-    this.#gatekeeper(facetName, id, props);
   }
 
   async startSession(
@@ -532,7 +501,7 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
 
   async describe(
       facetName: string, id: string, props: GmailGatekeeperImplProps,
-  ) {
+  ): Promise<ResourceDescription> {
     return this.#gatekeeper(facetName, id, props).describe();
   }
 
@@ -550,19 +519,29 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     await this.#gatekeeper(facetName, id, props).rejectAction(actionId);
   }
 
-  async runSessionOperation(
-      facetName: string, id: string, props: GmailGatekeeperImplProps,
-      queueId: string, operation: string, args: unknown[],
-  ): Promise<unknown> {
-    const queue = this.#queues.get(queueId);
-    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
-    const queueStub = new RpcStub(queue);
-    try {
-      return await (this.#gatekeeper(facetName, id, props) as unknown as TestGmail)
-        .runTestOperation(queueStub, operation, args);
-    } finally {
-      queueStub[Symbol.dispose]();
-    }
+  /**
+   * Reads the start of the text of a message's first attachment, then cancels it, in the facet:
+   * the cancel of a stream sent over RPC does not reach the text while a piece of it is awaited.
+   */
+  async gmailCancelPdf(
+      facetName: string, id: string, props: GmailGatekeeperImplProps, queueId: string, messageId: string,
+  ): Promise<string> {
+    using queueStub = new RpcStub(this.#queue(queueId));
+    return await (this.#gatekeeper(facetName, id, props) as unknown as TestGmail)
+      .testCancelPdf(queueStub, messageId);
+  }
+
+  /**
+   * Removes a draft's first attachment before its PDF text is asked for or, with `asked`, between
+   * asking for the text and reading it. Read in the facet, where a failed text says what with.
+   */
+  async gmailReadPdfAcrossRemoval(
+      facetName: string, id: string, props: GmailGatekeeperImplProps, queueId: string,
+      draftId: string, asked: boolean,
+  ): Promise<{text?: string; error?: string}> {
+    using queueStub = new RpcStub(this.#queue(queueId));
+    return await (this.#gatekeeper(facetName, id, props) as unknown as TestGmail)
+      .testReadPdfAcrossRemoval(queueStub, draftId, asked);
   }
 
   /** Read the actual group's preflight description over the facet RPC. */
@@ -585,22 +564,18 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   /** Opens a Gmail session the way the overseer does, for a test to drive over RPC. */
   async openGmailSession(
       facetName: string, id: string, props: GmailGatekeeperImplProps, queueId: string,
-  ): Promise<unknown> {
-    const queue = this.#queues.get(queueId);
-    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
-    using queueStub = new RpcStub(queue);
-    return await this.#gatekeeper(facetName, id, props).startSession(queueStub);
+  ): Promise<GmailSession> {
+    using queueStub = new RpcStub(this.#queue(queueId));
+    return await this.#gatekeeper(facetName, id, props).startSession(queueStub) as GmailSession;
   }
 
   /** Delivers one message through the facet's hook target, as a firing would, returning what arrived. */
   async gmailDeliverOnce(
       facetName: string, id: string, props: GmailGatekeeperImplProps, queueId: string, messageId: string,
   ): Promise<GmailMessageInfo[]> {
-    const queue = this.#queues.get(queueId);
-    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
     const state: GmailHookState = { received: [], failures: 0 };
     using callback = new RpcStub(new GmailRecordingHook(state));
-    using queueStub = new RpcStub(queue);
+    using queueStub = new RpcStub(this.#queue(queueId));
     await (this.#gatekeeper(facetName, id, props) as unknown as TestGmail)
       .testGmailDeliver({}, callback, queueStub, messageId);
     return state.received;
@@ -612,50 +587,32 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     return (this.#gatekeeper(facetName, id, props) as unknown as TestGmail).testGmailScreen(messageId);
   }
 
-  async readQueue(queueId: string): Promise<{
-    submissions: Array<{actionId: number; description: unknown}>;
-    observations: unknown[];
-    disposals: number;
-  }> {
-    const queue = this.#queues.get(queueId);
-    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
-    return queue.read();
+  async readQueue(queueId: string) {
+    return this.#queue(queueId).read();
   }
 
   pauseObservation(queueId: string, title: string, skipCount?: number): void {
-    const queue = this.#queues.get(queueId);
-    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
-    queue.pauseObservation(title, skipCount);
+    this.#queue(queueId).pauseObservation(title, skipCount);
   }
 
   waitForPausedObservation(queueId: string): Promise<void> {
-    const queue = this.#queues.get(queueId);
-    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
-    return queue.waitForPausedObservation();
+    return this.#queue(queueId).waitForPausedObservation();
   }
 
   releasePausedObservation(queueId: string): void {
-    const queue = this.#queues.get(queueId);
-    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
-    queue.releasePausedObservation();
+    this.#queue(queueId).releasePausedObservation();
   }
 
   pauseActionSubmission(queueId: string): void {
-    const queue = this.#queues.get(queueId);
-    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
-    queue.pauseActionSubmission();
+    this.#queue(queueId).pauseActionSubmission();
   }
 
   waitForPausedActionSubmission(queueId: string): Promise<void> {
-    const queue = this.#queues.get(queueId);
-    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
-    return queue.waitForPausedActionSubmission();
+    return this.#queue(queueId).waitForPausedActionSubmission();
   }
 
   releasePausedActionSubmission(queueId: string): void {
-    const queue = this.#queues.get(queueId);
-    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
-    queue.releasePausedActionSubmission();
+    this.#queue(queueId).releasePausedActionSubmission();
   }
 
   async applyStorage(
@@ -675,7 +632,7 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
 
   async captureForwardSnapshot(
       facetName: string, id: string, props: GmailGatekeeperImplProps, bytes: Uint8Array,
-  ): Promise<unknown> {
+  ): Promise<GmailForwardSnapshotReference> {
     return (this.#gatekeeper(facetName, id, props) as unknown as TestGmail)
       .captureTestSnapshot(bytes);
   }
@@ -700,27 +657,10 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     this.#chat(facetName, id, props);
   }
 
-  async runChatOperation(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps,
-      queueId: string, operation: string, args: unknown[],
-  ): Promise<unknown> {
-    const queue = this.#queues.get(queueId);
-    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
-    const queueStub = new RpcStub(queue);
-    try {
-      return await (this.#chat(facetName, id, props) as unknown as TestChat)
-        .runChatTestOperation(queueStub, operation, args);
-    } finally {
-      queueStub[Symbol.dispose]();
-    }
-  }
-
   async #openChat(
       facetName: string, id: string, props: GoogleChatGatekeeperImplProps, queueId: string,
   ): Promise<ChatSession | ChatSpace | ChatThread> {
-    const queue = this.#queues.get(queueId);
-    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
-    using queueStub = new RpcStub(queue);
+    using queueStub = new RpcStub(this.#queue(queueId));
     return await this.#chat(facetName, id, props).startSession(queueStub);
   }
 
@@ -815,9 +755,7 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   }
 
   failNextObservation(queueId: string, title: string): void {
-    const queue = this.#queues.get(queueId);
-    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
-    queue.failNextObservation(title);
+    this.#queue(queueId).failNextObservation(title);
   }
 
 
@@ -844,18 +782,14 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   async openTasksAccountSession(
     facetName: string, id: string, props: GoogleTasksGatekeeperImplProps, queueId: string,
   ): Promise<GoogleTasksSession> {
-    const queue = this.#queues.get(queueId);
-    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
-    using queueStub = new RpcStub(queue);
+    using queueStub = new RpcStub(this.#queue(queueId));
     return await this.#tasks(facetName, id, props).startSession(queueStub) as GoogleTasksSession;
   }
 
   async openTaskListSession(
     facetName: string, id: string, props: GoogleTasksGatekeeperImplProps, queueId: string,
   ): Promise<GoogleTaskList> {
-    const queue = this.#queues.get(queueId);
-    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
-    using queueStub = new RpcStub(queue);
+    using queueStub = new RpcStub(this.#queue(queueId));
     return await this.#tasks(facetName, id, props).startSession(queueStub) as GoogleTaskList;
   }
 
@@ -876,11 +810,9 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   async openMintedTaskListSession(
     facetName: string, queueId: string,
   ): Promise<GoogleTaskList> {
-    const queue = this.#queues.get(queueId);
-    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
     const minted = this.#mintedTasks.get(facetName);
     if (!minted) throw new Error(`Minted facet ${facetName} not initialized`);
-    using queueStub = new RpcStub(queue);
+    using queueStub = new RpcStub(this.#queue(queueId));
     const facet = this.ctx.facets.get<GoogleTasksGatekeeperImpl>(facetName, () => minted);
     return await facet.startSession(queueStub) as GoogleTaskList;
   }
@@ -982,9 +914,7 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   async openCalendarSession(
       facetName: string, id: string, props: GoogleCalendarGatekeeperImplProps, queueId: string,
   ): Promise<GoogleCalendarSession> {
-    const queue = this.#queues.get(queueId);
-    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
-    using queueStub = new RpcStub(queue);
+    using queueStub = new RpcStub(this.#queue(queueId));
     // Typed as the writable session, so a read-only connection's tests can call the write methods
     // its reader lacks.
     return await this.#calendar(facetName, id, props).startSession(queueStub) as GoogleCalendarSession;
@@ -1361,525 +1291,34 @@ testGmailPrototype.testGmailRestoreThrough = function(hooks, facet) {
     exports.TestGmailHookDelivery({ props: { hooks, facet, params } }), { [Symbol.dispose]() {} });
 };
 
-testGmailPrototype.runTestOperation = async function(
-    queue: unknown, operation: string, args: unknown[],
-): Promise<unknown> {
-  const session = await this.startSession(queue as never) as GmailSession;
-  const [id, value, extra, options] = args;
+testGmailPrototype.testCancelPdf = async function(queue, messageId) {
+  using session = await this.startSession(queue as never) as GmailSession & Disposable;
+  using message = await session.getMessage(messageId) as GmailMessage & Disposable;
+  const reader = (await readPdfOf(await message.attachments(), 0)).text.getReader();
+  const first = new TextDecoder().decode((await reader.read()).value);
+  await reader.cancel();
+  return first;
+};
+
+testGmailPrototype.testReadPdfAcrossRemoval = async function(queue, draftId, asked) {
+  using session = await this.startSession(queue as never) as GmailSession & Disposable;
+  using draft = await session.getDraft(draftId) as GmailDraft & Disposable;
+  const entries = await draft.attachments();
   try {
-    switch (operation) {
-  case "session.listLabels":
-    return await session.listLabels();
-  case "session.getMailboxAddress":
-    return await session.getMailboxAddress();
-  case "session.listSendAsAddresses":
-    return await session.listSendAsAddresses();
-  case "session.send":
-    return await session.send(id as string[], value as string, extra as string, options as GmailComposeOptions);
-  case "session.sendCaptureFailure":
-  case "session.createDraftCaptureFailure": {
-    const capture = GmailForwardSnapshotStore.prototype.capture;
-    let captures = 0;
-    GmailForwardSnapshotStore.prototype.capture = async function(bytes) {
-      if (++captures === 2) throw new Error("test: attachment capture failed");
-      return await capture.call(this, bytes);
-    };
-    try {
-      if (operation === "session.sendCaptureFailure") {
-        return await session.send(id as string[], value as string, extra as string,
-          options as GmailComposeOptions);
-      }
-      const draft = await session.createDraft(id as GmailDraftInput);
-      try {
-        return await draft.getMetadata();
-      } finally {
-        disposeRpc(draft);
-      }
-    } finally {
-      GmailForwardSnapshotStore.prototype.capture = capture;
-    }
-  }
-  case "session.listThreads": {
-    const cursor = await session.listThreads();
-    try {
-      const entries = await cursor.next();
-      const result = entries?.map(entry => entry.info) ?? null;
-      for (const entry of entries ?? []) disposeRpc(entry.thread);
-      return result;
-    } finally {
-      disposeRpc(cursor);
-    }
-  }
-  case "session.listMessages": {
-    const cursor = await session.listMessages();
-    try {
-      const entries = await cursor.next();
-      const result = entries?.map(entry => entry.info) ?? null;
-      for (const entry of entries ?? []) disposeRpc(entry.message);
-      return result;
-    } finally {
-      disposeRpc(cursor);
-    }
-  }
-  case "session.searchThreads": {
-    const cursor = await session.searchThreads(id as string);
-    try {
-      const entries = await cursor.next();
-      const result = entries?.map(entry => entry.info) ?? null;
-      for (const entry of entries ?? []) disposeRpc(entry.thread);
-      return result;
-    } finally {
-      disposeRpc(cursor);
-    }
-  }
-  case "session.searchMessages": {
-    const cursor = await session.searchMessages(id as string);
-    try {
-      const entries = await cursor.next();
-      const result = entries?.map(entry => entry.info) ?? null;
-      for (const entry of entries ?? []) disposeRpc(entry.message);
-      return result;
-    } finally {
-      disposeRpc(cursor);
-    }
-  }
-  case "session.listedThreadAfterArchivingMessage": {
-    // One thread capability from a list, read for the first time only after one of its messages
-    // was archived through it.
-    const cursor = await session.listThreads();
-    try {
-      const entries = await cursor.next();
-      try {
-        const entry = entries?.find(candidate => candidate.info.id === id);
-        if (!entry) throw new Error(`Test thread was not found: ${String(id)}`);
-        const messages = await entry.thread.messages();
-        try {
-          await messages[0].archive();
-        } finally {
-          for (const message of messages) disposeRpc(message);
-        }
-        return {listed: entry.info, afterwards: await entry.thread.getMetadata()};
-      } finally {
-        for (const candidate of entries ?? []) disposeRpc(candidate.thread);
-      }
-    } finally {
-      disposeRpc(cursor);
-    }
-  }
-  case "session.listDrafts": {
-    const cursor = await session.listDrafts();
-    try {
-      const entries = await cursor.next();
-      const result = entries?.map(entry => entry.info) ?? null;
-      for (const entry of entries ?? []) disposeRpc(entry.draft);
-      return result;
-    } finally {
-      disposeRpc(cursor);
-    }
-  }
-  case "session.listDraftPages": {
-    const cursor = await session.listDrafts();
-    const pages = [];
-    try {
-      for (let pageNumber = 0; pageNumber < 10; pageNumber++) {
-        const entries = await cursor.next();
-        if (!entries) return pages;
-        pages.push(entries.map(entry => entry.info));
-        for (const entry of entries) disposeRpc(entry.draft);
-      }
-      throw new Error("Test draft cursor did not terminate.");
-    } finally {
-      disposeRpc(cursor);
-    }
-  }
-  case "session.getMessage":
-    disposeRpc(await session.getMessage(id as string));
-    return undefined;
-  case "session.getThread":
-    disposeRpc(await session.getThread(id as string));
-    return undefined;
-  case "session.getDraft":
-    disposeRpc(await session.getDraft(id as string));
-    return undefined;
-  case "session.createDraft": {
-    const draft = await session.createDraft(id as GmailDraftInput);
-    try {
-      return await draft.getMetadata();
-    } finally {
-      disposeRpc(draft);
-    }
-  }
-  case "session.createLabel":
-    return await session.createLabel(id as string);
-  case "session.renameLabel":
-    return await session.renameLabel(id as never, value as string);
-  case "session.deleteLabel":
-    return await session.deleteLabel(id as never);
-  case "message.getMetadata":
-    return await withMessage(session, id as string, message => message.getMetadata());
-  case "message.getHeaders":
-    return await withMessage(session, id as string, message => message.getHeaders());
-  case "message.getMetadataTwice":
-    return await withMessage(session, id as string, async message => ({
-      first: await message.getMetadata(),
-      second: await message.getMetadata(),
-    }));
-  case "message.markReadAndRefresh":
-    return await withMessage(session, id as string, async message => {
-      const before = await message.getMetadata();
-      await message.markRead();
-      const pending = await message.getMetadata();
-      const cache = new RpcStub(new TestGitCache());
-      try {
-        await this.applyAction(value as number, cache);
-      } finally {
-        cache[Symbol.dispose]();
-      }
-      return {before, pending, after: await message.getMetadata()};
-    });
-  case "message.getContent":
-    return await withMessage(session, id as string, message => message.getContent());
-  case "message.attachments":
-    return await withMessage(session, id as string, async message => {
-      const entries = await message.attachments();
-      try {
-        return await Promise.all(entries.map(async entry => ({
-          info: entry.info,
-          content: entry.info.readable ? await entry.attachment.getContent() : undefined,
-        })));
-      } finally {
-        for (const entry of entries) disposeRpc(entry.attachment);
-      }
-    });
-  case "message.readPdf":
-    return await withMessage(session, id as string, async message =>
-      readPdfOf(await message.attachments(), value as number));
-  case "message.cancelPdf":
-    // Cancelled here, and not by the test: the cancel of a stream sent over RPC does not reach
-    // the text while a piece of it is being waited for.
-    return await withMessage(session, id as string, async message => {
-      const reader = (await readPdfOf(await message.attachments(), value as number)).text.getReader();
-      const first = new TextDecoder().decode((await reader.read()).value);
-      await reader.cancel();
-      return first;
-    });
-  case "message.readAcrossDecision":
-    // One message capability, read before and after the action that sends it is decided.
-    return await withMessage(session, id as string, async message => {
-      const before = await message.getMetadata();
-      if (extra === "reject") {
-        await this.rejectAction(value as number);
-      } else {
-        const cache = new RpcStub(new TestGitCache());
-        try {
-          await this.applyAction(value as number, cache);
-        } finally {
-          cache[Symbol.dispose]();
-        }
-      }
-      try {
-        return {before, after: await message.getMetadata()};
-      } catch (error) {
-        return {before, error: error instanceof Error ? error.message : String(error)};
-      }
-    });
-  case "message.thread":
-    return await withMessage(session, id as string, async message => {
-      const thread = await message.thread();
-      try {
-        return await thread.getMetadata();
-      } finally {
-        disposeRpc(thread);
-      }
-    });
-  case "message.threadMessages":
-    // The thread capability a message opens, which is not the one getThread() returns.
-    return await withMessage(session, id as string, async message => {
-      const thread = await message.thread();
-      try {
-        const messages = await thread.messages();
-        try {
-          return await Promise.all(messages.map(member => member.getMetadata()));
-        } finally {
-          for (const member of messages) disposeRpc(member);
-        }
-      } finally {
-        disposeRpc(thread);
-      }
-    });
-  case "message.threadArchive":
-    return await withMessage(session, id as string, async message => {
-      const thread = await message.thread();
-      try {
-        return await thread.archive(value as string | undefined);
-      } finally {
-        disposeRpc(thread);
-      }
-    });
-  case "message.reply":
-    return await withMessage(session, id as string, message =>
-      message.reply(value as string, extra as GmailReplyOptions));
-  case "message.replyAll":
-    return await withMessage(session, id as string, message =>
-      message.replyAll(value as string, extra as GmailReplyOptions));
-  case "message.forward":
-    return await withMessage(session, id as string, message => message.forward(
-      value as string[], extra as string, options as GmailComposeOptions));
-  case "message.archive":
-    return await withMessage(session, id as string, message => message.archive());
-  case "message.mutate":
-    return await withMessage(session, id as string, message => {
-      switch (value) {
-        case "archive": return message.archive();
-        case "trash": return message.trash();
-        case "markRead": return message.markRead();
-        case "markUnread": return message.markUnread();
-        case "star": return message.star();
-        case "unstar": return message.unstar();
-        default: throw new Error(`Unknown message mutation: ${String(value)}`);
-      }
-    });
-  case "message.createReplyDraft": {
-    return await withMessage(session, id as string, async message => {
-      const draft = await message.createReplyDraft(value as string, extra as GmailReplyOptions);
-      try {
-        return await draft.getMetadata();
-      } finally {
-        disposeRpc(draft);
-      }
-    });
-  }
-  case "message.createReplyAllDraft": {
-    return await withMessage(session, id as string, async message => {
-      const draft = await message.createReplyAllDraft(value as string, extra as GmailReplyOptions);
-      try {
-        return await draft.getMetadata();
-      } finally {
-        disposeRpc(draft);
-      }
-    });
-  }
-  case "message.createForwardDraft": {
-    return await withMessage(session, id as string, async message => {
-      const draft = await message.createForwardDraft(
-        value as string[], extra as string, options as GmailComposeOptions);
-      try {
-        return await draft.getMetadata();
-      } finally {
-        disposeRpc(draft);
-      }
-    });
-  }
-  case "message.applyLabel":
-    return await withMessage(session, id as string, message => message.applyLabel(value as never));
-  case "message.removeLabel":
-    return await withMessage(session, id as string, message => message.removeLabel(value as never));
-  case "thread.getMetadata": {
-    const thread = await session.getThread(id as string);
-    try {
-      return await thread.getMetadata();
-    } finally {
-      disposeRpc(thread);
-    }
-  }
-  case "thread.getMetadataTwice": {
-    const thread = await session.getThread(id as string);
-    try {
-      return {first: await thread.getMetadata(), second: await thread.getMetadata()};
-    } finally {
-      disposeRpc(thread);
-    }
-  }
-  case "thread.messages": {
-    const thread = await session.getThread(id as string);
-    try {
-      const messages = await thread.messages();
-      try {
-        return await Promise.all(messages.map(message => message.getMetadata()));
-      } finally {
-        for (const message of messages) disposeRpc(message);
-      }
-    } finally {
-      disposeRpc(thread);
-    }
-  }
-  case "thread.mutate": {
-    const thread = await session.getThread(id as string);
-    const lastMessageId = extra as string | undefined;
-    try {
-      switch (value) {
-        case "archive": return await thread.archive(lastMessageId);
-        case "trash": return await thread.trash(lastMessageId);
-        case "markRead": return await thread.markRead(lastMessageId);
-        case "markUnread": return await thread.markUnread(lastMessageId);
-        case "star": return await thread.star(lastMessageId);
-        case "unstar": return await thread.unstar(lastMessageId);
-        case "applyLabel": return await thread.applyLabel(options as never, lastMessageId);
-        case "removeLabel": return await thread.removeLabel(options as never, lastMessageId);
-        default: throw new Error(`Unknown thread mutation: ${String(value)}`);
-      }
-    } finally {
-      disposeRpc(thread);
-    }
-  }
-  case "thread.messagesVisibleTo": {
-    const thread = await session.getThread(id as string);
-    try {
-      const messages = await thread.messagesVisibleTo(value as string);
-      try {
-        return await Promise.all(messages.map(message => message.getMetadata()));
-      } finally {
-        for (const message of messages) disposeRpc(message);
-      }
-    } finally {
-      disposeRpc(thread);
-    }
-  }
-  case "draft.getMetadata": {
-    const draft = await session.getDraft(id as string);
-    try {
-      return await draft.getMetadata();
-    } finally {
-      disposeRpc(draft);
-    }
-  }
-  case "draft.getContent": {
-    const draft = await session.getDraft(id as string);
-    try {
-      return await draft.getContent();
-    } finally {
-      disposeRpc(draft);
-    }
-  }
-  case "draft.attachments": {
-    const draft = await session.getDraft(id as string);
-    try {
-      const entries = await draft.attachments();
-      try {
-        return await Promise.all(entries.map(async entry => ({
-          info: entry.info,
-          content: entry.info.readable ? await entry.attachment.getContent() : undefined,
-        })));
-      } finally {
-        for (const entry of entries) disposeRpc(entry.attachment);
-      }
-    } finally {
-      disposeRpc(draft);
-    }
-  }
-  case "draft.addAttachment": {
-    const draft = await session.getDraft(id as string);
-    try {
-      const attachment = await draft.addAttachment(value as GmailAttachmentInput);
-      try {
-        return {info: await attachment.getMetadata(), content: await attachment.getContent()};
-      } finally {
-        disposeRpc(attachment);
-      }
-    } finally {
-      disposeRpc(draft);
-    }
-  }
-  case "draft.removeAttachment":
-  case "draft.removeAttachmentAcrossEdit":
-  case "draft.addAttachmentAcrossEdit": {
-    const draft = await session.getDraft(id as string);
-    let entries: GmailDraftAttachmentEntry[] = [];
-    let added: GmailDraftAttachment | undefined;
-    try {
-      if (operation !== "draft.addAttachmentAcrossEdit") entries = await draft.attachments();
-      const attachment = operation === "draft.addAttachmentAcrossEdit"
-        ? (added = await draft.addAttachment(value as GmailAttachmentInput))
-        : entries[value as number]?.attachment;
-      if (!attachment) throw new Error("No such draft attachment index.");
-      if (operation === "draft.removeAttachment") return await attachment.remove();
-      const before = {info: await attachment.getMetadata(), content: await attachment.getContent()};
-      await draft.update(extra as GmailDraftPatch);
-      const after = {info: await attachment.getMetadata(), content: await attachment.getContent()};
-      await attachment.remove();
-      const remaining = await draft.attachments();
-      try {
-        return {before, after, remaining: await Promise.all(remaining.map(async entry => ({
-          info: entry.info, content: await entry.attachment.getContent(),
-        })))};
-      } finally {
-        for (const entry of remaining) disposeRpc(entry.attachment);
-      }
-    } finally {
-      if (added) disposeRpc(added);
-      for (const entry of entries) disposeRpc(entry.attachment);
-      disposeRpc(draft);
-    }
-  }
-  case "draft.readPdf": {
-    const draft = await session.getDraft(id as string);
-    try {
-      return await readPdfOf(await draft.attachments(), value as number);
-    } finally {
-      disposeRpc(draft);
-    }
-  }
-  case "draft.readPdfAcrossRemoval": {
-    // A draft's attachment is removed from it before its PDF text is asked for, or, with `extra`,
-    // between asking for the text and reading it. The answer is what reading it failed with.
-    const draft = await session.getDraft(id as string);
-    let entries: GmailDraftAttachmentEntry[] = [];
-    try {
-      entries = await draft.attachments();
-      const attachment = entries[value as number]?.attachment;
-      if (!attachment) throw new Error("No such draft attachment index.");
-      const asked = extra ? await attachment.readPdf() : undefined;
-      await attachment.remove();
-      try {
-        return await new Response((asked ?? await attachment.readPdf()).text).text();
-      } catch (error) {
-        return {error: error instanceof Error ? error.message : String(error)};
-      }
-    } finally {
-      for (const entry of entries) disposeRpc(entry.attachment);
-      disposeRpc(draft);
-    }
-  }
-  case "draft.update": {
-    const draft = await session.getDraft(id as string);
-    try {
-      return await draft.update(value as GmailDraftPatch);
-    } finally {
-      disposeRpc(draft);
-    }
-  }
-  case "draft.send": {
-    const draft = await session.getDraft(id as string);
-    try {
-      return await draft.send();
-    } finally {
-      disposeRpc(draft);
-    }
-  }
-  case "draft.delete": {
-    const draft = await session.getDraft(id as string);
-    try {
-      return await draft.delete();
-    } finally {
-      disposeRpc(draft);
-    }
-  }
-    default:
-      throw new Error(`Unknown test Gmail operation: ${operation}`);
-    }
+    const {attachment} = entries[0];
+    const pdf = asked ? await attachment.readPdf() : undefined;
+    await attachment.remove();
+    return {text: await new Response((pdf ?? await attachment.readPdf()).text).text()};
+  } catch (error) {
+    return {error: error instanceof Error ? error.message : String(error)};
   } finally {
-    disposeRpc(session);
+    for (const entry of entries) disposeRpc(entry.attachment);
   }
 };
 
 // ── Google Chat test surface ──────────────────────────────────────────
-//
-// The minimal operation set the chat-actions behavior tests need. Each operation starts a real
-// production session against the test approval queue and disposes everything it created, exactly
-// as the Gmail helper above does.
 
 type TestChat = GoogleChatGatekeeperImpl & {
-  runChatTestOperation(queue: unknown, operation: string, args: unknown[]): Promise<unknown>;
   testDeliver(params: ChatHookParams, callback: unknown, queue: unknown, message: ChatMessageRaw): Promise<void>;
   testRestoreThrough(hooks: string, facet: ChatFacet): void;
   testStorageKeys(prefix: string): string[];
@@ -1915,58 +1354,4 @@ testChatPrototype.testAgeAttachments = function(ms) {
     if (typeof allocation?.createdAt === "number") ctx.storage.kv.put(key, { ...allocation, createdAt: allocation.createdAt - ms });
   }
   for (const [key, at] of ctx.storage.kv.list<number>({ prefix: "chat:unsubmitted:" })) ctx.storage.kv.put(key, at - ms);
-};
-
-testChatPrototype.runChatTestOperation = async function(
-    queue: unknown, operation: string, args: unknown[],
-): Promise<unknown> {
-  // These tests always bind a single conversation, so the session is the space capability.
-  const space = await this.startSession(queue as never) as ChatSpace;
-  const [first] = args;
-  try {
-    switch (operation) {
-      case "space.post": {
-        const {info, message} = await space.post(first as string);
-        disposeRpc(message);
-        return info;
-      }
-      case "space.listMessages": {
-        const cursor = await space.listMessages(first as ChatListMessagesOptions);
-        const pages: ChatMessageInfo[][] = [];
-        try {
-          for (let pageNumber = 0; pageNumber < 10; pageNumber++) {
-            const entries = await cursor.next();
-            if (!entries) return pages;
-            pages.push(entries.map(entry => entry.info));
-            for (const entry of entries) disposeRpc(entry.message);
-          }
-          throw new Error("Test chat cursor did not terminate.");
-        } finally {
-          disposeRpc(cursor);
-        }
-      }
-      case "space.listMessagesRetry": {
-        // First page denied, then retried: the pager must re-offer the same page.
-        const cursor = await space.listMessages(first as ChatListMessagesOptions);
-        try {
-          let firstError = "";
-          try {
-            await cursor.next();
-          } catch (error) {
-            firstError = error instanceof Error ? error.message : String(error);
-          }
-          const entries = await cursor.next();
-          const page = entries?.map(entry => entry.info) ?? null;
-          for (const entry of entries ?? []) disposeRpc(entry.message);
-          return {firstError, page};
-        } finally {
-          disposeRpc(cursor);
-        }
-      }
-      default:
-        throw new Error(`Unknown test Chat operation: ${operation}`);
-    }
-  } finally {
-    disposeRpc(space);
-  }
 };

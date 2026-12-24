@@ -8,50 +8,16 @@ import {env} from "cloudflare:workers";
 import {abortAllDurableObjects, runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {GoogleChatGatekeeperImpl, GoogleChatGatekeeperImplProps} from "../../src/chat";
-import type {ChatMessageInfo, ChatListMessagesOptions} from "../../src/chat-types";
+import type {ChatListMessagesOptions} from "../../src/chat-types";
 import type {ChatMessageRaw, ChatReactionRaw, ChatMembershipRaw} from "../../src/chat-api";
-import type {TestHooks as TestHooksImpl} from "./worker";
+import type {TestHooks} from "./worker";
 import { ChatSpaceConfiguratorUI } from "../../src/google-configurators";
-
-type TestHooks = {
-  chatStartSession(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps,
-      queueId: string, rejection?: string): Promise<void>;
-  runChatOperation(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps,
-      queueId: string, operation: string, args: unknown[]): Promise<unknown>;
-  chatApplyAction(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps,
-      actionId: number): Promise<void>;
-  chatRevertAction(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps,
-      actionId: number): ReturnType<GoogleChatGatekeeperImpl["revertAction"]>;
-  chatRejectAction(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps,
-      actionId: number): ReturnType<GoogleChatGatekeeperImpl["rejectAction"]>;
-  failNextObservation(queueId: string, title: string): void;
-  chatStorageKeys(facetName: string, id: string, props: GoogleChatGatekeeperImplProps, prefix: string): Promise<string[]>;
-  chatAgeAttachments(facetName: string, id: string, props: GoogleChatGatekeeperImplProps, ms: number): Promise<void>;
-  pauseActionSubmission(queueId: string): void;
-  waitForPausedActionSubmission(queueId: string): Promise<void>;
-  readQueue(queueId: string): Promise<{
-    submissions: Array<{actionId: number; description: unknown}>;
-    observations: unknown[];
-  }>;
-};
 
 const testEnv = env as unknown as {
   GoogleChatGatekeeperImpl: DurableObjectNamespace<GoogleChatGatekeeperImpl>;
   UserAccount: DurableObjectNamespace;
-  TestHooks: DurableObjectNamespace<TestHooksImpl>;
+  TestHooks: DurableObjectNamespace<TestHooks>;
 };
-
-function runHook<T>(
-    hook: DurableObjectStub,
-    callback: (instance: TestHooks) => T | Promise<T>,
-): Promise<T> {
-  return runInDurableObject(hook, callback as never);
-}
 
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), {status, headers: {"Content-Type": "application/json"}});
@@ -461,8 +427,7 @@ function chatHarness(
       state.storage.kv.put("accessToken",
         {token: "access-token", expires: new Date(Date.now() + 3_600_000)});
     })
-    .then(() => runHook(hook, instance =>
-      instance.chatStartSession(facetName, id, props, queueId, rejection)));
+    .then(() => hook.chatStartSession(facetName, id, props, queueId, rejection));
   const observerId = testEnv.UserAccount.idFromName(`${name}-observer`);
   return {
     setToken: (token: string) => runInDurableObject(userObject, (_instance: unknown, state: DurableObjectState) => {
@@ -484,17 +449,26 @@ function chatHarness(
       await ready;
       await abortAllDurableObjects();
       hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-      await runHook(hook, instance => instance.chatStartSession(facetName, id, props, queueId, rejection));
+      await hook.chatStartSession(facetName, id, props, queueId, rejection);
     },
-    call: (operation: string, args: unknown[] = []): Promise<unknown> => ready.then(() =>
-      runHook(hook, instance =>
-        instance.runChatOperation(facetName, id, props, queueId, operation, args))),
+    /** Post through a session of its own. */
+    post: async (text: string) => {
+      await ready;
+      using space = await hook.openChatSession(facetName, id, props, queueId);
+      const {info, message} = await space.post(text);
+      message[Symbol.dispose]();
+      return info;
+    },
     applyAction: (actionId: number): Promise<void> => ready.then(() =>
-      runHook(hook, instance => instance.chatApplyAction(facetName, id, props, actionId))),
-    revertAction: (actionId: number) => ready.then(() =>
-      runHook(hook, instance => instance.chatRevertAction(facetName, id, props, actionId))),
-    rejectAction: (actionId: number) => ready.then(() =>
-      runHook(hook, instance => instance.chatRejectAction(facetName, id, props, actionId))),
+      hook.chatApplyAction(facetName, id, props, actionId)),
+    revertAction: async (actionId: number) => {
+      await ready;
+      return await hook.chatRevertAction(facetName, id, props, actionId);
+    },
+    rejectAction: async (actionId: number) => {
+      await ready;
+      return await hook.chatRejectAction(facetName, id, props, actionId);
+    },
     /** Hold the next matching request; resolves once it is reached, returning its release. */
     holdNextRequest: async (match: (url: URL, method: string) => boolean): Promise<() => void> => {
       gate.match = match;
@@ -502,17 +476,15 @@ function chatHarness(
       return () => { gate.released = true; };
     },
     failNextObservation: (title: string): Promise<void> => ready.then(() =>
-      runHook(hook, instance => instance.failNextObservation(queueId, title))),
-    readQueue: () => ready.then(() =>
-      runHook(hook, instance => instance.readQueue(queueId))),
+      hook.failNextObservation(queueId, title)),
+    readQueue: () => ready.then(() => hook.readQueue(queueId)),
     storageKeys: (prefix: string): Promise<string[]> => ready.then(() =>
-      runHook(hook, instance => instance.chatStorageKeys(facetName, id, props, prefix))),
+      hook.chatStorageKeys(facetName, id, props, prefix)),
     ageAttachments: (ms: number): Promise<void> => ready.then(() =>
-      runHook(hook, instance => instance.chatAgeAttachments(facetName, id, props, ms))),
-    pauseNextSubmission: (): Promise<void> => ready.then(() =>
-      runHook(hook, instance => instance.pauseActionSubmission(queueId))),
+      hook.chatAgeAttachments(facetName, id, props, ms)),
+    pauseNextSubmission: (): Promise<void> => ready.then(() => hook.pauseActionSubmission(queueId)),
     submissionPaused: (): Promise<void> => ready.then(() =>
-      runHook(hook, instance => instance.waitForPausedActionSubmission(queueId))),
+      hook.waitForPausedActionSubmission(queueId)),
   };
 }
 
@@ -699,7 +671,7 @@ describe("Google Chat gatekeeper behaviors", () => {
   it("refuses to reject an action while its write is in flight", async () => {
     const backend = chatBackend();
     const chat = chatHarness(backend);
-    await chat.call("space.post", ["hello"]);
+    await chat.post("hello");
     const held = chat.holdNextRequest((url, method) =>
       method === "POST" && url.pathname === `/v1/${SPACE_NAME}/messages`);
     const applying = chat.applyAction(1);
@@ -791,7 +763,7 @@ describe("Google Chat gatekeeper behaviors", () => {
   it("keeps a denied unsend retryable and handles disappearance between GET and DELETE", async () => {
     const backend = chatBackend();
     const chat = chatHarness(backend);
-    await chat.call("space.post", ["hello"]);
+    await chat.post("hello");
     await chat.applyAction(1);
     backend.state.getMessageStatus = 403;
     await expect(chat.revertAction(1)).rejects.toThrow(/http=403/);
@@ -806,7 +778,7 @@ describe("Google Chat gatekeeper behaviors", () => {
     const backend = chatBackend();
     let sub = "subject-a";
     const chat = chatHarness(backend, () => ({sub}));
-    await chat.call("space.post", ["hello"]);
+    await chat.post("hello");
     sub = "subject-b";
     await expect(chat.applyAction(1)).rejects.toThrow(/different Google account/);
     expect(backend.state.creates).toEqual([]);
@@ -836,7 +808,9 @@ describe("Google Chat gatekeeper behaviors", () => {
     await chat.rejectAction(1);
     await expect(Promise.resolve(reply.getMetadata())).rejects.toThrow(/first message was rejected/);
     await chat.restart();
-    expect(await chat.call("space.listMessages", [{}])).toEqual([]);
+    using reopened = await chat.session();
+    using history = await reopened.listMessages();
+    expect(await history.next()).toBeNull();
     await expect(chat.applyAction(2)).rejects.toThrow(/first message was rejected/);
   });
 
@@ -844,7 +818,7 @@ describe("Google Chat gatekeeper behaviors", () => {
     const backend = chatBackend();
     const chat = chatHarness(backend);
 
-    const info = await chat.call("space.post", ["hello"]) as ChatMessageInfo;
+    const info = await chat.post("hello");
     expect(info).toMatchObject({id: "pending:send:1", pending: true, text: "hello"});
 
     expect(backend.state.creates).toEqual([]);
@@ -876,7 +850,7 @@ describe("Google Chat gatekeeper behaviors", () => {
   it("reports an un-send blocked by threaded replies and allows a retry", async () => {
     const backend = chatBackend();
     const chat = chatHarness(backend);
-    await chat.call("space.post", ["hello"]);
+    await chat.post("hello");
     await chat.applyAction(1);
 
     backend.state.repliesOn.add(`${SPACE_NAME}/messages/M1`);
@@ -904,16 +878,14 @@ describe("Google Chat gatekeeper behaviors", () => {
       sender: {name: "users/subject-a", type: "HUMAN"},
     });
     const chat = chatHarness(backend);
-    await chat.call("space.post", ["queued hello"]);
+    await chat.post("queued hello");
 
     await chat.failNextObservation("Read Google Chat messages");
-    const {firstError, page} = await chat.call(
-      "space.listMessagesRetry", [{order: "newestFirst"}]) as {
-      firstError: string;
-      page: ChatMessageInfo[] | null;
-    };
-    expect(firstError).toMatch(/denied by the test/);
-    expect(page?.map(info => [info.text, info.pending === true])).toEqual([
+    using space = await chat.session();
+    using history = await space.listMessages({order: "newestFirst"});
+    await expect(Promise.resolve(history.next())).rejects.toThrow(/denied by the test/);
+    using page = await history.next();
+    expect(page?.map(({info}) => [info.text, info.pending === true])).toEqual([
       ["queued hello", true],
       ["already there", false],
     ]);
@@ -925,10 +897,14 @@ describe("Google Chat gatekeeper behaviors", () => {
   it("refuses to act once the connected Google account changes", async () => {
     let sub = "subject-a";
     const chat = chatHarness(chatBackend(), () => ({sub}));
-    await chat.call("space.listMessages", [{}]);
+    const read = async () => {
+      using space = await chat.session();
+      using history = await space.listMessages();
+      using _page = await history.next();
+    };
+    await read();
     sub = "subject-b";
-    await expect(chat.call("space.listMessages", [{}]))
-      .rejects.toThrow(/different Google account/);
+    await expect(read()).rejects.toThrow(/different Google account/);
   });
 
   it("allows post then edit before sending without changing the original approved post", async () => {
