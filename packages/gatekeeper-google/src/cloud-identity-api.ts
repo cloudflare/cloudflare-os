@@ -5,6 +5,7 @@
 // userinfo returned for the same token, so nothing here asserts anyone's identity.
 
 import { type AccessTokenProvider, fetchWithAuthRetry } from "./auth-retry";
+import { reportGoogleRequestFailure } from "./google-response";
 
 const BASE = "https://cloudidentity.googleapis.com/v1";
 /** The label every Google Group with a mailbox carries. */
@@ -16,7 +17,6 @@ const MEMBERSHIP_NAME_RE = /^groups\/[A-Za-z0-9]{1,128}\/memberships\/[A-Za-z0-9
 // Strict enough to quote inside a double-quoted CEL string literal without escaping. Workspace
 // allows an apostrophe in a username.
 const ADDRESS_RE = /^[a-z0-9._%+'-]{1,64}@[a-z0-9.-]{1,253}$/;
-const MAX_ERROR_BODY_BYTES = 4096;
 const MAX_GROUP_PAGES = 10;
 
 /** A Google Group, every address lowercase. */
@@ -88,6 +88,26 @@ export class CloudIdentityApi {
    * the token's account.
    */
   async isDirectMember(name: string, address: string): Promise<boolean> {
+    return await this.#directMembership(name, address) !== undefined;
+  }
+
+  /**
+   * The roles `address` holds in the group named `name` as a direct member (`MEMBER`, `MANAGER`,
+   * `OWNER`), or nothing when it isn't one. Throws a 403 as {@link isDirectMember} does.
+   */
+  async directRoles(name: string, address: string): Promise<string[] | undefined> {
+    const membership = await this.#directMembership(name, address);
+    if (membership === undefined) return undefined;
+    if (!MEMBERSHIP_NAME_RE.test(membership)) {
+      throw new Error("Cloud Identity returned an unexpected membership.");
+    }
+    const {roles} = await this.#get(new URL(`${BASE}/${membership}`), "memberships.get") as {
+      roles?: Array<{name?: unknown}>;
+    };
+    return (roles ?? []).flatMap(role => typeof role.name === "string" ? [role.name] : []);
+  }
+
+  async #directMembership(name: string, address: string): Promise<string | undefined> {
     validateGroupMemberAddress(address);
     const lookup = new URL(`${BASE}/${validateGroupName(name)}/memberships:lookup`);
     lookup.searchParams.set("memberKey.id", address);
@@ -96,36 +116,11 @@ export class CloudIdentityApi {
       if (typeof membership !== "string" || !membership.startsWith(`${name}/memberships/`)) {
         throw new Error("Cloud Identity returned an unexpected membership.");
       }
-      return true;
-    } catch (error) {
-      if (error instanceof CloudIdentityApiError && error.status === 404) return false;
-      throw error;
-    }
-  }
-
-  /**
-   * The roles `address` holds in the group named `name` as a direct member (`MEMBER`, `MANAGER`,
-   * `OWNER`), or nothing when it isn't one. Throws a 403 as {@link isDirectMember} does.
-   */
-  async directRoles(name: string, address: string): Promise<string[] | undefined> {
-    validateGroupMemberAddress(address);
-    const lookup = new URL(`${BASE}/${validateGroupName(name)}/memberships:lookup`);
-    lookup.searchParams.set("memberKey.id", address);
-    let membership: unknown;
-    try {
-      ({name: membership} = await this.#get(lookup, "memberships.lookup") as {name?: unknown});
+      return membership;
     } catch (error) {
       if (error instanceof CloudIdentityApiError && error.status === 404) return undefined;
       throw error;
     }
-    if (typeof membership !== "string" || !MEMBERSHIP_NAME_RE.test(membership) ||
-        !membership.startsWith(`${name}/memberships/`)) {
-      throw new Error("Cloud Identity returned an unexpected membership.");
-    }
-    const {roles} = await this.#get(new URL(`${BASE}/${membership}`), "memberships.get") as {
-      roles?: Array<{name?: unknown}>;
-    };
-    return (roles ?? []).flatMap(role => typeof role.name === "string" ? [role.name] : []);
   }
 
   /**
@@ -167,7 +162,13 @@ export class CloudIdentityApi {
 
   async #get(url: URL, operation: string): Promise<unknown> {
     const response = await fetchWithAuthRetry(url.toString(), {}, this.getAccessToken);
-    if (!response.ok) throw new CloudIdentityApiError(response.status, operation, await errorReason(response));
+    if (!response.ok) {
+      // A 404 is an answer: the account is not a member.
+      const {providerReasons} = await reportGoogleRequestFailure(
+        response, "Cloud Identity", operation, response.status === 404 ? "info" : "warn");
+      throw new CloudIdentityApiError(
+        response.status, operation, providerReasons?.find(reason => /^[A-Z_]+$/.test(reason)));
+    }
     return await response.json();
   }
 }
@@ -184,18 +185,4 @@ function groupAddress(value: unknown): string {
   const address = typeof value === "string" ? value.toLowerCase() : "";
   validateGroupMemberAddress(address);
   return address;
-}
-
-// Google's v1 errors carry the reason in `details`. The message may quote the request, so only the
-// reason is kept.
-async function errorReason(response: Response): Promise<string | undefined> {
-  try {
-    const text = await response.text();
-    if (text.length > MAX_ERROR_BODY_BYTES) return undefined;
-    const body = JSON.parse(text) as {error?: {details?: Array<{reason?: unknown}>}};
-    const reason = body.error?.details?.find(detail => typeof detail.reason === "string")?.reason;
-    return typeof reason === "string" && /^[A-Z_]{1,64}$/.test(reason) ? reason : undefined;
-  } catch {
-    return undefined;
-  }
 }
