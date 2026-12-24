@@ -1,6 +1,4 @@
 // Basic helpers talking to Google API
-//
-// This file was largely vibe-coded based on an interface spec.
 
 import { AccountDescription } from "@gadgets/workshop-shared/gatekeeper";
 import {
@@ -263,11 +261,6 @@ export async function getGoogleAccountDescription(accessToken: string)
   };
 }
 
-/**
- * Fetch the account's email for use as a sign-in identity, but only if Google reports it as
- * verified (`email_verified`). Returns null otherwise, so the Workshop never keys an account by an
- * unverified address.
- */
 /** Google's userinfo endpoint refused the token. */
 export class GoogleUserInfoError extends Error {
   constructor(readonly status: number, statusText: string) {
@@ -275,6 +268,11 @@ export class GoogleUserInfoError extends Error {
   }
 }
 
+/**
+ * Fetch the account's email for use as a sign-in identity, but only if Google reports it as
+ * verified (`email_verified`). Returns null otherwise, so the Workshop never keys an account by an
+ * unverified address.
+ */
 export async function getGoogleVerifiedEmail(accessToken: string): Promise<string | null> {
   const response = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
     method: 'GET',
@@ -2611,18 +2609,58 @@ function gmailHistoryId(value: unknown): string {
   return value;
 }
 
-export class GmailApi {
-  private selfEmail: string;
+function gmailListQuery(
+    count: number, query?: string, pageToken?: string, labelIds: string[] = []): GmailRequest["query"] {
+  for (const labelId of labelIds) validateGmailId(labelId, "label ID");
+  return {
+    maxResults: String(count),
+    q: query,
+    pageToken,
+    labelIds,
+    includeSpamTrash: shouldIncludeSpamTrash(query, labelIds) ? "true" : undefined,
+  };
+}
 
-  constructor(selfEmail: string, private getAccessToken: AccessTokenProvider) {
-    this.selfEmail = selfEmail;
+type GmailRequest = {
+  method?: string;
+  /** Parameters without a value are left out; an array repeats its parameter. */
+  query?: Record<string, string | readonly string[] | undefined>;
+  json?: unknown;
+  signal?: AbortSignal;
+};
+
+export class GmailApi {
+  constructor(private selfEmail: string, private getAccessToken: AccessTokenProvider) {}
+
+  /** Every Gmail call goes through here. `path` is under the mailbox; a failure throws `GmailApiError`. */
+  async #send(operation: string, path: string, init: GmailRequest = {}): Promise<Response> {
+    const {query, json, ...rest} = init;
+    const url = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`);
+    for (const [name, value] of Object.entries(query ?? {})) {
+      for (const item of Array.isArray(value) ? value : value ? [value] : []) {
+        url.searchParams.append(name, item);
+      }
+    }
+    const response = await fetchWithAuthRetry(url.toString(), {
+      ...rest,
+      ...(json !== undefined
+        ? {headers: {"Content-Type": "application/json"}, body: JSON.stringify(json)} : {}),
+    }, this.getAccessToken);
+    if (!response.ok) await gmailApiFailure(operation, response);
+    return response;
   }
 
-  // All Gmail API calls go through this for auth + retry: it injects the Bearer token, retries
-  // once on a 401 with a force-refreshed token, and retries transient failures (429 / 5xx) with
-  // backoff on GETs only. Callers must not set the Authorization header themselves.
-  private authedFetch(url: string, init?: RequestInit): Promise<Response> {
-    return fetchWithAuthRetry(url, init ?? {}, this.getAccessToken);
+  async #json<T>(operation: string, path: string, init?: GmailRequest): Promise<T> {
+    const text = await (await this.#send(operation, path, init)).text();
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      throw new Error(`Gmail ${operation} returned invalid JSON.`);
+    }
+  }
+
+  async #void(operation: string, path: string, init?: GmailRequest): Promise<void> {
+    await (await this.#send(operation, path, init)).body?.cancel();
   }
 
   // ─────────────────────────────────────────────────────────────────
@@ -2635,29 +2673,10 @@ export class GmailApi {
    */
   async listThreads(count: number, query?: string, pageToken?: string, labelIds?: string[]):
       Promise<{ threads: Array<{ id: string; snippet?: string }>; nextPageToken?: string }> {
-    let url = `https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults=${count}`;
-    if (query) {
-      url += `&q=${encodeURIComponent(query)}`;
-    }
-    if (pageToken) {
-      url += `&pageToken=${encodeURIComponent(pageToken)}`;
-    }
-    for (const labelId of labelIds ?? []) {
-      validateGmailId(labelId, "label ID");
-      url += `&labelIds=${encodeURIComponent(labelId)}`;
-    }
-    if (shouldIncludeSpamTrash(query, labelIds)) url += "&includeSpamTrash=true";
-
-    const response = await this.authedFetch(url);
-
-    if (!response.ok) {
-      await gmailApiFailure("threads.list", response);
-    }
-
-    const data = await response.json() as {
+    const data = await this.#json<{
       threads?: Array<{ id: string; snippet?: string }>;
       nextPageToken?: string;
-    };
+    }>("threads.list", "threads", {query: gmailListQuery(count, query, pageToken, labelIds)});
     return {
       threads: data.threads || [],
       nextPageToken: data.nextPageToken,
@@ -2671,20 +2690,11 @@ export class GmailApi {
   async getThread(threadId: string): Promise<GmailThreadRaw> {
     validateGmailId(threadId, "thread ID");
 
-    const response = await this.authedFetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/threads/${threadId}?format=minimal`,
-    );
-
-    if (!response.ok) {
-      await gmailApiFailure("threads.get", response);
-    }
-
-    const thread = await response.json() as {
+    const thread = await this.#json<{
       id: string;
       snippet?: string;
       messages?: Array<{ id: string }>;
-    };
-
+    }>("threads.get", `threads/${threadId}`, {query: {format: "minimal"}});
     const messages = (thread.messages ?? []).map(message => ({
       id: message.id,
       threadId: thread.id,
@@ -2700,18 +2710,9 @@ export class GmailApi {
   async getThreadMetadata(threadId: string): Promise<GmailThreadMetadataRaw> {
     validateGmailId(threadId, "thread ID");
 
-    const url = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/threads/${threadId}`);
-    url.searchParams.set("format", "metadata");
-    for (const header of ["From", "To", "Cc", "Bcc", "Subject"]) {
-      url.searchParams.append("metadataHeaders", header);
-    }
-    const response = await this.authedFetch(url.toString());
-
-    if (!response.ok) {
-      await gmailApiFailure("threads.get", response);
-    }
-
-    const thread = await response.json() as GmailThreadMetadata;
+    const thread = await this.#json<GmailThreadMetadata>("threads.get", `threads/${threadId}`, {
+      query: {format: "metadata", metadataHeaders: ["From", "To", "Cc", "Bcc", "Subject"]},
+    });
     return {
       id: threadId,
       snippet: thread.snippet,
@@ -2727,49 +2728,23 @@ export class GmailApi {
   ): Promise<void> {
     validateGmailId(threadId, "thread ID");
 
-    const response = await this.authedFetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/threads/${threadId}/modify`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          addLabelIds: addLabelIds || [],
-          removeLabelIds: removeLabelIds || [],
-        }),
-      }
-    );
-
-    if (!response.ok) {
-      await gmailApiFailure("threads.modify", response);
-    }
-    await response.body?.cancel();
+    await this.#void("threads.modify", `threads/${threadId}/modify`, {
+      method: "POST",
+      json: {addLabelIds: addLabelIds || [], removeLabelIds: removeLabelIds || []},
+    });
   }
 
   /** Trash a thread. */
   async trashThread(threadId: string): Promise<void> {
     validateGmailId(threadId, "thread ID");
 
-    const response = await this.authedFetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/threads/${threadId}/trash`,
-      { method: 'POST' }
-    );
-
-    if (!response.ok) {
-      await gmailApiFailure("threads.trash", response);
-    }
-    await response.body?.cancel();
+    await this.#void("threads.trash", `threads/${threadId}/trash`, {method: "POST"});
   }
 
   /** Restore a thread from trash. */
   async untrashThread(threadId: string): Promise<void> {
     validateGmailId(threadId, "thread ID");
-    const response = await this.authedFetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/threads/${threadId}/untrash`,
-      {method: "POST"});
-    if (!response.ok) await gmailApiFailure("threads.untrash", response);
-    await response.body?.cancel();
+    await this.#void("threads.untrash", `threads/${threadId}/untrash`, {method: "POST"});
   }
 
   // ─────────────────────────────────────────────────────────────────
@@ -2781,23 +2756,8 @@ export class GmailApi {
         messages: GmailMessageRef[];
         nextPageToken?: string;
       }> {
-    const url = new URL("https://gmail.googleapis.com/gmail/v1/users/me/messages");
-    url.searchParams.set("maxResults", String(count));
-    if (query) url.searchParams.set("q", query);
-    if (pageToken) url.searchParams.set("pageToken", pageToken);
-    for (const labelId of labelIds ?? []) {
-      validateGmailId(labelId, "label ID");
-      url.searchParams.append("labelIds", labelId);
-    }
-    if (shouldIncludeSpamTrash(query, labelIds)) {
-      url.searchParams.set("includeSpamTrash", "true");
-    }
-    const response = await this.authedFetch(url.toString());
-    if (!response.ok) await gmailApiFailure("messages.list", response);
-    const data = await response.json() as {
-      messages?: GmailMessageRef[];
-      nextPageToken?: string;
-    };
+    const data = await this.#json<{messages?: GmailMessageRef[]; nextPageToken?: string}>(
+      "messages.list", "messages", {query: gmailListQuery(count, query, pageToken, labelIds)});
     return {
       messages: data.messages ?? [],
       ...(data.nextPageToken ? {nextPageToken: data.nextPageToken} : {}),
@@ -2862,41 +2822,24 @@ export class GmailApi {
 
   /** Fetch message headers and labels without downloading bodies or attachments. */
   async getMessageMetadata(messageId: string): Promise<GmailMessageFull> {
-    validateGmailId(messageId, "message ID");
-    const url = new URL(
-      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${messageId}`);
-    url.searchParams.set("format", "metadata");
-    for (const header of [
-      "From", "Reply-To", "Delivered-To", "To", "Cc", "Bcc", "Subject", "Message-ID",
-      "References",
-    ]) {
-      url.searchParams.append("metadataHeaders", header);
-    }
-    const response = await this.authedFetch(url.toString());
-    if (!response.ok) await gmailApiFailure("messages.get", response);
-    return await response.json() as GmailMessageFull;
+    return await this.getMessageHeaders(messageId, [
+      "From", "Reply-To", "Delivered-To", "To", "Cc", "Bcc", "Subject", "Message-ID", "References",
+    ]);
   }
 
   /** Fetch only the named headers, every instance in message order, and the labels. */
   async getMessageHeaders(messageId: string, names: readonly string[]): Promise<GmailMessageFull> {
     validateGmailId(messageId, "message ID");
-    const url = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${messageId}`);
-    url.searchParams.set("format", "metadata");
-    for (const name of names) url.searchParams.append("metadataHeaders", name);
-    const response = await this.authedFetch(url.toString());
-    if (!response.ok) await gmailApiFailure("messages.get", response);
-    return await response.json() as GmailMessageFull;
+    return await this.#json("messages.get", `messages/${messageId}`, {
+      query: {format: "metadata", metadataHeaders: names},
+    });
   }
 
   /** Every message in a thread with only the named headers, as {@link getMessageHeaders} fetches one. */
   async getThreadHeaders(threadId: string, names: readonly string[]): Promise<GmailMessageFull[]> {
     validateGmailId(threadId, "thread ID");
-    const url = new URL(`https://gmail.googleapis.com/gmail/v1/users/me/threads/${threadId}`);
-    url.searchParams.set("format", "metadata");
-    for (const name of names) url.searchParams.append("metadataHeaders", name);
-    const response = await this.authedFetch(url.toString());
-    if (!response.ok) await gmailApiFailure("threads.get", response);
-    const thread = await response.json() as {id?: string; messages?: GmailMessageFull[]};
+    const thread = await this.#json<{id?: string; messages?: GmailMessageFull[]}>(
+      "threads.get", `threads/${threadId}`, {query: {format: "metadata", metadataHeaders: names}});
     if (thread.id !== threadId) throw new Error("Gmail returned a different thread.");
     return thread.messages ?? [];
   }
@@ -2904,10 +2847,7 @@ export class GmailApi {
   /** Fetch the MIME tree while leaving detached attachment data lazy. */
   async getMessageFull(messageId: string): Promise<GmailMessageFull> {
     validateGmailId(messageId, "message ID");
-    const response = await this.authedFetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${messageId}?format=full`);
-    if (!response.ok) await gmailApiFailure("messages.get", response);
-    return await response.json() as GmailMessageFull;
+    return await this.#json("messages.get", `messages/${messageId}`, {query: {format: "full"}});
   }
 
   async getAttachmentContent(snapshot: GmailAttachmentSnapshot): Promise<ArrayBuffer> {
@@ -2919,10 +2859,8 @@ export class GmailApi {
     if (snapshot.attachmentId) {
       validateGmailId(snapshot.messageId, "message ID");
       validateGmailId(snapshot.attachmentId, "attachment ID");
-      const response = await this.authedFetch(
-        `https://gmail.googleapis.com/gmail/v1/users/me/messages/${snapshot.messageId}/attachments/${snapshot.attachmentId}`);
-      if (!response.ok) await gmailApiFailure("attachments.get", response);
-      encoded = (await response.json() as {data?: string}).data;
+      encoded = (await this.#json<{data?: string}>(
+        "attachments.get", `messages/${snapshot.messageId}/attachments/${snapshot.attachmentId}`)).data;
     }
     if (encoded === undefined) throw new Error("Attachment content is no longer available.");
     const bytes = decodeBase64UrlToBytes(encoded);
@@ -2953,13 +2891,12 @@ export class GmailApi {
       let response: Response;
       try {
         // The signal ends the wait for a token to ask with as well as the request itself.
-        response = await this.authedFetch(
-          `https://gmail.googleapis.com/gmail/v1/users/me/messages/${snapshot.messageId}/attachments/${snapshot.attachmentId}?fields=data`,
-          {signal: begin.signal});
+        response = await this.#send(
+          "attachments.get", `messages/${snapshot.messageId}/attachments/${snapshot.attachmentId}`,
+          {query: {fields: "data"}, signal: begin.signal});
       } finally {
         clearTimeout(timer);
       }
-      if (!response.ok) await gmailApiFailure("attachments.get", response);
       return gmailAttachmentBytes(
         response.body ?? new ReadableStream({start: controller => controller.close()}),
         snapshot.info.size);
@@ -3051,22 +2988,7 @@ export class GmailApi {
    * bodies and attachments.
    */
   async getMessageParticipants(messageId: string): Promise<Set<string>> {
-    validateGmailId(messageId, "message ID");
-    const url = new URL(
-      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${messageId}`);
-    url.searchParams.set("format", "metadata");
-    for (const header of ["From", "To", "Cc", "Bcc"]) {
-      url.searchParams.append("metadataHeaders", header);
-    }
-
-    const response = await this.authedFetch(url.toString());
-    if (!response.ok) {
-      await gmailApiFailure("messages.get", response);
-    }
-
-    const data = await response.json() as {
-      payload?: { headers?: Array<{name: string; value: string}> };
-    };
+    const data = await this.getMessageHeaders(messageId, ["From", "To", "Cc", "Bcc"]);
     const participants = new Set<string>();
     for (const header of data.payload?.headers ?? []) {
       if (!["from", "to", "cc", "bcc"].includes(header.name.toLowerCase())) continue;
@@ -3081,15 +3003,7 @@ export class GmailApi {
   async getMessage(messageId: string): Promise<GmailMessageRaw> {
     validateGmailId(messageId, "message ID");
 
-    const response = await this.authedFetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${messageId}?format=raw`,
-    );
-
-    if (!response.ok) {
-      await gmailApiFailure("messages.get", response);
-    }
-
-    return await response.json() as GmailMessageRaw;
+    return await this.#json("messages.get", `messages/${messageId}`, {query: {format: "raw"}});
   }
 
   /**
@@ -3106,14 +3020,8 @@ export class GmailApi {
     }
     for (const id of messageIds) validateGmailId(id, "message ID");
     for (const id of [...addLabelIds, ...removeLabelIds]) validateGmailId(id, "label ID");
-    const response = await this.authedFetch(
-      "https://gmail.googleapis.com/gmail/v1/users/me/messages/batchModify", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({ids: messageIds, addLabelIds, removeLabelIds}),
-      });
-    if (!response.ok) await gmailApiFailure("messages.batchModify", response);
-    await response.body?.cancel();
+    await this.#void("messages.batchModify", "messages/batchModify",
+      {method: "POST", json: {ids: messageIds, addLabelIds, removeLabelIds}});
   }
 
   /**
@@ -3420,25 +3328,8 @@ export class GmailApi {
   async sendRawMessage(raw: string, threadId?: string): Promise<{ id: string; threadId: string }> {
     if (threadId !== undefined) validateGmailId(threadId, "thread ID");
 
-    const message: { raw: string; threadId?: string } =
-      threadId !== undefined ? { raw, threadId } : { raw };
-
-    const response = await this.authedFetch(
-      'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(message),
-      }
-    );
-
-    if (!response.ok) {
-      await gmailApiFailure("messages.send", response);
-    }
-
-    const result = await response.json() as { id?: string; threadId?: string };
+    const result = await this.#json<{id?: string; threadId?: string}>(
+      "messages.send", "messages/send", {method: "POST", json: {raw, threadId}});
     if (!result.id || !result.threadId) {
       throw new Error("Gmail accepted the send request but returned an invalid response.");
     }
@@ -3453,12 +3344,8 @@ export class GmailApi {
     drafts: GmailDraftRef[];
     nextPageToken?: string;
   }> {
-    const url = new URL("https://gmail.googleapis.com/gmail/v1/users/me/drafts");
-    url.searchParams.set("maxResults", String(count));
-    if (pageToken) url.searchParams.set("pageToken", pageToken);
-    const response = await this.authedFetch(url.toString());
-    if (!response.ok) await gmailApiFailure("drafts.list", response);
-    const data = await response.json() as {drafts?: GmailDraftRef[]; nextPageToken?: string};
+    const data = await this.#json<{drafts?: GmailDraftRef[]; nextPageToken?: string}>(
+      "drafts.list", "drafts", {query: {maxResults: String(count), pageToken}});
     return {
       drafts: data.drafts ?? [],
       ...(data.nextPageToken ? {nextPageToken: data.nextPageToken} : {}),
@@ -3468,11 +3355,8 @@ export class GmailApi {
   /** Fetch a draft's MIME whole. `signal` ends the request, and the reading of its answer. */
   async getDraft(draftId: string, signal?: AbortSignal): Promise<GmailDraftRaw> {
     validateGmailId(draftId, "draft ID");
-    const response = await this.authedFetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/drafts/${draftId}?format=raw`,
-      signal && {signal});
-    if (!response.ok) await gmailApiFailure("drafts.get", response);
-    const draft = await response.json() as GmailDraftRaw;
+    const draft = await this.#json<GmailDraftRaw>(
+      "drafts.get", `drafts/${draftId}`, {query: {format: "raw"}, signal});
     if (!draft.id || !draft.message?.id || !draft.message.raw) {
       throw new Error("Gmail returned an invalid draft resource.");
     }
@@ -3485,11 +3369,8 @@ export class GmailApi {
    */
   async getDraftFull(draftId: string, signal?: AbortSignal): Promise<GmailDraftFull> {
     validateGmailId(draftId, "draft ID");
-    const response = await this.authedFetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/drafts/${draftId}?format=full`,
-      signal && {signal});
-    if (!response.ok) await gmailApiFailure("drafts.get", response);
-    const draft = await response.json() as GmailDraftFull;
+    const draft = await this.#json<GmailDraftFull>(
+      "drafts.get", `drafts/${draftId}`, {query: {format: "full"}, signal});
     if (!draft.id || !draft.message?.id) throw new Error("Gmail returned an invalid draft resource.");
     return draft;
   }
@@ -3497,13 +3378,9 @@ export class GmailApi {
   async createDraft(
       raw: string, threadId?: string): Promise<{id: string; message: {id: string; threadId?: string}}> {
     if (threadId) validateGmailId(threadId, "thread ID");
-    const response = await this.authedFetch(
-      "https://gmail.googleapis.com/gmail/v1/users/me/drafts", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({message: {raw, ...(threadId ? {threadId} : {})}}),
-    });
-    if (!response.ok) await gmailApiFailure("drafts.create", response);
+    const response = await this.#send(
+      "drafts.create", "drafts",
+      {method: "POST", json: {message: {raw, ...(threadId ? {threadId} : {})}}});
     return readGmailDraftWriteResult(response, "creation");
   }
 
@@ -3512,39 +3389,23 @@ export class GmailApi {
       Promise<{id: string; message: {id: string; threadId?: string}}> {
     validateGmailId(draftId, "draft ID");
     if (threadId) validateGmailId(threadId, "thread ID");
-    const response = await this.authedFetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/drafts/${draftId}`, {
-        method: "PUT",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({message: {raw, ...(threadId ? {threadId} : {})}}),
-    });
-    if (!response.ok) await gmailApiFailure("drafts.update", response);
+    const response = await this.#send(
+      "drafts.update", `drafts/${draftId}`,
+      {method: "PUT", json: {message: {raw, ...(threadId ? {threadId} : {})}}});
     return readGmailDraftWriteResult(response, "update");
   }
 
   async deleteDraft(draftId: string): Promise<void> {
     validateGmailId(draftId, "draft ID");
-    const response = await this.authedFetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/drafts/${draftId}`, {method: "DELETE"});
-    if (!response.ok) await gmailApiFailure("drafts.delete", response);
-    await response.body?.cancel();
+    await this.#void("drafts.delete", `drafts/${draftId}`, {method: "DELETE"});
   }
 
   async sendDraft(
       draftId: string, raw: string, threadId?: string): Promise<{id: string; threadId: string}> {
     validateGmailId(draftId, "draft ID");
     if (threadId) validateGmailId(threadId, "thread ID");
-    const response = await this.authedFetch(
-      "https://gmail.googleapis.com/gmail/v1/users/me/drafts/send", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({
-          id: draftId,
-          message: {raw, ...(threadId ? {threadId} : {})},
-        }),
-      });
-    if (!response.ok) await gmailApiFailure("drafts.send", response);
-    const sent = await response.json() as {id?: string; threadId?: string};
+    const sent = await this.#json<{id?: string; threadId?: string}>("drafts.send", "drafts/send",
+      {method: "POST", json: {id: draftId, message: {raw, ...(threadId ? {threadId} : {})}}});
     if (!sent.id || !sent.threadId) throw new Error("Gmail returned an invalid sent draft resource.");
     return {id: sent.id, threadId: sent.threadId};
   }
@@ -3554,17 +3415,7 @@ export class GmailApi {
   // ─────────────────────────────────────────────────────────────────
 
   async listLabelRecords(): Promise<GmailLabelRaw[]> {
-    const response = await this.authedFetch(
-      'https://gmail.googleapis.com/gmail/v1/users/me/labels',
-    );
-
-    if (!response.ok) {
-      await gmailApiFailure("labels.list", response);
-    }
-
-    const data = await response.json() as {
-      labels?: GmailLabelRaw[];
-    };
+    const data = await this.#json<{labels?: GmailLabelRaw[]}>("labels.list", "labels");
     return (data.labels ?? []).filter(label =>
       typeof label.id === "string" && typeof label.name === "string" &&
       (label.type === "system" || label.type === "user"));
@@ -3572,47 +3423,21 @@ export class GmailApi {
 
   async getLabel(labelId: string): Promise<GmailLabelRaw> {
     validateGmailId(labelId, "label ID");
-    const response = await this.authedFetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/labels/${labelId}`);
-    if (!response.ok) await gmailApiFailure("labels.get", response);
-    const label = parseGmailLabelResponse(await response.json(), "get");
+    const label = parseGmailLabelResponse(
+      await this.#json("labels.get", `labels/${labelId}`), "get");
     if (label.id !== labelId) throw new Error("Gmail labels.get returned a different label ID.");
     return label;
   }
 
   async createLabel(name: string): Promise<GmailLabelRaw> {
-    const response = await this.authedFetch(
-      "https://gmail.googleapis.com/gmail/v1/users/me/labels", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({name}),
-    });
-    if (!response.ok) await gmailApiFailure("labels.create", response);
-    let value: unknown;
-    try {
-      value = await response.json();
-    } catch {
-      throw new Error("Gmail labels.create returned invalid JSON.");
-    }
-    return parseGmailLabelResponse(value, "create");
+    return parseGmailLabelResponse(
+      await this.#json("labels.create", "labels", {method: "POST", json: {name}}), "create");
   }
 
   async renameLabel(labelId: string, name: string): Promise<GmailLabelRaw> {
     validateGmailId(labelId, "label ID");
-    const response = await this.authedFetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/labels/${labelId}`, {
-        method: "PATCH",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({name}),
-    });
-    if (!response.ok) await gmailApiFailure("labels.update", response);
-    let value: unknown;
-    try {
-      value = await response.json();
-    } catch {
-      throw new Error("Gmail labels.update returned invalid JSON.");
-    }
-    const label = parseGmailLabelResponse(value, "update");
+    const label = parseGmailLabelResponse(
+      await this.#json("labels.update", `labels/${labelId}`, {method: "PATCH", json: {name}}), "update");
     if (label.id !== labelId) {
       throw new Error("Gmail labels.update returned a different label ID.");
     }
@@ -3621,10 +3446,7 @@ export class GmailApi {
 
   async deleteLabel(labelId: string): Promise<void> {
     validateGmailId(labelId, "label ID");
-    const response = await this.authedFetch(
-      `https://gmail.googleapis.com/gmail/v1/users/me/labels/${labelId}`, {method: "DELETE"});
-    if (!response.ok) await gmailApiFailure("labels.delete", response);
-    await response.body?.cancel();
+    await this.#void("labels.delete", `labels/${labelId}`, {method: "DELETE"});
   }
 
   // ─────────────────────────────────────────────────────────────────
@@ -3633,9 +3455,8 @@ export class GmailApi {
 
   /** The mailbox's primary address and its current history ID. */
   async getProfile(): Promise<{emailAddress: string; historyId: string}> {
-    const response = await this.authedFetch("https://gmail.googleapis.com/gmail/v1/users/me/profile");
-    if (!response.ok) await gmailApiFailure("users.getProfile", response);
-    const profile = await response.json() as {emailAddress?: unknown; historyId?: unknown};
+    const profile = await this.#json<{emailAddress?: unknown; historyId?: unknown}>(
+      "users.getProfile", "profile");
     if (typeof profile.emailAddress !== "string") throw new Error("Gmail returned an invalid profile.");
     return {emailAddress: profile.emailAddress, historyId: gmailHistoryId(profile.historyId)};
   }
@@ -3645,16 +3466,8 @@ export class GmailApi {
    * verified. Read fresh on every call, so a change in Gmail's settings applies at once.
    */
   async listSendAs(): Promise<GmailSendAs[]> {
-    const response = await this.authedFetch(
-      "https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs");
-    if (!response.ok) await gmailApiFailure("users.settings.sendAs.list", response);
-    let value: unknown;
-    try {
-      value = await response.json();
-    } catch {
-      throw new Error("Gmail users.settings.sendAs.list returned invalid JSON.");
-    }
-    return usableGmailSendAs(value, this.selfEmail);
+    return usableGmailSendAs(
+      await this.#json("users.settings.sendAs.list", "settings/sendAs"), this.selfEmail);
   }
 
   /**
@@ -3662,13 +3475,8 @@ export class GmailApi {
    * Cloud project already has on it. Unfiltered: readers decide which changes matter.
    */
   async watch(topicName: string): Promise<{historyId: string; expiration: number}> {
-    const response = await this.authedFetch("https://gmail.googleapis.com/gmail/v1/users/me/watch", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({topicName}),
-    });
-    if (!response.ok) await gmailApiFailure("users.watch", response);
-    const watch = await response.json() as {historyId?: unknown; expiration?: unknown};
+    const watch = await this.#json<{historyId?: unknown; expiration?: unknown}>(
+      "users.watch", "watch", {method: "POST", json: {topicName}});
     return {historyId: gmailHistoryId(watch.historyId), expiration: Number(watch.expiration)};
   }
 
@@ -3682,21 +3490,16 @@ export class GmailApi {
     historyId: string;
     nextPageToken?: string;
   }> {
-    const url = new URL("https://gmail.googleapis.com/gmail/v1/users/me/history");
-    url.searchParams.set("startHistoryId", startHistoryId);
-    url.searchParams.set("historyTypes", "messageAdded");
-    url.searchParams.set("maxResults", "500");
-    if (pageToken) url.searchParams.set("pageToken", pageToken);
-    const response = await this.authedFetch(url.toString());
-    if (!response.ok) await gmailApiFailure("history.list", response);
-    const data = await response.json() as {
+    const data = await this.#json<{
       history?: Array<{
         id?: unknown;
         messagesAdded?: Array<{message: {id: string; threadId: string; labelIds?: string[]}}>;
       }>;
       historyId?: unknown;
       nextPageToken?: string;
-    };
+    }>("history.list", "history", {
+      query: {startHistoryId, historyTypes: "messageAdded", maxResults: "500", pageToken},
+    });
     return {
       records: (data.history ?? []).map(record => ({
         id: gmailHistoryId(record.id),
