@@ -72,6 +72,9 @@ export type ActionPresentation = Parameters<GitLabGatekeeperImpl["submitActionFo
 
 type UserProps = { userObjectId: string };
 
+/** `completes` makes `complete()` succeed, as a Workshop that staged the account would. */
+type CallbackProps = UserProps & { completes?: boolean };
+
 type TestExports = {
   GitLabGatekeeperImpl(options: { props: GatekeeperProps }): DurableObjectClass<GitLabGatekeeperImpl>;
   SeededGatekeeper(options: { props: GatekeeperProps }): DurableObjectClass<SeededGatekeeper>;
@@ -87,7 +90,7 @@ type TestExports = {
     hasProjectPathAccess(projectPath: string): Promise<boolean>;
     checkSubresourceAccess(subresources: string[]): Promise<boolean[]>;
   };
-  TestCallback(options: { props: UserProps }): Fetcher<GatekeeperConnectCallback>;
+  TestCallback(options: { props: CallbackProps }): Fetcher<GatekeeperConnectCallback>;
 };
 
 // The facet methods TestHooks forwards to, spelled structurally: workers-types' `Fetcher<T>`
@@ -154,7 +157,7 @@ class NullGitCache extends RpcTarget {}
  */
 const callbackTallies = new Map<string, { expiredNotices: number; failNext: number }>();
 
-export class TestCallback extends WorkerEntrypoint<Cloudflare.Env, { userObjectId: string }> {
+export class TestCallback extends WorkerEntrypoint<Cloudflare.Env, CallbackProps> {
   async credentialsExpired(): Promise<void> {
     const tally = callbackTallies.get(this.ctx.props.userObjectId);
     if (!tally) throw new Error("TestCallback: no tally installed");
@@ -171,10 +174,12 @@ export class TestCallback extends WorkerEntrypoint<Cloudflare.Env, { userObjectI
 
   /**
    * Describes the account first, as the Workshop's `stagePendingConnect` does -- which refreshes
-   * the grant if GitLab refuses its token -- then fails, as a Workshop that cannot stage would.
+   * the grant if GitLab refuses its token -- then fails, as a Workshop that cannot stage would,
+   * unless installed with `completes`.
    */
   async complete(account: Fetcher<GatekeeperUser>): Promise<ConnectHandoff> {
     await account.describe();
+    if (this.ctx.props.completes) return { targetOrigin: "http://localhost:8787", ticket: "connected" };
     throw new Error("Workshop unreachable");
   }
 }
@@ -552,13 +557,16 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
    * Give the account a Workshop callback and a connect link nonce (the seed writes neither).
    * `failNext` makes that many notices throw, as an unreachable Workshop would.
    */
-  async installCallback(userObjectId: string, failNext = 0, initiationNonce = "nonce"): Promise<void> {
+  async installCallback(
+    userObjectId: string, failNext = 0, initiationNonce = "nonce",
+    { completes = false, ephemeral = false }: { completes?: boolean; ephemeral?: boolean } = {},
+  ): Promise<void> {
     callbackTallies.set(userObjectId, { expiredNotices: 0, failNext });
-    const callback = (this.ctx.exports as unknown as TestExports).TestCallback({ props: { userObjectId } });
+    const callback = (this.ctx.exports as unknown as TestExports).TestCallback({ props: { userObjectId, completes } });
     const account = this.ctx.exports.UserAccount.get(this.ctx.exports.UserAccount.idFromString(userObjectId));
     // The production entry: it stores the callback and a connect nonce, and on an account with no
     // grant yet schedules the connect timeout.
-    await account.setCallback(callback, initiationNonce, ["api", "write_repository"], false);
+    await account.setCallback(callback, initiationNonce, ["api", "write_repository"], ephemeral);
   }
 
   async expiredNotices(userObjectId: string): Promise<number> {

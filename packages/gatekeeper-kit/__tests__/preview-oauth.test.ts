@@ -1,6 +1,8 @@
 import { decodeJwt, SignJWT } from "jose";
 import { describe, expect, it } from "vitest";
 import {
+  handleOAuthCallback,
+  type OAuthCallbackAccount,
   PreviewOAuth,
   PreviewOAuthConfigurationError,
   type PreviewOAuthEnv,
@@ -307,5 +309,76 @@ describe("PreviewOAuth", () => {
     expect(location.origin + location.pathname).toBe(previewCallback);
     expect(location.searchParams.get("code")).toBe("authorization-code");
     expect(location.searchParams.get("state")).toBe(encoded);
+  });
+});
+
+/** An account whose first claim spends its nonce, as a real one's does. */
+function makeAccount(): OAuthCallbackAccount {
+  let live = true;
+  const claim = (oauthNonce: string) => {
+    if (!live || oauthNonce !== STATE.oauthNonce) return false;
+    live = false;
+    return true;
+  };
+  return {
+    consumeOAuthNonce: async oauthNonce => claim(oauthNonce),
+    acceptAuthCode: async (code, oauthNonce) => (claim(oauthNonce) ? code : null),
+  };
+}
+
+describe("handleOAuthCallback", () => {
+  const direct = new PreviewOAuth({ callbackUri: STABLE_CALLBACK, env: {} });
+  const handle = (
+    query: string,
+    account: OAuthCallbackAccount | null = makeAccount(),
+    invalidLinkHtml?: string,
+  ) => handleOAuthCallback({
+    url: new URL(`${STABLE_CALLBACK}?${query}`),
+    previewOAuth: direct,
+    accountFor: () => account,
+    invalidLinkHtml,
+    onProviderError: error => new Response(`refused:${error}`, { status: 400 }),
+    renderResult: value => new Response(`rendered:${value}`),
+  });
+
+  it("relays a preview's callback without resolving a local account", async () => {
+    const preview = new PreviewOAuth({ callbackUri: PREVIEW_CALLBACK, env: PREVIEW_ENV });
+    const state = encodeURIComponent(await preview.createAuthorizationState(STATE));
+    const response = await handleOAuthCallback({
+      url: new URL(`${STABLE_CALLBACK}?code=abc&state=${state}`),
+      previewOAuth: new PreviewOAuth({ callbackUri: STABLE_CALLBACK, env: STABLE_ENV }),
+      accountFor: () => { throw new Error("resolved a local account"); },
+      onProviderError: () => new Response("refused"),
+      renderResult: () => new Response("rendered"),
+    });
+    expect(response.headers.get("location")).toContain(PREVIEW_CALLBACK);
+  });
+
+  it("answers a malformed state or account with 400, and a signed state it has no secret for with 500", async () => {
+    expect((await handle("state=not-valid&code=abc")).status).toBe(400);
+    const unknown = await handle(`state=${await direct.createAuthorizationState(STATE)}&code=abc`, null);
+    expect(unknown.status).toBe(400);
+    const signed = await signedState(PREVIEW_CALLBACK);
+    expect((await handle(`state=${encodeURIComponent(signed)}&code=abc`)).status).toBe(500);
+  });
+
+  it("refuses a callback with no code but leaves the link usable", async () => {
+    const state = `state=${await direct.createAuthorizationState(STATE)}`;
+    const account = makeAccount();
+    expect((await handle(state, account)).status).toBe(400);
+    expect(await (await handle(`${state}&code=c1`, account)).text()).toBe("rendered:c1");
+  });
+
+  it("spends the link on a provider error, and answers a replay with the default or supplied page", async () => {
+    const state = `state=${await direct.createAuthorizationState(STATE)}`;
+    const account = makeAccount();
+    const refused = await handle(`${state}&error=consent_required`, account);
+    expect(await refused.text()).toBe("refused:consent_required");
+    for (const replay of ["code=c1", "error=consent_required"]) {
+      const expired = await handle(`${state}&${replay}`, account);
+      expect(await expired.text()).toMatch(/This link has expired/);
+      expect(expired.headers.get("cache-control")).toBe("no-store");
+      expect(await (await handle(`${state}&${replay}`, account, "own page")).text()).toBe("own page");
+    }
   });
 });

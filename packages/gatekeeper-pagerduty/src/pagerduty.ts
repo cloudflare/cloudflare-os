@@ -29,25 +29,22 @@ import { KvTtlCache } from "@gadgets/gatekeeper-kit/cache";
 import {
   connectHandoffPageHtml, errorPageHtml, htmlResponse, INVALID_LINK_HTML,
 } from "@gadgets/gatekeeper-kit/connect-pages";
-import {
-  advanceToOAuth, claimOAuth, isCurrentConnectAttempt, putInitiation,
-} from "@gadgets/gatekeeper-kit/connect-handshake";
+import { commitOAuthReconnect, completeOAuthAttempt } from "@gadgets/gatekeeper-kit/connect-completion";
+import { advanceToOAuth, claimOAuth, putInitiation } from "@gadgets/gatekeeper-kit/connect-handshake";
 import { CONNECT_TIMEOUT_MS, NONCE_BYTES, generateNonce } from "@gadgets/gatekeeper-kit/connect-nonce";
 import {
   CredentialCoordinator,
   CredentialSource,
   CredentialsExpiredError,
-  isConnectionSuperseded,
   isCredentialsExpired,
   type CredentialsWithIdentity,
   type RejectionVerdict,
 } from "@gadgets/gatekeeper-kit/credentials";
 import { notifyCredentialsExpiredOnce } from "@gadgets/gatekeeper-kit/credential-expiry";
-import { commitStagedCredentials, discardStagedCredentials, stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
 import {
   OAuthClient, createPkce, mergeOAuthTokens, oauthRefresh, type OAuthTokens,
 } from "@gadgets/gatekeeper-kit/oauth-client";
-import { PreviewOAuth, PreviewOAuthConfigurationError } from "@gadgets/gatekeeper-kit/preview-oauth";
+import { handleOAuthCallback, PreviewOAuth } from "@gadgets/gatekeeper-kit/preview-oauth";
 import { PagerDutyApi, isAuthError, isDenial } from "./pagerduty-api";
 import {
   RECONNECT_MESSAGE,
@@ -141,8 +138,8 @@ type ConnectAttempt = {
   firstConnect?: true;
 };
 
-/** A reconnect's grant, staged until the Workshop confirms the browser that finished it. */
-type ReconnectStage = { grant: Grant; identity: Identity; startedUnder: string };
+/** What a reconnect stages beside its grant until the Workshop confirms the browser that finished it. */
+type ReconnectExtra = { identity: Identity };
 
 /** How the callback ended: a handoff for the browser, or a refusal to show it. */
 type CallbackResult = { handoff: ConnectHandoff } | { refused: { title: string; detail: string } };
@@ -233,32 +230,16 @@ export default {
     if (relPath === "/oauth") {
       const previewOAuth = previewOAuthFor(env);
       if (previewOAuth instanceof Response) return previewOAuth;
-      let doId: string;
-      let oauthNonce: string;
-      try {
-        const result = await previewOAuth.handleCallback(url);
-        if (result.kind === "relay") return result.response;
-        ({ userObjectId: doId, oauthNonce } = result.state);
-      } catch (error) {
-        if (error instanceof PreviewOAuthConfigurationError) return new Response(error.message, { status: 500 });
-        return new Response("Error: malformed state", { status: 400 });
-      }
-      const stub = accountFor(ctx, doId);
-      if (stub === null) return new Response("Error: malformed state", { status: 400 });
-
-      if (url.searchParams.get("error")) {
-        // The refusal ends the attempt: its nonce is consumed so a replayed callback cannot resume it.
-        if (!await stub.consumeOAuthNonce(oauthNonce)) return htmlResponse(INVALID_LINK_HTML);
-        return htmlResponse(errorPageHtml(
-          "PagerDuty authorization was not granted", "Start the connection again from the Workshop."), 400);
-      }
-      const code = url.searchParams.get("code");
-      if (!code) return new Response("Error: no 'code' provided", { status: 400 });
-
-      const result = await stub.acceptAuthCode(code, oauthNonce);
-      if (result === null) return htmlResponse(INVALID_LINK_HTML);
-      if ("refused" in result) return htmlResponse(errorPageHtml(result.refused.title, result.refused.detail), 409);
-      return htmlResponse(connectHandoffPageHtml(result.handoff));
+      return await handleOAuthCallback({
+        url,
+        previewOAuth,
+        accountFor: doId => accountFor(ctx, doId),
+        onProviderError: () => htmlResponse(errorPageHtml(
+          "PagerDuty authorization was not granted", "Start the connection again from the Workshop."), 400),
+        renderResult: result => "refused" in result
+          ? htmlResponse(errorPageHtml(result.refused.title, result.refused.detail), 409)
+          : htmlResponse(connectHandoffPageHtml(result.handoff)),
+      });
     }
 
     if (relPath === "/webhook" && req.method === "POST") return await handleWebhook(req, env, ctx.exports);
@@ -370,91 +351,78 @@ export class UserAccount extends DurableObject<Env> {
   }
 
   /**
-   * Finishes the code exchange. PagerDuty's authorization code lives 30 seconds, so nothing runs
-   * between claiming the nonce and the exchange. PagerDuty documents no token revocation, so a
-   * grant this refuses is dropped rather than revoked.
+   * Finishes the code exchange. PagerDuty's authorization code lives 30 seconds, so no asynchronous
+   * work runs between claiming the nonce and the exchange. PagerDuty documents no token revocation,
+   * so a grant this refuses is dropped rather than revoked.
    * @returns The handoff, a refusal to show, or null when the callback's nonce doesn't match.
    */
   async acceptAuthCode(code: string, oauthNonce: string): Promise<CallbackResult | null> {
     const kv = this.ctx.storage.kv;
-    const attempt = claimOAuth<ConnectAttempt>(kv, oauthNonce, Date.now());
-    if (attempt === null) return null;
-    const tokens = await oauthClient(this.env).exchangeCode({
-      code, redirectUri: attempt.redirectUri, codeVerifier: attempt.codeVerifier,
-    });
-    const grant = toGrant(tokens);
+    const result = await completeOAuthAttempt<
+      ConnectAttempt, Grant, ReconnectExtra, { title: string; detail: string }
+    >({
+      kv,
+      creds: this.#creds,
+      oauthNonce,
+      exchange: async (attempt, firstConnect) => {
+        const tokens = await oauthClient(this.env).exchangeCode({
+          code, redirectUri: attempt.redirectUri, codeVerifier: attempt.codeVerifier,
+        });
+        const grant = toGrant(tokens);
 
-    const missing = missingScopes(grant.scopes);
-    if (missing.length > 0) {
-      return {
-        refused: {
-          title: "The PagerDuty app is missing permissions",
-          detail: `PagerDuty didn't grant ${missing.join(", ")}. Ask whoever registered the app to ` +
-            "add these permissions, then connect again.",
-        },
-      };
-    }
-    if (!tokens.idToken) throw new Error("PagerDuty did not say which user authorized this connection.");
-    let identity: Identity;
-    try {
-      // `oauthClient()` refused to exchange the code without a client ID.
-      identity = await fetchUser(grant.accessToken, await verifyIdToken(tokens.idToken, this.env.CLIENT_ID!));
-    } catch (error) {
-      logger.error("could not verify who authorized a PagerDuty connection", { event: "pagerduty.oauth.identity.failed", error });
-      throw new Error("Could not read which PagerDuty user authorized this connection. Please try again.",
-        { cause: error });
-    }
-
-    const callback = kv.get<Fetcher<GatekeeperConnectCallback>>("callback");
-    if (callback === undefined) {
-      throw new Error("The PagerDuty account was disconnected while it was being authorized. Connect it again.");
-    }
-
-    let handoff: ConnectHandoff;
-    if (!attempt.firstConnect) {
-      const pinned = kv.get<Identity>("identity");
-      if (pinned !== undefined && (pinned.userId !== identity.userId || pinned.accountId !== identity.accountId)) {
+        const missing = missingScopes(grant.scopes);
+        if (missing.length > 0) {
+          return {
+            kind: "refused",
+            refusal: {
+              title: "The PagerDuty app is missing permissions",
+              detail: `PagerDuty didn't grant ${missing.join(", ")}. Ask whoever registered the app to ` +
+                "add these permissions, then connect again.",
+            },
+          };
+        }
+        if (!tokens.idToken) throw new Error("PagerDuty did not say which user authorized this connection.");
+        let identity: Identity;
+        try {
+          // `oauthClient()` refused to exchange the code without a client ID.
+          identity = await fetchUser(grant.accessToken, await verifyIdToken(tokens.idToken, this.env.CLIENT_ID!));
+        } catch (error) {
+          logger.error("could not verify who authorized a PagerDuty connection", { event: "pagerduty.oauth.identity.failed", error });
+          throw new Error("Could not read which PagerDuty user authorized this connection. Please try again.",
+            { cause: error });
+        }
+        if (!firstConnect) {
+          const pinned = kv.get<Identity>("identity");
+          if (pinned !== undefined && (pinned.userId !== identity.userId || pinned.accountId !== identity.accountId)) {
+            return {
+              kind: "refused",
+              refusal: {
+                title: "That's a different PagerDuty user",
+                detail: `This connection is for ${pinned.email} on ${webHost(pinned)}, but PagerDuty authorized ` +
+                  `${identity.email} on ${webHost(identity)}. Sign in as ${pinned.email} and reconnect, or ` +
+                  "connect the other user as a separate account.",
+              },
+            };
+          }
+        }
         return {
-          refused: {
-            title: "That's a different PagerDuty user",
-            detail: `This connection is for ${pinned.email} on ${webHost(pinned)}, but PagerDuty authorized ` +
-              `${identity.email} on ${webHost(identity)}. Sign in as ${pinned.email} and reconnect, or ` +
-              "connect the other user as a separate account.",
-          },
+          kind: "authorized",
+          grant,
+          stageExtra: { identity },
+          writeMetadata: () => { kv.put<Identity>("identity", identity); },
+          clearMetadata: () => { kv.delete("identity"); },
         };
-      }
-      if (!isCurrentConnectAttempt(kv, oauthNonce)
-        || !this.#creds.isCurrentConnection(attempt.startedUnder)) {
-        throw new Error("This PagerDuty account was reconnected again while this reconnect was finishing, " +
-          "so this one was discarded.");
-      }
-      // The reconnect URL is a bearer capability, so the new grant is only staged until the
-      // Workshop has confirmed the browser that finished the flow is the owner's.
-      discardStagedCredentials<ReconnectStage>(kv);
-      const stageId = stageCredentials<ReconnectStage>(kv,
-        { grant, identity, startedUnder: attempt.startedUnder }, Date.now());
-      handoff = await callback.reconnectComplete(stageId);
-    } else {
-      try {
-        this.#creds.connect(grant, { ifGeneration: attempt.startedUnder });
-      } catch (error) {
-        if (!isConnectionSuperseded(error)) throw error;
-        throw new Error("The PagerDuty account was disconnected while it was being authorized. Connect it again.",
-          { cause: error });
-      }
-      kv.put<Identity>("identity", identity);
-      try {
-        const props = { userObjectId: this.ctx.id.toString() };
-        handoff = await callback.complete(this.ctx.exports.GatekeeperUserImpl({ props }));
-      } catch (error) {
-        // A connection the Workshop never took leaves its grant with nobody: drop it.
-        this.#creds.clear();
-        kv.delete("identity");
-        throw error;
-      }
-    }
+      },
+      createUser: () => this.ctx.exports.GatekeeperUserImpl({ props: { userObjectId: this.ctx.id.toString() } }),
+      messages: {
+        disconnected: "The PagerDuty account was disconnected while it was being authorized. Connect it again.",
+        superseded: "This PagerDuty account was reconnected again while this reconnect was finishing, so this one was discarded.",
+      },
+    });
+    if (result.kind === "invalid-nonce") return null;
+    if (result.kind === "refused") return { refused: result.refusal };
     await this.ctx.storage.deleteAlarm();
-    return { handoff };
+    return { handoff: result.handoff };
   }
 
   /**
@@ -462,16 +430,15 @@ export class UserAccount extends DurableObject<Env> {
    * the connection stays pinned to the user it was made with.
    */
   async commitReconnect(stageId: string): Promise<void> {
-    const staged = commitStagedCredentials<ReconnectStage>(this.ctx.storage.kv, Date.now(), stageId);
-    if (!staged) throw new Error("No reconnect is awaiting confirmation. Please try again.");
-    try {
-      this.#creds.connect(staged.grant, { ifGeneration: staged.startedUnder });
-    } catch (error) {
-      if (!isConnectionSuperseded(error)) throw error;
-      throw new Error("This PagerDuty account was reconnected again while this reconnect was finishing, " +
-        "so this one was discarded.", { cause: error });
-    }
-    this.ctx.storage.kv.put<Identity>("identity", staged.identity);
+    await commitOAuthReconnect<Grant, ReconnectExtra>({
+      kv: this.ctx.storage.kv,
+      creds: this.#creds,
+      stageId,
+      writeMetadata: ({ identity }) => { this.ctx.storage.kv.put<Identity>("identity", identity); },
+      messages: {
+        superseded: "This PagerDuty account was reconnected again while this reconnect was finishing, so this one was discarded.",
+      },
+    });
   }
 
   /** The credential triple a facet's `CredentialSource` reads, refresh material projected out. */

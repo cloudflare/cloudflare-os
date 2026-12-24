@@ -1,4 +1,5 @@
 import { SignJWT, jwtVerify, type JWTPayload } from "jose";
+import { htmlResponse, INVALID_LINK_HTML } from "./connect-pages";
 
 const OAUTH_STATE_MAX_AGE = "10m";
 const HEX_64 = /^[0-9a-f]{64}$/i;
@@ -302,4 +303,73 @@ export class PreviewOAuth {
       state: { userObjectId: state.userObjectId, oauthNonce: state.oauthNonce },
     };
   }
+}
+
+/** Minimal account handle driven by {@link handleOAuthCallback}. */
+export type OAuthCallbackAccount = {
+  /** Consumes the live OAuth nonce when the provider redirects back with `error`. */
+  consumeOAuthNonce(oauthNonce: string): PromiseLike<boolean>;
+  /** Finishes the code exchange, or returns `null` when `oauthNonce` is no longer live. */
+  acceptAuthCode(code: string, oauthNonce: string): PromiseLike<unknown>;
+};
+
+/** Inputs to {@link handleOAuthCallback}. */
+export type HandleOAuthCallbackOptions<Account extends OAuthCallbackAccount> = {
+  /** Incoming `/oauth` request URL. */
+  url: URL;
+  /** Validated preview OAuth configuration for this Worker. */
+  previewOAuth: PreviewOAuth;
+  /** Resolves `userObjectId` to an account stub, or `null` if malformed. */
+  accountFor(userObjectId: string): Account | null;
+  /** Page for an expired, already used, or unknown nonce. Defaults to the kit's `INVALID_LINK_HTML`. */
+  invalidLinkHtml?: string;
+  /** Renders the error response after a provider refusal (`error` query parameter) has consumed the nonce. */
+  onProviderError(oauthError: string, url: URL): Response;
+  /** Renders the response for a non-null `acceptAuthCode()` result (handoff or refusal page). */
+  renderResult(result: Exclude<Awaited<ReturnType<Account["acceptAuthCode"]>>, null>): Response;
+};
+
+/**
+ * Handles an `/oauth` callback, in production or a preview: validates or relays state, resolves the
+ * target account, consumes the nonce on provider refusal (`error`) so replays cannot resume the
+ * attempt, requires `code`, and forwards the code to `acceptAuthCode()`.
+ * @param options Request URL, preview OAuth instance, account resolver, and page renderers.
+ * @returns Relay redirect, hardened error/invalid-link HTML page, or rendered completion response.
+ */
+export async function handleOAuthCallback<Account extends OAuthCallbackAccount>(
+  options: HandleOAuthCallbackOptions<Account>,
+): Promise<Response> {
+  const {
+    url, previewOAuth, accountFor, invalidLinkHtml = INVALID_LINK_HTML, onProviderError, renderResult,
+  } = options;
+
+  let userObjectId: string;
+  let oauthNonce: string;
+  try {
+    const result = await previewOAuth.handleCallback(url);
+    if (result.kind === "relay") return result.response;
+    ({ userObjectId, oauthNonce } = result.state);
+  } catch (error) {
+    if (error instanceof PreviewOAuthConfigurationError) {
+      return new Response(error.message, { status: 500 });
+    }
+    return new Response("Error: malformed state", { status: 400 });
+  }
+
+  const stub = accountFor(userObjectId);
+  if (stub === null) return new Response("Error: malformed state", { status: 400 });
+
+  const oauthError = url.searchParams.get("error");
+  if (oauthError) {
+    // The refusal ends the attempt: its nonce is consumed so a replayed callback cannot resume it.
+    if (!await stub.consumeOAuthNonce(oauthNonce)) return htmlResponse(invalidLinkHtml);
+    return onProviderError(oauthError, url);
+  }
+
+  const code = url.searchParams.get("code");
+  if (!code) return new Response("Error: no 'code' provided", { status: 400 });
+
+  const result = await stub.acceptAuthCode(code, oauthNonce);
+  if (result === null) return htmlResponse(invalidLinkHtml);
+  return renderResult(result as Exclude<Awaited<ReturnType<Account["acceptAuthCode"]>>, null>);
 }

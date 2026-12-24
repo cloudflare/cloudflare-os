@@ -14,7 +14,7 @@ import {
 import { INITIATION_NONCE_LIFETIME_MS } from "../../src/connect-nonce";
 import { fakeKv } from "../fake-kv";
 
-function makeKv(): ConnectNonceKv {
+function makeKv() {
   return fakeKv();
 }
 
@@ -201,7 +201,7 @@ describe("checking an attempt before claiming it", () => {
       putInitiation(kv, "newer", 103);
       claimOAuth(kv, advanceToOAuth(kv, "newer", 104)!, 105);
     }],
-    ["the nonce is deleted, as a disconnect does", (kv: ConnectNonceKv) => kv.delete(NONCE_KEY)],
+    ["the nonce is deleted, as a disconnect does", (kv: ReturnType<typeof fakeKv>) => kv.delete(NONCE_KEY)],
   ])("fails the claim when %s between the check and the claim", (_name, meanwhile) => {
     const kv = makeKv();
     const nonce = shown(kv);

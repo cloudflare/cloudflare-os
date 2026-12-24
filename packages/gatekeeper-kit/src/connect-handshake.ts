@@ -8,10 +8,10 @@ import {
   OAUTH_NONCE_LIFETIME_MS,
   type TimedNonce,
 } from "./connect-nonce";
-import type { KvMutable } from "./kv";
+import type { KvReadWrite } from "./kv";
 
 /** The Durable Object KV surface this module needs. */
-export type ConnectNonceKv = KvMutable;
+export type ConnectNonceKv = KvReadWrite;
 
 /** KV key holding the in-flight connect nonce. Unchanged from every current gatekeeper. */
 export const NONCE_KEY = "nonce";
