@@ -4,7 +4,6 @@
 
 import { describe, expect, it } from "vitest";
 import type { GoogleDocsDocument, GoogleDocsTab, StructuralElement } from "../src/docs-api";
-import { inHandDocCopies } from "../src/docs-copy";
 import { fetchedDoc, pruneTab, tabIdentity } from "../src/docs-replica";
 import type { FetchedDoc } from "../src/docs-replica";
 import { cutRuns, decodeRun, RUN_SIZES } from "../src/docs-runs";
@@ -527,25 +526,6 @@ describe("a fetched document, held", () => {
     expect(moved(() => store.keep(DOC, same, NONE))).toEqual(write(n, 0, 0));
   });
 
-  it.each([...RECORDED, ...LARGE, MARKED])(
-    "an in-hand copy renders a tab from the held runs: $name", ({ tabs }) => {
-      let copies = inHandDocCopies();
-      let copy = copies.keep(copies.hold(documentOf(tabs, "r1"), 1_000))!;
-
-      for (let tab of tabs) {
-        let pruned = pruneTab(tab);
-        let version = copy.tab(tab.tabId)!;
-        let { markdown } = docTabToMarkdown(pruned);
-        // Twice: the copy keeps no rendering, and each read counts the Markdown it joined.
-        for (let read = 0; read < 2; read++) {
-          docStoreCost.peakMarkdownCharsInHand = 0;
-          expect(copy.markdown(version)).toBe(markdown);
-          expect(docStoreCost.peakMarkdownCharsInHand).toBe(markdown.length);
-        }
-        expect(version.bodyEndIndex).toBe(pruned.body.content.at(-1)!.endIndex);
-      }
-    });
-
   describe("refuses what is past a row before it is rendered or held", () => {
     const past = "x".repeat(DOC_ROW_BYTES + 1);
     /** Six paragraphs, the sixth past a row and one the renderer throws on, and one after it. */
@@ -578,16 +558,11 @@ describe("a fetched document, held", () => {
       // The two runs before it were rendered, and it was not: the row's error is the one thrown.
       expect(cost.runsRendered).toBe(2);
       expect(storage.rows().doc_run).toEqual([]);
-      // No read waits with it, with a store or without one.
-      for (let hold of [
-        () => heldDoc(DOC, store.fetched(documentOf([paragraphPastARow()]), 1_000)),
-        () => inHandDocCopies().hold(documentOf([paragraphPastARow()]), 1_000),
-      ]) {
-        let refusal = thrown(hold);
-        expect(refusal).toBeInstanceOf(DocRowTooLargeError);
-        // The same refusal, of a run cut to whatever sizes its reader cuts to.
-        expect((refusal as Error).message.split(":")[0]).toBe((error as Error).message.split(":")[0]);
-      }
+      // No read waits with it.
+      let refusal = thrown(() =>
+        heldDoc(DOC, store.fetched(documentOf([paragraphPastARow()]), 1_000)));
+      expect(refusal).toBeInstanceOf(DocRowTooLargeError);
+      expect((refusal as Error).message.split(":")[0]).toBe((error as Error).message.split(":")[0]);
     });
 
     it("refuses a tab whose lists are past a row before any run of it", () => {

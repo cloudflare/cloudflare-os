@@ -1392,27 +1392,6 @@ function renderedStored(marked: boolean, render: () => RenderedRun): RenderedRun
   }
 }
 
-/**
- * The Markdown of `tab`: each run rendered from its elements with the carry of the one before
- * and joined in order, which is what `DocStore.markdown` answers of the tab's version once it
- * is stored. Reads `tab.runs` to its end, one run in hand at a time; stores nothing. A pass of
- * its own: it owns its carry and moves it in place past each run.
- * @throws `DocRunRenderError` where the renderer throws on a run.
- */
-export function fetchedMarkdown(tab: FetchedDocTab): string {
-  let { context } = tab;
-  let carry = initialCarry();
-  let pieces: string[] = [];
-  for (let run of tab.runs) {
-    let rendered = renderedInHand(run.elements, context, carry);
-    pieces.push(rendered.markdown);
-    advanceCarry(carry, rendered.summary);
-  }
-  let markdown = pieces.length === 1 ? pieces[0] : pieces.join("");
-  markdownInHand(markdown);
-  return markdown;
-}
-
 // How many bytes a chunk of a held document holds, and a frame's head.
 const HELD_CHUNK_BYTES = 1 << 20;
 const HELD_HEAD_BYTES = 12;

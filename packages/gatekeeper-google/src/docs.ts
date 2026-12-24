@@ -28,7 +28,7 @@ import {
 } from "./docs-api";
 import { changedElements, changedLists } from "./docs-changed-elements";
 import {
-  inHandDocCopies, StoredDocCopy, storedDocCopy, storedIn,
+  StoredDocCopy, storedDocCopy,
   type DocCopy, type DriveDocCopies, type HeldDocCopy,
 } from "./docs-copy";
 import { docImageUris, docPendingDrawing, docTabDrawing } from "./docs-drawing";
@@ -1053,7 +1053,7 @@ export class GoogleDocSessionImpl extends RpcTarget
         // it finds it so: no transaction of this call undoes that.
         return this.#settled(() => this.#source.snapshot(), taken => unwrapped(() => {
           let { fetched, tab } = this.#simulate(taken, tabId, "getContent");
-          let { store } = storedIn(taken.copy);
+          let { store } = taken.copy.stored;
           let found = (version: DocVersion) =>
             quote.length === 0 || storedTabReading(store, version).find(quote) !== "none";
           return !(fetched && found(fetched)) && found(tab);
@@ -1196,7 +1196,7 @@ export class GoogleDocSessionImpl extends RpcTarget
       replay.outline, this.#simulatedTabId(replay.outline, tabId), operation);
     let part = snapshot.copy.tab(selected.tabId);
     let tab = replay.tab(selected.tabId);
-    if (forWrite && part && storedIn(snapshot.copy).store.unindexed(part)) {
+    if (forWrite && part && snapshot.copy.stored.store.unindexed(part)) {
       logger.warn("Google Doc tab cannot be indexed by the model", {
         event: "google.doc.tab.unindexed", operation,
       });
@@ -1450,7 +1450,7 @@ export class GoogleDocSessionImpl extends RpcTarget
     let { drawing } = await this.#readSettled(taken => {
       let { fetched, tab } = this.#simulate(taken, tabId, "readPendingDrawing");
       // Compared and drawn here, where the two versions stand.
-      let { store } = storedIn(taken.copy);
+      let { store } = taken.copy.stored;
       let changes = changedElements(store, fetched, tab);
       return {
         tab,
@@ -1528,7 +1528,7 @@ export class GoogleDocSessionImpl extends RpcTarget
         tabId, "replaceText", selected => {
           let label = googleDocTabLabel(selected.tab);
           let prepared = prepareTextReplacement(
-            storedIn(selected.snapshot.copy).store, selected.tab, oldMarkdown, newMarkdown, label,
+            selected.snapshot.copy.stored.store, selected.tab, oldMarkdown, newMarkdown, label,
             googleDocDisplayLimit("replaceText"));
           let { shown } = prepared;
           // The span shown holds the text named exactly once: it is unique in the tab.
@@ -1571,7 +1571,7 @@ export class GoogleDocSessionImpl extends RpcTarget
       let { selected, value: display } = await this.#prepare(tabId, "appendText", selected => {
         // What the append adds to the tab, as a read will return it.
         let rendered = prepareAppend(
-          storedIn(selected.snapshot.copy).store, selected.tab, markdown);
+          selected.snapshot.copy.stored.store, selected.tab, markdown);
         let card = {
           tab: googleDocTabLabel(selected.tab),
           ...(rendered === canonicalizeMarkdownForWrite(markdown) ? {} : { rendered }),
@@ -1664,7 +1664,7 @@ export class GoogleDocSessionImpl extends RpcTarget
     checkTableCall(call);
     let check = ({ snapshot, tab }: GoogleDocSelectedTab) => {
       let prepared = prepareTableChange(
-        storedIn(snapshot.copy).store, tab, call, googleDocTabLabel(tab));
+        snapshot.copy.stored.store, tab, call, googleDocTabLabel(tab));
       assertTableQueueRoom(this.#changes.pending().map(({ action }) => action), prepared.change);
       return prepared;
     };
@@ -1863,10 +1863,6 @@ export type DriveDocSource = DocSource & {
  * another source's keep can land in. A document whose fetch a landed write overtook is not
  * kept, and the write marks the stored copy stale (`copies.wrote()`, which the binding calls
  * where the write lands), so storage never names as current a document that lacks a write.
- *
- * With `inHandDocCopies()` the trial is a read of the held document and the kept copy is
- * that held document, so the source keeps it, in memory, and stores nothing; each read of a
- * tab's Markdown decodes and renders its runs.
  */
 export function driveDocSource(
   docsApi: GoogleDocReader, driveApi: DriveApi, documentId: string,
@@ -2004,9 +2000,8 @@ export function docSourceUnder(source: DriveDocSource, folder: string | undefine
 
 /**
  * The read-only session a Drive binding opens a Doc with: a Doc session with nothing queued.
- * It keeps the Doc in `copies`, the file's copies in its connection's store, and reads it in
- * hand where it is given none (`inHandDocCopies`); `folder` is the Drive folder its Drive
- * session stands on, if any.
+ * It keeps the Doc in `copies`, the file's copies in its connection's store; `folder` is the
+ * Drive folder its Drive session stands on, if any.
  */
 @validateRpc()
 export class GoogleDocReadSessionImpl extends RpcTarget implements GoogleDocReadSession {
@@ -2018,15 +2013,14 @@ export class GoogleDocReadSessionImpl extends RpcTarget implements GoogleDocRead
     documentId: string,
     approvalQueue: RpcStub<ApprovalQueue>,
     read: NativeRead,
-    copies?: DriveDocCopies,
+    copies: DriveDocCopies,
     folder?: string,
   ) {
     super();
     this.#session = new GoogleDocSessionImpl({
       docsApi, driveApi, documentId, approvalQueue, read,
       changes: noDocChanges(),
-      source: docSourceUnder(
-        driveDocSource(docsApi, driveApi, documentId, copies ?? inHandDocCopies()), folder),
+      source: docSourceUnder(driveDocSource(docsApi, driveApi, documentId, copies), folder),
     });
   }
 

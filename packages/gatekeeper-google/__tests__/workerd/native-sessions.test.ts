@@ -6,8 +6,9 @@ import type {
   ActionDescription, ApprovalQueue, BranchView, GitCache, HookController, HookDescription,
   ObservationDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GoogleDocsApi } from "../../src/docs-api";
+import { driveDocCopies, type DriveDocCopies } from "../../src/docs-copy";
 import { DriveApi } from "../../src/drive-api";
 import type { DriveAction, DriveQueue } from "../../src/drive-actions";
 import type { DriveDocEdits, DriveEdit } from "../../src/drive-editors";
@@ -39,6 +40,7 @@ import { presentation, shape, SIMPLE_LIGHT, slide, text } from "../slides-fixtur
 import {
   eventResponse, fakeAi, markdownJson, sentImage, streamedResponse, tokenEvents,
 } from "../workers-ai-fixture";
+import { withDocStore } from "./doc-store-host";
 
 const DOC_MIME = "application/vnd.google-apps.document";
 const SHEET_MIME = "application/vnd.google-apps.spreadsheet";
@@ -448,7 +450,7 @@ function newSession(
       docsApi: new GoogleDocsApi(getAccessToken),
       sheetsApi: new GoogleSheetsApi(getAccessToken),
       slidesApi: new GoogleSlidesApi(getAccessToken),
-      convertPdf, scope, writes,
+      convertPdf, scope, writes, docCopies,
     }, queueStub)),
   };
 }
@@ -467,10 +469,17 @@ function directSession(convertPdf: PdfConverter) {
       docsApi: new GoogleDocsApi(getAccessToken),
       sheetsApi: new GoogleSheetsApi(getAccessToken),
       slidesApi: new GoogleSlidesApi(getAccessToken),
-      convertPdf, scope: { kind: "account" }, writes: NO_COMMENTS,
+      convertPdf, scope: { kind: "account" }, writes: NO_COMMENTS, docCopies,
     }, queueStub),
   };
 }
+
+/** What each test's sessions keep their Docs in: a store of the test's own. */
+let docCopies: (fileId: string) => DriveDocCopies;
+aroundEach(run => withDocStore(async store => {
+  docCopies = fileId => driveDocCopies(() => store, fileId);
+  await run();
+}));
 
 beforeEach(() => {
   providerUrls = installProvider();
@@ -2240,7 +2249,7 @@ describe("folder-scoped native sessions", () => {
         docsApi: new GoogleDocsApi(getAccessToken),
         sheetsApi: new GoogleSheetsApi(getAccessToken),
         slidesApi: new GoogleSlidesApi(getAccessToken),
-        convertPdf, scope: { kind: "folder", folderId: ROOT }, writes,
+        convertPdf, scope: { kind: "folder", folderId: ROOT }, writes, docCopies,
       }, new RpcStub(queue))),
     };
   }

@@ -189,7 +189,7 @@ import {
   GoogleDocReadSessionImpl, type DocFreshness, type DocSource, type GoogleDocGatekeeperImplProps,
 } from "./docs";
 import { GoogleTasksApi, TasksApiError } from "./tasks-api";
-import { inHandDocCopies, lazyDocStore, type DriveDocCopies } from "./docs-copy";
+import { lazyDocStore, type DriveDocCopies } from "./docs-copy";
 import { ReadGate } from "./read-gate";
 import {
   getGoogleTasksTypesCode, GoogleTasksGatekeeperImpl, parseTasksSubresource,
@@ -3430,10 +3430,9 @@ type DriveSessionDeps = {
   editors?: DriveFileEditors;
   /**
    * What the connection's Doc store keeps of a file, with the file's pending edits
-   * (`DriveFileEditors.docCopies`). A session built with none reads each Doc in hand
-   * (`inHandDocCopies`) and stores nothing.
+   * (`DriveFileEditors.docCopies`).
    */
-  docCopies?: (fileId: string) => DriveDocCopies;
+  docCopies: (fileId: string) => DriveDocCopies;
   /** Told of each file a folder session is refused (`DriveFileEditors.docRefused`). */
   docRefused?: DriveFolderSessionCoreOptions["refused"];
 };
@@ -3538,22 +3537,13 @@ export class GoogleDriveSessionImpl extends RpcTarget
   }
 
   /**
-   * What the connection's store keeps of Doc `documentId`, or a copy read in hand for a
-   * session built with no storage.
-   */
-  #docCopiesOf(documentId: string): DriveDocCopies {
-    return this.#deps.editors?.docCopies(documentId) ?? this.#deps.docCopies?.(documentId) ??
-      inHandDocCopies();
-  }
-
-  /**
    * The source of Doc `documentId` for this session: the binding's shared one where it edits
-   * files, and otherwise one over the connection's copies, or in hand for a session built
-   * with no storage; under the folder the session stands on. Call it only for a file the
-   * scope check let this session reach: it makes what the connection keeps of the file.
+   * files, and otherwise one over the connection's copies; under the folder the session stands
+   * on. Call it only for a file the scope check let this session reach: it makes what the
+   * connection keeps of the file.
    */
   #docSource(documentId: string): DocSource {
-    let docs = this.#docCopiesOf(documentId);
+    let docs = this.#deps.docCopies(documentId);
     let open = (freshness?: DocFreshness) =>
       driveDocSource(this.#deps.docsApi, this.#driveApi, documentId, docs, freshness);
     return docSourceUnder(
@@ -3572,7 +3562,7 @@ export class GoogleDriveSessionImpl extends RpcTarget
         })
         : new GoogleDocReadSessionImpl(
           this.#deps.docsApi, this.#driveApi, documentId, queue, read,
-          this.#docCopiesOf(documentId), this.#folder()));
+          this.#deps.docCopies(documentId), this.#folder()));
   }
 
   async openGoogleSheet(

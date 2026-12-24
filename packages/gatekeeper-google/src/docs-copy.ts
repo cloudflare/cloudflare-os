@@ -7,10 +7,10 @@
 import { SingleFlight } from "@gadgets/gatekeeper-kit/single-flight";
 import type { GoogleDocsDocument, StructuralElement } from "./docs-api";
 import {
-  DOC_COPY_UNREADABLE, fetchedDoc, type FetchedDoc, type GoogleDocTabIdentity,
+  DOC_COPY_UNREADABLE, type FetchedDoc, type GoogleDocTabIdentity,
 } from "./docs-replica";
 import {
-  approvalHour, DocStore, fetchedMarkdown, heldDoc,
+  approvalHour, DocStore, heldDoc,
   type DocCopyHead, type DocCopyRecord, type DocPending, type DocStoreStorage, type DocVersion,
   type HeldDoc,
 } from "./docs-store";
@@ -24,10 +24,9 @@ import {
 export type DocCopy = {
   /**
    * Where the copy's versions are stored: the store, and the document's key in it. What a
-   * replay makes its edits in. Absent only for a copy read in hand (`inHandDocCopies`), which a
-   * session with no storage reads and nothing is replayed over.
+   * replay makes its edits in.
    */
-  readonly stored?: { readonly store: DocStore; readonly doc: string };
+  readonly stored: { readonly store: DocStore; readonly doc: string };
   /**
    * Every tab's identity, in the document's order (depth-first, parents before children).
    * Never changed in place: each replay folds the pending adds over it, and answers this array
@@ -48,7 +47,7 @@ export type DocCopy = {
   markdown(version: DocVersion): string;
   /**
    * The elements of each run of `version`, a base version of this copy, in order, one run
-   * decoded at a time (`DocStore.runs`; a copy read in hand decodes its held tab's runs).
+   * decoded at a time (`DocStore.runs`).
    * For a reader of the tab's own text. Valid until the next await.
    * @throws An `Error` whose message is `DOC_COPY_UNREADABLE` where storage holds another copy
    * than this one or a write was noted since, as `tab` does, and for a copy fetched and not
@@ -64,21 +63,10 @@ export type DocCopy = {
    * queued left (its result, the version it gave, that version's rendering) is removed by the
    * next preparation, and at most one such edit's rows are ever stored. Does nothing for a
    * copy that is not the stored one: a trial's, which its trial sweeps, one fetched and not
-   * kept, one read in hand, and a view that was given no `pending`.
+   * kept, and a view that was given no `pending`.
    */
   sweep(): void;
 };
-
-/**
- * The store and the document's key of `copy`.
- * @throws For a copy read in hand: a session with no storage queues no edit.
- */
-export function storedIn(copy: DocCopy): NonNullable<DocCopy["stored"]> {
-  if (!copy.stored) {
-    throw new Error("This copy of the Google Doc is read in hand: it is kept in no store.");
-  }
-  return copy.stored;
-}
 
 /**
  * The view of the copy `head` names, of document `doc` in `store`. It remembers `head`, the
@@ -136,7 +124,7 @@ export function storedDocCopy(
  * its fetch and the scope check that lets it be kept; it is read through `DocSource.read`.
  */
 export function unkeptDocCopy(
-  stored: NonNullable<DocCopy["stored"]>, outline: readonly GoogleDocTabIdentity[],
+  stored: DocCopy["stored"], outline: readonly GoogleDocTabIdentity[],
 ): DocCopy {
   return {
     stored,
@@ -550,72 +538,6 @@ export function driveDocCopies(
     wrote: () => store().touch(doc, { stale: true }),
     sweep: () => store().sweep(doc, pending(store())),
     tend: () => limits?.expire(doc),
-  };
-}
-
-/**
- * `DriveDocCopies` for a session that was given no storage: the document is read IN HAND.
- * `hold` answers the document held (`heldDoc`: its runs' stored JSON as bytes, and nothing
- * made of them); `unkept` and `keep` answer a copy that holds that held document (`tab`
- * answers a handle made from the tab's record, `markdown` decodes and renders the tab's runs
- * one at a time, `runs` decodes them one at a time, `held()` is `true`, `stored` is absent);
- * `trial` runs `use` over such a copy, and `tryFetched` over one that holds the document for
- * the length of `use`; `approvedUnder`, `wrote`, `sweep` and `tend` do nothing, and so does
- * the copy's `sweep`. So the snapshot its source keeps holds the document in memory, for as
- * long as the source does: it is the one holder of a document in a source's memory. No
- * rendering is kept: each `markdown` renders the tab. It refuses a document the store could
- * not hold, one with an element or a tab's lists past a row, as a session with storage does,
- * though it stores nothing: one reading of a fetched document serves both.
- *
- * It exists for `GoogleDriveSessionImpl` built with no storage at all, which reads Docs
- * without editing them. Every session a Drive connection's Durable Object builds, read-only
- * ones included, is given the connection's store and keeps its Docs there, so these bytes
- * wait only in a session built with no storage.
- */
-export function inHandDocCopies(): DriveDocCopies {
-  return {
-    hold: (document, fetchedAt) => heldDoc("", fetchedDoc(document, fetchedAt)),
-    trial: (document, use) => use(inHandDocCopy(document)),
-    tryFetched: (document, fetchedAt, use) =>
-      use(inHandDocCopy(heldDoc("", fetchedDoc(document, fetchedAt)))),
-    keep: inHandDocCopy,
-    approvedUnder() {},
-    unkept: inHandDocCopy,
-    wrote() {},
-    sweep() {},
-    tend() {},
-  };
-}
-
-/** A copy that holds `document` itself, and no rendering of it: what `inHandDocCopies` answers. */
-function inHandDocCopy(document: HeldDoc): DocCopy {
-  return {
-    outline: document.tabs.map(tab => tab.identity),
-    tab(tabId) {
-      let found = document.tabs.find(tab => tab.identity.tabId === tabId);
-      // A handle of the tab in hand: it names no stored version, and no run is read for it.
-      return found && {
-        ...found.identity,
-        id: tabId,
-        doc: "",
-        bodyEndIndex: found.bodyEndIndex,
-        exact: false,
-        writeMarkers: found.writeMarkers,
-      };
-    },
-    markdown(version) {
-      let found = document.tabs.find(tab => tab.identity.tabId === version.tabId);
-      if (!found) throw new Error(DOC_COPY_UNREADABLE);
-      return fetchedMarkdown(found);
-    },
-    runs(version) {
-      let found = document.tabs.find(tab => tab.identity.tabId === version.tabId);
-      if (!found) throw new Error(DOC_COPY_UNREADABLE);
-      // The mapper's run is its own: nothing here names a run when the next is decoded.
-      return Iterator.from(found.runs).map(run => run.elements);
-    },
-    held: () => true,
-    sweep() {},
   };
 }
 

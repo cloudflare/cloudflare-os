@@ -1,7 +1,7 @@
 // A Google Doc's gatekeeper, sessions and Drive editors keep nothing of a document between two
 // requests: a census of the source's fields and variables, then what a second read does.
 
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript6";
 import { describe, expect, it } from "vitest";
@@ -314,43 +314,6 @@ describe("what is kept between two requests, by the source's own text", () => {
     for (let counters of [docStoreCost, replayCost]) {
       expect(Object.values(counters).every(count => typeof count === "number")).toBe(true);
     }
-  });
-
-  it("a session with no storage is the one place a source holds a document", () => {
-    // `inHandDocCopies` closes over a held document: only for a session with no storage.
-    expect(declaredBy("docs-copy.ts", "inHandDocCopies")).toEqual({ parameters: [], variables: [] });
-    expect(declaredBy("docs-copy.ts", "inHandDocCopy"))
-      .toEqual({ parameters: ["document"], variables: [] });
-    let makers = nodesOf(parsed("docs-copy.ts")).filter(node =>
-      ts.isIdentifier(node) && node.text === "inHandDocCopy" &&
-      !ts.isFunctionDeclaration(node.parent));
-    let within = functionOf("docs-copy.ts", "inHandDocCopies");
-    expect(makers.length).toBeGreaterThan(0);
-    for (let maker of makers) {
-      expect(maker.pos >= within.pos && maker.end <= within.end, maker.parent.getText()).toBe(true);
-    }
-    // Called only by a Drive session with no store and a read-only Doc session.
-    let callers: string[] = [];
-    let sources = readdirSync(SRC, { recursive: true, encoding: "utf8" })
-      .filter(file => /\.tsx?$/.test(file)).toSorted();
-    for (let file of sources) {
-      for (let node of nodesOf(parsed(file))) {
-        if (!ts.isCallExpression(node) || node.expression.getText() !== "inHandDocCopies") continue;
-        let owner: ts.Node = node;
-        while (!ts.isClassDeclaration(owner) && !ts.isSourceFile(owner)) owner = owner.parent;
-        let method: ts.Node = node;
-        while (!ts.isMethodDeclaration(method) && !ts.isConstructorDeclaration(method) &&
-            !ts.isSourceFile(method)) method = method.parent;
-        callers.push([
-          file, ts.isClassDeclaration(owner) ? owner.name?.text : "",
-          ts.isMethodDeclaration(method) ? method.name.getText() : "constructor",
-        ].join(" "));
-      }
-    }
-    expect(callers).toEqual([
-      "docs.ts GoogleDocReadSessionImpl constructor",
-      "google.ts GoogleDriveSessionImpl #docCopiesOf",
-    ]);
   });
 });
 

@@ -23,7 +23,7 @@ import {
   assertDocEditReplayable, docEditKey, DocEditRefusedError, docEditResult, docEditTab, docRefusal,
   docTabReducer, replayableDocEdits, type DocEdit, type DocRefusal,
 } from "./docs-replay";
-import { storedIn, type DocCopy } from "./docs-copy";
+import type { DocCopy } from "./docs-copy";
 import {
   DOC_COPY_UNREADABLE, googleDocNamedRangeIds, googleDocNamedRanges, googleDocWriteMarkerName,
   pruneTab, type GoogleDocTabIdentity,
@@ -482,7 +482,7 @@ export function blankDocTabToKeep(action: GoogleDocAddTabAction): GoogleDocsTab 
  * id (its place is the outline's to hold); an edit reduces as `docTabReducer` reduces it.
  */
 export function googleDocTabReducer(
-  copy: NonNullable<DocCopy["stored"]>,
+  copy: DocCopy["stored"],
 ): SimulationStoreOptions<string, DocVersion, DocVersion, GoogleDocPendingAction, DocRefusal> {
   let edits = docTabReducer(copy.store);
   return {
@@ -617,7 +617,7 @@ function replayDoc(
 
   // The fold of one tab's records over that tab's version in the copy's store, made for this
   // replay and gone with it.
-  let tabFold = createSimulationStore(googleDocTabReducer(storedIn(copy)));
+  let tabFold = createSimulationStore(googleDocTabReducer(copy.stored));
 
   // The edits of a tab neither the document nor a queued add holds are refused here, reading no
   // tab.
@@ -912,7 +912,7 @@ function planFromCopy(action: GoogleDocEditAction, held: GoogleDocSnapshot):
     // version is never sent from a result stored for it.
     assertDocEditReplayable(action);
     let base = copy.tab(docEditTab(copy.outline, action).tabId);
-    let { store } = storedIn(copy);
+    let { store } = copy.stored;
     if (!base || store.unindexed(base)) return undefined;
     // The requests a replay stored for the edit; otherwise made as a replay makes them.
     let stored = store.result(base, docEditKey(action));
@@ -968,7 +968,7 @@ function fetchedEdit(
       let base = copy.tab(tabId);
       if (!base) throw new Error(DOC_COPY_UNREADABLE);
       try {
-        return { write: { tab: base, requests: checkedEditRequests(storedIn(copy).store, base, action) } };
+        return { write: { tab: base, requests: checkedEditRequests(copy.stored.store, base, action) } };
       } catch (error) {
         // Anything else is a fault of storage, not of the edit, and passes as storage threw it
         // (`unwrapped`).

@@ -21,7 +21,7 @@ import {
   applyDocEdit, docEditResult, materializeDocEdit, type DocEdit,
 } from "../../src/docs-replay";
 import {
-  driveDocCopies, DriveDocCopyLimits, StoredDocCopy, storedDocCopy, storedIn, type DocCopy,
+  driveDocCopies, DriveDocCopyLimits, StoredDocCopy, storedDocCopy, type DocCopy,
   type DocCopyRemoval,
 } from "../../src/docs-copy";
 import { DOC_COPY_UNREADABLE, pruneTab } from "../../src/docs-replica";
@@ -386,7 +386,7 @@ describe("Google Doc edit definitions", () => {
     let held = snapshotOf(docAt("r-copy", "Draft"));
     let earlier: Append = { ...APPEND, markdownVersion: 5 };
     // What a replay of the same edit, previewed under the current version, stored.
-    let stored = docEditResult(storedIn(held.copy).store, held.copy.tab("tab-1")!, earlier);
+    let stored = docEditResult(held.copy.stored.store, held.copy.tab("tab-1")!, earlier);
     expect(stored.requests.length).toBeGreaterThan(0);
     let { api, landed, unapplyable, docHost } = host(docAt("r-now", "Draft"), undefined, held);
 
@@ -426,7 +426,7 @@ describe("Google Doc edit definitions", () => {
 
   it("sends the batch a replay stored for the edit, decoding no tab", inStore(async () => {
     let held = snapshotOf(docAt("r-copy", "Draft"));
-    let { requests } = docEditResult(storedIn(held.copy).store, held.copy.tab("tab-1")!, APPEND);
+    let { requests } = docEditResult(held.copy.stored.store, held.copy.tab("tab-1")!, APPEND);
     let { api, docHost } = host(docAt("r-now", "Other"), undefined, held);
     let decoded = docStoreCost.runsDecoded;
 
@@ -2104,7 +2104,7 @@ describe("replaying a Doc's queue one tab at a time", () => {
     /** An add and two edits of its tab, replayed over a copy of "Draft". */
     function addedTab() {
       let { copy } = snapshotOf(document("Draft"));
-      let { store, doc } = storedIn(copy);
+      let { store, doc } = copy.stored;
       let pending: GoogleDocPendingAction[] = [
         { id: 1, action: add("pending-tab-a", {}) },
         { id: 2, action: appendTo("pending-tab-a", "First words") },

@@ -9,4 +9,4 @@
  * `__tests__/docs-derived.test.ts` lists, which fails, with the value to put here, whenever
  * that code moves. Record it then; nothing else is to be remembered.
  */
-export const DOC_DERIVED = "ea4e479c12c31aac00a5b1cddf87690d1937fbea87d0d36351387e320e92d427";
+export const DOC_DERIVED = "5a5c677655f5fb57ee2bdbff5b48ea283041f4489a7ecdeedf8894d9c3556cdc";
