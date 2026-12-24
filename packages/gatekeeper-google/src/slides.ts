@@ -18,7 +18,9 @@ import { requireFileSubresources } from "./file-subresources";
 import { verifyGoogleSubresourceAccess, type GoogleVerifierApi } from "./google-verifier-types";
 import { jsonLength } from "./json-length";
 import { explainUnopenedFile } from "./office-conversion";
-import { ChangeConflict, conflictReason, QueuedChanges } from "./queued-changes";
+import {
+  ChangeConflict, conflictReason, noChanges, QueuedChanges, type ChangeQueue,
+} from "./queued-changes";
 import { PREVIEW_FILES } from "./previews/files";
 import { nativeFileUrl } from "./resources";
 import { batchKind, SLIDES_ACTIONS } from "./slides-actions";
@@ -89,24 +91,7 @@ export function getGoogleSlidesTypesCode(): string {
 export type GoogleSlidesGatekeeperImplProps =
   { userObjectId: string; presentationId: string } | SimulatedFileProps;
 
-/** What a session needs of its gatekeeper to show and queue changes. */
-export type SlidesChangeQueue = {
-  /**
-   * Runs `read` with the changes awaiting a decision, oldest first, while none is being applied
-   * or rejected. A change Google commits mid-read would otherwise show twice: once in what Google
-   * returns, and again replayed on top. Nor is a claimed change, which cannot be mid-apply here: an
-   * activation died applying it, so whether Google has it is unknown.
-   */
-  snapshot<T>(read: (pending: readonly QueuedChange[]) => Promise<T>): Promise<T>;
-  /**
-   * Runs `prepare` while no other change is being prepared, then queues the change it returns for
-   * approval. A change is checked against the simulation it extends, so two at once could each
-   * pass against a state the other invalidates.
-   */
-  queue<K extends keyof SlidesActions, T>(
-    kind: K, prepare: () => Promise<{ payload: SlidesActions[K]; result: T }>,
-  ): Promise<T>;
-};
+export type SlidesChangeQueue = ChangeQueue<SlidesActions>;
 
 @validateRpc()
 export class GoogleSlidesGatekeeperImpl
@@ -973,12 +958,6 @@ export class GooglePresentationSessionImpl extends RpcTarget
   }
 }
 
-/** What a read-only presentation reads through: nothing is ever queued against it. */
-const NO_CHANGES: SlidesChangeQueue = {
-  snapshot: read => read([]),
-  queue: () => Promise.reject(new Error("This Google Slides presentation is open read-only.")),
-};
-
 /**
  * A presentation opened read-only, as Drive opens one. It holds the read/write session rather than
  * extending it, so its RPC surface has no write method to call: the reads are the same code, run
@@ -997,7 +976,8 @@ export class GooglePresentationReadSessionImpl extends RpcTarget
   ) {
     super();
     this.#session = new GooglePresentationSessionImpl(
-      api, presentationId, approvalQueue, read, NO_CHANGES);
+      api, presentationId, approvalQueue, read,
+      noChanges("This Google Slides presentation is open read-only."));
   }
 
   [Symbol.dispose](): void {

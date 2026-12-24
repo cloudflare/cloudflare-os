@@ -19,7 +19,9 @@ import { verifyGoogleSubresourceAccess, type GoogleVerifierApi } from "./google-
 import { jsonLength } from "./json-length";
 import { explainUnopenedFile } from "./office-conversion";
 import { PREVIEW_FILES } from "./previews/files";
-import { checkQueuedSize, conflictReason, QueuedChanges } from "./queued-changes";
+import {
+  checkQueuedSize, conflictReason, noChanges, QueuedChanges, type ChangeQueue,
+} from "./queued-changes";
 import { nativeFileUrl } from "./resources";
 import { batchKind, retainedMarkers, SHEETS_ACTIONS, type MarkerEntry } from "./sheets-actions";
 import {
@@ -91,40 +93,24 @@ export function getGoogleSheetsTypesCode(): string {
 export type GoogleSheetsGatekeeperImplProps =
   { userObjectId: string; spreadsheetId: string } | SimulatedFileProps;
 
-/** What a session needs of its gatekeeper to show and queue changes. */
-export type SheetsChangeQueue = {
-  /**
-   * Runs `read` with the changes awaiting a decision, oldest first, while none is being applied
-   * or rejected. A change Google commits mid-read would otherwise show twice: once in what Google
-   * returns, and again replayed on top. Nor is a claimed change, which cannot be mid-apply here: an
-   * activation died applying it, so whether Google has it is unknown.
-   */
-  snapshot<T>(read: (pending: readonly QueuedChange[]) => Promise<T>): Promise<T>;
-  /**
-   * Runs `prepare` while no other change is being prepared, then queues the change it returns for
-   * approval. A change is checked against the simulation it extends, so two at once could each
-   * pass against a state the other invalidates.
-   */
-  queue<K extends keyof SheetsActions, T>(
-    kind: K, prepare: () => Promise<{ payload: SheetsActions[K]; result: T }>,
-  ): Promise<T>;
+/** The queue of a spreadsheet, whose session also asks whether anything can be queued. */
+export type SheetsChangeQueue = ChangeQueue<SheetsActions> & {
   /** Whether the connected account may edit the spreadsheet, as Drive reports it. */
   editable(): Promise<boolean>;
 };
 
 /** The queue of a session nothing can be queued against: its reads see no pending change. */
 export const NO_CHANGES: SheetsChangeQueue = {
-  snapshot: read => read([]),
-  queue: () => Promise.reject(new Error("This Google spreadsheet is open read-only.")),
+  ...noChanges("This Google spreadsheet is open read-only."),
   editable: () => Promise.resolve(false),
 };
 
 /** The queue of a spreadsheet not created yet: it reads as created, but takes no change before. */
 const NOT_CREATED: SheetsChangeQueue = {
-  ...NO_CHANGES,
-  queue: () => Promise.reject(new Error(
+  ...noChanges(
     "This Google spreadsheet is not created yet, so no change to it can be queued. Once its " +
-    "creation is approved, change it from a new session.")),
+    "creation is approved, change it from a new session."),
+  editable: () => Promise.resolve(false),
 };
 
 /** The gatekeeper for one directly bound spreadsheet. */

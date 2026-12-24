@@ -5,7 +5,7 @@
  * were built on.
  */
 
-import type { ActionJournal, JournalEntry } from "@gadgets/gatekeeper-kit/actions";
+import type { ActionJournal, JournalEntry, TaggedAction } from "@gadgets/gatekeeper-kit/actions";
 import { SerialTaskQueue } from "@gadgets/gatekeeper-kit/serial-queue";
 import { jsonLength } from "./json-length";
 import { ReadGate } from "./read-gate";
@@ -138,6 +138,28 @@ export class QueuedChanges<A, C = A> {
       return change === undefined ? [] : [{ id, action: change }];
     });
   }
+}
+
+/** What a session needs of its gatekeeper to show and queue changes, `Actions` giving each kind's payload. */
+export type ChangeQueue<Actions> = {
+  /**
+   * Runs `read` with the changes awaiting a decision, oldest first, while none is being applied
+   * or rejected: see {@link QueuedChanges.snapshot}.
+   */
+  snapshot<T>(read: (pending: readonly JournalEntry<TaggedAction<Actions>>[]) => Promise<T>): Promise<T>;
+  /**
+   * Runs `prepare` while no other change is being prepared, then queues the change it returns for
+   * approval. A change is checked against the simulation it extends, so two at once could each
+   * pass against a state the other invalidates.
+   */
+  queue<K extends keyof Actions, T>(
+    kind: K, prepare: () => Promise<{ payload: Actions[K]; result: T }>,
+  ): Promise<T>;
+};
+
+/** The queue of a file nothing can be queued against, which refuses with `refusal`. */
+export function noChanges<Actions>(refusal: string): ChangeQueue<Actions> {
+  return { snapshot: read => read([]), queue: () => Promise.reject(new Error(refusal)) };
 }
 
 /**
