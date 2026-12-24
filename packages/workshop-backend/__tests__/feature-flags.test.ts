@@ -9,8 +9,15 @@ import { resolveUiFeatureFlags } from "../src/feature-flags.js";
 const TEST_USER_ID = "test-user";
 
 describe("resolveUiFeatureFlags", () => {
-  it("uses default values when Flagship is not configured", async () => {
-    await expect(resolveUiFeatureFlags({}, TEST_USER_ID)).resolves.toEqual(DEFAULT_UI_FEATURE_FLAGS);
+  it("uses default values when Flagship is not configured, and warns once", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await expect(resolveUiFeatureFlags({}, TEST_USER_ID)).resolves.toEqual(DEFAULT_UI_FEATURE_FLAGS);
+      await expect(resolveUiFeatureFlags({}, TEST_USER_ID)).resolves.toEqual(DEFAULT_UI_FEATURE_FLAGS);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("uses development values without evaluating Flagship", async () => {
