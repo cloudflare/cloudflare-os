@@ -41,6 +41,14 @@ function fieldsOf(file: string, name: string): string[] {
   return declared.members.filter(ts.isPropertyDeclaration).map(member => member.name.getText());
 }
 
+/** The members of object type `name` of `file`. */
+function membersOf(file: string, name: string): string[] {
+  let declared = parsed(file).statements.find((statement): statement is ts.TypeAliasDeclaration =>
+    ts.isTypeAliasDeclaration(statement) && statement.name.text === name);
+  if (!declared || !ts.isTypeLiteralNode(declared.type)) throw new Error(`${file} declares no object type ${name}`);
+  return declared.type.members.map(member => member.name!.getText());
+}
+
 /** Function `name` of `file`, declared at its top level. */
 function functionOf(file: string, name: string): ts.FunctionDeclaration {
   let declared = parsed(file).statements.find((statement): statement is ts.FunctionDeclaration =>
@@ -120,20 +128,26 @@ describe("what is kept between two requests, by the source's own text", () => {
   it("a Drive session and its folder core keep their dependencies and nothing they read", () => {
     expect(fieldsOf("google.ts", "GoogleDriveSessionImpl")).toEqual(Object.keys({
       "#core": "the session's core (below)",
-      "#driveApi": "an API client", "#docsApi": "an API client", "#sheetsApi": "an API client",
-      "#slidesApi": "an API client",
-      "#convertPdf": "a function",
+      "#deps": "the connection's dependencies (below)",
+      "#driveApi": "an API client",
       "#scope": "the binding's scope: a kind and an id",
       "#location": "the saved path: folder ids",
       "#approvalQueue": "a stub",
       "#writes": "functions of the connection",
-      "#editors": "the binding's editors (the next test)",
-      "#docCopies": "a function of the connection's editors: what the store keeps of a file",
-      "#docRefused": "a function of the connection's editors, told of a refused file: it holds no document",
+    }));
+    expect(membersOf("google.ts", "DriveSessionDeps")).toEqual(Object.keys({
+      "driveApi": "an API client", "docsApi": "an API client", "sheetsApi": "an API client",
+      "slidesApi": "an API client",
+      "convertPdf": "a function",
+      "scope": "the binding's scope: a kind and an id",
+      "writes": "functions of the connection",
+      "editors": "the binding's editors (the next test)",
+      "docCopies": "a function of the connection's editors: what the store keeps of a file",
+      "docRefused": "a function of the connection's editors, told of a refused file: it holds no document",
     }));
     expect(fieldsOf("drive-session.ts", "DriveFolderSessionCore")).toEqual(Object.keys({
       "#location": "the saved path: folder ids",
-      "#refused": "the function a refusal of a file tells, the session's `#docRefused`",
+      "#refused": "the function a refusal of a file tells, the session's `docRefused`",
     }));
   });
 

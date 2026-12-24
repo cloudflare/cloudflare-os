@@ -3169,25 +3169,23 @@ export class GoogleDriveGatekeeperImpl
       attempted: id => this.#attempts.get(id) !== undefined,
       uploads: this.#uploads,
     };
-    return new GoogleDriveSessionImpl(
-      this.#api,
-      new GoogleDocsApi(this.#getToken),
-      new GoogleSheetsApi(this.#getToken),
-      new GoogleSlidesApi(this.#getToken),
+    return new GoogleDriveSessionImpl({
+      driveApi: this.#api,
+      docsApi: new GoogleDocsApi(this.#getToken),
+      sheetsApi: new GoogleSheetsApi(this.#getToken),
+      slidesApi: new GoogleSlidesApi(this.#getToken),
       convertPdf,
-      this.#scope,
-      approvalQueue.dup(),
+      scope: this.#scope,
       writes,
       // A read-only binding's native sessions have no write method at all.
-      this.#writes ? this.#editors : undefined,
-      undefined,
+      editors: this.#writes ? this.#editors : undefined,
       // They keep their Docs with the file's pending edits all the same: an edit waits in the
       // journal while the deployment's setting refuses writes, and what it made stays stored.
-      fileId => this.#editors.docCopies(fileId),
+      docCopies: fileId => this.#editors.docCopies(fileId),
       // A refused file the connection stores a copy of loses it where the connection does not
       // reach the file, on a read-only connection as on any other.
-      (fileId, file, path) => this.#editors.docRefused(fileId, file, path),
-    );
+      docRefused: (fileId, file, path) => this.#editors.docRefused(fileId, file, path),
+    }, approvalQueue.dup());
   }
 
   async applyCreation(creator: Fetcher<GatekeeperUserVerifier>, configuration: string | null)
@@ -3511,6 +3509,28 @@ function namesNoFile(): never {
 /** The Drive session methods that open a native file. */
 type NativeOpener = "openGoogleDoc" | "openGoogleSheet" | "openGoogleSlides";
 
+/** What a Drive session and every folder session opened from it are built with. */
+type DriveSessionDeps = {
+  driveApi: DriveApi;
+  docsApi: GoogleDocsApi;
+  sheetsApi: GoogleSheetsApi;
+  slidesApi: GoogleSlidesApi;
+  /** Absent when the deployment has no Workers AI binding, so PDFs cannot be read. */
+  convertPdf?: PdfConverter;
+  scope: DriveBindingScope;
+  writes: DriveQueue;
+  /** The binding's edits of native files; absent on a read-only binding. */
+  editors?: DriveFileEditors;
+  /**
+   * What the connection's Doc store keeps of a file, with the file's pending edits
+   * (`DriveFileEditors.docCopies`). A session built with none reads each Doc in hand
+   * (`inHandDocCopies`) and stores nothing.
+   */
+  docCopies?: (fileId: string) => DriveDocCopies;
+  /** Told of each file a folder session is refused (`DriveFileEditors.docRefused`). */
+  docRefused?: DriveFolderSessionCoreOptions["refused"];
+};
+
 /**
  * Drive RPC session implementation, exported for workerd contract coverage. One class serves every
  * scope and access level. A native opener answers the session the binding's access hands out, a
@@ -3523,62 +3543,26 @@ export class GoogleDriveSessionImpl extends RpcTarget
       Omit<GoogleDriveFolderSession, NativeOpener | "openFolder">,
       Pick<GoogleDriveReadSession, NativeOpener>, Pick<GoogleDriveFolderReadSession, "openFolder"> {
   #core: DriveCore;
+  #deps: DriveSessionDeps;
   #driveApi: DriveApi;
-  #docsApi: GoogleDocsApi;
-  #sheetsApi: GoogleSheetsApi;
-  #slidesApi: GoogleSlidesApi;
-  /** Absent when the deployment has no Workers AI binding, so PDFs cannot be read. */
-  #convertPdf: PdfConverter | undefined;
   #scope: DriveBindingScope;
   /** Set exactly when the scope is a folder, so no core has to be built to learn which it is. */
   #location?: FolderLocation;
   #approvalQueue: RpcStub<ApprovalQueue>;
   #writes: DriveQueue;
-  /** The binding's edits of native files; absent on a read-only binding. */
-  #editors: DriveFileEditors | undefined;
-  /** What the connection's store keeps of a Doc; absent for a session built with no storage. */
-  #docCopies: ((fileId: string) => DriveDocCopies) | undefined;
-  /** Told of each file a folder session is refused; a function of the connection's editors. */
-  #docRefused: DriveFolderSessionCoreOptions["refused"];
 
   constructor(
-    driveApi: DriveApi,
-    docsApi: GoogleDocsApi,
-    sheetsApi: GoogleSheetsApi,
-    slidesApi: GoogleSlidesApi,
-    convertPdf: PdfConverter | undefined,
-    scope: DriveBindingScope,
-    approvalQueue: RpcStub<ApprovalQueue>,
-    writes: DriveQueue,
-    editors: DriveFileEditors | undefined,
-    location?: FolderLocation,
-    /**
-     * What the connection's Doc store keeps of a file, with the file's pending edits
-     * (`DriveFileEditors.docCopies`). A session built with none reads each Doc in hand
-     * (`inHandDocCopies`) and stores nothing.
-     */
-    docCopies?: (fileId: string) => DriveDocCopies,
-    /**
-     * Told of each file a folder session of the connection is refused
-     * (`DriveFileEditors.docRefused`). A session built with none tells no one.
-     */
-    docRefused?: DriveFolderSessionCoreOptions["refused"],
+    deps: DriveSessionDeps, approvalQueue: RpcStub<ApprovalQueue>, location?: FolderLocation,
   ) {
     super();
-    this.#driveApi = driveApi;
-    this.#docsApi = docsApi;
-    this.#sheetsApi = sheetsApi;
-    this.#slidesApi = slidesApi;
-    this.#convertPdf = convertPdf;
-    this.#scope = scope;
-    this.#location = scope.kind === "folder"
-      ? location ?? {folderIds: [scope.folderId]}
+    this.#deps = deps;
+    this.#driveApi = deps.driveApi;
+    this.#scope = deps.scope;
+    this.#location = deps.scope.kind === "folder"
+      ? location ?? {folderIds: [deps.scope.folderId]}
       : undefined;
     this.#approvalQueue = approvalQueue;
-    this.#writes = writes;
-    this.#editors = editors;
-    this.#docCopies = docCopies;
-    this.#docRefused = docRefused;
+    this.#writes = deps.writes;
     this.#core = this.#coreFor(this.#approvalQueue);
   }
 
@@ -3637,11 +3621,7 @@ export class GoogleDriveSessionImpl extends RpcTarget
     let id = await this.#fileId(folderId);
     return this.#withQueue(async (queue, core) => {
       let location = await (core as DriveFolderSessionCore).openFolder(id);
-      return new GoogleDriveSessionImpl(
-        this.#driveApi, this.#docsApi, this.#sheetsApi, this.#slidesApi, this.#convertPdf,
-        this.#scope, queue, this.#writes, this.#editors, location, this.#docCopies,
-        this.#docRefused,
-      );
+      return new GoogleDriveSessionImpl(this.#deps, queue, location);
     });
   }
 
@@ -3655,7 +3635,7 @@ export class GoogleDriveSessionImpl extends RpcTarget
    * session built with no storage.
    */
   #docCopiesOf(documentId: string): DriveDocCopies {
-    return this.#editors?.docCopies(documentId) ?? this.#docCopies?.(documentId) ??
+    return this.#deps.editors?.docCopies(documentId) ?? this.#deps.docCopies?.(documentId) ??
       inHandDocCopies();
   }
 
@@ -3668,46 +3648,46 @@ export class GoogleDriveSessionImpl extends RpcTarget
   #docSource(documentId: string): DocSource {
     let docs = this.#docCopiesOf(documentId);
     let open = (freshness?: DocFreshness) =>
-      driveDocSource(this.#docsApi, this.#driveApi, documentId, docs, freshness);
+      driveDocSource(this.#deps.docsApi, this.#driveApi, documentId, docs, freshness);
     return docSourceUnder(
-      this.#editors ? this.#editors.docsSource(documentId, open) : open(), this.#folder());
+      this.#deps.editors ? this.#deps.editors.docsSource(documentId, open) : open(), this.#folder());
   }
 
   async openGoogleDoc(fileId: string): Promise<GoogleDocReadSession | GoogleDocEditSession> {
-    let editors = this.#editors;
+    let editors = this.#deps.editors;
     return this.#openNative(fileId, GOOGLE_DOC_MIME_TYPE, "Google Doc",
       (documentId, queue, read, target) => editors
         // Made here, which an open the scope check refuses never reaches.
         ? new GoogleDocEditSessionImpl({
-          docsApi: this.#docsApi, driveApi: this.#driveApi, documentId, approvalQueue: queue, read,
+          docsApi: this.#deps.docsApi, driveApi: this.#driveApi, documentId, approvalQueue: queue, read,
           changes: editors.docs(target, queue),
           source: this.#docSource(documentId),
         })
         : new GoogleDocReadSessionImpl(
-          this.#docsApi, this.#driveApi, documentId, queue, read,
+          this.#deps.docsApi, this.#driveApi, documentId, queue, read,
           this.#docCopiesOf(documentId), this.#folder()));
   }
 
   async openGoogleSheet(
     fileId: string,
   ): Promise<GoogleSpreadsheetReadSession | GoogleSpreadsheetSession> {
-    let editors = this.#editors;
+    let editors = this.#deps.editors;
     return this.#openNative(fileId, GOOGLE_SHEET_MIME_TYPE, "Google Sheet",
       (spreadsheetId, queue, read, target) => editors
         ? new GoogleSpreadsheetSessionImpl(
-          this.#sheetsApi, spreadsheetId, queue, read, editors.sheets(target, queue))
-        : new GoogleSpreadsheetReadSessionImpl(this.#sheetsApi, spreadsheetId, queue, read));
+          this.#deps.sheetsApi, spreadsheetId, queue, read, editors.sheets(target, queue))
+        : new GoogleSpreadsheetReadSessionImpl(this.#deps.sheetsApi, spreadsheetId, queue, read));
   }
 
   async openGoogleSlides(
     fileId: string,
   ): Promise<GooglePresentationReadSession | GooglePresentationSession> {
-    let editors = this.#editors;
+    let editors = this.#deps.editors;
     return this.#openNative(fileId, GOOGLE_SLIDES_MIME_TYPE, "Google Slides presentation",
       (presentationId, queue, read, target) => editors
         ? new GooglePresentationSessionImpl(
-          this.#slidesApi, presentationId, queue, read, editors.slides(target, queue))
-        : new GooglePresentationReadSessionImpl(this.#slidesApi, presentationId, queue, read));
+          this.#deps.slidesApi, presentationId, queue, read, editors.slides(target, queue))
+        : new GooglePresentationReadSessionImpl(this.#deps.slidesApi, presentationId, queue, read));
   }
 
   async readPdf(fileId: string): Promise<DrivePdfText> {
@@ -3726,7 +3706,7 @@ export class GoogleDriveSessionImpl extends RpcTarget
 
   async #readPdf(core: DriveCore, fileId: string): Promise<PdfRead> {
     let id = await core.openNativeFile(fileId, PDF_MIME_TYPE, "PDF");
-    let convert = this.#convertPdf;
+    let convert = this.#deps.convertPdf;
     if (!convert) throw new Error("PDF reading is not available on this deployment.");
     let converted: PdfRead | undefined;
     // A text may read the file again: whole, to render its pages, or page by page, at places
@@ -4652,7 +4632,7 @@ export class GoogleDriveSessionImpl extends RpcTarget
     if (this.#scope.kind === "folder") {
       return new DriveFolderSessionCore({
         ...common, location: this.#location ?? {folderIds: [this.#scope.folderId]},
-        refused: this.#docRefused,
+        refused: this.#deps.docRefused,
       });
     }
     return new DriveSessionCore({...common, scope: this.#scope});

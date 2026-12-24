@@ -443,17 +443,13 @@ function newSession(
   const queueStub: RpcStub<ApprovalQueue> = new RpcStub(queue);
   return {
     queue,
-    session: new RpcStub(new GoogleDriveSessionImpl(
-      new DriveApi(getAccessToken),
-      new GoogleDocsApi(getAccessToken),
-      new GoogleSheetsApi(getAccessToken),
-      new GoogleSlidesApi(getAccessToken),
-      convertPdf,
-      scope,
-      queueStub,
-      writes,
-      undefined,
-    )),
+    session: new RpcStub(new GoogleDriveSessionImpl({
+      driveApi: new DriveApi(getAccessToken),
+      docsApi: new GoogleDocsApi(getAccessToken),
+      sheetsApi: new GoogleSheetsApi(getAccessToken),
+      slidesApi: new GoogleSlidesApi(getAccessToken),
+      convertPdf, scope, writes,
+    }, queueStub)),
   };
 }
 
@@ -466,17 +462,13 @@ function directSession(convertPdf: PdfConverter) {
   const queueStub: RpcStub<ApprovalQueue> = new RpcStub(queue);
   return {
     queue,
-    session: new GoogleDriveSessionImpl(
-      new DriveApi(getAccessToken),
-      new GoogleDocsApi(getAccessToken),
-      new GoogleSheetsApi(getAccessToken),
-      new GoogleSlidesApi(getAccessToken),
-      convertPdf,
-      { kind: "account" },
-      queueStub,
-      NO_COMMENTS,
-      undefined,
-    ),
+    session: new GoogleDriveSessionImpl({
+      driveApi: new DriveApi(getAccessToken),
+      docsApi: new GoogleDocsApi(getAccessToken),
+      sheetsApi: new GoogleSheetsApi(getAccessToken),
+      slidesApi: new GoogleSlidesApi(getAccessToken),
+      convertPdf, scope: { kind: "account" }, writes: NO_COMMENTS,
+    }, queueStub),
   };
 }
 
@@ -2243,17 +2235,13 @@ describe("folder-scoped native sessions", () => {
     const queue = new TestApprovalQueue();
     return {
       queue,
-      session: new RpcStub(new GoogleDriveSessionImpl(
-        new DriveApi(getAccessToken),
-        new GoogleDocsApi(getAccessToken),
-        new GoogleSheetsApi(getAccessToken),
-        new GoogleSlidesApi(getAccessToken),
-        convertPdf,
-        { kind: "folder", folderId: ROOT },
-        new RpcStub(queue),
-        writes,
-        undefined,
-      )),
+      session: new RpcStub(new GoogleDriveSessionImpl({
+        driveApi: new DriveApi(getAccessToken),
+        docsApi: new GoogleDocsApi(getAccessToken),
+        sheetsApi: new GoogleSheetsApi(getAccessToken),
+        slidesApi: new GoogleSlidesApi(getAccessToken),
+        convertPdf, scope: { kind: "folder", folderId: ROOT }, writes,
+      }, new RpcStub(queue))),
     };
   }
 
