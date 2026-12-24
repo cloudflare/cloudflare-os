@@ -87,6 +87,8 @@ export const useMessageScroll = () => {
   // of them is told of, so one of them alone cannot say where the reader was.
   const wasAtEnd = useRef(true)
   const atEndBefore = useRef<boolean | undefined>(undefined)
+  // Where the view was as last seen, or last put.
+  const lastTop = useRef(0)
   // How far a follow goes: to the end, but never so far that what was clicked, or the start of what
   // arrived, leaves the top of the view, as that is read from there.
   const followTop = (scroll: HTMLElement, content: HTMLElement) => {
@@ -111,6 +113,19 @@ export const useMessageScroll = () => {
     if (!scroll || !content) return
     wasAtEnd.current = endTop(scroll, content) - scroll.scrollTop <= AT_BOTTOM_THRESHOLD
     setAtBottom(wasAtEnd.current)
+  }, [])
+
+  // A follow only ever takes the view down, so one found further up than it was last seen or put was
+  // moved by the reader, who is then followed no more. By where it is rather than by what moved it: a
+  // scrollbar dragged, or a key pressed with the focus elsewhere, is not always told of by an event
+  // here. Not one at the very end, which is where the browser puts it as the conversation gets shorter.
+  const stopFollowIfMovedUp = useCallback(() => {
+    const scroll = scrollRef.current
+    if (!scroll) return
+    if (scroll.scrollTop < lastTop.current - 1 && scroll.scrollTop < scroll.scrollHeight - scroll.clientHeight - 1) {
+      followDisclosureUntil.current = 0
+      followRows.current = undefined
+    }
   }, [])
 
   const capture = useCallback(() => {
@@ -147,6 +162,7 @@ export const useMessageScroll = () => {
     anchors.current = [visible('[data-message-anchor]'), visible('[data-message-page]')]
       .filter((element): element is HTMLElement => !!element)
       .map((element) => ({ element, offset: element.getBoundingClientRect().top - start }))
+    lastTop.current = scroll.scrollTop
     syncAtBottom()
   }, [syncAtBottom])
 
@@ -190,6 +206,8 @@ export const useMessageScroll = () => {
     const content = contentRef.current
     if (!scroll || !content) return
     syncMinHeight()
+    // Before the scroll event that would say so, where what is drawn changes first.
+    stopFollowIfMovedUp()
     if (performance.now() < followDisclosureUntil.current) {
       // Down only: with a prompt pinned, the end of the reply may be above the bottom of the view. Where
       // there is nowhere to go, the view is not set, which would stop a smooth scroll on its way.
@@ -237,7 +255,7 @@ export const useMessageScroll = () => {
       if (Math.abs(delta) > 0.5) scroll.scrollTop += delta
     }
     capture()
-  }, [syncMinHeight, capture])
+  }, [syncMinHeight, stopFollowIfMovedUp, capture])
 
   const scrollToBottom = useCallback(() => {
     const scroll = scrollRef.current
@@ -350,7 +368,11 @@ export const useMessageScroll = () => {
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
       if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) releasePin()
     }
-    scroll.addEventListener('scroll', capture, { passive: true })
+    const onScroll = () => {
+      stopFollowIfMovedUp()
+      capture()
+    }
+    scroll.addEventListener('scroll', onScroll, { passive: true })
     scroll.addEventListener('wheel', releasePin, { passive: true })
     scroll.addEventListener('touchstart', releasePin, { passive: true })
     scroll.addEventListener('pointerdown', releasePin, { passive: true })
@@ -362,13 +384,13 @@ export const useMessageScroll = () => {
     observer.observe(content)
     return () => {
       observer.disconnect()
-      scroll.removeEventListener('scroll', capture)
+      scroll.removeEventListener('scroll', onScroll)
       scroll.removeEventListener('wheel', releasePin)
       scroll.removeEventListener('touchstart', releasePin)
       scroll.removeEventListener('pointerdown', releasePin)
       scroll.removeEventListener('keydown', onKeyDown)
     }
-  }, [capture, reconcile])
+  }, [capture, reconcile, stopFollowIfMovedUp])
 
   // Where the reader is as a change begins, read as the list first renders for it, before it is laid out
   // anew: by the time the rows that came in it are told of, what is in them has been measured already,

@@ -32,7 +32,7 @@ export type SplitLayoutProps = {
   onAsideShareChange?: (share: number) => void
   /**
    * What can be shown beside the page, offered along its far edge while the aside is away
-   * (`LibraryRail`), which comes out when the pointer is near the edge, and for a moment after
+   * (`LibraryRail`), which comes out when the pointer is past the page's edge, and for a moment after
    * the aside is put away. Choosing one shows it.
    */
   asideChoices?: { items: readonly LibraryRailItem[]; onSelect: (key: string) => void }
@@ -200,7 +200,7 @@ const AsideCard = ({ share, open, alone, isPage, dim, fullScreen, settledWidth, 
  * time. Dragged well past the second card's narrowest, the card dims, and closes when let go.
  *
  * With the aside away, what can be shown in it is offered along the page's far edge
- * (`asideChoices`): a pointer near the edge moves the page in a little and brings it out there, as
+ * (`asideChoices`): a pointer past the page's edge moves the page in a little and brings it out there, as
  * putting the aside away does for a moment, to show where it went. Choosing one shows it.
  */
 export const SplitLayout = ({
