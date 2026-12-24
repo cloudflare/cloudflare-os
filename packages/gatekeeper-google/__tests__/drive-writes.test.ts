@@ -1,8 +1,7 @@
 import { ActionApplyError, ActionOutcomeUnknownError } from "@gadgets/gatekeeper-kit/actions";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import {
-  DriveApiDisabledError, DriveApiRequestError, FOLDER_MIME_TYPE, type DriveApi,
-  type DriveScopeNode,
+  DriveApiDisabledError, DriveApiRequestError, FOLDER_MIME_TYPE, type DriveScopeNode,
 } from "../src/drive-api";
 import type { DriveBindingScope } from "../src/drive-session";
 import {
@@ -12,11 +11,10 @@ import {
   writeRefusal, WRITES_GRANT_MISSING, type DriveWritesHost, type WriteAttempt, type WriteStep,
 } from "../src/drive-writes";
 import { obsContext } from "../src/observability";
+import { driveApi, RATE_LIMITED } from "./drive-write-harness";
 
 const UNCONFIRMED = "Google Drive did not confirm whether this was made.";
 const REFUSED = "Google Drive refused this.";
-const RATE_LIMITED =
-  "Google Drive is limiting requests from this account. Approve it again in a minute.";
 
 /** A live folder the account can list, as a scope proof reads it. */
 function folder(id: string, parent: string): DriveScopeNode {
@@ -35,31 +33,14 @@ function tree(): Record<"R" | "A" | "B" | "F", DriveScopeNode> {
   return { R: folder("R", "above"), A: folder("A", "R"), B: folder("B", "A"), F: file("F", "A") };
 }
 
-const unexpected = async (): Promise<never> => {
-  throw new Error("Unexpected call");
-};
-
 /** A host of `scope` whose batch read answers from `nodes`: an ID it lacks reads as invisible. */
 function scoped(scope: DriveBindingScope, nodes: Partial<Record<string, DriveScopeNode>>) {
-  let getScopeNodes = vi.fn<DriveApi["getScopeNodes"]>(async ids => ids.map(id => nodes[id]));
+  let api = driveApi({ getScopeNodes: async ids => ids.map(id => nodes[id]) });
   let host: Pick<DriveWritesHost, "api" | "scope"> = {
-    api: {
-      getScopeNodes,
-      getComment: vi.fn<DriveApi["getComment"]>(unexpected),
-      listComments: vi.fn<DriveApi["listComments"]>(unexpected),
-      listReplies: vi.fn<DriveApi["listReplies"]>(unexpected),
-      createComment: vi.fn<DriveApi["createComment"]>(unexpected),
-      createReply: vi.fn<DriveApi["createReply"]>(unexpected),
-      listPermissions: vi.fn<DriveApi["listPermissions"]>(unexpected),
-      createPermission: vi.fn<DriveApi["createPermission"]>(unexpected),
-      updatePermission: vi.fn<DriveApi["updatePermission"]>(unexpected),
-      deletePermission: vi.fn<DriveApi["deletePermission"]>(unexpected),
-      swapParent: vi.fn<DriveApi["swapParent"]>(unexpected),
-      renameFile: vi.fn<DriveApi["renameFile"]>(unexpected),
-    },
+    api,
     scope: () => scope,
   };
-  return { host, getScopeNodes };
+  return { host, getScopeNodes: api.getScopeNodes };
 }
 
 const ACCOUNT: DriveBindingScope = { kind: "account" };

@@ -1,5 +1,4 @@
-import { ActionJournal, defineActions } from "@gadgets/gatekeeper-kit/actions";
-import type { ActionDescription } from "@gadgets/workshop-shared/gatekeeper";
+import { defineActions } from "@gadgets/gatekeeper-kit/actions";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DriveApiDisabledError, DriveApiRequestError, FOLDER_MIME_TYPE, type DriveApi,
@@ -7,14 +6,16 @@ import {
 } from "../src/drive-api";
 import {
   DRIVE_RENAME_DEFINITIONS, DRIVE_RENAMES, hasPendingRename, newFileName, RENAME_PENDING,
-  type DriveRenameAction, type DriveRenameActions,
+  type DriveRenameActions,
 } from "../src/drive-renames";
 import type { DriveBindingScope } from "../src/drive-session";
 import {
   CREDENTIALS_NOT_ACCEPTED, readOnlyRefusal, WRITES_GRANT_MISSING, type DriveWritesHost,
-  type QueuedWrite, type WriteAttempt,
+  type QueuedWrite,
 } from "../src/drive-writes";
-import { FakeKv } from "./fake-kv";
+import {
+  bindWrites, driveApi, missingScope, NO_DOCS, RATE_LIMITED, unconfirmed,
+} from "./drive-write-harness";
 
 const KIND = { tag: "driveRenames", label: "Drive renames" };
 const ACCOUNT: DriveBindingScope = { kind: "account" };
@@ -37,8 +38,6 @@ const NO_LONGER_SHOWN =
   "Google Drive no longer shows this file to the connected account where this connection " +
   "reaches it, so whether it was renamed can't be checked, and it won't be renamed again. " +
   "Reject it to clear it.";
-const RATE_LIMITED =
-  "Google Drive is limiting requests from this account. Approve it again in a minute.";
 
 /** A live folder the account can list and rename, as a scope proof reads it. */
 function folder(id: string, parent: string): DriveScopeNode {
@@ -83,10 +82,6 @@ function failedUnsent(payload: DriveRenameActions["renameFile"], error: string) 
   return { state: "failed", action: { kind: "renameFile", payload }, error };
 }
 
-/** Drive's answer to a send whose outcome it leaves open. */
-const unconfirmed = () => new DriveApiRequestError(503, "backendError");
-/** Drive's refusal of a token that lacks the scope a request needs. */
-const missingScope = () => new DriveApiRequestError(403, "insufficientPermissions");
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -96,20 +91,6 @@ afterEach(() => {
 const RENAME_ACTIONS = defineActions<DriveWritesHost, DriveRenameActions>(
   DRIVE_RENAME_DEFINITIONS, { fence: "none", vendorId: "google" });
 
-/** A Drive call no rename makes. */
-const unexpected = async (): Promise<never> => {
-  throw new Error("Unexpected call");
-};
-
-/** The Docs API, through which no rename is sent. */
-const NO_DOCS: DriveWritesHost["docs"] = {
-  getDocumentWithSuggestions: unexpected,
-  getRevisionId: unexpected,
-  insertComment: unexpected,
-  suggest: unexpected,
-  replyToSuggestion: unexpected,
-};
-
 /**
  * The rename set bound over an in-memory journal, with a host whose reads answer from a tree and
  * a set of names a test can change, and whose rename rewrites the name.
@@ -118,65 +99,27 @@ function harness(scope: DriveBindingScope = ACCOUNT) {
   let nodes = tree();
   let names: Record<string, string> = { R: "Bound", A: "Finance", F: "Budget 2026" };
   let hidden = new Set<string>();
-  let attempts = new Map<number, WriteAttempt>();
-  let refused: string | undefined;
-  let described: ActionDescription | undefined;
   /** What Drive does with a rename. */
   let setName: DriveApi["renameFile"] = async (fileId, name) => {
     if (!nodes[fileId]) throw new DriveApiRequestError(404, "notFound");
     names[fileId] = name;
     return { id: fileId, name };
   };
-  let api = {
+  let api = driveApi({
     // As Drive answers a batch: a name only for the one file the read names.
-    getScopeNodes: vi.fn<DriveApi["getScopeNodes"]>(async (ids, options) => ids.map(id => {
+    getScopeNodes: async (ids, options) => ids.map(id => {
       let node = nodes[id];
       if (!node || hidden.has(id)) return undefined;
       return { ...structuredClone(node), ...(id === options?.nameOf ? { name: names[id] } : {}) };
-    })),
-    getComment: vi.fn<DriveApi["getComment"]>(unexpected),
-    listComments: vi.fn<DriveApi["listComments"]>(unexpected),
-    listReplies: vi.fn<DriveApi["listReplies"]>(unexpected),
-    createComment: vi.fn<DriveApi["createComment"]>(unexpected),
-    createReply: vi.fn<DriveApi["createReply"]>(unexpected),
-    listPermissions: vi.fn<DriveApi["listPermissions"]>(unexpected),
-    createPermission: vi.fn<DriveApi["createPermission"]>(unexpected),
-    updatePermission: vi.fn<DriveApi["updatePermission"]>(unexpected),
-    deletePermission: vi.fn<DriveApi["deletePermission"]>(unexpected),
-    swapParent: vi.fn<DriveApi["swapParent"]>(unexpected),
-    renameFile: vi.fn<DriveApi["renameFile"]>(setName),
-  };
-  let host: DriveWritesHost = {
-    api,
-    docs: NO_DOCS,
-    scope: () => scope,
-    writeRefusal: async () => refused,
-    attempts: {
-      get: id => attempts.get(id),
-      put: (id, attempt) => { attempts.set(id, attempt); },
-      delete: id => { attempts.delete(id); },
-    },
-  };
-  let journal = new ActionJournal<DriveRenameAction>(new FakeKv(), { namespace: "drive" });
-  let actions = RENAME_ACTIONS.bind(journal, host);
-  let queue = {
-    submitAction: async (_id: number, description: ActionDescription) => { described = description; },
-  };
-  let submit = (payload: DriveRenameActions["renameFile"]) =>
-    actions.submit(queue, "renameFile", payload);
+    }),
+    renameFile: setName,
+  });
+  let writes = bindWrites(RENAME_ACTIONS, { api, docs: NO_DOCS, scope: () => scope });
   return {
-    api, journal, actions, attempts, nodes, names, submit,
+    ...writes, api, nodes, names,
+    submit: (payload: DriveRenameActions["renameFile"]) => writes.submit("renameFile", payload),
     /** Submits one rename and returns what its approval shows. */
-    async card(payload: DriveRenameActions["renameFile"]): Promise<ActionDescription> {
-      await submit(payload);
-      if (!described) throw new Error("nothing was described");
-      return described;
-    },
-    /** Applies an action, answering `null` when it applied and the failure's message otherwise. */
-    apply: (id: number): Promise<string | null> =>
-      actions.apply(id).then(() => null, (error: Error) => error.message),
-    /** Sets what the binding's write refusal answers from here on. */
-    refuse(message: string | undefined): void { refused = message; },
+    card: (payload: DriveRenameActions["renameFile"]) => writes.card("renameFile", payload),
     /** Makes Drive stop showing `ids` to the account, or show all of the tree again. */
     hide(...ids: string[]): void {
       hidden.clear();

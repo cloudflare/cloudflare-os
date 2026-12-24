@@ -1,7 +1,6 @@
 import {
-  ActionApplyError, ActionJournal, defineActions, type JournalEntry,
+  ActionApplyError, defineActions, type JournalEntry,
 } from "@gadgets/gatekeeper-kit/actions";
-import type { ActionDescription } from "@gadgets/workshop-shared/gatekeeper";
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccessTokenCache } from "../src/auth-retry";
@@ -17,15 +16,15 @@ import {
 import {
   commentEntries, commentParent, DRIVE_COMMENT_DEFINITIONS, hasPendingResolve, overlayPending,
   pendingComment, pendingCommentRefusal, pendingReply, pendingSuggestion, REPLY_RESOLVE_PENDING,
-  RESOLVE_PENDING, suggestionSummary,
-  toDriveComment, type DriveCommentAction, type DriveCommentActions,
+  RESOLVE_PENDING, suggestionSummary, toDriveComment, type DriveCommentAction, type DriveCommentActions,
 } from "../src/drive-comments";
 import type { DriveBindingScope } from "../src/drive-session";
 import {
-  CREDENTIALS_NOT_ACCEPTED, readOnlyRefusal, writeRefusal, WRITES_GRANT_MISSING, type DriveWritesHost, type QueuedWrite,
-  type WriteAttempt,
+  CREDENTIALS_NOT_ACCEPTED, readOnlyRefusal, writeRefusal, WRITES_GRANT_MISSING, type DriveWritesHost,
+  type QueuedWrite,
 } from "../src/drive-writes";
 import { parseResourceUrl, type DriveAccessLevel } from "../src/resources";
+import { bindWrites, driveApi, missingScope, unconfirmed } from "./drive-write-harness";
 import { FakeKv } from "./fake-kv";
 
 const TARGET = { fileId: "doc-1", queuedAt: "2026-10-20T10:00:00.000Z" };
@@ -87,10 +86,6 @@ function file(id: string, parent: string): DriveScopeNode {
   return { id, mimeType: "application/pdf", parents: [parent], trashed: false, canComment: true };
 }
 
-/** Drive's answer to a send or a look whose outcome it leaves open. */
-const unconfirmed = () => new DriveApiRequestError(503, "backendError");
-/** Drive's refusal of a token that lacks the scope a request needs. */
-const missingScope = () => new DriveApiRequestError(403, "insufficientPermissions");
 /** Drive's refusal of an account that cannot comment on the file. */
 const viewOnly = () => new DriveApiRequestError(403, "insufficientFilePermissions");
 
@@ -133,11 +128,6 @@ class FaultyKv extends FakeKv {
 /** The comment definitions as a set of their own; the gatekeeper binds them among the others. */
 const COMMENT_ACTIONS = defineActions<DriveWritesHost, DriveCommentActions>(
   DRIVE_COMMENT_DEFINITIONS, { fence: "none", vendorId: "google" });
-
-/** A Drive call no comment write makes. */
-const unexpected = async (): Promise<never> => {
-  throw new Error("Unexpected call");
-};
 
 /** The text of the Doc a test host's Docs API reads, one paragraph in tab `t.0`, from index 1. */
 const DOC_TEXT = "The launch is in May. Costs are final.\n";
@@ -186,25 +176,14 @@ const ANCHORED = { ...TARGET, content: "Are they?", anchor: { tabId: "t.0", text
 
 /** The comment set bound over an in-memory journal, with a host a test can steer. */
 function harness(scope: DriveBindingScope = { kind: "account" }, kv: FakeKv = new FakeKv()) {
-  let attempts = new Map<number, WriteAttempt>();
-  let refused: string | undefined;
-  let described: ActionDescription | undefined;
-  let api = {
-    getScopeNodes: vi.fn<DriveApi["getScopeNodes"]>(
-      async ids => ids.map(id => ({ id, canComment: true }))),
-    getComment: vi.fn<DriveApi["getComment"]>(async () => live()),
-    listComments: vi.fn<DriveApi["listComments"]>(async () => ({ comments: [] })),
-    listReplies: vi.fn<DriveApi["listReplies"]>(async () => ({ replies: [] })),
-    createComment: vi.fn<DriveApi["createComment"]>(
-      async () => live({ id: "doco.posted", author: { displayName: "Me", me: true } })),
-    createReply: vi.fn<DriveApi["createReply"]>(async () => mine()),
-    listPermissions: vi.fn<DriveApi["listPermissions"]>(unexpected),
-    createPermission: vi.fn<DriveApi["createPermission"]>(unexpected),
-    updatePermission: vi.fn<DriveApi["updatePermission"]>(unexpected),
-    deletePermission: vi.fn<DriveApi["deletePermission"]>(unexpected),
-    swapParent: vi.fn<DriveApi["swapParent"]>(unexpected),
-    renameFile: vi.fn<DriveApi["renameFile"]>(unexpected),
-  };
+  let api = driveApi({
+    getScopeNodes: async ids => ids.map(id => ({ id, canComment: true })),
+    getComment: async () => live(),
+    listComments: async () => ({ comments: [] }),
+    listReplies: async () => ({ replies: [] }),
+    createComment: async () => live({ id: "doco.posted", author: { displayName: "Me", me: true } }),
+    createReply: async () => mine(),
+  });
   let doc = { current: docOf(DOC_TEXT), suggestions: [] as DocsSuggestionRecord[] };
   let docs = {
     getDocumentWithSuggestions: vi.fn<GoogleDocsApi["getDocumentWithSuggestions"]>(
@@ -214,26 +193,10 @@ function harness(scope: DriveBindingScope = { kind: "account" }, kv: FakeKv = ne
     suggest: vi.fn<GoogleDocsApi["suggest"]>(async () => ({ id: "suggest.s1", threadSaved: true })),
     replyToSuggestion: vi.fn<GoogleDocsApi["replyToSuggestion"]>(async () => undefined),
   };
-  let host: DriveWritesHost = {
-    api,
-    docs,
-    scope: () => scope,
-    writeRefusal: async () => refused,
-    attempts: {
-      get: id => attempts.get(id),
-      put: (id, attempt) => { attempts.set(id, attempt); },
-      delete: id => { attempts.delete(id); },
-    },
-  };
-  let journal = new ActionJournal<DriveCommentAction>(kv, { namespace: "drive" });
-  let actions = COMMENT_ACTIONS.bind(journal, host);
-  let queue = {
-    submitAction: async (_id: number, description: ActionDescription) => { described = description; },
-  };
-  let submit = <K extends keyof DriveCommentActions>(kind: K, payload: DriveCommentActions[K]) =>
-    actions.submit(queue, kind, payload);
+  let writes = bindWrites(COMMENT_ACTIONS, { api, docs, scope: () => scope }, kv);
+  let { journal, actions, attempts } = writes;
   return {
-    api, docs, doc, host, journal, actions, attempts, submit,
+    ...writes, api, docs, doc,
     /**
      * Makes `suggest` keep what it makes in the Doc's suggestions, summed up as Google does, and
      * `replyToSuggestion` keep each note on its thread. `loseFirst` makes the first send of
@@ -265,20 +228,7 @@ function harness(scope: DriveBindingScope = { kind: "account" }, kv: FakeKv = ne
         }
       });
     },
-    /** Submits one write and returns what its approval shows. */
-    async card<K extends keyof DriveCommentActions>(
-      kind: K, payload: DriveCommentActions[K],
-    ): Promise<ActionDescription> {
-      await submit(kind, payload);
-      if (!described) throw new Error("nothing was described");
-      return described;
-    },
-    /** Applies an action, answering `null` when it applied and the failure's message otherwise. */
-    apply: (id: number): Promise<string | null> =>
-      actions.apply(id).then(() => null, (error: Error) => error.message),
     reject: (id: number) => actions.reject(id),
-    /** Sets what the binding's write refusal answers from here on. */
-    refuse(message: string | undefined): void { refused = message; },
     /** Dates the action's marker ten minutes back, keeping its other fields; returns that time. */
     aged(id: number): number {
       let attempt = attempts.get(id);

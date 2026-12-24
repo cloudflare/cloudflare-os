@@ -17,9 +17,9 @@ import {
 import type { DriveAccess, DriveGrantee, DriveShareOptions, DriveShareRole } from "../src/drive-types";
 import {
   CREDENTIALS_NOT_ACCEPTED, WRITES_GRANT_MISSING, type DriveActor, type DriveWritesHost,
-  type QueuedWrite, type WriteAttempt,
+  type QueuedWrite,
 } from "../src/drive-writes";
-import { FakeKv } from "./fake-kv";
+import { bindWrites, driveApi, NO_DOCS, RATE_LIMITED, unconfirmed } from "./drive-write-harness";
 
 const FILE = "doc-1";
 const TARGET = { fileId: FILE, fileName: "Plan.pdf" };
@@ -65,8 +65,6 @@ const UNCONFIRMED =
   "Google Drive did not confirm whether this change was made, and it may have been. Approving " +
   "it again first checks the file, so it is not made twice; rejecting it leaves anything " +
   "already changed as it is.";
-const RATE_LIMITED =
-  "Google Drive is limiting requests from this account. Approve it again in a minute.";
 const TOO_LONG = "This file is shared with more people than can be listed here.";
 const CANNOT_DELETE =
   "Google does not let the connected account remove that access. Access that comes from a " +
@@ -175,12 +173,6 @@ function thrownBy(run: () => unknown): string | undefined {
   return undefined;
 }
 
-/** Drive's answer to a send whose outcome it leaves open. */
-const unconfirmed = () => new DriveApiRequestError(503, "backendError");
-
-const unexpected = async (): Promise<never> => {
-  throw new Error("Unexpected call");
-};
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -284,75 +276,21 @@ class FakeDrive {
 const SHARING_ACTIONS = defineActions<DriveWritesHost, DriveSharingActions>(
   DRIVE_SHARING_DEFINITIONS, { fence: "none", vendorId: "google" });
 
-/** The Docs API, through which no sharing change or move is sent. */
-const NO_DOCS: DriveWritesHost["docs"] = {
-  getDocumentWithSuggestions: async () => { throw new Error("Unexpected call"); },
-  getRevisionId: async () => { throw new Error("Unexpected call"); },
-  insertComment: async () => { throw new Error("Unexpected call"); },
-  suggest: async () => { throw new Error("Unexpected call"); },
-  replyToSuggestion: async () => { throw new Error("Unexpected call"); },
-};
-
 /** The sharing set bound over an in-memory journal, with a host and a Drive a test can steer. */
 function harness(permissions: DrivePermissionRecord[] = fixtures()) {
   let drive = new FakeDrive();
   drive.set(FILE, permissions);
-  let attempts = new Map<number, WriteAttempt>();
-  let refused: string | undefined;
   let scope: DriveBindingScope = { kind: "account" };
-  let described: ActionDescription | undefined;
-  let api = {
-    getScopeNodes: vi.fn<DriveApi["getScopeNodes"]>(
-      async ids => ids.map((id): DriveScopeNode => ({ id, canShare: true }))),
-    listPermissions: vi.fn<DriveApi["listPermissions"]>(
-      async fileId => ({ permissions: drive.get(fileId) })),
-    createPermission: vi.fn<DriveApi["createPermission"]>(
-      async (fileId, grant) => drive.create(fileId, grant)),
-    updatePermission: vi.fn<DriveApi["updatePermission"]>(
-      async (fileId, permissionId, role) => drive.update(fileId, permissionId, role)),
-    deletePermission: vi.fn<DriveApi["deletePermission"]>(
-      async (fileId, permissionId) => { drive.delete(fileId, permissionId); }),
-    getComment: vi.fn<DriveApi["getComment"]>(unexpected),
-    listComments: vi.fn<DriveApi["listComments"]>(unexpected),
-    listReplies: vi.fn<DriveApi["listReplies"]>(unexpected),
-    createComment: vi.fn<DriveApi["createComment"]>(unexpected),
-    createReply: vi.fn<DriveApi["createReply"]>(unexpected),
-    swapParent: vi.fn<DriveApi["swapParent"]>(unexpected),
-    renameFile: vi.fn<DriveApi["renameFile"]>(unexpected),
-  };
-  let host: DriveWritesHost = {
-    api,
-    docs: NO_DOCS,
-    scope: () => scope,
-    writeRefusal: async () => refused,
-    attempts: {
-      get: id => attempts.get(id),
-      put: (id, attempt) => { attempts.set(id, attempt); },
-      delete: id => { attempts.delete(id); },
-    },
-  };
-  let journal = new ActionJournal<DriveSharingAction>(new FakeKv(), { namespace: "drive" });
-  let actions = SHARING_ACTIONS.bind(journal, host);
-  let queue = {
-    submitAction: async (_id: number, description: ActionDescription) => { described = description; },
-  };
-  let submit = <K extends keyof DriveSharingActions>(kind: K, payload: DriveSharingActions[K]) =>
-    actions.submit(queue, kind, payload);
+  let api = driveApi({
+    getScopeNodes: async ids => ids.map((id): DriveScopeNode => ({ id, canShare: true })),
+    listPermissions: async fileId => ({ permissions: drive.get(fileId) }),
+    createPermission: async (fileId, grant) => drive.create(fileId, grant),
+    updatePermission: async (fileId, permissionId, role) => drive.update(fileId, permissionId, role),
+    deletePermission: async (fileId, permissionId) => { drive.delete(fileId, permissionId); },
+  });
+  let writes = bindWrites(SHARING_ACTIONS, { api, docs: NO_DOCS, scope: () => scope });
   return {
-    api, host, drive, journal, actions, attempts, submit,
-    /** Submits one change and returns what its approval shows. */
-    async card<K extends keyof DriveSharingActions>(
-      kind: K, payload: DriveSharingActions[K],
-    ): Promise<ActionDescription> {
-      await submit(kind, payload);
-      if (!described) throw new Error("nothing was described");
-      return described;
-    },
-    /** Applies an action, answering `null` when it applied and the failure's message otherwise. */
-    apply: (id: number): Promise<string | null> =>
-      actions.apply(id).then(() => null, (error: Error) => error.message),
-    /** Sets what the binding's write refusal answers from here on. */
-    refuse(message: string | undefined): void { refused = message; },
+    ...writes, api, drive,
     /** Sets the binding's scope from here on. */
     bind(next: DriveBindingScope): void { scope = next; },
     /** How many requests that change something were made. */

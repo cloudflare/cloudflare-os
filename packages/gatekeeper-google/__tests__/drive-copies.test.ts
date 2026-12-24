@@ -1,5 +1,4 @@
-import { ActionJournal, defineActions } from "@gadgets/gatekeeper-kit/actions";
-import type { ActionDescription } from "@gadgets/workshop-shared/gatekeeper";
+import { defineActions } from "@gadgets/gatekeeper-kit/actions";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   APPROVAL_READ_MAX_MS, COMMENT_WRITE_MAX_MS, COPY_TOKEN_PROPERTY, CONVERTED_FROM_PROPERTY,
@@ -15,7 +14,8 @@ import { FILE_READ_IDLE_MS } from "../src/drive-file-read";
 import {
   GOOGLE_DOC_MIME_TYPE, GOOGLE_SHEET_MIME_TYPE, type DriveBindingScope,
 } from "../src/drive-session";
-import { CREDENTIALS_NOT_ACCEPTED, type QueuedWrite, type WriteAttempt } from "../src/drive-writes";
+import { CREDENTIALS_NOT_ACCEPTED, type QueuedWrite } from "../src/drive-writes";
+import { bindWrites, driveApi, NO_DOCS, unconfirmed } from "./drive-write-harness";
 import { FakeKv } from "./fake-kv";
 
 const ACCOUNT: DriveBindingScope = { kind: "account" };
@@ -107,12 +107,6 @@ async function text(stream: ReadableStream<Uint8Array>): Promise<string> {
   return new Response(stream).text();
 }
 
-/** Drive's answer to a send whose outcome it leaves open. */
-const unconfirmed = () => new DriveApiRequestError(503, "backendError");
-
-const unexpected = async (): Promise<never> => {
-  throw new Error("Unexpected call");
-};
 
 /** `AbortSignal.timeout()`'s deadlines, which all pass when the test says. */
 function deadlines() {
@@ -156,7 +150,6 @@ afterEach(() => {
  */
 function harness(scope: DriveBindingScope = ACCOUNT) {
   let nodes = tree();
-  let attempts = new Map<number, WriteAttempt>();
   /** What Drive stops showing the account. */
   let hidden = new Set<string>();
   let made = new Map<number, string>();
@@ -164,7 +157,6 @@ function harness(scope: DriveBindingScope = ACCOUNT) {
   let edits: QueuedWrite[] = [];
   /** The bytes each upload sent. */
   let uploaded: string[] = [];
-  let described: ActionDescription | undefined;
   let nextNative = 1;
   /** What Drive does with a copy: a new file in the folder named. */
   let copy: DriveApi["copyFile"] = async (fileId, { id, parents, mimeType }) => {
@@ -175,33 +167,22 @@ function harness(scope: DriveBindingScope = ACCOUNT) {
     nodes[copyId] = file(copyId, parents[0], mimeType ?? source.mimeType);
     return { id: copyId, mimeType: nodes[copyId].mimeType };
   };
-  let api = {
-    getScopeNodes: vi.fn<DriveApi["getScopeNodes"]>(async ids =>
-      ids.map(id => nodes[id] && !hidden.has(id) ? structuredClone(nodes[id]) : undefined)),
-    getComment: vi.fn<DriveApi["getComment"]>(unexpected),
-    listComments: vi.fn<DriveApi["listComments"]>(unexpected),
-    listReplies: vi.fn<DriveApi["listReplies"]>(unexpected),
-    createComment: vi.fn<DriveApi["createComment"]>(unexpected),
-    createReply: vi.fn<DriveApi["createReply"]>(unexpected),
-    listPermissions: vi.fn<DriveApi["listPermissions"]>(unexpected),
-    createPermission: vi.fn<DriveApi["createPermission"]>(unexpected),
-    updatePermission: vi.fn<DriveApi["updatePermission"]>(unexpected),
-    deletePermission: vi.fn<DriveApi["deletePermission"]>(unexpected),
-    swapParent: vi.fn<DriveApi["swapParent"]>(unexpected),
-    renameFile: vi.fn<DriveApi["renameFile"]>(unexpected),
-    copyFile: vi.fn<DriveApi["copyFile"]>(copy),
-    findByToken: vi.fn<DriveApi["findByToken"]>(async () => undefined),
+  let api = driveApi({
+    getScopeNodes: async ids =>
+      ids.map(id => nodes[id] && !hidden.has(id) ? structuredClone(nodes[id]) : undefined),
+    copyFile: copy,
+    findByToken: async () => undefined,
     // What the scope proof reads of the file, as Drive answers both from the same file.
-    getConversionSource: vi.fn<DriveApi["getConversionSource"]>(async id =>
-      ({ id, name: "Plan.docx", mimeType: nodes[id]?.mimeType ?? "", size: "1000" })),
-    getMaxImportSize: vi.fn<DriveApi["getMaxImportSize"]>(async () => 10 * 1024 * 1024),
-    openExport: vi.fn<DriveApi["openExport"]>(async (fileId, mimeType) =>
-      new Response(`${fileId} as ${mimeType}`).body!),
+    getConversionSource: async id =>
+      ({ id, name: "Plan.docx", mimeType: nodes[id]?.mimeType ?? "", size: "1000" }),
+    getMaxImportSize: async () => 10 * 1024 * 1024,
+    openExport: async (fileId, mimeType) =>
+      new Response(`${fileId} as ${mimeType}`).body!,
     /**
      * What Drive does with an upload: a new file in the folder named, made once per ID once the
      * check before the request that makes it has passed.
      */
-    upload: vi.fn<DriveApi["upload"]>(async (content, contentType, target, beforeCommit) => {
+    upload: async (content, contentType, target, beforeCommit) => {
       uploaded.push(await text(content));
       await beforeCommit?.();
       if (!("create" in target) || target.create.id === undefined) throw new Error("Unexpected upload");
@@ -209,43 +190,15 @@ function harness(scope: DriveBindingScope = ACCOUNT) {
       if (nodes[id]) return undefined;
       nodes[id] = file(id, parents[0] ?? "", contentType);
       return { id, mimeType: contentType };
-    }),
-  };
-  let host: DriveCopiesHost = {
-    api,
-    docs: {
-      getDocumentWithSuggestions: unexpected, getRevisionId: unexpected, insertComment: unexpected,
-      suggest: unexpected, replyToSuggestion: unexpected,
     },
-    scope: () => scope,
-    writeRefusal: async () => undefined,
-    attempts: {
-      get: id => attempts.get(id),
-      put: (id, attempt) => { attempts.set(id, attempt); },
-      delete: id => { attempts.delete(id); },
-    },
+  });
+  let writes = bindWrites(COPY_ACTIONS, {
+    api, docs: NO_DOCS, scope: () => scope,
     madeFiles: { put: (id, fileId) => { made.set(id, fileId); } },
-    queued: () => [...edits, ...journal.listPending()],
-  };
-  let journal = new ActionJournal<DriveCopyAction>(new FakeKv(), { namespace: "drive" });
-  let actions = COPY_ACTIONS.bind(journal, host);
-  let queue = {
-    submitAction: async (_id: number, description: ActionDescription) => { described = description; },
-  };
-  let submit = <K extends keyof DriveCopyActions>(kind: K, payload: DriveCopyActions[K]) =>
-    actions.submit(queue, kind, payload);
+    queued: (): QueuedWrite[] => [...edits, ...writes.journal.listPending()],
+  });
   return {
-    api, host, journal, actions, attempts, made, edits, nodes, hidden, submit, copy, uploaded,
-    async card<K extends keyof DriveCopyActions>(
-      kind: K, payload: DriveCopyActions[K],
-    ): Promise<ActionDescription> {
-      await submit(kind, payload);
-      if (!described) throw new Error("nothing was described");
-      return described;
-    },
-    /** Applies an action, answering `null` when it applied and the failure's message otherwise. */
-    apply: (id: number): Promise<string | null> =>
-      actions.apply(id).then(() => null, (error: Error) => error.message),
+    ...writes, api, made, edits, nodes, hidden, copy, uploaded,
     /** Makes the next send make the copy and then answer `error`. */
     copyThenAnswer(error: Error): void {
       api.copyFile.mockImplementationOnce(async (...args) => {
