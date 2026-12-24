@@ -60,6 +60,7 @@ export default defineConfig({
       "__tests__/workerd/account-credentials.test.ts",
       "__tests__/workerd/account-oauth.test.ts",
       "__tests__/workerd/bigquery-observers.test.ts",
+      "__tests__/workerd/bigquery-session.test.ts",
       "__tests__/workerd/calendar-observers.test.ts",
       "__tests__/workerd/chat-actions.test.ts",
       "__tests__/workerd/chat-hooks.test.ts",
