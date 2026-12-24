@@ -200,7 +200,7 @@ export class SharePointGatekeeper extends DurableObject<Env, SharePointGatekeepe
 
   async startSession(approvalQueue: RpcStub<ApprovalQueue>): Promise<Session> {
     const grant = await this.#grant();
-    const ctx = new SessionContext(this.#sessionHost(grant), approvalQueue.dup(), this.#observers);
+    const ctx = new SessionContext(this.#sessionHost(grant), approvalQueue.dup());
     return grant.access === "write" ? new SharePointSessionImpl(ctx) : new SharePointReaderImpl(ctx);
   }
 

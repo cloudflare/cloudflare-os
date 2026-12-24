@@ -7,7 +7,7 @@ import type {
 import { HookRegistry } from "../../src/hook-registry";
 import { ObserverTracker } from "../../src/observers";
 import { GatekeeperTestHost } from "../../src/testing";
-export { ConformanceAccount, ConformanceResource, ConformanceVerifier } from "./conformance/gatekeeper";
+export { ConformanceAccount, ConformanceResource } from "./conformance/gatekeeper";
 export { BranchGatekeeper } from "./branch-gatekeeper";
 
 type VerifierProps = { allowed: readonly string[]; dropVerdicts?: number };

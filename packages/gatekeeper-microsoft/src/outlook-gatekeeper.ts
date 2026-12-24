@@ -148,14 +148,14 @@ export class OutlookGatekeeper extends DurableObject<Env, OutlookGatekeeperProps
 
   async startSession(approvalQueue: RpcStub<ApprovalQueue>): Promise<Session> {
     const access = await this.#access();
-    const ctx = new OutlookContext(this.#sessionHost(access), approvalQueue.dup(), this.#observers);
+    const ctx = new OutlookContext(this.#sessionHost(access), approvalQueue.dup());
     return access === "read" ? new OutlookReaderImpl(ctx) : new OutlookSessionImpl(ctx);
   }
 
   [restore](_params: OutlookHookParams): OutlookHookDelivery {
     // The binding's own props decide what is delivered; a hook names nothing narrower.
     return new OutlookHookDeliveryImpl(async approvalQueue =>
-      new OutlookContext(this.#sessionHost(await this.#access()), approvalQueue, this.#observers));
+      new OutlookContext(this.#sessionHost(await this.#access()), approvalQueue));
   }
 
   async applyAction(actionId: number, _cache: RpcStub<GitCache>): Promise<void> {

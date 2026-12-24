@@ -179,9 +179,9 @@ type FolderPageScope = {driveId: string | undefined; parents: DriveScopeNode[]};
 
 /**
  * An observation description before the read reports what it depends on: the {@link NativeRead}
- * adds the subresources, and any observer exclusions, itself.
+ * adds the subresources itself.
  */
-export type NativeObservation = Omit<ObservationDescription, "excludeObservers" | "subresources">;
+export type NativeObservation = Omit<ObservationDescription, "subresources">;
 
 /**
  * Authorizes one disclosure. `subresources` is required because nothing else records what a Drive,
