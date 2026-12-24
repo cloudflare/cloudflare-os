@@ -3,6 +3,7 @@
 import { readTextCapped, ResponseTooLargeError } from "@gadgets/gatekeeper-kit/response-body";
 import type { DriveUnit } from "./file-subresources";
 import { AccessTokenProvider, discard, fetchWithAuthRetry } from "./auth-retry";
+import { isRecord } from "./google-response";
 import { obsContext } from "./observability";
 
 const logger = obsContext.createLogger({ component: "gatekeeper.google.drive", vendorId: "google" });
@@ -583,10 +584,6 @@ async function putUploadChunk(
 /** `bytes` in whole megabytes, rounded up, for a size limit's message. */
 export function megabytes(bytes: number): string {
   return String(Math.ceil(bytes / (1024 * 1024)));
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function optionalString(value: unknown, field: string): string | undefined {

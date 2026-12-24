@@ -561,47 +561,30 @@ export function pdfUpload(
   read: () => Promise<ReadableStreamReadResult<Uint8Array>> = () => download.read(),
 ): { pdf: ReadableStream<Uint8Array>; whole: () => boolean } {
   let whole = false;
-  let cancelled = false;
-  let pdf = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      let chunk = await read();
-      if (cancelled) return;
-      if (chunk.done) {
-        whole = true;
-        controller.close();
-      } else {
-        controller.enqueue(chunk.value);
-      }
-    },
-    cancel: reason => {
-      cancelled = true;
-      return download.cancel(reason);
-    },
-  }, { highWaterMark: 0 });
+  let pdf = relayed(download, { read, onEnd: () => { whole = true; } });
   return { pdf, whole: () => whole };
 }
 
 /**
- * `pdf`, with each chunk shown to `onChunk` as it is read and `onEnd` called at its end, which
- * being cancelled is not. With `tally`, a request that reading `pdf` makes is summed into it,
- * whoever reads what is returned.
+ * What `reader` gives, asked for with `read` only as the result is read, with each chunk shown to
+ * `onChunk` and `onEnd` called at the end, which being cancelled is not.
  */
-function watched(
-  pdf: ReadableStream<Uint8Array>, onChunk: (chunk: Uint8Array) => void, onEnd: () => void,
-  tally?: SubserviceTally,
-): ReadableStream<Uint8Array> {
-  let reader = pdf.getReader();
+function relayed(reader: ReadableStreamDefaultReader<Uint8Array>, { read = () => reader.read(), onChunk, onEnd }: {
+  read?: () => Promise<ReadableStreamReadResult<Uint8Array>>;
+  onChunk?: (chunk: Uint8Array) => void;
+  onEnd?: () => void;
+} = {}): ReadableStream<Uint8Array> {
   let cancelled = false;
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
-      let chunk = await (tally ? summedInto(tally, () => reader.read()) : reader.read());
-      // Cancelling ends a read in progress the way the PDF's own end does.
+      let chunk = await read();
+      // Cancelling ends a read in progress the way the source's own end does.
       if (cancelled) return;
       if (chunk.done) {
-        onEnd();
+        onEnd?.();
         controller.close();
       } else {
-        onChunk(chunk.value);
+        onChunk?.(chunk.value);
         controller.enqueue(chunk.value);
       }
     },
@@ -610,6 +593,19 @@ function watched(
       return reader.cancel(reason);
     },
   }, { highWaterMark: 0 });
+}
+
+/**
+ * `pdf` {@link relayed}. With `tally`, a request that reading `pdf` makes is summed into it,
+ * whoever reads what is returned.
+ */
+function watched(
+  pdf: ReadableStream<Uint8Array>, onChunk: (chunk: Uint8Array) => void, onEnd: () => void,
+  tally?: SubserviceTally,
+): ReadableStream<Uint8Array> {
+  let reader = pdf.getReader();
+  let read = tally && (() => summedInto(tally, () => reader.read()));
+  return relayed(reader, { read, onChunk, onEnd });
 }
 
 /**
@@ -1825,20 +1821,7 @@ export function releasedAtEnd(
 ): ReadableStream<Uint8Array> {
   let reader = text.getReader();
   void reader.closed.then(release, release);
-  let cancelled = false;
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      let chunk = await reader.read();
-      // Cancelled while the text was being waited on.
-      if (cancelled) return;
-      if (chunk.done) controller.close();
-      else controller.enqueue(chunk.value);
-    },
-    cancel(reason) {
-      cancelled = true;
-      return reader.cancel(reason);
-    },
-  }, { highWaterMark: 0 });
+  return relayed(reader);
 }
 
 /**

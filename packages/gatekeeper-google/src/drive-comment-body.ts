@@ -13,12 +13,9 @@ import {
 } from "./drive-api";
 import { isGoogleDocsStrippedCharacter } from "./docs-content";
 import type { DocCopy } from "./docs-copy";
+import { isRecord } from "./google-response";
 import { DOC_COPY_UNREADABLE, type GoogleDocTabIdentity } from "./docs-replica";
 import { paragraphElementText } from "./markdown-converter";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /**
  * The tab `tabId` names, or the document's first tab when it names none. A child tab is found like
