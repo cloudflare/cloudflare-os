@@ -24,12 +24,12 @@ export const THEME_COLORS: readonly string[] = [
 ];
 
 /** The border styles an agent may read and set. */
-export const BORDER_STYLES: readonly SheetBorderStyle[] = [
+const BORDER_STYLES: readonly SheetBorderStyle[] = [
   "SOLID", "SOLID_MEDIUM", "SOLID_THICK", "DOTTED", "DASHED", "DOUBLE",
 ];
 
 /** The number format types an agent may read and set. */
-export const NUMBER_FORMAT_TYPES: readonly SheetNumberFormat["type"][] = [
+const NUMBER_FORMAT_TYPES: readonly SheetNumberFormat["type"][] = [
   "TEXT", "NUMBER", "PERCENT", "CURRENCY", "DATE", "TIME", "DATE_TIME", "SCIENTIFIC",
 ];
 
@@ -146,8 +146,8 @@ export const DEFAULT_ROW_HEIGHT = 21;
 export const DEFAULT_COLUMN_WIDTH = 100;
 
 /** Whether `color` is `#rrggbb` or a theme colour's name. */
-export function isSheetColor(color: unknown): color is SheetColor {
-  return typeof color === "string" && (HEX_COLOR.test(color) || THEME_COLORS.includes(color));
+export function isSheetColor(color: SheetColor): boolean {
+  return HEX_COLOR.test(color) || THEME_COLORS.includes(color);
 }
 
 function hexByte(component: number | undefined): string {

@@ -122,7 +122,7 @@ export type SpreadsheetMetadata = Omit<SpreadsheetInfo, "sheets"> & {
  * Throws `Error`.
  */
 export function validateRanges(ranges: string[]): ValidatedRange[] {
-  if (!Array.isArray(ranges) || ranges.length === 0 || ranges.length > MAX_RANGES) {
+  if (ranges.length === 0 || ranges.length > MAX_RANGES) {
     throw new Error(`readRanges requires between 1 and ${MAX_RANGES} ranges.`);
   }
   let validated = ranges.map(validateRange);
@@ -145,14 +145,9 @@ export function parseFormatRange(range: string): { sheet?: string; rect: Rect } 
   return parsed;
 }
 
-function valueRenderOption(mode: SpreadsheetValueMode | undefined): string {
-  switch (mode ?? "formatted") {
-    case "formatted": return "FORMATTED_VALUE";
-    case "raw": return "UNFORMATTED_VALUE";
-    case "formula": return "FORMULA";
-    default: throw new Error(`Unknown Google Sheets value mode: ${String(mode)}`);
-  }
-}
+const VALUE_RENDER_OPTIONS: Record<SpreadsheetValueMode, string> = {
+  formatted: "FORMATTED_VALUE", raw: "UNFORMATTED_VALUE", formula: "FORMULA",
+};
 
 function normalizeCell(value: unknown): SpreadsheetCellValue {
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
@@ -449,13 +444,13 @@ export class GoogleSheetsApi {
   async readRanges(
     spreadsheetId: string,
     ranges: string[],
-    valueMode?: SpreadsheetValueMode,
+    valueMode: SpreadsheetValueMode = "formatted",
   ): Promise<SpreadsheetRange[]> {
     let validated = validateRanges(ranges);
     let url = readUrl(spreadsheetId, "/values:batchGet", [
       ...validated.map(({ range }) => ["ranges", range]),
       ["majorDimension", "ROWS"],
-      ["valueRenderOption", valueRenderOption(valueMode)],
+      ["valueRenderOption", VALUE_RENDER_OPTIONS[valueMode]],
       ...(valueMode === "raw" ? [["dateTimeRenderOption", "SERIAL_NUMBER"]] : []),
     ]);
     let result = await this.#read<{ valueRanges?: RestValueRange[] }>(url, "read ranges");
@@ -535,7 +530,7 @@ export class GoogleSheetsApi {
     }>(readUrl(spreadsheetId, "/values:batchGetByDataFilter", []), "read cells", {
       dataFilters: areaFilters(areas),
       majorDimension: "ROWS",
-      valueRenderOption: valueRenderOption(valueMode),
+      valueRenderOption: VALUE_RENDER_OPTIONS[valueMode],
       ...(valueMode === "raw" ? { dateTimeRenderOption: "SERIAL_NUMBER" } : {}),
     });
     // Google answers in an order of its own, so each answer is found by the filter it echoes.

@@ -103,8 +103,8 @@ describe("Google Sheets format projection", () => {
 
   it("accepts only #rrggbb and theme names as colours", () => {
     expect(["#a1B2c3", "ACCENT6", "LINK"].map(isSheetColor)).toEqual([true, true, true]);
-    expect(["#abc", "red", "accent1", "#1234567", "", 5, undefined].map(isSheetColor))
-      .toEqual([false, false, false, false, false, false, false]);
+    expect(["#abc", "red", "accent1", "#1234567", ""].map(isSheetColor))
+      .toEqual([false, false, false, false, false]);
   });
 });
 

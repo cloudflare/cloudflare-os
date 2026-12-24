@@ -3,6 +3,7 @@
  * presentation, and the IDs minted for the elements it creates.
  */
 
+import { checkEach, picked, refuse } from "./change-input";
 import { isSlideColor, THEME_COLOR_TYPES } from "./slides-format";
 import type { SlideBounds, ThemeColorName } from "./slides-read-types";
 import type { DesignChange } from "./slides-design";
@@ -13,7 +14,6 @@ import type {
   TextFormatChange,
 } from "./slides-types";
 
-const MAX_CHANGES = 50;
 const MAX_TABLE_SIZE = 20;
 const MAX_LINES_INSERTED = 20;
 // Google's limit for an image URL, and a generous one for a link.
@@ -63,12 +63,6 @@ export const FOLLOWING_COLORS: Record<string, ThemeColorName> = {
 export const CREATES: Partial<Record<SlideChange["op"], string>> = {
   createShape: "shape", insertImage: "image", createTable: "table",
 };
-
-class Refused extends Error {}
-
-function refuse(message: string): never {
-  throw new Refused(message);
-}
 
 function isIndex(value: number): boolean {
   return Number.isInteger(value) && value >= 0;
@@ -303,8 +297,7 @@ function checkChange(change: SlideChange): void {
 const TEXT_TARGET = ["elementId", "cell", "find", "range"];
 const TABLE_LINES = ["elementId", "at", "count"];
 
-// What each change declares. capnweb-validate passes undeclared properties through unchecked, so
-// they are dropped before anything reads them: the approval describes only what is written.
+// What each change declares, which alone is read.
 const FIELDS: Record<SlideChange["op"], readonly string[]> = {
   editText: ["elementId", "cell", "find", "replace"],
   formatText: [...TEXT_TARGET, "format"],
@@ -338,15 +331,10 @@ const NESTED_FIELDS: Record<string, readonly string[]> = {
   ],
 };
 
-function picked(value: object, keys: readonly string[]): Record<string, unknown> {
-  let fields = value as Record<string, unknown>;
-  return Object.fromEntries(keys.flatMap(key => fields[key] === undefined ? [] : [[key, fields[key]]]));
-}
-
 function declared(change: SlideChange): SlideChange {
   // A theme colour change is on a master alone.
   let page = change.op === "setThemeColors" ? [] : ["slideId"];
-  let fields = picked(change, ["op", ...page, ...FIELDS[change.op]]);
+  let fields = picked(change, ["op", ...page, ...FIELDS[change.op]]) as Record<string, unknown>;
   for (let [key, value] of Object.entries(fields)) {
     let nested = key !== "range" ? NESTED_FIELDS[key]
       : change.op === "formatTableCells" ? ["row", "column", "rowSpan", "columnSpan"] : ["start", "end"];
@@ -367,16 +355,6 @@ function normalizedUrls(change: SlideChange): SlideChange {
   return change;
 }
 
-// Prefixes a refusal with the change it is about.
-function inChange<T>(label: string, body: () => T): T {
-  try {
-    return body();
-  } catch (error) {
-    if (!(error instanceof Refused)) throw error;
-    throw new Error(`${label}: ${error.message}.`, { cause: error });
-  }
-}
-
 /**
  * Checks `changes` as far as they can be without the presentation, and mints an ID for each element
  * they create. Returns the changes addressing those elements by their IDs, and the ID of each
@@ -385,11 +363,8 @@ function inChange<T>(label: string, body: () => T): T {
 export function prepareChanges(
   changes: SlideChange[],
 ): { changes: DesignChange[]; refs: Record<string, string> } {
-  if (changes.length === 0 || changes.length > MAX_CHANGES) {
-    throw new Error(`Make between 1 and ${MAX_CHANGES} changes at a time.`);
-  }
   let refs = new Map<string, string>();
-  let prepared = changes.map((given, i) => inChange(`Change ${i + 1} (${given.op})`, () => {
+  let prepared = checkEach(changes, given => {
     let change = declared(given);
     checkChange(change);
     let { ref, ...rest } = normalizedUrls(change) as SlideChange & { ref?: string };
@@ -405,6 +380,6 @@ export function prepareChanges(
       refs.set(ref, minted);
     }
     return { ...resolved, id: minted } as DesignChange;
-  }));
+  });
   return { changes: prepared, refs: Object.fromEntries(refs) };
 }

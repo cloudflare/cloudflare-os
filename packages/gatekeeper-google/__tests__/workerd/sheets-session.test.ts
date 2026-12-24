@@ -15,7 +15,7 @@ import { FORMAT_AREAS_READ_FIELDS, FORMAT_LINES_READ_FIELDS, FORMAT_READ_FIELDS 
 import { parseRange } from "../../src/sheets-model";
 import { seeded } from "../doc-fixture";
 import type { PlannedChange, QueuedChange } from "../../src/sheets-simulation";
-import type { GoogleSpreadsheetSession } from "../../src/sheets-types";
+import type { GoogleSpreadsheetSession, SheetChange } from "../../src/sheets-types";
 import {
   byDataFilter, ENTERED_READS, formatSheet, protectedRange, rect, sheet, spreadsheetMetadata, type FixtureGridRange,
 } from "../sheets-fixture";
@@ -392,6 +392,53 @@ describe("Google Sheets spreadsheet session", () => {
 
     await expect(Promise.resolve(session.readRange("Sales!A:A")))
       .rejects.toThrow(/Invalid or unbounded A1 range/);
+    expect(providerFetches).toEqual([]);
+  });
+
+  // `prepareChanges()` relies on this: it checks no type, literal or missing field of its own.
+  it("refuses a change or a range of the wrong type before its method runs", async () => {
+    let { session } = newSession();
+    using _session = session;
+    let format = (value: unknown) => ({ op: "formatCells", range: "Sales!A1", format: value });
+    let malformed: unknown[] = [
+      "clearRange", null, { range: "Sales!A1" }, { op: "sortRange", range: "Sales!A1" },
+      { op: "clearRange" }, { op: "clearRange", range: 1 },
+      { op: "writeCells", range: "Sales!A1" }, { op: "writeCells", range: "Sales!A1", values: "x" },
+      { op: "writeCells", range: "Sales!A1", values: ["x"] },
+      { op: "writeCells", range: "Sales!A1", values: [[undefined]] },
+      { op: "writeCells", range: "Sales!A1", values: [[{}]] },
+      { op: "mergeCells", range: "Sales!A1:B2", merge: "all" },
+      { op: "mergeCells", range: "Sales!A1:B2", merge: null },
+      { op: "addSheet" }, { op: "addSheet", title: "A", index: "1" }, { op: "addSheet", title: "A", rowCount: null },
+      { op: "renameSheet", sheet: "Sales", title: 5 }, { op: "duplicateSheet", sheet: "Sales", title: null },
+      { op: "deleteSheet" }, { op: "deleteSheet", sheet: 0 }, { op: "deleteSheet", sheet: null },
+      { op: "insertRows", sheetId: 0, at: 1 }, { op: "deleteRows", sheet: "Sales", at: "3" },
+      { op: "insertColumns", sheet: "Sales", at: 3 }, { op: "insertRows", sheet: "Sales", at: 1, count: "2" },
+      { op: "resizeRows", sheet: "Sales", at: 1, height: "40" }, { op: "resizeColumns", sheet: "Sales", at: "A" },
+      { op: "resizeColumns", sheet: "Sales", at: 1, width: 50 }, { op: "freeze", sheet: "Sales", rows: "1" },
+      ...[undefined, null, "bold", [{ bold: true }]].map(format),
+      ...[
+        { bold: "yes" }, { italic: 1 }, { underline: 1 }, { strikethrough: 1 }, { fontSize: "12" },
+        { textColor: 0xff0000 }, { fillColor: {} }, { horizontalAlignment: "JUSTIFY" },
+        { verticalAlignment: "middle" }, { wrap: "OVERFLOW_CELL" }, { numberFormat: "CURRENCY" },
+        { numberFormat: { pattern: "0.00" } }, { numberFormat: { type: "BOOLEAN" } },
+        { numberFormat: { type: "NUMBER", pattern: 0 } }, { borders: null }, { borders: "SOLID" },
+        { borders: { top: "SOLID" } }, { borders: { top: { color: "#ff0000" } } },
+        { borders: { bottom: { style: "NONE" } } }, { borders: { left: { style: "SOLID", color: 1 } } },
+      ].map(format),
+    ];
+    let calls: [unknown, () => Promise<unknown>][] = [
+      ...malformed.map(change => [change, () => session.updateSpreadsheet([change as SheetChange])] as
+        [unknown, () => Promise<unknown>]),
+      ["changes", () => session.updateSpreadsheet("clearRange" as unknown as SheetChange[])],
+      ["ranges", () => session.readRanges("Sales!A1" as unknown as string[])],
+      ["mode", () => session.readRange("Sales!A1", { valueMode: "display" as "raw" })],
+    ];
+
+    for (let [given, call] of calls) {
+      let refusal = await call().then(() => "accepted", (error: Error) => `${error.name}: ${error.message}`);
+      expect.soft(refusal, JSON.stringify(given)).toMatch(/^TypeError: capnweb-validate: /);
+    }
     expect(providerFetches).toEqual([]);
   });
 
