@@ -72,11 +72,51 @@ describe("OverseerDurableObject.startHook", () => {
     let deliver = vi.fn(async (payload: string) => `delivered:${payload}`);
     let overseer = makeOverseer(
         async () => serializeAdminConfig(DEFAULT_ADMIN_CONFIG),
-        { enabled: true, vendorId: "email", callback: deliver });
+        { enabled: true, vendorId: "email", callback: (payload: string) => deliver(payload) });
 
     let { callback } = await overseer.startHook(1);
     await expect((callback as any)("evt")).resolves.toBe("delivered:evt");
     expect(deliver).toHaveBeenCalledWith("evt");
+  });
+
+  describe.each([
+    ["a method", (callback: any) => callback.deliver()],
+    ["the callback itself", (callback: any) => callback()],
+  ])("calling %s", (_kind, call) => {
+    async function startFiring(run: () => unknown, disposer: object) {
+      let callback = Object.assign(() => run(), { deliver: run }, disposer);
+      let overseer = makeOverseer(async () => serializeAdminConfig(DEFAULT_ADMIN_CONFIG),
+          { enabled: true, vendorId: "email", callback });
+      return (await overseer.startHook(1)).callback;
+    }
+
+    it("disposes the stored callback only once the call settles", async () => {
+      let dispose = vi.fn();
+      let { promise, resolve } = Promise.withResolvers<string>();
+      let run = vi.fn(() => promise);
+      let result = call(await startFiring(run, { [Symbol.dispose]: dispose }));
+      await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+      // Let a disposal that did not wait for the call happen before checking for it.
+      await new Promise(done => setTimeout(done, 0));
+      expect(dispose).not.toHaveBeenCalled();
+
+      resolve("ran");
+      expect(await result).toBe("ran");
+      expect(dispose).toHaveBeenCalledOnce();
+    });
+
+    it("disposes the stored callback when the call fails", async () => {
+      let dispose = vi.fn();
+      let callback = await startFiring(
+          async () => { throw new Error("gadget failed"); }, { [Symbol.dispose]: dispose });
+      await expectRejection(call(callback), /gadget failed/);
+      expect(dispose).toHaveBeenCalledOnce();
+    });
+
+    it("calls a stored callback that has no disposer", async () => {
+      // An agent's `self` is an entrypoint stub, which reads back from storage without one.
+      expect(await call(await startFiring(() => "ran", {}))).toBe("ran");
+    });
   });
 
   it("rejects delivery for an administratively disabled ordinary vendor", async () => {
