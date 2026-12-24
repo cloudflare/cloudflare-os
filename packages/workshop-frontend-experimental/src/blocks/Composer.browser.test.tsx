@@ -180,6 +180,50 @@ it('makes a link a connection where it is written, keeping the link there, and n
   await expect.poll(() => onSend.mock.calls).toEqual([['see https://x.example/doc', [], undefined, [repo]]])
 })
 
+// A link in the draft as whoever connects them says it stands: a line while it waits on something.
+const DOC = 'https://x.example/doc'
+const connecting: ComposerConnection = { ...repo, key: `link:${DOC}`, pending: true }
+const linked = (lines: ComposerConnection[]): ComposerProps['links'] => ({ lines, onFound: () => {}, onRemove: () => {}, onPresent: () => {}, onSent: () => {} })
+
+it('takes a message sent while its link is still connecting, and sends it with the connection once it is made', async () => {
+  const composer: { current: ComposerHandle | null } = { current: null }
+  const onSend = await render({ ref: composer, links: linked([connecting]) })
+  await type(`see ${DOC} {Enter}`)
+  // Taken, as one on its way is: not sent yet, nor written in meanwhile.
+  await expect.poll(() => container.querySelector('form')?.getAttribute('aria-busy')).toBe('true')
+  await type('lost')
+  expect(onSend).not.toHaveBeenCalled()
+  expect(words()).toBe('see  ')
+  // Made: its pill is in the draft and its line has gone, as whoever connects it does both at once.
+  expect(composer.current!.addConnection(repo, DOC)).toBe(true)
+  root.render(<Composer ref={composer} onSend={onSend} links={linked([])} />)
+  await expect.poll(() => onSend.mock.calls).toEqual([[`see ${DOC}`, [], undefined, [repo]]])
+  await expect.poll(words).toBe('')
+  await type('next')
+  await expect.poll(words).toBe('next')
+})
+
+it('sends a message that waited on a link as the link it is where it could not be connected, and hands back one whose link needs asking first', async () => {
+  const onSend = await render({ links: linked([connecting]) })
+  await type(`see ${DOC} {Enter}`)
+  await expect.poll(() => container.querySelector('form')?.getAttribute('aria-busy')).toBe('true')
+  root.render(<Composer onSend={onSend} links={linked([{ ...connecting, pending: undefined, problem: 'Couldn’t connect it: no access' }])} />)
+  await expect.poll(() => onSend.mock.calls).toEqual([[`see ${DOC}`, [], undefined, undefined]])
+  await expect.poll(words).toBe('')
+
+  root.render(<Composer onSend={onSend} links={linked([connecting])} />)
+  await type(`and ${DOC} {Enter}`)
+  await expect.poll(() => container.querySelector('form')?.getAttribute('aria-busy')).toBe('true')
+  const addOnSend = vi.fn<() => void>()
+  root.render(<Composer onSend={onSend} links={linked([{ ...connecting, pending: undefined, caution: true, note: 'Only you could open the workspace', addOnSend }])} />)
+  // A draft again, with its caution to read: nothing was added or sent for it.
+  await expect.poll(() => container.querySelector('form')?.getAttribute('aria-busy')).toBeNull()
+  await type('more')
+  await expect.poll(words).toBe('and  more')
+  expect(addOnSend).not.toHaveBeenCalled()
+  expect(onSend).toHaveBeenCalledTimes(1)
+})
+
 it('opens with the connections a draft that did not go was given', async () => {
   const onSend = await render({ initialDraft: { text: 'read it', files: [], connections: [plan] } })
   await expect.poll(pills).toEqual(['Q3 plan'])

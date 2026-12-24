@@ -1,4 +1,4 @@
-import { useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react'
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react'
 import { documentLength } from '@/billow'
 import { BillowEditor, type BillowEditorHandle } from '@/billow/react'
 import { ArrowUp02Icon, StopIcon } from '@/components/icons'
@@ -265,6 +265,9 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
   const waiting = links ? links.lines.filter(({ pending, problem: failed, ask, caution }) => pending || failed || ask || caution) : []
   // The draft has been sent and it is not known yet whether it went: it stays as it is meanwhile.
   const [sending, setSending] = useState(false)
+  // Sent while a link in it was still connecting: it waits as one on its way does, and goes by
+  // itself once the link is a connection or could not be made one.
+  const [queued, setQueued] = useState(false)
   const [expanded, setExpanded] = useState(false)
   // Asked to stop and not yet stopped: steering would be refused, and asking again is no use.
   const [stopping, setStopping] = useState(false)
@@ -317,16 +320,17 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
   }, [hasSlot])
   // A command goes on its own, with words alone, once the agent has finished.
   const filesRefused = !!command && attachments.length > 0
-  // A link still connecting holds the draft; one that could not be, or that waits on the user,
-  // does not, and goes as it was written.
+  // A link still connecting holds the message, never its writer: sent meanwhile, it goes once the
+  // link is made (`queued`). One that could not be, or that waits on the user, goes as it was written.
   const connecting = waiting.some(({ pending }) => pending)
   const connectionsRefused = !!command && ready.length > 0
   // Steering the agent takes words alone: whatever else the draft holds waits for it to finish.
   // What was said and still waits is words to send, which go in the draft as it is sent.
   const hasWords = !!words || dictation.said !== ''
   const canSteer = !!stop && !stopping && hasWords && attachments.length === 0 && ready.length === 0 && !command && !startsAs
-  const canSend = !sending && !connecting && !filesHeld && !filesRefused && !connectionsRefused &&
+  const sendable = !filesHeld && !filesRefused && !connectionsRefused &&
     (stop ? canSteer : !!command || hasWords || attachments.length > 0 || ready.length > 0 || startsAs !== undefined)
+  const canSend = !sending && sendable
   const showSend = !stop || canSteer
   // Until anything is written, or given to send, the microphone is where Send would be, which has
   // nothing to send yet; once there is, the writer has chosen to type. It stays while it is under way,
@@ -644,6 +648,44 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
     clearAttachments()
   }
 
+  // Sends the draft as it is.
+  const send = () => {
+    const going = withSaid()
+    const text = draftWords(going)
+    // A command typed out in full, which was not chosen from the menu, goes as a command too.
+    const typed = command || stop || attachments.length || ready.length ? undefined : leadingCommand(commands, text)
+    const goesWith = command ?? typed?.command
+    const message = [typed ? typed.args : text, attachments.map(({ file }) => file), goesWith, ready.length ? ready : undefined] as const
+    // What the viewer is looking at goes with it unless it was taken off, and a skill goes alone.
+    const viewed = goesWith || !including ? undefined : offered
+    const sent = viewed ? onSend(...message, viewed) : onSend(...message)
+    if (typeof sent === 'boolean') {
+      setSending(false)
+      if (sent) clearSent(going, viewed)
+      return
+    }
+    setSending(true)
+    void sent.then(
+      (went) => {
+        setSending(false)
+        if (went) clearSent(going, viewed)
+      },
+      () => setSending(false),
+    )
+  }
+
+  // A message that waited on its links goes once none is connecting, which is the making's to
+  // say, not an event here. With what they were made: the draft has each as a pill by then. One
+  // that cannot go after all (a connection made beside a skill, say), or whose link turned out
+  // to need the user's say first, is a draft again, under why.
+  const cautioned = waiting.some(({ addOnSend }) => addOnSend)
+  useEffect(() => {
+    if (!queued || connecting) return
+    setQueued(false)
+    if (sendable && !cautioned) send()
+    else setSending(false)
+  }, [queued, connecting])
+
   useLayoutEffect(() => {
     const field = editorRef.current!
     const sizing = sizingRef.current!
@@ -695,27 +737,14 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
             return
           }
           editor.current?.focus()
-          const going = withSaid()
-          const text = draftWords(going)
-          // A command typed out in full, which was not chosen from the menu, goes as a command too.
-          const typed = command || stop || attachments.length || ready.length ? undefined : leadingCommand(commands, text)
-          const goesWith = command ?? typed?.command
-          const message = [typed ? typed.args : text, attachments.map(({ file }) => file), goesWith, ready.length ? ready : undefined] as const
-          // What the viewer is looking at goes with it unless it was taken off, and a skill goes alone.
-          const viewed = goesWith || !including ? undefined : offered
-          const sent = viewed ? onSend(...message, viewed) : onSend(...message)
-          if (typeof sent === 'boolean') {
-            if (sent) clearSent(going, viewed)
+          if (connecting) {
+            // What is being said is in the draft by the time it goes.
+            withSaid()
+            setSending(true)
+            setQueued(true)
             return
           }
-          setSending(true)
-          void sent.then(
-            (went) => {
-              setSending(false)
-              if (went) clearSent(going, viewed)
-            },
-            () => setSending(false),
-          )
+          send()
         }}
       >
         <input
@@ -730,8 +759,9 @@ export const Composer = ({ onSend, initialDraft, draftKey, commands = [], comman
             if (files.length) addDraftFiles(files)
           }}
         />
-        {/* What is being sent goes as it is: its connections and files cannot be taken off meanwhile. */}
-        <div inert={sending}>
+        {/* What is being sent goes as it is: its connections and files cannot be taken off meanwhile.
+            One that still waits on a link has not gone: taking the link's line off sends it without. */}
+        <div inert={sending && !queued}>
           <ComposerConnectionLines
             connections={waiting}
             onRemove={(key) => {

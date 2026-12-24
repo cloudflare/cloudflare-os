@@ -31,17 +31,24 @@ const googleId = ({ host, path }: { host: string; path: string[] }) => {
   return at < 0 ? undefined : path[at + 1]
 }
 
+// The conversation a Google Chat address names, and the thread in it where it names one: a link
+// copied from a message says `dm` or `room` and ends with the message, where the connection made
+// of it always says `room` and stops at the thread.
+const chatId = ({ host, path }: { host: string; path: string[] }) =>
+  host === 'chat.google.com' && (path[0] === 'room' || path[0] === 'dm') && path[1] ? `${path[1]}/${path[2] ?? ''}` : undefined
+
 /**
  * Whether two addresses are of one thing: the same place, whatever more one asks of it there
  * (`?tab=…`, `#slide=…`) but not where they name different things there, as two calendars are
- * (`?cid=…`); or the same Google file, which its editor and Drive each have an address for.
+ * (`?cid=…`); the same Google file, which its editor and Drive each have an address for; or the
+ * same Google Chat conversation or thread, however its link was copied.
  */
 export const sameThing = (one: string, other: string) => {
   const [a, b] = [placeOf(one), placeOf(other)]
   if (!a || !b) return false
   if (a.host === b.host && a.path.join('/') === b.path.join('/') && !differ(a.asked, b.asked)) return true
-  const id = googleId(a)
-  return id !== undefined && id === googleId(b)
+  const id = googleId(a) ?? chatId(a)
+  return id !== undefined && id === (googleId(b) ?? chatId(b))
 }
 
 /**
