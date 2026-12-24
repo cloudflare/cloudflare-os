@@ -5530,9 +5530,16 @@ const SUGGESTED_MODEL_CATALOG = {
     },
   },
   "anthropic": {
+    // First, so that it is the Anthropic model a deployment defaults to and its provider test
+    // asks. Opus 5.6, like Fable, requires 30-day data retention: an organization on zero data
+    // retention that Anthropic hasn't approved for it gets a 400 from it.
+    "claude-sonnet-5-6": {name: "Claude Sonnet 5.6", contextWindow: 1000000},
+    "claude-opus-5-6": {name: "Claude Opus 5.6", contextWindow: 1000000},
+    "claude-haiku-5-5": {name: "Claude Haiku 5.5", contextWindow: 1000000},
+    // Not hidden: a deployment whose admin saved an Anthropic model order lists these first, and
+    // the 5.6 models after the ones it ranks, so hiding them would change its default model.
     "claude-opus-5-5": {name: "Claude Opus 5.5", contextWindow: 1000000},
     "claude-sonnet-5-5": {name: "Claude Sonnet 5.5", contextWindow: 1000000},
-    "claude-haiku-5-5": {name: "Claude Haiku 5.5", contextWindow: 1000000},
     "claude-fable-5-2": {name: "Claude Fable 5.2", contextWindow: 1000000},
     "claude-fable-5-1": {name: "Claude Fable 5.1", contextWindow: 1000000, hidden: true},
     "claude-opus-5": {name: "Claude Opus 5", contextWindow: 1000000, hidden: true},
