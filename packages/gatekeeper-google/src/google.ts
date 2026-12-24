@@ -213,6 +213,7 @@ import {
 } from "./oauth-flow";
 import { DEFAULT_CONCURRENCY, forgetObserver, recordedUnits } from "./observers";
 import type {Pager} from "./cursor";
+import { RpcCursor } from "./shared-approval-queue";
 import {
   getBasePath,
   getBaseUrl,
@@ -1922,36 +1923,6 @@ export class GoogleVerifier extends WorkerEntrypoint<Env, GoogleVerifierProps>
 
   async getUserObjectId(): Promise<string> {
     return this.ctx.props.userObjectId;
-  }
-}
-
-@validateRpc()
-class RpcCursor<Entry> extends RpcTarget implements Cursor<Entry> {
-  #pager: Pager<Entry>;
-  #owned: Disposable | undefined;
-
-  /**
-   * `owned` is disposed with this cursor. A cursor authorizes every page it discloses, so it needs
-   * an approval-queue stub that lives as long as it does rather than its session's, which the
-   * cursor's owner may dispose first.
-   *
-   * Optional because a Gmail cursor has nothing to outlive: that session never disposes its own
-   * stub (see the TODO on GmailSessionImpl).
-   */
-  constructor(pager: Pager<Entry>, owned?: Disposable) {
-    super();
-    this.#pager = pager;
-    this.#owned = owned;
-  }
-
-  [Symbol.dispose](): void {
-    this.#owned?.[Symbol.dispose]();
-  }
-
-  // `next()` takes no arguments, so there is no argument surface to validate.
-  @skipRpcValidation()
-  next(): Promise<Entry[] | null> {
-    return this.#pager.next();
   }
 }
 
