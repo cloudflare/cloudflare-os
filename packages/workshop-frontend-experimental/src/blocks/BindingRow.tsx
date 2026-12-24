@@ -142,16 +142,21 @@ export const BindingRow = ({ title, name, service, kind, model, pending = false,
             </Tooltip>
           )}
           {onRemove && (
-            <ConfirmMenu
-              icon={Unlink04Icon}
-              aria-label={`${removal.label} ${title}`}
-              triggerVariant="ghost"
-              triggerClassName={LIST_ACTION}
-              title={removal.title}
-              description={removal.description}
-              confirmLabel={removal.label}
-              onConfirm={onRemove}
-            />
+            // On a span around it, as the menu draws its own button.
+            <Tooltip content={removal.label}>
+              <span className="flex">
+                <ConfirmMenu
+                  icon={Unlink04Icon}
+                  aria-label={`${removal.label} ${title}`}
+                  triggerVariant="ghost"
+                  triggerClassName={LIST_ACTION}
+                  title={removal.title}
+                  description={removal.description}
+                  confirmLabel={removal.label}
+                  onConfirm={onRemove}
+                />
+              </span>
+            </Tooltip>
           )}
         </CardAction>
       )}

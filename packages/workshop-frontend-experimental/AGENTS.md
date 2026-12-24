@@ -1636,7 +1636,9 @@ Every workspace's automations live in Library's `Automations` tab (`/library?tab
 `/automations` redirecting there): under the list's controls
 (`automationList.ts`, plain and tested), by status (On, then Paused), by workspace or by name,
 narrowed to on or paused and a workspace, each row saying which workspace it is in
-(`AutomationRow`'s `workspace`). `useAllAutomations` takes every workspace's hooks from the
+(`AutomationRow`'s `workspace`). A group's heading is a button that folds it away and opens it
+again (`AutomationGroup`), saying how many it has, so that a workspace with many does not bury the
+rest; a group starts open, and what was folded is not kept. `useAllAutomations` takes every workspace's hooks from the
 account (`AuthenticatedApi.subscribeToWorkspaceHooks()`; `automations/WorkspaceHooksFeed.ts`,
 plain and tested, as `WorkspaceSummaries` is: a snapshot, then a hook at a time, and a workspace
 dropped), followed while Library is open and opening no workspace; a switch turned in another tab or on a
@@ -1706,7 +1708,10 @@ Jira · To read the sprint's tickets", "Share “Q3 plan” with finance", as th
 may be a person's. Or
 "Working…" shimmering. How it stands is a pill before the time, its words in its colour over a
 see-through wash of the same (a banner's tint is muddy on the card's grey): Needs approval, Needs
-an answer, Run failed, Ready for review. Mark all read is over the list.
+an answer, Run failed, Ready for review. At the row's end, while it is pointed at or has the focus, are its star and,
+for whoever builds in the workspace, the way to delete a person's chat, which asks as its
+settings do (`chat/DeleteChat`, over `DeleteChatDialog`) and takes its star with it; an agent's
+run has none. Mark all read is over the list.
 
 The activity log (`HistoryView`, `WorkspaceHistory`) is the record of everything asked for, read
 and set up (`listActions()`, a page at a time with Load older, newest first, what changes live

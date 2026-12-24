@@ -1,7 +1,8 @@
 import { useEffect } from 'react'
 import { DiscoverCircleIcon, LibrariesIcon, PlusSignIcon, Search01Icon } from '@/components/icons'
 import type { BlueprintOutput, OutputSummary } from '@gadgets/workshop-shared/api'
-import { AutomationRow, type AutomationRowProps } from '@/blocks/AutomationRow'
+import { AutomationGroup } from '@/blocks/AutomationGroup'
+import type { AutomationRowProps } from '@/blocks/AutomationRow'
 import { AutomationsEmpty } from '@/blocks/AutomationsEmpty'
 import { LibraryCard } from '@/blocks/LibraryCard'
 import type { LibraryMoreActions } from '@/blocks/LibraryMoreMenu'
@@ -9,7 +10,7 @@ import { LibraryRow } from '@/blocks/LibraryRow'
 import { appPinSource } from '@/blocks/pinDrag'
 import type { SidebarPinning } from '@/blocks/SidebarPinning'
 import {
-  Button, ENOUGH, EmptyState, HeaderBubble, type ListControls, ListGroup, ListToolbar, type ListView,
+  Button, ENOUGH, EmptyState, HeaderBubble, type ListControls, ListToolbar, type ListView,
   NoMatches, PageLayout, SearchField, Tabs, type TabsTab, formatActivity, groupByTime, matchesSearch, useNarrowScreen,
 } from '@gadgets/ui'
 import { CardGrid } from '@/components/CardGrid'
@@ -501,14 +502,7 @@ export const LibraryView = ({
                 )}
                 {shownAutomations > 0 && (
                   <div key={automations.controls.order?.value} className="flex flex-col gap-6">
-                    {automations.groups.map(({ key, label, rows }) => (
-                      <section key={key} className="flex flex-col gap-2">
-                        <h2 className="px-4 text-sm font-normal text-kumo-subtle">{label}</h2>
-                        <ListGroup label={label}>
-                          {rows.map(({ key: rowKey, row }) => <AutomationRow key={rowKey} {...row} />)}
-                        </ListGroup>
-                      </section>
-                    ))}
+                    {automations.groups.map(({ key, label, rows }) => <AutomationGroup key={key} label={label} rows={rows} />)}
                   </div>
                 )}
               </>
