@@ -453,6 +453,12 @@ export function parseRawTask(listId: string, raw: RawTask): LiveGoogleTask {
 
 // ── REST Client ─────────────────────────────────────────────────────
 
+type TasksRequestOptions = {
+  query?: Record<string, string | undefined>;
+  body?: unknown;
+  ifMatch?: string;
+};
+
 /** Thin REST client for Google Tasks API v1. */
 export class GoogleTasksApi {
   #getToken: AccessTokenProvider;
@@ -465,11 +471,7 @@ export class GoogleTasksApi {
     operation: string,
     method: string,
     path: string,
-    options?: {
-      query?: Record<string, string | undefined>;
-      body?: unknown;
-      ifMatch?: string;
-    },
+    options?: TasksRequestOptions,
   ): Promise<Response> {
     const url = new URL(`${TASKS_API_BASE}${path}`);
     if (options?.query) {
@@ -501,8 +503,10 @@ export class GoogleTasksApi {
     return response;
   }
 
-  async #readJson<T>(response: Response, operation: string): Promise<T> {
-    return readGoogleJson<T>(response, {
+  async #json<T>(
+    operation: string, method: string, path: string, options?: TasksRequestOptions,
+  ): Promise<T> {
+    return readGoogleJson<T>(await this.#request(operation, method, path, options), {
       provider: "Google Tasks API",
       operation,
       maxBytes: MAX_TASKS_RESPONSE_BYTES,
@@ -513,14 +517,14 @@ export class GoogleTasksApi {
     maxResults?: number;
     pageToken?: string;
   }): Promise<{ items: LiveGoogleTaskList[]; nextPageToken?: string }> {
-    const response = await this.#request("tasklists.list", "GET", "/users/@me/lists", {
-      query: {
-        maxResults: String(options?.maxResults ?? DEFAULT_TASK_LISTS_PAGE_SIZE),
-        pageToken: options?.pageToken,
+    const data = await this.#json<{ items?: RawTaskList[]; nextPageToken?: string }>(
+      "tasklists.list", "GET", "/users/@me/lists",
+      {
+        query: {
+          maxResults: String(options?.maxResults ?? DEFAULT_TASK_LISTS_PAGE_SIZE),
+          pageToken: options?.pageToken,
+        },
       },
-    });
-    const data = await this.#readJson<{ items?: RawTaskList[]; nextPageToken?: string }>(
-      response, "tasklists.list",
     );
     return {
       items: (data.items ?? []).map(parseRawTaskList),
@@ -529,35 +533,31 @@ export class GoogleTasksApi {
   }
 
   async getDefaultTaskList(): Promise<LiveGoogleTaskList> {
-    const response = await this.#request("tasklists.get", "GET", "/users/@me/lists/@default");
-    const data = await this.#readJson<RawTaskList>(response, "tasklists.get");
+    const data = await this.#json<RawTaskList>("tasklists.get", "GET", "/users/@me/lists/@default");
     return parseRawTaskList(data);
   }
 
   async getTaskList(listId: string): Promise<LiveGoogleTaskList> {
     const safeId = validateTaskListId(listId);
-    const response = await this.#request(
+    const data = await this.#json<RawTaskList>(
       "tasklists.get", "GET", `/users/@me/lists/${encodeURIComponent(safeId)}`,
     );
-    const data = await this.#readJson<RawTaskList>(response, "tasklists.get");
     return parseRawTaskList(data);
   }
 
   async createTaskList(title: string): Promise<LiveGoogleTaskList> {
-    const response = await this.#request("tasklists.insert", "POST", "/users/@me/lists", {
+    const data = await this.#json<RawTaskList>("tasklists.insert", "POST", "/users/@me/lists", {
       body: { title: validateTitle(title, "Task list title") },
     });
-    const data = await this.#readJson<RawTaskList>(response, "tasklists.insert");
     return parseRawTaskList(data);
   }
 
   async renameTaskList(listId: string, title: string, ifMatch?: string): Promise<LiveGoogleTaskList> {
     const safeId = validateTaskListId(listId);
-    const response = await this.#request(
+    const data = await this.#json<RawTaskList>(
       "tasklists.patch", "PATCH", `/users/@me/lists/${encodeURIComponent(safeId)}`,
       { body: { title: validateTitle(title, "Task list title") }, ifMatch },
     );
-    const data = await this.#readJson<RawTaskList>(response, "tasklists.patch");
     return parseRawTaskList(data);
   }
 
@@ -573,7 +573,7 @@ export class GoogleTasksApi {
     opts: NormalizedListTasksOptions & { pageToken?: string },
   ): Promise<{ items: LiveGoogleTask[]; nextPageToken?: string }> {
     const safeListId = validateTaskListId(listId);
-    const response = await this.#request(
+    const data = await this.#json<{ items?: RawTask[]; nextPageToken?: string }>(
       "tasks.list", "GET", `/lists/${encodeURIComponent(safeListId)}/tasks`,
       {
         query: {
@@ -595,9 +595,6 @@ export class GoogleTasksApi {
         },
       },
     );
-    const data = await this.#readJson<{ items?: RawTask[]; nextPageToken?: string }>(
-      response, "tasks.list",
-    );
     return {
       items: (data.items ?? []).map(item => parseRawTask(safeListId, item)),
       ...(data.nextPageToken ? { nextPageToken: data.nextPageToken } : {}),
@@ -607,11 +604,10 @@ export class GoogleTasksApi {
   async getTask(listId: string, taskId: string): Promise<LiveGoogleTask> {
     const safeListId = validateTaskListId(listId);
     const safeTaskId = validateTaskId(taskId);
-    const response = await this.#request(
+    const data = await this.#json<RawTask>(
       "tasks.get", "GET",
       `/lists/${encodeURIComponent(safeListId)}/tasks/${encodeURIComponent(safeTaskId)}`,
     );
-    const data = await this.#readJson<RawTask>(response, "tasks.get");
     return parseRawTask(safeListId, data);
   }
 
@@ -632,7 +628,7 @@ export class GoogleTasksApi {
     if (input.notes !== undefined) body.notes = validateNotes(input.notes);
     if (input.due !== undefined) body.due = calendarDateToRfc3339(input.due);
 
-    const response = await this.#request(
+    const data = await this.#json<RawTask>(
       "tasks.insert", "POST", `/lists/${encodeURIComponent(safeListId)}/tasks`,
       {
         query: {
@@ -642,7 +638,6 @@ export class GoogleTasksApi {
         body,
       },
     );
-    const data = await this.#readJson<RawTask>(response, "tasks.insert");
     return parseRawTask(safeListId, data);
   }
 
@@ -667,12 +662,11 @@ export class GoogleTasksApi {
     if (patch.status !== undefined) body.status = patch.status;
     if (patch.completed === null) body.completed = null;
 
-    const response = await this.#request(
+    const data = await this.#json<RawTask>(
       "tasks.patch", "PATCH",
       `/lists/${encodeURIComponent(safeListId)}/tasks/${encodeURIComponent(safeTaskId)}`,
       { body, ifMatch },
     );
-    const data = await this.#readJson<RawTask>(response, "tasks.patch");
     return parseRawTask(safeListId, data);
   }
 
@@ -690,7 +684,7 @@ export class GoogleTasksApi {
     const safeTaskId = validateTaskId(taskId);
     const destId = opts.destinationListId !== undefined
       ? validateTaskListId(opts.destinationListId) : safeListId;
-    const response = await this.#request(
+    const data = await this.#json<RawTask>(
       "tasks.move", "POST",
       `/lists/${encodeURIComponent(safeListId)}/tasks/${encodeURIComponent(safeTaskId)}/move`,
       {
@@ -702,7 +696,6 @@ export class GoogleTasksApi {
         ifMatch,
       },
     );
-    const data = await this.#readJson<RawTask>(response, "tasks.move");
     return parseRawTask(destId, data);
   }
 
