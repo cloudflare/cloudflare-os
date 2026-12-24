@@ -28,17 +28,38 @@ const RENAMED: Record<string, string> = {
   '/unread': '/',
 }
 
-// The old UI's admin page, a tab each, is the admin's parts of the settings here: what
-// `classicRoute` does the other way round. No tab, or one it does not have, is its first.
-const ADMIN_SECTIONS: Record<string, string> = {
-  general: 'admin-general',
-  gatekeepers: 'admin-services',
-  formats: 'admin-formats',
-  models: 'admin-models',
-  access: 'admin-access',
-  audit: 'admin-audit',
-  reports: 'admin-reports',
-  updates: 'admin-updates',
+// The old UI's admin page, a tab each (`?tab=`), is the admin area's parts here (`?section=`),
+// under the names they have now: what `classicRoute` does the other way round. Its General tab
+// held what three parts hold here, and goes to the first of them.
+const ADMIN_TABS: Record<string, string> = {
+  general: 'branding',
+  gatekeepers: 'services',
+  formats: 'agents',
+  models: 'models',
+  access: 'sign-up',
+  audit: 'audit',
+  reports: 'reports',
+  updates: 'updates',
+}
+
+// The admin's parts were once parts of the settings here (`/settings?section=admin-audit`).
+const SETTINGS_ADMIN_PARTS: Record<string, string> = {
+  'admin-general': 'branding',
+  'admin-services': 'services',
+  'admin-formats': 'agents',
+  'admin-models': 'models',
+  'admin-access': 'sign-up',
+  'admin-audit': 'audit',
+  'admin-reports': 'reports',
+  'admin-updates': 'updates',
+}
+
+// An admin part's address, keeping what its old address narrowed it by. The audit log's filters
+// were in the old addresses under the names they have in this one, each a name, an id or `true`,
+// so a link to a narrowed log arrives narrowed, and the Reports part's had the report it had open.
+const adminPage = (section: string, search: Record<string, unknown>) => {
+  const kept = section === 'audit' ? auditFilterOf(search) : section === 'reports' ? openReportOf(search) : {}
+  return `/admin?${new URLSearchParams(Object.entries({ section, ...kept }).map(([name, value]) => [name, String(value)]))}`
 }
 
 /**
@@ -48,14 +69,15 @@ const ADMIN_SECTIONS: Record<string, string> = {
 const legacyPage = (pathname: string, search: Record<string, unknown>): string | undefined => {
   const path = pathname.replace(/\/+$/, '') || '/'
   if (RENAMED[path]) return RENAMED[path]
+  // The admin area is at the old page's address, which named a tab where this names a part: an
+  // address with no tab is this app's own.
   if (path === '/admin') {
+    if (search.tab === undefined) return undefined
     const tab = String(search.tab)
-    const section = Object.hasOwn(ADMIN_SECTIONS, tab) ? ADMIN_SECTIONS[tab]! : 'admin-general'
-    // The audit log's filters were in the old page's address under the names they have in this
-    // one's, so a link to a narrowed log arrives narrowed. Each is a name, an id or `true`. The
-    // Reports tab's had the report it had open.
-    const kept = section === 'admin-audit' ? auditFilterOf(search) : section === 'admin-reports' ? openReportOf(search) : {}
-    return `/settings?${new URLSearchParams(Object.entries({ section, ...kept }).map(([name, value]) => [name, String(value)]))}`
+    return Object.hasOwn(ADMIN_TABS, tab) ? adminPage(ADMIN_TABS[tab]!, search) : '/admin'
+  }
+  if (path === '/settings' && typeof search.section === 'string' && Object.hasOwn(SETTINGS_ADMIN_PARTS, search.section)) {
+    return adminPage(SETTINGS_ADMIN_PARTS[search.section]!, search)
   }
   // A gatekeeper's app was at /gatekeepers/<id>, and a place in it after that, which the app is opened at.
   const app = /^\/gatekeepers\/([^/]+)(\/.*)?$/.exec(path)

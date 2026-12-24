@@ -23,7 +23,7 @@ const CURRENT: DeploymentUpdateStatus = {
   checkedAt: new Date(Date.now() - 40 * 60_000),
 }
 
-const AVAILABLE: DeploymentUpdateStatus = {
+export const PREVIEW_UPDATE_AVAILABLE: DeploymentUpdateStatus = {
   ...CURRENT,
   latestReleaseId: '2026.11.15-d4e5f6a',
   updateAvailable: true,
@@ -32,7 +32,7 @@ const AVAILABLE: DeploymentUpdateStatus = {
 }
 
 const TROUBLED: DeploymentUpdateStatus = {
-  ...AVAILABLE,
+  ...PREVIEW_UPDATE_AVAILABLE,
   notify: false,
   modified: true,
   modifiedWorkers: ['router'],
@@ -43,7 +43,7 @@ const TROUBLED: DeploymentUpdateStatus = {
 }
 
 /** A fake deployment whose update status changes as the part changes it; a check finds `found`. */
-const useFakeUpdates = (initial: DeploymentUpdateStatus, found: DeploymentUpdateStatus = initial) => {
+export const useFakeUpdates = (initial: DeploymentUpdateStatus, found: DeploymentUpdateStatus = initial) => {
   const [admin] = useState(() => {
     let status = initial
     const set = async (changes: Partial<DeploymentUpdateStatus>) => {
@@ -86,8 +86,8 @@ export const AdminUpdatesPreview = () => {
     <>
       <Section title="AdminUpdateSettings: the newest release already (Check now finds one), with an update available, with a way to it and a part changed outside the deploy flow and an update that did not finish; the durations refuse what is not a whole number in range">
         <div className="flex w-full max-w-3xl flex-col gap-24">
-          <div className="flex flex-col gap-12"><Part status={CURRENT} found={AVAILABLE} /></div>
-          <div className="flex flex-col gap-12"><Part status={AVAILABLE} /></div>
+          <div className="flex flex-col gap-12"><Part status={CURRENT} found={PREVIEW_UPDATE_AVAILABLE} /></div>
+          <div className="flex flex-col gap-12"><Part status={PREVIEW_UPDATE_AVAILABLE} /></div>
           <div className="flex flex-col gap-12"><Part status={TROUBLED} /></div>
         </div>
       </Section>

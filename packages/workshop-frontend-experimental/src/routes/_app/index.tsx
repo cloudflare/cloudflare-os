@@ -298,7 +298,7 @@ function Home() {
     <NewChatPane
       // In a workspace, under it, as its chats are; otherwise a newer release of the deployment,
       // said to its admins where main's home page said it.
-      header={chosen ? chatHeader : <UpdateNotice onOpen={() => navigate({ to: '/settings', search: { section: 'admin-updates' } })} />}
+      header={chosen ? chatHeader : <UpdateNotice onOpen={() => navigate({ to: '/admin', search: { section: 'updates' } })} />}
       sendingHeader={chatHeader}
       headerEnd={chosen && <ChatLibraryPicker workspaceId={chosen.id} />}
       greeting={greeting(user.name, about)}

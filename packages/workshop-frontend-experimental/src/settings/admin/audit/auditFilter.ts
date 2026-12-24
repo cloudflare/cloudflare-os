@@ -20,7 +20,7 @@ export const AUDIT_EXPOSURES: readonly AdminAccessExposure[] = ['content', 'meta
 
 /**
  * What the audit log is narrowed to, each passed to `AdminApi.listAdminAudit()` as it is. Kept in
- * the settings' address beside the part (`?section=admin-audit&kind=grant`), under the names
+ * the admin area's address beside the part (`?section=audit&kind=grant`), under the names
  * main's Audit tab has them by in its own, so that a narrowed log can be linked, lasts a reload,
  * and a link to main's arrives narrowed the same way (`auditFilterOf`).
  */

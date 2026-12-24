@@ -25,13 +25,16 @@ export const PREVIEW_ADMIN_SETTINGS: AdminSettingsView = previewAdminSettings
 
 type Methods = { [Method in keyof AdminApi]?: (...args: Parameters<AdminApi[Method]>) => ReturnType<AdminApi[Method]> }
 
+// What each preview capability answers with, for one to be made of several (`joinPreviewAdmins`).
+const answers = new WeakMap<object, Methods>()
+
 /**
  * An admin capability for the gallery, with `methods` in place of the server's (which should take
  * a moment, `previewDelay`, as a call does): a call to any other is refused.
  */
 export const previewAdmin = (methods: Methods): AdminCapability => {
   const target: Record<PropertyKey, unknown> = { ...methods, [Symbol.dispose]: () => {} }
-  return new Proxy(target, {
+  const admin = new Proxy(target, {
     get: (own, key) => {
       if (key in own) return own[key]
       // Not a promise, and nothing else a symbol asks after.
@@ -39,7 +42,16 @@ export const previewAdmin = (methods: Methods): AdminCapability => {
       return () => Promise.reject(new Error(`The preview can’t ${String(key)}.`))
     },
   }) as unknown as AdminCapability
+  answers.set(admin, methods)
+  return admin
 }
+
+/**
+ * One capability that answers as each of `admins` does, the later of two that both answer a call
+ * answering it: for the whole admin area, whose parts each have a fake server of their own.
+ */
+export const joinPreviewAdmins = (...admins: AdminCapability[]): AdminCapability =>
+  previewAdmin(Object.assign({}, ...admins.map((admin) => answers.get(admin))) as Methods)
 
 /** A while, as a call over the connection takes. */
 export const previewDelay = () => new Promise<void>((resolve) => setTimeout(resolve, 600))

@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'rea
 import {
   getFeedbackReportErrorCode,
   FEEDBACK_REPORT_ERROR_CODES,
+  MAX_ADMIN_AUDIT_ARG_LENGTH,
   FEEDBACK_REPORT_PRIORITIES,
   FEEDBACK_REPORT_STATUSES,
   type AdminFeedbackReport,
@@ -19,24 +20,35 @@ import { Banner, Button, LinkButton, Select, SettingRow, SettingsGroup } from '@
 import { useConnectionNotice } from '@/rpc/ConnectionNoticeContext'
 import { messageOf } from '../../useAttempt'
 import type { AdminCapability } from '../AdminContext'
+import type { InspectTarget } from '../directory/inspectTarget'
+import type { ReportDrafts } from './reportDrafts'
 import { GRANT_SCOPE_NAMES, grantStanding } from './reportGrant'
 
 type Opened = AdminFeedbackReport & { entries: FeedbackReportEntry[] }
+
+// A link drawn as a button, as the ways out of a report to another part are.
+const WAY_OUT = 'inline-flex h-(--control-size) items-center rounded-full px-(--control-pad) font-medium text-kumo-default ring-1 ring-kumo-line hover:bg-kumo-tint'
 
 // The priority select's choice for a report no admin gave one.
 const NO_PRIORITY = 'none'
 
 const Mono = ({ children }: { children: ReactNode }) => <span className="font-mono text-sm break-all">{children}</span>
 
+// Whether a reporter's id is not the whole of it: a report keeps one too long for it as its
+// start, a mark and a digest of the whole (`NamedUser`), which is the id of no account.
+const cutShort = (id: string) => id.length === MAX_ADMIN_AUDIT_ARG_LENGTH && /…#[0-9a-f]{20}$/.test(id)
+
 /**
  * One feedback report as the admins work it: its whole thread, admins-only entries included, where
  * an admin writes a note or a reply; its status, saying what the reporter reads where that is not
  * what the admins read; its priority, which only admins set and see; who holds it; its links; its images, read through the admin capability;
- * the grant given with it; where its reporter was, with the way to the workspace's records in the
- * Audit part (`onShowWorkspaceAudit`). It is read again after each change, so what is shown is what
+ * the grant given with it; where its reporter was, with the ways to their account and to the
+ * workspace among the people and workspaces (`onInspect`), and to the workspace's records in the
+ * Audit log (`onShowWorkspaceAudit`). A reporter whose id the report could not keep whole is
+ * looked for among the people instead (`onFindAccount`), as that id opens no account. It is read again after each change, so what is shown is what
  * the server holds, and `onRead` is told each time. Whoever renders it keys it by the report.
  */
-export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit, workspaceAuditHref }: {
+export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit, workspaceAuditHref, onInspect, inspectHref, onFindAccount, findAccountHref, drafts }: {
   admin: AdminCapability
   reportId: string
   /** The admin reading it, once known. */
@@ -45,6 +57,19 @@ export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit
   onShowWorkspaceAudit?: (workspaceId: string) => void
   /** That part's address, so that it opens in another tab and a draft here stays. */
   workspaceAuditHref?: (workspaceId: string) => string
+  /** Goes to look into the reporter's account or the workspace the report names, for this report. */
+  onInspect?: (target: InspectTarget, report: AdminFeedbackReport) => void
+  /** Where that is, so that it opens in another tab and a draft here stays. */
+  inspectHref?: (target: InspectTarget) => string
+  /** Goes to the people, where a reporter whose id the report could not keep whole is looked for. */
+  onFindAccount?: () => void
+  /** Where that is. */
+  findAccountHref?: string
+  /**
+   * Where what is written in the thread and not sent is kept, so that it is still there after
+   * one of the ways out of the report is taken in place, which leaves the part.
+   */
+  drafts?: ReportDrafts
 }) => {
   const connection = useConnectionNotice()
   const [open, setOpen] = useState<{ report: Opened } | { problem: string }>()
@@ -86,6 +111,21 @@ export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit
       setStaleProblem(messageOf(error))
     }
   }
+
+  // An entry sent before this was shown, as when one of the report's ways out was taken and come
+  // back from while it was on its way, is in the thread once the report is read after it is added.
+  const onItsWay = drafts?.sendingOf(reportId)
+  const readOnceSent = useEffectEvent(() => void readAfterChange())
+  useEffect(() => {
+    if (!onItsWay) return
+    let current = true
+    void onItsWay.settled.then(({ sent }) => {
+      if (current && sent) readOnceSent()
+    })
+    return () => {
+      current = false
+    }
+  }, [onItsWay])
 
   const firstRead = useEffectEvent(read)
   useEffect(() => {
@@ -213,7 +253,27 @@ export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit
       {settingProblem && <p role="alert" className="-mt-8 px-5 text-sm text-kumo-danger">{settingProblem}</p>}
       <SettingsGroup title="Thread" plain>
         <FeedbackThread forAdmins report={report} entries={report.entries} readImage={(imageId) => admin.readFeedbackReportImage(report.id, imageId)}>
-          <ReportComposer entries={report.entries} onAdd={(text, visibility) => written(() => admin.addFeedbackReportEntry(report.id, text, visibility))()} />
+          <ReportComposer
+            entries={report.entries}
+            onAdd={async (text, visibility) => {
+              // What is being sent is not a draft to come back to, unless it is not sent after all.
+              const settle = drafts?.sending(report.id, { text, visibility })
+              try {
+                const sent = await written(() => admin.addFeedbackReportEntry(report.id, text, visibility))()
+                settle?.({ sent })
+                return sent
+              } catch (error) {
+                settle?.({ sent: false, problem: messageOf(error) })
+                throw error
+              }
+            }}
+            // Come back to while an entry is on its way, the composer shows it being sent.
+            draft={drafts && {
+              initial: drafts.of(report.id) ?? drafts.sendingOf(report.id)?.draft,
+              sending: onItsWay && { text: onItsWay.draft.text, settled: onItsWay.settled },
+              onChange: (draft) => drafts.keep(report.id, draft),
+            }}
+          />
         </FeedbackThread>
       </SettingsGroup>
       <SettingsGroup title="Access given with this report">
@@ -225,11 +285,31 @@ export const ReportDetail = ({ admin, reportId, me, onRead, onShowWorkspaceAudit
       </SettingsGroup>
       <SettingsGroup title="Where the reporter was">
         <>
-          <SettingRow title="Reporter" description={<Mono>{report.reporter.id}</Mono>}><span className="text-base">{report.reporter.name}</span></SettingRow>
+          <SettingRow
+            title={report.reporter.name}
+            description={(
+              <>
+                <Mono>{report.reporter.id}</Mono>
+                {cutShort(report.reporter.id) && <span className="mt-1 block">Their id is too long for a report to keep whole, so this one opens no account. Find theirs among the people, by name.</span>}
+              </>
+            )}
+          >
+            {onInspect && !cutShort(report.reporter.id) && (
+              <LinkButton href={inspectHref?.({ user: report.reporter.id })} onClick={() => onInspect({ user: report.reporter.id }, report)} className={WAY_OUT}>
+                Open account
+              </LinkButton>
+            )}
+            {onFindAccount && cutShort(report.reporter.id) && <LinkButton href={findAccountHref} onClick={onFindAccount} className={WAY_OUT}>Find account</LinkButton>}
+          </SettingRow>
           <SettingRow title="Workspace" description={workspaceId === undefined ? 'None: filed outside a workspace' : <Mono>{workspaceId}</Mono>}>
+            {workspaceId !== undefined && onInspect && (
+              <LinkButton href={inspectHref?.({ workspace: workspaceId })} onClick={() => onInspect({ workspace: workspaceId }, report)} className={WAY_OUT}>
+                Inspect workspace
+              </LinkButton>
+            )}
             {workspaceId !== undefined && onShowWorkspaceAudit && (
-              <LinkButton href={workspaceAuditHref?.(workspaceId)} onClick={() => onShowWorkspaceAudit(workspaceId)} className="inline-flex h-(--control-size) items-center rounded-full px-(--control-pad) font-medium text-kumo-default ring-1 ring-kumo-line hover:bg-kumo-tint">
-                See in the Audit log
+              <LinkButton href={workspaceAuditHref?.(workspaceId)} onClick={() => onShowWorkspaceAudit(workspaceId)} className={WAY_OUT}>
+                Audit records
               </LinkButton>
             )}
           </SettingRow>

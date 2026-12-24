@@ -45,8 +45,8 @@ type State = keyof typeof STATES
 const tested = (model: string, openai: boolean): GatewayModelTest =>
   openai ? { model, ok: true } : { model, ok: false, status: 401, message: 'Unauthorized' }
 
-// A fake deployment for one state, which keeps what is changed in it.
-const fakeFor = (state: State) => {
+/** A fake deployment for one state, which keeps what is changed in it. */
+export const modelsPreviewAdmin = (state: State) => {
   let gateway = GATEWAY
   const change = async (next: (current: typeof gateway) => typeof gateway) => {
     await previewDelay()
@@ -111,7 +111,7 @@ export const AdminModelsPreview = () => {
         </div>
         <div className="flex w-full max-w-3xl flex-col gap-12 rounded-3xl bg-kumo-base py-6 ring-1 ring-kumo-line">
           {/* A deployment of its own for each state, as the part reads it once. */}
-          <AdminCapabilityProvider key={state} admin={fakeFor(state)}>
+          <AdminCapabilityProvider key={state} admin={modelsPreviewAdmin(state)}>
             <AdminModelSettings />
           </AdminCapabilityProvider>
         </div>

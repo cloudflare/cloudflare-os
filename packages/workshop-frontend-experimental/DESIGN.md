@@ -101,6 +101,23 @@ duplicate these roles:
 - **Revisit if:** Background agent runs and multi-user workflows generate enough cross-workspace
   approvals that users need a dedicated triage queue with richer previews than the sidebar can hold.
 
+### 5. The admin area is its own place, reached from the user's menu
+- **Decision:** What a deployment's admins do (`/admin`) is a page apart from Settings, opened from
+  the user's own menu beside Settings, with its own parts in the sidebar's place while it shows, as
+  Settings has. It opens on an Overview of what waits for an admin.
+- **Why:**
+  1. **Settings are the user's own.** A switch that changes the deployment for everyone reads as a
+     preference when it is listed under the user's own, and it is not one.
+  2. **Some of it is work, not settings.** Feedback reports and requests to read a workspace's
+     content wait for someone, and looking into an account or a workspace is a task. None of them
+     is found by someone who opens Settings, and a queue needs to say that something is in it.
+- **Don't:** Add Admin to the bottom nav or the pinned dock (it is for a few people, and the
+  sidebar stays the same for everyone), or put admin sections back among the user's settings.
+- **Instead:** Keep the one way in from the user's menu, and say what waits on the Overview and
+  beside the parts it waits in.
+- **Revisit if:** What waits for admins becomes frequent enough that they need to be told outside
+  the admin area, which belongs with the framework notifications of Decision 4.
+
 ---
 
 ## Open tensions

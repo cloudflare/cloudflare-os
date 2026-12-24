@@ -96,9 +96,11 @@ const settingsOf = (state: State): AdminSettingsView => {
   return PREVIEW_ADMIN_SETTINGS
 }
 
-// A fake deployment for one state, which keeps what is changed in it, and narrows and pages its
-// records as the server would, two to a page.
-const fakeFor = (state: State) => {
+/**
+ * A fake deployment for one state, which keeps what is changed in it, and narrows and pages its
+ * records as the server would, two to a page.
+ */
+export const auditPreviewAdmin = (state: State) => {
   let settings = settingsOf(state)
   let records = state === 'empty' ? [] : RECORDS
   const pending = new Map(REQUESTS.map((request) => [request.id, request]))
@@ -148,7 +150,7 @@ const fakeFor = (state: State) => {
     },
     approveContentAccess: async (id) => {
       await previewDelay()
-      return { ...resolve(id, 'approveContentAccess'), state: 'approved', resolvedBy: 'ada', resolvedAt: new Date() }
+      return { ...resolve(id, 'approveContentAccess'), state: 'approved', resolvedBy: 'ada', resolvedAt: new Date(), grantId: `grant-${id}` }
     },
     denyContentAccess: async (id) => {
       await previewDelay()
@@ -181,7 +183,7 @@ export const AdminAuditPreview = () => {
         <div className="flex w-full max-w-3xl flex-col gap-12 rounded-3xl bg-kumo-base py-6 ring-1 ring-kumo-line">
           {/* A deployment of its own for each state, as the part reads it once. */}
           <ApiContext value={SESSION}>
-            <AdminCapabilityProvider key={state} admin={fakeFor(state)}>
+            <AdminCapabilityProvider key={state} admin={auditPreviewAdmin(state)}>
               <AdminAuditSettings filter={filter} onFilterChange={setFilter} />
             </AdminCapabilityProvider>
           </ApiContext>
