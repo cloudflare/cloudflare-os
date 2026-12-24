@@ -2514,6 +2514,8 @@ async function runAgentPass(
   // Those of the messages the model has not answered yet: what a refusal of this pass's first
   // request is put down to.
   const unansweredAttachmentIds: string[] = [];
+  // The images the newest step read, which the model has not answered yet either.
+  let unansweredImageReads: string[] | undefined;
   const unreadAttachmentIds = new Set<string>();
   // The tool call IDs of the image reads past MAX_INLINE_REPLAY_BYTES.
   const unreadImageReads = new Set<string>();
@@ -2540,9 +2542,11 @@ async function runAgentPass(
     // Replay shows a read of content the user later reverted as text, not the image.
     let imageReads = handle.model.input.includes("image") && !sawRevertedContent(index)
       ? (msg.toolCalls ?? []).flatMap(call =>
-          call.toolName === "readFile" && !call.error && call.imageBytes !== undefined
+          call.toolName === "readFile" && !call.error && call.imageBytes !== undefined &&
+          !refusedAttachmentIds.has(call.toolCallId)
             ? [{id: call.toolCallId, bytes: call.imageBytes}] : [])
       : [];
+    if (msg.author.type === "agent") unansweredImageReads ??= imageReads.map(read => read.id);
     for (let read of imageReads) messageBytes += read.bytes;
     pastReplayBytes ||= keptAttachmentBytes + messageBytes > MAX_INLINE_REPLAY_BYTES;
     if (pastReplayBytes) {
@@ -2780,6 +2784,9 @@ async function runAgentPass(
                           "current content.",
                       isError: true,
                     };
+                  } else if (refusedAttachmentIds.has(toolCall.toolCallId)) {
+                    toolOutput = {text: `${toolCall.input.filename}: image not shown to you: ` +
+                        "the model's provider refused a request with it."};
                   } else if (unreadImageReads.has(toolCall.toolCallId)) {
                     // Past MAX_INLINE_REPLAY_BYTES: a marker, without reading the image.
                     let marker: TextContent = {type: "text", text: `${toolCall.input.filename}: ` +
@@ -3752,7 +3759,7 @@ async function runAgentPass(
   });
 
   // The images readFile has shown in the current step, and their bytes.
-  let stepImages = 0, stepImageBytes = 0;
+  let stepImages = 0, stepImageBytes = 0, stepImageReads: string[] = [];
   let tools: Record<string, AgentTool> = {
     readFile: defineTool({
       name: "readFile",
@@ -3792,6 +3799,7 @@ async function runAgentPass(
             }
             ++stepImages;
             stepImageBytes += imageBytes;
+            stepImageReads.push(toolCallId);
           }
           markFileRead(resolved.workpieceId, filename, file.oid);
           return {content, details: {
@@ -4980,6 +4988,8 @@ async function runAgentPass(
           sentInlineBytes > MAX_INLINE_ATTACHMENTS_TOTAL_BYTES;
       stepImages = 0;
       stepImageBytes = 0;
+      unansweredImageReads = stepImageReads;
+      stepImageReads = [];
       // The stop reasons that end the turn come first: a compaction reload must not resume work
       // that one of them ended.
       if (
@@ -5030,11 +5040,14 @@ async function runAgentPass(
     // hasn't seen, such as a PDF of more pages than it takes, which every retry would send again.
     // Those go by path from now on. The model answered nothing after them, so no thinking
     // depends on how they were shown.
-    if ((statusCode === 400 || statusCode === 413) && !stepFinished &&
-        unansweredAttachmentIds.length > 0) {
-      hooks.refuseInlineAttachments(chatId, unansweredAttachmentIds);
-      throw new AgentTurnError(`${message}\n\nRetrying sends this message's images and PDFs ` +
-          "as workspace files instead.", statusCode);
+    // So may the images the newest step read, even mid-turn; replay shows those as a note.
+    let refusedAttachments = stepFinished ? [] : unansweredAttachmentIds;
+    let refused = [...refusedAttachments, ...unansweredImageReads ?? []];
+    if ((statusCode === 400 || statusCode === 413) && refused.length > 0) {
+      hooks.refuseInlineAttachments(chatId, refused);
+      throw new AgentTurnError(`${message}\n\n` + (refusedAttachments.length > 0
+          ? "Retrying sends this message's images and PDFs as workspace files instead."
+          : "Retrying shows the images the agent read as a note instead."), statusCode);
     }
     throw error;
   }

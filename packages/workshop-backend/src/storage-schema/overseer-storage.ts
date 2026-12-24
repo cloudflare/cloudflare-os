@@ -829,7 +829,8 @@ export type AiChatAgentContext = {
 
   /**
    * Attachments (`ChatAttachmentRef.id`) a model provider refused a request for, which replay
-   * names by workspace path instead of sending inline again.
+   * names by workspace path instead of sending inline again, and readFile calls (tool call IDs)
+   * whose images replay shows as a note.
    */
   refusedInlineAttachments?: string[];
 
