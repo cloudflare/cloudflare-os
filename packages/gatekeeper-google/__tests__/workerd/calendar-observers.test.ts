@@ -2,21 +2,12 @@
 // subresources for the Workshop to check, how verifyObserverAccess() answers for them, and what
 // addObserver() still enforces itself.
 
-import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import {stageCredentials} from "@gadgets/gatekeeper-kit/credential-stage";
-import type {
-  GoogleCalendarGatekeeperImpl, GoogleCalendarGatekeeperImplProps, UserAccount,
-} from "../../src/google";
-import {json} from "./connected-account";
-import type {TestHooks} from "./worker";
-
-const testEnv = env as unknown as {
-  GoogleCalendarGatekeeperImpl: DurableObjectNamespace<GoogleCalendarGatekeeperImpl>;
-  UserAccount: DurableObjectNamespace<UserAccount>;
-  TestHooks: DurableObjectNamespace<TestHooks>;
-};
+import type {GoogleCalendarGatekeeperImplProps, UserAccount} from "../../src/google";
+import {json, testEnv} from "./connected-account";
+import type {TestFacet, TestHooks} from "./worker";
 
 const BOUND = "team@group.calendar.google.com";
 const ALICE = "alice@example.com";
@@ -187,37 +178,30 @@ function calendarHarness(
 
   const name = `calendar-test-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  const id = testEnv.GoogleCalendarGatekeeperImpl.idFromName(name).toString();
-  const facetName = `calendar-${name}`;
   const queueId = `queue-${crypto.randomUUID()}`;
-  const ready = connectAccount(name, "owner").then(async userObjectId => {
-    const props: GoogleCalendarGatekeeperImplProps = {userObjectId, calendarId: BOUND, availabilityMode, ...marker};
-    await hook.calendarStartSession(facetName, id, props, queueId);
-    return props;
-  });
+  const facet = connectAccount(name, "owner").then((userObjectId): TestFacet => ({
+    gatekeeper: "GoogleCalendarGatekeeperImpl", facetName: `calendar-${name}`,
+    props: {userObjectId, calendarId: BOUND, availabilityMode, ...marker} satisfies GoogleCalendarGatekeeperImplProps,
+  }));
 
   return {
     backend,
-    session: async () => hook.openCalendarSession(facetName, id, await ready, queueId),
+    session: async () => hook.openCalendarSession(await facet, queueId),
     observations: async () => {
-      await ready;
       // Read in the object: what the queue recorded is `unknown` to the stub's types.
       const {observations} = await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
       return observations as Array<Record<string, unknown>>;
     },
     submissions: async () => {
-      await ready;
       const {submissions} = await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
       return submissions;
     },
     /** How often every stub of the queue, the gatekeeper's copies included, has been let go. */
     letGo: async () => {
-      await ready;
       return (await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId))).disposals;
     },
     /** Holds the next observation titled `title` in authorization until released. */
     pauseObservation: async (title: string) => {
-      await ready;
       await runInDurableObject(hook, (instance: TestHooks) => instance.pauseObservation(queueId, title));
     },
     waitForPausedObservation: () =>
@@ -226,23 +210,21 @@ function calendarHarness(
       runInDurableObject(hook, (instance: TestHooks) => instance.releasePausedObservation(queueId)),
     /** Denies the next observation titled `title`, once. */
     failNextObservation: async (title: string) => {
-      await ready;
       await runInDurableObject(hook, (instance: TestHooks) => instance.failNextObservation(queueId, title));
     },
-    autoApprovable: async () => hook.calendarAutoApprovable(facetName, id, await ready),
-    describe: async () => hook.calendarDescribe(facetName, id, await ready),
+    autoApprovable: async () => hook.getAutoApprovableActions(await facet),
+    describe: async () => hook.describe(await facet),
     /** Admits an observer whose account holds `token`. */
     addObserver: async (observerId: string, token: string) =>
-      hook.calendarAddObserver(facetName, id, await ready, observerId,
+      hook.addObserver(await facet, observerId,
         await connectAccount(`${name}-${token}`, token)),
     /** verifyObserverAccess() for observers named by id, each holding the given token. */
     verify: async (observers: Record<string, string>, subresources: string[]) => {
-      const props = await ready;
       const withAccounts = await Promise.all(Object.entries(observers).map(
         async ([observerId, token]) => ({
           id: observerId, userObjectId: await connectAccount(`${name}-${token}`, token),
         })));
-      return hook.calendarVerifyObserverAccess(facetName, id, props, withAccounts, subresources);
+      return hook.verifyObserverAccess(await facet, withAccounts, subresources);
     },
     /** The name the binding's own account is connected under. */
     ownerAccount: name,
@@ -264,7 +246,7 @@ function calendarHarness(
     },
     /** What a version that tracked availability itself recorded for a calendar it read. */
     recordLegacyCalendar: async (calendarId: string) =>
-      hook.calendarApplyStorage(facetName, id, await ready, [{
+      hook.applyStorage(await facet, [{
         kind: "put", key: `observedAvailabilityCalendar:${encodeURIComponent(calendarId)}`, value: "observed",
       }]),
   };

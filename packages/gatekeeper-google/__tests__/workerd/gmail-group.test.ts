@@ -1,7 +1,6 @@
 // A Google Group binding, inside the gatekeeper worker: the owner's mailbox and Cloud Identity are
 // the fetch mock below, and members open it through a real GoogleVerifier with their own token.
 
-import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {Cursor} from "@gadgets/workshop-shared/gatekeeper";
@@ -10,14 +9,8 @@ import type {
   GmailAttachment, GmailGroupMessage, GmailGroupMessageInfo, GmailGroupSession, GmailGroupThread, GmailGroupThreadEntry,
   GmailGroupThreadInfo,
 } from "../../src/types";
-import {connectAccount, json} from "./connected-account";
-import type {TestHooks} from "./worker";
-
-const testEnv = env as unknown as {
-  GmailGatekeeperImpl: DurableObjectNamespace;
-  UserAccount: DurableObjectNamespace;
-  TestHooks: DurableObjectNamespace<TestHooks>;
-};
+import {connectAccount, json, testEnv} from "./connected-account";
+import type {TestFacet, TestHooks} from "./worker";
 
 const GROUP = "team@example.com";
 const GROUP_NAME = "groups/0abc123";
@@ -212,32 +205,32 @@ function harness(binding: Pick<GmailGatekeeperImplProps, "groupOutsideSenders"> 
 
   const name = `gmail-group-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  const id = testEnv.GmailGatekeeperImpl.idFromName(name).toString();
-  const facetName = `gmail-${name}`;
-  const props: GmailGatekeeperImplProps = {
-    userObjectId: testEnv.UserAccount.idFromName(name).toString(), groupAddress: GROUP, ...binding,
+  const facet: TestFacet = {
+    gatekeeper: "GmailGatekeeperImpl", facetName: `gmail-${name}`,
+    props: {
+      userObjectId: testEnv.UserAccount.idFromName(name).toString(), groupAddress: GROUP, ...binding,
+    } satisfies GmailGatekeeperImplProps,
   };
   const queueId = `queue-${crypto.randomUUID()}`;
   const observerId = testEnv.UserAccount.idFromName(`${name}-observer`);
   const ready = connectAccount(name, "access-token")
-    .then(() => connectAccount(`${name}-observer`, "observer-token"))
-    .then(() => hook.startSession(facetName, id, props, queueId));
+    .then(() => connectAccount(`${name}-observer`, "observer-token"));
   return {
     backend,
     session: () => ready.then(() =>
-      hook.openGmailSession(facetName, id, props, queueId)) as Promise<GmailGroupSession & Disposable>,
-    preflight: (ids: string[]) => ready.then(() => hook.gmailDescribeAccess(facetName, id, props, ids)),
+      hook.openGmailSession(facet, queueId)) as Promise<GmailGroupSession & Disposable>,
+    preflight: (ids: string[]) => ready.then(() => hook.gmailDescribeAccess(facet, ids)),
     /** Whether the observer's own account may read `subresources`, as the Workshop asks. */
     admits: (subresources = [GROUP_SUBRESOURCE]) => ready
-      .then(() => hook.gmailVerifyObserverAccess(
-        facetName, id, props, [{id: "viewer", userObjectId: observerId.toString()}], subresources))
+      .then(() => hook.verifyObserverAccess(
+        facet, [{id: "viewer", userObjectId: observerId.toString()}], subresources))
       .then(({allowedObserverIds}) => allowedObserverIds.includes("viewer")),
     screen: (messageId: string) => ready.then(() =>
-      hook.gmailScreen(facetName, id, props, messageId)),
+      hook.gmailScreen(facet, messageId)),
     deliver: (messageId: string) => ready.then(() =>
-      hook.gmailDeliverOnce(facetName, id, props, queueId, messageId)),
-    describe: () => ready.then(() => hook.describe(facetName, id, props)),
-    autoApprovable: () => ready.then(() => hook.getAutoApprovableActions(facetName, id, props)),
+      hook.gmailDeliverOnce(facet, queueId, messageId)),
+    describe: () => ready.then(() => hook.describe(facet)),
+    autoApprovable: () => ready.then(() => hook.getAutoApprovableActions(facet)),
     observations: () => ready.then(() => runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId)))
       .then(queue => queue.observations),
   };

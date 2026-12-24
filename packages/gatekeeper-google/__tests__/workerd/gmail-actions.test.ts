@@ -1,4 +1,3 @@
-import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {
@@ -13,39 +12,32 @@ import {
   GmailDraftResource, GmailDraftState, GmailForwardSnapshotReference, GmailForwardSnapshotStore,
   gmailDraftFingerprint, gmailDraftStateFingerprint,
 } from "../../src/gmail-state";
-import type {GmailGatekeeperImpl, GmailGatekeeperImplProps} from "../../src/gmail";
+import type {GmailGatekeeperImplProps} from "../../src/gmail";
 import type {
   GmailAttachment, GmailAttachmentInput, GmailCustomLabel, GmailDraft, GmailDraftAttachment, GmailDraftPatch,
   GmailMessage, GmailMutableSystemLabel,
 } from "../../src/types";
 import {containsBytes} from "../gmail-test-utils";
-import {connectAccount, json} from "./connected-account";
-import type {TestHooks} from "./worker";
+import {connectAccount, json, testEnv} from "./connected-account";
+import type {TestFacet, TestHooks} from "./worker";
 
 // The field an approver reads under `label`, from a submitted description.
 function fieldOf(description: unknown, label: string): ActionField | undefined {
   return (description as ActionDescription).fields?.find(field => field.label === label);
 }
 
-const testEnv = env as unknown as {
-  GmailGatekeeperImpl: DurableObjectNamespace<GmailGatekeeperImpl>;
-  UserAccount: DurableObjectNamespace;
-  TestHooks: DurableObjectNamespace<TestHooks>;
-};
-
 const TEST_DRAFT_DATE = "Thu, 1 Jan 1970 00:00:00 +0000";
 
-type GmailFacet = [facetName: string, id: string, props: GmailGatekeeperImplProps];
 type TestStorage = ReturnType<typeof gmailStorage>;
 
 /** What a Gmail facet stores, read and written from outside it. */
-function gmailStorage(hook: DurableObjectStub<TestHooks>, facet: GmailFacet) {
-  const entries = () => runInDurableObject(hook, (instance: TestHooks) => instance.readStorage(...facet));
-  const put = (key: string, value: unknown) => hook.applyStorage(...facet, [{kind: "put", key, value}]);
-  const remove = (key: string) => hook.applyStorage(...facet, [{kind: "delete", key}]);
+function gmailStorage(hook: DurableObjectStub<TestHooks>, facet: TestFacet) {
+  const entries = () => runInDurableObject(hook, (instance: TestHooks) => instance.readStorage(facet));
+  const put = (key: string, value: unknown) => hook.applyStorage(facet, [{kind: "put", key, value}]);
+  const remove = (key: string) => hook.applyStorage(facet, [{kind: "delete", key}]);
   return {
     kv: {put, delete: remove},
-    captureSnapshot: (bytes: Uint8Array) => hook.captureForwardSnapshot(...facet, bytes),
+    captureSnapshot: (bytes: Uint8Array) => hook.captureForwardSnapshot(facet, bytes),
     values: {
       get: async <T>(key: string) =>
         (await entries()).find(([entryKey]) => entryKey === key)?.[1] as T | undefined,
@@ -103,33 +95,37 @@ function actionHarness(
   });
   const name = `gmail-test-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  const facet: GmailFacet = [
-    `gmail-${name}`, testEnv.GmailGatekeeperImpl.idFromName(name).toString(), {
+  const facet: TestFacet = {
+    gatekeeper: "GmailGatekeeperImpl", facetName: `gmail-${name}`,
+    props: {
       userObjectId: testEnv.UserAccount.idFromName(name).toString(),
       ...(searchQuery !== undefined ? {searchQuery} : {}),
       ...(labelName !== undefined ? {labelName} : {}),
-    },
-  ];
+    } satisfies GmailGatekeeperImplProps,
+  };
   const storage = gmailStorage(hook, facet);
   const ready = connectAccount(name, "access-token");
   const gatekeeper = {
-    describe: () => ready.then(() => hook.describe(...facet)),
-    getAutoApprovableActions: () => ready.then(() => hook.getAutoApprovableActions(...facet)),
+    describe: () => ready.then(() => hook.describe(facet)),
+    getAutoApprovableActions: () => ready.then(() => hook.getAutoApprovableActions(facet)),
     async startSession(approval: TestQueueHandle) {
       await ready;
       approval.hook = hook;
-      await hook.startSession(...facet, approval.id, approval.rejection);
-      return await hook.openGmailSession(...facet, approval.id);
+      if (approval.rejection !== undefined) await hook.refuseSubmissions(approval.id, approval.rejection);
+      return await hook.openGmailSession(facet, approval.id);
     },
     /** One draft through a session started now; a restart ends the sessions before it. */
     async reopenDraft(draftId: string) {
       return await (await gatekeeper.startSession(approvalQueue())).getDraft(draftId);
     },
-    applyAction: (actionId: number) => ready.then(() => hook.applyAction(...facet, actionId)),
+    applyAction: (actionId: number) => ready.then(() => hook.applyAction(facet, actionId)),
     renderActionCard: (actionId: number, description: ActionDescription) =>
-      ready.then(() => hook.renderActionCard(...facet, actionId, description)),
-    rejectAction: (actionId: number) => ready.then(() => hook.rejectAction(...facet, actionId)),
-    restart: () => ready.then(() => hook.restartGatekeeper(facet[0])),
+      ready.then(() => hook.renderActionCard(facet, actionId, description)),
+    rejectAction: async (actionId: number) => {
+      await ready;
+      await hook.rejectAction(facet, actionId);
+    },
+    restart: () => ready.then(() => hook.restartGatekeeper(facet.facetName)),
   };
   return {calls, gatekeeper, storage, values: storage.values};
 }

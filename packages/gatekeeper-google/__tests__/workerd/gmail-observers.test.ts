@@ -2,18 +2,11 @@
 // reports as a subresource, and how verifyObserverAccess() answers for it. Google is faked at the
 // fetch layer, naming each caller's account by its token.
 
-import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {GmailGatekeeperImplProps} from "../../src/gmail";
-import {connectAccount, json} from "./connected-account";
-import type {TestHooks} from "./worker";
-
-const testEnv = env as unknown as {
-  GmailGatekeeperImpl: DurableObjectNamespace;
-  UserAccount: DurableObjectNamespace;
-  TestHooks: DurableObjectNamespace<TestHooks>;
-};
+import {connectAccount, json, testEnv} from "./connected-account";
+import type {TestFacet, TestHooks} from "./worker";
 
 const OWNER_TOKEN = "owner-token";
 /** The subresource the owner's mailbox reads report. */
@@ -63,17 +56,15 @@ function googleBackend(): GoogleBackend {
 function gmailHarness(backend: GoogleBackend) {
   const name = `gmail-observers-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  const id = testEnv.GmailGatekeeperImpl.idFromName(name).toString();
-  const facetName = `gmail-${name}`;
   const queueId = `queue-${name}`;
   /** A connected Google account whose stored access token is `token`. */
   const account = (token: string) => connectAccount(`${name}-${token}`, token);
-  const props = account(OWNER_TOKEN).then((userObjectId): GmailGatekeeperImplProps => ({userObjectId}));
+  const facet = account(OWNER_TOKEN).then((userObjectId): TestFacet => ({
+    gatekeeper: "GmailGatekeeperImpl", facetName: `gmail-${name}`,
+    props: {userObjectId} satisfies GmailGatekeeperImplProps,
+  }));
   return {
-    session: async () => {
-      await hook.startSession(facetName, id, await props, queueId);
-      return hook.openGmailSession(facetName, id, await props, queueId);
-    },
+    session: async () => hook.openGmailSession(await facet, queueId),
     observations: async (): Promise<Observation[]> => {
       const {observations} = await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
       return observations as Observation[];
@@ -84,7 +75,7 @@ function gmailHarness(backend: GoogleBackend) {
       return account(token);
     },
     verify: async (observers: Array<{id: string; userObjectId: string}>, subresources: string[]) =>
-      hook.gmailVerifyObserverAccess(facetName, id, await props, observers, subresources),
+      hook.verifyObserverAccess(await facet, observers, subresources),
   };
 }
 

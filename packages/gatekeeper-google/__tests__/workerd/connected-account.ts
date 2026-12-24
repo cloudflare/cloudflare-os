@@ -2,8 +2,15 @@
 
 import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
+import type {TestHooks, UserAccount} from "./worker";
 
-const {UserAccount} = env as unknown as {UserAccount: DurableObjectNamespace};
+/** The test Worker's Durable Objects, which the generated `Env` does not name. */
+export const testEnv = env as unknown as {
+  ChatHookDriver: DurableObjectNamespace;
+  GmailHookDriver: DurableObjectNamespace;
+  TestHooks: DurableObjectNamespace<TestHooks>;
+  UserAccount: DurableObjectNamespace<UserAccount>;
+};
 
 /**
  * Connects the account `name`, holding `token` for an hour, and returns its object's ID. `stored`
@@ -11,8 +18,8 @@ const {UserAccount} = env as unknown as {UserAccount: DurableObjectNamespace};
  */
 export async function connectAccount(
     name: string, token: string, stored: Record<string, unknown> = {}): Promise<string> {
-  const id = UserAccount.idFromName(name);
-  await runInDurableObject(UserAccount.get(id), (_instance: unknown, {storage}: DurableObjectState) => {
+  const id = testEnv.UserAccount.idFromName(name);
+  await runInDurableObject(testEnv.UserAccount.get(id), (_instance: unknown, {storage}: DurableObjectState) => {
     for (const [key, value] of Object.entries({
       refreshToken: `${token}-refresh`,
       accessToken: {token, expires: new Date(Date.now() + 3_600_000)},

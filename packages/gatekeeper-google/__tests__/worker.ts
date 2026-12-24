@@ -1,9 +1,10 @@
-import { DurableObject, RpcStub, RpcTarget } from "cloudflare:workers";
+import { DurableObject, RpcStub } from "cloudflare:workers";
 import type {
-  ActionDescription, ActionField, ActionKind, ApprovalQueue, BranchView, Gatekeeper, GitCache,
-  HookController, HookDescription, ObservationDescription, ResourceDescription,
+  ActionDescription, ActionField, ActionKind, ApprovalQueue, Gatekeeper,
+  ObservationDescription, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import type { GadgetFocus, UiModule } from "@gadgets/workshop-shared/gadget-ui";
+import { QuietApprovalQueue } from "./approval-queue";
 import { tableCounts } from "./doc-store-scenarios";
 import { TestGitCache } from "./test-git-cache";
 import { ActionJournal } from "@gadgets/gatekeeper-kit/actions";
@@ -252,7 +253,7 @@ async function settled(method: keyof GoogleDriveFolderSession, value: unknown): 
 function failure(error: unknown): { error: string } {
   return { error: error instanceof Error ? error.message : String(error) };
 }
-class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
+class TestApprovalQueue extends QuietApprovalQueue {
   actionId?: number;
   action?: ActionDescription;
   actionDescription?: string;
@@ -269,7 +270,7 @@ class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
   /** Holds the next observation open until `released`, calling `reach` once it has arrived. */
   holdObservation?: { reach(): void; released: Promise<void> };
 
-  async authorizeObservation(description: ObservationDescription): Promise<void> {
+  override async authorizeObservation(description: ObservationDescription): Promise<void> {
     this.observations.push(description.description);
     this.reports.push({
       title: description.title,
@@ -285,11 +286,7 @@ class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
     }
   }
 
-  async getGitCache(): Promise<GitCache> {
-    throw new Error("Unexpected git cache access");
-  }
-
-  async submitAction(actionId: number, description: ActionDescription): Promise<void> {
+  override async submitAction(actionId: number, description: ActionDescription): Promise<void> {
     let held = this.holdSubmission;
     if (held) {
       this.holdSubmission = undefined;
@@ -301,38 +298,6 @@ class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
     this.action = description;
     this.actionDescription = description.description;
     this.actionFields = description.fields ?? [];
-  }
-
-  async bindHook<Hook extends RpcTarget>(
-    _controller: Fetcher<HookController<Hook>>,
-    _callback: RpcStub<Hook>,
-    _description: HookDescription,
-  ): Promise<void> {
-    throw new Error("Unexpected hook binding");
-  }
-
-  // The session never ends in this test.
-  async requireLive(): Promise<void> {}
-
-  async watchSession(): Promise<RpcStub<RpcTarget>> {
-    return new RpcStub(new (class extends RpcTarget {})());
-  }
-
-  async getExecutionId(): Promise<string | undefined> {
-    return undefined;
-  }
-
-  async getBranch(): Promise<BranchView> {
-    return { branch: null };
-  }
-
-  async holdsAction(): Promise<boolean> {
-    return false;
-  }
-
-  // No test here fetches through the session's caller's policy.
-  async getFetcher(): Promise<Fetcher> {
-    throw new Error("getFetcher() is not supported by this fake queue.");
   }
 }
 

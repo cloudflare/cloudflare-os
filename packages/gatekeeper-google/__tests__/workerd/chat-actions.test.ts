@@ -4,21 +4,14 @@
 // actually leaves for Google and when, and what a real session does across the pager, the store,
 // and the approval queue together.
 
-import {env} from "cloudflare:workers";
 import {abortAllDurableObjects, runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
-import type {GoogleChatGatekeeperImpl, GoogleChatGatekeeperImplProps} from "../../src/chat";
+import type {GoogleChatGatekeeperImplProps} from "../../src/chat";
 import type {ChatListMessagesOptions} from "../../src/chat-types";
 import type {ChatMessageRaw, ChatReactionRaw, ChatMembershipRaw} from "../../src/chat-api";
-import {connectAccount, json} from "./connected-account";
-import type {TestHooks} from "./worker";
+import {connectAccount, json, testEnv} from "./connected-account";
+import type {TestFacet} from "./worker";
 import { ChatSpaceConfiguratorUI } from "../../src/google-configurators";
-
-const testEnv = env as unknown as {
-  GoogleChatGatekeeperImpl: DurableObjectNamespace<GoogleChatGatekeeperImpl>;
-  UserAccount: DurableObjectNamespace;
-  TestHooks: DurableObjectNamespace<TestHooks>;
-};
 
 const SPACE_ID = "AAAA";
 const SPACE_NAME = `spaces/${SPACE_ID}`;
@@ -410,53 +403,54 @@ function chatHarness(
   });
   const name = `chat-test-${crypto.randomUUID()}`;
   let hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  const id = testEnv.GoogleChatGatekeeperImpl.idFromName(name).toString();
-  const facetName = `chat-${name}`;
-  const props: GoogleChatGatekeeperImplProps = {
-    userObjectId: testEnv.UserAccount.idFromName(name).toString(),
-    ...(binding === "account" ? {} : {spaceId: SPACE_ID}),
-    ...(binding === "thread" ? {threadId: "A"} : {}),
+  const facet: TestFacet = {
+    gatekeeper: "GoogleChatGatekeeperImpl", facetName: `chat-${name}`,
+    props: {
+      userObjectId: testEnv.UserAccount.idFromName(name).toString(),
+      ...(binding === "account" ? {} : {spaceId: SPACE_ID}),
+      ...(binding === "thread" ? {threadId: "A"} : {}),
+    } satisfies GoogleChatGatekeeperImplProps,
   };
   const queueId = `queue-${crypto.randomUUID()}`;
   const userObject = testEnv.UserAccount.get(testEnv.UserAccount.idFromName(name));
-  const ready = connectAccount(name, "access-token")
-    .then(() => hook.chatStartSession(facetName, id, props, queueId, rejection));
+  const ready = connectAccount(name, "access-token").then(async () => {
+    if (rejection !== undefined) await hook.refuseSubmissions(queueId, rejection);
+  });
   return {
     setToken: (token: string) => runInDurableObject(userObject, (_instance: unknown, state: DurableObjectState) => {
       state.storage.kv.put("accessToken", {token, expires: new Date(Date.now() + 3_600_000)});
     }),
-    session: () => ready.then(() => hook.openChatSession(facetName, id, props, queueId)),
-    account: () => ready.then(() => hook.openChatAccountSession(facetName, id, props, queueId)),
-    thread: () => ready.then(() => hook.openChatThreadSession(facetName, id, props, queueId)),
-    describe: () => ready.then(() => hook.chatDescribe(facetName, id, props)),
+    session: () => ready.then(() => hook.openChatSession(facet, queueId)),
+    account: () => ready.then(() => hook.openChatAccountSession(facet, queueId)),
+    thread: () => ready.then(() => hook.openChatThreadSession(facet, queueId)),
+    describe: () => ready.then(() => hook.describe(facet)),
     addObserver: async () => {
       await ready;
       const observer = await connectAccount(`${name}-observer`, "observer-token");
-      await hook.chatAddObserver(facetName, id, props, queueId, "viewer", observer);
+      await hook.addObserver(facet, "viewer", observer, queueId);
     },
     restart: async () => {
       await ready;
       await abortAllDurableObjects();
       hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-      await hook.chatStartSession(facetName, id, props, queueId, rejection);
     },
     /** Post through a session of its own. */
     post: async (text: string) => {
       await ready;
-      using space = await hook.openChatSession(facetName, id, props, queueId);
+      using space = await hook.openChatSession(facet, queueId);
       const {info, message} = await space.post(text);
       message[Symbol.dispose]();
       return info;
     },
     applyAction: (actionId: number): Promise<void> => ready.then(() =>
-      hook.chatApplyAction(facetName, id, props, actionId)),
+      hook.applyAction(facet, actionId)),
     revertAction: async (actionId: number) => {
       await ready;
-      return await hook.chatRevertAction(facetName, id, props, actionId);
+      return await hook.revertAction(facet, actionId);
     },
     rejectAction: async (actionId: number) => {
       await ready;
-      return await hook.chatRejectAction(facetName, id, props, actionId);
+      return await hook.rejectAction(facet, actionId);
     },
     /** Hold the next matching request; resolves once it is reached, returning its release. */
     holdNextRequest: async (match: (url: URL, method: string) => boolean): Promise<() => void> => {
@@ -468,9 +462,9 @@ function chatHarness(
       hook.failNextObservation(queueId, title)),
     readQueue: () => ready.then(() => hook.readQueue(queueId)),
     storageKeys: (prefix: string): Promise<string[]> => ready.then(() =>
-      hook.chatStorageKeys(facetName, id, props, prefix)),
+      hook.chatStorageKeys(facet, prefix)),
     ageAttachments: (ms: number): Promise<void> => ready.then(() =>
-      hook.chatAgeAttachments(facetName, id, props, ms)),
+      hook.chatAgeAttachments(facet, ms)),
     pauseNextSubmission: (): Promise<void> => ready.then(() => hook.pauseActionSubmission(queueId)),
     submissionPaused: (): Promise<void> => ready.then(() =>
       hook.waitForPausedActionSubmission(queueId)),

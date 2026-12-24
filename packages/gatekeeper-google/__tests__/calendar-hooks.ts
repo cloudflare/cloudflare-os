@@ -1,12 +1,10 @@
-import { DurableObject, RpcStub, RpcTarget } from "cloudflare:workers";
-import type {
-  ActionDescription, ActionKind, ApprovalQueue, BranchView, GitCache, HookController,
-  HookDescription,
-} from "@gadgets/workshop-shared/gatekeeper";
+import { DurableObject, RpcStub } from "cloudflare:workers";
+import type { ActionDescription, ActionKind, ApprovalQueue } from "@gadgets/workshop-shared/gatekeeper";
 import type {
   CalendarEventDraft, CalendarEventPatch, CalendarSendUpdates, GoogleCalendarSession,
 } from "../src/calendar-types";
 import { GoogleCalendarGatekeeperImpl } from "../src/google";
+import { QuietApprovalQueue } from "./approval-queue";
 
 export { GoogleCalendarGatekeeperImpl };
 
@@ -16,51 +14,13 @@ export const TEST_CALENDAR_ID = "cal-1";
 /** What one Calendar session call queued, or the error it threw. */
 export type CalendarCall = { actionId?: number; action?: ActionDescription; error?: string };
 
-class RecordingApprovalQueue extends RpcTarget implements ApprovalQueue {
+class RecordingApprovalQueue extends QuietApprovalQueue {
   actionId?: number;
   action?: ActionDescription;
 
-  async authorizeObservation(): Promise<void> {}
-
-  async getGitCache(): Promise<GitCache> {
-    throw new Error("Unexpected git cache access");
-  }
-
-  async submitAction(actionId: number, description: ActionDescription): Promise<void> {
+  override async submitAction(actionId: number, description: ActionDescription): Promise<void> {
     this.actionId = actionId;
     this.action = description;
-  }
-
-  async bindHook<Hook extends RpcTarget>(
-    _controller: Fetcher<HookController<Hook>>,
-    _callback: RpcStub<Hook>,
-    _description: HookDescription,
-  ): Promise<void> {
-    throw new Error("Unexpected hook binding");
-  }
-
-  // The session never ends in this test.
-  async requireLive(): Promise<void> {}
-
-  async watchSession(): Promise<RpcStub<RpcTarget>> {
-    return new RpcStub(new (class extends RpcTarget {})());
-  }
-
-  async getExecutionId(): Promise<string | undefined> {
-    return undefined;
-  }
-
-  async getBranch(): Promise<BranchView> {
-    return { branch: null };
-  }
-
-  async holdsAction(): Promise<boolean> {
-    return false;
-  }
-
-  // No test here fetches through the session's caller's policy.
-  async getFetcher(): Promise<Fetcher> {
-    throw new Error("getFetcher() is not supported by this fake queue.");
   }
 }
 

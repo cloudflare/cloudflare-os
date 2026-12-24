@@ -2,22 +2,13 @@
 // the Overseer restores it binds the hook, TestHooks enables it and answers each firing, and Google
 // is the fetch mock below, reached by signed Pub/Sub pushes through the worker's own fetch handler.
 
-import {env} from "cloudflare:workers";
 import {SELF, runDurableObjectAlarm, runInDurableObject} from "cloudflare:test";
 import {SignJWT, exportJWK, generateKeyPair} from "jose";
 import {afterEach, beforeAll, beforeEach, expect, it, vi} from "vitest";
 import type {GoogleChatGatekeeperImplProps} from "../../src/chat";
 import type {ChatMessageRaw} from "../../src/chat-api";
 import type {ChatSubscribeOptions} from "../../src/chat-types";
-import {connectAccount, json} from "./connected-account";
-import type {TestHooks} from "./worker";
-
-const testEnv = env as unknown as {
-  ChatHookDriver: DurableObjectNamespace;
-  GoogleChatGatekeeperImpl: DurableObjectNamespace;
-  TestHooks: DurableObjectNamespace<TestHooks>;
-  UserAccount: DurableObjectNamespace;
-};
+import {connectAccount, json, testEnv} from "./connected-account";
 
 // Each test watches a fresh space, so that no other test's hooks share its space driver.
 let SPACE: string;
@@ -167,9 +158,9 @@ async function connect(subject: string, binding: {threadId?: string} = {}, optio
     userObjectId, spaceId: SPACE.slice("spaces/".length), ...binding,
   };
   const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  const facet = {facetName: `chat-${name}`, id: testEnv.GoogleChatGatekeeperImpl.idFromName(name).toString(), props};
+  const facet = {gatekeeper: "GoogleChatGatekeeperImpl", facetName: `chat-${name}`, props};
   await hooks.chatSubscribe(facet, options);
-  return {hooks, ...facet};
+  return {hooks, facet, props};
 }
 
 async function push(subscriber: string, messages: ChatMessageRaw[], {
@@ -223,7 +214,7 @@ it("delivers each new message from someone else once, and the hook's reply appli
   const delivered = await ada.hooks.readHook();
   expect(delivered.received.map(info => info.id)).toEqual([fromBob.name]);
   expect(delivered.submissions).toHaveLength(1);
-  await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, delivered.submissions[0].actionId);
+  await ada.hooks.applyAction(ada.facet, delivered.submissions[0].actionId);
   expect(google.posted).toEqual([{text: "On it.", thread: {name: THREAD}}]);
 
   await ada.hooks.chatDisableHook();
@@ -251,7 +242,7 @@ it("delivers the account's Google Chat posts only to hooks that ask, never what 
 
   // Google reports the hook's applied reply, posted as Ada, to her subscription as it does any new
   // message. Bob's post through his own connection is named the same way, but is not hers.
-  await own.hooks.chatApplyAction(own.facetName, own.id, own.props, submissions[0].actionId);
+  await own.hooks.applyAction(own.facet, submissions[0].actionId);
   const reply = google.messages.get(`${SPACE}/messages/posted`)!;
   const bobs = {...chatMessage("bob"), clientAssignedMessageId: `client-${crypto.randomUUID()}`};
   google.messages.set(bobs.name!, bobs);
@@ -295,7 +286,7 @@ it("lets a hook answer through the conversation it watches, where messages have 
   await deliver();
 
   const {submissions} = await ada.hooks.readHook();
-  await ada.hooks.chatApplyAction(ada.facetName, ada.id, ada.props, submissions[0].actionId);
+  await ada.hooks.applyAction(ada.facet, submissions[0].actionId);
   expect(google.posted).toEqual([{text: "On it."}]);
 });
 

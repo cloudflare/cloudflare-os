@@ -2,18 +2,11 @@
 // subresources, how verifyObserverAccess() answers for them, and what addObserver() still enforces.
 // BigQuery is faked at the fetch layer, answering each dataset lookup by the caller's token.
 
-import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
-import type {BigQueryGatekeeperImpl, BigQueryGatekeeperImplProps} from "../../src/google";
-import {connectAccount, json} from "./connected-account";
-import type {TestHooks} from "./worker";
-
-const testEnv = env as unknown as {
-  BigQueryGatekeeperImpl: DurableObjectNamespace<BigQueryGatekeeperImpl>;
-  UserAccount: DurableObjectNamespace;
-  TestHooks: DurableObjectNamespace<TestHooks>;
-};
+import type {BigQueryGatekeeperImplProps} from "../../src/google";
+import {connectAccount, json, testEnv} from "./connected-account";
+import type {TestFacet, TestHooks} from "./worker";
 
 const OWNER_TOKEN = "owner-token";
 
@@ -124,30 +117,27 @@ function bigQueryHarness(
     backend.fetch(new URL(typeof input === "string" || input instanceof URL ? input : input.url), init));
   const name = `bigquery-test-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  const id = testEnv.BigQueryGatekeeperImpl.idFromName(name).toString();
-  const facetName = `bigquery-${name}`;
   const queueId = `queue-${name}`;
   /** A connected Google account whose stored access token is `token`. */
   const account = (token: string) => connectAccount(`${name}-${token}`, token);
-  const props = account(OWNER_TOKEN).then(async userObjectId => {
-    const bindingProps: BigQueryGatekeeperImplProps = {userObjectId, ...scope};
-    await hook.bigQueryStartSession(facetName, id, bindingProps, queueId);
-    return bindingProps;
-  });
+  const facet = account(OWNER_TOKEN).then((userObjectId): TestFacet => ({
+    gatekeeper: "BigQueryGatekeeperImpl", facetName: `bigquery-${name}`,
+    props: {userObjectId, ...scope} satisfies BigQueryGatekeeperImplProps,
+  }));
   return {
-    session: async () => hook.openBigQuerySession(facetName, id, await props, queueId),
-    describe: async () => hook.bigQueryDescribe(facetName, id, await props),
+    session: async () => hook.openBigQuerySession(await facet, queueId),
+    describe: async () => hook.describe(await facet),
     /** An observer's account, which BigQuery lets open `datasets` (each `project/dataset`). */
     observer: (token: string, datasets: string[]): Promise<string> => {
       backend.state.access.set(token, datasets);
       return account(token);
     },
     addObserver: async (observerId: string, userObjectId: string) =>
-      hook.bigQueryAddObserver(facetName, id, await props, queueId, observerId, userObjectId),
+      hook.addObserver(await facet, observerId, userObjectId, queueId),
     verify: async (observers: Array<{id: string; userObjectId: string}>, subresources: string[]) =>
-      hook.bigQueryVerifyObserverAccess(facetName, id, await props, observers, subresources),
+      hook.verifyObserverAccess(await facet, observers, subresources),
     recordLegacyDataset: async (encoded: string) =>
-      hook.bigQueryApplyStorage(facetName, id, await props, [{
+      hook.applyStorage(await facet, [{
         kind: "put", key: `observedDataset:${encoded}`, value: "observed",
       }]),
     observations: async (): Promise<Observation[]> => {

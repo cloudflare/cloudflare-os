@@ -3,7 +3,6 @@
 // behind its service binding, and Gmail faked at the fetch layer. The model is the pool's fake,
 // which converts a PDF to what the PDF itself says, and to nothing when it says nothing.
 
-import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {RENDER_LIMITS} from "@gadgets/pdf-renderer/api";
@@ -12,14 +11,8 @@ import {buildEncodedEmail, MAX_GMAIL_ATTACHMENT_BYTES} from "../../src/gmail-mim
 import {READ_AHEAD} from "../../src/pdf-read-ahead";
 import type {GmailAttachmentEntry, GmailDraftInput, GmailMessage, GmailPdfText} from "../../src/types";
 import {faxMarks, imagePdf, scanPage} from "../pdf-fixture";
-import {connectAccount} from "./connected-account";
+import {connectAccount, testEnv} from "./connected-account";
 import type {TestHooks} from "./worker";
-
-const testEnv = env as unknown as {
-  GmailGatekeeperImpl: DurableObjectNamespace;
-  UserAccount: DurableObjectNamespace;
-  TestHooks: DurableObjectNamespace<TestHooks>;
-};
 
 const MESSAGE_ID = "abc123";
 /** The draft's message once another mail client has written it again. */
@@ -225,10 +218,9 @@ async function gmailBinding() {
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
   const userObjectId = await connectAccount(name, "owner-token");
   const props: GmailGatekeeperImplProps = {userObjectId};
-  const facet = {facetName: `gmail-${name}`, id: testEnv.GmailGatekeeperImpl.idFromName(name).toString(), props};
+  const facet = {gatekeeper: "GmailGatekeeperImpl", facetName: `gmail-${name}`, props};
   const queueId = `queue-${name}`;
-  await hook.startSession(facet.facetName, facet.id, props, queueId);
-  const session = () => hook.openGmailSession(facet.facetName, facet.id, props, queueId);
+  const session = () => hook.openGmailSession(facet, queueId);
   const queue = () => runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
   return {
     hook, facet, session,
@@ -249,10 +241,10 @@ async function gmailBinding() {
       using draft = await opened.createDraft(input);
       return (await draft.getMetadata()).id;
     },
-    applyAction: (actionId: number) => hook.applyAction(facet.facetName, facet.id, props, actionId),
-    cancelPdf: () => hook.gmailCancelPdf(facet.facetName, facet.id, props, queueId, MESSAGE_ID),
+    applyAction: (actionId: number) => hook.applyAction(facet, actionId),
+    cancelPdf: () => hook.gmailCancelPdf(facet, queueId, MESSAGE_ID),
     readPdfAcrossRemoval: (draftId: string, asked: boolean) =>
-      hook.gmailReadPdfAcrossRemoval(facet.facetName, facet.id, props, queueId, draftId, asked),
+      hook.gmailReadPdfAcrossRemoval(facet, queueId, draftId, asked),
     /** What each read of an attachment's bytes for its PDF text was reported as, in order. */
     reads: async (): Promise<string[]> =>
       ((await queue()).observations as {title: string; description: string}[])

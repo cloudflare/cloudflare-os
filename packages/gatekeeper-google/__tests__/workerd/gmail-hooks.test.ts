@@ -2,20 +2,12 @@
 // Overseer restores it binds the hook, TestHooks enables it and answers each firing, and Gmail is
 // the fetch mock below, reached by signed Pub/Sub pushes through the worker's own fetch handler.
 
-import {env} from "cloudflare:workers";
 import {SELF, runDurableObjectAlarm, runInDurableObject} from "cloudflare:test";
 import {SignJWT, exportJWK, generateKeyPair} from "jose";
 import {afterEach, beforeAll, beforeEach, expect, it, vi} from "vitest";
 import type {GmailGatekeeperImplProps} from "../../src/gmail";
-import {connectAccount, json} from "./connected-account";
+import {connectAccount, json, testEnv} from "./connected-account";
 import type {TestHooks} from "./worker";
-
-const testEnv = env as unknown as {
-  GmailGatekeeperImpl: DurableObjectNamespace;
-  GmailHookDriver: DurableObjectNamespace;
-  TestHooks: DurableObjectNamespace<TestHooks>;
-  UserAccount: DurableObjectNamespace;
-};
 
 // Each test watches a fresh mailbox, so that no other test's hooks share its driver.
 let MAILBOX: string;
@@ -228,9 +220,9 @@ async function connect(binding: {labelName?: string; searchQuery?: string; group
   const {threadId, ...resource} = binding;
   const props: GmailGatekeeperImplProps = {userObjectId, ...resource};
   const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  const facet = {facetName: `gmail-${name}`, id: testEnv.GmailGatekeeperImpl.idFromName(name).toString(), props};
+  const facet = {gatekeeper: "GmailGatekeeperImpl", facetName: `gmail-${name}`, props};
   await hooks.gmailSubscribe(facet, threadId);
-  return {hooks, ...facet};
+  return {hooks, facet, props};
 }
 
 /** Enable a connection's hook and wait for the driver to finish what that started. */

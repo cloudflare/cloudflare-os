@@ -1,9 +1,6 @@
+import type { ApprovalQueue } from "@gadgets/workshop-shared/gatekeeper";
 import { env } from "cloudflare:test";
-import { RpcStub, RpcTarget } from "cloudflare:workers";
-import type {
-  ActionDescription, ApprovalQueue, BranchView, GitCache, HookController, HookDescription,
-  ObservationDescription,
-} from "@gadgets/workshop-shared/gatekeeper";
+import { RpcStub } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { unguardedNativeRead } from "../../src/drive-session";
 import { GoogleSheetsApi } from "../../src/sheets-api";
@@ -16,59 +13,10 @@ import { parseRange } from "../../src/sheets-model";
 import { seeded } from "../doc-fixture";
 import type { PlannedChange, QueuedChange } from "../../src/sheets-simulation";
 import type { GoogleSpreadsheetSession, SheetChange } from "../../src/sheets-types";
+import { ObservationQueue } from "../approval-queue";
 import {
   byDataFilter, ENTERED_READS, formatSheet, protectedRange, rect, sheet, spreadsheetMetadata, type FixtureGridRange,
 } from "../sheets-fixture";
-
-class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
-  readonly observations: ObservationDescription[] = [];
-  /** Set to refuse every observation. */
-  refuses = false;
-
-  async authorizeObservation(description: ObservationDescription): Promise<void> {
-    if (this.refuses) throw new Error("Observation refused");
-    this.observations.push(description);
-  }
-
-  async getGitCache(): Promise<GitCache> {
-    throw new Error("Unexpected git cache access");
-  }
-
-  async submitAction(_action: number, _description: ActionDescription): Promise<void> {
-    throw new Error("Unexpected action submission");
-  }
-
-  async bindHook<Hook extends RpcTarget>(
-    _controller: Fetcher<HookController<Hook>>, _callback: RpcStub<Hook>,
-    _description: HookDescription,
-  ): Promise<void> {
-    throw new Error("Unexpected hook binding");
-  }
-
-  // The session never ends in this test.
-  async requireLive(): Promise<void> {}
-
-  async watchSession(): Promise<RpcStub<RpcTarget>> {
-    return new RpcStub(new (class extends RpcTarget {})());
-  }
-
-  async getExecutionId(): Promise<string | undefined> {
-    return undefined;
-  }
-
-  async getBranch(): Promise<BranchView> {
-    return { branch: null };
-  }
-
-  async holdsAction(): Promise<boolean> {
-    return false;
-  }
-
-  // No test here fetches through the session's caller's policy.
-  async getFetcher(): Promise<Fetcher> {
-    throw new Error("getFetcher() is not supported by this fake queue.");
-  }
-}
 
 const METADATA = spreadsheetMetadata("sheet-1", "Budget", [
   { ...sheet(0, "Sales"), protectedRanges: [protectedRange(1, { sheetId: 0, startRowIndex: 0, endRowIndex: 1 })] },
@@ -299,7 +247,7 @@ function queuedBatch(id: number, changes: PlannedChange[]): QueuedChange {
 const SHEET_FILE = [{ kind: "spreadsheet", fileId: "sheet-1" }] as const;
 
 function newSession(pending: QueuedChange[] = []) {
-  let queue = new TestApprovalQueue();
+  let queue = new ObservationQueue();
   let queueStub: RpcStub<ApprovalQueue> = new RpcStub(queue);
   let session = new RpcStub(new GoogleSpreadsheetSessionImpl(
     new GoogleSheetsApi(async () => "access-token"), "sheet-1", queueStub,
@@ -508,7 +456,7 @@ describe("Google Sheets spreadsheet session", () => {
   });
 
   it("gives a spreadsheet opened read-only no write method", async () => {
-    let queue = new TestApprovalQueue();
+    let queue = new ObservationQueue();
     let queueStub: RpcStub<ApprovalQueue> = new RpcStub(queue);
     using session = new RpcStub(new GoogleSpreadsheetReadSessionImpl(
       new GoogleSheetsApi(async () => "access-token"), "sheet-1", queueStub,
@@ -870,7 +818,7 @@ describe("Google Sheets format reads", () => {
   });
 
   it("reads a spreadsheet opened read-only by A1 range", async () => {
-    let queue = new TestApprovalQueue();
+    let queue = new ObservationQueue();
     let queueStub: RpcStub<ApprovalQueue> = new RpcStub(queue);
     using session = new RpcStub(new GoogleSpreadsheetReadSessionImpl(
       new GoogleSheetsApi(async () => "access-token"), "sheet-1", queueStub,

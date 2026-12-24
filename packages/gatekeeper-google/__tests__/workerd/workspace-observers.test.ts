@@ -3,24 +3,20 @@
 // addObserver() still enforces. Google is faked at the fetch layer, answering each file lookup by
 // the caller's token, and the observers' accounts are real UserAccounts.
 
-import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
+import type {GoogleDocGatekeeperImplProps} from "../../src/docs";
 import type {GoogleDriveSession} from "../../src/drive-types";
-import {GatekeeperUserImpl} from "../../src/google";
+import {GatekeeperUserImpl, type GoogleDriveGatekeeperImplProps} from "../../src/google";
 import {
   DRIVE_WRITES_GRANT, GOOGLE_DRIVE_RESOURCE, resourceUrlPatternsToOAuthScopes,
 } from "../../src/resources";
+import type {GoogleSheetsGatekeeperImplProps} from "../../src/sheets";
+import type {GoogleSlidesGatekeeperImplProps} from "../../src/slides";
 import {docsGetResponse} from "../docs-fields";
 import {presentation, shape, slide, text} from "../slides-fixture";
-import {connectAccount, json} from "./connected-account";
-import type {TestHooks, UserAccount, WorkspaceBinding} from "./worker";
-
-const testEnv = env as unknown as {
-  GoogleDocGatekeeperImpl: DurableObjectNamespace;
-  UserAccount: DurableObjectNamespace<UserAccount>;
-  TestHooks: DurableObjectNamespace<TestHooks>;
-};
+import {connectAccount, json, testEnv} from "./connected-account";
+import type {TestFacet, TestHooks, UserAccount} from "./worker";
 
 const OWNER_TOKEN = "owner-token";
 
@@ -244,22 +240,28 @@ function workspaceBackend(): WorkspaceBackend {
   return {state, fetch: fetchImpl};
 }
 
+type WorkspaceProps = {
+  doc: GoogleDocGatekeeperImplProps;
+  sheets: GoogleSheetsGatekeeperImplProps;
+  slides: GoogleSlidesGatekeeperImplProps;
+  drive: GoogleDriveGatekeeperImplProps;
+};
+const GATEKEEPER = {
+  doc: "GoogleDocGatekeeperImpl", sheets: "GoogleSheetsGatekeeperImpl",
+  slides: "GoogleSlidesGatekeeperImpl", drive: "GoogleDriveGatekeeperImpl",
+};
 type Ownerless<P> = P extends {userObjectId: string} ? Omit<P, "userObjectId"> : P;
 /** What a binding of `K` is made with, less the owner's account, which the harness supplies. */
-type Scope<K extends WorkspaceBinding["kind"]> = Ownerless<Extract<WorkspaceBinding, {kind: K}>["props"]>;
-type PropsOf<K extends WorkspaceBinding["kind"]> = Extract<WorkspaceBinding, {kind: K}>["props"];
+type Scope<K extends keyof WorkspaceProps> = Ownerless<WorkspaceProps[K]>;
 
 /** A binding of `kind` over `scope`, whose owner's account holds `ownerGrants`: none unless given. */
-function workspaceHarness<K extends WorkspaceBinding["kind"]>(
+function workspaceHarness<K extends keyof WorkspaceProps>(
     backend: WorkspaceBackend, kind: K, scope: Scope<K>, ownerGrants?: string[],
 ) {
   vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit = {}) =>
     backend.fetch(new URL(typeof input === "string" || input instanceof URL ? input : input.url), init));
   const name = `workspace-test-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  // A facet's ID only names its storage, so one namespace serves every kind.
-  const id = testEnv.GoogleDocGatekeeperImpl.idFromName(name).toString();
-  const facetName = `${kind}-${name}`;
   const queueId = `queue-${name}`;
   /** A connected Google account whose stored access token is `token`, with any `resources` granted. */
   const account = (token: string, resources?: string[]) =>
@@ -267,18 +269,15 @@ function workspaceHarness<K extends WorkspaceBinding["kind"]>(
       grantedResources: resources, grantedScopes: resourceUrlPatternsToOAuthScopes(resources),
     });
   const unowned = scope as object;
-  const binding = account(OWNER_TOKEN, ownerGrants).then(userObjectId =>
-    ({kind, props: "creation" in unowned ? unowned : {userObjectId, ...unowned}}) as WorkspaceBinding);
-  const propsOf = async <B extends WorkspaceBinding["kind"]>(expected: B): Promise<PropsOf<B>> => {
-    const bound = await binding;
-    if (bound.kind !== expected) throw new Error(`This harness binds ${bound.kind}, not ${expected}.`);
-    return bound.props as PropsOf<B>;
-  };
+  const facet = account(OWNER_TOKEN, ownerGrants).then((userObjectId): TestFacet => ({
+    gatekeeper: GATEKEEPER[kind], facetName: `${kind}-${name}`,
+    props: "creation" in unowned ? unowned : {userObjectId, ...unowned},
+  }));
   return {
-    docSession: async () => hook.openDocSession(facetName, id, await propsOf("doc"), queueId),
-    sheetsSession: async () => hook.openSheetsSession(facetName, id, await propsOf("sheets"), queueId),
-    slidesSession: async () => hook.openSlidesSession(facetName, id, await propsOf("slides"), queueId),
-    driveSession: async () => hook.openDriveSession(facetName, id, await propsOf("drive"), queueId),
+    docSession: async () => hook.openDocSession(await facet, queueId),
+    sheetsSession: async () => hook.openSheetsSession(await facet, queueId),
+    slidesSession: async () => hook.openSlidesSession(await facet, queueId),
+    driveSession: async () => hook.openDriveSession(await facet, queueId),
     /**
      * An observer's account, which Google lets open `files`, holding a Drive grant only with
      * `drive`, and able to comment on those files unless `canComment` is false, and to share them
@@ -297,9 +296,9 @@ function workspaceHarness<K extends WorkspaceBinding["kind"]>(
       testEnv.UserAccount.get(testEnv.UserAccount.idFromName(`${name}-${OWNER_TOKEN}`)),
       (instance: UserAccount) => instance.revoke()),
     addObserver: async (observerId: string, userObjectId: string) =>
-      hook.workspaceAddObserver(facetName, id, await binding, queueId, observerId, userObjectId),
+      hook.addObserver(await facet, observerId, userObjectId, queueId),
     verify: async (observers: Array<{id: string; userObjectId: string}>, subresources: string[]) =>
-      hook.workspaceVerifyObserverAccess(facetName, id, await binding, observers, subresources),
+      hook.verifyObserverAccess(await facet, observers, subresources),
     observations: async (): Promise<Observation[]> => {
       const {observations} = await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
       return observations as Observation[];

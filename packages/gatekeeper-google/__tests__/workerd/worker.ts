@@ -1,28 +1,25 @@
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint, restore } from "cloudflare:workers";
 import { GmailForwardSnapshotStore, type GmailForwardSnapshotReference } from "../../src/gmail-state";
-import { GmailGatekeeperImpl, type GmailGatekeeperImplProps } from "../../src/gmail";
-import { GoogleChatGatekeeperImpl, type GoogleChatGatekeeperImplProps } from "../../src/chat";
-import { GoogleTasksGatekeeperImpl, type GoogleTasksGatekeeperImplProps } from "../../src/tasks";
+import { GmailGatekeeperImpl } from "../../src/gmail";
+import { GoogleChatGatekeeperImpl } from "../../src/chat";
+import { GoogleTasksGatekeeperImpl } from "../../src/tasks";
 import type { GoogleTaskList } from "../../src/task-list-types";
 import type { GoogleTasksSession } from "../../src/tasks-types";
 import {
   BigQueryGatekeeperImpl, GatekeeperUserImpl, GoogleCalendarGatekeeperImpl, GoogleDocGatekeeperImpl,
   GoogleDriveGatekeeperImpl, GoogleSheetsGatekeeperImpl, GoogleSlidesGatekeeperImpl, GoogleVerifier,
-  UserAccount as GoogleUserAccount, type BigQueryGatekeeperImplProps,
-  type GoogleCalendarGatekeeperImplProps, type GoogleDriveGatekeeperImplProps, type HookDriverRef,
+  UserAccount as GoogleUserAccount, type HookDriverRef,
 } from "../../src/google";
-import type { GoogleDocGatekeeperImplProps } from "../../src/docs";
 import type { BigQuerySession } from "../../src/bigquery-types";
 import type { GoogleDocSession } from "../../src/docs-types";
 import type { GoogleDriveSession } from "../../src/drive-types";
-import type { GoogleSheetsGatekeeperImplProps } from "../../src/sheets";
 import type { GoogleSpreadsheetSession } from "../../src/sheets-types";
-import type { GoogleSlidesGatekeeperImplProps } from "../../src/slides";
 import type { GooglePresentationSession } from "../../src/slides-types";
 import type {
-  ActionDescription, ActionKind, ApplyActionsResult, ApprovalQueue, BranchView, GitCache,
+  ActionDescription, ActionKind, ApplyActionsResult, ApprovalQueue, BranchView, Gatekeeper, GitCache,
   HookController, ObservationDescription, ResourceDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
+import { QuietApprovalQueue } from "../approval-queue";
 import {TestGitCache} from "../test-git-cache";
 import type {
   GmailAttachmentEntry, GmailDraft, GmailMessage, GmailMessageEntry, GmailMessageInfo, GmailPdfText,
@@ -49,13 +46,6 @@ export {
   GoogleChatGatekeeperImpl, GoogleDocGatekeeperImpl, GoogleDriveGatekeeperImpl,
   GoogleSheetsGatekeeperImpl, GoogleSlidesGatekeeperImpl, GoogleTasksGatekeeperImpl, GoogleVerifier,
 };
-
-/** A Google Drive, Docs, Sheets or Slides binding: which gatekeeper, and its props. */
-export type WorkspaceBinding =
-  | { kind: "doc"; props: GoogleDocGatekeeperImplProps }
-  | { kind: "sheets"; props: GoogleSheetsGatekeeperImplProps }
-  | { kind: "slides"; props: GoogleSlidesGatekeeperImplProps }
-  | { kind: "drive"; props: GoogleDriveGatekeeperImplProps };
 
 const UNREACHABLE = "The test hook driver can't be reached.";
 
@@ -98,15 +88,18 @@ type StorageOperation =
   | {kind: "put"; key: string; value: unknown}
   | {kind: "delete"; key: string};
 
-type TestGmail = GmailGatekeeperImpl & {
+type TestStored = AnyGatekeeper & {
   applyTestStorage(operations: StorageOperation[]): void;
   readTestStorage(): Array<[string, unknown]>;
+};
+
+type TestGmail = GmailGatekeeperImpl & {
   captureTestSnapshot(bytes: Uint8Array): Promise<GmailForwardSnapshotReference>;
   testCancelPdf(queue: unknown, messageId: string): Promise<string>;
   testReadPdfAcrossRemoval(queue: unknown, draftId: string, asked: boolean): Promise<{text?: string; error?: string}>;
   testGmailDeliver(params: GmailHookParams, callback: unknown, queue: unknown, messageId: string): Promise<void>;
   testGmailScreen(messageId: string): Promise<boolean>;
-  testGmailRestoreThrough(hooks: string, facet: GmailFacet): void;
+  testGmailRestoreThrough(hooks: string, facet: TestFacet): void;
 };
 
 function disposeRpc(value: unknown): void {
@@ -128,7 +121,7 @@ async function readPdfOf(entries: GmailAttachmentEntry[], index: number): Promis
   }
 }
 
-class TestApprovalQueue extends RpcTarget {
+class TestApprovalQueue extends QuietApprovalQueue {
   #submissions: Array<{actionId: number; description: ActionDescription}> = [];
   #observations: ObservationDescription[] = [];
   #rejection?: string;
@@ -158,7 +151,7 @@ class TestApprovalQueue extends RpcTarget {
     this.#failTitle = title;
   }
 
-  async authorizeObservation(description: ObservationDescription): Promise<void> {
+  override async authorizeObservation(description: ObservationDescription): Promise<void> {
     this.#observations.push(description);
     if (description.excludeObservers?.some(id => this.#activeObservers.has(id))) {
       throw new Error("An active observer cannot see this observation.");
@@ -182,7 +175,7 @@ class TestApprovalQueue extends RpcTarget {
     }
   }
 
-  async submitAction(actionId: number, description: ActionDescription): Promise<void> {
+  override async submitAction(actionId: number, description: ActionDescription): Promise<void> {
     this.#submissions.push({actionId, description});
     if (this.#pausedSubmission) {
       this.#markSubmissionPaused?.();
@@ -202,11 +195,7 @@ class TestApprovalQueue extends RpcTarget {
     };
   }
 
-  async bindHook(_controller: unknown): Promise<void> {
-    throw new Error("Hooks are not used by these tests.");
-  }
-
-  async getGitCache() {
+  override async getGitCache(): Promise<GitCache> {
     return new TestGitCache();
   }
 
@@ -250,30 +239,6 @@ class TestApprovalQueue extends RpcTarget {
 
   [Symbol.dispose](): void {
     this.#disposals++;
-  }
-
-  // The session never ends in this test.
-  async requireLive(): Promise<void> {}
-
-  async watchSession(): Promise<RpcStub<RpcTarget>> {
-    return new RpcStub(new (class extends RpcTarget {})());
-  }
-
-  async getExecutionId(): Promise<string | undefined> {
-    return undefined;
-  }
-
-  async getBranch(): Promise<BranchView> {
-    return { branch: null };
-  }
-
-  async holdsAction(): Promise<boolean> {
-    return false;
-  }
-
-  // No test here fetches through the session's caller's policy.
-  async getFetcher(): Promise<Fetcher> {
-    throw new Error("getFetcher() is not supported by this fake queue.");
   }
 }
 
@@ -369,10 +334,11 @@ class GmailPdfReadingHook extends RpcTarget {
   }
 }
 
-type ChatFacet = { facetName: string; id: string; props: GoogleChatGatekeeperImplProps };
-type TestHookDeliveryProps = { hooks: string; facet: ChatFacet; params: ChatHookParams };
-type GmailFacet = { facetName: string; id: string; props: GmailGatekeeperImplProps };
-type TestGmailHookDeliveryProps = { hooks: string; facet: GmailFacet; params: GmailHookParams };
+/** One binding: the gatekeeper class that serves it, by its export's name, and what starts it. */
+export type TestFacet = { gatekeeper: string; facetName: string; props: object };
+type AnyGatekeeper = DurableObject & Gatekeeper<unknown>;
+type TestHookDeliveryProps = { hooks: string; facet: TestFacet; params: ChatHookParams };
+type TestGmailHookDeliveryProps = { hooks: string; facet: TestFacet; params: GmailHookParams };
 
 /** This worker's loopback exports, which the gatekeeper's generated `Cloudflare.Exports` omits. */
 type TestExports = {
@@ -439,156 +405,161 @@ export class TestGmailHookDelivery extends WorkerEntrypoint<Cloudflare.Env, Test
   }
 
   screen(messageId: string) {
-    return testHooks(this.ctx.exports, this.ctx.props.hooks).gmailScreen(
-      this.ctx.props.facet.facetName, this.ctx.props.facet.id, this.ctx.props.facet.props, messageId);
+    return testHooks(this.ctx.exports, this.ctx.props.hooks).gmailScreen(this.ctx.props.facet, messageId);
   }
 }
 
-/** Test-only hook that creates and drives the props-bearing Gmail facet. */
+/**
+ * Runs gatekeepers as this object's facets, as the Overseer runs a binding's, and does with one
+ * what the Overseer would.
+ */
 export class TestHooks extends DurableObject<Cloudflare.Env> {
   #queues = new Map<string, TestApprovalQueue>();
+  /** Gatekeeper classes that carry the props an account minted them with, by facet name. */
+  #minted = new Map<string, DurableObjectClass<AnyGatekeeper>>();
 
+  /** The queue a binding's sessions and observers share, made on first use. */
   #queue(queueId: string): TestApprovalQueue {
-    const queue = this.#queues.get(queueId);
-    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    let queue = this.#queues.get(queueId);
+    if (!queue) this.#queues.set(queueId, queue = new TestApprovalQueue());
     return queue;
   }
 
-  #gatekeeper(
-      facetName: string, id: string, props: GmailGatekeeperImplProps,
-  ) {
-    const exports = this.ctx.exports as unknown as {
-      GmailGatekeeperImpl(options: {props: GmailGatekeeperImplProps}):
-        DurableObjectClass<GmailGatekeeperImpl>;
-    };
-    return this.ctx.facets.get<GmailGatekeeperImpl>(facetName, () => ({
-      id, class: exports.GmailGatekeeperImpl({props}),
+  #facet<T extends AnyGatekeeper = AnyGatekeeper>({ gatekeeper, facetName, props }: TestFacet): Fetcher<T> {
+    const exports = this.ctx.exports as unknown as
+      Record<string, (options: { props: object }) => DurableObjectClass<T>>;
+    return this.ctx.facets.get<T>(facetName, () => ({
+      class: this.#minted.get(facetName) as DurableObjectClass<T> | undefined ?? exports[gatekeeper]({ props }),
     }));
   }
 
-  async startSession(
-      facetName: string, id: string, props: GmailGatekeeperImplProps,
-      queueId: string, rejection?: string,
-  ): Promise<void> {
-    this.#queues.set(queueId, new TestApprovalQueue(rejection));
-    this.#gatekeeper(facetName, id, props);
+  /** A session with the binding, for a test to drive over RPC; each caller below says of what type. */
+  async #open<Session>(facet: TestFacet, queueId: string): Promise<Session> {
+    using queueStub = new RpcStub(this.#queue(queueId));
+    return await this.#facet(facet).startSession(queueStub as never) as Session;
+  }
+
+  openGmailSession(facet: TestFacet, queueId: string): Promise<GmailSession> {
+    return this.#open(facet, queueId);
+  }
+
+  openChatSession(facet: TestFacet, queueId: string): Promise<ChatSpace> {
+    return this.#open(facet, queueId);
+  }
+
+  openChatAccountSession(facet: TestFacet, queueId: string): Promise<ChatSession> {
+    return this.#open(facet, queueId);
+  }
+
+  openChatThreadSession(facet: TestFacet, queueId: string): Promise<ChatThread> {
+    return this.#open(facet, queueId);
+  }
+
+  openTasksAccountSession(facet: TestFacet, queueId: string): Promise<GoogleTasksSession> {
+    return this.#open(facet, queueId);
+  }
+
+  openTaskListSession(facet: TestFacet, queueId: string): Promise<GoogleTaskList> {
+    return this.#open(facet, queueId);
+  }
+
+  /** Typed as the writable session, so a read-only connection's tests can call what its reader lacks. */
+  openCalendarSession(facet: TestFacet, queueId: string): Promise<GoogleCalendarSession> {
+    return this.#open(facet, queueId);
+  }
+
+  openBigQuerySession(facet: TestFacet, queueId: string): Promise<BigQuerySession> {
+    return this.#open(facet, queueId);
+  }
+
+  openDocSession(facet: TestFacet, queueId: string): Promise<GoogleDocSession> {
+    return this.#open(facet, queueId);
+  }
+
+  openSheetsSession(facet: TestFacet, queueId: string): Promise<GoogleSpreadsheetSession> {
+    return this.#open(facet, queueId);
+  }
+
+  openSlidesSession(facet: TestFacet, queueId: string): Promise<GooglePresentationSession> {
+    return this.#open(facet, queueId);
+  }
+
+  /** Typed as a read and write binding's session; the class serves every access level. */
+  openDriveSession(facet: TestFacet, queueId: string): Promise<GoogleDriveSession> {
+    return this.#open(facet, queueId);
+  }
+
+  async describe(facet: TestFacet): Promise<ResourceDescription> {
+    return this.#facet(facet).describe();
+  }
+
+  async getAutoApprovableActions(facet: TestFacet): Promise<ActionKind[]> {
+    return this.#facet(facet).getAutoApprovableActions();
+  }
+
+  async renderActionCard(facet: TestFacet, actionId: number, description: ActionDescription): Promise<string | null> {
+    return this.#facet<GmailGatekeeperImpl>(facet).renderActionCard(actionId, description);
+  }
+
+  /** Applies as the Overseer does: with a git cache, which no Google action asks for. */
+  async applyAction(facet: TestFacet, actionId: number): Promise<void> {
+    using cache = new RpcStub(new TestGitCache());
+    await this.#facet<GmailGatekeeperImpl>(facet).applyAction(actionId, cache);
+  }
+
+  async rejectAction(facet: TestFacet, actionId: number): Promise<{ restart?: boolean } | void> {
+    return this.#facet(facet).rejectAction(actionId);
+  }
+
+  async revertAction(facet: TestFacet, actionId: number): ReturnType<GoogleChatGatekeeperImpl["revertAction"]> {
+    return this.#facet<GoogleChatGatekeeperImpl>(facet).revertAction(actionId);
+  }
+
+  /**
+   * Admits an observer with an account of their own. With `queueId`, that queue then refuses what
+   * excludes them, as the Overseer's does.
+   */
+  async addObserver(facet: TestFacet, observerId: string, userObjectId: string, queueId?: string): Promise<void> {
+    await this.#facet(facet).addObserver(observerId, this.ctx.exports.GoogleVerifier({ props: { userObjectId } }));
+    if (queueId !== undefined) this.#queue(queueId).addObserver(observerId);
+  }
+
+  /** The facet's verifyObserverAccess(), with each observer's verifier minted for its account. */
+  async verifyObserverAccess(
+      facet: TestFacet, observers: Array<{ id: string; userObjectId: string }>, subresources: string[],
+  ): Promise<{ allowedObserverIds: string[] }> {
+    return this.#facet<GmailGatekeeperImpl>(facet).verifyObserverAccess(
+      observers.map(({ id, userObjectId }) =>
+        ({ id, verifier: this.ctx.exports.GoogleVerifier({ props: { userObjectId } }) })),
+      subresources);
+  }
+
+  /** Awaited so a following restart cannot abort a write, and lose it, while it is in flight. */
+  async applyStorage(facet: TestFacet, operations: StorageOperation[]): Promise<void> {
+    await this.#facet<TestStored>(facet).applyTestStorage(operations);
+  }
+
+  async readStorage(facet: TestFacet): Promise<Array<[string, unknown]>> {
+    return this.#facet<TestStored>(facet).readTestStorage() as never;
   }
 
   restartGatekeeper(facetName: string): void {
     this.ctx.facets.abort(facetName, new Error("test: restart"));
   }
 
-  async applyAction(
-      facetName: string, id: string, props: GmailGatekeeperImplProps,
-      actionId: number,
-  ): Promise<void> {
-    // The overseer always passes an action-scoped git cache with the apply call, and the
-    // validator (sharpened by the `Gatekeeper` interface) requires it even though Gmail's
-    // `applyAction()` omits the parameter, so the test passes a stand-in the same way.
-    const cache = new RpcStub(new TestGitCache());
-    try {
-      await this.#gatekeeper(facetName, id, props).applyAction(actionId, cache);
-    } finally {
-      cache[Symbol.dispose]();
-    }
-  }
-
-  async getAutoApprovableActions(
-      facetName: string, id: string, props: GmailGatekeeperImplProps,
-  ): Promise<ActionKind[]> {
-    return this.#gatekeeper(facetName, id, props).getAutoApprovableActions();
-  }
-
-  async describe(
-      facetName: string, id: string, props: GmailGatekeeperImplProps,
-  ): Promise<ResourceDescription> {
-    return this.#gatekeeper(facetName, id, props).describe();
-  }
-
-  async renderActionCard(
-      facetName: string, id: string, props: GmailGatekeeperImplProps,
-      actionId: number, description: ActionDescription,
-  ): Promise<string | null> {
-    return this.#gatekeeper(facetName, id, props).renderActionCard(actionId, description);
-  }
-
-  async rejectAction(
-      facetName: string, id: string, props: GmailGatekeeperImplProps,
-      actionId: number,
-  ): Promise<void> {
-    await this.#gatekeeper(facetName, id, props).rejectAction(actionId);
-  }
-
-  /**
-   * Reads the start of the text of a message's first attachment, then cancels it, in the facet:
-   * the cancel of a stream sent over RPC does not reach the text while a piece of it is awaited.
-   */
-  async gmailCancelPdf(
-      facetName: string, id: string, props: GmailGatekeeperImplProps, queueId: string, messageId: string,
-  ): Promise<string> {
-    using queueStub = new RpcStub(this.#queue(queueId));
-    return await (this.#gatekeeper(facetName, id, props) as unknown as TestGmail)
-      .testCancelPdf(queueStub, messageId);
-  }
-
-  /**
-   * Removes a draft's first attachment before its PDF text is asked for or, with `asked`, between
-   * asking for the text and reading it. Read in the facet, where a failed text says what with.
-   */
-  async gmailReadPdfAcrossRemoval(
-      facetName: string, id: string, props: GmailGatekeeperImplProps, queueId: string,
-      draftId: string, asked: boolean,
-  ): Promise<{text?: string; error?: string}> {
-    using queueStub = new RpcStub(this.#queue(queueId));
-    return await (this.#gatekeeper(facetName, id, props) as unknown as TestGmail)
-      .testReadPdfAcrossRemoval(queueStub, draftId, asked);
-  }
-
-  /** Read the actual group's preflight description over the facet RPC. */
-  async gmailDescribeAccess(facetName: string, id: string, props: GmailGatekeeperImplProps, ids: string[]) {
-    return this.#gatekeeper(facetName, id, props).describeAccess(ids);
-  }
-
-  /** The facet's verifyObserverAccess(), with each observer's verifier minted for its account. */
-  async gmailVerifyObserverAccess(
-      facetName: string, id: string, props: GmailGatekeeperImplProps,
-      observers: Array<{id: string; userObjectId: string}>, subresources: string[],
-  ): Promise<{allowedObserverIds: string[]}> {
-    return this.#gatekeeper(facetName, id, props).verifyObserverAccess(
-      observers.map(({id: observerId, userObjectId}) => ({
-        id: observerId, verifier: this.ctx.exports.GoogleVerifier({ props: { userObjectId } }),
-      })),
-      subresources);
-  }
-
-  /** Opens a Gmail session the way the overseer does, for a test to drive over RPC. */
-  async openGmailSession(
-      facetName: string, id: string, props: GmailGatekeeperImplProps, queueId: string,
-  ): Promise<GmailSession> {
-    using queueStub = new RpcStub(this.#queue(queueId));
-    return await this.#gatekeeper(facetName, id, props).startSession(queueStub) as GmailSession;
-  }
-
-  /** Delivers one message through the facet's hook target, as a firing would, returning what arrived. */
-  async gmailDeliverOnce(
-      facetName: string, id: string, props: GmailGatekeeperImplProps, queueId: string, messageId: string,
-  ): Promise<GmailMessageInfo[]> {
-    const state: GmailHookState = { received: [], failures: 0 };
-    using callback = new RpcStub(new GmailRecordingHook(state));
-    using queueStub = new RpcStub(this.#queue(queueId));
-    await (this.#gatekeeper(facetName, id, props) as unknown as TestGmail)
-      .testGmailDeliver({}, callback, queueStub, messageId);
-    return state.received;
-  }
-
-  async gmailScreen(
-      facetName: string, id: string, props: GmailGatekeeperImplProps, messageId: string,
-  ): Promise<boolean> {
-    return (this.#gatekeeper(facetName, id, props) as unknown as TestGmail).testGmailScreen(messageId);
-  }
+  // ── The approval queue ──────────────────────────────────────────────
 
   async readQueue(queueId: string) {
     return this.#queue(queueId).read();
+  }
+
+  /** Have the queue refuse every submission with this message. */
+  refuseSubmissions(queueId: string, message: string): void {
+    this.#queues.set(queueId, new TestApprovalQueue(message));
+  }
+
+  failNextObservation(queueId: string, title: string): void {
+    this.#queue(queueId).failNextObservation(title);
   }
 
   pauseObservation(queueId: string, title: string, skipCount?: number): void {
@@ -615,495 +586,104 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     this.#queue(queueId).releasePausedActionSubmission();
   }
 
-  async applyStorage(
-      facetName: string, id: string, props: GmailGatekeeperImplProps,
-      operations: StorageOperation[],
-  ): Promise<void> {
-    // Awaited so a following restart cannot abort the write, and lose it, while it is in flight.
-    await (this.#gatekeeper(facetName, id, props) as unknown as TestGmail)
-      .applyTestStorage(operations);
-  }
+  // ── What one gatekeeper's tests alone need ──────────────────────────
 
-  async readStorage(
-      facetName: string, id: string, props: GmailGatekeeperImplProps,
-  ): Promise<Array<[string, unknown]>> {
-    return (this.#gatekeeper(facetName, id, props) as unknown as TestGmail).readTestStorage();
-  }
-
-  async captureForwardSnapshot(
-      facetName: string, id: string, props: GmailGatekeeperImplProps, bytes: Uint8Array,
-  ): Promise<GmailForwardSnapshotReference> {
-    return (this.#gatekeeper(facetName, id, props) as unknown as TestGmail)
-      .captureTestSnapshot(bytes);
-  }
-
-  // ── Google Chat ─────────────────────────────────────────────────────
-
-  #chat(facetName: string, id: string, props: GoogleChatGatekeeperImplProps) {
-    const exports = this.ctx.exports as unknown as {
-      GoogleChatGatekeeperImpl(options: {props: GoogleChatGatekeeperImplProps}):
-        DurableObjectClass<GoogleChatGatekeeperImpl>;
-    };
-    return this.ctx.facets.get<GoogleChatGatekeeperImpl>(facetName, () => ({
-      id, class: exports.GoogleChatGatekeeperImpl({props}),
-    }));
-  }
-
-  async chatStartSession(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps, queueId: string,
-      rejection?: string,
-  ): Promise<void> {
-    this.#queues.set(queueId, new TestApprovalQueue(rejection));
-    this.#chat(facetName, id, props);
-  }
-
-  async #openChat(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps, queueId: string,
-  ): Promise<ChatSession | ChatSpace | ChatThread> {
+  /**
+   * Reads the start of the text of a message's first attachment, then cancels it, in the facet:
+   * the cancel of a stream sent over RPC does not reach the text while a piece of it is awaited.
+   */
+  async gmailCancelPdf(facet: TestFacet, queueId: string, messageId: string): Promise<string> {
     using queueStub = new RpcStub(this.#queue(queueId));
-    return await this.#chat(facetName, id, props).startSession(queueStub);
+    return await this.#facet<TestGmail>(facet).testCancelPdf(queueStub, messageId);
   }
 
-  async openChatSession(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps, queueId: string,
-  ): Promise<ChatSpace> {
-    return await this.#openChat(facetName, id, props, queueId) as ChatSpace;
+  /**
+   * Removes a draft's first attachment before its PDF text is asked for or, with `asked`, between
+   * asking for the text and reading it. Read in the facet, where a failed text says what with.
+   */
+  async gmailReadPdfAcrossRemoval(
+      facet: TestFacet, queueId: string, draftId: string, asked: boolean,
+  ): Promise<{ text?: string; error?: string }> {
+    using queueStub = new RpcStub(this.#queue(queueId));
+    return await this.#facet<TestGmail>(facet).testReadPdfAcrossRemoval(queueStub, draftId, asked);
   }
 
-  async openChatAccountSession(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps, queueId: string,
-  ): Promise<ChatSession> {
-    return await this.#openChat(facetName, id, props, queueId) as ChatSession;
+  /** Read the actual group's preflight description over the facet RPC. */
+  async gmailDescribeAccess(facet: TestFacet, ids: string[]) {
+    return this.#facet<GmailGatekeeperImpl>(facet).describeAccess(ids);
   }
 
-  async openChatThreadSession(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps, queueId: string,
-  ): Promise<ChatThread> {
-    return await this.#openChat(facetName, id, props, queueId) as ChatThread;
+  /** Delivers one message through the facet's hook target, as a firing would, returning what arrived. */
+  async gmailDeliverOnce(facet: TestFacet, queueId: string, messageId: string): Promise<GmailMessageInfo[]> {
+    const state: GmailHookState = { received: [], failures: 0 };
+    using callback = new RpcStub(new GmailRecordingHook(state));
+    using queueStub = new RpcStub(this.#queue(queueId));
+    await this.gmailDeliver(facet, {}, callback, queueStub, messageId);
+    return state.received;
   }
 
-  async chatDescribe(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps,
-  ): Promise<ResourceDescription> {
-    return this.#chat(facetName, id, props).describe();
+  async gmailScreen(facet: TestFacet, messageId: string): Promise<boolean> {
+    return this.#facet<TestGmail>(facet).testGmailScreen(messageId);
   }
 
-  async chatAddObserver(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps, queueId: string,
-      observerId: string, userObjectId: string,
-  ): Promise<void> {
-    await this.#chat(facetName, id, props).addObserver(observerId,
-      this.ctx.exports.GoogleVerifier({ props: { userObjectId } }));
-    this.#queues.get(queueId)!.addObserver(observerId);
-  }
-
-  /** The facet's verifyObserverAccess(), with each observer's verifier minted for its account. */
-  async chatVerifyObserverAccess(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps,
-      observers: Array<{id: string; userObjectId: string}>, subresources: string[],
-  ): Promise<{allowedObserverIds: string[]}> {
-    return this.#chat(facetName, id, props).verifyObserverAccess(
-      observers.map(({id: observerId, userObjectId}) => ({
-        id: observerId, verifier: this.ctx.exports.GoogleVerifier({ props: { userObjectId } }),
-      })),
-      subresources);
-  }
-
-  async chatRejectAction(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps, actionId: number,
-  ): ReturnType<GoogleChatGatekeeperImpl["rejectAction"]> {
-    return this.#chat(facetName, id, props).rejectAction(actionId);
-  }
-
-  async chatApplyAction(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps, actionId: number,
-  ): Promise<void> {
-    // As with Gmail above: the overseer passes an action-scoped git cache with every apply, and
-    // validation follows the Gatekeeper interface even though Chat's applyAction() omits the
-    // parameter, so the test passes a stand-in the same way.
-    const cache = new RpcStub(new TestGitCache());
-    try {
-      await (this.#chat(facetName, id, props) as unknown as {
-        applyAction(actionId: number, cache: RpcStub<TestGitCache>): Promise<void>;
-      }).applyAction(actionId, cache);
-    } finally {
-      cache[Symbol.dispose]();
-    }
-  }
-
-  async chatRevertAction(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps, actionId: number,
-  ): ReturnType<GoogleChatGatekeeperImpl["revertAction"]> {
-    return this.#chat(facetName, id, props).revertAction(actionId);
+  async captureForwardSnapshot(facet: TestFacet, bytes: Uint8Array): Promise<GmailForwardSnapshotReference> {
+    return this.#facet<TestGmail>(facet).captureTestSnapshot(bytes);
   }
 
   /** The facet's storage keys under a prefix, to see what it still holds. */
-  async chatStorageKeys(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps, prefix: string,
-  ): Promise<string[]> {
-    return (this.#chat(facetName, id, props) as unknown as TestChat).testStorageKeys(prefix);
+  async chatStorageKeys(facet: TestFacet, prefix: string): Promise<string[]> {
+    return this.#facet<TestChat>(facet).testStorageKeys(prefix);
   }
 
   /**
    * Date every attached file the facet keeps, and every send it has not seen the approval queue
    * take, this much earlier, as if that much time had passed.
    */
-  async chatAgeAttachments(
-      facetName: string, id: string, props: GoogleChatGatekeeperImplProps, ms: number,
-  ): Promise<void> {
-    await (this.#chat(facetName, id, props) as unknown as TestChat).testAgeAttachments(ms);
+  async chatAgeAttachments(facet: TestFacet, ms: number): Promise<void> {
+    await this.#facet<TestChat>(facet).testAgeAttachments(ms);
   }
 
-  failNextObservation(queueId: string, title: string): void {
-    this.#queue(queueId).failNextObservation(title);
-  }
-
-
-  // ── Google Tasks ────────────────────────────────────────────────────
-
-  #tasks(facetName: string, id: string, props: GoogleTasksGatekeeperImplProps) {
-    const exports = this.ctx.exports as unknown as {
-      GoogleTasksGatekeeperImpl(options: { props: GoogleTasksGatekeeperImplProps }):
-        DurableObjectClass<GoogleTasksGatekeeperImpl>;
-    };
-    return this.ctx.facets.get<GoogleTasksGatekeeperImpl>(facetName, () => ({
-      id, class: exports.GoogleTasksGatekeeperImpl({ props }),
-    }));
-  }
-
-  async tasksStartSession(
-    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
-    queueId: string, rejection?: string,
-  ): Promise<void> {
-    this.#queues.set(queueId, new TestApprovalQueue(rejection));
-    this.#tasks(facetName, id, props);
-  }
-
-  async openTasksAccountSession(
-    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps, queueId: string,
-  ): Promise<GoogleTasksSession> {
-    using queueStub = new RpcStub(this.#queue(queueId));
-    return await this.#tasks(facetName, id, props).startSession(queueStub) as GoogleTasksSession;
-  }
-
-  async openTaskListSession(
-    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps, queueId: string,
-  ): Promise<GoogleTaskList> {
-    using queueStub = new RpcStub(this.#queue(queueId));
-    return await this.#tasks(facetName, id, props).startSession(queueStub) as GoogleTaskList;
-  }
-
-  #mintedTasks = new Map<string, { id: string; class: DurableObjectClass<GoogleTasksGatekeeperImpl> }>();
-
-  async tasksMintBinding(
-    facetName: string, id: string, userObjectId: string, url: string, queueId: string,
-  ): Promise<void> {
-    this.#queues.set(queueId, new TestApprovalQueue());
+  /** Runs `facetName` as the class the account mints for a Tasks URL, with the props it chose. */
+  async tasksMintBinding(facetName: string, userObjectId: string, url: string): Promise<void> {
     const user = this.ctx.exports.GatekeeperUserImpl({ props: { userObjectId } });
-    const { class: gkClass } = await user.getGatekeeperClassFor(url);
-    this.#mintedTasks.set(facetName, {
-      id,
-      class: gkClass as DurableObjectClass<GoogleTasksGatekeeperImpl>,
-    });
+    const { class: minted } = await user.getGatekeeperClassFor(url);
+    this.#minted.set(facetName, minted as unknown as DurableObjectClass<AnyGatekeeper>);
   }
 
-  async openMintedTaskListSession(
-    facetName: string, queueId: string,
-  ): Promise<GoogleTaskList> {
-    const minted = this.#mintedTasks.get(facetName);
-    if (!minted) throw new Error(`Minted facet ${facetName} not initialized`);
-    using queueStub = new RpcStub(this.#queue(queueId));
-    const facet = this.ctx.facets.get<GoogleTasksGatekeeperImpl>(facetName, () => minted);
-    return await facet.startSession(queueStub) as GoogleTaskList;
-  }
-
-  async tasksDescribe(
-    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
-  ): Promise<ResourceDescription> {
-    return this.#tasks(facetName, id, props).describe();
-  }
-
-  async tasksGetTypes(
-    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
-  ): Promise<string> {
-    return this.#tasks(facetName, id, props).getTypeScriptTypes();
-  }
-
-  async tasksGetAutoApprovableActions(
-    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
-  ): Promise<ActionKind[]> {
-    return this.#tasks(facetName, id, props).getAutoApprovableActions();
+  async tasksGetTypes(facet: TestFacet): Promise<string> {
+    return this.#facet(facet).getTypeScriptTypes();
   }
 
   /**
    * Applies one action through `applyActions()`, throwing the failure it reports. Callers name
    * actions in the order the Workshop would list them; the list itself is theirs to keep honest.
    */
-  async tasksApplyAction(
-    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps, actionId: number,
-  ): Promise<void> {
-    const cache = new RpcStub(new TestGitCache());
-    try {
-      const { failed } = await this.#tasks(facetName, id, props).applyActions({ branch: null }, [actionId], cache);
-      if (failed !== undefined) throw new Error(failed.message);
-    } finally {
-      cache[Symbol.dispose]();
-    }
+  async tasksApplyAction(facet: TestFacet, actionId: number): Promise<void> {
+    using cache = new RpcStub(new TestGitCache());
+    const { failed } = await this.#facet<GoogleTasksGatekeeperImpl>(facet)
+      .applyActions({ branch: null }, [actionId], cache);
+    if (failed !== undefined) throw new Error(failed.message);
   }
 
   /** The facet's `startSession()` with a queue and view of the caller's, for the branch harness. */
   async tasksStartBranchSession(
-    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
-    queue: RpcStub<ApprovalQueue>, branch: BranchView,
+      facet: TestFacet, queue: RpcStub<ApprovalQueue>, branch: BranchView,
   ): Promise<GoogleTasksSession> {
     // The stub's parameter type is the queue's unwrapped shape, which a generic method keeps a
     // stub from matching; the value is the stub the Workshop would pass.
-    return await this.#tasks(facetName, id, props).startSession(queue as never, branch) as GoogleTasksSession;
+    return await this.#facet<GoogleTasksGatekeeperImpl>(facet)
+      .startSession(queue as never, branch) as GoogleTasksSession;
   }
 
   /** The facet's `applyActions()`, for the branch harness. */
   async tasksApplyActions(
-    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
-    branch: BranchView, actions: number[], cache: RpcStub<GitCache>,
+      facet: TestFacet, branch: BranchView, actions: number[], cache: RpcStub<GitCache>,
   ): Promise<ApplyActionsResult> {
-    return this.#tasks(facetName, id, props).applyActions(branch, actions, cache);
+    return this.#facet<GoogleTasksGatekeeperImpl>(facet).applyActions(branch, actions, cache);
   }
 
-  async tasksRejectAction(
-    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps, actionId: number,
-  ): Promise<void> {
-    await this.#tasks(facetName, id, props).rejectAction(actionId);
-  }
-
-  async tasksVerifyObserverAccess(
-    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
-    observers: Array<{ id: string; userObjectId: string }>, subresources: string[],
-  ): Promise<{ allowedObserverIds: string[] }> {
-    return this.#tasks(facetName, id, props).verifyObserverAccess(
-      observers.map(({ id: observerId, userObjectId }) => ({
-        id: observerId, verifier: this.ctx.exports.GoogleVerifier({ props: { userObjectId } }),
-      })),
-      subresources,
-    );
-  }
-
-  async tasksGetHistoricalSubresources(
-    facetName: string, id: string, props: GoogleTasksGatekeeperImplProps,
-  ): Promise<string[]> {
-    return this.#tasks(facetName, id, props).getHistoricalSubresources();
-  }
-  // ── Google Calendar ─────────────────────────────────────────────────
-
-  #calendar(facetName: string, id: string, props: GoogleCalendarGatekeeperImplProps) {
-    const exports = this.ctx.exports as unknown as {
-      GoogleCalendarGatekeeperImpl(options: {props: GoogleCalendarGatekeeperImplProps}):
-        DurableObjectClass<GoogleCalendarGatekeeperImpl>;
-    };
-    return this.ctx.facets.get<GoogleCalendarGatekeeperImpl>(facetName, () => ({
-      id, class: exports.GoogleCalendarGatekeeperImpl({props}),
-    }));
-  }
-
-  async calendarStartSession(
-      facetName: string, id: string, props: GoogleCalendarGatekeeperImplProps, queueId: string,
-  ): Promise<void> {
-    this.#queues.set(queueId, new TestApprovalQueue());
-    this.#calendar(facetName, id, props);
-  }
-
-  async openCalendarSession(
-      facetName: string, id: string, props: GoogleCalendarGatekeeperImplProps, queueId: string,
-  ): Promise<GoogleCalendarSession> {
-    using queueStub = new RpcStub(this.#queue(queueId));
-    // Typed as the writable session, so a read-only connection's tests can call the write methods
-    // its reader lacks.
-    return await this.#calendar(facetName, id, props).startSession(queueStub) as GoogleCalendarSession;
-  }
-
-  async calendarDescribe(facetName: string, id: string, props: GoogleCalendarGatekeeperImplProps) {
-    return this.#calendar(facetName, id, props).describe();
-  }
-
-  async calendarAutoApprovable(
-      facetName: string, id: string, props: GoogleCalendarGatekeeperImplProps,
-  ): Promise<ActionKind[]> {
-    return this.#calendar(facetName, id, props).getAutoApprovableActions();
-  }
-
-  async calendarAddObserver(
-      facetName: string, id: string, props: GoogleCalendarGatekeeperImplProps,
-      observerId: string, userObjectId: string,
-  ): Promise<void> {
-    await this.#calendar(facetName, id, props).addObserver(observerId,
-      this.ctx.exports.GoogleVerifier({ props: { userObjectId } }));
-  }
-
-  /** The facet's verifyObserverAccess(), with each observer's verifier minted for its account. */
-  async calendarVerifyObserverAccess(
-      facetName: string, id: string, props: GoogleCalendarGatekeeperImplProps,
-      observers: Array<{id: string; userObjectId: string}>, subresources: string[],
-  ): Promise<{allowedObserverIds: string[]}> {
-    return this.#calendar(facetName, id, props).verifyObserverAccess(
-      observers.map(({id: observerId, userObjectId}) => ({
-        id: observerId, verifier: this.ctx.exports.GoogleVerifier({ props: { userObjectId } }),
-      })),
-      subresources);
-  }
-
-  async calendarApplyStorage(
-      facetName: string, id: string, props: GoogleCalendarGatekeeperImplProps,
-      operations: StorageOperation[],
-  ): Promise<void> {
-    // Installed on the prototype below; the facet's own type lacks it.
-    const calendar = this.#calendar(facetName, id, props) as unknown as TestCalendar;
-    await calendar.applyTestStorage(operations);
-  }
-
-  // ── BigQuery ────────────────────────────────────────────────────────
-
-  #bigQuery(facetName: string, id: string, props: BigQueryGatekeeperImplProps) {
-    const exports = this.ctx.exports as unknown as {
-      BigQueryGatekeeperImpl(options: {props: BigQueryGatekeeperImplProps}):
-        DurableObjectClass<BigQueryGatekeeperImpl>;
-    };
-    return this.ctx.facets.get<BigQueryGatekeeperImpl>(facetName, () => ({
-      id, class: exports.BigQueryGatekeeperImpl({props}),
-    }));
-  }
-
-  async bigQueryStartSession(
-      facetName: string, id: string, props: BigQueryGatekeeperImplProps, queueId: string,
-  ): Promise<void> {
-    this.#queues.set(queueId, new TestApprovalQueue());
-    this.#bigQuery(facetName, id, props);
-  }
-
-  /** The test approval queue a binding's sessions and observers share, made on first use. */
-  #sharedQueue(queueId: string): TestApprovalQueue {
-    let queue = this.#queues.get(queueId);
-    if (!queue) this.#queues.set(queueId, queue = new TestApprovalQueue());
-    return queue;
-  }
-
-  async bigQueryDescribe(
-      facetName: string, id: string, props: BigQueryGatekeeperImplProps,
-  ): Promise<ResourceDescription> {
-    return await this.#bigQuery(facetName, id, props).describe();
-  }
-
-  async openBigQuerySession(
-      facetName: string, id: string, props: BigQueryGatekeeperImplProps, queueId: string,
-  ): Promise<BigQuerySession> {
-    using queueStub = new RpcStub(this.#sharedQueue(queueId));
-    return await this.#bigQuery(facetName, id, props).startSession(queueStub);
-  }
-
-  /** Admit an observer as the Overseer does, then let the queue refuse what excludes them. */
-  async bigQueryAddObserver(
-      facetName: string, id: string, props: BigQueryGatekeeperImplProps, queueId: string,
-      observerId: string, userObjectId: string,
-  ): Promise<void> {
-    await this.#bigQuery(facetName, id, props).addObserver(observerId,
-      this.ctx.exports.GoogleVerifier({ props: { userObjectId } }));
-    this.#sharedQueue(queueId).addObserver(observerId);
-  }
-
-  async bigQueryVerifyObserverAccess(
-      facetName: string, id: string, props: BigQueryGatekeeperImplProps,
-      observers: Array<{ id: string; userObjectId: string }>, subresources: string[],
-  ): Promise<{ allowedObserverIds: string[] }> {
-    return this.#bigQuery(facetName, id, props).verifyObserverAccess(
-      observers.map(({ id: observerId, userObjectId }) =>
-        ({ id: observerId, verifier: this.ctx.exports.GoogleVerifier({ props: { userObjectId } }) })),
-      subresources);
-  }
-
-  async bigQueryApplyStorage(
-      facetName: string, id: string, props: BigQueryGatekeeperImplProps,
-      operations: StorageOperation[],
-  ): Promise<void> {
-    // Installed on the prototype below; the facet's own type lacks it.
-    const bigQuery = this.#bigQuery(facetName, id, props) as unknown as TestBigQuery;
-    await bigQuery.applyTestStorage(operations);
-  }
-
-  // ── Google Drive, Docs, Sheets and Slides ───────────────────────────
-
-  #googleFile<T extends Rpc.DurableObjectBranded>(
-      className: string, facetName: string, id: string, props: object,
-  ): Fetcher<T> {
-    const exports = this.ctx.exports as unknown as
-      Record<string, (options: {props: object}) => DurableObjectClass<T>>;
-    return this.ctx.facets.get<T>(facetName, () => ({id, class: exports[className]({props})}));
-  }
-
-  #workspace(facetName: string, id: string, binding: WorkspaceBinding) {
-    switch (binding.kind) {
-      case "doc":
-        return this.#googleFile<GoogleDocGatekeeperImpl>("GoogleDocGatekeeperImpl", facetName, id, binding.props);
-      case "sheets":
-        return this.#googleFile<GoogleSheetsGatekeeperImpl>(
-          "GoogleSheetsGatekeeperImpl", facetName, id, binding.props);
-      case "slides":
-        return this.#googleFile<GoogleSlidesGatekeeperImpl>(
-          "GoogleSlidesGatekeeperImpl", facetName, id, binding.props);
-      case "drive":
-        return this.#googleFile<GoogleDriveGatekeeperImpl>(
-          "GoogleDriveGatekeeperImpl", facetName, id, binding.props);
-    }
-  }
-
-  async openDocSession(
-      facetName: string, id: string, props: GoogleDocGatekeeperImplProps, queueId: string,
-  ): Promise<GoogleDocSession> {
-    using queueStub = new RpcStub(this.#sharedQueue(queueId));
-    return await this.#googleFile<GoogleDocGatekeeperImpl>("GoogleDocGatekeeperImpl", facetName, id, props)
-      .startSession(queueStub);
-  }
-
-  async openSheetsSession(
-      facetName: string, id: string, props: GoogleSheetsGatekeeperImplProps, queueId: string,
-  ): Promise<GoogleSpreadsheetSession> {
-    using queueStub = new RpcStub(this.#sharedQueue(queueId));
-    return await this.#googleFile<GoogleSheetsGatekeeperImpl>("GoogleSheetsGatekeeperImpl", facetName, id, props)
-      .startSession(queueStub);
-  }
-
-  async openSlidesSession(
-      facetName: string, id: string, props: GoogleSlidesGatekeeperImplProps, queueId: string,
-  ): Promise<GooglePresentationSession> {
-    using queueStub = new RpcStub(this.#sharedQueue(queueId));
-    return await this.#googleFile<GoogleSlidesGatekeeperImpl>("GoogleSlidesGatekeeperImpl", facetName, id, props)
-      .startSession(queueStub);
-  }
-
-  async openDriveSession(
-      facetName: string, id: string, props: GoogleDriveGatekeeperImplProps, queueId: string,
-  ): Promise<GoogleDriveSession> {
-    using queueStub = new RpcStub(this.#sharedQueue(queueId));
-    // The class serves every access level; a read and write binding's agent type is this one.
-    return await this.#googleFile<GoogleDriveGatekeeperImpl>("GoogleDriveGatekeeperImpl", facetName, id, props)
-      .startSession(queueStub) as unknown as GoogleDriveSession;
-  }
-
-  /** Admit an observer as the Overseer does, then let the queue refuse what excludes them. */
-  async workspaceAddObserver(
-      facetName: string, id: string, binding: WorkspaceBinding, queueId: string,
-      observerId: string, userObjectId: string,
-  ): Promise<void> {
-    await this.#workspace(facetName, id, binding).addObserver(observerId,
-      this.ctx.exports.GoogleVerifier({ props: { userObjectId } }));
-    this.#sharedQueue(queueId).addObserver(observerId);
-  }
-
-  async workspaceVerifyObserverAccess(
-      facetName: string, id: string, binding: WorkspaceBinding,
-      observers: Array<{ id: string; userObjectId: string }>, subresources: string[],
-  ): Promise<{ allowedObserverIds: string[] }> {
-    return this.#workspace(facetName, id, binding).verifyObserverAccess(
-      observers.map(({ id: observerId, userObjectId }) =>
-        ({ id: observerId, verifier: this.ctx.exports.GoogleVerifier({ props: { userObjectId } }) })),
-      subresources);
+  async tasksGetHistoricalSubresources(facet: TestFacet): Promise<string[]> {
+    return this.#facet<GoogleTasksGatekeeperImpl>(facet).getHistoricalSubresources();
   }
 
   // ── Google Chat and Gmail hooks, with these hooks standing in for the Overseer ──
@@ -1116,8 +696,8 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   #hookKind: "chat" | "gmail" = "chat";
 
   /** Subscribe through the facet's own subscribeNewMessages(), keeping the controller it binds. */
-  async chatSubscribe(facet: ChatFacet, options?: ChatSubscribeOptions): Promise<void> {
-    const chat = this.#chat(facet.facetName, facet.id, facet.props) as unknown as TestChat;
+  async chatSubscribe(facet: TestFacet, options?: ChatSubscribeOptions): Promise<void> {
+    const chat = this.#facet<TestChat>(facet);
     await chat.testRestoreThrough(this.ctx.id.toString(), facet);
     using queue = new RpcStub(new HookBindingQueue(this.ctx.storage));
     using capability = await chat.startSession(queue as never) as (ChatSpace | ChatThread) & Disposable;
@@ -1126,8 +706,8 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   }
 
   /** Subscribe a Gmail binding, or one of its threads, keeping the controller it binds. */
-  async gmailSubscribe(facet: GmailFacet, threadId?: string): Promise<void> {
-    const gmail = this.#gatekeeper(facet.facetName, facet.id, facet.props) as unknown as TestGmail;
+  async gmailSubscribe(facet: TestFacet, threadId?: string): Promise<void> {
+    const gmail = this.#facet<TestGmail>(facet);
     await gmail.testGmailRestoreThrough(this.ctx.id.toString(), facet);
     using queue = new RpcStub(new HookBindingQueue(this.ctx.storage));
     using session = await gmail.startSession(queue as never) as GmailScopedSession & Disposable;
@@ -1142,18 +722,17 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   }
 
   async gmailDeliver(
-      { facetName, id, props }: GmailFacet, params: GmailHookParams,
+      facet: TestFacet, params: GmailHookParams,
       callback: RpcStub<RpcTarget>, approvalQueue: RpcStub<RpcTarget>, messageId: string,
   ): Promise<void> {
-    await (this.#gatekeeper(facetName, id, props) as unknown as TestGmail)
-      .testGmailDeliver(params, callback, approvalQueue, messageId);
+    await this.#facet<TestGmail>(facet).testGmailDeliver(params, callback, approvalQueue, messageId);
   }
 
   /**
    * Delivers `messageId` as a hook's firing does, to a hook that reads the message's first
    * attachment as a PDF, and returns the text it read.
    */
-  async gmailDeliverPdf(facet: GmailFacet, messageId: string): Promise<string | undefined> {
+  async gmailDeliverPdf(facet: TestFacet, messageId: string): Promise<string | undefined> {
     const read: { text?: string } = {};
     using callback = new RpcStub(new GmailPdfReadingHook(read));
     using approvalQueue = new RpcStub(this.#hookQueue);
@@ -1162,11 +741,10 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   }
 
   async chatDeliver(
-      { facetName, id, props }: ChatFacet, params: ChatHookParams,
+      facet: TestFacet, params: ChatHookParams,
       callback: RpcStub<RpcTarget>, approvalQueue: RpcStub<RpcTarget>, message: ChatMessageRaw,
   ): Promise<void> {
-    await (this.#chat(facetName, id, props) as unknown as TestChat)
-      .testDeliver(params, callback, approvalQueue, message);
+    await this.#facet<TestChat>(facet).testDeliver(params, callback, approvalQueue, message);
   }
 
   async chatEnableHook(): Promise<void> {
@@ -1231,47 +809,29 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   }
 }
 
-const testGmailPrototype = GmailGatekeeperImpl.prototype as TestGmail;
-
-type TestDurableObjectState = {ctx: {storage: DurableObjectStorage}};
-
-function testStorage(instance: GmailGatekeeperImpl): DurableObjectStorage {
-  return (instance as unknown as TestDurableObjectState).ctx.storage;
+// These helpers are installed only in this test Worker. The exported classes remain the production
+// implementations, including their real capnweb-validated RPC surface.
+const stored: ThisType<{ ctx: DurableObjectState }> & Pick<TestStored, "applyTestStorage" | "readTestStorage"> = {
+  applyTestStorage(operations) {
+    for (const operation of operations) {
+      if (operation.kind === "put") this.ctx.storage.kv.put(operation.key, operation.value);
+      else this.ctx.storage.kv.delete(operation.key);
+    }
+  },
+  readTestStorage() {
+    return [...this.ctx.storage.kv.list()];
+  },
+};
+for (const gatekeeper of [GmailGatekeeperImpl, GoogleCalendarGatekeeperImpl, BigQueryGatekeeperImpl]) {
+  Object.assign(gatekeeper.prototype, stored);
 }
 
-// These helpers are installed only in this test Worker. The exported class remains the production
-// implementation, including its real capnweb-validated RPC surface.
-testGmailPrototype.applyTestStorage = function(operations: StorageOperation[]): void {
-  const storage = testStorage(this);
-  for (const operation of operations) {
-    if (operation.kind === "put") storage.kv.put(operation.key, operation.value);
-    else storage.kv.delete(operation.key);
-  }
-};
-
-testGmailPrototype.readTestStorage = function(): Array<[string, unknown]> {
-  return [...testStorage(this).kv.list()];
-};
+const testGmailPrototype = GmailGatekeeperImpl.prototype as TestGmail;
 
 testGmailPrototype.captureTestSnapshot = function(bytes: Uint8Array) {
-  return new GmailForwardSnapshotStore(testStorage(this)).capture(bytes);
+  const { ctx } = this as unknown as { ctx: DurableObjectState };
+  return new GmailForwardSnapshotStore(ctx.storage).capture(bytes);
 };
-
-type TestCalendar = GoogleCalendarGatekeeperImpl & {
-  applyTestStorage(operations: StorageOperation[]): void;
-};
-
-const testCalendarPrototype = GoogleCalendarGatekeeperImpl.prototype as TestCalendar;
-
-/** The same storage writes, for a Calendar facet, to seed what an earlier version recorded. */
-testCalendarPrototype.applyTestStorage = testGmailPrototype.applyTestStorage;
-
-type TestBigQuery = BigQueryGatekeeperImpl & {
-  applyTestStorage(operations: StorageOperation[]): void;
-};
-
-/** The same storage writes, for a BigQuery facet. */
-(BigQueryGatekeeperImpl.prototype as TestBigQuery).applyTestStorage = testGmailPrototype.applyTestStorage;
 
 /** Deliver through the target the facet's `[restore]()` returns for a hook's delivery stub. */
 testGmailPrototype.testGmailDeliver = function(params, callback, queue, messageId) {
@@ -1320,7 +880,7 @@ testGmailPrototype.testReadPdfAcrossRemoval = async function(queue, draftId, ask
 
 type TestChat = GoogleChatGatekeeperImpl & {
   testDeliver(params: ChatHookParams, callback: unknown, queue: unknown, message: ChatMessageRaw): Promise<void>;
-  testRestoreThrough(hooks: string, facet: ChatFacet): void;
+  testRestoreThrough(hooks: string, facet: TestFacet): void;
   testStorageKeys(prefix: string): string[];
   testAgeAttachments(ms: number): void;
 };

@@ -2,18 +2,11 @@
 // reads report, and how verifyObserverAccess() answers for them. Google is faked at the fetch layer,
 // naming each caller's account by its token.
 
-import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {GoogleChatGatekeeperImplProps} from "../../src/chat";
-import {connectAccount, json} from "./connected-account";
-import type {TestHooks} from "./worker";
-
-const testEnv = env as unknown as {
-  GoogleChatGatekeeperImpl: DurableObjectNamespace;
-  UserAccount: DurableObjectNamespace;
-  TestHooks: DurableObjectNamespace<TestHooks>;
-};
+import {connectAccount, json, testEnv} from "./connected-account";
+import type {TestFacet, TestHooks} from "./worker";
 
 const OWNER_TOKEN = "owner-token";
 /** The subresources reads report: a conversation, its member list, and the owner. */
@@ -96,20 +89,17 @@ function chatHarness(
 ) {
   const name = `chat-observers-${crypto.randomUUID()}`;
   const hook = testEnv.TestHooks.get(testEnv.TestHooks.idFromName(name));
-  const id = testEnv.GoogleChatGatekeeperImpl.idFromName(name).toString();
-  const facetName = `chat-${name}`;
   const queueId = `queue-${name}`;
   /** A connected Google account whose stored access token is `token`. */
   const account = (token: string) => connectAccount(`${name}-${token}`, token);
-  const props = account(OWNER_TOKEN).then(async (userObjectId) => {
-    const bound: GoogleChatGatekeeperImplProps = {userObjectId, ...binding};
-    await hook.chatStartSession(facetName, id, bound, queueId);
-    return bound;
-  });
+  const facet = account(OWNER_TOKEN).then((userObjectId): TestFacet => ({
+    gatekeeper: "GoogleChatGatekeeperImpl", facetName: `chat-${name}`,
+    props: {userObjectId, ...binding} satisfies GoogleChatGatekeeperImplProps,
+  }));
   return {
-    account: async () => hook.openChatAccountSession(facetName, id, await props, queueId),
-    space: async () => hook.openChatSession(facetName, id, await props, queueId),
-    thread: async () => hook.openChatThreadSession(facetName, id, await props, queueId),
+    account: async () => hook.openChatAccountSession(await facet, queueId),
+    space: async () => hook.openChatSession(await facet, queueId),
+    thread: async () => hook.openChatThreadSession(await facet, queueId),
     /** Each observation so far, as its title and the subresources it reported. */
     observations: async () => {
       const {observations} = await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
@@ -121,7 +111,7 @@ function chatHarness(
       return account(token);
     },
     verify: async (observers: Array<{id: string; userObjectId: string}>, subresources: string[]) =>
-      hook.chatVerifyObserverAccess(facetName, id, await props, observers, subresources),
+      hook.verifyObserverAccess(await facet, observers, subresources),
   };
 }
 
