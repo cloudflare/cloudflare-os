@@ -16,6 +16,7 @@ import {
   RENDER_LIMITS, type PdfDocument, type PdfRendering, type RenderedPage, type RenderRefusalReason,
   type RenderRefused,
 } from "@gadgets/pdf-renderer/api";
+import { chunkedStream } from "./byte-stream";
 import { summedInto } from "./call-metrics";
 import { FILE_CHANGED } from "./drive-file-read";
 import { PDF_MIME_TYPE } from "./drive-session";
@@ -331,8 +332,6 @@ const BANDS = 4;
  * keeps its four bands.
  */
 const DENSE_LINES = 14;
-/** Bytes of a rendered band's rows handed to its PNG at a time. */
-const BAND_STEP_BYTES = 64 * 1024;
 
 /**
  * Why a scanned PDF cannot be transcribed, in our words. It says things of the file's content
@@ -1031,7 +1030,7 @@ function renderedPdf(
   /** Has the model read one band, from a PNG deflated as the request reads it. */
   let call: BandCall = ({ pixels, rows }, width, signal) => transcribeImage(ai, gatewayId, {
     mimeType: "image/png",
-    body: pngFromSamples(inSteps(pixels!), { width, height: rows },
+    body: pngFromSamples(chunkedStream(pixels!), { width, height: rows },
       { colorType: 0, bitDepth: 8, rowBytes: width, filtered: false }, MAX_IMAGE_BYTES),
   }, signal, { band: true, record: made => countCall(tally, source, "workers-ai", "vision.band", made) });
 
@@ -1632,19 +1631,6 @@ function mixedPages(
       wake();
     },
   };
-}
-
-/** `bytes` as a stream that hands them over {@link BAND_STEP_BYTES} at a time, as they are read. */
-function inSteps(bytes: Uint8Array): ReadableStream<Uint8Array> {
-  let at = 0;
-  return new ReadableStream<Uint8Array>({
-    pull(controller) {
-      let end = Math.min(bytes.byteLength, at + BAND_STEP_BYTES);
-      controller.enqueue(bytes.subarray(at, end));
-      at = end;
-      if (at === bytes.byteLength) controller.close();
-    },
-  }, { highWaterMark: 0 });
 }
 
 /**
