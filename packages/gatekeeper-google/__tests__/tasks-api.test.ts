@@ -39,7 +39,7 @@ describe("tasks-api validators and date math", () => {
   it("rejects malformed list and task IDs", () => {
     expect(validateTaskListId("MTIzNDU6MDow")).toBe("MTIzNDU6MDow");
     expect(validateTaskId("task_1-2.3")).toBe("task_1-2.3");
-    for (const bad of ["", ".", "..", "a/b", "a?b", "a#b", "has space", "x".repeat(257)]) {
+    for (const bad of ["", ".", "..", "a/b", "a?b", "a#b", "has space", "a\u0001b", "a\u007fb", "x".repeat(257)]) {
       expect(() => validateTaskListId(bad), bad).toThrow();
       expect(() => validateTaskId(bad), bad).toThrow();
     }

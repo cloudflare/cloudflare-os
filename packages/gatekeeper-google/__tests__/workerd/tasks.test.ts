@@ -2,7 +2,9 @@ import { abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runBranchHarness } from "@gadgets/gatekeeper-kit/testing";
 import type { GoogleTasksGatekeeperImplProps } from "../../src/tasks";
-import type { Cursor, GoogleTask, GoogleTaskInfo, GoogleTaskList, GoogleTaskListInfo } from "../../src/task-list-types";
+import type {
+  Cursor, GoogleListTasksOptions, GoogleTask, GoogleTaskInfo, GoogleTaskList, GoogleTaskListInfo, GoogleTaskStatus,
+} from "../../src/task-list-types";
 import type { GoogleTasksSession } from "../../src/tasks-types";
 import { TasksConfiguratorUI } from "../../src/google-configurators";
 import { connectAccount, json, testEnv } from "./connected-account";
@@ -2674,6 +2676,39 @@ describe("GoogleTasksGatekeeperImpl", () => {
     expect(await listReads(refused)).toEqual([]);
     expect(await listReads(opened)).toEqual(
       ["/tasks/v1/users/@me/lists/list-def", "/tasks/v1/users/@me/lists/@default"]);
+  });
+
+  // `normalizeListTasksOptions()` and `update()` rely on this: they check no type or literal of these.
+  it("refuses a list option or a status of the wrong type before its method runs", async () => {
+    const ownerId = await seedAccount("owner-wrongtype", "tok-wrongtype");
+    const server = createFakeTasksServer({
+      profilesByToken: { "tok-wrongtype": { sub: "sub-wrongtype", email: "owner@example.com" } },
+      defaultListId: "list-def",
+      lists: [{
+        id: "list-def", title: "My Tasks", updated: "2026-12-01T00:00:00.000Z", etag: "\"l-def\"",
+        tasks: [{ id: "t-1", title: "Task", status: "needsAction", updated: "2026-12-01T00:00:00.000Z", position: "00000000000000000001", etag: "\"e-1\"" }],
+      }],
+    });
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-wrongtype"));
+    const facet = tasksFacet("tasks-wrongtype", { userObjectId: ownerId, accountSubject: "sub-wrongtype" });
+    await using session = await hooks.openTasksAccountSession(facet, "q-wrongtype") as GoogleTasksSession & Disposable;
+    await using list = await session.getDefaultList() as GoogleTaskList & Disposable;
+    await using task = await list.getTask("t-1") as GoogleTask & Disposable;
+    const requestsBefore = server.requests.length;
+
+    for (const options of [
+      ...["completedMin", "completedMax", "updatedMin"].flatMap(
+        bound => ["2026-12-01T00:00:00Z", 0, null].map(value => ({ [bound]: value }))),
+      { maxResults: "5" }, { maxResults: null },
+    ]) {
+      await expect(Promise.resolve(list.listTasks(options as GoogleListTasksOptions)), JSON.stringify(options))
+        .rejects.toThrow(/capnweb-validate: /);
+    }
+    for (const status of ["done", "", 1, null]) {
+      await expect(Promise.resolve(task.update({ status: status as GoogleTaskStatus })), JSON.stringify(status))
+        .rejects.toThrow(/capnweb-validate: /);
+    }
+    expect(server.requests).toHaveLength(requestsBefore);
   });
 
   it("refuses edits through a handle the task is queued to leave", async () => {

@@ -779,27 +779,13 @@ function projectTaskDraft(draft: GoogleTaskDraft): {
   };
 }
 
-function projectTaskPatch(patch: GoogleTaskPatch): {
-  title?: string;
-  notes?: string | null;
-  due?: string | null;
-  status?: GoogleTaskStatus;
-} {
-  const out: {
-    title?: string;
-    notes?: string | null;
-    due?: string | null;
-    status?: GoogleTaskStatus;
-  } = {};
+/** The fields `patch` sets, checked. */
+function projectTaskPatch(patch: GoogleTaskPatch): GoogleTaskPatch {
+  const out: GoogleTaskPatch = {};
   if (patch.title !== undefined) out.title = validateTitle(patch.title, "Task title");
   if (patch.notes !== undefined) out.notes = patch.notes === null ? null : validateNotes(patch.notes);
   if (patch.due !== undefined) out.due = patch.due === null ? null : validateCalendarDate(patch.due, "due");
-  if (patch.status !== undefined) {
-    if (patch.status !== "needsAction" && patch.status !== "completed") {
-      throw new Error('status must be "needsAction" or "completed".');
-    }
-    out.status = patch.status;
-  }
+  if (patch.status !== undefined) out.status = patch.status;
   if (Object.keys(out).length === 0) {
     throw new Error("patch must specify at least one field to update.");
   }

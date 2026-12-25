@@ -15,8 +15,6 @@ export const MAX_TASK_TITLE_LENGTH = 1024;
 export const MAX_TASK_NOTES_LENGTH = 8192;
 /** Maximum tasks per page documented by Google Tasks API v1. */
 export const MAX_TASKS_PAGE_SIZE = 100;
-/** Maximum task lists per page documented by Google Tasks API v1. */
-export const MAX_TASK_LISTS_PAGE_SIZE = 1000;
 /** Default page size requested from `tasklists.list` (keeps worst-case JSON well under the cap). */
 export const DEFAULT_TASK_LISTS_PAGE_SIZE = 100;
 /** Default page size requested from `tasks.list`. */
@@ -30,7 +28,8 @@ const MAX_TASKS_RESPONSE_BYTES = 8 * 1024 * 1024;
 const TASKS_REQUEST_TIMEOUT_MS = 30_000;
 
 const CALENDAR_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-const RESOURCE_ID_RE = /^[^\s/?#]{1,256}$/;
+// oxlint-disable-next-line no-control-regex -- an ID goes into request paths and approval text
+const RESOURCE_ID_RE = /^[^\s/?#\x00-\x1f\x7f]{1,256}$/;
 // Google's reasons for a 403 that limited a request rather than refused it: the user's rate, or
 // the project's daily quota.
 const RATE_LIMIT_REASONS: ReadonlySet<string> = new Set([
@@ -111,7 +110,7 @@ async function tasksApiFailure(operation: string, response: Response): Promise<n
 
 /** Validates a concrete Google Tasks list ID (rejects `@default`, `.`, `..`, slashes, whitespace, control chars). */
 export function validateTaskListId(id: string): string {
-  if (typeof id !== "string" || id === "." || id === ".." || !RESOURCE_ID_RE.test(id) || hasControlChars(id)) {
+  if (typeof id !== "string" || id === "." || id === ".." || !RESOURCE_ID_RE.test(id)) {
     throw new Error("Task list ID must be a non-empty identifier without spaces, slashes, or control characters.");
   }
   if (id === "@default") {
@@ -122,18 +121,10 @@ export function validateTaskListId(id: string): string {
 
 /** Validates a Google Tasks task ID (concrete or provisional; rejects `.`, `..`, slashes, whitespace, control chars). */
 export function validateTaskId(id: string): string {
-  if (typeof id !== "string" || id === "." || id === ".." || !RESOURCE_ID_RE.test(id) || hasControlChars(id)) {
+  if (typeof id !== "string" || id === "." || id === ".." || !RESOURCE_ID_RE.test(id)) {
     throw new Error("Task ID must be a non-empty identifier without spaces, slashes, or control characters.");
   }
   return id;
-}
-
-function hasControlChars(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
-  }
-  return false;
 }
 
 /** Validates a task or task list title without silently trimming legitimate characters. */
@@ -195,7 +186,7 @@ export function calendarDateToRfc3339(date: string): string {
 }
 
 function validateFiniteDate(value: Date, fieldName: string): Date {
-  if (!(value instanceof Date) || !Number.isFinite(value.valueOf())) {
+  if (!Number.isFinite(value.valueOf())) {
     throw new Error(`${fieldName} must be a valid Date.`);
   }
   return value;
@@ -245,7 +236,6 @@ export function normalizeListTasksOptions(
   let maxResults = DEFAULT_TASKS_PAGE_SIZE;
   if (options?.maxResults !== undefined) {
     if (
-      typeof options.maxResults !== "number" ||
       !Number.isInteger(options.maxResults) ||
       options.maxResults < 1 ||
       options.maxResults > MAX_TASKS_PAGE_SIZE
@@ -258,11 +248,7 @@ export function normalizeListTasksOptions(
   return {
     includeCompleted,
     includeAssigned,
-    ...(dueMin !== undefined ? { dueMin } : {}),
-    ...(dueMax !== undefined ? { dueMax } : {}),
-    ...(completedMin !== undefined ? { completedMin } : {}),
-    ...(completedMax !== undefined ? { completedMax } : {}),
-    ...(updatedMin !== undefined ? { updatedMin } : {}),
+    dueMin, dueMax, completedMin, completedMax, updatedMin,
     maxResults,
   };
 }
@@ -347,10 +333,10 @@ export type LiveGoogleTask = {
   deleted: boolean;
 };
 
-function parseTimestamp(value: unknown, fallback = new Date(0)): Date {
-  if (typeof value !== "string") return fallback;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? new Date(parsed) : fallback;
+/** The time `value` names, or the epoch where it names none. */
+function parseTimestamp(value: unknown): Date {
+  const parsed = typeof value === "string" ? Date.parse(value) : NaN;
+  return new Date(Number.isFinite(parsed) ? parsed : 0);
 }
 
 function parseDueDate(value: unknown): string | undefined {
@@ -552,11 +538,11 @@ export class GoogleTasksApi {
     return parseRawTaskList(data);
   }
 
-  async renameTaskList(listId: string, title: string, ifMatch?: string): Promise<LiveGoogleTaskList> {
+  async renameTaskList(listId: string, title: string): Promise<LiveGoogleTaskList> {
     const safeId = validateTaskListId(listId);
     const data = await this.#json<RawTaskList>(
       "tasklists.patch", "PATCH", `/users/@me/lists/${encodeURIComponent(safeId)}`,
-      { body: { title: validateTitle(title, "Task list title") }, ifMatch },
+      { body: { title: validateTitle(title, "Task list title") } },
     );
     return parseRawTaskList(data);
   }
@@ -699,13 +685,12 @@ export class GoogleTasksApi {
     return parseRawTask(destId, data);
   }
 
-  async deleteTask(listId: string, taskId: string, ifMatch?: string): Promise<void> {
+  async deleteTask(listId: string, taskId: string): Promise<void> {
     const safeListId = validateTaskListId(listId);
     const safeTaskId = validateTaskId(taskId);
     await this.#request(
       "tasks.delete", "DELETE",
       `/lists/${encodeURIComponent(safeListId)}/tasks/${encodeURIComponent(safeTaskId)}`,
-      { ifMatch },
     );
   }
 
