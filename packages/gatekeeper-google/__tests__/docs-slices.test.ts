@@ -8,13 +8,11 @@ import {
   applyDocsRequests, applyDocsRequestsToSlice, batchReach, replayCost,
 } from "../src/docs-model";
 import type { ModelCost, ModelOptions, TabSlice } from "../src/docs-model";
-import { docEditRequests } from "../src/docs-replay";
 import { pruneTab } from "../src/docs-replica";
 import { docTabToMarkdown } from "../src/markdown-converter";
 import { buildTab, diceOf, MODELS, para, presetLevels } from "./doc-fixture";
 import { readFixtures } from "./docs-live-fixtures";
-import { SCENARIOS, stepEdit } from "./docs-live-recorder";
-import type { ScenarioStep } from "./docs-live-recorder";
+import { SCENARIOS } from "./docs-live-recorder";
 import {
   BULLETED, bullets, deleteBullets, deleteColumn, deleteRange, deleteRow, insertRow, insertTable,
   insertText, mergeCells, NUMBERED, range, styleParagraphs, styleText,
@@ -25,18 +23,8 @@ import {
   RANGE_KINDS, sampledSlices, SLICE_TABS, sliceOf, TABLE_KINDS, wholeOutcome,
 } from "./docs-slice-shadow";
 import type { FamilyKind, SliceApply } from "./docs-slice-shadow";
+import { builtBatch } from "./docs-store-slice-shadow";
 import { largeTabs, throughJson } from "./render-run-tabs";
-
-/** The batch the builders make for `step` in `tab`, or nothing where they refuse the step. */
-function builtBatch(tab: GoogleDocsTab, step: ScenarioStep): GoogleDocsRequest[] | undefined {
-  let view = docTabToMarkdown(tab);
-  try {
-    return docEditRequests(view, stepEdit(step, view));
-  } catch (error) {
-    if (!(error instanceof Error) || error instanceof TypeError) throw error;
-    return undefined;
-  }
-}
 
 /** Every recorded step whose batch the builders make: the tab before it, and the batch. */
 function* recordedBatches(): Generator<{

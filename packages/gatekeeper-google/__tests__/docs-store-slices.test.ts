@@ -4,24 +4,20 @@
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { createSimulationStore } from "@gadgets/gatekeeper-kit/simulation-store";
 import { describe, expect, it } from "vitest";
 import type { GoogleDocsRequest, GoogleDocsTab, StructuralElement } from "../src/docs-api";
 import {
   applyDocsRequests, applyDocsRequestsToSlice, batchReach, hasModelFootnotes, hasModelIndexes,
-  markModelIndexed, MODEL_LIST_ID, SliceEdgeError, unindexedTabRefusal,
+  markModelIndexed, MODEL_LIST_ID, SliceEdgeError,
 } from "../src/docs-model";
 import type { BatchReach } from "../src/docs-model";
-import { docTabReducer } from "../src/docs-replay";
-import type { QueuedDocRecord } from "../src/docs-replay";
 import { DOC_COPY_UNREADABLE, pruneTab, tabIdentity } from "../src/docs-replica";
 import { cutRuns, decodeRun, RUN_SIZES } from "../src/docs-runs";
 import type { RunSizes } from "../src/docs-runs";
 import { DocRowTooLargeError, DocRunRenderError, DocStore, runId } from "../src/docs-store";
 import type { DocSlice, DocVersion } from "../src/docs-store";
 import {
-  advanceCarry, CarryBeside, initialCarry, MARKDOWN_RENDERING_VERSION,
-  namedListIds, renderRun,
+  advanceCarry, CarryBeside, initialCarry, namedListIds, renderRun,
 } from "../src/markdown-converter";
 import type { PassCarry, RenderCarry, RunSummary } from "../src/markdown-converter";
 import {
@@ -31,7 +27,8 @@ import type { BlockSpec } from "./doc-fixture";
 import { fakeDocStorage } from "./doc-store-fake";
 import type { FakeDocStorage } from "./doc-store-fake";
 import {
-  countedStorage, listedTablesTab, RUNS_OF_THREE, tableScans, under,
+  appendRefusals, countedStorage, listedTablesTab, RUNS_OF_THREE, tableScans, under,
+  UNINDEXED,
 } from "./doc-store-scenarios";
 import { linesTab } from "./docs-fetched-corpus";
 import { readFixtures } from "./docs-live-fixtures";
@@ -847,16 +844,6 @@ describe("the version a slice gives", () => {
     expect(tables()).toEqual([before[0] + 1, before[1] + 1]);
   });
 
-  const append = (tabId: string): QueuedDocRecord => ({
-    id: 1,
-    action: { type: "appendText", markdown: "More", tabId, markdownVersion: MARKDOWN_RENDERING_VERSION },
-  });
-  /** What a replay refuses an append to `version` with, where it does. */
-  const refusalOf = (store: DocStore, version: DocVersion) =>
-    createSimulationStore(docTabReducer(store)).fold(version.tabId, version, [append(version.tabId)])
-      .refused.map(({ refusal }) => refusal);
-  const UNINDEXED = [{ reason: unindexedTabRefusal("appendText").message, unindexed: true }];
-
   // The precondition of the kept context keys, which no statement checks.
   describe("a list the batch makes is named by no run outside the slice", () => {
     /** Paragraphs whose last is an item of `model.1`, with the lists given. */
@@ -873,7 +860,7 @@ describe("the version a slice gives", () => {
       expect(lengths.length).toBeGreaterThanOrEqual(3);
       expect(store.unindexed(base)).toBe(true);
       // So no slice of it is asked for.
-      expect(refusalOf(store, base)).toEqual(UNINDEXED);
+      expect(appendRefusals(store, base)).toEqual(UNINDEXED);
     });
 
     it("the same tab taken at its word as the model's own shows what the condition keeps out", () => {

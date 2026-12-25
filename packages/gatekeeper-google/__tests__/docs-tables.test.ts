@@ -27,7 +27,8 @@ import { applyDocsRequests, LINK_COLOR } from "../src/docs-model";
 import type { ModelParagraphStyle, ModelTextStyle } from "../src/docs-model";
 import {
   appliedOneWay, BULLET_LIST, buildTab, cellOf, footnote, grid, heading, item, MODELS,
-  NUMBERED_LIST, para, presetLevels, QUIET_LIST, sized, tableAt, tableHtml, thrownMessage,
+  NAMED_STYLES, NUMBERED_LIST, para, presetLevels, QUIET_LIST, sized, tableAt, tableHtml,
+  thrownMessage,
 } from "./doc-fixture";
 import type { BlockSpec, CellSpec, Lists, ParagraphSpec, TableSpec } from "./doc-fixture";
 import {
@@ -3743,16 +3744,6 @@ describe("text written in front of a list item that shows no marker", () => {
     appliedParagraphText(bulleted, "- Notes", "Caption\n\n- Notes");
   });
 });
-
-/** Named styles as a document gives them: Heading 6 italic, Heading 2 made bold, Subtitle plain. */
-const NAMED_STYLES: NonNullable<GoogleDocsTab["namedStyles"]> = {
-  styles: [
-    { namedStyleType: "NORMAL_TEXT", textStyle: { bold: false, italic: false, strikethrough: false } },
-    { namedStyleType: "HEADING_2", textStyle: { bold: true } },
-    { namedStyleType: "HEADING_6", textStyle: { italic: true } },
-    { namedStyleType: "SUBTITLE", textStyle: { italic: false } },
-  ],
-};
 
 /** `blocks` in a tab with `NAMED_STYLES`. */
 function styledTab(blocks: BlockSpec[], namedStyles = NAMED_STYLES): GoogleDocsTab {

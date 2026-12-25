@@ -9,7 +9,7 @@ import {
   StoredDocCopy, type DocCopy, type UnreadDocCopyStorage,
 } from "../src/docs-copy";
 import {
-  applyDocsRequests, hasModelFootnotes, hasModelIndexes, replayCost,
+  applyDocsRequests, hasModelFootnotes, hasModelIndexes, replayCost, unindexedTabRefusal,
 } from "../src/docs-model";
 import {
   applyDocRequests, docEditKey, docEditResult, DocModelError, docTabReducer, editedSlice,
@@ -35,6 +35,20 @@ import { storeCost } from "./doc-fixture";
 import { WIDER } from "./wider-run";
 
 const NONE: DocPending = { edits: [], roots: [] };
+
+/** The record of an append to tab `tabId`, as a replay folds it. */
+const append = (tabId: string): QueuedDocRecord => ({
+  id: 1,
+  action: { type: "appendText", markdown: "More", tabId, markdownVersion: MARKDOWN_RENDERING_VERSION },
+});
+
+/** What a replay refuses an append to `version` with, where it does. */
+export const appendRefusals = (store: DocStore, version: DocVersion) =>
+  createSimulationStore(docTabReducer(store)).fold(version.tabId, version, [append(version.tabId)])
+    .refused.map(({ refusal }) => refusal);
+
+/** The refusal of an append to a tab whose indexes the model does not follow. */
+export const UNINDEXED = [{ reason: unindexedTabRefusal("appendText").message, unindexed: true }];
 
 /** A pruned tab: a paragraph for each of `lines`, then an item of one numbered list for each of `items`. */
 export function scenarioTab(

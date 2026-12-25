@@ -66,6 +66,13 @@ function thrownBy(run: () => unknown): unknown {
   throw new Error("Expected a throw");
 }
 
+/** What `run` throws, which must be a refusal of the edit. */
+function refusalOf(run: () => unknown): DocEditRefusedError {
+  let thrown = thrownBy(run);
+  expect(thrown).toBeInstanceOf(DocEditRefusedError);
+  return thrown as DocEditRefusedError;
+}
+
 const PROSE = () => buildTab([para("Hello world"), para("End")]);
 const TABLED = () => buildTab([para("Before"), grid(["a", "b"], ["c", "d"]), para("After")]);
 
@@ -957,12 +964,6 @@ describe("docEditResult", () => {
     ...structuredClone(edit), ...CURRENT, tabId: TAB, writeId: "w1", submittedAt: 3,
     display: { title: "Card" },
   });
-  /** What `run` throws, which must be a refusal of the edit. */
-  const refusalOf = (run: () => unknown): DocEditRefusedError => {
-    let thrown = thrownBy(run);
-    expect(thrown).toBeInstanceOf(DocEditRefusedError);
-    return thrown as DocEditRefusedError;
-  };
 
   it("makes an edit once and finds it stored after", () => {
     let { store, base } = storedTabs(PROSE());
@@ -1590,12 +1591,6 @@ describe("a batch that reaches past the piece it was built from", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  /** What `run` throws, which must be a refusal of the edit. */
-  const refusalOf = (run: () => unknown): DocEditRefusedError => {
-    let thrown = thrownBy(run);
-    expect(thrown).toBeInstanceOf(DocEditRefusedError);
-    return thrown as DocEditRefusedError;
-  };
   /** The words of a fault of the model for a replacement, as the suite's own fault words it. */
   function modelFault(): string {
     let { store, base } = storedTabs(PROSE());

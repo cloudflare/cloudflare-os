@@ -11,7 +11,7 @@ import {
   canonicalizeMarkdownForWrite, docTabToMarkdown, LIST_LEVEL_TOO_DEEP, POSITIONED_ITEM_BEFORE,
 } from "../src/markdown-converter";
 import type { DocTabSnapshot } from "../src/markdown-converter";
-import { buildTab, diceOf, MODELS, presetLevels } from "./doc-fixture";
+import { buildTab, diceOf, MODELS, NAMED_STYLES, presetLevels } from "./doc-fixture";
 import type { BlockSpec, CellSpec, Dice, ParagraphSpec, TableSpec } from "./doc-fixture";
 import { fakeDocStore } from "./doc-store-fake";
 import { expectRendersByRuns } from "./render-run-tabs";
@@ -29,15 +29,6 @@ const LISTS = (): GoogleDocsTab["lists"] => ({
   B1: { listProperties: { nestingLevels: [{ glyphSymbol: "●" }] } },
   N1: { listProperties: { nestingLevels: [{ glyphType: "DECIMAL" }] } },
 });
-
-const NAMED_STYLES: NonNullable<GoogleDocsTab["namedStyles"]> = {
-  styles: [
-    { namedStyleType: "NORMAL_TEXT", textStyle: { bold: false, italic: false, strikethrough: false } },
-    { namedStyleType: "HEADING_2", textStyle: { bold: true } },
-    { namedStyleType: "HEADING_6", textStyle: { italic: true } },
-    { namedStyleType: "SUBTITLE", textStyle: { italic: false } },
-  ],
-};
 
 /** The shared dice, and words no two of which are the same. */
 type WordDice = Dice & { word: () => string };

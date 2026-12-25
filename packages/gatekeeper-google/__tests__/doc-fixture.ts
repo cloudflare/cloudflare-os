@@ -355,6 +355,16 @@ export function thrownMessage(run: () => unknown): string {
   throw new Error("Expected a refusal");
 }
 
+/** Named styles as a document gives them: Heading 6 italic, Heading 2 made bold, Subtitle plain. */
+export const NAMED_STYLES: NonNullable<GoogleDocsTab["namedStyles"]> = {
+  styles: [
+    { namedStyleType: "NORMAL_TEXT", textStyle: { bold: false, italic: false, strikethrough: false } },
+    { namedStyleType: "HEADING_2", textStyle: { bold: true } },
+    { namedStyleType: "HEADING_6", textStyle: { italic: true } },
+    { namedStyleType: "SUBTITLE", textStyle: { italic: false } },
+  ],
+};
+
 /**
  * What `run` moved of the store's `counts`: each count's difference, and each peak from 0. Only the
  * peaks named are reset.
