@@ -227,7 +227,6 @@ export function HomePageContent({ prompt }: HomeSearch) {
           mode={{ mode, restricted: false, onModeChange: setModeChoice }}
           newChat
           offerFormats
-          autoFocus
           minRows={3}
           seedText={seed?.text}
           seedNonce={seed?.nonce}
