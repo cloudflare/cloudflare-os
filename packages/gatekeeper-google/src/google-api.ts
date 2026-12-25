@@ -9,13 +9,13 @@ import {
   decodeGmailTextBytes, foldReferences, formatEmailAddress, forwardedHeaderBlock,
   gmailAttachmentBytes, gmailAttachmentInputToOutbound, gmailMessageIdQueryValue, headerValue,
   htmlEscape, htmlForwardedHeaderBlock, inlineGmailBodyByteLength, isRelatedChildRepresentation,
-  MAX_GMAIL_ATTACHMENT_BYTES, MAX_GMAIL_FORWARD_SOURCE_BYTES, messageInfoFromParsed,
+  MAX_GMAIL_ATTACHMENT_BYTES, MAX_GMAIL_FORWARD_SOURCE_BYTES,
   newGmailMessageId, normalizeAggregateRecipients, normalizeEmailRecipients, parseAddressList,
   parseEmailRecipient, parseGmailDraftSnapshot, parseGmailMessageMetadata, parseMimeMessage,
   postalAddressListToEmailAddresses, postalAddressToEmailAddress, relatedRootPart,
   requireAttachmentMetadata, usableGmailSendAs, validateMessageId, type GmailAttachmentSnapshot,
   type GmailDraftFull, type GmailDraftRaw, type GmailDraftRef, type GmailLabelRaw,
-  type GmailMessageFull, type GmailMessageInfoRaw, type GmailMessageRaw, type GmailMessageRef,
+  type GmailMessageFull, type GmailMessageRaw, type GmailMessageRef,
   type GmailOutboundMessage, type GmailOutboundSpec, type GmailParsedDraftSnapshot,
   type GmailPayloadPart, type GmailThreadMetadataRaw, type GmailThreadRaw,
 } from "./gmail-mime";
@@ -879,23 +879,15 @@ export class GmailApi {
       {method: "POST", json: {ids: messageIds, addLabelIds, removeLabelIds}});
   }
 
-  /**
-   * Parse message info from raw MIME data via postal-mime. Returns raw label
-   * IDs — the caller resolves them to GmailLabel objects via the label map.
-   */
-  async parseMessageInfo(message: GmailMessageRaw): Promise<GmailMessageInfoRaw> {
-    return messageInfoFromParsed(message, await parseMimeMessage(message.raw));
-  }
-
-  /** Parse both info and content from a single postal-mime pass. */
+  /** The subject and body of a raw message. */
   async parseMessage(message: GmailMessageRaw): Promise<{
-    info: GmailMessageInfoRaw;
+    subject: string;
     content: { text?: string; html?: string };
   }> {
     const parsed = await parseMimeMessage(message.raw);
 
     return {
-      info: messageInfoFromParsed(message, parsed),
+      subject: parsed.subject ?? "",
       content: {
         ...(parsed.text != null ? { text: parsed.text } : {}),
         ...(parsed.html != null ? { html: parsed.html } : {}),

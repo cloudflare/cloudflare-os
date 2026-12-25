@@ -2135,21 +2135,3 @@ async function parseGmailDraftContent(
     attachments,
   };
 }
-
-export function messageInfoFromParsed(
-    message: GmailMessageRaw, parsed: import("postal-mime").Email): GmailMessageInfoRaw {
-  const from = parsed.from
-    ? postalAddressToEmailAddress(parsed.from)
-    : {address: ""};
-  return {
-    id: message.id,
-    threadId: message.threadId,
-    from,
-    to: postalAddressListToEmailAddresses(parsed.to),
-    cc: postalAddressListToEmailAddresses(parsed.cc),
-    bcc: postalAddressListToEmailAddresses(parsed.bcc),
-    subject: parsed.subject ?? "",
-    timestamp: new Date(parseInt(message.internalDate)),
-    labelIds: message.labelIds || [],
-  };
-}

@@ -175,14 +175,6 @@ export function validateGmailSubject(subject: string): void {
   }
 }
 
-/** Rejects any out-of-bounds field of an outbound message. */
-export function validateOutboundInput(to: string[], subject: string, body: string): void {
-  validateGmailRecipientCount(to);
-  for (const address of to) validateGmailAddress(address);
-  validateGmailSubject(subject);
-  validateGmailBody(body);
-}
-
 /** Validate an aggregate To/CC/BCC recipient set and both body alternatives. */
 export function validateOutboundFields(
     recipients: {to: string[]; cc: string[]; bcc: string[]}, subject: string, text: string,

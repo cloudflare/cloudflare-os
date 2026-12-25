@@ -1,14 +1,9 @@
 import type {
   GmailAttachmentInfo, GmailCustomLabel, GmailDraftPatch, GmailMutableSystemLabel,
 } from "./types";
-import {
-  ACTION_FILE_CHUNK_BYTES, ActionFileStore, type ActionFileReference,
-} from "@gadgets/gatekeeper-kit/action-files";
+import { ActionFileStore, type ActionFileReference } from "@gadgets/gatekeeper-kit/action-files";
 import {emailRecipientToAddress, MAX_GMAIL_FORWARD_SOURCE_BYTES} from "./gmail-mime";
 import type {GmailLabelRaw, GmailNormalizedRecipients, GmailParsedDraft} from "./gmail-mime";
-
-/** Bytes per stored forward-source chunk, leaving ample headroom below the 2 MiB value limit. */
-export const GMAIL_FORWARD_SNAPSHOT_CHUNK_BYTES = ACTION_FILE_CHUNK_BYTES;
 
 /**
  * Maximum aggregate bytes (forward sources and uploaded attachments) retained by one Gmail binding.

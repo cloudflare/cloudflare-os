@@ -3106,7 +3106,7 @@ class GmailSessionImpl extends ApprovalQueueRpcTarget implements GmailSession {
     if (metadata.id !== providerId) throw new Error("Gmail message identity changed unexpectedly.");
     const info = parseGmailMessageMetadata(metadata);
     const scope = this.#ctx.restricted ? gmailRestrictedScope([providerId]) : GMAIL_MAILBOX_SCOPE;
-    return new GmailMessageStub(this.#ctx, providerId, info.threadId, scope, undefined, info);
+    return new GmailMessageStub(this.#ctx, providerId, info.threadId, scope);
   }
 
   async getThread(id: string): Promise<GmailThread> {
@@ -3677,11 +3677,9 @@ class GmailMessageStub extends ApprovalQueueRpcTarget implements GmailMessage {
   #threadId: string;
   #scope: GmailCapabilityScope;
   #cachedRaw?: GmailMessageRaw;
-  #cachedInfo?: GmailMessageInfoRaw;
 
   constructor(
-      ctx: GmailContext, messageId: string, threadId: string, scope: GmailCapabilityScope,
-      cachedRaw?: GmailMessageRaw, cachedInfo?: GmailMessageInfoRaw) {
+      ctx: GmailContext, messageId: string, threadId: string, scope: GmailCapabilityScope) {
     if (!gmailScopeAllowsMessage(scope, messageId)) {
       throw new Error("Message is outside this Gmail capability's admitted scope.");
     }
@@ -3690,8 +3688,6 @@ class GmailMessageStub extends ApprovalQueueRpcTarget implements GmailMessage {
     this.#messageId = messageId;
     this.#threadId = threadId;
     this.#scope = scope;
-    this.#cachedRaw = cachedRaw;
-    this.#cachedInfo = cachedInfo;
   }
 
   async #raw(): Promise<GmailMessageRaw> {
@@ -3716,8 +3712,7 @@ class GmailMessageStub extends ApprovalQueueRpcTarget implements GmailMessage {
     if (metadata.threadId !== this.#threadId) {
       throw new Error("Gmail message thread identity changed unexpectedly.");
     }
-    this.#cachedInfo = parseGmailMessageMetadata(metadata);
-    return this.#cachedInfo;
+    return parseGmailMessageMetadata(metadata);
   }
 
   async getMetadata(): Promise<GmailMessageInfo> {
@@ -3759,21 +3754,18 @@ class GmailMessageStub extends ApprovalQueueRpcTarget implements GmailMessage {
   }
 
   async getContent(): Promise<EmailContent> {
-    let rawInfo: GmailMessageInfoRaw;
+    let subject: string;
     let content: EmailContent;
     if (this.#cachedRaw) {
-      const parsed = await this.#ctx.api.parseMessage(this.#cachedRaw);
-      rawInfo = parsed.info;
-      content = parsed.content;
+      ({subject, content} = await this.#ctx.api.parseMessage(this.#cachedRaw));
     } else {
       const full = await this.#ctx.api.getMessageFull(this.#messageId);
       if (full.threadId !== this.#threadId) throw new Error("Gmail message identity changed.");
-      rawInfo = parseGmailMessageMetadata(full);
+      ({subject} = parseGmailMessageMetadata(full));
       content = await this.#ctx.api.getMessageContent(full);
     }
-    this.#cachedInfo = rawInfo;
     await this.#ctx.approvalQueue.authorizeObservation({
-      title: sanitizeTitle(`Read Gmail message: ${rawInfo.subject}`),
+      title: sanitizeTitle(`Read Gmail message: ${subject}`),
       description: "Read the plain-text and HTML representations of this message.",
     });
     return content;
@@ -4422,7 +4414,7 @@ class GmailHookDeliveryImpl extends RpcTarget implements GmailHookDelivery {
     // Only now, so a skipped message takes no reference to the approval queue.
     const ctx = this.context(read, approvalQueue);
     const scope = ctx.restricted ? gmailRestrictedScope([messageId]) : GMAIL_MAILBOX_SCOPE;
-    const message = new GmailMessageStub(ctx, messageId, provider.threadId, scope, undefined, provider);
+    const message = new GmailMessageStub(ctx, messageId, provider.threadId, scope);
     let info: GmailMessageInfo;
     try {
       info = await messageInfo(ctx, provider, overlay, labels);
