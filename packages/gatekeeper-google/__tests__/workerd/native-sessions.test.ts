@@ -32,7 +32,9 @@ import { QuietApprovalQueue } from "../approval-queue";
 import { buildTab } from "../doc-fixture";
 import { docsGetResponse } from "../docs-fields";
 import { DRIVE_DOCS_KINDS, DRIVE_SHEETS_KINDS, DRIVE_SLIDES_KINDS } from "../drive-edit-kinds";
-import { DOC_MIME, FOLDER_MIME, SHEET_MIME, SLIDES_MIME } from "../drive-files";
+import {
+  batchAnswer, batchIds, DOC_MIME, FOLDER_MIME, SHEET_MIME, SLIDES_MIME,
+} from "../drive-files";
 import { faxMarks, imagePdf } from "../pdf-fixture";
 import { formatSheet } from "../sheets-fixture";
 import { presentation, shape, SIMPLE_LIGHT, slide, text } from "../slides-fixture";
@@ -2071,29 +2073,6 @@ describe("folder-scoped native sessions", () => {
     ]);
   }
 
-  /** One multipart `files.get` batch response, echoing each requested ID by Content-ID position. */
-  function batchResponse(body: string, nodes: Map<string, Node>): Response {
-    const boundary = "folder_batch";
-    const ids = [...body.matchAll(/GET \/drive\/v3\/files\/([^?]+)\?/g)]
-      .map(match => decodeURIComponent(match[1]));
-    const parts = ids.map((id, index) => {
-      const node = nodes.get(id);
-      return [
-        `--${boundary}`,
-        "Content-Type: application/http",
-        `Content-ID: <response-item-${index}>`,
-        "",
-        node ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found",
-        "Content-Type: application/json",
-        "",
-        node ? JSON.stringify(node) : "{}",
-      ].join("\r\n");
-    });
-    return new Response(`${parts.join("\r\n")}\r\n--${boundary}--\r\n`, {
-      headers: { "Content-Type": `multipart/mixed; boundary=${boundary}` },
-    });
-  }
-
   /**
    * Answers downloads with PDF_BYTES whole, in two chunks pulled one at a time. `onNativeRead`
    * runs as Google is asked, so a change it makes lands before Google begins its answer;
@@ -2127,7 +2106,7 @@ describe("folder-scoped native sessions", () => {
         }, { highWaterMark: 0 }), { headers: { "Content-Type": PDF_MIME } });
       }
       if (url.pathname === "/batch/drive/v3") {
-        return batchResponse(String(init?.body ?? ""), nodes);
+        return batchAnswer(batchIds(String(init?.body ?? "")).map(id => nodes.get(id)));
       }
       if (url.pathname === "/drive/v3/files") {
         const parents = [...(url.searchParams.get("q") ?? "").matchAll(/'([^']+)' in parents/g)]
@@ -2869,28 +2848,15 @@ describe("Drive comment actions", () => {
       };
     }
 
-    #batch(body: string): Response {
-      let boundary = "comments_batch";
-      let ids = [...body.matchAll(/GET \/drive\/v3\/files\/([^?]+)\?/g)]
-        .map(match => decodeURIComponent(match[1]));
-      let parts = ids.map((id, index) => {
-        let file = this.files.get(id);
-        return [
-          `--${boundary}`, "Content-Type: application/http", `Content-ID: <response-item-${index}>`,
-          "", file ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found", "Content-Type: application/json",
-          "", file ? JSON.stringify(this.#fileJson(id, file)) : "{}",
-        ].join("\r\n");
-      });
-      return new Response(`${parts.join("\r\n")}\r\n--${boundary}--\r\n`, {
-        headers: { "Content-Type": `multipart/mixed; boundary=${boundary}` },
-      });
-    }
-
     async #handle(request: Request): Promise<Response> {
       let url = new URL(request.url);
       this.requests.push(`${request.method} ${url.pathname}`);
       if (url.pathname === "/batch/drive/v3") {
-        return this.#batch(new TextDecoder().decode(await request.arrayBuffer()));
+        let ids = batchIds(new TextDecoder().decode(await request.arrayBuffer()));
+        return batchAnswer(ids.map(id => {
+          let file = this.files.get(id);
+          return file && this.#fileJson(id, file);
+        }));
       }
       if (url.hostname === "docs.googleapis.com") return this.#docs(url, request);
       let match = /^\/drive\/v3\/files\/([^/]+)(\/comments(?:\/([^/]+)(\/replies)?)?)?$/

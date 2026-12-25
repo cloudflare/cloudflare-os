@@ -8,7 +8,9 @@ import {
   DRIVE_WRITES_GRANT, GOOGLE_DRIVE_RESOURCE, type DriveAccessLevel,
 } from "../../src/resources";
 import { DRIVE_DOCS_KINDS, DRIVE_SHEETS_KINDS, DRIVE_SLIDES_KINDS } from "../drive-edit-kinds";
-import { DOC_MIME, FOLDER_MIME, SHEET_MIME, SHORTCUT_MIME, SLIDES_MIME } from "../drive-files";
+import {
+  batchAnswer, DOC_MIME, FOLDER_MIME, SHEET_MIME, SHORTCUT_MIME, SLIDES_MIME,
+} from "../drive-files";
 import { presentation, shape, slide, text } from "../slides-fixture";
 import { SlidesProvider } from "../slides-provider";
 
@@ -511,27 +513,19 @@ class DriveProvider {
   }
 
   async #batch(body: string): Promise<Response> {
-    let boundary = "changes_batch";
     let asked = [...body.matchAll(/GET \/drive\/v3\/files\/([^?]+)\?(\S*)/g)]
       .map(match => ({
         id: decodeURIComponent(match[1]), fields: new URLSearchParams(match[2]).get("fields"),
       }));
     await this.#stalled("batch", asked.map(({ id }) => id));
-    let parts = asked.map(({ id, fields }, index) => {
+    return batchAnswer(asked.map(({ id, fields }) => {
       let held = this.files.get(id);
+      if (!held) return undefined;
+      let json = this.#fileJson(id, held, fields);
       // As Drive does, a name only for a part whose mask asks for one.
-      let json = held && this.#fileJson(id, held, fields);
-      let { name: _name, ...unnamed } = json ?? { name: "" };
-      let shown = json && (fields?.split(",").includes("name") ? json : unnamed);
-      return [
-        `--${boundary}`, "Content-Type: application/http", `Content-ID: <response-item-${index}>`,
-        "", held ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found", "Content-Type: application/json",
-        "", shown ? JSON.stringify(shown) : "{}",
-      ].join("\r\n");
-    });
-    return new Response(`${parts.join("\r\n")}\r\n--${boundary}--\r\n`, {
-      headers: { "Content-Type": `multipart/mixed; boundary=${boundary}` },
-    });
+      let { name: _name, ...unnamed } = json;
+      return fields?.split(",").includes("name") ? json : unnamed;
+    }));
   }
 
   async #handle(request: Request): Promise<Response> {

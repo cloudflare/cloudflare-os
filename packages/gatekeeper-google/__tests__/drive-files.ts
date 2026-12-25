@@ -22,6 +22,27 @@ export type FakeDriveFile = {
   canComment?: boolean;
 };
 
+/** The files a `files.get` batch asks for, in order. */
+export function batchIds(body: string): string[] {
+  return [...body.matchAll(/GET \/drive\/v3\/files\/([^?]+)\?/g)]
+    .map(match => decodeURIComponent(match[1]));
+}
+
+/**
+ * Drive's answer to a `files.get` batch: each part is its file's JSON, or a 404 where it has none.
+ * The replay cost test counts these bytes, the boundary's among them.
+ */
+export function batchAnswer(files: readonly (object | undefined)[]): Response {
+  let parts = files.map((file, index) => [
+    "--drive_files_batch", "Content-Type: application/http", `Content-ID: <response-item-${index}>`, "",
+    file ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found", "Content-Type: application/json", "",
+    JSON.stringify(file ?? {}),
+  ].join("\r\n"));
+  return new Response(`${parts.join("\r\n")}\r\n--drive_files_batch--\r\n`, {
+    headers: { "Content-Type": "multipart/mixed; boundary=drive_files_batch" },
+  });
+}
+
 /** A request held until the test releases it. */
 export type Hold = { reached: Promise<void>; release(): void };
 
@@ -56,9 +77,7 @@ export class DriveFiles implements ProviderFake {
       return Response.json({ user: { permissionId: "perm-A", emailAddress: "me@example.com" } });
     }
     if (url.pathname === "/batch/drive/v3") {
-      let body = new TextDecoder().decode(await request.arrayBuffer());
-      let ids = [...body.matchAll(/GET \/drive\/v3\/files\/([^?]+)\?/g)]
-        .map(match => decodeURIComponent(match[1]));
+      let ids = batchIds(new TextDecoder().decode(await request.arrayBuffer()));
       this.requests.push(`BATCH ${ids.join(",")}`);
       let held = this.#held;
       if (held) {
@@ -66,7 +85,10 @@ export class DriveFiles implements ProviderFake {
         held.reach();
         await held.released;
       }
-      return this.#batch(ids);
+      return batchAnswer(ids.map(id => {
+        let file = this.files.get(id);
+        return file && this.#json(id, file);
+      }));
     }
     // A folder binding's lookup of a shortcut to a file that is not its child: the folder's
     // untrashed shortcuts.
@@ -102,20 +124,5 @@ export class DriveFiles implements ProviderFake {
         canAddChildren: folder, canMoveItemWithinDrive: true, canCopy: !folder,
       },
     };
-  }
-
-  #batch(ids: string[]): Response {
-    let boundary = "drive_files_batch";
-    let parts = ids.map((id, index) => {
-      let file = this.files.get(id);
-      return [
-        `--${boundary}`, "Content-Type: application/http", `Content-ID: <response-item-${index}>`,
-        "", file ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found", "Content-Type: application/json",
-        "", file ? JSON.stringify(this.#json(id, file)) : "{}",
-      ].join("\r\n");
-    });
-    return new Response(`${parts.join("\r\n")}\r\n--${boundary}--\r\n`, {
-      headers: { "Content-Type": `multipart/mixed; boundary=${boundary}` },
-    });
   }
 }

@@ -14,7 +14,7 @@ import {
 import type {GoogleSheetsGatekeeperImplProps} from "../../src/sheets";
 import type {GoogleSlidesGatekeeperImplProps} from "../../src/slides";
 import {docsGetResponse} from "../docs-fields";
-import {DOC_MIME, FOLDER_MIME, SHEET_MIME, SLIDES_MIME} from "../drive-files";
+import {batchAnswer, batchIds, DOC_MIME, FOLDER_MIME, SHEET_MIME, SLIDES_MIME} from "../drive-files";
 import {presentation, shape, slide, text} from "../slides-fixture";
 import {connectAccount, json, testEnv} from "./connected-account";
 import type {TestFacet, TestHooks, UserAccount} from "./worker";
@@ -109,27 +109,6 @@ const OWNER_PERMISSION = {
   permissionDetails: [{permissionType: "file", role: "owner", inherited: false}],
 };
 
-/** One multipart `files.get` batch answer: each requested file, or a 404 for one not visible. */
-function batchResponse(ids: string[], visible: (id: string) => FileNode | undefined): Response {
-  const boundary = "workspace_batch";
-  const parts = ids.map((id, index) => {
-    const node = visible(id);
-    return [
-      `--${boundary}`,
-      "Content-Type: application/http",
-      `Content-ID: <response-item-${index}>`,
-      "",
-      node ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found",
-      "Content-Type: application/json",
-      "",
-      node ? JSON.stringify(node) : JSON.stringify({error: {code: 404, message: "File not found"}}),
-    ].join("\r\n");
-  });
-  return new Response(`${parts.join("\r\n")}\r\n--${boundary}--\r\n`, {
-    headers: {"Content-Type": `multipart/mixed; boundary=${boundary}`},
-  });
-}
-
 /** Every file Drive holds; the owner can open each. */
 const FILES: Record<string, FileNode> = {
   [DOC]: {id: DOC, name: "Plan", mimeType: DOC_MIME, trashed: false},
@@ -182,11 +161,10 @@ function workspaceBackend(): WorkspaceBackend {
     const observer = token !== OWNER_TOKEN;
     if (url.hostname === "oauth2.googleapis.com" && url.pathname === "/revoke") return json({});
     if (url.pathname === "/batch/drive/v3") {
-      const ids = [...String(init.body).matchAll(/GET \/drive\/v3\/files\/([^?]+)\?/g)]
-        .map(match => decodeURIComponent(match[1]));
+      const ids = batchIds(String(init.body));
       if (observer) state.lookups.push(...ids.map(id => `${token} drive ${id}`));
       if (state.failing.has(token)) return json({error: {code: 500, message: "Backend error"}}, 500);
-      return batchResponse(ids, id => visible(token, id));
+      return batchAnswer(ids.map(id => visible(token, id)));
     }
     if (/^\/drive\/v3\/files\/[^/]+\/comments$/.test(url.pathname)) return json({comments: []});
     if (/^\/drive\/v3\/files\/[^/]+\/permissions$/.test(url.pathname)) {
