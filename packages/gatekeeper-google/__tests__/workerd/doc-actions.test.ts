@@ -3285,20 +3285,19 @@ describe("a Drive source of a Doc a read approved", () => {
 });
 
 describe("a Doc read a write lands during", () => {
-  // The source checks the writes landed while it fetches, but the session's replay runs after the
-  // source has answered: a write landing in between leaves the queue without its edit, and the
-  // edits built on it would not replay over the older snapshot.
-  it("takes the snapshot again when a write lands after the source answered", inStore(async () => {
-    let replace: Replace = {
-      ...BASE, type: "replaceText", oldMarkdown: "More", newMarkdown: "Final", display: { tab: "x" },
-    };
-    let pending = [{ id: 1, action: APPEND as GoogleDocAction }, { id: 2, action: replace }];
-    let cache = { writes: 0 };
+  /**
+   * A session over `pending`, whose source answers "Draft" first, runs `landing` once it has, and
+   * answers "Draft" and `added` from then on.
+   */
+  function session(
+    pending: { id: number; action: GoogleDocAction }[], added: string, landing: () => void,
+    cache = { writes: 0 },
+  ) {
     let invalidated: number[] = [];
     let before = document("Draft");
     let after = {
       ...before, revisionId: "r2",
-      tabs: [{ ...buildTab([{ runs: ["Draft\n"] }, { runs: ["More\n"] }]), title: "Main" }],
+      tabs: [{ ...buildTab([{ runs: ["Draft\n"] }, { runs: [`${added}\n`] }]), title: "Main" }],
     };
     let snapshots = 0;
     let docs = new GoogleDocSessionImpl({
@@ -3325,8 +3324,7 @@ describe("a Doc read a write lands during", () => {
         snapshot: async () => {
           snapshots++;
           if (snapshots > 1) return snapshotOf(structuredClone(after));
-          // The append lands, and leaves the queue, once the source has answered.
-          queueMicrotask(() => { cache.writes++; pending.splice(0, 1); });
+          queueMicrotask(landing);
           return snapshotOf(structuredClone(before));
         },
         read: (snapshot, use) => use(snapshot),
@@ -3336,64 +3334,39 @@ describe("a Doc read a write lands during", () => {
         metadataObservation: { title: "t", description: "d" },
       },
     });
+    return { docs, invalidated, snapshots: () => snapshots };
+  }
+
+  // The source checks the writes landed while it fetches, but the session's replay runs after the
+  // source has answered: a write landing in between leaves the queue without its edit, and the
+  // edits built on it would not replay over the older snapshot.
+  it("takes the snapshot again when a write lands after the source answered", inStore(async () => {
+    let replace: Replace = {
+      ...BASE, type: "replaceText", oldMarkdown: "More", newMarkdown: "Final", display: { tab: "x" },
+    };
+    let pending = [{ id: 1, action: APPEND as GoogleDocAction }, { id: 2, action: replace }];
+    let cache = { writes: 0 };
+    // The append lands, and leaves the queue, once the source has answered.
+    let { docs, invalidated, snapshots } =
+      session(pending, "More", () => { cache.writes++; pending.splice(0, 1); }, cache);
 
     expect(await docs.getContent()).toContain("Final");
-    expect(snapshots).toBe(2);
+    expect(snapshots()).toBe(2);
     expect(invalidated).toEqual([]);
   }));
 
   // Another session's edit can enter the queue there too, checked against a newer revision.
   it("takes the snapshot again when another session queues an edit after the source answered", inStore(async () => {
     let pending: { id: number; action: GoogleDocAction }[] = [];
-    let invalidated: number[] = [];
-    let before = document("Draft");
-    let after = {
-      ...before, revisionId: "r2",
-      tabs: [{ ...buildTab([{ runs: ["Draft\n"] }, { runs: ["External\n"] }]), title: "Main" }],
-    };
-    let snapshots = 0;
-    let docs = new GoogleDocSessionImpl({
-      docsApi: {} as GoogleDocsApi,
-      driveApi: {} as DriveApi,
-      documentId: "doc-1",
-      approvalQueue: {} as RpcStub<ApprovalQueue>,
-      read: async (fetch, observe) => {
-        let value = await fetch();
-        observe(value);
-        return value;
-      },
-      changes: {
-        pending: () => pending,
-        invalidate: ({ id }) => { invalidated.push(id); },
-        cache: { writes: 0 },
-        queue: () => Promise.reject(new Error("nothing is queued here")),
-        afterTurns: async () => {},
-        adoptedTabId: tabId => tabId,
-        authorizesPreparation: false,
-        simulates: true,
-      },
-      source: {
-        snapshot: async () => {
-          snapshots++;
-          if (snapshots > 1) return snapshotOf(structuredClone(after));
-          queueMicrotask(() => {
-            pending.push({ id: 3, action: {
-              ...BASE, type: "replaceText", oldMarkdown: "External", newMarkdown: "Final",
-              display: { tab: "x" },
-            } });
-          });
-          return snapshotOf(structuredClone(before));
-        },
-        read: (snapshot, use) => use(snapshot),
-        approved: () => {},
-        recheck: () => {},
-        metadata: async () => ({ title: "Plan", modifiedAt: 0 }),
-        metadataObservation: { title: "t", description: "d" },
-      },
+    let { docs, invalidated, snapshots } = session(pending, "External", () => {
+      pending.push({ id: 3, action: {
+        ...BASE, type: "replaceText", oldMarkdown: "External", newMarkdown: "Final",
+        display: { tab: "x" },
+      } });
     });
 
     expect(await docs.getContent()).toContain("Final");
-    expect(snapshots).toBe(2);
+    expect(snapshots()).toBe(2);
     expect(invalidated).toEqual([]);
   }));
 });
