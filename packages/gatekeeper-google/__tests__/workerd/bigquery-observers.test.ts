@@ -140,6 +140,10 @@ function bigQueryHarness(
       hook.applyStorage(await facet, [{
         kind: "put", key: `observedDataset:${encoded}`, value: "observed",
       }]),
+    /** How often every stub of the queue, the gatekeeper's copy included, has been let go. */
+    letGo: async () => {
+      return (await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId))).disposals;
+    },
     observations: async (): Promise<Observation[]> => {
       const {observations} = await runInDurableObject(hook, (instance: TestHooks) => instance.readQueue(queueId));
       return observations as Observation[];
@@ -157,6 +161,16 @@ function bigQueryHarness(
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+it("lets go of the approval queue with the BigQuery session", async () => {
+  const bigQuery = bigQueryHarness(bigQueryBackend(), {scopedProjectId: "proj"});
+  {
+    using session = await bigQuery.session();
+    await session.getProject();
+    expect(await bigQuery.letGo()).toBe(0);
+  }
+  await vi.waitFor(async () => expect(await bigQuery.letGo()).toBe(1));
 });
 
 describe("BigQuery observations", () => {

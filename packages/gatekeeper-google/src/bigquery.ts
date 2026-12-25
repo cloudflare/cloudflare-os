@@ -186,6 +186,10 @@ class BigQuerySessionImpl extends RpcTarget implements BigQuerySession {
     this.#scope = scope;
   }
 
+  [Symbol.dispose](): void {
+    this.#approvalQueue[Symbol.dispose]();
+  }
+
   // Authorize an observation, reporting as subresources the datasets whose data it reveals, which
   // the Workshop checks collaborators against. Use for every read; pass an empty `datasets` for
   // reads that reveal none (e.g. echoing the scoped project id).
