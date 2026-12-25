@@ -64,7 +64,7 @@ import type {
 import COMMENT_TYPES_CODE from "./comment-types.txt";
 import { PREVIEW_FILES } from "./previews/files";
 import { obsContext } from "./observability.js";
-import { AccessTokenRequest, accountTokens } from "./auth-retry";
+import { accountTokens } from "./auth-retry";
 import { cappedStream, chunkedStream } from "./byte-stream";
 import { downloadFont, isFontRequest } from "./slides-media";
 import { ReadGate } from "./read-gate";
@@ -185,9 +185,7 @@ export class GoogleDocGatekeeperImpl
   });
   /** What the document's pending edits still reach in the store, read from the pending list. */
   #pendingKeys(): DocPending {
-    return pendingDocKeys(
-      this.#store, DOC_COPY_KEY,
-      new PendingActionStore<GoogleDocAction>(this.ctx.storage.kv).list());
+    return pendingDocKeys(this.#store, DOC_COPY_KEY, this.#pendingActions.list());
   }
   /**
    * The revision of the stored copy an approved edit's batch was last built from. A copy at that
@@ -224,7 +222,15 @@ export class GoogleDocGatekeeperImpl
   // since the winner's cleanup deletes it before the loser looks. Two approvals of a creation would
   // likewise create two documents.
   #actions = new SerialTaskQueue();
-  #tokens = accountTokens(this.ctx.exports, () => this.#bound.userObjectId);
+  #getToken = accountTokens(this.ctx.exports, () => this.#bound.userObjectId);
+  #api = new GoogleDocsApi(this.#getToken);
+  #drive = new DriveApi(this.#getToken);
+  #pendingActions = new PendingActionStore<GoogleDocAction>(this.ctx.storage.kv);
+  /** The document's pending actions, as a replay lists and invalidates them. */
+  #replayQueue: GoogleDocReplayQueue = {
+    pending: () => this.#pendingActions.list(),
+    invalidate: storeInvalidator(this.#pendingActions),
+  };
   // Comment writes keep the comment engine's own records. Their journal takes its IDs from the
   // edit store's counter, which holds the next unused ID and starts at 1 as a journal's does, so an
   // approval ID names one action of this binding, edit or comment: applyAction() and rejectAction()
@@ -235,10 +241,8 @@ export class GoogleDocGatekeeperImpl
   #commentAttempts = writeAttempts(this.ctx.storage.kv);
   #comments = DOC_COMMENT_ACTIONS.bind(this.#commentJournal, {
     // Read at apply: a Doc not created yet takes no comment writes, so none applies before it is.
-    threads: docsThreads(() => this.#bound.documentId,
-      new GoogleDocsApi(opts => this.#getAccessToken(opts)),
-      new DriveApi(opts => this.#getAccessToken(opts))),
-    docs: new GoogleDocsApi(opts => this.#getAccessToken(opts)),
+    threads: docsThreads(() => this.#bound.documentId, this.#api, this.#drive),
+    docs: this.#api,
     // Not gated on Drive's read and write choice, as the Doc's edits are not.
     writeRefusal: async () => undefined,
     attempts: this.#commentAttempts,
@@ -264,7 +268,7 @@ export class GoogleDocGatekeeperImpl
     let props = this.ctx.props;
     return isSimulated(props)
       ? new BlankGoogleDoc(props.creation.title)
-      : new GoogleDocsApi(opts => this.#getAccessToken(opts));
+      : this.#api;
   }
 
   /** The document's ID: `UNCREATED_FILE_ID` for one not created yet, which `#bound` refuses. */
@@ -273,21 +277,9 @@ export class GoogleDocGatekeeperImpl
     return isSimulated(props) ? UNCREATED_FILE_ID : props.documentId;
   }
 
-  /** The document's pending actions, as a replay lists and invalidates them. */
-  #replayQueue(pendingActions: PendingActionStore<GoogleDocAction>): GoogleDocReplayQueue {
-    return {
-      pending: () => pendingActions.list(),
-      invalidate: storeInvalidator(pendingActions),
-    };
-  }
-
   /** The account and document this binding reaches, which a document not yet created has not. */
   get #bound(): { userObjectId: string; documentId: string } {
     return boundProps(this.ctx.props, "doc");
-  }
-
-  async #getAccessToken(opts?: AccessTokenRequest): Promise<string> {
-    return this.#tokens(opts);
   }
 
   #readDocWriteReceipt(): GoogleDocWriteReceipt | undefined {
@@ -317,7 +309,6 @@ export class GoogleDocGatekeeperImpl
   #handoffDocWriteReceipt(
     actionId: number,
     markerId: string,
-    pendingActions: PendingActionStore<GoogleDocAction>,
     addedTab?: { provisionalTabId: string; tabId: string },
   ): void {
     this.ctx.storage.transactionSync(() => {
@@ -328,7 +319,7 @@ export class GoogleDocGatekeeperImpl
       if (addedTab) adoptGoogleDocTab(this.ctx.storage.kv, addedTab.provisionalTabId, addedTab.tabId);
       this.ctx.storage.kv.put(DOC_WRITE_RECEIPT_KEY, { actionId, markerId });
       this.#copy.noteWrite();
-      pendingActions.remove(actionId);
+      this.#pendingActions.remove(actionId);
       this.#copy.sweep();
       this.#simulationCache.writes++;
     });
@@ -347,17 +338,16 @@ export class GoogleDocGatekeeperImpl
         hasGadgetUi: true,
       };
     }
-    let api = new GoogleDocsApi(opts => this.#getAccessToken(opts));
-    let doc = await api.getDocumentMetadata(props.documentId);
+    let { title } = await this.#api.getDocumentMetadata(props.documentId);
     // Docs reads an Office file as though it were native but refuses every edit to it, so only
     // Drive can say. When Drive cannot answer, the document is described as it reads.
-    let mimeType = await new DriveApi(opts => this.#getAccessToken(opts))
-      .getFile(props.documentId).then(file => file.mimeType, () => undefined);
+    let mimeType = await this.#drive.getFile(props.documentId)
+      .then(file => file.mimeType, () => undefined);
     if (officeLabel("doc", mimeType) !== undefined) throw officeFileError("doc");
     return {
       url: nativeFileUrl("doc", props.documentId),
-      title: doc.title,
-      snippet: `Google Doc: ${doc.title}`,
+      title,
+      snippet: `Google Doc: ${title}`,
       suggestedBindingName: "GOOGLE_DOC",
       tsType: "GoogleDocSession",
       hasGadgetUi: true,
@@ -381,7 +371,6 @@ export class GoogleDocGatekeeperImpl
 
   async startSession(approvalQueue: RpcStub<ApprovalQueue>)
       : Promise<GoogleDocSession> {
-    let pendingActions = new PendingActionStore<GoogleDocAction>(this.ctx.storage.kv);
     // Only an undecided or claimed comment write can be applied again, so no other marker is read.
     this.#commentAttempts.sweep(new Set(this.#commentJournal.listPending().map(({ id }) => id)));
     let comments: DocCommentQueue = {
@@ -390,7 +379,6 @@ export class GoogleDocGatekeeperImpl
     };
     // A blank document always has a revision, so the session never reaches Drive for one.
     let docsApi = this.#reader();
-    let driveApi = new DriveApi(opts => this.#getAccessToken(opts));
     let documentId = this.#documentId();
     let queue = approvalQueue.dup();
     let cache = this.#simulationCache;
@@ -399,19 +387,18 @@ export class GoogleDocGatekeeperImpl
     let subresources = documentId === UNCREATED_FILE_ID
       ? [] : [fileSubresourceId({ kind: "document", fileId: documentId })];
     return new GoogleDocSessionImpl({
-      docsApi, driveApi, documentId, approvalQueue: queue,
+      docsApi, driveApi: this.#drive, documentId, approvalQueue: queue,
       read: async (fetch, observe) => {
         let value = await fetch();
         await queue.authorizeObservation({ ...observe(value), subresources });
         return value;
       },
       changes: {
-        pending: () => pendingActions.list(),
-        invalidate: storeInvalidator(pendingActions),
+        ...this.#replayQueue,
         cache,
         queue: prepare => this.#writes.run(async () => {
           let { action, result } = await prepare();
-          await submitGoogleDocEdit(queue, pendingActions, action);
+          await submitGoogleDocEdit(queue, this.#pendingActions, action);
           return result;
         }),
         afterTurns: () => this.#writes.run(() => {}),
@@ -419,7 +406,7 @@ export class GoogleDocGatekeeperImpl
         authorizesPreparation: false,
         simulates: true,
       },
-      source: storedDocSource(docsApi, driveApi, documentId, this.ctx.storage, this.#copy),
+      source: storedDocSource(docsApi, this.#drive, documentId, this.ctx.storage, this.#copy),
       comments,
     });
   }
@@ -495,8 +482,7 @@ export class GoogleDocGatekeeperImpl
 
   async #applyAction(actionId: number): Promise<void> {
     let { documentId } = this.#bound;
-    let pendingActions = new PendingActionStore<GoogleDocAction>(this.ctx.storage.kv);
-    let pending = pendingActions.list();
+    let pending = this.#pendingActions.list();
     let pendingIndex = pending.findIndex(({id}) => id === actionId);
     if (pendingIndex === -1) {
       throw new Error(`Unknown pending Google Doc action: ${actionId}`);
@@ -516,12 +502,10 @@ export class GoogleDocGatekeeperImpl
         `${firstPending?.id} before edit ${actionId}.`);
     }
 
-    let queue = this.#replayQueue(pendingActions);
     if (!action.writeId) {
       action.writeId = crypto.randomUUID();
-      pendingActions.put(actionId, action);
+      this.#pendingActions.put(actionId, action);
     }
-    let api = new GoogleDocsApi(opts => this.#getAccessToken(opts));
     let landed: { writeMarker?: GoogleDocWriteMarker } | undefined;
     // The definition builds the write from the stored copy, pinned to the copy's revision, where
     // the copy can say (it keeps each tab's write markers and what the requests are built from),
@@ -530,20 +514,19 @@ export class GoogleDocGatekeeperImpl
     // Google refuses that batch, it fetches the document and builds against it as it is then,
     // stored as it is read, in a trial that keeps nothing.
     await docDefinition(action).apply(action, {
-      api,
+      api: this.#api,
       documentId,
-      mimeType: async () =>
-        (await new DriveApi(opts => this.#getAccessToken(opts)).getFile(documentId)).mimeType,
+      mimeType: async () => (await this.#drive.getFile(documentId)).mimeType,
       receipt: () => this.#readDocWriteReceipt(),
       clearReceipt: markerId => this.#clearDocWriteReceipt(markerId),
-      saved: (id, saved) => pendingActions.put(id, saved),
+      saved: (id, saved) => this.#pendingActions.put(id, saved),
       landed: (id, writeMarker, addedTab) => {
         landed = { writeMarker };
         if (writeMarker) {
-          this.#handoffDocWriteReceipt(id, writeMarker.id, pendingActions, addedTab);
+          this.#handoffDocWriteReceipt(id, writeMarker.id, addedTab);
         } else {
           this.ctx.storage.transactionSync(() => {
-            pendingActions.remove(id);
+            this.#pendingActions.remove(id);
             this.#copy.sweep();
           });
         }
@@ -552,11 +535,11 @@ export class GoogleDocGatekeeperImpl
       // copy's revision, also when a mark throws part way.
       unapplyable: async (id, unapplied, reason) => {
         try {
-          invalidateGoogleDocAction(pendingActions, { id, action: unapplied }, reason);
+          invalidateGoogleDocAction(this.#pendingActions, { id, action: unapplied }, reason);
           // This edit was the first one pending, so no replay would ever see it fail: the table
           // changes recorded behind it are dropped here, among the edits stored by this point.
           invalidateTableChangesBehind(
-            queue,
+            this.#replayQueue,
             unapplied.type !== "addTab" && closesTableGate(unapplied) ? unapplied.tabId : undefined,
             id, `Pending Google Doc edit could not be applied after edit ${id} failed`);
         } finally {
@@ -581,7 +564,7 @@ export class GoogleDocGatekeeperImpl
     let { writeMarker } = landed!;
     if (writeMarker) {
       try {
-        await api.deleteNamedRange(documentId, writeMarker.id, writeMarker.tabId);
+        await this.#api.deleteNamedRange(documentId, writeMarker.id, writeMarker.tabId);
         this.#clearDocWriteReceipt(writeMarker.id);
       } catch (error) {
         logger.warn("failed to clean up Google Doc write marker", {
@@ -598,7 +581,7 @@ export class GoogleDocGatekeeperImpl
     // that nobody reads after asks Google nothing more. The edits behind this one are listed
     // where they are used: a write can be stored while this approval awaits Google, and the
     // handoff of an added tab pointed those queued for it at Google's ID.
-    if (!pendingActions.list()
+    if (!this.#pendingActions.list()
         .some(record => record.id > actionId && !record.action.invalidatedReason)) {
       return;
     }
@@ -606,7 +589,7 @@ export class GoogleDocGatekeeperImpl
       // Nothing is awaited between the two: a held copy is a view of what is stored.
       let { copy } = await this.#copy.current();
       replayGoogleDocActions(
-          queue, copy,
+          this.#replayQueue, copy,
           `Pending Google Doc edits could not be replayed after edit ${actionId} was applied`);
     } catch (error) {
       logger.warn("failed to refresh Google Doc simulation after applying action", {
@@ -632,10 +615,8 @@ export class GoogleDocGatekeeperImpl
    * so a failure has to leave the record where the overseer still has it.
    */
   async #rejectAction(actionId: number): Promise<void | {restart?: boolean}> {
-    let pendingActions = new PendingActionStore<GoogleDocAction>(this.ctx.storage.kv);
-    let queue = this.#replayQueue(pendingActions);
     return this.ctx.storage.transactionSync(() => {
-      let pending = pendingActions.list();
+      let pending = this.#pendingActions.list();
       let index = pending.findIndex(({id}) => id === actionId);
       // No record: most often an apply ran here and removed it, but its reply was lost before the
       // overseer recorded it, so the write may already be in Google. Nothing here can be withdrawn,
@@ -663,9 +644,9 @@ export class GoogleDocGatekeeperImpl
         try {
           this.#store.transaction(() => {
             // What the held read brought is settled first, with the rejected change still queued.
-            replayGoogleDocActions(queue, copy, REPLAY_CONTEXT);
-            pendingActions.remove(actionId);
-            replayGoogleDocActions(queue, copy, context);
+            replayGoogleDocActions(this.#replayQueue, copy, REPLAY_CONTEXT);
+            this.#pendingActions.remove(actionId);
+            replayGoogleDocActions(this.#replayQueue, copy, context);
           });
           replayed = true;
         } catch (error) {
@@ -675,10 +656,10 @@ export class GoogleDocGatekeeperImpl
         }
       }
       if (!replayed) {
-        pendingActions.remove(actionId);
+        this.#pendingActions.remove(actionId);
         if (waiting) {
           invalidateTableChangesBehind(
-            queue, closesTableGate(rejected) ? rejectedTabId : undefined, actionId, context);
+            this.#replayQueue, closesTableGate(rejected) ? rejectedTabId : undefined, actionId, context);
         }
       }
       // A copy held is kept for the next rejection to replay over, and is due a revision check
@@ -760,7 +741,7 @@ export class GoogleDocGatekeeperImpl
 
   async describeAccess(subresources: string[]): Promise<AccessDescription> {
     if (isSimulated(this.ctx.props)) return {};
-    return describeDriveAccess(opts => this.#getAccessToken(opts),
+    return describeDriveAccess(this.#getToken,
         { kind: "document", fileId: this.#bound.documentId }, subresources);
   }
 }
