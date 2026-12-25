@@ -1470,6 +1470,52 @@ async function submitTaskCreate(
   return new GoogleTaskImpl(ctx, listId, provisionalTaskId);
 }
 
+/** Authorizes and reads one task list, with pending actions folded in. */
+async function readTaskList(
+  ctx: TasksSessionContext, listId: string, title: string, description: string,
+): Promise<GoogleTaskListInfo> {
+  const { api, credentialsId, assertCurrent } = await ctx.openReadApi();
+  const fallbackNow = new Date();
+  await ctx.authorizeRead(title, description);
+  await assertCurrent();
+
+  if (!ctx.provisionalIds.isResolved(listId)) {
+    const pending = ctx.listPending(credentialsId);
+    const folded = foldTaskList(
+      listId, undefined, pending, ctx.provisionalIds, undefined, fallbackNow,
+    );
+    if (!folded) {
+      throw new Error("This Google task list has been deleted.");
+    }
+    return folded;
+  }
+
+  let live;
+  let defaultListId: string | undefined;
+  if (listId === "@default") {
+    live = await api.getDefaultTaskList();
+    await assertCurrent();
+    ctx.cacheDefaultListId(credentialsId, live.info.id);
+    defaultListId = live.info.id;
+  } else {
+    const concreteId = await ctx.resolveConcreteListId(api, listId, credentialsId);
+    live = await api.getTaskList(concreteId);
+    await assertCurrent();
+    if (pendingReferencesDefaultList(ctx.listPending(credentialsId))) {
+      defaultListId = await ctx.resolveConcreteListId(api, "@default", credentialsId);
+      await assertCurrent();
+    }
+  }
+  const pending = ctx.listPending(credentialsId);
+  const folded = foldTaskList(
+    live.info.id, live.info, pending, ctx.provisionalIds, defaultListId, fallbackNow,
+  );
+  if (!folded) {
+    throw new Error("This Google task list has been deleted.");
+  }
+  return folded;
+}
+
 @validateRpc()
 class GoogleTaskListImpl extends ApprovalQueueRpcTarget implements GoogleTaskList {
   #ctx: TasksSessionContext;
@@ -1482,48 +1528,8 @@ class GoogleTaskListImpl extends ApprovalQueueRpcTarget implements GoogleTaskLis
   }
 
   async getMetadata(): Promise<GoogleTaskListInfo> {
-    const { api, credentialsId, assertCurrent } = await this.#ctx.openReadApi();
-    const fallbackNow = new Date();
-    await this.#ctx.authorizeRead(
-      "Read Google task list metadata",
-      "Read metadata for a Google task list.");
-    await assertCurrent();
-
-    if (!this.#ctx.provisionalIds.isResolved(this.#listId)) {
-      const pending = this.#ctx.listPending(credentialsId);
-      const folded = foldTaskList(
-        this.#listId, undefined, pending, this.#ctx.provisionalIds, undefined, fallbackNow,
-      );
-      if (!folded) {
-        throw new Error("This Google task list has been deleted.");
-      }
-      return folded;
-    }
-
-    let live;
-    let defaultListId: string | undefined;
-    if (this.#listId === "@default") {
-      live = await api.getDefaultTaskList();
-      await assertCurrent();
-      this.#ctx.cacheDefaultListId(credentialsId, live.info.id);
-      defaultListId = live.info.id;
-    } else {
-      const concreteId = await this.#ctx.resolveConcreteListId(api, this.#listId, credentialsId);
-      live = await api.getTaskList(concreteId);
-      await assertCurrent();
-      if (pendingReferencesDefaultList(this.#ctx.listPending(credentialsId))) {
-        defaultListId = await this.#ctx.resolveConcreteListId(api, "@default", credentialsId);
-        await assertCurrent();
-      }
-    }
-    const pending = this.#ctx.listPending(credentialsId);
-    const folded = foldTaskList(
-      live.info.id, live.info, pending, this.#ctx.provisionalIds, defaultListId, fallbackNow,
-    );
-    if (!folded) {
-      throw new Error("This Google task list has been deleted.");
-    }
-    return folded;
+    return await readTaskList(this.#ctx, this.#listId,
+      "Read Google task list metadata", "Read metadata for a Google task list.");
   }
 
   async rename(title: string): Promise<void> {
@@ -1917,31 +1923,7 @@ class GoogleTasksSessionImpl extends ApprovalQueueRpcTarget implements GoogleTas
 
   async getList(listId: string): Promise<GoogleTaskList> {
     const validId = validateTaskListId(listId);
-    const { api, credentialsId, assertCurrent } = await this.#ctx.openReadApi();
-    const fallbackNow = new Date();
-    await this.#ctx.authorizeRead(
-      "Open Google task list",
-      "Open a Google task list.");
-    await assertCurrent();
-
-    if (!this.#ctx.provisionalIds.isResolved(validId)) {
-      const pending = this.#ctx.listPending(credentialsId);
-      if (!foldTaskList(validId, undefined, pending, this.#ctx.provisionalIds, undefined, fallbackNow)) {
-        throw new Error("This Google task list has been deleted.");
-      }
-      return new GoogleTaskListImpl(this.#ctx, validId);
-    }
-    const concreteListId = await this.#ctx.resolveConcreteListId(api, validId, credentialsId);
-    const live = await api.getTaskList(concreteListId);
-    await assertCurrent();
-    const defaultListId = pendingReferencesDefaultList(this.#ctx.listPending(credentialsId))
-      ? await this.#ctx.resolveConcreteListId(api, "@default", credentialsId)
-      : undefined;
-    if (defaultListId !== undefined) await assertCurrent();
-    const pending = this.#ctx.listPending(credentialsId);
-    if (!foldTaskList(concreteListId, live.info, pending, this.#ctx.provisionalIds, defaultListId, fallbackNow)) {
-      throw new Error("This Google task list has been deleted.");
-    }
+    await readTaskList(this.#ctx, validId, "Open Google task list", "Open a Google task list.");
     return new GoogleTaskListImpl(this.#ctx, validId);
   }
 

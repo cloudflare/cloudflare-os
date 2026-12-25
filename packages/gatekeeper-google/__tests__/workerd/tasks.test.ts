@@ -2646,6 +2646,36 @@ describe("GoogleTasksGatekeeperImpl", () => {
     expect(listRows.map(l => l.title)).toContain("Ephemeral List");
   });
 
+  it("opens the default list by its concrete ID, and refuses `@default` before any request", async () => {
+    const ownerId = await seedAccount("owner-openlist", "tok-openlist");
+    const server = createFakeTasksServer({
+      profilesByToken: { "tok-openlist": { sub: "sub-openlist", email: "owner@example.com" } },
+      defaultListId: "list-def",
+      lists: [{ id: "list-def", title: "My Tasks", updated: "2026-12-01T00:00:00.000Z", etag: "\"l-def\"", tasks: [] }],
+    });
+    const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-openlist"));
+    const facet = tasksFacet("tasks-openlist", { userObjectId: ownerId, accountSubject: "sub-openlist" });
+    await using session = await hooks.openTasksAccountSession(facet, "q-openlist") as GoogleTasksSession & Disposable;
+    const listReads = async (open: () => Promise<unknown>) => {
+      const before = server.requests.length;
+      await open();
+      return server.requests.slice(before).map(r => r.path).filter(path => path.includes("/users/@me/lists/"));
+    };
+    const refused = () => expect(Promise.resolve(session.getList("@default"))).rejects.toThrow(/not "@default"/);
+    const opened = async () =>
+      (await session.getList("list-def") as GoogleTaskList & Disposable)[Symbol.dispose]();
+
+    expect(await listReads(refused)).toEqual([]);
+    expect(await listReads(opened)).toEqual(["/tasks/v1/users/@me/lists/list-def"]);
+
+    // A queued rename that names the list as `@default`: its concrete ID is needed to fold it in.
+    await using defaultList = await session.getDefaultList() as GoogleTaskList & Disposable;
+    await defaultList.rename("Renamed");
+    expect(await listReads(refused)).toEqual([]);
+    expect(await listReads(opened)).toEqual(
+      ["/tasks/v1/users/@me/lists/list-def", "/tasks/v1/users/@me/lists/@default"]);
+  });
+
   it("refuses edits through a handle the task is queued to leave", async () => {
     const ownerId = await seedAccount("owner-c3r3", "tok-c3r3");
     const hooks = testEnv.TestHooks.get(testEnv.TestHooks.idFromName("hooks-c3r3"));
