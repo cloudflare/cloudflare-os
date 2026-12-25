@@ -1026,7 +1026,7 @@ export class TestHooks extends DurableObject<Env> {
     method: string, args: unknown[], path: string[] = [], entered?: () => void,
     probe?: [string, ...unknown[]],
   ): Promise<NativeCall> {
-    return this.#onDriveNative(facetName, binding, opener, fileId, path, async (native, queue) => {
+    return this.#onDriveNative(facetName, binding, opener, fileId, path, async native => {
       let outcome: { value?: NativeCall["value"]; error?: string };
       try {
         let calling = Promise.resolve(callOn(native, method, args));
@@ -1197,11 +1197,6 @@ export class TestHooks extends DurableObject<Env> {
   /** The names of the Doc store's tables in a Drive binding's storage, in order. */
   async driveDocTables(facetName: string, binding: DriveBinding): Promise<string[]> {
     return (this.#drive(facetName, binding) as unknown as TestGoogleDriveGatekeeper).testDocTables();
-  }
-
-  /** The clock a Drive binding's object has an alarm set for, or `null` where it has none. */
-  async driveAlarm(facetName: string, binding: DriveBinding): Promise<number | null> {
-    return (this.#drive(facetName, binding) as unknown as TestGoogleDriveGatekeeper).testAlarm();
   }
 
   /** The keys a Drive binding stores under `prefix`, in key order. */
@@ -1573,7 +1568,6 @@ type TestGoogleDriveGatekeeper = GoogleDriveGatekeeperImpl & {
   testDocStoreExec(statement: string, bindings: SqlStorageValue[]): StoreRow[];
   testDocBaseRows(fileId: string): string;
   testDocTables(): string[];
-  testAlarm(): Promise<number | null>;
 };
 
 // What the Doc store holds in a Drive binding's storage. The tables are named by a statement of
@@ -1582,11 +1576,7 @@ type TestGoogleDriveGatekeeper = GoogleDriveGatekeeperImpl & {
 const driveDocStoreHooks: Pick<
   TestGoogleDriveGatekeeper,
   "testDocStoreHead" | "testDocStoreRows" | "testDocTables" | "testDocStoreExec" | "testDocBaseRows"
-  | "testAlarm"
 > & ThisType<TestDurableObjectState & TestGoogleDriveGatekeeper> = {
-  testAlarm() {
-    return this.ctx.storage.getAlarm();
-  },
   testDocStoreExec(statement, bindings) {
     return this.ctx.storage.sql.exec<StoreRow>(statement, ...bindings).toArray();
   },

@@ -2238,9 +2238,7 @@ describe("folder-scoped native sessions", () => {
     return nativeCalls;
   }
 
-  function folderSession(
-    nodes: Map<string, Node>, convertPdf?: PdfConverter, writes: DriveQueue = NO_COMMENTS,
-  ) {
+  function folderSession(convertPdf?: PdfConverter, writes: DriveQueue = NO_COMMENTS) {
     const queue = new TestApprovalQueue();
     return {
       queue,
@@ -2259,7 +2257,7 @@ describe("folder-scoped native sessions", () => {
   it("serves Doc and Sheet reads while the files remain in the subtree", async () => {
     const nodes = subtree();
     installFolderProvider(nodes);
-    const { queue, session: owned } = folderSession(nodes);
+    const { queue, session: owned } = folderSession();
     using session = owned;
 
     using doc = await session.openGoogleDoc("doc-1");
@@ -2306,7 +2304,7 @@ describe("folder-scoped native sessions", () => {
   it("refuses every Doc read after the document leaves the subtree", async () => {
     const nodes = subtree();
     const nativeCalls = installFolderProvider(nodes);
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
     using doc = await session.openGoogleDoc("doc-1");
 
     nodes.set("doc-1", { id: "doc-1", mimeType: DOC_MIME, parents: ["elsewhere"], trashed: false });
@@ -2321,7 +2319,7 @@ describe("folder-scoped native sessions", () => {
   it("refuses every Sheet read after the file leaves the subtree", async () => {
     const nodes = subtree();
     const nativeCalls = installFolderProvider(nodes);
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
     using sheet = await session.openGoogleSheet("sheet-1");
 
     // No parents at all: containment is undecidable, which is not membership.
@@ -2339,7 +2337,7 @@ describe("folder-scoped native sessions", () => {
     const nodes = subtree();
     nodes.set("deck-1", { id: "deck-1", mimeType: SLIDES_MIME, parents: [ROOT], trashed: false });
     const nativeCalls = installFolderProvider(nodes);
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
     using deck = await session.openGoogleSlides("deck-1");
     expect((await deck.getPresentation()).title).toBe("Quarterly review");
 
@@ -2360,7 +2358,7 @@ describe("folder-scoped native sessions", () => {
     installFolderProvider(nodes, () => {
       nodes.set("doc-1", { id: "doc-1", mimeType: DOC_MIME, parents: ["elsewhere"], trashed: false });
     });
-    const { queue, session } = folderSession(nodes);
+    const { queue, session } = folderSession();
     using scoped = session;
     using doc = await scoped.openGoogleDoc("doc-1");
     const authorizedBefore = queue.observations.length;
@@ -2381,7 +2379,7 @@ describe("folder-scoped native sessions", () => {
     nodes.set("doc-a", { id: "doc-a", mimeType: DOC_MIME, parents: ["sub-a"], trashed: false });
     nodes.set("doc-b", { id: "doc-b", mimeType: DOC_MIME, parents: ["sub-b"], trashed: false });
     installFolderProvider(nodes);
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
 
     using cursor = await session.search({ namePrefix: "doc", childFolderIds: ["sub-a", "sub-b"] });
     expect((await cursor.next())?.map(entry => entry.id)).toEqual(["doc-a", "doc-b"]);
@@ -2390,7 +2388,7 @@ describe("folder-scoped native sessions", () => {
   it("refuses a malformed child folder set at the RPC boundary", async () => {
     const nodes = subtree();
     installFolderProvider(nodes);
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
 
     await expect(Promise.resolve(session.search(
       { namePrefix: "doc", childFolderIds: [7] } as unknown as DriveSessionSearchQuery,
@@ -2409,7 +2407,7 @@ describe("folder-scoped native sessions", () => {
       nodes.set("doc-1",
         { id: "doc-1", mimeType: DOC_MIME, parents: ["elsewhere"], trashed: false });
     });
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
     using doc = await session.openGoogleDoc("doc-1");
 
     await expect(Promise.resolve(doc.getContent())).rejects.toThrow(OUTSIDE);
@@ -2431,7 +2429,7 @@ describe("folder-scoped native sessions", () => {
       nodes.set("doc-1",
         { id: "doc-1", mimeType: DOC_MIME, parents: ["elsewhere"], trashed: false });
     });
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
     using doc = await session.openGoogleDoc("doc-1");
 
     const settled = await Promise.allSettled(
@@ -2455,7 +2453,7 @@ describe("folder-scoped native sessions", () => {
       id: "nested-doc", mimeType: DOC_MIME, parents: ["nested"], trashed: false,
     });
     installFolderProvider(nodes);
-    const parent = folderSession(nodes).session;
+    const parent = folderSession().session;
     const child = await parent.openFolder("nested");
     parent[Symbol.dispose]();
     const doc = await child.openGoogleDoc("nested-doc");
@@ -2470,7 +2468,7 @@ describe("folder-scoped native sessions", () => {
     nodes.set("pdf-1", { id: "pdf-1", mimeType: PDF_MIME, parents: [ROOT], trashed: false });
     const nativeCalls = installFolderProvider(nodes);
     const converter = fakeConverter();
-    const { queue, session } = folderSession(nodes, converter.convert);
+    const { queue, session } = folderSession(converter.convert);
     using owned = session;
 
     expect(await readText(await owned.readPdf("pdf-1")))
@@ -2490,7 +2488,7 @@ describe("folder-scoped native sessions", () => {
       nodes.set("pdf-1", { id: "pdf-1", mimeType: PDF_MIME, parents: ["elsewhere"], trashed: false });
     });
     const converter = fakeConverter();
-    const { queue, session } = folderSession(nodes, converter.convert);
+    const { queue, session } = folderSession(converter.convert);
     using owned = session;
 
     await expect(Promise.resolve(owned.readPdf("pdf-1"))).rejects.toThrow(OUTSIDE);
@@ -2503,7 +2501,7 @@ describe("folder-scoped native sessions", () => {
     const nodes = subtree();
     nodes.set("pdf-1", { id: "pdf-1", mimeType: PDF_MIME, parents: [ROOT], trashed: false });
     installFolderProvider(nodes);
-    const kept = folderSession(nodes, refusingConverter);
+    const kept = folderSession(refusingConverter);
     using owned = kept.session;
     await expect(Promise.resolve(owned.readPdf("pdf-1"))).rejects.toThrow(UNTRANSCRIBABLE);
     expect(kept.queue.observations.map(o => [o.description, o.subresources]).at(-1)).toEqual([
@@ -2514,7 +2512,7 @@ describe("folder-scoped native sessions", () => {
     installFolderProvider(nodes, () => {
       nodes.set("pdf-1", { id: "pdf-1", mimeType: PDF_MIME, parents: ["elsewhere"], trashed: false });
     });
-    const moved = folderSession(nodes, refusingConverter);
+    const moved = folderSession(refusingConverter);
     using other = moved.session;
     await expect(Promise.resolve(other.readPdf("pdf-1"))).rejects.toThrow(OUTSIDE);
     expect(moved.queue.observations.map(o => o.title)).toEqual(["Open PDF from Google Drive"]);
@@ -2524,7 +2522,7 @@ describe("folder-scoped native sessions", () => {
     const nodes = subtree();
     nodes.set("pdf-1", { id: "pdf-1", mimeType: PDF_MIME, parents: [ROOT], trashed: false });
     const nativeCalls = installFolderProvider(nodes);
-    const { queue, session } = folderSession(nodes, scanConverter().convert);
+    const { queue, session } = folderSession(scanConverter().convert);
     using owned = session;
 
     const result = await owned.readPdf("pdf-1");
@@ -2550,7 +2548,7 @@ describe("folder-scoped native sessions", () => {
     installFolderProvider(nodes, () => {
       if (++downloads === 3) nodes.set("pdf-1", { ...pdf, ...change });
     });
-    const { queue, session } = folderSession(nodes, scanConverter().convert);
+    const { queue, session } = folderSession(scanConverter().convert);
     using owned = session;
 
     const result = await owned.readPdf("pdf-1");
@@ -2571,7 +2569,7 @@ describe("folder-scoped native sessions", () => {
     const converter = scanConverter(page => {
       if (page === 2) nodes.set("pdf-1", { ...pdf, modifiedTime: "2026-08-21T09:00:00Z" });
     });
-    const { queue, session } = folderSession(nodes, converter.convert);
+    const { queue, session } = folderSession(converter.convert);
     using owned = session;
 
     const result = await owned.readPdf("pdf-1");
@@ -2589,7 +2587,7 @@ describe("folder-scoped native sessions", () => {
     nodes.set("pdf-1", { id: "pdf-1", mimeType: PDF_MIME, parents: ["elsewhere"], trashed: false });
     const nativeCalls = installFolderProvider(nodes);
     const converter = fakeConverter();
-    using session = folderSession(nodes, converter.convert).session;
+    using session = folderSession(converter.convert).session;
 
     await expect(Promise.resolve(session.readPdf("pdf-1"))).rejects.toThrow(OUTSIDE);
     expect(nativeCalls).toEqual([]);
@@ -2604,7 +2602,7 @@ describe("folder-scoped native sessions", () => {
     });
     nodes.set("nested-pdf", { id: "nested-pdf", mimeType: PDF_MIME, parents: ["nested"], trashed: false });
     installFolderProvider(nodes);
-    using session = folderSession(nodes, fakeConverter().convert).session;
+    using session = folderSession(fakeConverter().convert).session;
     using child = await session.openFolder("nested");
 
     expect(await readText(await child.readPdf("nested-pdf")))
@@ -2615,7 +2613,7 @@ describe("folder-scoped native sessions", () => {
     const nodes = subtree();
     nodes.set("doc-1", { id: "doc-1", mimeType: DOC_MIME, parents: ["elsewhere"], trashed: false });
     installFolderProvider(nodes);
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
 
     await expect(Promise.resolve(session.openGoogleDoc("doc-1")))
       .rejects.toThrow(OUTSIDE);
@@ -2634,7 +2632,7 @@ describe("folder-scoped native sessions", () => {
     const nodes = subtree();
     nodes.set("data-1", dataNode(ROOT));
     const nativeCalls = installFolderProvider(nodes);
-    const { queue, session } = folderSession(nodes);
+    const { queue, session } = folderSession();
     using owned = session;
 
     expect(await bytesOf(await owned.readFile("data-1"))).toEqual(PDF_BYTES);
@@ -2653,7 +2651,7 @@ describe("folder-scoped native sessions", () => {
     nodes.set("data-1", dataNode(ROOT));
     const nativeCalls = installFolderProvider(
       nodes, () => nodes.set("data-1", dataNode("elsewhere")));
-    const { queue, session } = folderSession(nodes);
+    const { queue, session } = folderSession();
     using owned = session;
 
     await expect(Promise.resolve(owned.readFile("data-1"))).rejects.toThrow(OUTSIDE);
@@ -2668,7 +2666,7 @@ describe("folder-scoped native sessions", () => {
     nodes.set("data-1", dataNode(ROOT));
     const nativeCalls = installFolderProvider(nodes, () =>
       nodes.set("data-1", { ...dataNode(ROOT), modifiedTime: "2026-08-21T09:00:00Z" }));
-    const { queue, session } = folderSession(nodes);
+    const { queue, session } = folderSession();
     using owned = session;
 
     await expect(Promise.resolve(owned.readFile("data-1"))).rejects.toThrow(
@@ -2684,7 +2682,7 @@ describe("folder-scoped native sessions", () => {
     const nodes = subtree();
     nodes.set("data-1", dataNode(ROOT));
     installFolderProvider(nodes, undefined, () => nodes.set("data-1", dataNode("elsewhere")));
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
 
     expect(await bytesOf(await session.readFile("data-1"))).toEqual(PDF_BYTES);
   });
@@ -2693,7 +2691,7 @@ describe("folder-scoped native sessions", () => {
     const nodes = subtree();
     nodes.set("data-1", dataNode("elsewhere"));
     const nativeCalls = installFolderProvider(nodes);
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
 
     await expect(Promise.resolve(session.readFile("data-1"))).rejects.toThrow(OUTSIDE);
     expect(nativeCalls).toEqual([]);
@@ -2707,7 +2705,7 @@ describe("folder-scoped native sessions", () => {
     });
     nodes.set("data-1", dataNode("nested"));
     installFolderProvider(nodes);
-    using session = folderSession(nodes).session;
+    using session = folderSession().session;
     using child = await session.openFolder("nested");
 
     expect(await bytesOf(await child.readFile("data-1"))).toEqual(PDF_BYTES);
@@ -2720,7 +2718,7 @@ describe("folder-scoped native sessions", () => {
       capabilities: { canDownload: true },
     });
     const nativeCalls = installFolderProvider(nodes);
-    const { queue, session } = folderSession(nodes);
+    const { queue, session } = folderSession();
     using owned = session;
 
     const exported = await owned.exportFile("doc-1", "pdf");
@@ -2742,7 +2740,7 @@ describe("folder-scoped native sessions", () => {
     };
     nodes.set("doc-1", doc);
     installFolderProvider(nodes, () => nodes.set("doc-1", { ...doc, parents: ["elsewhere"] }));
-    const { queue, session } = folderSession(nodes);
+    const { queue, session } = folderSession();
     using owned = session;
 
     await expect(Promise.resolve(owned.exportFile("doc-1", "pdf"))).rejects.toThrow(OUTSIDE);
@@ -2769,7 +2767,7 @@ describe("folder-scoped native sessions", () => {
       if (checked && new Request(input, init).url.includes("/batch/")) queued = true;
       return answered(input, init);
     });
-    const { session } = folderSession(nodes, undefined, {
+    const { session } = folderSession(undefined, {
       ...NO_COMMENTS,
       access: "write",
       queued: () => {
