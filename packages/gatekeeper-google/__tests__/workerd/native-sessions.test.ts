@@ -1,11 +1,8 @@
 import { env } from "cloudflare:test";
-import { RpcStub, RpcTarget } from "cloudflare:workers";
+import { RpcStub } from "cloudflare:workers";
 import type { JournalEntry } from "@gadgets/gatekeeper-kit/actions";
 import type { PdfRendering } from "@gadgets/pdf-renderer/api";
-import type {
-  ActionDescription, ApprovalQueue, BranchView, GitCache, HookController, HookDescription,
-  ObservationDescription,
-} from "@gadgets/workshop-shared/gatekeeper";
+import type { ApprovalQueue, ObservationDescription } from "@gadgets/workshop-shared/gatekeeper";
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GoogleDocsApi } from "../../src/docs-api";
 import { driveDocCopies, type DriveDocCopies } from "../../src/docs-copy";
@@ -31,9 +28,11 @@ import { GoogleSheetsApi } from "../../src/sheets-api";
 import type { GoogleSpreadsheetSession } from "../../src/sheets-types";
 import { GoogleSlidesApi } from "../../src/slides-api";
 import type { GooglePresentationSession } from "../../src/slides-types";
+import { QuietApprovalQueue } from "../approval-queue";
 import { buildTab } from "../doc-fixture";
 import { docsGetResponse } from "../docs-fields";
 import { DRIVE_DOCS_KINDS, DRIVE_SHEETS_KINDS, DRIVE_SLIDES_KINDS } from "../drive-edit-kinds";
+import { DOC_MIME, FOLDER_MIME, SHEET_MIME, SLIDES_MIME } from "../drive-files";
 import { faxMarks, imagePdf } from "../pdf-fixture";
 import { formatSheet } from "../sheets-fixture";
 import { presentation, shape, SIMPLE_LIGHT, slide, text } from "../slides-fixture";
@@ -42,10 +41,6 @@ import {
 } from "../workers-ai-fixture";
 import { withDocStore } from "./doc-store-host";
 
-const DOC_MIME = "application/vnd.google-apps.document";
-const SHEET_MIME = "application/vnd.google-apps.spreadsheet";
-const SLIDES_MIME = "application/vnd.google-apps.presentation";
-const FOLDER_MIME = "application/vnd.google-apps.folder";
 const PDF_MIME = "application/pdf";
 
 const PDF_BYTES = new TextEncoder().encode("%PDF-1.4\n1 0 obj\n");
@@ -210,7 +205,7 @@ async function getAccessToken(): Promise<string> {
   return "access-token";
 }
 
-class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
+class TestApprovalQueue extends QuietApprovalQueue {
   readonly observations: ObservationDescription[] = [];
   /** Titles, or whole descriptions, this queue refuses to authorize. */
   readonly refuse = new Set<string>();
@@ -225,52 +220,13 @@ class TestApprovalQueue extends RpcTarget implements ApprovalQueue {
     this.released = true;
   }
 
-  async authorizeObservation(description: ObservationDescription): Promise<void> {
+  override async authorizeObservation(description: ObservationDescription): Promise<void> {
     await this.holds.get(description.title);
     if (this.refuse.has(description.title) || this.refuse.has(description.description)) {
       throw new Error("Observation refused");
     }
     this.observations.push(description);
     this.onAuthorized?.(description);
-  }
-
-  async getGitCache(): Promise<GitCache> {
-    throw new Error("Unexpected git cache access");
-  }
-
-  async submitAction(_action: number, _description: ActionDescription): Promise<void> {
-    throw new Error("Unexpected action submission");
-  }
-
-  async bindHook<Hook extends RpcTarget>(
-    _controller: Fetcher<HookController<Hook>>, _callback: RpcStub<Hook>,
-    _description: HookDescription,
-  ): Promise<void> {
-    throw new Error("Unexpected hook binding");
-  }
-
-  // The session never ends in this test.
-  async requireLive(): Promise<void> {}
-
-  async watchSession(): Promise<RpcStub<RpcTarget>> {
-    return new RpcStub(new (class extends RpcTarget {})());
-  }
-
-  async getExecutionId(): Promise<string | undefined> {
-    return undefined;
-  }
-
-  async getBranch(): Promise<BranchView> {
-    return { branch: null };
-  }
-
-  async holdsAction(): Promise<boolean> {
-    return false;
-  }
-
-  // No test here fetches through the session's caller's policy.
-  async getFetcher(): Promise<Fetcher> {
-    throw new Error("getFetcher() is not supported by this fake queue.");
   }
 }
 
@@ -437,29 +393,14 @@ const STILL_PENDING = "That comment is waiting for approval; reply to it once it
 const PENDING_DECIDED = "That pending ID names no comment waiting for approval. If its comment " +
   "was posted, list the file's comments again and use the comment's Drive ID.";
 
-function newSession(
-  convertPdf?: PdfConverter, scope: DriveBindingScope = { kind: "account" },
-  writes: DriveQueue = NO_COMMENTS,
-) {
-  const queue = new TestApprovalQueue();
-  const queueStub: RpcStub<ApprovalQueue> = new RpcStub(queue);
-  return {
-    queue,
-    session: new RpcStub(new GoogleDriveSessionImpl({
-      driveApi: new DriveApi(getAccessToken),
-      docsApi: new GoogleDocsApi(getAccessToken),
-      sheetsApi: new GoogleSheetsApi(getAccessToken),
-      slidesApi: new GoogleSlidesApi(getAccessToken),
-      convertPdf, scope, writes, docCopies,
-    }, queueStub)),
-  };
-}
-
 /**
  * A Drive session called as it is, not over RPC, which reads a stream one piece ahead of whoever
  * holds it: for a test of what happens only once a text is read.
  */
-function directSession(convertPdf: PdfConverter) {
+function directSession(
+  convertPdf?: PdfConverter, scope: DriveBindingScope = { kind: "account" },
+  writes: DriveQueue = NO_COMMENTS,
+) {
   const queue = new TestApprovalQueue();
   const queueStub: RpcStub<ApprovalQueue> = new RpcStub(queue);
   return {
@@ -469,9 +410,14 @@ function directSession(convertPdf: PdfConverter) {
       docsApi: new GoogleDocsApi(getAccessToken),
       sheetsApi: new GoogleSheetsApi(getAccessToken),
       slidesApi: new GoogleSlidesApi(getAccessToken),
-      convertPdf, scope: { kind: "account" }, writes: NO_COMMENTS, docCopies,
+      convertPdf, scope, writes, docCopies,
     }, queueStub),
   };
+}
+
+function newSession(...given: Parameters<typeof directSession>) {
+  const { queue, session } = directSession(...given);
+  return { queue, session: new RpcStub(session) };
 }
 
 /** What each test's sessions keep their Docs in: a store of the test's own. */
@@ -2239,17 +2185,7 @@ describe("folder-scoped native sessions", () => {
   }
 
   function folderSession(convertPdf?: PdfConverter, writes: DriveQueue = NO_COMMENTS) {
-    const queue = new TestApprovalQueue();
-    return {
-      queue,
-      session: new RpcStub(new GoogleDriveSessionImpl({
-        driveApi: new DriveApi(getAccessToken),
-        docsApi: new GoogleDocsApi(getAccessToken),
-        sheetsApi: new GoogleSheetsApi(getAccessToken),
-        slidesApi: new GoogleSlidesApi(getAccessToken),
-        convertPdf, scope: { kind: "folder", folderId: ROOT }, writes, docCopies,
-      }, new RpcStub(queue))),
-    };
+    return newSession(convertPdf, { kind: "folder", folderId: ROOT }, writes);
   }
 
   const OUTSIDE = "The requested file is outside this Drive binding.";
