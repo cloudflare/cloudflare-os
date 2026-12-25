@@ -41,7 +41,7 @@ import {
   assertTableQueueRoom, checkTableCall, DOCUMENT_TABLES, prepareAppend, prepareTableChange,
   prepareTextReplacement, type PreparedTableChange, type TableCall,
 } from "./docs-table-actions";
-import { closesTableGate, namesTable } from "./docs-tables";
+import { namesTable } from "./docs-tables";
 import { checkDocTabTitle, insertDocTab } from "./docs-tabs";
 import {
   boundProps, createFileOnce, isSimulated, UNCREATED_FILE_ID, type SimulatedFileProps,
@@ -538,10 +538,8 @@ export class GoogleDocGatekeeperImpl
           invalidateGoogleDocAction(this.#pendingActions, { id, action: unapplied }, reason);
           // This edit was the first one pending, so no replay would ever see it fail: the table
           // changes recorded behind it are dropped here, among the edits stored by this point.
-          invalidateTableChangesBehind(
-            this.#replayQueue,
-            unapplied.type !== "addTab" && closesTableGate(unapplied) ? unapplied.tabId : undefined,
-            id, `Pending Google Doc edit could not be applied after edit ${id} failed`);
+          invalidateTableChangesBehind(this.#replayQueue, id, unapplied,
+            `Pending Google Doc edit could not be applied after edit ${id} failed`);
         } finally {
           this.#copy.recheck();
         }
@@ -658,8 +656,7 @@ export class GoogleDocGatekeeperImpl
       if (!replayed) {
         this.#pendingActions.remove(actionId);
         if (waiting) {
-          invalidateTableChangesBehind(
-            this.#replayQueue, closesTableGate(rejected) ? rejectedTabId : undefined, actionId, context);
+          invalidateTableChangesBehind(this.#replayQueue, actionId, rejected, context);
         }
       }
       // A copy held is kept for the next rejection to replay over, and is due a revision check

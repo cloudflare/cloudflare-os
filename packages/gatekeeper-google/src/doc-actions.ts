@@ -30,7 +30,7 @@ import {
 } from "./docs-replica";
 import { DocRunRenderError, type DocPending, type DocStore, type DocVersion } from "./docs-store";
 import { DOCUMENT_TABLES, type PreparedTableChange } from "./docs-table-actions";
-import { namesTable, tableGateRefusal, type TableChange } from "./docs-tables";
+import { closesTableGate, namesTable, tableGateRefusal, type TableChange } from "./docs-tables";
 import { insertDocTab, type DocTabPlacement } from "./docs-tabs";
 import { GoogleApiError } from "./google-response";
 import {
@@ -669,19 +669,19 @@ export function replayGoogleDocActions(
 }
 
 /**
- * Invalidates the edits queued after `actionId` that name a table of tab `tabId` by how it read:
- * the tab's tables may no longer be as those edits found them, and no replay refuses them for
- * that. The caller has no copy to replay over, or the edit that failed is one a replay skips.
- * Does nothing for `tabId` undefined.
+ * Invalidates the edits queued after `edit`, edit `id`, that name a table of its tab by how it
+ * read: it leaves the queue unapplied, so the tab's tables may no longer be as those edits found
+ * them, and no replay refuses them for that. The caller has no copy to replay over, or `edit` is
+ * one a replay skips. Does nothing behind an edit that changes no table's structure or cell text.
  */
 export function invalidateTableChangesBehind(
-  queue: GoogleDocReplayQueue, tabId: string | undefined, actionId: number, context: string,
+  queue: GoogleDocReplayQueue, id: number, edit: GoogleDocAction, context: string,
 ): void {
-  if (tabId === undefined) return;
+  if (edit.type === "addTab" || edit.tabId === undefined || !closesTableGate(edit)) return;
   for (let record of queue.pending()) {
     let { action } = record;
-    if (record.id <= actionId || action.invalidatedReason || action.type === "addTab" ||
-        action.tabId !== tabId || !namesTable(action)) {
+    if (record.id <= id || action.invalidatedReason || action.type === "addTab" ||
+        action.tabId !== edit.tabId || !namesTable(action)) {
       continue;
     }
     queue.invalidate(

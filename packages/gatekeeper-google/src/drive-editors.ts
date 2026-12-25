@@ -18,14 +18,13 @@ import type { GoogleDocsApi } from "./docs-api";
 import {
   DOC_DEFINITIONS, invalidateTableChangesBehind, parseGoogleDocWriteReceipt, pendingDocKeys,
   replayGoogleDocActions,
-  type DocHost, type GoogleDocAction, type GoogleDocEditAction, type GoogleDocEdits,
+  type DocHost, type GoogleDocAction, type GoogleDocEdits,
   type GoogleDocInvalidator, type GoogleDocPendingAction, type GoogleDocReplayQueue,
   type GoogleDocSimulationCacheHolder, type GoogleDocWriteReceipt,
 } from "./doc-actions";
 import {
   driveDocCopies, DriveDocCopyLimits, type DriveDocCopies, type LazyDocStore,
 } from "./docs-copy";
-import { closesTableGate } from "./docs-tables";
 import type { DocChangeQueue, DocFreshness, DriveDocSource } from "./docs";
 import type { DriveApi, DriveScopeNode } from "./drive-api";
 import { isDirectChild } from "./drive-folder-scope";
@@ -648,8 +647,8 @@ export class DriveFileEditors {
       // queued.
       unapplyable: async (id, action) => {
         if (action.type === "addTab") throw new Error("A Drive binding adds no Doc tabs.");
-        this.#failTableChangesBehind(
-          fileId, id, action, `Pending Google Doc edit could not be applied after edit ${id} failed`);
+        invalidateTableChangesBehind(this.#docQueue(fileId), id, action,
+          `Pending Google Doc edit could not be applied after edit ${id} failed`);
         // Noted in the stretch that fails the record, not once the action set is done with it:
         // an activation lost in between would leave an edit failed that nothing lists.
         this.#noteStale(fileId, id);
@@ -664,20 +663,7 @@ export class DriveFileEditors {
   }
 
   /**
-   * Fails the table changes queued behind `edit`, edit `id` of document `fileId`, which leaves
-   * the queue unapplied: they recorded their tables as it left them, and no document is in hand
-   * here to replay them over. Does nothing behind an edit that changes no table's structure or
-   * cell text.
-   */
-  #failTableChangesBehind(
-    fileId: string, id: number, edit: GoogleDocEditAction, context: string,
-  ): void {
-    invalidateTableChangesBehind(
-      this.#docQueue(fileId), closesTableGate(edit) ? edit.tabId : undefined, id, context);
-  }
-
-  /**
-   * {@link #failTableChangesBehind} for edit `id` of document `fileId`, refused for good before
+   * Fails the table changes queued behind edit `id` of document `fileId`, refused for good before
    * any Docs request: the file or the connection is out of reach, and a file can come back, when
    * the changes behind would be approved over a document this edit never changed. The edit is
    * noted as one that can no longer be applied, in the stretch that fails its record.
@@ -686,9 +672,9 @@ export class DriveFileEditors {
     let record = this.#options.journal.get(id);
     let edit = record &&
       editOf<{ payload: GoogleDocAction }>("docs", fileId, record.action)?.payload;
-    if (edit && edit.type !== "addTab") {
-      this.#failTableChangesBehind(
-        fileId, id, edit, `Pending Google Doc edit could not be applied after edit ${id} was refused`);
+    if (edit) {
+      invalidateTableChangesBehind(this.#docQueue(fileId), id, edit,
+        `Pending Google Doc edit could not be applied after edit ${id} was refused`);
     }
     this.#noteStale(fileId, id);
   }
@@ -920,8 +906,8 @@ export class DriveFileEditors {
       let result = await this.#options.reject(actionId);
       // The text edits behind it stay queued, as on a Doc's own binding, for what replays their tab
       // next: a read of that tab or a write to it, or the next approval that leaves changes queued.
-      if (waiting && waiting.type !== "addTab") {
-        this.#failTableChangesBehind(target.fileId, actionId, waiting,
+      if (waiting) {
+        invalidateTableChangesBehind(this.#docQueue(target.fileId), actionId, waiting,
           `Pending Google Doc edits could not be replayed after edit ${actionId} was rejected`);
       }
       // The record is gone: what it alone reached goes with it.
