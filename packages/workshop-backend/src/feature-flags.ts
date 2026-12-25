@@ -9,6 +9,10 @@ import { createWorkshopLogger } from "./observability";
 
 const logger = createWorkshopLogger("workshop.feature-flags");
 
+// Deployments without a Flagship app are supported and never bind FLAGS, so the
+// missing-binding warning is logged once per isolate instead of on every resolve.
+let warnedMissingBinding = false;
+
 type FeatureFlagEnv = {
   DEV?: boolean;
   FLAGS?: Pick<Flagship, "getBooleanValue">;
@@ -26,10 +30,13 @@ export async function resolveUiFeatureFlags(
 
   const flags = env.FLAGS;
   if (!flags) {
-    logger.warn("Flagship binding missing; using default values", {
-      event: "feature-flags.binding.missing",
-      operation: "feature-flags.resolve",
-    });
+    if (!warnedMissingBinding) {
+      warnedMissingBinding = true;
+      logger.warn("Flagship binding missing; using default values", {
+        event: "feature-flags.binding.missing",
+        operation: "feature-flags.resolve",
+      });
+    }
     return { ...DEFAULT_UI_FEATURE_FLAGS };
   }
 
