@@ -15,10 +15,7 @@ import {
   pdfToText, TranscriptionRefusal, type PdfConverter, type PdfRangeReader,
 } from "../../src/drive-pdf";
 import { GoogleDriveSessionImpl } from "../../src/google";
-import type {
-  DriveComment, DrivePdfText, DriveSessionSearchQuery,
-  GoogleDriveFolderSession,
-} from "../../src/drive-types";
+import type { DriveComment, DrivePdfText, DriveSessionSearchQuery } from "../../src/drive-types";
 import {
   DRIVE_WRITES_GRANT, GOOGLE_DRIVE_RESOURCE, type DriveAccessLevel,
 } from "../../src/resources";
@@ -42,6 +39,7 @@ import {
   eventResponse, fakeAi, markdownJson, sentImage, streamedResponse, tokenEvents,
 } from "../workers-ai-fixture";
 import { withDocStore } from "./doc-store-host";
+import { binding, type DriveMethod } from "./drive-binding";
 
 const PDF_MIME = "application/pdf";
 
@@ -3023,58 +3021,6 @@ describe("Drive comment actions", () => {
     return {
       ...comment, htmlContent: comment.content.replaceAll("\n", "<br>"),
       replies: comment.replies.map(wireReply),
-    };
-  }
-
-  /** A method of a Drive session, whichever scope it has. */
-  type DriveMethod = keyof GoogleDriveFolderSession;
-
-  let facets = 0;
-
-  /**
-   * A Drive binding of `scope`, on a TestHooks object of its own: read and write, unless `access`
-   * is `null`, which makes one with no access level. `facet` names an earlier binding's facet, to
-   * make a binding over its storage.
-   */
-  function binding(
-    scope: DriveBindingScope = { kind: "account" },
-    access: DriveAccessLevel | null = "write",
-    facet = `drive-comments-${++facets}`,
-  ) {
-    let hooks = env.TEST_HOOKS.getByName(facet);
-    let props = { scope, ...(access ? { access } : {}) };
-    let callIn = (path: string[], method: DriveMethod, ...args: unknown[]) =>
-      hooks.callDrive(facet, props, method, args, path);
-    let call = (method: DriveMethod, ...args: unknown[]) => callIn([], method, ...args);
-    /** The outcome of a call through the folders of `path` that queued a write. */
-    let queuedIn = async (path: string[], method: DriveMethod, ...args: unknown[]) => {
-      let outcome = await callIn(path, method, ...args);
-      if (outcome.error !== undefined) throw new Error(outcome.error);
-      let { actionId } = outcome;
-      if (actionId === undefined) throw new Error(`${method} queued nothing`);
-      return { ...outcome, actionId };
-    };
-    return {
-      facet,
-      call,
-      callIn,
-      queued: (method: DriveMethod, ...args: unknown[]) => queuedIn([], method, ...args),
-      queuedIn,
-      comments: async (fileId: string) => {
-        let outcome = await call("listComments", fileId);
-        if (outcome.error !== undefined) throw new Error(outcome.error);
-        return (outcome.value as DriveComment[][]).flat();
-      },
-      apply: (actionId: number) => hooks.applyDrive(facet, props, actionId),
-      reject: (actionId: number) => hooks.rejectDrive(facet, props, actionId),
-      autoApprovable: () => hooks.driveAutoApprovable(facet, props),
-      describe: () => hooks.describeDrive(facet, props),
-      types: () => hooks.driveTypes(facet, props),
-      orphan: (actionId: number) => hooks.orphanDriveClaim(facet, props, actionId),
-      fail: (actionId: number) => hooks.failDriveAction(facet, props, actionId),
-      restart: () => hooks.restartDrive(facet),
-      attempts: () => hooks.driveAttempts(facet, props),
-      age: (actionId: number, ms: number) => hooks.ageDriveAttempt(facet, props, actionId, ms),
     };
   }
 
