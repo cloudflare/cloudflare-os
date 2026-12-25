@@ -1093,21 +1093,24 @@ export class GoogleDocSessionImpl extends RpcTarget
   }
 
   /**
-   * {@link #readDocument} of what `use` makes of the settled snapshot, behind the writes called
-   * before it. A refusal `use` throws is authorized as `failed`, since it says something of a tab.
+   * {@link #readDocument} behind the writes called before it, for a read of one tab: a failure of
+   * `fetch` is authorized as `failed`, since it says something of the tab.
    */
-  async #readSettled<T>(
-    use: (snapshot: GoogleDocSnapshot) => T, observe: (value: T) => NativeObservation,
-    failed: NativeObservation,
+  async #readTab<T>(
+    fetch: (snapshot: () => Promise<GoogleDocSnapshot>) => Promise<T>,
+    observe: (value: T) => NativeObservation, failed = DOC_CONTENT_OBSERVATION,
   ): Promise<T> {
     await this.#changes.afterTurns();
-    return this.#readDocument(async snapshot => {
-      try {
-        return await this.#settled(snapshot, use);
-      } catch (error) {
-        return new ReadFailure(error);
-      }
-    }, observe, failed);
+    return this.#readDocument<T>(
+      snapshot => fetch(snapshot).catch((error: unknown) => new ReadFailure(error)), observe, failed);
+  }
+
+  /** {@link #readTab} of what `use` makes of the settled snapshot. */
+  #readSettled<T>(
+    use: (snapshot: GoogleDocSnapshot) => T, observe: (value: T) => NativeObservation,
+    failed?: NativeObservation,
+  ): Promise<T> {
+    return this.#readTab(snapshot => this.#settled(snapshot, use), observe, failed);
   }
 
   /**
@@ -1322,26 +1325,19 @@ export class GoogleDocSessionImpl extends RpcTarget
   }
 
   async getContent(tabId?: string): Promise<string> {
-    await this.#changes.afterTurns();
-    let read = await this.#readDocument(async snapshot => {
-      try {
-        // The Markdown is taken inside the settled read: a version stands only until the next
-        // await. It is read through the copy, so a session with no storage reads the document
-        // in hand through the same line.
-        return await this.#settled(snapshot, taken => {
-          let { tab } = this.#simulate(taken, tabId, "getContent");
-          return { tab, markdown: taken.copy.markdown(tab) };
-        });
-      } catch (error) {
-        return new ReadFailure(error);
-      }
-    }, result => ({
+    // The Markdown is taken inside the settled read: a version stands only until the next await.
+    // It is read through the copy, so a session with no storage reads the document in hand
+    // through the same line.
+    let { markdown } = await this.#readSettled(taken => {
+      let { tab } = this.#simulate(taken, tabId, "getContent");
+      return { tab, markdown: taken.copy.markdown(tab) };
+    }, ({ tab }) => ({
       title: "Read Google Doc content",
       description: this.#changes.simulates
-        ? `Read the full simulated content of tab ${googleDocTabLabel(result.tab)} as Markdown.`
-        : `Read the current content of tab ${googleDocTabLabel(result.tab)} as Markdown.`,
+        ? `Read the full simulated content of tab ${googleDocTabLabel(tab)} as Markdown.`
+        : `Read the current content of tab ${googleDocTabLabel(tab)} as Markdown.`,
     }));
-    return read.markdown;
+    return markdown;
   }
 
   async getPendingChanges(tabId: string): Promise<GoogleDocPendingChanges> {
@@ -1361,28 +1357,23 @@ export class GoogleDocSessionImpl extends RpcTarget
   }
 
   async readDrawing(tabId: string): Promise<GoogleDocDrawing> {
-    await this.#changes.afterTurns();
-    let { tab, drawing, uris, moved } = await this.#readDocument(async snapshot => {
-      try {
-        let { snapshot: { revisionId }, fetched, tab } = await this.#settled(
-          snapshot, taken => this.#simulate(taken, tabId, "readDrawing"));
-        // A tab only a pending add makes is drawn blank, as Google will make it: nothing is asked.
-        if (!fetched) return { tab, drawing: docTabDrawing(blankDrawnTab(tab.tabId, tab.title)) };
-        // Asked once the copy is in hand, never beside its fetch: Google answers each with the
-        // whole document, and this answer is drawn and let go.
-        let drawn = await this.#docsApi.getDrawnTab(this.#documentId, tab.tabId);
-        if (!drawn.tab) {
-          throw new Error(`readDrawing: no tab with ID "${tab.tabId}" exists in this document. ` +
-            "Call listTabs() to refresh the tab list.");
-        }
-        return {
-          tab, drawing: docTabDrawing(drawn.tab, drawn.revisionId), uris: docImageUris(drawn.tab),
-          // Where Google names no revision, nothing says the copy and the drawing differ.
-          moved: !!drawn.revisionId && !!revisionId && drawn.revisionId !== revisionId,
-        };
-      } catch (error) {
-        return new ReadFailure(error);
+    let { tab, drawing, uris, moved } = await this.#readTab(async snapshot => {
+      let { snapshot: { revisionId }, fetched, tab } = await this.#settled(
+        snapshot, taken => this.#simulate(taken, tabId, "readDrawing"));
+      // A tab only a pending add makes is drawn blank, as Google will make it: nothing is asked.
+      if (!fetched) return { tab, drawing: docTabDrawing(blankDrawnTab(tab.tabId, tab.title)) };
+      // Asked once the copy is in hand, never beside its fetch: Google answers each with the
+      // whole document, and this answer is drawn and let go.
+      let drawn = await this.#docsApi.getDrawnTab(this.#documentId, tab.tabId);
+      if (!drawn.tab) {
+        throw new Error(`readDrawing: no tab with ID "${tab.tabId}" exists in this document. ` +
+          "Call listTabs() to refresh the tab list.");
       }
+      return {
+        tab, drawing: docTabDrawing(drawn.tab, drawn.revisionId), uris: docImageUris(drawn.tab),
+        // Where Google names no revision, nothing says the copy and the drawing differ.
+        moved: !!drawn.revisionId && !!revisionId && drawn.revisionId !== revisionId,
+      };
     }, ({ tab }) => ({
       title: "Read Google Doc drawing",
       description: `Read tab ${googleDocTabLabel(tab)} as Google Docs draws it.`,
@@ -1431,34 +1422,29 @@ export class GoogleDocSessionImpl extends RpcTarget
   }
 
   async readImage(imageId: string, tabId: string): Promise<GoogleDocImageBytes> {
-    await this.#changes.afterTurns();
     // A drawing told of the image, not its bytes: each read of them is authorized as its own,
     // and what is asked of Google for them is asked inside it.
     let opened: GoogleDocImageBytes | undefined;
-    let { tab, image, uris } = await this.#readDocument(async snapshot => {
-      try {
-        let { fetched, tab } = await this.#settled(
-          snapshot, taken => this.#simulate(taken, tabId, "readImage"));
-        let known = this.#imageUris.get(tab.tabId)?.get(imageId);
-        let image = known && await openGoogleDocImage(known);
-        let uris: Map<string, string> | undefined;
-        if (!image) {
-          // No address is known here, or the one known has lapsed: the tab's objects are read
-          // again, and nothing else of the document. A tab only a pending add makes holds none.
-          let objects = fetched && await this.#docsApi.getDrawnTab(this.#documentId, tab.tabId, true);
-          uris = docImageUris(objects?.tab ?? {});
-          let uri = uris.get(imageId);
-          if (!uri) {
-            throw new Error(`readImage: tab "${tab.tabId}" has no readable image with ID "${imageId}".`);
-          }
-          image = await openGoogleDocImage(uri);
+    let { tab, image, uris } = await this.#readTab(async snapshot => {
+      let { fetched, tab } = await this.#settled(
+        snapshot, taken => this.#simulate(taken, tabId, "readImage"));
+      let known = this.#imageUris.get(tab.tabId)?.get(imageId);
+      let image = known && await openGoogleDocImage(known);
+      let uris: Map<string, string> | undefined;
+      if (!image) {
+        // No address is known here, or the one known has lapsed: the tab's objects are read
+        // again, and nothing else of the document. A tab only a pending add makes holds none.
+        let objects = fetched && await this.#docsApi.getDrawnTab(this.#documentId, tab.tabId, true);
+        uris = docImageUris(objects?.tab ?? {});
+        let uri = uris.get(imageId);
+        if (!uri) {
+          throw new Error(`readImage: tab "${tab.tabId}" has no readable image with ID "${imageId}".`);
         }
-        if (!image) throw new Error("readImage: Google Docs did not return this image.");
-        opened = image;
-        return { tab, image, uris };
-      } catch (error) {
-        return new ReadFailure(error);
+        image = await openGoogleDocImage(uri);
       }
+      if (!image) throw new Error("readImage: Google Docs did not return this image.");
+      opened = image;
+      return { tab, image, uris };
     }, ({ tab }) => ({
       title: "Read Google Doc images",
       description: `Read an image in tab ${googleDocTabLabel(tab)}.`,
@@ -1469,6 +1455,18 @@ export class GoogleDocSessionImpl extends RpcTarget
     });
     if (uris) this.#imageUris.set(tab.tabId, uris);
     return image;
+  }
+
+  /** What every edit of `selected`'s tab records of where and when it was queued. */
+  #editBase({ snapshot, tab }: GoogleDocSelectedTab) {
+    return {
+      // Read again: the add of a tab selected before the last await may have applied since.
+      tabId: this.#changes.adoptedTabId(tab.tabId),
+      submittedAt: Date.now(),
+      markdownVersion: MARKDOWN_RENDERING_VERSION,
+      baseRevisionId: snapshot.revisionId,
+      writeId: crypto.randomUUID(),
+    };
   }
 
   async replaceText(oldMarkdown: string, newMarkdown: string, tabId?: string): Promise<void> {
@@ -1502,16 +1500,10 @@ export class GoogleDocSessionImpl extends RpcTarget
           assertGoogleDocDisplaySize("replaceText", card);
           return { inTable: prepared.inTable, display: card };
         });
-      let { snapshot, tab } = selected;
 
       let action: GoogleDocAction = {
         type: "replaceText",
-        // Read again: the add of a tab selected before the await above may have applied since.
-        tabId: this.#changes.adoptedTabId(tab.tabId),
-        submittedAt: Date.now(),
-        markdownVersion: MARKDOWN_RENDERING_VERSION,
-        baseRevisionId: snapshot.revisionId,
-        writeId: crypto.randomUUID(),
+        ...this.#editBase(selected),
         oldMarkdown,
         newMarkdown,
         ...(inTable ? { inTable: true } : {}),
@@ -1535,16 +1527,10 @@ export class GoogleDocSessionImpl extends RpcTarget
         assertGoogleDocDisplaySize("appendText", card);
         return card;
       });
-      let { snapshot, tab } = selected;
 
       let action: GoogleDocAction = {
         type: "appendText",
-        // Read again: the add of a tab selected before the await above may have applied since.
-        tabId: this.#changes.adoptedTabId(tab.tabId),
-        submittedAt: Date.now(),
-        markdownVersion: MARKDOWN_RENDERING_VERSION,
-        baseRevisionId: snapshot.revisionId,
-        writeId: crypto.randomUUID(),
+        ...this.#editBase(selected),
         markdown,
         display,
       };
@@ -1640,16 +1626,11 @@ export class GoogleDocSessionImpl extends RpcTarget
       // it stored, so it does not sweep first. That is safe: preparations take turns
       // (`#changes.queue`), and an approval, a rejection or a fetch that landed during the
       // authorization swept that result, so this one makes it once more.
-      let { selected: { snapshot, tab }, value: prepared } =
+      let { selected, value: prepared } =
         await this.#prepare(tabId, call.method, check, !repeats);
       let action: GoogleDocAction = {
         ...prepared.change,
-        // Read again: the add of a tab selected before the await above may have applied since.
-        tabId: this.#changes.adoptedTabId(tab.tabId),
-        submittedAt: Date.now(),
-        markdownVersion: MARKDOWN_RENDERING_VERSION,
-        baseRevisionId: snapshot.revisionId,
-        writeId: crypto.randomUUID(),
+        ...this.#editBase(selected),
         display: { title: prepared.title, description: prepared.description },
       };
       return { action, result: prepared };
