@@ -7,7 +7,7 @@ import type {
 import { storedDocCopy } from "../src/docs-copy";
 import { applyDocsRequests } from "../src/docs-model";
 import type { ModelOptions } from "../src/docs-model";
-import type { DocStore } from "../src/docs-store";
+import { docStoreCost, type DocStore, type DocStoreCost } from "../src/docs-store";
 import { docTabToMarkdown } from "../src/markdown-converter";
 import type { DocTabSnapshot } from "../src/markdown-converter";
 
@@ -353,6 +353,20 @@ export function thrownMessage(run: () => unknown): string {
     throw error;
   }
   throw new Error("Expected a refusal");
+}
+
+/**
+ * What `run` moved of the store's `counts`: each count's difference, and each peak from 0. Only the
+ * peaks named are reset.
+ */
+export function storeCost<Count extends keyof DocStoreCost>(
+  counts: readonly Count[], run: () => unknown,
+): Record<Count, number> {
+  let before = { ...docStoreCost };
+  for (let count of counts) if (/peak/i.test(count)) docStoreCost[count] = before[count] = 0;
+  run();
+  return Object.fromEntries(counts.map(count => [count, docStoreCost[count] - before[count]])) as
+    Record<Count, number>;
 }
 
 /** Both of Google's behaviours, where two are on record, for each of the model's two options. */

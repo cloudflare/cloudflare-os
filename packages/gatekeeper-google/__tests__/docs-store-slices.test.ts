@@ -17,16 +17,16 @@ import type { QueuedDocRecord } from "../src/docs-replay";
 import { DOC_COPY_UNREADABLE, pruneTab, tabIdentity } from "../src/docs-replica";
 import { cutRuns, decodeRun, RUN_SIZES } from "../src/docs-runs";
 import type { RunSizes } from "../src/docs-runs";
-import {
-  DocRowTooLargeError, DocRunRenderError, DocStore, docStoreCost, runId,
-} from "../src/docs-store";
+import { DocRowTooLargeError, DocRunRenderError, DocStore, runId } from "../src/docs-store";
 import type { DocSlice, DocVersion } from "../src/docs-store";
 import {
   advanceCarry, CarryBeside, initialCarry, MARKDOWN_RENDERING_VERSION,
   namedListIds, renderRun,
 } from "../src/markdown-converter";
 import type { PassCarry, RenderCarry, RunSummary } from "../src/markdown-converter";
-import { BULLET_LIST, buildTab, diceOf, footnote, grid, item, NUMBERED_LIST, para } from "./doc-fixture";
+import {
+  BULLET_LIST, buildTab, diceOf, footnote, grid, item, NUMBERED_LIST, para, storeCost,
+} from "./doc-fixture";
 import type { BlockSpec } from "./doc-fixture";
 import { fakeDocStorage } from "./doc-store-fake";
 import type { FakeDocStorage } from "./doc-store-fake";
@@ -78,17 +78,8 @@ function placeOf(starts: readonly number[], index: number): number {
 }
 
 /** What `run` moved of the store's counters. */
-function spent(run: () => unknown) {
-  let before = { ...docStoreCost };
-  run();
-  return {
-    runsDecoded: docStoreCost.runsDecoded - before.runsDecoded,
-    runsRendered: docStoreCost.runsRendered - before.runsRendered,
-    runsKeyed: docStoreCost.runsKeyed - before.runsKeyed,
-    rowsWritten: docStoreCost.rowsWritten - before.rowsWritten,
-    viewWidenings: docStoreCost.viewWidenings - before.viewWidenings,
-  };
-}
+const spent = (run: () => unknown) =>
+  storeCost(["runsDecoded", "runsRendered", "runsKeyed", "rowsWritten", "viewWidenings"], run);
 
 /** How many footnote references `elements` hold, read off their JSON. */
 function footnotesIn(elements: readonly StructuralElement[]): number {

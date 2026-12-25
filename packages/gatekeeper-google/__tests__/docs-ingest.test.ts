@@ -13,7 +13,7 @@ import {
 } from "../src/docs-store";
 import type { DocCopyHead, DocPending, HeldDoc } from "../src/docs-store";
 import { docTabToMarkdown } from "../src/markdown-converter";
-import { buildTab, grid, item, NUMBERED_LIST, para } from "./doc-fixture";
+import { buildTab, grid, item, NUMBERED_LIST, para, storeCost } from "./doc-fixture";
 import { fakeDocStorage } from "./doc-store-fake";
 import type { FakeDocStorage } from "./doc-store-fake";
 import {
@@ -41,16 +41,8 @@ function opened(sizes?: RunSizes): { storage: FakeDocStorage; store: DocStore } 
 }
 
 /** What `run` moved of the store's counts. */
-function moved(run: () => unknown) {
-  let before = { ...docStoreCost };
-  run();
-  return {
-    runsDecoded: docStoreCost.runsDecoded - before.runsDecoded,
-    runsRendered: docStoreCost.runsRendered - before.runsRendered,
-    runsKeyed: docStoreCost.runsKeyed - before.runsKeyed,
-    rowsWritten: docStoreCost.rowsWritten - before.rowsWritten,
-  };
-}
+const moved = (run: () => unknown) =>
+  storeCost(["runsDecoded", "runsRendered", "runsKeyed", "rowsWritten"], run);
 
 /** The rows of the four tables a tab is stored in, as JSON, by table. */
 function tabRows(storage: FakeDocStorage): Record<string, string[]> {

@@ -17,7 +17,7 @@ import { DOC_COPY_FORMAT_VERSION, DOC_COPY_UNREADABLE, pruneTab } from "../src/d
 import {
   DOC_COPY_APPROVAL_GRAIN_MS, DOC_ROW_BYTES, DOC_STORE_FORMAT, DocRowTooLargeError, DocStore,
   docStoreCost, heldDoc, runId, type DocCopyHead, type DocPending, type DocRunSummary,
-  type DocStoreCost, type DocVersion, type StoredRun,
+  type DocVersion, type StoredRun,
 } from "../src/docs-store";
 import { cutRuns, RUN_SIZES, type RunSizes } from "../src/docs-runs";
 import { tableCellCount, tableShape } from "../src/docs-tables";
@@ -26,8 +26,8 @@ import {
   renderRun, type DocTabSnapshot,
 } from "../src/markdown-converter";
 import {
-  buildTab, BULLET_LIST, footnote, grid, item, NUMBERED_LIST, para, tableAt, type BlockSpec,
-  type Lists,
+  buildTab, BULLET_LIST, footnote, grid, item, NUMBERED_LIST, para, storeCost, tableAt,
+  type BlockSpec, type Lists,
 } from "./doc-fixture";
 import { fakeDocStorage, fakeDocStore, type FakeDocStorage } from "./doc-store-fake";
 import { readFixtures } from "./docs-live-fixtures";
@@ -130,31 +130,12 @@ function scenarioBaseResult(store: DocStore, version: DocVersion): DocVersion {
   return found.after;
 }
 
-/**
- * The store's costs a test measures: the ingest peak, the widenings and a card's span
- * comparisons are measured where asked.
- */
-type Spent = Omit<
-  DocStoreCost, "ingestPeakBufferedBytes" | "viewWidenings" | "pieceWidenings" | "spanCharsCompared"
->;
-
 /** What `run` spent in the store: the counts' differences, and the peaks from 0. */
-function spent(run: () => unknown): Spent {
-  let before = { ...docStoreCost };
-  docStoreCost.peakRunBytesInHand = 0;
-  docStoreCost.peakMarkdownCharsInHand = 0;
-  run();
-  return {
-    runsDecoded: docStoreCost.runsDecoded - before.runsDecoded,
-    runsRendered: docStoreCost.runsRendered - before.runsRendered,
-    runsKeyed: docStoreCost.runsKeyed - before.runsKeyed,
-    peakRunBytesInHand: docStoreCost.peakRunBytesInHand,
-    peakMarkdownCharsInHand: docStoreCost.peakMarkdownCharsInHand,
-    rowsWritten: docStoreCost.rowsWritten - before.rowsWritten,
-    resultsStored: docStoreCost.resultsStored - before.resultsStored,
-    resultsFound: docStoreCost.resultsFound - before.resultsFound,
-  };
-}
+const spent = (run: () => unknown) => storeCost([
+  "runsDecoded", "runsRendered", "runsKeyed", "peakRunBytesInHand", "peakMarkdownCharsInHand",
+  "rowsWritten", "resultsStored", "resultsFound",
+], run);
+type Spent = ReturnType<typeof spent>;
 
 /** The summary of `version` as storage holds it: read with no run decoded and nothing rendered. */
 function storedSummary(store: DocStore, version: DocVersion): DocRunSummary {

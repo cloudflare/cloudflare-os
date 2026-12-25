@@ -8,8 +8,9 @@ import {
   docEditKey, DocEditRefusedError, docEditResult, type DocEdit,
 } from "../src/docs-replay";
 import type { RunSizes } from "../src/docs-runs";
-import { DocStore, docStoreCost, type DocPending } from "../src/docs-store";
+import { DocStore, type DocPending } from "../src/docs-store";
 import { tableIdentity } from "../src/docs-tables";
+import { storeCost } from "./doc-fixture";
 import {
   linesWithTablesTab, RUNS_OF_THREE, scenarioTab, tinyTablesTab,
 } from "./doc-store-scenarios";
@@ -56,15 +57,8 @@ function refusedBy(run: () => unknown): DocEditRefusedError {
 }
 
 /** What `run` moved of the runs decoded and rendered and of the widenings. */
-function moved(run: () => unknown) {
-  let before = { ...docStoreCost };
-  run();
-  return {
-    runsDecoded: docStoreCost.runsDecoded - before.runsDecoded,
-    runsRendered: docStoreCost.runsRendered - before.runsRendered,
-    viewWidenings: docStoreCost.viewWidenings - before.viewWidenings,
-  };
-}
+const moved = (run: () => unknown) =>
+  storeCost(["runsDecoded", "runsRendered", "viewWidenings"], run);
 
 describe("an edit whose first slice does not hold what its batch reads", () => {
   afterEach(() => {

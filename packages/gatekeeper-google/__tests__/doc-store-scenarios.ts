@@ -31,6 +31,7 @@ import {
 } from "../src/docs-table-actions";
 import { MAX_TAB_TABLE_CELLS, tableIdentity } from "../src/docs-tables";
 import { docTabToMarkdown, MARKDOWN_RENDERING_VERSION } from "../src/markdown-converter";
+import { storeCost } from "./doc-fixture";
 import { WIDER } from "./wider-run";
 
 const NONE: DocPending = { edits: [], roots: [] };
@@ -480,16 +481,8 @@ export function largeTabLife(store: DocStore, storage: DocStoreStorage, paragrap
   let lines = Array.from({ length: paragraphs }, (_, at) => `Line ${String(at).padStart(5, "0")}.`);
   let middle = Math.floor(paragraphs / 2);
   let edit: DocEdit = { type: "replaceText", oldMarkdown: lines[middle], newMarkdown: "Changed." };
-  let step = (run: () => unknown): StepCost => {
-    let before = { ...docStoreCost };
-    run();
-    return {
-      rowsWritten: docStoreCost.rowsWritten - before.rowsWritten,
-      runsDecoded: docStoreCost.runsDecoded - before.runsDecoded,
-      runsRendered: docStoreCost.runsRendered - before.runsRendered,
-      runsKeyed: docStoreCost.runsKeyed - before.runsKeyed,
-    };
-  };
+  let step = (run: () => unknown): StepCost =>
+    storeCost(["rowsWritten", "runsDecoded", "runsRendered", "runsKeyed"], run);
   let runsOf = ({ id }: DocVersion) => storage.sql.exec<{ run: string }>(
     "SELECT run FROM doc_seq WHERE version = ? ORDER BY seq", id).toArray().map(({ run }) => run);
   let replaced = (after: string[], before: string[]) => {
@@ -728,15 +721,8 @@ type ReadCost = { runsDecoded: number; runsRendered: number; runsKeyed: number }
 export function driveReadScenario(storage: DocStoreStorage) {
   let lazy = lazyDocStore(storage);
   let copies = driveDocCopies(lazy, "file");
-  let step = (run: () => unknown): ReadCost => {
-    let before = { ...docStoreCost };
-    run();
-    return {
-      runsDecoded: docStoreCost.runsDecoded - before.runsDecoded,
-      runsRendered: docStoreCost.runsRendered - before.runsRendered,
-      runsKeyed: docStoreCost.runsKeyed - before.runsKeyed,
-    };
-  };
+  let step = (run: () => unknown): ReadCost =>
+    storeCost(["runsDecoded", "runsRendered", "runsKeyed"], run);
   let document = (changed?: number) => scenarioDocument(
     [proseTab("t1", 1_200, at => at === changed ? "Changed in Google Docs." : `Paragraph ${at} ${"of some length ".repeat(15)}`)],
     changed === undefined ? "r1" : "r2");
@@ -1101,15 +1087,11 @@ export function under(storage: DocStoreStorage, digest: string, sizes?: RunSizes
 
 /** What `run` moved of the store's counters and of the statements `counted` counts. */
 export function spent(counted: { counts(): StatementCounts }, run: () => unknown) {
-  let cost = { ...docStoreCost };
   let before = counted.counts();
-  run();
+  let cost = storeCost(["runsDecoded", "runsRendered", "runsKeyed", "rowsWritten"], run);
   let after = counted.counts();
   return {
-    runsDecoded: docStoreCost.runsDecoded - cost.runsDecoded,
-    runsRendered: docStoreCost.runsRendered - cost.runsRendered,
-    runsKeyed: docStoreCost.runsKeyed - cost.runsKeyed,
-    rowsWritten: docStoreCost.rowsWritten - cost.rowsWritten,
+    ...cost,
     styles: after.styles - before.styles, lists: after.lists - before.lists,
     pages: after.pages - before.pages, joined: after.joined - before.joined,
     content: after.content - before.content, all: after.all - before.all,

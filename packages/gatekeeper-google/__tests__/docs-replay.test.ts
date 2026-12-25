@@ -28,10 +28,8 @@ import { storedDocCopy } from "../src/docs-copy";
 import { DocReadingFault, storedTabReading } from "../src/docs-reading";
 import { DOC_COPY_UNREADABLE, pruneTab } from "../src/docs-replica";
 import { cutRuns, RUN_SIZES } from "../src/docs-runs";
-import {
-  DOC_ROW_BYTES, DocPieceError, DocRowTooLargeError, DocStore, docStoreCost,
-} from "../src/docs-store";
-import type { DocStoreCost, DocVersion } from "../src/docs-store";
+import { DOC_ROW_BYTES, DocPieceError, DocRowTooLargeError, DocStore } from "../src/docs-store";
+import type { DocVersion } from "../src/docs-store";
 import { prepareTextReplacement } from "../src/docs-table-actions";
 import {
   closesTableGate, tableChangeRequests, tableGateRefusal, tableIdentity, textReplacementRequests,
@@ -40,7 +38,7 @@ import {
   docTabToMarkdown, markdownToDocRequests, MARKDOWN_RENDERING_VERSION,
 } from "../src/markdown-converter";
 import type { DocTabSnapshot } from "../src/markdown-converter";
-import { buildTab, diceOf, grid, para, tableAt, thrownMessage } from "./doc-fixture";
+import { buildTab, diceOf, grid, para, storeCost, tableAt, thrownMessage } from "./doc-fixture";
 import { fakeDocStorage, fakeDocStore, type FakeDocStorage } from "./doc-store-fake";
 import { CUTS } from "./docs-fetched-corpus";
 import { fuzzedTabs, recordedTabs, throughJson, type NamedTab } from "./render-run-tabs";
@@ -567,26 +565,10 @@ function foldOf(stored: Stored, records: readonly QueuedDocRecord[], tabId = TAB
 }
 
 /** What the store spends while `run` runs. */
-function spent(
-  run: () => unknown,
-): Omit<
-  DocStoreCost, "ingestPeakBufferedBytes" | "viewWidenings" | "pieceWidenings" | "spanCharsCompared"
-> {
-  let before = { ...docStoreCost };
-  docStoreCost.peakRunBytesInHand = 0;
-  docStoreCost.peakMarkdownCharsInHand = 0;
-  run();
-  return {
-    runsDecoded: docStoreCost.runsDecoded - before.runsDecoded,
-    runsRendered: docStoreCost.runsRendered - before.runsRendered,
-    runsKeyed: docStoreCost.runsKeyed - before.runsKeyed,
-    peakRunBytesInHand: docStoreCost.peakRunBytesInHand,
-    peakMarkdownCharsInHand: docStoreCost.peakMarkdownCharsInHand,
-    rowsWritten: docStoreCost.rowsWritten - before.rowsWritten,
-    resultsStored: docStoreCost.resultsStored - before.resultsStored,
-    resultsFound: docStoreCost.resultsFound - before.resultsFound,
-  };
-}
+const spent = (run: () => unknown) => storeCost([
+  "runsDecoded", "runsRendered", "runsKeyed", "peakRunBytesInHand", "peakMarkdownCharsInHand",
+  "rowsWritten", "resultsStored", "resultsFound",
+], run);
 
 /** `value` with every object, array, map and set in it frozen. */
 function deepFreeze<T>(value: T): T {

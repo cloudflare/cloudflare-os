@@ -5,9 +5,10 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { GoogleDocsTab } from "../src/docs-api";
-import { DocStore, docStoreCost, type DocPending } from "../src/docs-store";
+import { DocStore, type DocPending } from "../src/docs-store";
 import { initialCarry } from "../src/markdown-converter";
 import { counted, touchedBy } from "./carry-count";
+import { storeCost } from "./doc-fixture";
 import { fakeDocStorage } from "./doc-store-fake";
 import { listedTablesTab } from "./doc-store-scenarios";
 import { documentOf } from "./docs-fetched-corpus";
@@ -33,14 +34,9 @@ function keep(store: DocStore, tab: GoogleDocsTab, revision: string) {
 
 /** What `run` moved of the store's counts, and of the counted carries. */
 function spent(run: () => unknown) {
-  let before = { ...docStoreCost };
-  let carry = counted(run);
-  return {
-    ...carry,
-    runsDecoded: docStoreCost.runsDecoded - before.runsDecoded,
-    runsRendered: docStoreCost.runsRendered - before.runsRendered,
-    runsKeyed: docStoreCost.runsKeyed - before.runsKeyed,
-  };
+  let carry!: ReturnType<typeof counted>;
+  let cost = storeCost(["runsDecoded", "runsRendered", "runsKeyed"], () => { carry = counted(run); });
+  return { ...carry, ...cost };
 }
 
 /** The paragraph of each table's cell of a `listedTablesTab`, in order. */
