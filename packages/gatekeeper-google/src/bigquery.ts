@@ -3,7 +3,6 @@ import { validateRpc } from "capnweb-validate";
 import {
   GatekeeperUserVerifier, Gatekeeper, ResourceDescription, ApprovalQueue,
 } from "@gadgets/workshop-shared/gatekeeper";
-import { mapLimit } from "@gadgets/gatekeeper-kit/observers";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 import { verifyGoogleSubresourceAccess, type GoogleVerifierApi } from "./google-verifier-types";
 import { BigQueryApi, BigQueryApiError, DEFAULT_MAX_BYTES_BILLED } from "./bigquery-api";
@@ -14,7 +13,7 @@ import {
 import BIGQUERY_TYPES_CODE from "./bigquery-types.txt";
 import { accountTokens } from "./auth-retry";
 import { BIGQUERY_HOST, BIGQUERY_QUERY_PROJECT_PARAM } from "./resources";
-import { DEFAULT_CONCURRENCY, forgetObserver, recordedUnits } from "./observers";
+import { DEFAULT_CONCURRENCY, forgetObserver, mapWithConcurrency, recordedUnits } from "./observers";
 
 type Env = Cloudflare.Env;
 
@@ -130,7 +129,7 @@ export class BigQueryGatekeeperImpl
     let verifier = user as unknown as Fetcher<GoogleVerifierApi>;
     // Recorded as `<projectId>/<datasetId>`; "/" cannot appear in either ID.
     let datasets = recordedUnits(this.ctx.storage.kv, "observedDataset:", key => key.split("/"));
-    let readable = await mapLimit(datasets, DEFAULT_CONCURRENCY,
+    let readable = await mapWithConcurrency(datasets, DEFAULT_CONCURRENCY,
       ([projectId, datasetId]) => verifier.hasDatasetAccess(projectId, datasetId));
     let denied = readable.indexOf(false);
     if (denied >= 0) {

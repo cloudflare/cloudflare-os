@@ -16,7 +16,7 @@ import type {GoogleSlidesGatekeeperImplProps} from "../../src/slides";
 import {docsGetResponse} from "../docs-fields";
 import {batchAnswer, batchIds, DOC_MIME, FOLDER_MIME, SHEET_MIME, SLIDES_MIME} from "../drive-files";
 import {presentation, shape, slide, text} from "../slides-fixture";
-import {connectAccount, json, testEnv} from "./connected-account";
+import {connectAccount, holdGoogle, json, testEnv} from "./connected-account";
 import type {TestFacet, TestHooks, UserAccount} from "./worker";
 
 const OWNER_TOKEN = "owner-token";
@@ -596,6 +596,18 @@ describe("Drive, Docs, Sheets and Slides verifyObserverAccess", () => {
 
     backend.state.stalled.clear();
     expect(await doc.verify(observers, [`docs/document/${DOC}`])).toEqual({allowedObserverIds: ["reader"]});
+  });
+
+  it("reports one native file's failed check while another's is unanswered", async () => {
+    const backend = workspaceBackend();
+    const drive = workspaceHarness(backend, "drive", {scope: {kind: "account"}});
+    const observers = [{id: "reader", userObjectId: await drive.observer("reader-token", [DOC, SHEET])}];
+    backend.state.refusals.set("reader-token", "ACCESS_TOKEN_SCOPE_INSUFFICIENT");
+    const held = holdGoogle(url => url.hostname === "docs.googleapis.com");
+
+    await expect(drive.verify(observers, [`docs/document/${DOC}`, `sheets/spreadsheet/${SHEET}`]))
+      .rejects.toThrow(/http=403/);
+    expect(held).toHaveLength(1);
   });
 
   it("fails the whole call when Drive cannot tell", async () => {

@@ -6,7 +6,7 @@ import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import {stageCredentials} from "@gadgets/gatekeeper-kit/credential-stage";
 import type {GoogleCalendarGatekeeperImplProps, UserAccount} from "../../src/google";
-import {json, testEnv} from "./connected-account";
+import {holdGoogle, json, testEnv} from "./connected-account";
 import type {TestFacet, TestHooks} from "./worker";
 
 const BOUND = "team@group.calendar.google.com";
@@ -1128,5 +1128,18 @@ describe("Google Calendar addObserver", () => {
     await expect(calendar.addObserver("writer", "writer"))
       .rejects.toThrow(/cannot see free\/busy availability for alice@example\.com/);
     await calendar.addObserver("alice", "alice");
+  });
+
+  it("reports a failed free/busy check while another is unanswered", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.alice = "writer";
+    calendar.backend.freeBusy.alice = () => "backendError";
+    await calendar.recordLegacyCalendar(ALICE);
+    await calendar.recordLegacyCalendar(HOLIDAYS);
+    const held = holdGoogle((url, init) =>
+      url.pathname === "/calendar/v3/freeBusy" && String(init.body).includes(ALICE));
+
+    await expect(calendar.addObserver("alice", "alice")).rejects.toThrow(/backendError/);
+    expect(held).toHaveLength(1);
   });
 });

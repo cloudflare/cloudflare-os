@@ -6,7 +6,6 @@ import {
 } from "@gadgets/workshop-shared/gatekeeper";
 import { cardExcerpt, html, type SafeHtml } from "@gadgets/gatekeeper-kit/action-card";
 import { buildDescription, codeSpan } from "@gadgets/gatekeeper-kit/action-description";
-import { mapLimit } from "@gadgets/gatekeeper-kit/observers";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 import { verifyGoogleSubresourceAccess, type GoogleVerifierApi } from "./google-verifier-types";
 import {
@@ -26,7 +25,7 @@ import CALENDAR_TYPES_CODE from "./calendar-types.txt";
 import { obsContext } from "./observability.js";
 import { accountTokens, userAccount, type AccessTokenProvider } from "./auth-retry";
 import { PendingActionStore } from "./pending-actions";
-import { DEFAULT_CONCURRENCY, forgetObserver, recordedUnits } from "./observers";
+import { DEFAULT_CONCURRENCY, forgetObserver, mapWithConcurrency, recordedUnits } from "./observers";
 
 const logger = obsContext.createLogger({ component: "gatekeeper.google", vendorId: "google" });
 
@@ -537,7 +536,7 @@ export class GoogleCalendarGatekeeperImpl
     }
     let calendars = recordedUnits(
       this.ctx.storage.kv, "observedAvailabilityCalendar:", decodeURIComponent);
-    let visible = await mapLimit(calendars, DEFAULT_CONCURRENCY,
+    let visible = await mapWithConcurrency(calendars, DEFAULT_CONCURRENCY,
       recorded => verifier.hasCalendarFreeBusyAccess(recorded));
     let denied = visible.indexOf(false);
     if (denied >= 0) {

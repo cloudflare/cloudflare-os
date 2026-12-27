@@ -22,6 +22,29 @@ const OBSERVER_WITHHOLD_PREFIX = "observer-withhold:";
 export const DEFAULT_CONCURRENCY = 6;
 
 /**
+ * Runs `fn` over `items` with at most `limit` in flight, preserving input order in the result.
+ *
+ * It rejects as soon as one call does, and the calls running or waiting go on. The kit's mapLimit
+ * waits for the running ones first, so a request Google never answers would keep a failed access
+ * check from ever being reported.
+ */
+export async function mapWithConcurrency<In, Out>(
+  items: readonly In[],
+  limit: number,
+  fn: (item: In) => Promise<Out>,
+): Promise<Out[]> {
+  let results: Out[] = Array.from({ length: items.length });
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      let index = next++;
+      results[index] = await fn(items[index]);
+    }
+  }));
+  return results;
+}
+
+/**
  * The units earlier reads recorded under `prefix`, whether or not the read that recorded one was
  * authorized. Throws when one of them read something no observer can be verified against.
  */

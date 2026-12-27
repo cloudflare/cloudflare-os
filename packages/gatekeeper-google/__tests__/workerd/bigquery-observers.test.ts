@@ -5,7 +5,7 @@
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {BigQueryGatekeeperImplProps} from "../../src/google";
-import {connectAccount, json, testEnv} from "./connected-account";
+import {connectAccount, holdGoogle, json, testEnv} from "./connected-account";
 import type {TestFacet, TestHooks} from "./worker";
 
 const OWNER_TOKEN = "owner-token";
@@ -394,6 +394,19 @@ describe("BigQuery addObserver", () => {
     backend.state.refusals.set("analyst-token proj/sales", {status: 403, reason: "rateLimitExceeded"});
 
     await expect(bigQuery.addObserver("analyst", analyst)).rejects.toThrow(/http=403.*rateLimitExceeded/);
+  });
+
+  it("reports one recorded dataset's failed check while another's is unanswered", async () => {
+    const backend = bigQueryBackend();
+    const bigQuery = bigQueryHarness(backend, {scopedProjectId: "proj"});
+    await bigQuery.recordLegacyDataset("proj/sales");
+    await bigQuery.recordLegacyDataset("proj/web");
+    const analyst = await bigQuery.observer("analyst-token", ["proj/sales", "proj/web"]);
+    backend.state.refusals.set("analyst-token proj/web", {status: 403, reason: "rateLimitExceeded"});
+    const held = holdGoogle(url => url.pathname.endsWith("/datasets/sales"));
+
+    await expect(bigQuery.addObserver("analyst", analyst)).rejects.toThrow(/http=403.*rateLimitExceeded/);
+    expect(held).toHaveLength(1);
   });
 });
 

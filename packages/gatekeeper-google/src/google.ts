@@ -87,7 +87,7 @@ import {
   beginStoredOAuthFlow, claimStoredOAuthFlow, mergeGrantedResources, prepareOAuthFlow,
   shouldDeleteCredentialsOnAlarm, type OAuthFlowMode,
 } from "./oauth-flow";
-import { DEFAULT_CONCURRENCY } from "./observers";
+import { DEFAULT_CONCURRENCY, mapWithConcurrency } from "./observers";
 import {
   getBasePath,
   getBaseUrl,
@@ -741,7 +741,7 @@ export class UserAccount extends DurableObject<Env> {
       let chat = new ChatApi(getToken);
       // Chat answers for one space per request, so a few run at a time.
       let entries = [...conversations];
-      let answers = await mapLimit(entries, DEFAULT_CONCURRENCY,
+      let answers = await mapWithConcurrency(entries, DEFAULT_CONCURRENCY,
         ([subresource, { spaceName, members }]) =>
           this.#access.cached(subresource, ttl, () => hasChatAccess(chat, spaceName, members)));
       entries.forEach(([subresource], index) => access.set(subresource, answers[index]));
@@ -762,7 +762,7 @@ export class UserAccount extends DurableObject<Env> {
     if (nativeFiles.size > 0) {
       // Docs, Sheets and Slides answer for one file per request, so a few run at a time.
       let entries = [...nativeFiles];
-      let answers = await mapLimit(entries, DEFAULT_CONCURRENCY, ([subresource, file]) =>
+      let answers = await mapWithConcurrency(entries, DEFAULT_CONCURRENCY, ([subresource, file]) =>
           this.#access.cached(subresource, ttl, () => hasNativeFileAccess(getToken, file)));
       entries.forEach(([subresource], index) => access.set(subresource, answers[index]));
     }

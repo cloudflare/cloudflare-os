@@ -2,6 +2,7 @@
 
 import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
+import {onTestFinished, vi} from "vitest";
 import type {TestHooks, UserAccount} from "./worker";
 
 /** The test Worker's Durable Objects, which the generated `Env` does not name. */
@@ -32,3 +33,23 @@ export async function connectAccount(
 /** A Google API's JSON answer. */
 export const json = (value: unknown, status = 200, headers?: HeadersInit) =>
   Response.json(value, {status, headers});
+
+/**
+ * Has the stubbed Google leave each request `matches` picks unanswered until the test ends. Returns
+ * the URLs of those it has left so.
+ */
+export function holdGoogle(matches: (url: URL, init: RequestInit) => boolean): string[] {
+  const google = fetch;
+  const held: string[] = [];
+  const {promise: released, resolve: release} = Promise.withResolvers<void>();
+  onTestFinished(() => release());
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (matches(url, init)) {
+      held.push(url.href);
+      await released;
+    }
+    return google(input, init);
+  });
+  return held;
+}

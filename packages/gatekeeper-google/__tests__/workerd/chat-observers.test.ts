@@ -5,7 +5,7 @@
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {GoogleChatGatekeeperImplProps} from "../../src/chat";
-import {connectAccount, json, testEnv} from "./connected-account";
+import {connectAccount, holdGoogle, json, testEnv} from "./connected-account";
 import type {TestFacet, TestHooks} from "./worker";
 
 const OWNER_TOKEN = "owner-token";
@@ -245,5 +245,16 @@ describe("Google Chat verifyObserverAccess", () => {
 
     backend.refusals.clear();
     expect(await chat.verify(observers, [SPACE])).toEqual({allowedObserverIds: ["member"]});
+  });
+
+  it("reports one conversation's failed check while another's is unanswered", async () => {
+    const backend = googleBackend();
+    const chat = chatHarness(backend);
+    const observers = [{id: "member", userObjectId: await chat.observer("member-token", "200")}];
+    backend.refusals.set("member-token", "ACCESS_TOKEN_SCOPE_INSUFFICIENT");
+    const held = holdGoogle(url => url.pathname === "/v1/spaces/AAAA");
+
+    await expect(chat.verify(observers, [SPACE, "chat/space/BBBB"])).rejects.toThrow(/ACCESS_TOKEN_SCOPE_INSUFFICIENT/);
+    expect(held).toHaveLength(1);
   });
 });
