@@ -197,7 +197,8 @@ function spreadsheetInfo(result: RestSpreadsheet): SpreadsheetInfo {
 
 // A merge's cells. Google sends both ends of every merge, where a protected range leaves out an end it
 // does not bound, so one without an end is read as covering no cells: it has no name to give.
-const mergeOf = (merge: RestGridRange): Rect => rectOf({ endRowIndex: 0, endColumnIndex: 0, ...merge });
+const mergeOf = (merge: RestGridRange): Rect =>
+  rectOf({ ...merge, endRowIndex: merge.endRowIndex ?? 0, endColumnIndex: merge.endColumnIndex ?? 0 });
 
 // `metadata` with the merges `merges` holds for its sheets, by sheet ID.
 function withMergesOf(
