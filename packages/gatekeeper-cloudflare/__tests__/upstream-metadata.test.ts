@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { CF_CONNECTIONS, CF_OPERATIONS, CF_PLATFORM_OPERATIONS } from "../src/metadata/routes.js";
 
 const WORKER_SCRIPT_SCOPES = CF_CONNECTIONS["worker-script"].scopes;
+const WORKER_DEPLOY_SCOPES = CF_CONNECTIONS["worker-script-deploy"].scopes;
 
 const SRC = path.resolve(import.meta.dirname, "../src");
 const VERBS = ["get", "post", "put", "patch", "delete"];
@@ -50,6 +51,7 @@ for (const file of ["worker-script-api.ts", "cloudflare-configurators.ts"]) walk
   if (calls.length > 0) methods.set(node.name.getText(), calls);
 });
 const calls = [...methods].flatMap(([name, made]) => made.map(call => ({ name, call })));
+const isRead = (call: string) => call.startsWith("GET ");
 
 describe("Cloudflare's description of each Worker call", () => {
   it("is read at all", () => {
@@ -59,10 +61,9 @@ describe("Cloudflare's description of each Worker call", () => {
   it.each(calls)("$name asks for a scope that allows $call", ({ call }) => {
     const declared = described.get(call);
     expect(declared, `${call} declares no scope, so OAuth may be refused`).not.toEqual([]);
-    expect(
-      WORKER_SCRIPT_SCOPES.some(scope => declared?.includes(scope)),
-      `${WORKER_SCRIPT_SCOPES} is none of ${declared}`,
-    ).toBe(true);
+    for (const asked of isRead(call) ? [WORKER_SCRIPT_SCOPES, WORKER_DEPLOY_SCOPES] : [WORKER_DEPLOY_SCOPES]) {
+      expect(asked.some(scope => declared?.includes(scope)), `${asked} is none of ${declared}`).toBe(true);
+    }
   });
 
   it("has a reply check for every call the client can make, and no others", () => {
@@ -75,7 +76,32 @@ describe("Cloudflare's description of each Worker call", () => {
     for (const [call, route] of listed) {
       expect(route.responseShape, call).toBeDefined();
       expect(route.access, `${call} restates its method`).toBeUndefined();
+      expect(route.approval !== undefined, `${call} says who approves it`).toBe(!isRead(call));
     }
+  });
+
+  it("writes only from an action, and never auto-approves what needs a person", () => {
+    const writes = calls.filter(({ call }) => !isRead(call));
+    const applied = new Set<string>();
+    walk(parse("worker-script-actions.ts"), node => {
+      if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return;
+      const write = writes.find(({ name }) => name === (node.expression as ts.PropertyAccessExpression).name.text);
+      if (!write) return;
+      let verdict: string | undefined;
+      let inApply = false;
+      for (let at: ts.Node | undefined = node; at && !verdict; at = at.parent) {
+        if (ts.isPropertyAssignment(at) && at.name.getText() === "apply") inApply = true;
+        if (!ts.isObjectLiteralExpression(at)) continue;
+        verdict = at.properties.filter(ts.isPropertyAssignment)
+          .find(({ name }) => name.getText() === "autoApprovable")?.initializer.getText();
+      }
+      expect(verdict, `${write.name} is outside an action`).toBeDefined();
+      expect(inApply, `${write.name} can run before it is approved`).toBe(true);
+      expect(verdict, `${write.name} follows its approval rule`)
+        .toBe(CF_OPERATIONS[write.call]?.approval === "automatic" ? "true" : "false");
+      applied.add(write.name);
+    });
+    expect([...applied].toSorted()).toEqual(writes.map(({ name }) => name).toSorted());
   });
 });
 

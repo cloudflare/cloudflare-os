@@ -1,6 +1,7 @@
-// How CF OS uses Cloudflare's API: the connection types, reply checks and error
-// advice. Paths and permissions stay in Cloudflare's API description, and
-// upstream-metadata.test.ts compares our calls with both.
+// How CF OS uses Cloudflare's API: the connection types, what needs a person's
+// approval, reply checks and error advice. Paths and permissions stay in
+// Cloudflare's API description, and upstream-metadata.test.ts compares our calls
+// with both.
 import type {
   GatekeeperResponseShapeSpec,
   OperationRoute,
@@ -41,6 +42,17 @@ export const CF_CONNECTIONS = {
     description: "Read the settings, source code, versions, and deployments of one Worker.",
     urlPattern: `${DASHBOARD}/:accountId/workers/services/view/:scriptName`,
     scopes: READ_WORKER,
+  },
+  // The dashboard's code editor, because scopes are asked for per type: someone
+  // who only wants to read a Worker isn't asked to let Workshop edit every Worker
+  // in the account. Unlike `workers-scripts.write`, `edit` can't delete one.
+  "worker-script-deploy": {
+    title: "Cloudflare Worker (read and deploy)",
+    description:
+      "Read one Worker, and upload, deploy and roll back its versions. An agent asks you each time; " +
+      "a gadget you've accepted may not.",
+    urlPattern: `${DASHBOARD}/:accountId/workers/services/edit/:scriptName/production`,
+    scopes: [...READ_WORKER, "workers-scripts.edit"],
   },
 } satisfies Readonly<Record<string, ConnectionType>>;
 
@@ -217,6 +229,8 @@ export const CF_OPERATIONS: Readonly<Record<string, OperationRoute>> = {
   },
   "POST /accounts/{account_id}/workers/scripts/{script_name}/deployments": {
     slice: "worker-script",
+    // Changes what the Worker's visitors get.
+    approval: "person",
     responseShape: UUID_OBJECT,
   },
   "GET /accounts/{account_id}/workers/workers/{worker_id}": {
@@ -233,6 +247,8 @@ export const CF_OPERATIONS: Readonly<Record<string, OperationRoute>> = {
   },
   "POST /accounts/{account_id}/workers/workers/{worker_id}/versions": {
     slice: "worker-script",
+    // Can run at a preview URL straight away, with the Worker's real bindings and secrets.
+    approval: "person",
     responseShape: UUID_OBJECT,
   },
 };

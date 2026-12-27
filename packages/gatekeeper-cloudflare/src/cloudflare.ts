@@ -22,6 +22,7 @@ import {
   CLOUDFLARE_RESOURCES,
   ACCOUNT_OBSERVABILITY_RESOURCE,
   WORKER_OBSERVABILITY_RESOURCE,
+  WORKER_DEPLOY_RESOURCE,
   WORKER_SCRIPT_RESOURCE,
   grantedResourcePatterns,
   accountObservabilityUrl,
@@ -614,8 +615,11 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     if (script) {
       // The picker asks for these scopes first, but a direct call can skip it.
       const granted = grantedResourcePatterns(await this.#account().getGrantedScopes());
-      if (!granted.includes(WORKER_SCRIPT_RESOURCE.urlPattern)) {
-        throw new Error("Reconnect Cloudflare to allow reading this Worker's settings and source.");
+      const resource = script.canDeploy ? WORKER_DEPLOY_RESOURCE : WORKER_SCRIPT_RESOURCE;
+      if (!granted.includes(resource.urlPattern)) {
+        throw new Error(script.canDeploy
+          ? "Reconnect Cloudflare to allow uploading and deploying this Worker."
+          : "Reconnect Cloudflare to allow reading this Worker's settings and source.");
       }
       // The binding keeps the Worker's permanent ID, so a Worker later created under the same name
       // is never read in its place. The lookup also takes an ID, so the name has to match.
@@ -629,7 +633,7 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
         class: this.ctx.exports.CloudflareWorkerScriptGatekeeper({
           props: { userObjectId: this.ctx.props.userObjectId, ...script, workerId: worker.id },
         }),
-        resource: WORKER_SCRIPT_RESOURCE,
+        resource,
       };
     }
     const parsed = parseObservabilityResourceUrl(url);
@@ -656,7 +660,8 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
         ui: new RpcStub(new CloudflareWorkerConfiguratorUI(getToken)),
       };
     }
-    if (resourceUrlPattern === WORKER_SCRIPT_RESOURCE.urlPattern) {
+    if (resourceUrlPattern === WORKER_SCRIPT_RESOURCE.urlPattern ||
+        resourceUrlPattern === WORKER_DEPLOY_RESOURCE.urlPattern) {
       return {
         iframeHtml: WORKER_SCRIPT_CONFIGURATOR_HTML,
         ui: new RpcStub(new CloudflareWorkerScriptConfiguratorUI(getToken)),

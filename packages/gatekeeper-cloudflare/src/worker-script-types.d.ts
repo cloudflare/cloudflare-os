@@ -108,7 +108,7 @@ export interface WorkerScriptContent {
   modules: WorkerScriptContentModule[];
 }
 
-/** Read-only access to one Cloudflare Worker. */
+/** Reads one Cloudflare Worker. */
 export interface CloudflareWorkerScriptSession {
   getSettings(): Promise<WorkerScriptSettings>;
 
@@ -129,4 +129,67 @@ export interface CloudflareWorkerScriptSession {
    * traffic now.
    */
   listDeployments(input?: ListWorkerDeploymentsInput): Promise<WorkerDeploymentSummary[]>;
+}
+
+/** New content for a module the version already has. */
+export interface WorkerModuleReplacement {
+  /** The module's `name`, as `getScriptContent()` returns it. */
+  name: string;
+  /** The module's whole new text. */
+  content: string;
+}
+
+export interface UploadWorkerVersionInput {
+  /**
+   * The full `id` of the version to change. Everything not in `modules` is copied from it: the
+   * other modules, settings, bindings and secrets. Use the `versionId` the source was read from.
+   */
+  baseVersionId: string;
+  /** Modules to replace, up to 900,000 characters in total. The whole version can be 2 MB. */
+  modules: WorkerModuleReplacement[];
+  /**
+   * What changed, shown in the Worker's version history. At most 100 characters. Use a different
+   * one for each upload, since it's how you find the new version.
+   */
+  message: string;
+}
+
+export interface DeployWorkerVersionInput {
+  /** The full `id` of the version to send all traffic to. */
+  versionId: string;
+  /** Why, shown in the Worker's deployment history. At most 100 characters. */
+  message: string;
+}
+
+/** Access to one Cloudflare Worker that can also upload and deploy it. */
+export interface CloudflareWorkerDeploySession extends CloudflareWorkerScriptSession {
+  /**
+   * Uploads a new version without moving the Worker's traffic to it. Once uploaded,
+   * find it in `listVersions()` by its `message`, as someone else may have uploaded since, and pass
+   * its `id` to `deployVersion()` to make it live. If `getSubdomain()` says `previewsEnabled`, its
+   * preview URL runs it straight away, with the Worker's real bindings.
+   *
+   * Source maps are kept, except those of the modules replaced. To keep one, replace it too: it's
+   * named after its module with `.map` added, and `getScriptContent()` doesn't list it. A map the
+   * version doesn't have can't be added.
+   *
+   * Refuses a Worker with static assets, Durable Object classes or containers of its own, since
+   * those can't be carried over to the new version.
+   */
+  uploadVersion(input: UploadWorkerVersionInput): Promise<void>;
+
+  /**
+   * Sends all of the Worker's traffic to a version. To roll back, deploy an earlier version from
+   * `listDeployments()`. Fails if a secret has changed since the version was uploaded, or if
+   * another deployment is found to have happened since this was requested. Cloudflare can't make
+   * that check part of the deployment, so one made at the same moment can still be replaced.
+   *
+   * Refuses a version with Durable Object migrations that haven't run yet, since deploying it would
+   * run them, and they can delete stored data.
+   *
+   * Returns once the deploy is requested, which can be long before it is
+   * approved. Check `listDeployments()` before treating the version as live.
+   * Durable Objects that are already running can keep the old code for a few minutes after that.
+   */
+  deployVersion(input: DeployWorkerVersionInput): Promise<void>;
 }

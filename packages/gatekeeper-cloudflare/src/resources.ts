@@ -18,11 +18,13 @@ function supportedResource(id: keyof typeof CF_CONNECTIONS): SupportedResource {
 export const ACCOUNT_OBSERVABILITY_RESOURCE = supportedResource("account-observability");
 export const WORKER_OBSERVABILITY_RESOURCE = supportedResource("worker-observability");
 export const WORKER_SCRIPT_RESOURCE = supportedResource("worker-script");
+export const WORKER_DEPLOY_RESOURCE = supportedResource("worker-script-deploy");
 
 export const CLOUDFLARE_RESOURCES: SupportedResource[] = [
   ACCOUNT_OBSERVABILITY_RESOURCE,
   WORKER_OBSERVABILITY_RESOURCE,
   WORKER_SCRIPT_RESOURCE,
+  WORKER_DEPLOY_RESOURCE,
 ];
 
 const SCOPES_BY_PATTERN = new Map(
@@ -109,20 +111,38 @@ export function parseWorkerSubresourceId(id: string): WorkerSubresource {
   throw new Error("Not a Cloudflare Worker subresource.");
 }
 
-const WORKER_PATH = /^\/([a-fA-F\d]{32})\/workers\/services\/view\/(\w[\w-]{0,254})\/?$/;
+// The dashboard's page for a Worker, or its code editor.
+const WORKER_PATH =
+  /^\/([a-fA-F\d]{32})\/workers\/services\/(?:view\/(\w[\w-]{0,254})|edit\/(\w[\w-]{0,254})\/production)\/?$/;
 
 export function workerScriptUrl(accountId: string, scriptName: string): string {
   return `${DASHBOARD_ORIGIN}/${assertCloudflareAccountId(accountId)}/workers/services/view/` +
     encodeURIComponent(scriptName);
 }
 
-/** The Worker a workerScriptUrl names, or null for any other URL. */
-export function parseWorkerScriptUrl(url: string): { accountId: string; scriptName: string } | null {
+/** The URL of a connection that can change the Worker as well as read it. */
+export function workerDeployUrl(accountId: string, scriptName: string): string {
+  return `${workerScriptUrl(accountId, scriptName).replace("/services/view/", "/services/edit/")}` +
+    "/production";
+}
+
+/** The Worker a workerScriptUrl or workerDeployUrl names, or null for any other URL. */
+export function parseWorkerScriptUrl(
+  url: string,
+): { accountId: string; scriptName: string; canDeploy: boolean } | null {
   if (!URL.canParse(url)) return null;
+  // Only the path decides, as when the Workshop matches the URL to a type. An edit
+  // path in the query or fragment of a read-only Worker's URL must not let the
+  // connection deploy.
   const { origin, pathname } = new URL(url);
   const match = origin === DASHBOARD_ORIGIN ? WORKER_PATH.exec(pathname) : null;
-  if (!match?.[1] || !match[2]) return null;
-  return { accountId: assertCloudflareAccountId(match[1]), scriptName: match[2] };
+  const scriptName = match?.[2] ?? match?.[3];
+  if (!match?.[1] || scriptName === undefined) return null;
+  return {
+    accountId: assertCloudflareAccountId(match[1]),
+    scriptName,
+    canDeploy: match[3] !== undefined,
+  };
 }
 
 export function workerObservabilityUrl(accountId: string, workerName: string): string {

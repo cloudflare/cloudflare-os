@@ -5,8 +5,8 @@ Cloudflare OAuth, serving four unrelated purposes from one connected account —
   resources. Both observability resource types request `workers-observability.read` and
   `workers-scripts.metadata_read`. The metadata scope includes `com.cloudflare.edge.worker.script.analytics.read`,
   which Cloudflare uses for per-Worker IAM, without granting script source access. The binding still
-  sets the read boundary (a whole account or one Worker). The fourth is the read-only **Worker**
-  resource (`worker-script-*.ts`), described below.
+  sets the read boundary (a whole account or one Worker). The other two cover one **Worker**,
+  to read or to read and deploy (`worker-script-*.ts`), described below.
 
 - Layering: `observability-api.ts` is the only place that talks HTTP; `observability-parse.ts`
   validates every response (no blind casts); `observability-session.ts` is the agent-facing session,
@@ -65,9 +65,12 @@ Cloudflare OAuth, serving four unrelated purposes from one connected account —
 - Copy fields out of Cloudflare's version one by one, never spread it: it carries plain-text binding
   values (`bindings` and `env`) and an asset upload token (`assets.jwt`).
 - `metadata/routes.ts` holds what Cloudflare's API description can't say about our use of it: what
-  each connection type asks for, reply checks and error advice. Don't repeat the description there;
+  each connection type asks for, reply checks and error advice, and which calls need a person. Don't repeat the description there;
   `upstream-metadata.test.ts` compares the two. After changing `openapi-operations.jsonl` or the pin in
   `package.json`, run `generate:openapi`.
+- Cloudflare silently drops any setting an upload leaves out. `versionInputFrom` copies the ones it
+  knows and refuses a version with any other, so a setting Cloudflare adds later is refused until it
+  is added there.
 - `checkWorkerAccess` and `checkTelemetryAccess` share `#checkAccess`: same caching, same fail-closed
   rules. Source is proven by module content in the reply, not by the status, and checked on the version
   that was read: another may be too large to return.

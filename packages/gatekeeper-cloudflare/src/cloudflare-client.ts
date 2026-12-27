@@ -44,7 +44,7 @@ import { VENDOR_ID } from "./vendor";
 export type CloudflareApiClient = Client<Api>;
 export const CF_API_BASE = "https://api.cloudflare.com/client/v4";
 export const CF_API_TIMEOUT_MS = 30_000;
-const DOWNLOAD_SCRIPT_MAX_BYTES = 2 * 1024 * 1024;
+export const DOWNLOAD_SCRIPT_MAX_BYTES = 2 * 1024 * 1024;
 /**
  * Response byte budget for `GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}?include=modules`.
  * Base64 inflates decoded module bytes by 4/3, plus JSON envelope and metadata overhead, so a
@@ -53,6 +53,11 @@ const DOWNLOAD_SCRIPT_MAX_BYTES = 2 * 1024 * 1024;
  */
 export const MAX_VERSION_MODULES_RESPONSE_BYTES =
   Math.ceil((DOWNLOAD_SCRIPT_MAX_BYTES * 4) / 3) + 512 * 1024;
+/**
+ * The budget when that read also asks for source maps, which are often several times the size of
+ * the code. An upload copies them, so a large map must not make small code impossible to edit.
+ */
+export const MAX_VERSION_SOURCE_MAPS_RESPONSE_BYTES = 12 * 1024 * 1024;
 
 export { CLOUDFLARE_ROUTING_FAILURE_CODES, isStructuredCloudflareErrorEnvelope };
 export type { Api, OperationOf };

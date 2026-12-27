@@ -85,6 +85,11 @@ export interface OperationRoute {
   readonly slice: string;
   /** Set only where the method misleads. Otherwise a GET reads and anything else writes. */
   readonly access?: "read" | "write" | "dynamic";
+  /**
+   * Whether an agent's write waits for a person every time, or can follow the Workshop's auto-approval
+   * rules. A gadget whose code the user accepted applies its writes either way.
+   */
+  readonly approval?: "person" | "automatic";
   readonly responseShape?: GatekeeperResponseShapeSpec;
   /** `false` when the call goes through another client. */
   readonly openapiClient?: false;

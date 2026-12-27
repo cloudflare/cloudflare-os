@@ -2,6 +2,7 @@ import { ActionApplyError, ActionOutcomeUnknownError } from "@gadgets/gatekeeper
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CloudflareAuthUnavailableError, createCloudflareClient } from "../src/cloudflare-client";
 import { classifyCloudflarePreDispatchError, runCloudflareMutation } from "../src/platform-api";
+import { WorkerScriptApi } from "../src/worker-script-api";
 
 const ACCOUNT = "0123456789abcdef0123456789abcdef";
 const DEPLOYMENTS = "/accounts/{account_id}/workers/scripts/{script_name}/deployments";
@@ -83,6 +84,17 @@ describe("Cloudflare write outcomes", () => {
     expect(outcome(await deploy())).toBe("unknown");
     const noToken = new CloudflareAuthUnavailableError("no token");
     expect(await caught(runCloudflareMutation(() => Promise.reject(noToken)))).toBe(noToken);
+  });
+
+  it("leaves a Worker change retryable when no token could be fetched for it", async () => {
+    const mock = stub(reply(200, ""));
+    const api = new WorkerScriptApi(() => Promise.reject(new Error("CANARY")), ACCOUNT, "a".repeat(32));
+    for (const write of [() => api.uploadVersion({}), () => api.deployVersion("edge", "v1", "Ship")]) {
+      const err = await caught(runCloudflareMutation(write));
+      expect(outcome(err)).toBe("retryable");
+      expect(err.message).not.toContain("CANARY");
+    }
+    expect(mock).not.toHaveBeenCalled();
   });
 
   it.each([

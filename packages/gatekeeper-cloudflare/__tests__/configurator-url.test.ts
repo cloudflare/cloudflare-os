@@ -18,7 +18,8 @@ import {
   accountObservabilityUrl,
   parseObservabilityResourceUrl,
   workerObservabilityUrl,
-  parseWorkerScriptUrl, workerScriptUrl,
+  parseWorkerScriptUrl, WORKER_DEPLOY_RESOURCE, WORKER_SCRIPT_RESOURCE, workerDeployUrl,
+  workerScriptUrl,
 } from "../src/resources.js";
 
 const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
@@ -82,6 +83,18 @@ describe("configurator resource URLs", () => {
     expect(url).toBe(workerScriptUrl(ACCOUNT_ID, "api-worker"));
     expect(await workerScriptConfigurator.initialValuesFromResourceUrl!(
       { resourceUrl: url as string, ui: noUi } as never)).toEqual(values);
+  });
+
+  it("builds the URL that can deploy only on that type's card, and prefills from it", async () => {
+    const values = { accountId: ACCOUNT_ID, workerName: "api-worker" };
+    const url = workerScriptConfigurator.resourceUrl!({
+      values, ui: noUi, acceptedResourceUrlPatterns: [WORKER_DEPLOY_RESOURCE.urlPattern] });
+    expect(url).toBe(workerDeployUrl(ACCOUNT_ID, "api-worker"));
+    expect(await workerScriptConfigurator.initialValuesFromResourceUrl!(
+      { resourceUrl: url as string, ui: noUi } as never)).toEqual(values);
+    expect(workerScriptConfigurator.resourceUrl!({
+      values, ui: noUi, acceptedResourceUrlPatterns: [WORKER_SCRIPT_RESOURCE.urlPattern] }))
+      .toBe(workerScriptUrl(ACCOUNT_ID, "api-worker"));
   });
 
   it("doesn't prefill a Worker name that the server would refuse", async () => {

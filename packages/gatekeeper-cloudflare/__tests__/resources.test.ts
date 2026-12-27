@@ -1,7 +1,10 @@
+import { matchesResourceUrlPattern } from "@gadgets/workshop-shared/gatekeeper";
 import { describe, expect, it } from "vitest";
 import {
   ACCOUNT_OBSERVABILITY_RESOURCE,
+  CLOUDFLARE_RESOURCES,
   WORKER_OBSERVABILITY_RESOURCE,
+  WORKER_DEPLOY_RESOURCE,
   WORKER_SCRIPT_RESOURCE,
   accountObservabilityUrl,
   grantedResourcePatterns,
@@ -11,6 +14,7 @@ import {
   parseObservabilitySubresourceId,
   parseWorkerScriptUrl,
   parseWorkerSubresourceId,
+  workerDeployUrl,
   workerObservabilityUrl,
   workerScriptUrl,
   workerSubresourceId,
@@ -19,6 +23,7 @@ import { CF_CONNECTIONS } from "../src/metadata/routes";
 import { BILLING_SCOPES, persistentScopesForResources } from "../src/oauth";
 
 const WORKER_SCRIPT_SCOPES = CF_CONNECTIONS["worker-script"].scopes;
+const WORKER_DEPLOY_SCOPES = CF_CONNECTIONS["worker-script-deploy"].scopes;
 const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
 
 describe("Cloudflare observability resources", () => {
@@ -148,9 +153,37 @@ describe("Cloudflare Worker resource", () => {
       .toEqual([WORKER_SCRIPT_RESOURCE.urlPattern]);
   });
 
+  it("asks to edit Workers only for a connection that deploys", () => {
+    expect(scopesForResources([WORKER_DEPLOY_RESOURCE.urlPattern])).toEqual(WORKER_DEPLOY_SCOPES);
+    expect(WORKER_SCRIPT_SCOPES).not.toContain("workers-scripts.edit");
+    expect(grantedResourcePatterns([...WORKER_DEPLOY_SCOPES]))
+      .toEqual([WORKER_SCRIPT_RESOURCE.urlPattern, WORKER_DEPLOY_RESOURCE.urlPattern]);
+  });
+
+  it("tells a connection that deploys from one that only reads", () => {
+    const url = workerDeployUrl(ACCOUNT_ID, "api-worker");
+    expect(parseWorkerScriptUrl(url))
+      .toEqual({ accountId: ACCOUNT_ID, scriptName: "api-worker", canDeploy: true });
+    const matching = (target: string) => CLOUDFLARE_RESOURCES
+      .filter(({ urlPattern }) => matchesResourceUrlPattern(urlPattern, target)).map(({ id }) => id);
+    expect(matching(url)).toEqual(["worker-script-deploy"]);
+    expect(matching(workerScriptUrl(ACCOUNT_ID, "api-worker"))).toEqual(["worker-script"]);
+  });
+
+  it("decides whether a connection deploys from the path alone", () => {
+    const read = workerScriptUrl(ACCOUNT_ID, "api-worker");
+    const deploy = workerDeployUrl(ACCOUNT_ID, "api-worker");
+    for (const extra of ["", "?a=1", "#a", "?x=/services/edit/api-worker/production", "#/services/edit/api-worker/production"]) {
+      expect(parseWorkerScriptUrl(read + extra), extra).toMatchObject({ canDeploy: false });
+      expect(parseWorkerScriptUrl(deploy + extra), extra).toMatchObject({ canDeploy: true });
+    }
+    expect(parseWorkerScriptUrl("not a URL")).toBeNull();
+  });
+
   it("tells a Worker's URL from its observability URL", () => {
     const url = workerScriptUrl(ACCOUNT_ID, "api-worker");
-    expect(parseWorkerScriptUrl(url)).toEqual({ accountId: ACCOUNT_ID, scriptName: "api-worker" });
+    expect(parseWorkerScriptUrl(url))
+      .toEqual({ accountId: ACCOUNT_ID, scriptName: "api-worker", canDeploy: false });
     expect(parseWorkerScriptUrl(workerObservabilityUrl(ACCOUNT_ID, "api-worker"))).toBeNull();
     expect(() => parseObservabilityResourceUrl(url)).toThrow("Unsupported");
   });

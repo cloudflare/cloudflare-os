@@ -18,7 +18,7 @@ This package provides Cloudflare OAuth integration for Gadgets. It serves four p
   their names, timing, services, and counts describe the whole cross-service trace; a Worker binding
   can still retrieve its own events for a known trace ID.
 - **Workers:** gadgets can read one Worker's settings, workers.dev status, versions, deployments and
-  source code, but change nothing. See [Reading a Worker](#reading-a-worker).
+  source code. A separate "read and deploy" connection can also upload and deploy versions. See [Reading a Worker](#reading-a-worker) and [Changing a Worker](#changing-a-worker).
 
 Observability connections request both `workers-observability.read` and
 `workers-scripts.metadata_read`. The latter grants read-only metadata and analytics access needed
@@ -71,6 +71,33 @@ A collaborator needs `workers-scripts.content_read` only when source was read. S
 `containsRestrictedData`, matching GitHub and GitLab: that would block web fetches and automatic
 approval for the rest of the workspace, which is most of what an agent does after reading code. So a
 credential that a build inlined into the bundle is visible to the agent.
+
+### Changing a Worker
+
+"Read and deploy" is a connection type of its own, because it also requests `workers-scripts.edit`,
+which covers every Worker in the account. It is asked for only when someone picks
+this type, not when they connect Cloudflare without choosing one. The scope can't delete a Worker. It could change secrets, but the binding offers no way to.
+
+- `uploadVersion()` replaces the text of modules an existing version has. The Worker's traffic stays
+  where it is, but if the Worker has preview URLs, they run the new code with its real bindings.
+  Source maps are kept, except those of the modules replaced.
+  Cloudflare drops every setting an upload leaves out, so the rest is copied from that version.
+  Bindings and secrets are copied by name inside Cloudflare, and their values are never read.
+- A version with anything the upload can't copy is refused: static assets, Durable Object classes,
+  containers, or a setting this package doesn't know.
+- `deployVersion()` sends all traffic to one version. Rolling back is deploying an earlier one. It
+  changes nothing if it finds that another deployment happened after it was requested. Cloudflare
+  has no conditional deploy, so one made between that check and the write is still replaced.
+- A version uploaded elsewhere can carry Durable Object migrations, which run when it's deployed and
+  can delete stored data. `deployVersion()` refuses one unless it has been live before.
+- An agent's upload or deploy always waits for approval, even in a chat set to accept changes
+  automatically. As with every connection, one made by a gadget whose code was accepted, or by the
+  user's own session, applies at once unless the Workshop holds it for review, as it does when the
+  workspace has read restricted data. When the new code is too long to show in full, the approval
+  says so.
+- A change waiting for approval survives a reconnect, and runs as whoever is connected when it's
+  approved.
+- When Cloudflare doesn't confirm a change, it isn't sent again.
 
 ### What a Worker binding trusts, and what it re-checks
 
@@ -149,9 +176,10 @@ a visible truncation for an invisible one.
 You need a Cloudflare dashboard OAuth client (client id + secret). The dashboard OAuth endpoints and
 scopes are set by `src/oauth.ts` and `src/resources.ts`. Configure the client id/secret and register
 the redirect URI. The client's scope allowlist must include `workers-observability.read`,
-`workers-scripts.metadata_read` and `workers-scripts.content_read`. Allow a newly required scope
+`workers-scripts.metadata_read`, `workers-scripts.content_read` and `workers-scripts.edit`. Allow a newly required scope
 before deploying the version that requests it, or connections that ask for it will fail.
-`workers-scripts.content_read` is requested only when someone picks a Worker.
+`workers-scripts.content_read` is requested only when someone picks a Worker, and
+`workers-scripts.edit` only for "read and deploy".
 
 ### Step 1: Register the redirect URI
 
@@ -201,8 +229,8 @@ The order controls the order of the login buttons. For the AI Gateway billing / 
 set `ENABLE_CLOUDFLARE_LIMITS=true` (see [AI Gateway billing](../../docs/ai-gateway-billing.md)); a
 user enables billing by connecting Cloudflare, which requests the billing scopes
 (`offline_access aig.read aig.run user-details.read account-settings.read`). Connecting all
-  Cloudflare gadget resources also requests `workers-observability.read`,
-  `workers-scripts.metadata_read` and `workers-scripts.content_read`.
+Cloudflare gadget resources also requests `workers-observability.read`,
+`workers-scripts.metadata_read`, `workers-scripts.content_read` and `workers-scripts.edit`.
 
 ### Step 4: Verify Setup
 
