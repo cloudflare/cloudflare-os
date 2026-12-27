@@ -8,9 +8,12 @@
 // -- shows up here rather than as a resource the backend rejects after the user has filled the form.
 
 import { describe, expect, it } from "vitest";
+import { matchesResourceUrlPattern } from "@gadgets/workshop-shared/gatekeeper";
 import accountConfigurator from "../src/configurator/cloudflare-account-configurator-ui.js";
 import workerConfigurator from "../src/configurator/cloudflare-worker-configurator-ui.js";
 import {
+  ACCOUNT_OBSERVABILITY_RESOURCE,
+  WORKER_OBSERVABILITY_RESOURCE,
   accountObservabilityUrl,
   parseObservabilityResourceUrl,
   workerObservabilityUrl,
@@ -28,6 +31,7 @@ describe("configurator resource URLs", () => {
     const url = accountConfigurator.resourceUrl!({ values: { accountId: ACCOUNT_ID }, ui: noUi });
 
     expect(url).toBe(accountObservabilityUrl(ACCOUNT_ID));
+    expect(matchesResourceUrlPattern(ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern, url as string)).toBe(true);
     expect(parseObservabilityResourceUrl(url as string)).toEqual({ accountId: ACCOUNT_ID });
   });
 
@@ -37,6 +41,7 @@ describe("configurator resource URLs", () => {
     const url = workerConfigurator.resourceUrl!({ values, ui: noUi });
 
     expect(url).toBe(workerObservabilityUrl(ACCOUNT_ID, "api-worker"));
+    expect(matchesResourceUrlPattern(WORKER_OBSERVABILITY_RESOURCE.urlPattern, url as string)).toBe(true);
     expect(parseObservabilityResourceUrl(url as string))
       .toEqual({ accountId: ACCOUNT_ID, workerName: "api-worker" });
   });
@@ -53,6 +58,7 @@ describe("configurator resource URLs", () => {
     }) as string;
 
     expect(url).toBe(workerObservabilityUrl(ACCOUNT_ID, workerName));
+    expect(matchesResourceUrlPattern(WORKER_OBSERVABILITY_RESOURCE.urlPattern, url)).toBe(true);
     expect(parseObservabilityResourceUrl(url)).toEqual({ accountId: ACCOUNT_ID, workerName });
   });
 

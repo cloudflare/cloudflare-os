@@ -1,38 +1,29 @@
 import type { SupportedResource } from "@gadgets/workshop-shared/gatekeeper";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
+import { CF_CONNECTIONS, OBSERVABILITY_SCOPE, type ConnectionType } from "./metadata/routes";
 
-const OBSERVABILITY_SCOPE = "workers-observability.read";
-// Includes the script analytics permission used by per-Worker IAM, without script source access.
-const WORKERS_METADATA_READ_SCOPE = "workers-scripts.metadata_read";
 const DASHBOARD_ORIGIN = "https://dash.cloudflare.com";
 const ACCOUNT_ID_PATTERN = /^[a-f\d]{32}$/i;
 // How assertCloudflareAccountId spells an account ID, the only spelling a subresource ID may use.
 const CANONICAL_ACCOUNT_ID_PATTERN = /^[a-f\d]{32}$/;
 const ACCOUNT_FRAGMENT = "account";
 
-export const ACCOUNT_OBSERVABILITY_RESOURCE: SupportedResource = {
-  id: "account-observability",
-  urlPattern: `${DASHBOARD_ORIGIN}/:accountId/workers-and-pages/observability`,
-  title: "Cloudflare account observability",
-  description: "Query logs, metrics, invocations, and traces across an account's Workers.",
-  grantable: true,
-};
+function supportedResource(id: keyof typeof CF_CONNECTIONS): SupportedResource {
+  const { title, description, urlPattern } = CF_CONNECTIONS[id];
+  return { id, urlPattern, title, description, grantable: true };
+}
 
-export const WORKER_OBSERVABILITY_RESOURCE: SupportedResource = {
-  id: "worker-observability",
-  urlPattern:
-    `${DASHBOARD_ORIGIN}/:accountId/workers/services/view/:workerName/production/observability`,
-  title: "Cloudflare Worker observability",
-  description: "Query logs, metrics, invocations, and traces for one Worker.",
-  grantable: true,
-};
+export const ACCOUNT_OBSERVABILITY_RESOURCE = supportedResource("account-observability");
+export const WORKER_OBSERVABILITY_RESOURCE = supportedResource("worker-observability");
 
 export const OBSERVABILITY_RESOURCES = [
   ACCOUNT_OBSERVABILITY_RESOURCE,
   WORKER_OBSERVABILITY_RESOURCE,
 ];
 
-const RESOURCE_PATTERNS = new Set(OBSERVABILITY_RESOURCES.map(resource => resource.urlPattern));
+const SCOPES_BY_PATTERN = new Map(
+  Object.values<ConnectionType>(CF_CONNECTIONS).map(type => [type.urlPattern, type.scopes]),
+);
 
 /** Validate and normalize a Cloudflare account ID at an external input boundary. */
 export function assertCloudflareAccountId(accountId: string): string {
@@ -96,19 +87,20 @@ export function parseObservabilityResourceUrl(url: string): {
   throw new Error(`Unsupported Cloudflare observability URL: ${url}`);
 }
 
-export function observabilityScopesForResources(resourceUrlPatterns?: string[]): string[] {
-  if (resourceUrlPatterns?.some(pattern => !RESOURCE_PATTERNS.has(pattern))) {
-    throw new Error("Unsupported Cloudflare resource type.");
-  }
-  return resourceUrlPatterns === undefined || resourceUrlPatterns.length > 0
-    ? [OBSERVABILITY_SCOPE, WORKERS_METADATA_READ_SCOPE]
-    : [];
+export function observabilityScopesForResources(
+  resourceUrlPatterns: string[] = [...SCOPES_BY_PATTERN.keys()],
+): string[] {
+  return [...new Set(resourceUrlPatterns.flatMap(pattern => {
+    const scopes = SCOPES_BY_PATTERN.get(pattern);
+    if (!scopes) throw new Error("Unsupported Cloudflare resource type.");
+    return scopes;
+  }))];
 }
 
 export function grantedObservabilityResourcePatterns(scopes: string[]): string[] {
-  if (!scopes.includes(OBSERVABILITY_SCOPE)) return [];
-  // Legacy grants still cover account observability; Worker bindings need fresh consent.
-  return scopes.includes(WORKERS_METADATA_READ_SCOPE)
-    ? [...RESOURCE_PATTERNS]
-    : [ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern];
+  // Legacy grants still cover account observability; the other types need every scope.
+  return [...SCOPES_BY_PATTERN]
+    .filter(([pattern, needed]) => (pattern === ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern
+      ? [OBSERVABILITY_SCOPE] : needed).every(scope => scopes.includes(scope)))
+    .map(([pattern]) => pattern);
 }
