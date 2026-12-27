@@ -6,6 +6,7 @@
 // the account's continuation to the test's context, which may not touch the account's I/O.
 
 import { env, runInDurableObject } from "cloudflare:test";
+import { exports } from "cloudflare:workers";
 import { stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expiryNotices, type TestExports, type UserAccount } from "../worker.js";
@@ -171,5 +172,15 @@ describe("UserAccount.getAccessToken", () => {
       expect(storage.kv.get("refreshToken")).toBe("refresh-new-rotated");
     });
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+it("describes the account when its identity can't be read", async () => {
+  await inAccount(Date.now() + 86_400_000, async (_, state) => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
+    const user = (exports as unknown as TestExports)
+      .GatekeeperUserImpl({ props: { userObjectId: state.id.toString() } });
+    expect(await user.describe()).toMatchObject({ grantedResourceTypeIds: [] });
+    expect(await rejection(user.getAuthenticatedEmail())).toBeInstanceOf(Error);
   });
 });

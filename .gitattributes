@@ -8,3 +8,5 @@
 
 # Written by `pnpm types:generate` (`wrangler types`) and checked by `types:generate --check`.
 **/worker-configuration.d.ts linguist-generated
+# Written by `@gadgets/cloudflare-gatekeeper` (`generate:openapi`).
+packages/gatekeeper-cloudflare/src/openapi/** linguist-generated

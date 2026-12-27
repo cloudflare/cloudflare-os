@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "echo \"run 'pnpm dev-server' in the root directory instead\" >&2 && exit 1",
     "deploy": "vp run --no-cache build:configurator && wrangler deploy",
+    "generate:openapi": "gatekeeper-openapi-schema \"${CF_OPENAPI_SPEC:-https://raw.githubusercontent.com/cloudflare/api-schemas/194ec6f335455631b89ae8d33a1ceb991831076b/openapi.json}\" --out src/openapi --sha256 d19ec3eff668fee73a1168042426d10bb878131d977c14200f3b51ea51b4cdf0 --operations openapi-operations.jsonl --scopes-extension x-forge-oauth-scopes --scopes-extension x-api-token-group",
     "test:run": "vitest run && vitest run -c vitest.worker.config.ts",
     "clean": "rm -rf dist src/generated"
   },

@@ -524,7 +524,8 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
     const [token, grantedScopes] = await Promise.all([
       account.getAccessToken().catch(() => null), account.getGrantedScopes(),
     ]);
-    const identity = token ? await fetchIdentity(token) : null;
+    // The account still works without a name, and the client has logged the failure.
+    const identity = token ? await fetchIdentity(token).catch(() => null) : null;
     const grantedResourceUrlPatterns = grantedObservabilityResourcePatterns(grantedScopes);
     return {
       displayName: identity?.displayName,

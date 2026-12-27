@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { listAccounts } from "../src/cloudflare-api";
+import { fetchIdentity, listAccounts } from "../src/cloudflare-api";
 
 const TOKEN = "test-token";
 
@@ -10,7 +10,7 @@ afterEach(() => {
 /** One `/accounts` page, shaped like Cloudflare's envelope. */
 function page(names: string[], perPage: number, totalCount?: number): Response {
   return Response.json({
-    success: true,
+    success: true, errors: [], messages: [],
     result: names.map(name => ({ id: `${name}-id`, name })),
     result_info: { page: 1, per_page: perPage, count: names.length, total_count: totalCount },
   });
@@ -25,7 +25,7 @@ it("walks every page rather than stopping at the provider's default page size", 
   // beyond the first page could not be selected, and searching for one found nothing.
   const urls: string[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
-    urls.push(String(input));
+    urls.push(input instanceof Request ? input.url : String(input));
     return urls.length === 1 ? page(names(50), 50, 62) : page(names(12, 50), 50, 62);
   }));
 
@@ -93,8 +93,34 @@ it("caps the walk so a misbehaving provider cannot loop forever", async () => {
   expect(fetchSpy).toHaveBeenCalledTimes(10);
 });
 
-it("returns no accounts when the first page fails", async () => {
+it("fails when the first page fails, so the picker doesn't look empty", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("denied", { status: 403 })));
+  await expect(listAccounts(TOKEN)).rejects.toThrow("HTTP 403");
+  vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("offline"); }));
+  await expect(listAccounts(TOKEN)).rejects.toThrow("transport failed");
+});
 
-  expect(await listAccounts(TOKEN)).toEqual([]);
+it("reads the connected user's identity", async () => {
+  const user = { id: "user-1", email: "ada@example.com", first_name: "Ada", last_name: null };
+  const fetchSpy = vi.fn(async (_request: Request) =>
+    Response.json({ success: true, errors: [], messages: [], result: user }));
+  vi.stubGlobal("fetch", fetchSpy);
+  expect(await fetchIdentity(TOKEN)).toEqual({ id: "user-1", email: "ada@example.com", displayName: "Ada" });
+  expect(fetchSpy.mock.calls[0]![0].headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
+});
+
+it("has no identity when the email is missing", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () =>
+    Response.json({ success: true, errors: [], messages: [], result: { id: "user-1" } })));
+  expect(await fetchIdentity(TOKEN)).toBeNull();
+});
+
+it.each([
+  ["Cloudflare refuses", async () => new Response("upstream text", { status: 403 })],
+  ["the connection fails", async () => { throw new TypeError("upstream text"); }],
+])("fails, without the upstream text, when %s", async (_label, respond) => {
+  vi.stubGlobal("fetch", vi.fn(respond));
+  const failure = await fetchIdentity(TOKEN).catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(Error);
+  expect(String(failure)).not.toContain("upstream text");
 });

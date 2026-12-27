@@ -1,48 +1,11 @@
 // Thin client over the Cloudflare REST API used by the gatekeeper: resolve the account's identity
 // (email) and enumerate accounts. All calls use the user's OAuth access token.
 
+import { createCloudflareClient } from "./cloudflare-client.js";
 import { VENDOR_ID } from "./vendor.js";
 import { obsContext } from "./observability.js";
 
-const API_BASE = "https://api.cloudflare.com/client/v4";
-
-const logger = obsContext.createLogger({
-  component: "gatekeeper.cloudflare", vendorId: VENDOR_ID,
-});
-
-interface CfResultInfo {
-  page?: number;
-  per_page?: number;
-  count?: number;
-  total_count?: number;
-}
-
-interface CfEnvelope<T> {
-  success: boolean;
-  result?: T;
-  result_info?: CfResultInfo;
-}
-
-/** One GET, returning the whole envelope so a paginated caller can read `result_info`. */
-async function cfRequest<T>(token: string, path: string): Promise<CfEnvelope<T> | null> {
-  const resp = await fetch(`${API_BASE}${path}`, {
-    headers: { "Authorization": `Bearer ${token}`, "Content-Type": "application/json" },
-  });
-  if (!resp.ok) {
-    logger.error("cf-gatekeeper GET failed", {
-      event: "cloudflare.api.get.failed",
-      path, status: resp.status, statusText: resp.statusText,
-    });
-    return null;
-  }
-  const data = await resp.json() as CfEnvelope<T>;
-  if (!data.success || data.result === undefined) return null;
-  return data;
-}
-
-async function cfGet<T>(token: string, path: string): Promise<T | null> {
-  return (await cfRequest<T>(token, path))?.result ?? null;
-}
+const logger = obsContext.createLogger({ component: "gatekeeper.cloudflare", vendorId: VENDOR_ID });
 
 export interface CloudflareIdentity {
   /** Cloudflare user id (stable). */
@@ -55,12 +18,11 @@ export interface CloudflareIdentity {
 /**
  * Resolve the connected user's identity via the /user API (requires `user-details.read`). We use
  * this rather than an OIDC userinfo endpoint because the dashboard OAuth client isn't permitted the
- * `openid` scope. Returns null if the email is missing.
+ * `openid` scope. Returns null if the email is missing, and throws if the lookup fails: sign-in
+ * would otherwise report an outage as an account with no verified email.
  */
 export async function fetchIdentity(token: string): Promise<CloudflareIdentity | null> {
-  const r = await cfGet<{ id?: string; email?: string; first_name?: string; last_name?: string }>(
-    token, "/user",
-  );
+  const r = (await createCloudflareClient(token).get("/user")).data.result;
   if (!r || !r.id || !r.email) return null;
   const name = [r.first_name, r.last_name].filter(Boolean).join(" ").trim();
   return {
@@ -91,24 +53,24 @@ const MAX_ACCOUNT_PAGES = 10;
  * would silently break the substring search the configurator offers today.
  */
 export async function listAccounts(token: string): Promise<CloudflareAccount[]> {
+  const client = createCloudflareClient(token);
   const accounts: CloudflareAccount[] = [];
   for (let page = 1; page <= MAX_ACCOUNT_PAGES; page++) {
-    const query = new URLSearchParams({
-      page: String(page),
-      per_page: String(ACCOUNTS_PER_PAGE),
-    });
-    const envelope = await cfRequest<Array<{ id: string; name: string }>>(
-      token, `/accounts?${query}`,
-    );
+    const reply = await client.get("/accounts", { query: { page, per_page: ACCOUNTS_PER_PAGE } })
+      .catch((error: unknown) => {
+        // An empty list would say the user has no accounts.
+        if (page === 1) throw error;
+        return null;
+      });
     // A failed page mid-walk returns what was gathered rather than nothing: a partial account list is
-    // more useful than none, and the failure is already logged by `cfRequest`.
-    if (!envelope?.result) break;
-    const result = envelope.result;
+    // more useful than none, and the failure is already logged by the client.
+    if (!reply?.data.result) break;
+    const { result, result_info: info } = reply.data;
     accounts.push(...result.map(entry => ({ accountId: entry.id, accountName: entry.name })));
     // The provider reports the page size it actually used, which may be lower than requested.
-    const perPage = envelope.result_info?.per_page ?? ACCOUNTS_PER_PAGE;
+    const perPage = info?.per_page ?? ACCOUNTS_PER_PAGE;
     if (result.length < perPage) break;
-    const total = envelope.result_info?.total_count;
+    const total = info?.total_count;
     if (total !== undefined && accounts.length >= total) break;
     if (page === MAX_ACCOUNT_PAGES) {
       logger.warn("stopped listing Cloudflare accounts at the page cap", {

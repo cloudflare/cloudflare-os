@@ -1,0 +1,8 @@
+{"operationId": "accounts-list-accounts", "method": "GET", "path": "/accounts", "tag": "Accounts", "summary": "List Accounts"}
+{"operationId": "user-user-details", "method": "GET", "path": "/user", "tag": "User", "summary": "User Details"}
+{"operationId": "worker-deployments-list-deployments", "method": "GET", "path": "/accounts/{account_id}/workers/scripts/{script_name}/deployments", "tag": "Worker Deployments", "summary": "List Worker Deployments"}
+{"operationId": "worker-deployments-create-deployment", "method": "POST", "path": "/accounts/{account_id}/workers/scripts/{script_name}/deployments", "tag": "Worker Deployments", "summary": "Create Worker Deployment"}
+{"operationId": "getWorker", "method": "GET", "path": "/accounts/{account_id}/workers/workers/{worker_id}", "tag": "Workers", "summary": "Get Worker"}
+{"operationId": "listWorkerVersions", "method": "GET", "path": "/accounts/{account_id}/workers/workers/{worker_id}/versions", "tag": "Versions", "summary": "List Worker Versions"}
+{"operationId": "createWorkerVersion", "method": "POST", "path": "/accounts/{account_id}/workers/workers/{worker_id}/versions", "tag": "Versions", "summary": "Create Worker Version"}
+{"operationId": "getWorkerVersion", "method": "GET", "path": "/accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}", "tag": "Versions", "summary": "Get Worker Version"}

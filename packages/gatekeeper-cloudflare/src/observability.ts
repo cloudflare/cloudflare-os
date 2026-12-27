@@ -5,6 +5,10 @@ export type CloudflareObservabilityFields = {
   accountsListed: number;
   /** Events a Worker-scoped read had to drop, proving the provider ignored the scope filter. */
   droppedEvents: number;
+  /** Safe fixed failure-kind identifier when logging without raw exception text. */
+  failureKind: string;
+  /** HTTP method of the outbound Cloudflare API request. */
+  method: string;
   path: string;
   /** Cloudflare error codes from a failed provider response. Codes only -- never the messages. */
   providerCodes: string;
