@@ -6,13 +6,17 @@ import { ADMIN_WORKSPACE_ACCESS_LEVELS, MAX_ADMIN_AUDIT_RETENTION_DAYS } from '@
 import type { AdminApi, AdminAuditStats, AdminWorkspaceAccess } from '@gadgets/workshop-shared/api'
 import { DurationSetting } from '../../components/DurationSetting'
 import { logRpcFailure, rpcFailureDescription } from '../../rpcErrors'
-import { ACCESS_LEVEL_NAMES } from './accessNames'
+import { ACCESS_LEVEL_NAMES, CONTENT_ABOVE_MAX_HELP, CONTENT_ACCESS_HELP } from './accessNames'
 import type { AuditFilter } from './auditFilter'
 import { AuditLog } from './AuditLog'
 import type { AuditSettings } from './auditSettings'
 
 type AdminAuditPanelProps = {
   admin: RpcStub<AdminApi>
+  /** The signed-in admin, by canonical user id, once confirmed: until then a pending request
+   * offers Deny rather than Withdraw, since whose it is is not yet known, and, from a backend
+   * older than super admins, no Approve. */
+  userId: string | undefined
   /** What the server last reported. */
   settings: AuditSettings
   /**
@@ -51,9 +55,30 @@ const Writes = ({ count }: { count: unknown }) => typeof count !== 'number' ? nu
   </span>
 )
 
-const StatsCards = ({ stats, onFilterBy }: {
+// The window's content reads, which `onShow` lists in the log. Left out, as the writes
+// are, when the backend's statistics do not count them.
+const ContentReads = ({ count, onShow }: { count: unknown; onShow: () => void }) => {
+  if (typeof count !== 'number') return null
+  const counted = `${NUMBER.format(count)} ${count === 1 ? 'content read' : 'content reads'}`
+  return (
+    <span className="block">
+      <Button
+        variant="ghost"
+        size="sm"
+        className="-ml-2 text-sm"
+        aria-label={`${counted}: show only content reads`}
+        onClick={onShow}
+      >
+        {counted}
+      </Button>
+    </span>
+  )
+}
+
+const StatsCards = ({ stats, onFilterBy, onShowContentReads }: {
   stats: AdminAuditStats
   onFilterBy: (filter: AuditFilter) => void
+  onShowContentReads: () => void
 }) => (
   <div className="grid items-start gap-6 lg:grid-cols-2">
     <div className={CARD}>
@@ -62,6 +87,7 @@ const StatsCards = ({ stats, onFilterBy }: {
         <span className="text-2xl font-semibold text-kumo-default tabular-nums">{NUMBER.format(stats.totalEvents)}</span>
         {' '}{stats.totalEvents === 1 ? 'action' : 'actions'}, by UTC day
         <Writes count={stats.writes} />
+        <ContentReads count={stats.contentReads} onShow={onShowContentReads} />
       </p>
       <Table>
         <Table.Header>
@@ -132,10 +158,13 @@ const accessHelp = ({ chosen, effective, max }: AuditSettings['adminWorkspaceAcc
       'user’s account, Metadata withholds what each connected account’s gatekeeper says of it ' +
       '(its names, avatar and what it grants) and the ids of the user’s blueprints. Off refuses ' +
       'inspection, and reaches views already open within about a minute.',
+    CONTENT_ACCESS_HELP,
   ]
   if (max === 'off') {
     help.push('This deployment’s ADMIN_WORKSPACE_ACCESS_MAX allows no inspection (a value that is ' +
       'not a level counts as off).')
+  } else if (max !== 'content') {
+    help.push(CONTENT_ABOVE_MAX_HELP)
   }
   if (chosen !== effective) {
     help.push(`The level set here is ${ACCESS_LEVEL_NAMES[chosen]}, which that maximum limits to ` +
@@ -152,7 +181,7 @@ const accessRank = (level: AdminWorkspaceAccess) => ADMIN_WORKSPACE_ACCESS_LEVEL
  * itself, filtered and a page at a time, and the settings that bound admin access to workspaces and
  * users' accounts, and the log's retention.
  */
-export const AdminAuditPanel = ({ admin, settings, onSettingsChanged, filter, onFilterChange }: AdminAuditPanelProps) => {
+export const AdminAuditPanel = ({ admin, userId, settings, onSettingsChanged, filter, onFilterChange }: AdminAuditPanelProps) => {
   const toasts = useKumoToastManager()
   // Each load is one value of this; a new one supersedes those before it.
   const [loads, setLoads] = useState(0)
@@ -188,14 +217,18 @@ export const AdminAuditPanel = ({ admin, settings, onSettingsChanged, filter, on
   // change settles, unless focus has gone elsewhere since. The trigger, not the control focused
   // when the change began: a choice by keyboard is made from an option of the popup, which is gone
   // by then. Kumo's Select hands out no ref to its trigger, so it is found through this wrapper.
+  // The Select enables its trigger in a render of its own that follows this effect, so focus waits
+  // for that render: a browser doesn't focus a disabled button.
   const accessField = useRef<HTMLDivElement>(null)
   const refocusAccess = useRef(false)
   useEffect(() => {
     if (savingAccess || !refocusAccess.current) return
     refocusAccess.current = false
-    if (document.activeElement === document.body) {
-      accessField.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus()
-    }
+    queueMicrotask(() => {
+      if (document.activeElement === document.body) {
+        accessField.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus()
+      }
+    })
   }, [savingAccess])
 
   const reportFailure = (title: string, err: unknown) => {
@@ -238,6 +271,13 @@ export const AdminAuditPanel = ({ admin, settings, onSettingsChanged, filter, on
   }
 
   const filterBy = (added: AuditFilter) => onFilterChange({ ...filter, ...added })
+  // Content is exposed only by a call into a workspace, so a Kind other than that goes, and so does
+  // the Action, as most actions, a workspace's own included, never return content, as does Pending
+  // requests only, whose records expose nothing. The other filters stay.
+  const showContentReads = () => {
+    const { kind, method: _method, ...kept } = filter
+    onFilterChange({ ...kept, ...(kind === 'workspace' && { kind }), pending: undefined, exposed: 'content' })
+  }
 
   return (
     <div className="space-y-6">
@@ -247,8 +287,11 @@ export const AdminAuditPanel = ({ admin, settings, onSettingsChanged, filter, on
             <h2 id={activityHeading} className="text-lg font-semibold text-kumo-strong">Admin activity</h2>
             <p className="text-sm text-kumo-subtle mt-0.5">
               Every change an admin makes to the deployment&rsquo;s settings, every admin call into a
-              workspace or a user&rsquo;s account, and every admin write to a workspace, kept for{' '}
-              {NUMBER.format(retention.effective)} days.
+              workspace or a user&rsquo;s account, every admin write to a workspace and every step of
+              admins&rsquo; access to a workspace&rsquo;s content without its owner, kept for{' '}
+              {NUMBER.format(retention.effective)} days. The log records what admins do: a grant a
+              workspace&rsquo;s owner gives is the owner&rsquo;s own record, not kept here,
+              and shown on the feedback report it came with.
             </p>
           </div>
           <Button
@@ -274,14 +317,19 @@ export const AdminAuditPanel = ({ admin, settings, onSettingsChanged, filter, on
             <Button variant="secondary" size="sm" className="mt-3" onClick={reload}>Retry</Button>
           </div>
         )}
-        {stats !== null && !statsFailed && <StatsCards stats={stats} onFilterBy={filterBy} />}
+        {stats !== null && !statsFailed && <StatsCards stats={stats} onFilterBy={filterBy} onShowContentReads={showContentReads} />}
 
         <section className={CARD} aria-labelledby={logHeading}>
           <h3 id={logHeading} className="text-lg font-semibold text-kumo-strong mb-4">Activity log</h3>
           <AuditLog
             admin={admin}
+            userId={userId}
             filter={filter}
             onFilterChange={onFilterChange}
+            onDecided={reload}
+            // Below Content a request and an approval are refused.
+            contentLevel={access.effective === 'content'}
+            superAdmin={settings.superAdmin}
             adminSuggestions={stats?.topAdmins.map(({ admin: name }) => name) ?? []}
             reloads={loads}
             restarts={changes}

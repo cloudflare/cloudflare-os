@@ -25,7 +25,8 @@ function decodeObservation(value: string): DriveObservation {
   return {kind: "file", fileId: decodeURIComponent(value)};
 }
 
-function scopeRoot(scope: DriveBindingScope): DriveObservation | undefined {
+/** The binding-wide Drive requirement, independent of the files later read through it. */
+export function scopeRoot(scope: DriveBindingScope): DriveObservation | undefined {
   switch (scope.kind) {
     case "account": return undefined;
     case "folder": return {kind: "folder", fileId: scope.folderId};

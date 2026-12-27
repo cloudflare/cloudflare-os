@@ -9,11 +9,12 @@ afterAll(() => closeViewBrowser());
 const unusedSession: VerifierSession = {
   openGadget: async () => { throw new Error("openGadget is not used by this test"); },
   readBlobText: async () => { throw new Error("readBlobText is not used by this test"); },
+  listActions: async () => ({ entries: [] }),
   connectionDrops: 0,
 };
 
 function gadget(id: number, title: string): WorkpieceSummary {
-  return { id, type: "gadget", title };
+  return { id, urlId: `url-${id}`, type: "gadget", title };
 }
 
 function collect(

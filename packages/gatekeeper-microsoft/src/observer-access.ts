@@ -7,7 +7,7 @@
 
 import { observerAccessVerifier } from "@gadgets/gatekeeper-kit/observers";
 import type { GatekeeperUserVerifier } from "@gadgets/workshop-shared/gatekeeper";
-import { seesCalendar, type OwnerAcl } from "./calendar-observers";
+import { assertSameVerifiedObserver, seesCalendar, type OwnerAcl } from "./calendar-observers";
 import type { MicrosoftVerifierApi, StoredIdentity } from "./microsoft-credentials";
 import { parseBindingSubresources, type BindingResource } from "./subresources";
 
@@ -39,8 +39,11 @@ export async function verifyMicrosoftObserverAccess(
   const ownerSide = parsed.flatMap((resource, index) =>
     resource.kind === "calendar" && resource.unit.kind === "calendar" ? [{ index, unit: resource.unit }] : []);
   const decided = new Set(ownerSide.map(({ index }) => index));
+  const acl = ownerSide.length > 0 ? binding.acl : undefined;
   const verify = observerAccessVerifier({
     hasCollectionAccess: async (verifier: Fetcher<MicrosoftVerifierApi>, ids: readonly string[]) => {
+      // Read before their own account answers, so the check below spans its answers and the owner's.
+      const observer = acl === undefined ? null : await verifier.verifiedIdentity();
       const asked = ids.filter((_, index) => !decided.has(index));
       const answers = asked.length > 0 ? await verifier.checkSubresourceAccess(asked) : [];
       if (answers.length !== asked.length) {
@@ -48,12 +51,10 @@ export async function verifyMicrosoftObserverAccess(
       }
       let next = 0;
       const verdicts = ids.map((_, index) => !decided.has(index) && answers[next++] === true);
-      if (ownerSide.length > 0 && binding.acl !== undefined) {
-        const observer = await verifier.verifiedIdentity();
-        // The calendars are the owner's tenant's, as parsing confirmed: nobody outside it sees them.
-        if (observer !== null && observer.tenantId.toLowerCase() === owner.tenantId.toLowerCase()) {
-          for (const { index, unit } of ownerSide) verdicts[index] = await seesCalendar(unit, observer, owner, binding.acl);
-        }
+      // The calendars are the owner's tenant's, as parsing confirmed: nobody outside it sees them.
+      if (acl !== undefined && observer !== null && observer.tenantId.toLowerCase() === owner.tenantId.toLowerCase()) {
+        for (const { index, unit } of ownerSide) verdicts[index] = await seesCalendar(unit, observer, owner, acl);
+        assertSameVerifiedObserver(observer, await verifier.verifiedIdentity());
       }
       return verdicts;
     },

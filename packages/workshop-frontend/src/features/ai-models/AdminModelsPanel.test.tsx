@@ -203,9 +203,16 @@ const labeledInput = (label: string) => {
   return element
 }
 
+// A select's trigger is named by its field's label, which it points to with aria-labelledby. The
+// label goes on past the field's name to mark an optional field, so it is matched as labeledInput
+// matches one: by how it starts.
 const button = (name: string, within: ParentNode = document.body) => {
-  const element = Array.from(within.querySelectorAll<HTMLButtonElement>('button'))
-    .find((b) => (b.getAttribute('aria-label') ?? b.textContent) === name)
+  const element = Array.from(within.querySelectorAll<HTMLButtonElement>('button')).find((b) => {
+    const labelledBy = b.getAttribute('aria-labelledby')
+    if (!labelledBy) return (b.getAttribute('aria-label') ?? b.textContent) === name
+    return labelledBy.split(' ').map((id) => document.getElementById(id)?.textContent ?? '').join(' ')
+      .startsWith(name)
+  })
   if (!element) throw new Error(`No button ${name}`)
   return element
 }

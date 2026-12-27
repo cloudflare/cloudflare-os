@@ -212,3 +212,18 @@ describe("GoogleSlidesApi.getSlides", () => {
     }
   });
 });
+
+/** Drive's 403, for `reason`. */
+const refusal = (reason: string) => Response.json({ error: { code: 403, errors: [{ reason }] } }, { status: 403 });
+
+describe("GoogleSlidesApi.exportPptx", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("tells a file larger than Drive exports from a refusal for any other reason", async () => {
+    let api = new GoogleSlidesApi(token);
+    vi.stubGlobal("fetch", vi.fn(async () => refusal("exportSizeLimitExceeded")));
+    expect(await api.exportPptx("deck-1")).toBe("too-large");
+    vi.stubGlobal("fetch", vi.fn(async () => refusal("insufficientPermissions")));
+    expect(await api.exportPptx("deck-1")).toBe("http-4xx");
+  });
+});

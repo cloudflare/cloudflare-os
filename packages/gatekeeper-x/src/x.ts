@@ -28,7 +28,9 @@ import { workerVersionTag, resourceTypeUrlPattern, requestedResourceUrlPatterns,
 import {
   connectHandoffPageHtml, errorPageHtml, htmlResponse, INVALID_LINK_HTML,
 } from "@gadgets/gatekeeper-kit/connect-pages";
-import { NONCE_KEY, advanceToOAuth, claimOAuth, putInitiation } from "@gadgets/gatekeeper-kit/connect-handshake";
+import {
+  advanceToOAuth, claimOAuth, isCurrentConnectAttempt, putInitiation,
+} from "@gadgets/gatekeeper-kit/connect-handshake";
 import { CONNECT_TIMEOUT_MS, NONCE_BYTES, generateNonce } from "@gadgets/gatekeeper-kit/connect-nonce";
 import {
   CredentialCoordinator,
@@ -347,16 +349,14 @@ export class UserAccount extends DurableObject<Env> {
   /** Swaps the initiation nonce for the OAuth-stage nonce and mints this flow's PKCE verifier. */
   async beginOAuthFlow(initiationNonce: string, redirectUri: string):
       Promise<{ oauthNonce: string; scopes: string[]; codeChallenge: string } | null> {
-    // Reading the generation below writes one, which an old link to a deleted account must not.
-    if (this.ctx.storage.kv.get(NONCE_KEY) === undefined) return null;
     const pkce = await createPkce();
     const scopes = this.ctx.storage.kv.get<string[]>("requestedScopes") ?? scopesFor();
-    const oauthNonce = advanceToOAuth<ConnectAttempt>(this.ctx.storage.kv, initiationNonce, Date.now(), {
+    const oauthNonce = advanceToOAuth<ConnectAttempt>(this.ctx.storage.kv, initiationNonce, Date.now(), () => ({
       codeVerifier: pkce.codeVerifier,
       redirectUri,
       startedUnder: this.#creds.connectionGeneration(),
       scopes,
-    });
+    }));
     if (oauthNonce === null) return null;
     return { oauthNonce, scopes, codeChallenge: pkce.codeChallenge };
   }
@@ -412,6 +412,12 @@ export class UserAccount extends DurableObject<Env> {
               "as a separate account.",
           },
         };
+      }
+      if (!isCurrentConnectAttempt(kv, oauthNonce)
+        || !this.#creds.isCurrentConnection(attempt.startedUnder)) {
+        // Same-user leftover: dropped unrevoked, as above.
+        throw new Error("This X account was reconnected again while this reconnect was finishing, " +
+          "so this one was discarded.");
       }
       // The reconnect URL is a bearer capability, so the new grant is only staged until the
       // Workshop has confirmed the browser that finished the flow is the owner's. A stage this
@@ -504,14 +510,16 @@ export class UserAccount extends DurableObject<Env> {
    */
   async getIdentity(options?: { maxAgeMs?: number }): Promise<StoredIdentity> {
     const stored = this.ctx.storage.kv.get<StoredIdentity>("identity");
-    if (stored === undefined) throw new Error(RECONNECT_MESSAGE);
+    if (stored === undefined || !this.#creds.stored()) throw new CredentialsExpiredError(RECONNECT_MESSAGE);
     const recent = options?.maxAgeMs !== undefined;
     if (Date.now() - stored.fetchedAt < (options?.maxAgeMs ?? IDENTITY_TTL_MS)) return stored;
+    const generation = this.#creds.connectionGeneration();
     try {
       const { creds } = await this.#creds.snapshot(this.#refresh, { notify: this.#notify });
       // A read like any other, within the connection's daily limit: gadgets' reads can call for it.
       const fresh = identityOf(await withinReadLimit(this, 1,
         () => new XApi(creds.accessToken).get<WireUser>("/2/users/me", { "user.fields": IDENTITY_FIELDS })));
+      if (!this.#creds.isCurrentConnection(generation)) throw new CredentialsExpiredError(RECONNECT_MESSAGE);
       if (fresh.id !== stored.id) {
         logger.error("X identity changed under a pinned connection", { event: "x.identity.changed" });
         if (recent) throw new Error("X described another account than the one this connection is pinned to.");
@@ -520,7 +528,7 @@ export class UserAccount extends DurableObject<Env> {
       this.ctx.storage.kv.put<StoredIdentity>("identity", fresh);
       return fresh;
     } catch (error) {
-      if (recent) throw error;
+      if (recent || !this.#creds.isCurrentConnection(generation)) throw error;
       logger.warn("failed to refresh the X identity", { event: "x.identity.refresh.failed", error });
       return stored;
     }

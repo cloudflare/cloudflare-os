@@ -57,6 +57,10 @@ export { CodeModeTailLoopback } from "../src/server.js";
 export { FetchLoopback } from "../src/server.js";
 /** What an enabled hook delivers its events through, likewise. */
 export { GatekeeperHookLoopback } from "../src/server.js";
+/** The verifier a built-in connection's observers are checked with, likewise. */
+export { KernelObserverVerifier } from "../src/server.js";
+/** What enables, disables and delivers to a watcher of the admin connection, likewise. */
+export { AdminReportHookController } from "../src/server.js";
 /**
  * The Workshop's connect callback, reachable through `ctx.exports`: the pool derives those from this
  * module's own declarations, so an entrypoint a test reaches that way has to be named here rather
@@ -86,6 +90,7 @@ export class FakeGatekeeperVerifier
 
 /** What each FakeGatekeeperAccount has been asked to do, by its `name` prop. */
 const accountCalls = new Map<string, string[]>();
+const pausedDescriptions = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
 
 /** A ticket a FakeGatekeeperAccount redeems when its UI is next opened, by account name. */
 const stashedTickets = new Map<string, string>();
@@ -97,6 +102,7 @@ const stashedTickets = new Map<string, string>();
  */
 export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
   name: string; failRevoke?: boolean; failDescribe?: boolean; providesUi?: boolean;
+  description?: AccountDescription;
 }> {
   #record(call: string) {
     const calls = accountCalls.get(this.ctx.props.name) ?? [];
@@ -104,10 +110,17 @@ export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
     accountCalls.set(this.ctx.props.name, calls);
   }
 
+  async getSupportedResources() {
+    this.#record("getSupportedResources");
+    return [];
+  }
+
   async describe(): Promise<AccountDescription> {
     this.#record("describe");
-    if (this.ctx.props.failDescribe) throw new Error("describe failed");
-    return {
+    const paused = pausedDescriptions.get(this.ctx.props.name);
+    if (paused) await paused.promise;
+    if (this.ctx.props.failDescribe) throw new Error("private provider response body");
+    return this.ctx.props.description ?? {
       displayName: this.ctx.props.name,
       uniqueName: this.ctx.props.name,
       ...(this.ctx.props.providesUi ? { providesUi: { title: this.ctx.props.name } } : {}),
@@ -169,6 +182,14 @@ export class FakeGatekeeperAccount extends WorkerEntrypoint<Cloudflare.Env, {
   async calls(): Promise<string[]> {
     return accountCalls.get(this.ctx.props.name) ?? [];
   }
+
+  async pauseDescriptions(paused: boolean): Promise<void> {
+    if (paused) pausedDescriptions.set(this.ctx.props.name, Promise.withResolvers<void>());
+    else {
+      pausedDescriptions.get(this.ctx.props.name)?.resolve();
+      pausedDescriptions.delete(this.ctx.props.name);
+    }
+  }
 }
 
 /** Test-only bridge to Workshop entrypoints that are otherwise reached through authenticated RPC. */
@@ -185,11 +206,11 @@ export class GatekeeperUserPickerTestHooks extends DurableObject<Cloudflare.Env>
 
   async addAccount(
       userId: string, vendorId: string, accountName: string,
-      options: { expired?: boolean; providesUi?: boolean } = {},
+      options: { expired?: boolean; providesUi?: boolean; description?: AccountDescription } = {},
   ): Promise<number> {
     const user = this.ctx.exports.UserDurableObject.getByName(userId);
     const account = this.ctx.exports.FakeGatekeeperAccount({
-      props: { name: accountName, providesUi: options.providesUi },
+      props: { name: accountName, providesUi: options.providesUi, description: options.description },
     });
     const accountId = await user.linkConnectedAccountFromLogin(account, vendorId);
     if (options.expired) await user.markCredentialsExpired(accountId);
@@ -243,11 +264,12 @@ export class GatekeeperUserPickerTestHooks extends DurableObject<Cloudflare.Env>
    */
   async openAppUi(
       viewerId: string, accountId: number, accountName: string, ticket: string,
-  ): Promise<{ error: string } | undefined> {
+  ): Promise<{ error: string } | null | undefined> {
     stashedTickets.set(accountName, ticket);
     try {
       const frame = await this.ctx.exports.UserDurableObject.getByName(viewerId)
         .startAccountAppUi(accountId, { isAdmin: false });
+      if (!frame) return null;
       frame.ui[Symbol.dispose]();
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) };

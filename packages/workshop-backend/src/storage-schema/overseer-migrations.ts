@@ -15,9 +15,10 @@ import type {
   AgentSpawnerConfig, CollaboratorRole, CommitIdentity, GadgetUpstream, WorkpieceId,
 } from "@gadgets/workshop-shared/api";
 import {
-  chatKeyPrefix, type AgentSpawnerBindingProps, type BindingRecord, type GadgetRecord,
-  type LegacyAgentSpawnerConfig, type OverseerStorage,
+  chatKeyPrefix, STAGING_KEY, type AgentSpawnerBindingProps, type BindingRecord,
+  type GadgetRecord, type GatekeeperRecord, type LegacyAgentSpawnerConfig, type OverseerStorage,
 } from "./overseer-storage";
+import { newUrlId } from "./url-ids-kv";
 import { migrateCodeLogToGit } from "./overseer-git-migration";
 import { retryOnDoReset } from "../do-retry";
 import { commitIdentityForAuthor, type WorkspaceGitCache } from "../git-cache";
@@ -29,7 +30,7 @@ import type { UserDurableObject } from "../user";
  * new workspace is born at (so it has nothing to migrate). The migrations themselves name
  * their versions literally, since each one's source and target are fixed for good.
  */
-export const OVERSEER_STORAGE_VERSION = 7;
+export const OVERSEER_STORAGE_VERSION = 13;
 
 /**
  * The most chat messages that migrateToBlueprintUpstreams() reads, over all of a workspace's
@@ -78,6 +79,12 @@ export interface OverseerMigrationHost {
    * every message it writes, before and after the migrations.
    */
   getChatTimestamp(): Date;
+
+  /**
+   * Removes a connection and what depends on it (see OverseerImpl.removeGatekeeper), announcing
+   * the change as a removal at run time does.
+   */
+  removeGatekeeper(id: WorkpieceId): void;
 }
 
 /**
@@ -133,6 +140,7 @@ export function migrateToMultiGadget(host: OverseerMigrationHost): void {
       host.storage.gadgets.put({
         type: "gadget",
         id,
+        urlId: newUrlId(),
         title: host.storage.title.get(),
         created: new Date(),
         bindingName: "GADGET",
@@ -426,5 +434,183 @@ export function migrateToFrozenGadgetGrants(host: OverseerMigrationHost): void {
   });
   host.logger.info("froze grants of every gadget", {
     event: "storage.migration.gadget-grants.completed",
+  });
+}
+
+/**
+ * Version 7 -> 8: backfill the chatMeta byListing index, which Overseer.listChats() pages, and
+ * the users each chat asked for a decision, and convert the observers' account choices, without
+ * reading any chat's transcript, since the migration blocks the workspace's start:
+ * - chatMeta's byListing is rebuilt, as migrateToActionIndexes rebuilds the action indexes;
+ * - each live chat's `nextChatSequences.askedUsers` gets the recipient of every
+ *   permissionRequested notification it holds, so its working or waiting changes reach them;
+ * - each ObserverRecord.accountChoices entry, a bare account id before, becomes
+ *   `{accountId}`: a choice with no `verifiedThroughActionId`, withheld background reads until a
+ *   workspace admission verifies it (the caller tells each collaborator an open is required).
+ * - each live chat that may wait on a decision (a pending action or a permissionRequested
+ *   notification) is journaled in dirtyChats as a head change, since version 7 stored no
+ *   `waiting`: the Overseer records what it waits on at startup and sends it (see
+ *   OverseerImpl.#headStateChanged()), after a restart too.
+ * The backfills, the conversion and the stamp are one transaction, so a crash midway retries
+ * whole, and nothing can update a record before its index exists.
+ */
+export function migrateToChatIndexes(host: OverseerMigrationHost): void {
+  if (host.storage.version.get() !== 7) return;
+  let {storage} = host;
+  let candidates = new Set<number>();
+  host.ctx.storage.transactionSync(() => {
+    storage.chatMeta.byListing.rebuild();
+    let asked = new Map<number, Set<string>>();
+    for (let event of storage.chatNotifications.list()) {
+      if (event.kind !== "permissionRequested") continue;
+      let users = asked.get(event.chatId) ?? new Set();
+      asked.set(event.chatId, users.add(event.userId));
+    }
+    for (let record of storage.actions.byHistoryFilter.get("pending")) {
+      if (record.caller.from !== "hook" && record.caller.chatId !== undefined) {
+        candidates.add(record.caller.chatId);
+      }
+    }
+    for (let [chatId, users] of asked) {
+      candidates.add(chatId);
+      let counter = storage.nextChatSequences.get(chatId);
+      if (!counter || !storage.chatMeta.get(chatId)) continue;
+      storage.nextChatSequences.put({...counter,
+        askedUsers: [...new Set([...counter.askedUsers ?? [], ...users])]});
+    }
+    for (let record of Array.from(storage.observers.list())) {
+      // Bare account ids at runtime, whatever the type says.
+      let stored = record.accountChoices as unknown as V7AccountChoices;
+      storage.observers.put({...record, accountChoices: Object.fromEntries(
+          Object.entries(stored).map(([id, accountId]) => [id, {accountId}]))});
+    }
+    for (let chatId of candidates) {
+      if (!storage.chatMeta.get(chatId)) continue;
+      storage.dirtyChats.put({...storage.dirtyChats.get(chatId), chatId, headState: true});
+    }
+    // Tell each collaborator an open is required, durably with the conversion, so a restart before
+    // delivery still sends it (see OverseerImpl.#chatAccessRequired()).
+    let dirty = storage.listingDirty.get();
+    if ([...storage.observers.list({limit: 1})].length && !dirty.includes("chatAccess")) {
+      storage.listingDirty.put([...dirty, "chatAccess"]);
+    }
+    storage.version.put(8);
+  });
+  host.logger.info("backfilled the chat indexes", {
+    event: "storage.migration.chat-indexes.completed",
+  });
+}
+
+/** ObserverRecord.accountChoices as stored before version 8: a bare account id per gatekeeper. */
+type V7AccountChoices = {[gatekeeperId: number]: number};
+
+/**
+ * Version 8 -> 9: backfill the actions `pendingByBranch` index, for the same reason as
+ * migrateToActionIndexes and in the same way.
+ */
+export function migrateToBranchIndex(host: OverseerMigrationHost): void {
+  if (host.storage.version.get() !== 8) return;
+  host.ctx.storage.transactionSync(() => {
+    host.storage.actions.pendingByBranch.rebuild();
+    host.storage.version.put(9);
+  });
+  host.logger.info("backfilled the pending-actions-by-branch index", {
+    event: "storage.migration.branch-index.completed",
+  });
+}
+
+/**
+ * Version 9 -> 10: marks rejected the pending actions left on connections removed before removing
+ * one did so itself (see OverseerImpl.removeGatekeeper). Nothing can apply or reject them, since
+ * their facet is gone, and accepting the chat or staging they are on would stop at them. Their
+ * pending-push marks went with the removal.
+ */
+export function migrateToRejectedOrphans(host: OverseerMigrationHost): void {
+  if (host.storage.version.get() !== 9) return;
+  host.ctx.storage.transactionSync(() => {
+    // Materialized first: rejecting one changes the index.
+    for (let record of Array.from(host.storage.actions.byHistoryFilter.get("pending"))) {
+      if (record.type !== "action" || host.storage.gatekeepers.get(record.gatekeeperId)) continue;
+      host.storage.actions.put({...record, state: "rejected", appliedAt: new Date()});
+    }
+    host.storage.version.put(10);
+  });
+  host.logger.info("rejected the pending actions of removed connections", {
+    event: "storage.migration.orphan-rejection.completed",
+  });
+}
+
+/**
+ * Version 10 -> 11: marks each staged action still pending ActionRecord.heldForReview. Before
+ * staging applied actions at once, such an action was waiting for a user's review, so it is held
+ * for one rather than applied, unreviewed, by the next apply on its connection.
+ *
+ * For the same reason, every chat is put in Review (see AiChatMetadata.mode): until now its user
+ * accepted its changes themselves, so no turn in it, one the upgrade interrupted included, ends
+ * by accepting them before the user chooses Auto.
+ */
+export function migrateToHeldStaging(host: OverseerMigrationHost): void {
+  if (host.storage.version.get() !== 10) return;
+  host.ctx.storage.transactionSync(() => {
+    for (let record of Array.from(host.storage.actions.pendingByBranch.get(STAGING_KEY))) {
+      if (record.type === "action") host.storage.actions.put({...record, heldForReview: true});
+    }
+    for (let meta of Array.from(host.storage.chatMeta.list())) {
+      host.storage.chatMeta.put({...meta, mode: "review"});
+    }
+    host.storage.version.put(11);
+  });
+  host.logger.info("held the staged actions pending from before staging applied at once", {
+    event: "storage.migration.staging-hold.completed",
+  });
+}
+
+/**
+ * Version 11 -> 12: removes every connection with no `creationSpec`, each one made before
+ * connections recorded one (2026-03-03, during early alpha testing), so that every connection
+ * has one from here on. Each goes through OverseerMigrationHost.removeGatekeeper(), as a removal
+ * by nobody would, so the constructor runs this last: once it has recorded the applies the
+ * restart interrupted, which the rejections keep as unknown outcomes, and installed the tracking
+ * that tells User DOs and chat heads what the removals change. Nothing else runs in between, so
+ * nothing can see these connections first. An interrupted run removes the rest on the next.
+ */
+export function migrateToCreationSpecs(host: OverseerMigrationHost): void {
+  if (host.storage.version.get() !== 11) return;
+  for (let record of Array.from(host.storage.gatekeepers.list())) {
+    // Read as stored: a record this old has no spec, whatever the type says.
+    let stored: Partial<GatekeeperRecord> = record;
+    if (stored.creationSpec !== undefined) continue;
+    host.removeGatekeeper(record.id);
+    host.logger.info("removed a connection with no creation spec", {
+      event: "storage.migration.creation-spec.removed", gatekeeperId: record.id,
+    });
+  }
+  host.storage.version.put(12);
+}
+
+/**
+ * Version 12 -> 13: gives the workspace the id its address names it by (`urlId`), and every
+ * gadget the one links to it name (GadgetRecord.urlId), in one transaction with the stamp. A
+ * gadget the version-0 migration just made gets a new one, which no link can name yet. None is
+ * in URL_IDS yet (`unpublishedUrlIds`): the workspace puts them there once it has started (see
+ * OverseerImpl.publishUrlIds()).
+ */
+export function migrateToUrlIds(host: OverseerMigrationHost): void {
+  if (host.storage.version.get() !== 12) return;
+  let {storage} = host;
+  host.ctx.storage.transactionSync(() => {
+    let urlIds = [newUrlId()];
+    storage.urlId.put(urlIds[0]!);
+    for (let record of Array.from(storage.gadgets.list())) {
+      if (record.type !== "gadget") continue;
+      let urlId = newUrlId();
+      urlIds.push(urlId);
+      storage.gadgets.put({...record, urlId});
+    }
+    storage.unpublishedUrlIds.put(urlIds);
+    storage.version.put(13);
+  });
+  host.logger.info("gave the workspace and its gadgets url ids", {
+    event: "storage.migration.url-ids.completed",
   });
 }

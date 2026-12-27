@@ -243,4 +243,38 @@ describe.skipIf(!token || !repoName)("GitHub, as the GitHub gatekeeper's hooks r
       event: { kind: "review", number: pull.number, review: { id: review.id } }, senderId: viewer.id,
     });
   });
+
+  it("takes a review with a file-level comment built pending, as postReview applies one", async () => {
+    const branch = `contract-${randomUUID()}`;
+    const base = await github<{ object: { sha: string } }>(
+      "GET", `${repoPath}/git/ref/heads/${encodeURIComponent(repository.default_branch)}`);
+    await github("POST", `${repoPath}/git/refs`, { ref: `refs/heads/${branch}`, sha: base.object.sha });
+    cleanups.push(() => github("DELETE", `${repoPath}/git/refs/heads/${branch}`));
+    const path = `contract/${branch}.md`;
+    const file = await github<{ commit: { sha: string } }>("PUT", `${repoPath}/contents/${path}`, {
+      message: "Contract check", branch, content: Buffer.from("One.\nTwo.\n").toString("base64"),
+    });
+    const pull = await api.createPullRequest(owner, name, {
+      title: "Contract check", head: branch, base: repository.default_branch, body: "Opened by the GitHub contract checks.",
+    });
+    cleanups.push(() => github("PATCH", `${repoPath}/pulls/${pull.number}`, { state: "closed" }));
+
+    const draft = await api.createPullRequestReview(owner, name, pull.number, {
+      commit_id: file.commit.sha,
+      comments: [{ path, body: "On a line.", line: 2, side: "RIGHT" }],
+    });
+    expect((await api.getPullRequestReview(owner, name, pull.number, draft.id)).state).toBe("PENDING");
+    await api.addPendingReviewFileThread(draft.node_id, path, "On the whole file.");
+    // A COMMENT review needs no body when it holds comments.
+    const submitted = await api.submitPullRequestReview(owner, name, pull.number, draft.id, { event: "COMMENT" });
+    expect(submitted.state).toBe("COMMENTED");
+
+    const comments = await github<{ body: string; subject_type: string }[]>(
+      "GET", `${repoPath}/pulls/${pull.number}/reviews/${draft.id}/comments`);
+    expect(comments.map(comment => [comment.body, comment.subject_type]).toSorted()).toEqual([
+      ["On a line.", "line"], ["On the whole file.", "file"],
+    ]);
+    // Submitted, it can no longer be deleted as a draft.
+    await expect(api.deletePendingPullRequestReview(owner, name, pull.number, draft.id)).rejects.toThrow();
+  });
 });

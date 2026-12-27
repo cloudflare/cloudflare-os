@@ -88,25 +88,25 @@ describe("the progress reporter", () => {
   it("is pinned on every vitest command a builder generates", () => {
     assert.equal(
       vitestTask("vitest run").command,
-      "gadgets-with-timeout --idle 60 --max 900 -- vitest run --reporter=default --no-fsModuleCache");
+      "gadgets-with-timeout --idle 60 --max 900 -- vitest run --reporter=default --no-fsModuleCache --silent=passed-only");
     assert.equal(
       vitestTask({ command: "vitest run -c vitest.app.config.ts", idleSeconds: 120 }).command,
       "gadgets-with-timeout --idle 120 --max 900 -- " +
-        "vitest run -c vitest.app.config.ts --reporter=default --no-fsModuleCache");
+        "vitest run -c vitest.app.config.ts --reporter=default --no-fsModuleCache --silent=passed-only");
     assert.equal(
       vitestTaskWithExclusions("vitest run", []).command,
-      "gadgets-with-timeout --idle 60 --max 900 -- vitest run --reporter=default --no-fsModuleCache");
+      "gadgets-with-timeout --idle 60 --max 900 -- vitest run --reporter=default --no-fsModuleCache --silent=passed-only");
   });
 
   it("leaves other commands, and a vitest command that names its own reporter, as written", () => {
     const task = vitestTask(["node scripts/codegen.ts", "vitest run --reporter=json"]);
     assert.deepEqual(task.command, [
       "gadgets-with-timeout --idle 60 --max 900 -- node scripts/codegen.ts",
-      "gadgets-with-timeout --idle 60 --max 900 -- vitest run --reporter=json --no-fsModuleCache",
+      "gadgets-with-timeout --idle 60 --max 900 -- vitest run --reporter=json --no-fsModuleCache --silent=passed-only",
     ]);
     assert.equal(
       vitestTask("vitest run --reporter verbose").command,
-      "gadgets-with-timeout --idle 60 --max 900 -- vitest run --reporter verbose --no-fsModuleCache");
+      "gadgets-with-timeout --idle 60 --max 900 -- vitest run --reporter verbose --no-fsModuleCache --silent=passed-only");
   });
 });
 
@@ -114,10 +114,10 @@ describe("the progress reporter", () => {
 // workspace root, which parallel tasks race on.
 describe("the module cache", () => {
   it("is turned off on every vitest command a builder generates", () => {
-    assert.match(vitestTask("vitest run").command as string, / --no-fsModuleCache$/);
+    assert.match(vitestTask("vitest run").command as string, / --no-fsModuleCache(\s|$)/);
     assert.match(
       vitestTask({ command: "vitest run -c vitest.app.config.ts", idleSeconds: 120 }).command as string,
-      / --no-fsModuleCache$/);
+      / --no-fsModuleCache(\s|$)/);
   });
 
   it("leaves other commands, and a vitest command that sets it itself, as written", () => {
@@ -126,7 +126,19 @@ describe("the module cache", () => {
       "gadgets-with-timeout --idle 60 --max 900 -- node scripts/codegen.ts");
     assert.equal(
       vitestTask("vitest run --reporter=json --fsModuleCache").command,
-      "gadgets-with-timeout --idle 60 --max 900 -- vitest run --reporter=json --fsModuleCache");
+      "gadgets-with-timeout --idle 60 --max 900 -- vitest run --reporter=json --fsModuleCache --silent=passed-only");
+  });
+});
+
+describe("silencing passing test output", () => {
+  it("appends --silent=passed-only unless the command sets --silent or --no-silent", () => {
+    assert.match(vitestTask("vitest run").command as string, / --silent=passed-only$/);
+    assert.equal(
+      vitestTask("vitest run --reporter=json --no-fsModuleCache --no-silent").command,
+      "gadgets-with-timeout --idle 60 --max 900 -- vitest run --reporter=json --no-fsModuleCache --no-silent");
+    assert.equal(
+      vitestTask("vitest run --reporter=json --no-fsModuleCache --silent").command,
+      "gadgets-with-timeout --idle 60 --max 900 -- vitest run --reporter=json --no-fsModuleCache --silent");
   });
 });
 
@@ -299,9 +311,9 @@ describe("backend watchdog allowance", () => {
     assert.ok(test, "backend test task must remain watchdogged");
     const commands = [test.command].flat();
     assert.deepEqual(commands, [
-      "gadgets-with-timeout --idle 120 --max 900 -- vitest run --reporter=default --no-fsModuleCache",
-      "gadgets-with-timeout --idle 60 --max 900 -- vitest run --config vitest.integration.config.ts --reporter=default --no-fsModuleCache",
-      "gadgets-with-timeout --idle 60 --max 900 -- vitest run --config vitest.native.config.ts --reporter=default --no-fsModuleCache",
+      "gadgets-with-timeout --idle 120 --max 900 -- vitest run --reporter=default --no-fsModuleCache --silent=passed-only",
+      "gadgets-with-timeout --idle 60 --max 900 -- vitest run --config vitest.integration.config.ts --reporter=default --no-fsModuleCache --silent=passed-only",
+      "gadgets-with-timeout --idle 60 --max 900 -- vitest run --config vitest.native.config.ts --reporter=default --no-fsModuleCache --silent=passed-only",
     ]);
   });
 });

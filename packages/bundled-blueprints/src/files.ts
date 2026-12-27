@@ -184,18 +184,22 @@ export async function readSourceFiles(
  * The two gadget entry points, each bundled for the runtime that loads it: the client runs as an
  * ES module inside a sandboxed browser iframe, the server as a Durable Object class in workerd.
  *
- * `external` is what that runtime supplies, and it is little: the iframe supplies nothing, and the
- * Durable Object gets `cloudflare:workers`, the one `cloudflare:` module the gadget's worker loader
+ * `external` is what that runtime supplies, and it is little, one module a side. The iframe gets
+ * `capnweb`, which the page's import map points at the Cap'n Web its RPC session with the frame
+ * uses, so a `main(gadget, host)` UI can import `RpcTarget` and `RpcStub` from the same copy that
+ * delivered `gadget` and `host` (`UiBundle.modules` in workshop-shared's api.ts). The Durable
+ * Object gets `cloudflare:workers`, the one `cloudflare:` module the gadget's worker loader
  * gives it (`loadGadgetWorker` in the backend's overseer.ts: its outbound network is a
  * FetchLoopback with no `connect` handler, so `cloudflare:sockets` is moot, and none of the flags
  * behind the others). Everything else a blueprint imports has to be a file it owns or a gadget
  * library (see {@link auditInputs}), so a
  * bare `import "yjs"` fails this build rather than going missing inside the sandbox -- and so does
  * `cloudflare:test`, which a `BUNDLED_BLUEPRINTS_DIR` tree no tsc program checks could otherwise
- * ship to a Durable Object that fails to instantiate.
+ * ship to a Durable Object that fails to instantiate, or `capnweb` on the server, whose module map
+ * holds nothing by that name.
  */
 const ENTRY_POINTS = [
-  { name: "client", platform: "browser", external: [] },
+  { name: "client", platform: "browser", external: ["capnweb"] },
   { name: "server", platform: "neutral", external: ["cloudflare:workers"] },
 ] as const;
 
@@ -470,6 +474,21 @@ async function bundleTypeScriptSources(
           invalid(label, `${entry.name}.ts imports ${imported.path}, which the ${entry.name} ` +
               `runtime does not supply`);
         }
+      }
+      // The page loads client.js by the Workshop backend's UI rules (`buildUiBundle` in its
+      // ui-bundle.ts), which refuse what survives to here: an import() in UI code at all -- only an
+      // external's can survive, the bundle inlines the rest -- and an import in a client.js with no
+      // default export, which the page would run as a legacy UI that cannot import.
+      if (entry.name !== "client") continue;
+      const dynamic = bundle.imports.find(imported => imported.kind === "dynamic-import");
+      if (dynamic) {
+        invalid(label, `client.ts imports ${dynamic.path} with import(), which UI code cannot ` +
+            `use; import it statically`);
+      }
+      const [first] = bundle.imports;
+      if (first && !bundle.exports.includes("default")) {
+        invalid(label, `client.ts imports ${first.path}, so it must start the UI from a default ` +
+            `export: \`export default { main(gadget, host) { ... } }\``);
       }
     }
     if (scanModule(`${entry.name}.js`, text).dynamic === "import") {

@@ -111,7 +111,7 @@ ironclad's generation counter in the internal repo), which is how sequencing bug
 | Shared-base precedent (symbol hooks, undecorated bases) | `packages/mcp-shared/src/user.ts:30-38`, `src/facet.ts`, `src/account.ts`, `src/http.ts` |
 | Facet instantiation via `ctx.facets`, props-complete classes | `packages/workshop-backend/src/overseer.ts` (`addGatekeeper`), `user.ts:1666-1691` (policy chokepoint) |
 | Build-time RPC validation | `capnweb-validate` (`wrangler.jsonc` build command in every gatekeeper; vite plugin in workerd test configs) |
-| workerd test harness + facet access from tests | `packages/gatekeeper-cloudflare/vitest.worker.config.ts`, its `__tests__/` `TestHooks` DO |
+| workerd test harness + facet access from tests | `packages/gatekeeper-cloudflare/vitest.worker.config.ts`, its `__tests__/` `TestHooks` DO; since shipped as `./testing` (`GatekeeperTestHost`, `seedCredentials`) |
 | `ctx.exports` typing | generated `worker-configuration.d.ts` `Cloudflare.GlobalProps` (e.g. `packages/gatekeeper-supabase/worker-configuration.d.ts:6-12`, `packages/gatekeeper-mcp/src/env.d.ts`) |
 | Cursor implementations to generalize | `packages/gatekeeper-github/src/github.ts:809-929` |
 | Existing simulation shapes (design inputs) | `packages/gatekeeper-homeassistant/src/simulation.ts`, `packages/gatekeeper-confluence/src/confluence-actions.ts`, `packages/gatekeeper-notion/src/notion-actions.ts` |
@@ -211,7 +211,8 @@ export function peekOAuth<Extra extends object>(
 
 `advanceToOAuth` verifies the initiation nonce (constant time, TTL, stage) and mints the OAuth-stage
 nonce in one synchronous step, so exactly one concurrent caller can advance a given attempt.
-`claimOAuth` is one-shot: it deletes the record on success and returns it so callers can read
+`claimOAuth` is one-shot: on success it replaces the record with a `"claimed"` marker, which
+`isCurrentConnectAttempt` checks after the exchange, and returns the original so callers can read
 `Extra` fields (PKCE verifier, requested scopes). The stored shape matches the `StoredNonce` every
 existing OAuth gatekeeper writes (`mcp-shared` is the exception: `account.ts:118` also carries a
 `"connecting"` stage, which step 12 leaves in place). `Extra` stays flat rather than nested under a
@@ -220,7 +221,7 @@ property; the reserved keys (`value`, `expiresAt`, `stage`) are intersected onto
 at runtime. The exclusion lives on the parameter rather than the `Extra` constraint: as a constraint
 it is a weak type, which defeats inference and collapses `StoredNonce<Extra>` to `never`.
 
-`peekOAuth` is `claimOAuth` without the delete, for a pasted-key form: the account checks the
+`peekOAuth` is `claimOAuth` without the claim, for a pasted-key form: the account checks the
 form's nonce, asks the provider whether the key is good, and claims only then. A refused key
 spends nothing, so the form is shown again with the same nonce; without this a typo spends the
 nonce and the user starts again from the Workshop. Nothing is written until the claim, so whatever
@@ -246,10 +247,13 @@ export function markConnectAttempted(kv): void;   // key "connectAttempted", as 
 An account calls `GatekeeperConnectCallback.complete()` at most once. Each call stages another
 Workshop ticket (`stagePendingConnect`), and an unredeemed ticket revokes the account
 (`#dropPendingConnect`), so a second call can destroy the connection the first made, even one that
-threw or lost its reply. A flow that claimed a single-use nonce is already once-only; a link or form
-with none (internal gitlab, sentry, http, and eight more, plus `gatekeeper-shared`'s CF Access flow)
+threw or lost its reply. A single-use nonce is once-only per link, not per account, so it is enough
+only where every connect link gets a new account. Any other flow, such as a link or form with no
+nonce (internal gitlab, sentry, http, and eight more, plus `gatekeeper-shared`'s CF Access flow),
 checks early, then re-checks, writes the live credential, and marks in one synchronous section
-before awaiting `complete()`. Check and mark stay separate because every copy folds the check into a
+before awaiting `complete()`. `completeOAuthAttempt` needs only the early check: it owns the
+account's one completion path, and a newer link replaces the nonce it rechecks after the exchange.
+Check and mark stay separate because every copy folds the check into a
 provider condition (an existing token, a live grant). The marker is never cleared; `deleteAll()` on
 revoke removes it with the account.
 
@@ -551,7 +555,9 @@ construction (homeassistant, http, gtmdata), two resolve once per MCP operation,
 connected-account credential path. So every operation reads the account's current
 `{ creds, identity, generation }`, and the only
 sharing is coalescing the concurrent reads one operation makes onto a single in-flight round trip.
-The `generation` riding along is `connectionGeneration()`. The source records the last-seen value
+The `generation` riding along is `connectionGeneration()`, with the coordinator's `authority`
+projection appended when it has one, so that a refresh changing the grant's scopes repartitions
+without a reconnect. The source records the last-seen value
 and surfaces it synchronously as `lastSeenGeneration()`, which is a diagnostic and never a
 partition: it names the previous connection until the next fetch, so a cache keyed on it serves the
 previous principal for a whole TTL after an in-place reconnect. `KvTtlCache.partitionedBy(kv,
@@ -2175,6 +2181,11 @@ that enforces it. It must survive the relay
 (`preview-oauth.ts:28-53,151-209,246-300`). Google is the first consumer; other gatekeepers can
 adopt the leaf without porting to the assembly.
 
+`handleOAuthCallback` is the `/oauth` route over `handleCallback`: it relays, resolves the account,
+spends the nonce on a provider refusal, and forwards the code. It answers a spent link with
+`INVALID_LINK_HTML` unless the gatekeeper supplies `invalidLinkHtml`. The provider-error and result
+pages stay with the gatekeeper.
+
 ### 4.17 `./action-files`
 
 ```ts
@@ -3086,6 +3097,9 @@ assertion.
 
 ### 5.5 `./http`
 
+The `./http` subpath has since shipped as the typed provider client (`createOpenAPIClient`), so
+this proposal needs another name before it ships.
+
 ```ts
 export function handleGatekeeperHttp<E extends KitEnv, Creds, Public>(req: Request, opts: {
   env: E;
@@ -3149,8 +3163,8 @@ Public loopback-RPC methods and their sequencing:
   For reconnect / `ensureResources`, the base reads the previous live stage and calls
   `stageCredentials(kv, { grant, startedUnder }, now)` without an await between them. Live
   credentials stay untouched; provider-local policy disposes the displaced mint after replacement.
-  `completeAuth` awaits and returns `callback.reconnectComplete(stageId)`. A rejection is
-  ambiguous, since Workshop may already hold the `stageId`, so the stage stays committable.
+  `completeAuth` awaits and returns `callback.reconnectComplete(stageId)`. After a rejection the
+  stage is left unused, since the browser never received the ticket that would commit it.
   `commitStagedCredentials` refuses it once the TTL passes, and reclaiming the record afterwards is
   the optional exact-stage cleanup.
   `commitReconnect(stageId)` consumes only that exact live stage, captures the current live grant,

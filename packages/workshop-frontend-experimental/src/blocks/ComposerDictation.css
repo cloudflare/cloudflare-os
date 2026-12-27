@@ -1,0 +1,31 @@
+/* The microphone and Send take each other's place as the draft gets its first words and loses its
+   last: the one coming in grows out of a little smaller as it fades in. */
+.composer-swap-in {
+  animation: composer-swap-in 160ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@keyframes composer-swap-in {
+  from { opacity: 0; scale: 0.7; }
+}
+
+:root[data-motion='off'] .composer-swap-in {
+  animation: none;
+}
+
+/* Along the foot of the composer while dictation listens (`ComposerWaveform`), across all of its
+   width, which it fades out towards its ends itself. It fades in as it starts and out as it stops,
+   a little stronger in light mode (`--waveform-light-opacity`). */
+.composer-waveform {
+  left: 0;
+  width: 100%;
+  opacity: 0;
+  transition: opacity 300ms;
+}
+
+.composer-waveform[data-active] {
+  opacity: var(--waveform-opacity);
+}
+
+:root:not([data-mode='dark']) .composer-waveform[data-active] {
+  opacity: var(--waveform-light-opacity);
+}

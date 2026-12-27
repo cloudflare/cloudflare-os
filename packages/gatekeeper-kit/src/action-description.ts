@@ -13,6 +13,12 @@
 import type {
   ActionDescription, ActionField, ActionFieldSyntax,
 } from "@gadgets/workshop-shared/gatekeeper";
+import {
+  BIDI_CONTROLS, byteLength, hasInexactLineBreaks, hasUndisplayable,
+  INVISIBLE, INVISIBLE_GLOBAL, truncateToBytes,
+} from "./text-budget";
+
+export { truncateToBytes };
 
 /**
  * Longest description the builder renders, in UTF-8 bytes of prose and fields together. The
@@ -30,75 +36,20 @@ export const MAX_TITLE_LENGTH = 200;
 
 /** The description fields of an `ActionDescription`, ready to spread into one. */
 export type RenderedDescription =
-  Pick<ActionDescription, "description" | "fields"> & { descriptionIsComplete?: true };
+  Pick<ActionDescription, "description" | "fields"> & {
+    descriptionIsComplete?: true;
+  };
 
 /** What `ActionDescriptionBuilder.file` shows of bytes the approver cannot read as text. */
-export type FileDescription = Omit<Extract<ActionField, { kind: "file" }>, "label" | "kind" | "truncated">;
+export type FileDescription = Omit<
+  Extract<ActionField, { kind: "file" }>,
+  "label" | "kind" | "truncated"
+>;
 
 // Bytes charged to each field beyond its label and value, for the keys and punctuation of its
 // serialized form, and to each list item for its quotes and separator.
 const FIELD_OVERHEAD = 128;
 const ITEM_OVERHEAD = 3;
-
-// Characters a surface cannot show: NUL and the other C0 and C1 controls render as nothing or as a
-// replacement glyph, except tab and line feed, which display as themselves. Default-ignorable code
-// points (zero-width spaces, word joiners, the byte order mark, the bidirectional formatting
-// characters and the like) render as nothing too, so `admin\u200B@x.com` reads as `admin@x.com`,
-// and the bidi controls can reorder the text around them so it reads as something else.
-const CONTROL_CHARS = "\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F-\\u009F";
-const INVISIBLE_CHARS = `${CONTROL_CHARS}\\p{Default_Ignorable_Code_Point}`;
-// Short values (`inline`, `list`, file names) and JSON strings escape or reroute every invisible
-// character, so an identifier or address shows its exact code points.
-const INVISIBLE = new RegExp(`[${INVISIBLE_CHARS}]`, "u");
-const INVISIBLE_GLOBAL = new RegExp(`[${INVISIBLE_CHARS}]`, "gu");
-// Text keeps only the invisibles that belong to an emoji, since those render as part of a visible
-// glyph: a zero-width joiner between two emoji, a presentation selector right after one, a keycap's
-// selector, and the tag characters of the three RGI subdivision flags (England, Scotland, Wales).
-// Every other invisible character reroutes the text to JSON, because each can hide data in text the
-// approver reads as whole: tag characters spell out ASCII, variation selectors carry a byte apiece,
-// and joiners between letters or soft hyphens encode bits. Persian and Indic text that uses the
-// joiners is therefore shown as JSON. A presentation selector after an emoji can still carry one
-// bit per emoji, a channel as small as the visible emoji count.
-const EMOJI_INVISIBLES = new RegExp([
-  "(?<=\\p{Extended_Pictographic}[\\uFE0F\\u{1F3FB}-\\u{1F3FF}]?)\\u200D(?=\\p{Extended_Pictographic})",
-  "(?<=\\p{Extended_Pictographic})[\\uFE0E\\uFE0F]",
-  "(?<=[0-9#*])\\uFE0F(?=\\u20E3)",
-  "(?<=\\u{1F3F4})\\u{E0067}\\u{E0062}" +
-    "(?:\\u{E0065}\\u{E006E}\\u{E0067}|\\u{E0073}\\u{E0063}\\u{E0074}|\\u{E0077}\\u{E006C}\\u{E0073})" +
-    "\\u{E007F}",
-].join("|"), "gu");
-
-function hasUndisplayable(text: string): boolean {
-  return INVISIBLE.test(text.replace(EMOJI_INVISIBLES, ""));
-}
-
-// A carriage return displays as part of a line break at best. Text whose every line break is CRLF
-// is still exact once the surface says so (it notes CRLF from the value itself); a bare CR, or a
-// mix of CRLF and LF, is not.
-function hasInexactLineBreaks(text: string): boolean {
-  return text.includes("\r") && /\r(?!\n)|(?<!\r)\n/.test(text);
-}
-
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
-
-function byteLength(text: string): number {
-  return encoder.encode(text).byteLength;
-}
-
-/**
- * Cuts `text` to at most `maxBytes` of UTF-8, on a code point boundary.
- * @returns The (possibly shortened) text and whether anything was removed.
- */
-export function truncateToBytes(text: string, maxBytes: number):
-    { text: string; truncated: boolean } {
-  const bytes = encoder.encode(text);
-  if (bytes.byteLength <= maxBytes) return { text, truncated: false };
-  let cut = Math.max(0, maxBytes);
-  // A continuation byte is 10xxxxxx; step back to the start of the code point it belongs to.
-  while (cut > 0 && (bytes[cut]! & 0xc0) === 0x80) cut--;
-  return { text: decoder.decode(bytes.subarray(0, cut)), truncated: true };
-}
 
 // JSON text for `value`, with every invisible character escaped so the text displays and decodes
 // to exactly the value, or `undefined` for a value JSON cannot represent. `JSON.stringify` escapes
@@ -316,8 +267,8 @@ export class ActionDescriptionBuilder {
   /**
    * Renders the description. `descriptionIsComplete` is present, and `true`, only when every
    * field was shown in full; the key is absent otherwise, so spreading the result into an
-   * `ActionDescription` puts nothing on the wire for an incomplete one. So is `fields` when there
-   * are none.
+   * `ActionDescription` puts nothing on the wire for an incomplete one. So is `fields` when
+   * empty.
    */
   finish(): RenderedDescription {
     const n = this.#omittedAfterFirst;
@@ -376,11 +327,11 @@ export function codeSpan(text: string, max = MAX_INLINE_TEXT): string {
 }
 
 /**
- * Renders untrusted text as inline prose, removing characters that could forge Markdown structure.
- * Lossy, like `codeSpan`.
+ * Renders untrusted text as inline prose, removing characters that could forge Markdown structure
+ * or, being bidi controls, reorder the prose around it. Lossy, like `codeSpan`.
  */
 export function plainInline(text: string, max = MAX_INLINE_TEXT): string {
-  const cleaned = text.replace(/[`*_[\]()#>|]/g, "").replace(/\s+/g, " ").trim();
+  const cleaned = text.replace(/[`*_[\]()#>|]/g, "").replace(BIDI_CONTROLS, "").replace(/\s+/g, " ").trim();
   const clipped = cleaned.length > max ? `${cleaned.slice(0, max)}…` : cleaned;
   return clipped || "(unnamed)";
 }

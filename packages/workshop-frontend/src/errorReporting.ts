@@ -140,14 +140,17 @@ function firstStackFrame(stack: string | undefined): string {
   })?.trim() ?? ''
 }
 
+// `crypto.randomUUID()` is only on a page that is served securely; `getRandomValues` is on every one.
 function createSessionId(): string {
   try {
     const uuid = globalThis.crypto?.randomUUID?.()
     if (uuid) return uuid
+    const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16))
+    return `session-${Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')}`
   } catch {
-    // This identifier is only diagnostic, so a non-cryptographic fallback is sufficient.
+    // This identifier is only diagnostic, so a page with no `crypto` at all makes do with the time.
+    return `session-${Date.now().toString(36)}`
   }
-  return `session-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 }
 
 function getSessionId(): string {

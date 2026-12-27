@@ -32,7 +32,7 @@ function report(events: unknown[], checks: unknown[] = [], steps?: unknown[]): s
           events,
         },
         usage: {
-          model: "@cf/zai-org/glm-5.3-flash",
+          model: "@cf/zai-org/glm-5.3",
           metadata: { observedCumulativeChatCostUsd: 0.01, steps },
         },
         output: {
@@ -60,7 +60,7 @@ it("keeps every line under the reader's limit and every heading its own", () => 
   expect(SOURCE.length).toBeGreaterThan(2000);
   expect(Math.max(...markdown.split("\n").map(line => line.length))).toBeLessThan(2000);
   expect(headings(markdown)).toEqual([
-    "## project-doc · @cf/zai-org/glm-5.3-flash · trial 1 — failed (1.5 min)",
+    "## project-doc · @cf/zai-org/glm-5.3 · trial 1 — failed (1.5 min)",
   ]);
   expect(markdown).toContain("- FAIL `renders`:");
   expect(markdown).toContain("→ `writeFile` `call-1`");
@@ -107,6 +107,17 @@ it("keeps model-supplied identifiers out of the document structure", () => {
   expect(markdown).toContain("## injected");
 });
 
+it("shows what a message's sender was viewing below the message", () => {
+  const markdown = renderTrajectories(report([
+    { type: "message", role: "user", content: "Change this to 17.", metadata: { focus: { gadgetId: 3, gadgetTitle: "Budget" } } },
+    { type: "message", role: "user", content: "Change it." },
+  ]));
+  expect(markdown.split("### Transcript\n\n")[1]?.trimEnd().split("\n\n")).toEqual([
+    "**user** `Change this to 17.`\nFocus: `{\"gadgetId\":3,\"gadgetTitle\":\"Budget\"}`",
+    "**user** `Change it.`",
+  ]);
+});
+
 it("puts each step's prompt tokens before the reply they paid for", () => {
   const markdown = renderTrajectories(report([
     { type: "message", role: "user", content: "Build it.", metadata: { sequence: 0 } },
@@ -138,7 +149,7 @@ it("shows a file that ran no trials beside the trials of the others", () => {
   const markdown = renderTrajectories(JSON.stringify(withEmptyFile));
   expect(headings(markdown)).toEqual([
     "## appointment-desk.eval.ts ran no trials",
-    "## project-doc · @cf/zai-org/glm-5.3-flash · trial 1 — failed (1.5 min)",
+    "## project-doc · @cf/zai-org/glm-5.3 · trial 1 — failed (1.5 min)",
   ]);
   expect(markdown).toContain("Cannot find module './verifier.js'");
 });

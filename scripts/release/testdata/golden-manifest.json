@@ -504,6 +504,12 @@
             "GoogleSlidesGatekeeperImpl"
           ],
           "tag": "v8"
+        },
+        {
+          "new_sqlite_classes": [
+            "GoogleTasksGatekeeperImpl"
+          ],
+          "tag": "v9"
         }
       ],
       "modules": [
@@ -1066,7 +1072,11 @@
         }
       ],
       "observability": {
-        "enabled": false
+        "enabled": true,
+        "head_sampling_rate": 1,
+        "logs": {
+          "invocation_logs": false
+        }
       },
       "shortName": "slack",
       "vars": {
@@ -1500,8 +1510,18 @@
           "type": "kv_namespace"
         },
         {
+          "name": "URL_IDS",
+          "namespace_id": "$KV_URL_IDS_ID",
+          "type": "kv_namespace"
+        },
+        {
           "bucket_name": "$R2_BLUEPRINT_CONTENT_NAME",
           "name": "BLUEPRINT_CONTENT",
+          "type": "r2_bucket"
+        },
+        {
+          "bucket_name": "$R2_FEEDBACK_IMAGES_NAME",
+          "name": "FEEDBACK_IMAGES",
           "type": "r2_bucket"
         },
         {
@@ -1569,6 +1589,12 @@
             "AdminAuditDurableObject"
           ],
           "tag": "v4"
+        },
+        {
+          "new_sqlite_classes": [
+            "FeedbackReportsDurableObject"
+          ],
+          "tag": "v5"
         }
       ],
       "modules": [

@@ -1,0 +1,18 @@
+/* A soft light sweep across the text in its own colour, keeping the default text colour clearly
+   visible around and between sweeps: drawn as a background clipped to the glyphs, so it takes
+   whatever colour the text is given. The fill, not `color`, is made transparent, so `currentColor`
+   is still the text's. Still with motion off, and then simply the text. */
+:root:not([data-motion='off']) .shimmer-text[data-active] {
+  --shimmer-glint: color-mix(in oklab, currentColor 32%, transparent);
+  background-image: linear-gradient(90deg, currentColor 35%, var(--shimmer-glint) 50%, currentColor 65%);
+  /* Three times as wide as the text, so the wave starts and ends cleanly off it. */
+  background-size: 300% 100%;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: shimmer-text 2s linear infinite;
+}
+
+@keyframes shimmer-text {
+  0% { background-position: 100% 0; }
+  78%, 100% { background-position: 0% 0; }
+}

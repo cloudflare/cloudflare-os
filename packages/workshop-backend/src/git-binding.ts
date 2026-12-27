@@ -18,7 +18,7 @@ import type { CommitMetadata, Git, Worktree } from "./worktree-binding";
 import type { AiChatAuthorInfo } from "@gadgets/workshop-shared/api";
 import { applyCodeChange, type FileChange, type FileContent } from "@gadgets/workshop-shared/code-change";
 
-import type { WorkspaceGitCache } from "./git-cache";
+import { assertNotGitlink, type WorkspaceGitCache } from "./git-cache";
 import type { WorktreeTurnAccess } from "./agent";
 import { WorktreeSessionImpl, type WorktreeRecordView, type WorktreeSessionHost }
   from "./worktree-session";
@@ -77,8 +77,11 @@ export class InMemoryWorktree implements WorktreeTurnAccess, WorktreeSessionHost
   }
 
   async readFile(_worktreeId: unknown, path: string): Promise<string | undefined> {
-    const textOf = (value: FileContent) => typeof value === "string" ? value
-      : this.gitCache.readTextBlob(value.oid, undefined, path);
+    const textOf = (value: FileContent) => {
+      assertNotGitlink(path, value);
+      return typeof value === "string" ? value
+        : this.gitCache.readTextBlob(value.oid, undefined, path);
+    };
     let existing = this.#files.get(path);
     if (existing !== undefined) return textOf(existing);
     if (this.#removed.has(path)) return undefined;

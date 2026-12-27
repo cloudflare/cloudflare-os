@@ -10,8 +10,9 @@ import { RENDER_LIMITS } from "@gadgets/pdf-renderer/api";
 import { READ_AHEAD } from "../src/pdf-read-ahead";
 import {
   DOCS_TYPES_MODULE_PREFIX, DRIVE_READ_TYPES_MODULE_PREFIX, DRIVE_TYPES_MODULE_PREFIX,
-  GMAIL_TYPES_MODULE_PREFIX, SHEETS_TYPES_MODULE_PREFIX, SLIDES_TYPES_MODULE_PREFIX,
-  stripTypeModulePrefix,
+  GMAIL_TYPES_MODULE_PREFIX, SHEETS_RENDERING_TYPES_MODULE_PREFIX, SHEETS_TYPES_MODULE_PREFIX,
+  SLIDES_RENDERING_TYPES_MODULE_PREFIX, SLIDES_TYPES_MODULE_PREFIX, stripTypeModulePrefix,
+  TASK_LIST_TYPES_MODULE_PREFIX, TASKS_TYPES_MODULE_PREFIX,
 } from "../src/type-bundle";
 import { buildTab } from "./doc-fixture";
 
@@ -67,6 +68,7 @@ const TAB_GUIDANCE = [
 const TAB_SHAPE_CHECK = `
 type ExpectedGoogleDocTab = {
   id: string; title: string; parentTabId?: string; index: number; nestingLevel: number;
+  pending?: true;
 };
 type Mutual<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 const tabShapeIsExact: Mutual<GoogleDocTab, ExpectedGoogleDocTab> = true;
@@ -292,6 +294,17 @@ function slidesBundle(): string {
   ].join("\n");
 }
 
+function taskListBundle(): string {
+  return source("task-list-types.txt");
+}
+
+function tasksBundle(): string {
+  return [
+    source("task-list-types.txt"),
+    stripTypeModulePrefix(source("tasks-types.txt"), TASKS_TYPES_MODULE_PREFIX),
+  ].join("\n");
+}
+
 /** The vendor's flat declaration bundle, composed as `GatekeeperVendor.getTypeScriptTypes()` does. */
 function vendorBundle(): string {
   return [
@@ -300,6 +313,7 @@ function vendorBundle(): string {
     stripTypeModulePrefix(source("drive-read-types.txt"), DRIVE_READ_TYPES_MODULE_PREFIX),
     stripTypeModulePrefix(source("drive-types.txt"), DRIVE_TYPES_MODULE_PREFIX),
     source("chat-types.txt"),
+    stripTypeModulePrefix(tasksBundle(), TASK_LIST_TYPES_MODULE_PREFIX),
   ].join("\n");
 }
 
@@ -346,6 +360,15 @@ message.addAttachment(file);
 
   it("compiles the exact Google Sheets agent declaration bundle without module dependencies", () => {
     expect(compileAgentTypes(sheetsBundle())).toEqual([]);
+  });
+
+  it("compiles the exact Google Tasks and Google Task List agent declaration bundles", () => {
+    expect(
+      compileAgentTypes(taskListBundle()).filter(message => !message.includes("'cloudflare:workers'")),
+    ).toEqual([]);
+    expect(
+      compileAgentTypes(tasksBundle()).filter(message => !message.includes("'cloudflare:workers'")),
+    ).toEqual([]);
   });
 
   it.each([
@@ -521,6 +544,40 @@ async function use(): Promise<void> {
 doc.addTab();
 // @ts-expect-error A new tab is placed by its parent's ID, not by an object.
 doc.addTab("Notes", { parentTabId: { id: "t.0" } });
+`)).toEqual([]);
+  });
+
+  it("declares what renders a Doc apart from its bundle, which it compiles against", () => {
+    const rendering = source("docs-rendering-types.txt");
+    expect(docBundle()).toContain("getRenderingTypes(): Promise<string>;");
+    expect(docBundle()).toContain("getPendingChanges(tabId: string): Promise<GoogleDocPendingChanges>;");
+    for (const name of ["readDrawing(", "readPendingDrawing(", "readImage("]) {
+      expect(docBundle()).not.toContain(name);
+      expect(rendering).toContain(name);
+    }
+    expect(docBundle()).not.toContain("listImages");
+    // It declares every type it names, so it has no module prefix.
+    expect(rendering).not.toContain("import ");
+    expect(compileAgentTypes([docBundle(), rendering].join("\n") + `
+declare const doc: GoogleDocSession;
+declare const reads: GoogleDocRenderingReads;
+async function use(): Promise<void> {
+  const { tabId, changes } = await doc.getPendingChanges("t.0");
+  for (const change of changes) {
+    const stale: true | undefined = change.stale;
+    if (change.type === "replaceText") change.oldMarkdown.concat(change.newMarkdown);
+    else if (change.type === "appendText") change.markdown.trim();
+    // @ts-expect-error A table change is listed by its name alone.
+    else change.markdown;
+  }
+  const { version, blocks } = await reads.readDrawing(tabId);
+  const { edits, ...pending } = await reads.readPendingDrawing(tabId);
+  if (pending.version !== version) return;
+  const [{ start, end, blocks: drawn }] = edits;
+  const range: GoogleDocRange | undefined = blocks[0]?.range;
+  const kinds: ("paragraph" | "table" | "contents" | "section")[] = drawn.map(block => block.type);
+  const { content }: { content: ReadableStream<Uint8Array> } = await reads.readImage("kix.1", tabId);
+}
 `)).toEqual([]);
   });
 
@@ -754,6 +811,7 @@ const stamped: DriveCommentReply = { id: "r", author: { displayName: "A", me: fa
         "DriveCommentOptions", "DriveSuggestEditOptions", "DriveCommentWrites",
         "DriveShareRole",
         "DriveRole", "DriveGrantee", "DriveShareOptions", "DriveAccess", "DriveSharing",
+        "DriveRenames", "DriveNativeType", "DriveCopyOptions", "DriveUploadOptions",
         "GoogleDriveSession", "GoogleDriveFileSession", "GoogleDriveFolderSession",
       ]);
     expect(duplicates(topLevelNames(driveWriteBundle()))).toEqual([]);
@@ -905,9 +963,81 @@ const mixedWithDomain: DriveGrantee = { type: "domain", domain: "example.com", e
 `)).toEqual([]);
   });
 
-  it("gives a read-only Drive session no sharing and no move, and a folder scope its parent", () => {
+  it("declares a rename once, for every read and write Drive session", () => {
+    const writeTypes = source("drive-types.d.ts");
+    expect(writeTypes.split("rename(fileId: string, name: string): Promise<void>;")).toHaveLength(2);
+    expect(compileAgentTypes(driveWriteBundle() + `
+declare const drive: GoogleDriveSession;
+declare const file: GoogleDriveFileSession;
+declare const folder: GoogleDriveFolderSession;
+async function use(): Promise<void> {
+  await drive.rename("file-1", "Budget 2027");
+  await file.rename("file-1", "Budget 2027");
+  await folder.rename("child-1", "Archive");
+  const scope = await folder.getScope();
+  if (scope.kind === "folder") await folder.rename(scope.folderId, "Finance");
+  const renames: DriveRenames = folder;
+}
+// @ts-expect-error A rename takes a name and nothing else.
+drive.rename("file-1", "Budget 2027", { keepRevision: true });
+// @ts-expect-error A rename names the file it renames.
+file.rename("Budget 2027");
+`)).toEqual([]);
+  });
+
+  it("declares copies for the account and folder sessions, and for no other", () => {
+    const writeTypes = source("drive-types.d.ts");
+    expect(writeTypes.split("copyFile(fileId: string, options?: DriveCopyOptions): Promise<DriveEntry>;"))
+      .toHaveLength(3);
+    expect(source("drive-read-types.d.ts")).not.toMatch(/^\s+copyFile\(/m);
+    expect(compileAgentTypes(driveWriteBundle() + `
+declare const drive: GoogleDriveSession;
+declare const folder: GoogleDriveFolderSession;
+declare const file: GoogleDriveFileSession;
+declare const readOnly: GoogleDriveReadSession;
+declare const readOnlyFolder: GoogleDriveFolderReadSession;
+async function use(): Promise<void> {
+  const copy: DriveEntry = await drive.copyFile("file-1");
+  const waits: true | undefined = copy.pending;
+  await drive.copyFile("file-1", { name: "Draft", folderId: "root" });
+  await drive.copyFile("file-1", { convertTo: "document" });
+  await folder.copyFile("file-1", { folderId: "child-folder", convertTo: "spreadsheet" });
+  const type: DriveNativeType = "presentation";
+  const options: DriveCopyOptions = { convertTo: type };
+  await folder.copyFile("file-1", options);
+  const exported: DriveEntry = await drive.copyFile("file-1", { convertTo: "pdf" });
+  await folder.copyFile("file-1", { convertTo: "xlsx", name: "Budget.xlsx" });
+  const uploaded: DriveEntry = await drive.uploadFile("notes.txt", "hi", { folderId: "root" });
+  await drive.uploadFile("photo.png", new Uint8Array([1]), { folderId: "root", mimeType: "image/png" });
+  await folder.uploadFile("Plan.docx", new ReadableStream<Uint8Array>(), { convertTo: "document" });
+  await folder.uploadFile("notes.txt", "again", { folderId: "child-folder", overwrite: true });
+  const upload: DriveUploadOptions = { convertTo: "spreadsheet" };
+  void [exported, uploaded, upload];
+}
+// @ts-expect-error A single-file binding cannot copy its file.
+file.copyFile("file-1");
+// @ts-expect-error A read-only binding cannot copy.
+readOnly.copyFile("file-1");
+// @ts-expect-error A read-only folder binding cannot copy.
+readOnlyFolder.copyFile("file-1");
+// @ts-expect-error A copy converts into a native type or exports to a format exportFile() knows.
+drive.copyFile("file-1", { convertTo: "exe" });
+// @ts-expect-error A single-file binding cannot upload.
+file.uploadFile("notes.txt", "hi");
+// @ts-expect-error A read-only binding cannot upload.
+readOnly.uploadFile("notes.txt", "hi");
+// @ts-expect-error An account binding has no folder to upload into unless one is named.
+drive.uploadFile("notes.txt", "hi");
+// @ts-expect-error An account binding has no folder to upload into unless one is named.
+drive.uploadFile("notes.txt", "hi", { mimeType: "text/plain" });
+// @ts-expect-error An upload converts only into a Google Doc, Sheet or Slides presentation.
+drive.uploadFile("notes.txt", "hi", { folderId: "root", convertTo: "pdf" });
+`)).toEqual([]);
+  });
+
+  it("gives a read-only Drive session no sharing, no move and no rename, and a folder scope its parent", () => {
     const readTypes = source("drive-read-types.d.ts");
-    expect(readTypes).not.toMatch(/^\s+(listAccess|share|updateAccess|unshare|move)\(/m);
+    expect(readTypes).not.toMatch(/^\s+(listAccess|share|updateAccess|unshare|move|rename)\(/m);
     expect(compileAgentTypes(driveReadBundle() + `
 declare const drive: GoogleDriveReadSession;
 declare const folder: GoogleDriveFolderReadSession;
@@ -925,7 +1055,30 @@ drive.move("file-1", "folder-9");
 folder.unshare("file-1", "1");
 // @ts-expect-error A read-only folder binding has no move().
 folder.move("file-1", "folder-9");
+// @ts-expect-error A read-only binding has no rename().
+drive.rename("file-1", "Budget 2027");
+// @ts-expect-error A read-only folder binding has no rename().
+folder.rename("file-1", "Budget 2027");
 `)).toEqual([]);
+  });
+
+  it("declares what renders a document, a spreadsheet or a presentation apart from its bundle, which it compiles against", () => {
+    for (const [bundle, name, prefix, read] of [
+      // The document's declares every type it names, so it has no module prefix.
+      [docBundle, "docs-rendering-types.txt", "", "readDrawing(tabId"],
+      [sheetsBundle, "sheets-rendering-types.txt", SHEETS_RENDERING_TYPES_MODULE_PREFIX, "readDrawing(range"],
+      [slidesBundle, "slides-rendering-types.txt", SLIDES_RENDERING_TYPES_MODULE_PREFIX, "readSlideDrawings(slideIds"],
+    ] as const) {
+      let rendering = stripTypeModulePrefix(source(name), prefix);
+      expect(bundle(), name).toContain("getRenderingTypes(): Promise<string>;");
+      expect(bundle(), name).not.toContain(read);
+      expect(rendering, name).toContain(read);
+      // A font is read only to render, so it is declared with the drawing that names it.
+      expect(bundle(), name).not.toContain("readFont(family");
+      expect(rendering, name).toContain("readFont(family");
+      expect(rendering, name).not.toContain("import ");
+      expect(compileAgentTypes([bundle(), rendering].join("\n")), name).toEqual([]);
+    }
   });
 
   it("points each Sheets and Slides session at its comments with a read-only Drive URL", () => {
@@ -1039,6 +1192,27 @@ async function readCsv(): Promise<string> {
 }
 // @ts-expect-error The content is a stream, not the bytes themselves.
 const held: DriveFileBytes = { mimeType: "text/csv", size: 1, modifiedTime: new Date(), offset: 0, length: 1, content: new Uint8Array(1) };
+`), account).toEqual([]);
+    }
+  });
+
+  it("exports a native file from both Drive sessions, to the formats it names", () => {
+    for (const [bundle, account, folder] of [
+      [driveReadBundle, "GoogleDriveReadSession", "GoogleDriveFolderReadSession"],
+      [driveWriteBundle, "GoogleDriveSession", "GoogleDriveFolderSession"],
+    ] as const) {
+      expect(compileAgentTypes(bundle() + `
+declare const drive: ${account};
+declare const folder: ${folder};
+declare const worktree: { writeBytes(path: string, content: ReadableStream<Uint8Array>): Promise<void> };
+async function save(): Promise<string> {
+  const doc = await drive.exportFile("doc-1", "docx");
+  await worktree.writeBytes("report.docx", doc.content);
+  const sheet = await folder.exportFile("sheet-1", "csv");
+  return sheet.mimeType + sheet.modifiedTime.toISOString() + await new Response(sheet.content).text();
+}
+// @ts-expect-error Only the formats Google exports to are named.
+void drive.exportFile("doc-1", "doc");
 `), account).toEqual([]);
     }
   });

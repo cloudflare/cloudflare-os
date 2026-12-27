@@ -213,7 +213,7 @@ export const UploadSkillsDialog = ({
       onOpenChange={(open) => { if (!open) dialog.requestClose(); }}
       onOpenChangeComplete={dialog.onOpenChangeComplete}
     >
-      <Dialog className="top-[8%]! flex max-h-[84vh] w-[min(620px,calc(100vw-32px))]! translate-y-0! flex-col overflow-hidden bg-kumo-base p-0" size="lg">
+      <Dialog className="flex flex-col p-0 sm:w-[620px]" size="lg">
         <div className="flex shrink-0 items-center justify-between gap-4 border-b border-kumo-line px-4 py-4 sm:px-6">
           <Dialog.Title className="text-[17px] leading-6 font-medium tracking-[-0.35px] text-kumo-default">
             Upload skills

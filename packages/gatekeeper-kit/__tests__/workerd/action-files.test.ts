@@ -272,6 +272,39 @@ describe("ActionFileStore streams", () => {
     }
   });
 
+  it("calls onStored with a streamed file as it is stored, before the capture resolves, and not for one that fails", async () => {
+    await withStore(async store => {
+      const input = bytes(CHUNK + 17);
+      const stored: ActionFileReference[] = [];
+      const reading = Promise.withResolvers<Uint8Array>();
+      let resolved = false;
+      const capturing = store.captureStream(source(input, CHUNK), {
+        onStored: file => {
+          stored.push(file);
+          expect(resolved).toBe(false);
+          // `read()` takes the manifest before it first yields, so the file is whole by now.
+          store.read(file).then(reading.resolve, reading.reject);
+        },
+      }).then(file => {
+        resolved = true;
+        return file;
+      });
+
+      const file = await capturing;
+      expect(stored).toEqual([file]);
+      expect(bytesEqual(await reading.promise, input)).toBe(true);
+
+      const broken = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.error(new Error("source broke"));
+        },
+      });
+      await expect(store.captureStream(broken, { onStored: file => stored.push(file) }))
+        .rejects.toThrow("source broke");
+      expect(stored).toEqual([file]);
+    });
+  });
+
   it("never gives the final chunk of a file that fails its digest", async () => {
     await withStore(async (store, storage) => {
       const file = await store.capture(bytes(2 * CHUNK + 17));

@@ -64,13 +64,16 @@ export const prefill = async <TUI,>(
     reportFrontendIssue("configurator.initial-resource-load", error);
     return { values, queries };
   }
-  if (!initialResource?.resourceUrl) return { values, queries };
 
-  let seeded: Partial<ConfiguratorUIValues> | null;
+  let seeded: Partial<ConfiguratorUIValues> | null | undefined;
   try {
-    seeded = spec.initialValuesFromResourceUrl
-      ? await spec.initialValuesFromResourceUrl({ ...initialResource, ...context })
-      : defaultValuesFromResourceUrl(initialResource.resourceUrl, initialResource.resourceUrlPattern);
+    if (!initialResource?.resourceUrl) {
+      seeded = await spec.initialValuesWithoutResourceUrl?.(context);
+    } else if (spec.initialValuesFromResourceUrl) {
+      seeded = await spec.initialValuesFromResourceUrl({ ...initialResource, ...context });
+    } else {
+      seeded = defaultValuesFromResourceUrl(initialResource.resourceUrl, initialResource.resourceUrlPattern);
+    }
   } catch (error) {
     reportFrontendIssue("configurator.initial-values-load", error);
     return { values, queries };

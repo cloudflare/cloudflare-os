@@ -15,7 +15,7 @@ interface AutoApproveConfirmDialogProps {
 
 /**
  * Confirmation for enabling auto-approval of an action type on a connection. Enabling is a standing
- * policy change -- it removes human review for a whole class of future actions
+ * policy change -- it removes human review for a whole class of future actions in chats in Review.
  */
 export default function AutoApproveConfirmDialog({
   open,
@@ -33,7 +33,7 @@ export default function AutoApproveConfirmDialog({
       }}
     >
       <Dialog
-        className="responsive-dialog !z-[1000] !w-[min(440px,calc(100vw-32px))] overflow-hidden bg-kumo-base p-0 !top-[20%] !-translate-y-0"
+        className="responsive-dialog !z-[1000] p-0 sm:w-[440px]"
         size="sm"
       >
         <div className="flex items-start justify-between gap-4 border-b border-kumo-line px-5 py-4">
@@ -44,7 +44,8 @@ export default function AutoApproveConfirmDialog({
             <Dialog.Description className="mt-1 text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
               Future <span className="font-medium text-kumo-default">{actionLabel}</span> actions on{' '}
               <span className="font-medium text-kumo-default">{resourceTitle}</span> will be applied
-              automatically, without asking for approval. This action will be applied now too.
+              automatically in chats in Review, without asking for approval. This takes effect when
+              the agent next finishes a turn.
             </Dialog.Description>
           </div>
           <Dialog.Close
@@ -61,7 +62,7 @@ export default function AutoApproveConfirmDialog({
           />
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-kumo-line bg-kumo-base px-5 py-3">
+        <div className="flex items-center justify-end gap-2 border-t border-kumo-line px-5 py-3">
           <Dialog.Close
             render={(props) => (
               <WorkshopButton {...props} className="!h-9" disabled={isProcessing}>

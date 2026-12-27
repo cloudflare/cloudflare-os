@@ -1,6 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { MAX_FOCUS_ANCHOR_LENGTH } from '@gadgets/workshop-shared/api'
 import GadgetEditor from '../GadgetEditor'
+import { workspaceAddressOf } from '../workspaceUrlIds'
 
 type GadgetSearch = {
   // The chat the user works in: never a spawned agent's chat.
@@ -28,8 +29,17 @@ function parseIntParam(value: unknown): number | undefined {
   return undefined
 }
 
+/**
+ * A workspace, named by its id or by its url id (WorkspaceMetadata.urlId), which is what its
+ * address shows once a session has said it: every link and navigation here is written with the
+ * url id from then on, whichever name it was given (see workspaceUrlIds.ts). The editor opens the
+ * workspace by whichever name the address has.
+ */
 export const Route = createFileRoute('/workspace/$id')({
   component: GadgetEditor,
+  params: {
+    stringify: ({ id }: { id: string }) => ({ id: workspaceAddressOf(id) }),
+  },
   validateSearch: (search: Record<string, unknown>): GadgetSearch => ({
     chat: typeof search.chat === 'number' ? search.chat
       : typeof search.chat === 'string' ? Number(search.chat) || undefined

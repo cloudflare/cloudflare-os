@@ -9,7 +9,7 @@ import { DeleteGadgetDialog } from './DeleteGadgetDialog'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const GADGET: GadgetSummary = { id: 2, type: 'gadget', title: 'Ordinary' }
+const GADGET: GadgetSummary = { id: 2, urlId: 'url-2', type: 'gadget', title: 'Ordinary' }
 
 // An alert dialog: a destructive confirmation that an outside click mustn't dismiss.
 const dialog = () => document.body.querySelector<HTMLElement>('[role="alertdialog"]')

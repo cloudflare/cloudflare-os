@@ -14,7 +14,8 @@ import { DEFAULT_ADMIN_CONFIG, type AdminConfig } from "../src/storage-schema/ad
 import { zeroUsage } from "../src/ai-invoke.js";
 import {
   DecisionModelGatekeeper, gatewayBuiltInReasoning, gatewayReasoningLevels, getDecisionModel,
-  getModel, isRuntimeModel, LanguageModelGatekeeper, type ModelHandle,
+  getModel, isRuntimeModel, LanguageModelGatekeeper, MAX_DECISION_IMAGES_TOTAL_BYTES,
+  type ModelHandle,
 } from "../src/ai-models.js";
 
 // These tests exercise the real pi-ai stack: no module mocks. Routing decisions are asserted on
@@ -265,9 +266,9 @@ describe("getModel AI Gateway routing", () => {
   it("routes Workers AI through the platform gateway like every other provider", async () => {
     const handle = getModel(env(), WORKERS_AI_CONFIG, INITIATOR,
         { sessionAffinity: "session-a" });
-    const glm = getModel(env(),
-        {...WORKERS_AI_CONFIG, model: "@cf/zai-org/glm-5.3-flash"}, INITIATOR);
-    expect(glm.model).toMatchObject({reasoning: true, input: ["text", "image"]});
+    const deepseek = getModel(env(),
+        {...WORKERS_AI_CONFIG, model: "@cf/deepseek-ai/deepseek-v4.1-flash-1017"}, INITIATOR);
+    expect(deepseek.model).toMatchObject({reasoning: true, input: ["text", "image"]});
 
     expect(handle.model.api).toBe("openai-completions");
     expect(handle.model.id).toBe("@cf/meta/llama-3.3-70b-instruct-fp8-fast");
@@ -586,7 +587,10 @@ describe("getModel direct routing (no gateway)", () => {
     ["anthropic", "claude-opus-5-5", "Claude Opus 5.5", 1_000_000],
     ["anthropic", "claude-sonnet-5-5", "Claude Sonnet 5.5", 1_000_000],
     ["anthropic", "claude-fable-5-2", "Claude Fable 5.2", 1_000_000],
+    ["openai", "gpt-6.2-sol", "GPT-6.2 Sol", 1_050_000],
     ["openai", "gpt-6.1-sol", "GPT-6.1 Sol", 1_050_000],
+    ["openai", "gpt-6.1-terra", "GPT-6.1 Terra", 1_050_000],
+    ["openai", "gpt-6.3-astra", "GPT-6.3 Astra", 1_050_000],
     ["openai", "gpt-6-astra", "GPT-6 Astra", 1_050_000],
     ["openai", "gpt-6-sol", "GPT-6 Sol", 1_050_000],
     ["openai", "gpt-6-luna", "GPT-6 Luna", 1_050_000],
@@ -641,7 +645,7 @@ describe("getModel direct routing (no gateway)", () => {
   });
 
   // pi maps these models' "off" thinking level to nothing, since they can't turn reasoning off.
-  it.each(["gpt-6-astra", "gpt-6.1-sol"])(
+  it.each(["gpt-6.3-astra", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.1-sol"])(
       "does not try to disable reasoning for %s", async (model) => {
     const handle = getModel(env({ CF_AI_GATEWAY: undefined }), {
       provider: "openai",
@@ -877,12 +881,10 @@ describe("gateway model reasoning levels", () => {
   const HAIKU: GatewayConfig = { provider: "anthropic", model: "claude-haiku-4-5" };
   const GPT: GatewayConfig = { provider: "openai", model: "gpt-6.1-sol" };
   const GPT_6_SOL: GatewayConfig = { provider: "openai", model: "gpt-6-sol" };
-  const GLM: GatewayConfig = { provider: "cloudflare", model: "@cf/zai-org/glm-5.2" };
-  const GLM_FLASH: GatewayConfig = { provider: "cloudflare", model: "@cf/zai-org/glm-5.3-flash" };
+  const INKLING: GatewayConfig =
+      { provider: "cloudflare", model: "@cf/thinkingmachines/inkling-2-small" };
   const GLM_5_3: GatewayConfig = { provider: "cloudflare", model: "@cf/zai-org/glm-5.3" };
-  const KIMI: GatewayConfig = { provider: "cloudflare", model: "@cf/moonshotai/kimi-k2.7-code" };
-  const DEEPSEEK: GatewayConfig =
-      { provider: "cloudflare", model: "@cf/deepseek-ai/deepseek-v4-pro-0813" };
+  const GEMMA: GatewayConfig = { provider: "cloudflare", model: "@cf/google/gemma-4-26b-a4b-it" };
   const DEEPSEEK_FLASH: GatewayConfig =
       { provider: "cloudflare", model: "@cf/deepseek-ai/deepseek-v4.1-flash-1017" };
   // pi marks this one as a model that does no reasoning.
@@ -935,9 +937,8 @@ describe("gateway model reasoning levels", () => {
     ["an adaptive Claude", OPUS, opusBody("high")],
     ["Haiku", HAIKU, claudeBody(HAIKU, 64000)],
     ["an OpenAI model", GPT, gptUpdateBody(GPT, "medium")],
-    ["GLM 5.2", GLM, completionsBody(GLM)],
+    ["Inkling 2 Small", INKLING, completionsBody(INKLING)],
     // pi's DeepSeek format turns thinking off whenever it is given no effort.
-    ["DeepSeek V4 Pro", DEEPSEEK, completionsBody(DEEPSEEK, { thinking: { type: "disabled" } })],
     ["DeepSeek V4.1 Flash", DEEPSEEK_FLASH,
       completionsBody(DEEPSEEK_FLASH, { thinking: { type: "disabled" } })],
   ])("sends %s its built-in request while no level is set", async (_, config, body) => {
@@ -1004,26 +1005,17 @@ describe("gateway model reasoning levels", () => {
   // them is the next one up. These go to the gateway's HTTPS host, where pi would send no effort
   // at all without the compat flag the descriptor sets.
   it.each([
-    ["GLM 5.2", GLM, "off", { reasoning_effort: "none" }],
-    ["GLM 5.2", GLM, "low", { reasoning_effort: "high" }],
-    ["GLM 5.2", GLM, "high", { reasoning_effort: "high" }],
-    ["GLM 5.2", GLM, "xhigh", { reasoning_effort: "max" }],
+    ["Inkling 2 Small", INKLING, "off", { reasoning_effort: "none" }],
+    ["Inkling 2 Small", INKLING, "low", { reasoning_effort: "low" }],
+    ["Inkling 2 Small", INKLING, "xhigh", { reasoning_effort: "max" }],
     // It can't stop reasoning.
-    ["GLM 5.3 Flash", GLM_FLASH, "off", { reasoning_effort: "low" }],
-    ["GLM 5.3 Flash", GLM_FLASH, "medium", { reasoning_effort: "high" }],
-    ["GLM 5.3 Flash", GLM_FLASH, "max", { reasoning_effort: "max" }],
     ["GLM 5.3", GLM_5_3, "off", { reasoning_effort: "low" }],
     ["GLM 5.3", GLM_5_3, "medium", { reasoning_effort: "high" }],
     ["GLM 5.3", GLM_5_3, "max", { reasoning_effort: "max" }],
     // Its "off" is to send no effort.
-    ["Kimi K2.7", KIMI, "off", {}],
-    ["Kimi K2.7", KIMI, "minimal", { reasoning_effort: "minimal" }],
-    ["Kimi K2.7", KIMI, "max", { reasoning_effort: "high" }],
-    ["DeepSeek V4 Pro", DEEPSEEK, "off", { thinking: { type: "disabled" } }],
-    ["DeepSeek V4 Pro", DEEPSEEK, "low",
-      { thinking: { type: "enabled" }, reasoning_effort: "high" }],
-    ["DeepSeek V4 Pro", DEEPSEEK, "max",
-      { thinking: { type: "enabled" }, reasoning_effort: "max" }],
+    ["Gemma 4", GEMMA, "off", {}],
+    ["Gemma 4", GEMMA, "minimal", { reasoning_effort: "minimal" }],
+    ["Gemma 4", GEMMA, "max", { reasoning_effort: "high" }],
     ["DeepSeek V4.1 Flash", DEEPSEEK_FLASH, "off", { thinking: { type: "disabled" } }],
     ["DeepSeek V4.1 Flash", DEEPSEEK_FLASH, "low",
       { thinking: { type: "enabled" }, reasoning_effort: "high" }],
@@ -1070,6 +1062,72 @@ describe("gateway model reasoning levels", () => {
     // The 2.5 models take a token budget.
     expect(await googleThinking("gemini-2.5-flash")).toBeUndefined();
     expect(await googleThinking("gemini-2.5-flash", "off")).toEqual({ thinkingBudget: 0 });
+
+    // Versionless Gemini models rely on catalog compat.thinkingConfig rather than model-ID regexes.
+    expect(await googleThinking("gemini-helium", "low"))
+        .toEqual({ includeThoughts: true, thinkingLevel: "LOW" });
+    expect(await googleThinking("gemini-custom", "low", "gemini-helium"))
+        .toEqual({ includeThoughts: true, thinkingLevel: "LOW" });
+  });
+
+  it("preserves Google catalog compat flags (including tool call IDs) on gateway and direct routes",
+      async () => {
+    const messages: Message[] = [
+      { role: "user", content: "check weather", timestamp: 0 },
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "call-1", name: "weather", arguments: { city: "SF" } }],
+        api: "google-generative-ai",
+        provider: "google",
+        model: "gemini-helium",
+        usage: zeroUsage(),
+        stopReason: "toolUse",
+        timestamp: 1,
+      },
+      {
+        role: "toolResult",
+        toolCallId: "call-1",
+        toolName: "weather",
+        content: [{ type: "text", text: "sunny" }],
+        isError: false,
+        timestamp: 2,
+      },
+    ];
+    const routes = [
+      getModel(gatewayEnv, { provider: "google", model: "gemini-helium", apiToken: "" }, INITIATOR),
+      getModel(env({ CF_AI_GATEWAY: undefined }),
+          { provider: "google", model: "gemini-helium", apiToken: "direct-key" }, INITIATOR),
+    ];
+    for (const handle of routes) {
+      expect(handle.model.compat).toMatchObject({
+        thinkingConfig: "level",
+        requiresToolCallId: true,
+        supportsStrictMode: true,
+      });
+      let captured: unknown;
+      const stream = handle.stream(handle.model, { messages }, {
+        maxRetries: 0,
+        onPayload: (payload) => {
+          captured = payload;
+          throw new Error("captured");
+        },
+      });
+      expect((await stream.result()).errorMessage).toContain("captured");
+      const contents = typeof captured === "object" && captured !== null && "contents" in captured
+          ? captured.contents : undefined;
+      expect(contents).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          parts: expect.arrayContaining([
+            expect.objectContaining({ functionCall: expect.objectContaining({ id: "call-1" }) }),
+          ]),
+        }),
+        expect.objectContaining({
+          parts: expect.arrayContaining([
+            expect.objectContaining({ functionResponse: expect.objectContaining({ id: "call-1" }) }),
+          ]),
+        }),
+      ]));
+    }
   });
 
   it.each([
@@ -1081,15 +1139,15 @@ describe("gateway model reasoning levels", () => {
   });
 
   it("gives a model billed to a connected user's gateway its level too", async () => {
-    const handle = getModel(gatewayEnv, { ...GLM, apiToken: "", reasoning: "high" }, INITIATOR,
+    const handle = getModel(gatewayEnv, { ...INKLING, apiToken: "", reasoning: "high" }, INITIATOR,
         { userGateway: { accountId: "user-account-id", apiKey: "user-token" } });
     expect(JSON.parse((await captureRequest(handle)).body))
-        .toEqual(completionsBody(GLM, { reasoning_effort: "high" }));
+        .toEqual(completionsBody(INKLING, { reasoning_effort: "high" }));
   });
 
   it.each([
     ["an adaptive Claude", OPUS, "max_tokens"], ["Haiku", HAIKU, "max_tokens"],
-    ["an OpenAI model", GPT, "max_output_tokens"], ["GLM 5.2", GLM, "max_tokens"],
+    ["an OpenAI model", GPT, "max_output_tokens"], ["Inkling 2 Small", INKLING, "max_tokens"],
   ] as const)("sends %s the caller's response cap with a level as without",
       async (_, config, cap) => {
     expect((await parsed(config, { maxTokens: 32768 }))[cap]).toBe(32768);
@@ -1102,8 +1160,7 @@ describe("gateway model reasoning levels", () => {
   it.each([
     ["an adaptive Claude", OPUS], ["an adaptive Claude that can stop thinking", SONNET_5],
     ["Haiku", HAIKU], ["an OpenAI model", GPT], ["an OpenAI model that can stop", GPT_6_SOL],
-    ["GLM 5.3 Flash", GLM_FLASH], ["Kimi K2.7", KIMI], ["DeepSeek V4 Pro", DEEPSEEK],
-    ["DeepSeek V4.1 Flash", DEEPSEEK_FLASH],
+    ["GLM 5.3", GLM_5_3], ["Gemma 4", GEMMA], ["DeepSeek V4.1 Flash", DEEPSEEK_FLASH],
   ])("sends %s the same quick request whatever level is set", async (_, config) => {
     const quick = await requestBody(config, { thinking: false });
     for (const level of ["off", "high", "max"] as const) {
@@ -1111,12 +1168,17 @@ describe("gateway model reasoning levels", () => {
     }
   });
 
-  // The one exception: with a level set, GLM 5.2's descriptor has pi's level map, whose "off"
-  // pi sends whenever it is given no effort.
-  it("sends GLM 5.2 its off effort on a quick request once a level is set", async () => {
-    expect(await parsed(GLM, { thinking: false })).toEqual(completionsBody(GLM));
-    expect(await parsed({ ...GLM, reasoning: "high" }, { thinking: false }))
-        .toEqual(completionsBody(GLM, { reasoning_effort: "none" }));
+  it("disables Gemma 4's default thinking on quick requests", async () => {
+    expect(await parsed(GEMMA, { thinking: false, cacheRetention: "none" })).toEqual(
+        completionsBody(GEMMA, { chat_template_kwargs: { enable_thinking: false } }));
+  });
+
+  // The one exception: with a level set, Inkling 2 Small's descriptor has pi's level map, whose
+  // "off" pi sends whenever it is given no effort.
+  it("sends Inkling 2 Small its off effort on a quick request once a level is set", async () => {
+    expect(await parsed(INKLING, { thinking: false })).toEqual(completionsBody(INKLING));
+    expect(await parsed({ ...INKLING, reasoning: "high" }, { thinking: false }))
+        .toEqual(completionsBody(INKLING, { reasoning_effort: "none" }));
   });
 
   it("gives a model reached directly no level", async () => {
@@ -1129,6 +1191,7 @@ describe("gateway model reasoning levels", () => {
 
   const LOW_TO_MAX = ["low", "medium", "high", "xhigh", "max"];
   const OFF_TO_HIGH = ["off", "minimal", "low", "medium", "high"];
+  const INKLING_LEVELS = ["off", "minimal", "low", "medium", "high", "max"];
   it.each([
     ["anthropic", "claude-opus-5-5", LOW_TO_MAX],
     ["anthropic", "claude-sonnet-5-5", LOW_TO_MAX],
@@ -1138,19 +1201,21 @@ describe("gateway model reasoning levels", () => {
     ["anthropic", "claude-opus-5", ["off", "minimal", ...LOW_TO_MAX]],
     ["anthropic", "claude-sonnet-5", ["off", "minimal", ...LOW_TO_MAX]],
     ["anthropic", "claude-haiku-4-5", OFF_TO_HIGH],
+    ["openai", "gpt-6.2-sol", LOW_TO_MAX],
     ["openai", "gpt-6.1-sol", LOW_TO_MAX],
+    ["openai", "gpt-6.3-astra", LOW_TO_MAX],
     ["openai", "gpt-6-astra", LOW_TO_MAX],
     ["openai", "gpt-6-sol", ["off", ...LOW_TO_MAX]],
+    ["openai", "gpt-6.1-terra", ["off", ...LOW_TO_MAX]],
     ["openai", "gpt-6-luna", ["off", ...LOW_TO_MAX]],
     ["openai", "gpt-5.6-sol", ["off", ...LOW_TO_MAX]],
     ["openai", "gpt-5.6-luna", ["off", ...LOW_TO_MAX]],
     ["openai", "gpt-5.6-terra", ["off", ...LOW_TO_MAX]],
     ["google", "gemini-4-neon", ["low", "medium", "high", "xhigh"]],
     ["google", "gemini-3.6-flash", ["minimal", "low", "medium", "high"]],
-    ["cloudflare", "@cf/moonshotai/kimi-k2.7-code", OFF_TO_HIGH],
-    ["cloudflare", "@cf/zai-org/glm-5.2", ["off", "high", "max"]],
-    ["cloudflare", "@cf/zai-org/glm-5.3-flash", ["low", "high", "max"]],
-    ["cloudflare", "@cf/deepseek-ai/deepseek-v4-pro-0813", ["off", "high", "max"]],
+    ["cloudflare", "@cf/google/gemma-4-26b-a4b-it", OFF_TO_HIGH],
+    ["cloudflare", "@cf/thinkingmachines/inkling-2-small", INKLING_LEVELS],
+    ["cloudflare", "@cf/deepseek-ai/deepseek-v4.1-flash-1214", ["off", "high", "max"]],
     ["cloudflare", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", ["off", "high", "max"]],
     ["cloudflare", "@cf/zai-org/glm-5.3", ["low", "high", "max"]],
     // Models pi does not know: one that is assumed to reason takes the levels every such model
@@ -1175,21 +1240,22 @@ describe("gateway model reasoning levels", () => {
     ["anthropic", "claude-opus-5", "adaptive"],
     ["anthropic", "claude-sonnet-5", "adaptive"],
     ["anthropic", "claude-haiku-4-5", null],
+    ["openai", "gpt-6.2-sol", "medium"],
     ["openai", "gpt-6.1-sol", "medium"],
     ["openai", "gpt-6-sol", "medium"],
+    ["openai", "gpt-6.1-terra", "medium"],
     ["openai", "gpt-6-luna", "medium"],
+    ["openai", "gpt-6.3-astra", "medium"],
     ["openai", "gpt-6-astra", "medium"],
     ["openai", "gpt-5.6-sol", "medium"],
     ["openai", "gpt-5.6-luna", "medium"],
     ["openai", "gpt-5.6-terra", "medium"],
     ["google", "gemini-4-neon", null],
     ["google", "gemini-3.6-flash", null],
-    ["cloudflare", "@cf/moonshotai/kimi-k2.7-code", null],
-    ["cloudflare", "@cf/zai-org/glm-5.2", null],
-    ["cloudflare", "@cf/zai-org/glm-5.3-flash", null],
-    ["cloudflare", "@cf/deepseek-ai/deepseek-v4-pro-0813", null],
+    ["cloudflare", "@cf/deepseek-ai/deepseek-v4.1-flash-1214", null],
     ["cloudflare", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", null],
     ["cloudflare", "@cf/zai-org/glm-5.3", null],
+    ["cloudflare", "@cf/cloudflare/clef-2", null],
     ["cloudflare", "@cf/cloudflare/clef", null],
     ["cloudflare", "@cf/cloudflare/clef-flash", null],
     ["cloudflare-auto-router", "cloudflare/auto", null],
@@ -1219,11 +1285,8 @@ describe("gateway model reasoning levels", () => {
     // pi marks GPT-4o as a model that does no reasoning, which it sends no effort.
     ["openai", "gpt-4o", undefined, null],
     ["openai", "gpt-next", "gpt-4o", null],
-    // pi gives GPT-5 Pro "high" alone, so that is the effort in place of "medium".
-    ["openai", "gpt-5-pro", undefined, "high"],
-    ["openai", "gpt-next", "gpt-5-pro", "high"],
     ["cloudflare", "@cf/test/next", undefined, null],
-    ["cloudflare", "@cf/test/next", "@cf/zai-org/glm-5.2", null],
+    ["cloudflare", "@cf/test/next", "@cf/thinkingmachines/inkling-2-small", null],
     ["google", "gemini-next", undefined, null],
     ["google", "gemini-next", "gemini-3.6-flash", null],
     // A model pi knows borrows nothing.
@@ -1260,7 +1323,7 @@ describe("gateway model reasoning levels", () => {
     ["an OpenAI model", GPT, "medium"],
     ["an OpenAI model pi does not know", { provider: "openai", model: "gpt-next" }, "medium"],
     ["an OpenAI model that does no reasoning", { provider: "openai", model: "gpt-4o" }, null],
-    ["GLM 5.2", GLM, null],
+    ["Inkling 2 Small", INKLING, null],
     ["a Workers AI model that does no reasoning", LLAMA, null],
   ])("sends %s what its built-in reasoning says, on every route", async (_, config, builtIn) => {
     expect(gatewayBuiltInReasoning(config.provider, config.model, config.behavesLike))
@@ -1351,10 +1414,10 @@ describe("gateway model reasoning levels", () => {
     it("borrows whether the model reasons at all", async () => {
       const next: GatewayConfig = { provider: "cloudflare", model: "@cf/test/next" };
       expect(await parsed({ ...next, reasoning: "high" })).toEqual(completionsBody(next));
-      expect(await parsed({ ...next, behavesLike: GLM.model, reasoning: "high" }))
+      expect(await parsed({ ...next, behavesLike: INKLING.model, reasoning: "high" }))
           .toEqual(completionsBody(next, { reasoning_effort: "high" }));
-      expect(gatewayReasoningLevels("cloudflare", next.model, GLM.model))
-          .toEqual(["off", "high", "max"]);
+      expect(gatewayReasoningLevels("cloudflare", next.model, INKLING.model))
+          .toEqual(INKLING_LEVELS);
     });
 
     // pi lets Anthropic answer a Claude Fable 5 request with one of two other models.
@@ -1377,7 +1440,7 @@ describe("gateway model reasoning levels", () => {
 
     it("is as good as absent when pi does not know the other model either", async () => {
       // A Workers AI model's ID is no Anthropic model's.
-      for (const behavesLike of ["claude-nope", GLM.model, "constructor"]) {
+      for (const behavesLike of ["claude-nope", INKLING.model, "constructor"]) {
         expect(await parsed({ ...NEXT, behavesLike, reasoning: "medium" }))
             .toEqual(budgetBody(NEXT, 4096, 3072));
         expect(gatewayReasoningLevels("anthropic", "claude-next", behavesLike))
@@ -1418,10 +1481,11 @@ describe("gateway model reasoning levels", () => {
         expect(builtIn(gpt)).toBeNull();
         expect(await parsed(gpt)).toEqual(gptBody(GPT_NEXT, {}));
         expect(await parsed({ ...gpt, reasoning: "high" })).toEqual(gptBody(GPT_NEXT, {}));
-        // The statement comes ahead of the reasoning GLM 5.2 would lend.
-        const glmLike = stating({ ...KIMI_K3, behavesLike: GLM.model }, ...stated);
-        expect(levels(glmLike)).toEqual([]);
-        expect(await parsed({ ...glmLike, reasoning: "high" })).toEqual(completionsBody(KIMI_K3));
+        // The statement comes ahead of the reasoning Inkling 2 Small would lend.
+        const inklingLike = stating({ ...KIMI_K3, behavesLike: INKLING.model }, ...stated);
+        expect(levels(inklingLike)).toEqual([]);
+        expect(await parsed({ ...inklingLike, reasoning: "high" }))
+            .toEqual(completionsBody(KIMI_K3));
       }
     });
 
@@ -1538,10 +1602,10 @@ describe("gateway model reasoning levels", () => {
     });
 
     it("comes ahead of what the model it behaves like lends", async () => {
-      // GLM 5.2 takes "off", "high" and "max", and no images.
-      const glmLike: GatewayConfig = { ...KIMI_K3, behavesLike: GLM.model };
-      const stated = stating(glmLike, "off", "low");
-      expect(levels(glmLike)).toEqual(["off", "high", "max"]);
+      // Inkling 2 Small sends "off" as "none".
+      const inklingLike: GatewayConfig = { ...KIMI_K3, behavesLike: INKLING.model };
+      const stated = stating(inklingLike, "off", "low");
+      expect(levels(inklingLike)).toEqual(INKLING_LEVELS);
       expect(levels(stated)).toEqual(["off", "low"]);
       expect(await parsed({ ...stated, reasoning: "low" }))
           .toEqual(completionsBody(KIMI_K3, { reasoning_effort: "low" }));
@@ -1551,14 +1615,15 @@ describe("gateway model reasoning levels", () => {
       expect(await parsed({ ...stated, reasoning: "off" }))
           .toEqual(completionsBody(KIMI_K3, { reasoning_effort: "none" }));
 
+      // GLM 5.3 takes "low", "high" and "max", and no images.
+      const glmLike: GatewayConfig = { ...KIMI_K3, behavesLike: GLM_5_3.model };
       expect(input(glmLike)).toEqual(["text"]);
       expect(input({ ...glmLike, capabilities: { imageInput: true } })).toEqual(["text", "image"]);
       // What is not stated is borrowed.
       expect(levels({ ...glmLike, capabilities: { imageInput: true } }))
-          .toEqual(["off", "high", "max"]);
-      const flashLike: GatewayConfig = { ...KIMI_K3, behavesLike: GLM_FLASH.model };
-      expect(input(stating(flashLike, "high"))).toEqual(["text", "image"]);
-      expect(input({ ...flashLike, capabilities: { imageInput: false } })).toEqual(["text"]);
+          .toEqual(["low", "high", "max"]);
+      expect(input(stating(inklingLike, "high"))).toEqual(["text", "image"]);
+      expect(input({ ...inklingLike, capabilities: { imageInput: false } })).toEqual(["text"]);
     });
 
     it("says whether the model takes images, where the provider's default says otherwise", () => {
@@ -1625,10 +1690,12 @@ describe("LanguageModelGatekeeper.startSession", () => {
     expect(binding.run).toBeTypeOf("function");
   });
 
-  // A binding keeps the config its model resolved to when it was minted. GLM 5.2 is the model
-  // whose one-shot request differs once it has a level.
+  // A binding keeps the config its model resolved to when it was minted. Inkling 2 Small is the
+  // model whose one-shot request differs once it has a level.
   it("asks for no reasoning level, whatever its model had when it was minted", async () => {
-    const glm = { provider: "cloudflare" as const, model: "@cf/zai-org/glm-5.2", apiToken: "" };
+    const glm = {
+      provider: "cloudflare" as const, model: "@cf/thinkingmachines/inkling-2-small", apiToken: "",
+    };
     const sent = async (config: AiModelConfig) => {
       capturedRequests.length = 0;
       const binding = await startSession(
@@ -2374,5 +2441,229 @@ describe("getDecisionModel routing", () => {
         errorMessage: expect.stringContaining("Capacity temporarily exceeded"),
       });
     });
+
+    it("forwards images through the binding and isolates overlapping concurrent calls", async () => {
+      const IMAGE_A = { type: "image" as const, data: "iVBORw0KAAA=", mimeType: "image/png" };
+      const IMAGE_B = { type: "image" as const, data: "/9j/4AAB", mimeType: "image/jpeg" };
+      const captured: { model: unknown; input: unknown }[] = [];
+      const secondEntered = Promise.withResolvers<void>();
+      let firstAttempts = 0;
+      const decide = getDecisionModel(bindingRunEnv(async (model, input) => {
+        captured.push({ model, input });
+        const state = typeof input === "object" && input !== null && "state" in input
+            ? input.state : undefined;
+        const id = typeof state === "object" && state !== null && "id" in state
+            ? state.id : undefined;
+        if (id === "first") {
+          firstAttempts++;
+          if (firstAttempts === 1) {
+            // Wait until the second call's onPayload + run() have executed, then force a retry so
+            // any shared bareInput capture would send the second call's payload on attempt 2.
+            await secondEntered.promise;
+            throw Object.assign(new Error("transient 500"), {
+              status: 500,
+              headers: new Headers({ "retry-after-ms": "1" }),
+            });
+          }
+          return {
+            model: "clef-2",
+            answers: { refund: { type: "noul", noul: 0.9 } },
+            usage: { input_tokens: 200, output_tokens: 0 },
+          };
+        }
+        secondEntered.resolve();
+        return {
+          model: "clef-2",
+          answers: { refund: { type: "noul", noul: 0.1 } },
+          usage: { input_tokens: 200, output_tokens: 0 },
+        };
+      }), { ...CLEF_CONFIG, model: "@cf/cloudflare/clef-2" }, GADGET_INITIATOR, METADATA_CONTEXT);
+
+      // Start both calls synchronously so their onPayload hooks overlap before either resolves.
+      const [firstResult, secondResult] = await Promise.all([
+        decide({ ...CONTEXT, state: { id: "first" }, images: [IMAGE_A] }),
+        decide({ ...CONTEXT, state: { id: "second" }, images: [IMAGE_B] }),
+      ]);
+
+      expect(firstAttempts).toBe(2);
+      expect(firstResult.answers).toEqual({ refund: { type: "bool", probability: 0.9 } });
+      expect(secondResult.answers).toEqual({ refund: { type: "bool", probability: 0.1 } });
+      const firstInput = {
+        ...WIRE_INPUT,
+        state: { id: "first" },
+        images: ["data:image/png;base64,iVBORw0KAAA="],
+      };
+      const secondInput = {
+        ...WIRE_INPUT,
+        state: { id: "second" },
+        images: ["data:image/jpeg;base64,/9j/4AAB"],
+      };
+      expect(captured).toEqual([
+        { model: "@cf/cloudflare/clef-2", input: firstInput },
+        { model: "@cf/cloudflare/clef-2", input: secondInput },
+        { model: "@cf/cloudflare/clef-2", input: firstInput },
+      ]);
+    });
+  });
+
+  it("forwards images through direct REST and HTTPS gateway without re-wrapping", async () => {
+    const IMAGE = { type: "image" as const, data: "iVBORw0KAAA=", mimeType: "image/png" };
+    const IMAGE_CONTEXT = { ...CONTEXT, images: [IMAGE] };
+    const EXPECTED_INPUT = { ...WIRE_INPUT, images: ["data:image/png;base64,iVBORw0KAAA="] };
+
+    const direct = getDecisionModel(
+        env({ CF_AI_GATEWAY: undefined }),
+        { ...CLEF_CONFIG, model: "@cf/cloudflare/clef-2" }, INITIATOR);
+    expect((await direct(IMAGE_CONTEXT)).answers).toEqual(ANSWERS);
+    expect(JSON.parse(capturedRequests[0].body)).toEqual({
+      model: "@cf/cloudflare/clef-2",
+      input: EXPECTED_INPUT,
+    });
+
+    capturedRequests.length = 0;
+    stubGatewayFetch(() => Response.json(CLEF_RESULT));
+    const https = getDecisionModel(
+        env(), { ...CLEF_CONFIG, model: "@cf/cloudflare/clef-2" }, GADGET_INITIATOR, METADATA_CONTEXT);
+    expect((await https(IMAGE_CONTEXT)).answers).toEqual(ANSWERS);
+    expect(capturedRequests[0].url).toBe("https://gateway.ai.cloudflare.com/v1/gateway-account-id/" +
+        "platform-gateway/workers-ai/run/@cf/cloudflare/clef-2");
+    expect(capturedRequests[0].headers.has("authorization")).toBe(false);
+    expect(JSON.parse(capturedRequests[0].body)).toEqual(EXPECTED_INPUT);
+  });
+});
+
+async function openDirectDecisionBinding(model: string) {
+  const gatekeeper =
+      Object.create(DecisionModelGatekeeper.prototype) as DecisionModelGatekeeper;
+  Object.assign(gatekeeper, {
+    env: env({ CF_AI_GATEWAY: undefined }),
+    ctx: { props: {
+      displayName: model,
+      config: {
+        provider: "cloudflare" as const,
+        model,
+        accountId: "user-account-id",
+        apiToken: "user-token",
+      },
+      initiator: GADGET_INITIATOR,
+    } },
+  });
+  return await gatekeeper.startSession(undefined as never);
+}
+
+describe("DecisionModelBinding.decide images", () => {
+  const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01]);
+  const JPEG_BYTES = new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0, 0x02]);
+  const WEBP_BYTES = new Uint8Array([
+    0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x03,
+  ]);
+  const QUESTIONS = {
+    containsChart: {
+      type: "bool" as const,
+      instructions: "Does the first image contain a chart?",
+      criteria: { true: "Shows a chart", false: "Does not show a chart" },
+    },
+  };
+  const CLEF_RESULT = {
+    model: "clef-2",
+    answers: { containsChart: { type: "noul", noul: 0.85 } },
+    usage: { input_tokens: 300, output_tokens: 0 },
+  };
+
+  beforeEach(() => {
+    capturedRequests.length = 0;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      capturedRequests.push({
+        url: request.url, headers: request.headers, body: await request.text(),
+      });
+      return Response.json({ success: true, result: CLEF_RESULT });
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("treats omitted and empty images identically as text-only", async () => {
+    const binding = await openDirectDecisionBinding("@cf/cloudflare/clef-2");
+    await binding.decide({ state: { title: "a" }, questions: QUESTIONS });
+    await binding.decide({ state: { title: "b" }, questions: QUESTIONS, images: [] });
+
+    expect(capturedRequests).toHaveLength(2);
+    expect(JSON.parse(capturedRequests[0].body).input.images).toBeUndefined();
+    expect(JSON.parse(capturedRequests[1].body).input.images).toBeUndefined();
+  });
+
+  it("sniffs PNG, JPEG, and WebP in order and encodes only the Uint8Array view", async () => {
+    const binding = await openDirectDecisionBinding("@cf/cloudflare/clef-2");
+    const padded = new Uint8Array(WEBP_BYTES.length + 4);
+    padded.fill(0xAA);
+    padded.set(WEBP_BYTES, 2);
+    const webpView = padded.subarray(2, 2 + WEBP_BYTES.length);
+
+    const answers = await binding.decide({
+      state: { note: "compare" },
+      questions: QUESTIONS,
+      images: [PNG_BYTES, JPEG_BYTES, webpView],
+    });
+
+    expect(answers).toEqual({ containsChart: { type: "bool", probability: 0.85 } });
+    expect(JSON.parse(capturedRequests[0].body).input).toEqual({
+      state: { note: "compare" },
+      questions: { containsChart: { ...QUESTIONS.containsChart, type: "noul" } },
+      images: [
+        `data:image/png;base64,${PNG_BYTES.toBase64()}`,
+        `data:image/jpeg;base64,${JPEG_BYTES.toBase64()}`,
+        `data:image/webp;base64,${WEBP_BYTES.toBase64()}`,
+      ],
+    });
+  });
+
+  it("rejects empty or unsupported images with their index before calling fetch", async () => {
+    const binding = await openDirectDecisionBinding("@cf/cloudflare/clef-2");
+    await expect(binding.decide({
+      state: {},
+      questions: QUESTIONS,
+      images: [PNG_BYTES, new Uint8Array(0)],
+    })).rejects.toThrow(/index 1.*empty/i);
+
+    await expect(binding.decide({
+      state: {},
+      questions: QUESTIONS,
+      images: [PNG_BYTES, new TextEncoder().encode("GIF89a")],
+    })).rejects.toThrow(/index 1.*PNG, JPEG, or WebP/i);
+
+    expect(capturedRequests).toHaveLength(0);
+  });
+
+  it("enforces the per-call decoded image byte budget before calling fetch", async () => {
+    const binding = await openDirectDecisionBinding("@cf/cloudflare/clef-2");
+    const halfPlusOne = new Uint8Array(MAX_DECISION_IMAGES_TOTAL_BYTES / 2 + 1);
+    halfPlusOne.set(PNG_BYTES);
+
+    await expect(binding.decide({
+      state: {},
+      questions: QUESTIONS,
+      images: [halfPlusOne, halfPlusOne],
+    })).rejects.toThrow(/8 MiB/);
+    expect(capturedRequests).toHaveLength(0);
+  });
+
+  it("enforces per-model image count limits from pi's catalog before calling fetch", async () => {
+    const fiveImages = [PNG_BYTES, PNG_BYTES, PNG_BYTES, PNG_BYTES, PNG_BYTES];
+    const clef1 = await openDirectDecisionBinding("@cf/cloudflare/clef");
+    await expect(clef1.decide({
+      state: {},
+      questions: QUESTIONS,
+      images: fiveImages,
+    })).rejects.toThrow(/at most 4.*got 5/);
+    expect(capturedRequests).toHaveLength(0);
+
+    const clef2 = await openDirectDecisionBinding("@cf/cloudflare/clef-2");
+    await clef2.decide({
+      state: {},
+      questions: QUESTIONS,
+      images: fiveImages,
+    });
+    expect(capturedRequests).toHaveLength(1);
+    expect(JSON.parse(capturedRequests[0].body).input.images).toHaveLength(5);
   });
 });

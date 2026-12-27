@@ -60,6 +60,9 @@ export type ConfiguratorUISpec<
   /** Initial form values shown before the user makes any changes. */
   initial: TValues;
 
+  /** Account-specific defaults applied over initial only when no resource URL was supplied. */
+  initialValuesWithoutResourceUrl?(context: ConfiguratorUIHostContext & { ui: TUI }): Promise<Partial<TValues>>;
+
   /**
    * Optional: derive initial form values from a concrete resource URL, so the form opens
    * pre-filled and editable. This is used when something (e.g. an AI agent's connection request)
@@ -118,8 +121,9 @@ export type TextInputProps = {
 
 /** Props of {@link RadioCards}. */
 export type RadioCardsProps = {
+  /** Selected option value; callers should pass `null` or an enabled option. */
   value?: string | null;
-  options: Array<{ value: string; title: string; description: string }>;
+  options: Array<{ value: string; title: string; description: string; disabled?: boolean }>;
   onChange(value: string): void;
   /**
    * One bordered list of single-line rows, each its radio, its title and then its description, for
@@ -159,6 +163,33 @@ export type AutocompleteProps = {
   onChange(value: string | null): void;
   optional?: boolean;
   onClear?(): void;
+  disabled?: boolean;
+};
+
+/** Props of {@link MultiAutocomplete}. */
+export type MultiAutocompleteProps = {
+  /**
+   * Scopes the field's search text, suggestions and looked-up titles: a field under a new name
+   * starts clean. `clearFields(name)` empties its search text, leaving `value` and the titles.
+   */
+  name: string;
+  /** Comma-separated list of selected option values. Option values must not contain a comma. */
+  value?: string | null;
+  placeholder: string;
+  /**
+   * Searches selectable options for the typed query (debounced). Options whose value has a comma or
+   * leading or trailing whitespace are left out, as is any repeat of a value.
+   */
+  loadOptions(query: string): Promise<ConfiguratorUIOption[]>;
+  /**
+   * Optional batch lookup for pre-selected values not yet seen from `loadOptions` (e.g. when
+   * editing an existing connection). Called only with unresolved values, once for each, in batches
+   * of at most 200, one after another; a value it leaves out, or a lookup that fails, shows a
+   * sanitized form of the value on the chip, while the selection keeps the value exact.
+   */
+  resolveOptions?(values: readonly string[]): Promise<ConfiguratorUIOption[]>;
+  /** Receives the new comma-separated selection, or null when nothing is selected. */
+  onChange(value: string | null): void;
   disabled?: boolean;
 };
 
@@ -390,6 +421,14 @@ export function CheckboxList(_props: CheckboxListProps): unknown {
 /** Async option selection component provided by the sandbox runtime. */
 export function Autocomplete(_props: AutocompleteProps): unknown {
   throw new Error("Autocomplete is provided by the configurator UI sandbox runtime.");
+}
+
+/**
+ * Multi-select async typeahead component with chips, provided by the sandbox runtime. A failed
+ * search is said in its popup and holds nothing back: what is already chosen stays chosen.
+ */
+export function MultiAutocomplete(_props: MultiAutocompleteProps): unknown {
+  throw new Error("MultiAutocomplete is provided by the configurator UI sandbox runtime.");
 }
 
 /**

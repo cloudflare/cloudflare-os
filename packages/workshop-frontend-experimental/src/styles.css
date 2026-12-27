@@ -1,0 +1,199 @@
+@import "@fontsource-variable/inter/wght.css";
+@source "../node_modules/@cloudflare/kumo/dist/**/*.{js,jsx,ts,tsx}";
+@source "../../ui/src/**/*.{js,jsx,ts,tsx}";
+@import "@cloudflare/kumo/styles";
+@import "tailwindcss";
+/* The shared components' tokens, control and menu sizes, motion variants, `.appears` and
+   `.chat-fade` (`@gadgets/ui`); this app's own tokens are in `theme.css`. */
+@import "@gadgets/ui/styles.css";
+@import "./theme.css";
+@custom-variant dark (&:where([data-mode="dark"], [data-mode="dark"] *));
+
+/* Without this macOS thickens text with subpixel rendering, so browser weights read heavier than
+   the same weights in Figma. On `html` so portaled content (menus, dialogs) inherits it. */
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    /* A scrollbar is its thumb alone. Left to the system, pointing at one, or near it, widens it
+       into a rail with a fill and an edge of its own, down the side of whatever is scrolled. With
+       no colour for the track there is no rail; the thumb still shows and hides as the system has
+       it. Inherited, so it holds for everything that scrolls. */
+    scrollbar-color: color-mix(in oklch, var(--color-kumo-contrast) 40%, transparent) transparent;
+  }
+
+  /* As tall as the page is laid out in, for the app's frame to be held to (`routes/__root.tsx`):
+     an on-screen keyboard on Android makes that shorter, which a height in viewport units takes
+     no account of. */
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+}
+
+/* The composer's own buttons, which are in its field and so smaller than the other controls
+   (`--control-size`, `@gadgets/ui/styles.css`), and larger with them on a narrow screen: its
+   geometry is worked out from this (`Composer.css`). Here rather than on the composer, as its
+   menu's popup, which is drawn outside it, has a copy of one. */
+:root {
+  --composer-button: 2.125rem;
+}
+@media (max-width: 767px) {
+  :root {
+    --composer-button: 2.375rem;
+  }
+}
+
+/* A scrollbar that is always there, for a short list inside something else, which nothing but its
+   scrollbar says can be scrolled: the system's shows only while it is. Only a scrollbar drawn
+   here stays, which WebKit and Chromium can do, and Chromium only once the colour above is put
+   back, which would have it draw its own. Elsewhere it is the system's, as everywhere else.
+
+   With what is left of the padding beside it, it is as wide as the list's padding (`px-5`), whose
+   place at that end it takes whether or not there is anything to scroll, so that what is in the
+   list is as far from both sides either way. Some padding is left, as what is in the list is cut
+   off where the scrollbar starts, and a switch's outline is drawn outside it. The thumb is the
+   middle of the scrollbar, and stops short of the list's rounded corners. Not expressible with
+   utilities, which cannot ask whether a scrollbar can be drawn. */
+@supports selector(::-webkit-scrollbar) {
+  .scrollbar-shown {
+    padding-inline-end: 0.25rem;
+    overflow-y: scroll;
+    scrollbar-color: auto;
+  }
+  .scrollbar-shown::-webkit-scrollbar {
+    width: 1rem;
+  }
+  .scrollbar-shown::-webkit-scrollbar-track {
+    margin-block: 0.75rem;
+    background: transparent;
+  }
+  .scrollbar-shown::-webkit-scrollbar-thumb {
+    border: 0.3125rem solid transparent;
+    border-radius: 9999px;
+    background: color-mix(in oklch, var(--color-kumo-contrast) 20%, transparent);
+    background-clip: content-box;
+  }
+  .scrollbar-shown::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in oklch, var(--color-kumo-contrast) 40%, transparent);
+  }
+}
+
+/* The sidebar's workspaces fade the way the chat does (`.chat-fade`, `@gadgets/ui/styles.css`), by
+   the same two amounts, but to nothing at either end and over the same length: nothing floats over
+   them, so what scrolls goes at the list's own edges. There is no scrollbar to leave a strip for.
+   The top comes in whole over the first quarter of the range (12px), so that a row cut by the
+   pinned tiles over the list is never seen cut off, as it would be while it was still coming in. */
+.chat-fade.sidebar-fade {
+  --chat-fade-floor: calc(1 - min(1, var(--chat-fade-top) * 4));
+  --chat-fade-length: calc(min(1, var(--chat-fade-top) * 4) * 3rem);
+  --chat-fade-bottom-length: calc(var(--chat-fade-bottom) * 3rem);
+  mask-size: 0 0, 100% 100%, 100% 100%;
+}
+/* A workspace's icon being dragged in the sidebar jiggles as an app on a phone's home screen does
+   while it is being moved. Nothing moves with motion off. */
+@keyframes jiggle {
+  from {
+    rotate: -3deg;
+  }
+  to {
+    rotate: 3deg;
+  }
+}
+.jiggle {
+  animation: jiggle 130ms ease-in-out infinite alternate;
+}
+:root[data-motion='off'] .jiggle {
+  animation: none;
+}
+
+/* Prismatic glass pill (Library's Explore button): translucent optical glass with a top specular
+   highlight and a delicate 1px chromatic bevel ring that shifts gently on hover. */
+@property --prism-angle {
+  syntax: "<angle>";
+  initial-value: 125deg;
+  inherits: false;
+}
+.prism-button {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background:
+    radial-gradient(92% 58% at 50% 4%, var(--prism-specular) 0%, transparent 72%),
+    radial-gradient(54% 105% at 8% 58%, color-mix(in oklch, var(--prism-cyan) 12%, transparent) 0%, transparent 66%),
+    radial-gradient(54% 105% at 92% 58%, color-mix(in oklch, var(--prism-magenta) 12%, transparent) 0%, transparent 66%),
+    radial-gradient(46% 80% at 52% 106%, color-mix(in oklch, var(--prism-amber) 10%, transparent) 0%, transparent 64%),
+    linear-gradient(180deg, var(--prism-glass-top) 0%, var(--prism-glass-mid) 52%, var(--prism-glass-bot) 100%);
+  backdrop-filter: blur(14px) saturate(1.7);
+  box-shadow:
+    inset 0 1px 0.5px var(--prism-specular),
+    inset 0 -1px 1.5px var(--prism-specular-soft),
+    inset 2.5px 0 5px -1px color-mix(in oklch, var(--prism-cyan) 18%, transparent),
+    inset -2.5px 0 5px -1px color-mix(in oklch, var(--prism-magenta) 17%, transparent),
+    -2px 1.5px 8px -4px color-mix(in oklch, var(--prism-cyan) 24%, transparent),
+    2px 1.5px 8px -4px color-mix(in oklch, var(--prism-magenta) 22%, transparent),
+    0 2px 6px -3px color-mix(in oklch, var(--prism-violet) 16%, transparent),
+    0 1px 2px var(--prism-shadow-ambient);
+  transition: box-shadow 260ms ease, transform 180ms ease;
+}
+/* Masked prismatic bevel ring: 1px translucent glass edge with delicate chromatic refraction. */
+.prism-button::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: conic-gradient(
+    from var(--prism-angle),
+    var(--prism-edge) 0deg,
+    color-mix(in oklch, var(--prism-cyan) 48%, var(--prism-edge)) 44deg,
+    color-mix(in oklch, var(--prism-violet) 46%, var(--prism-edge)) 98deg,
+    color-mix(in oklch, var(--prism-magenta) 46%, var(--prism-edge)) 152deg,
+    var(--prism-edge) 196deg,
+    color-mix(in oklch, var(--prism-amber) 44%, var(--prism-edge)) 244deg,
+    color-mix(in oklch, var(--prism-mint) 44%, var(--prism-edge)) 298deg,
+    color-mix(in oklch, var(--prism-cyan) 46%, var(--prism-edge)) 336deg,
+    var(--prism-edge) 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  opacity: 0.78;
+  transition: --prism-angle 480ms ease, opacity 220ms ease;
+}
+.prism-button:hover:not([data-disabled]) {
+  box-shadow:
+    inset 0 1px 0.5px var(--prism-specular),
+    inset 0 -1px 1.5px var(--prism-specular-soft),
+    inset 2.5px 0 5.5px -1px color-mix(in oklch, var(--prism-cyan) 22%, transparent),
+    inset -2.5px 0 5.5px -1px color-mix(in oklch, var(--prism-magenta) 21%, transparent),
+    -2px 2px 10px -4px color-mix(in oklch, var(--prism-cyan) 30%, transparent),
+    2px 2px 10px -4px color-mix(in oklch, var(--prism-magenta) 28%, transparent),
+    0 2.5px 8px -3px color-mix(in oklch, var(--prism-violet) 20%, transparent),
+    0 1px 2px var(--prism-shadow-ambient);
+}
+.prism-button:hover:not([data-disabled])::before {
+  --prism-angle: 162deg;
+  opacity: 0.96;
+}
+.prism-button:active:not([data-disabled]) {
+  transform: scale(0.99);
+}
+.prism-button:focus-visible {
+  outline: 2px solid var(--color-kumo-focus);
+  outline-offset: 2px;
+}
+:root[data-motion='off'] .prism-button,
+:root[data-motion='off'] .prism-button::before {
+  transition: none;
+}
+/* While one is dragged, whatever the pointer is over, it is holding the workspace. */
+:root[data-pin-dragging],
+:root[data-pin-dragging] * {
+  cursor: grabbing !important;
+  user-select: none;
+}

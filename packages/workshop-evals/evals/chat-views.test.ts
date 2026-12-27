@@ -22,7 +22,7 @@ const USAGE = [
 const PLANS = [["Basic", 15], ["Everyday", 30], ["Streamer", 45], ["Family", 80]] as const;
 const TOTALS = { Food: 420, Travel: 185, Books: 96 };
 
-const LOG: WorkpieceSummary = { id: 7, type: "gadget", title: "Expense Log" };
+const LOG: WorkpieceSummary = { id: 7, urlId: "url-7", type: "gadget", title: "Expense Log" };
 
 type Totals = Record<string, number>;
 
@@ -86,6 +86,7 @@ function connectingTo(connect: () => ExpenseLog): VerifierSession {
       newMessagePortRpcSession(port2, new FakeWorkshop(connect));
       return { client: await newMessagePortRpcSession<Workshop>(port1).gadget(), chatId: 1 };
     },
+    listActions: async () => ({ entries: [] }),
     connectionDrops: 0,
     readBlobText: async () => { throw new Error("readBlobText is not used by this test"); },
   };

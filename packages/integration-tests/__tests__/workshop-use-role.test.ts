@@ -85,7 +85,11 @@ type UseSurface = "getMetadata" | "subscribeToMetadata" | "subscribeToPresence" 
 const DENIED_OVERSEER: Record<Exclude<keyof Overseer, keyof RpcTarget | UseSurface>,
     (ws: RpcStub<Overseer>) => unknown> = {
   setTitle: ws => ws.setTitle("Title"),
+  setLook: ws => ws.setLook({ shape: "rocket" }),
   deleteSelf: ws => ws.deleteSelf(),
+  getAdminGrant: ws => ws.getAdminGrant(),
+  grantAdminAccess: ws => ws.grantAdminAccess(),
+  revokeAdminAccess: ws => ws.revokeAdminAccess(),
   createGadget: ws => ws.createGadget("App"),
   listTree: ws => ws.listTree(COMMIT),
   listChangedPaths: ws => ws.listChangedPaths(COMMIT, COMMIT),
@@ -100,8 +104,15 @@ const DENIED_OVERSEER: Record<Exclude<keyof Overseer, keyof RpcTarget | UseSurfa
   newAiModelGatekeeper: ws => ws.newAiModelGatekeeper("model"),
   newAgentSpawnerGatekeeper: ws =>
     ws.newAgentSpawnerGatekeeper({ displayName: "Spawner", modelId: null, env: {} }),
+  updateAgentSpawner: ws =>
+    ws.updateAgentSpawner(1, { displayName: "Spawner", modelId: null, env: {} }),
+  newAdminGatekeeper: ws => ws.newAdminGatekeeper(),
+  listAgentSpawners: ws => ws.listAgentSpawners(),
+  renderActionCard: ws => ws.renderActionCard(0),
   approveAction: ws => ws.approveAction(0),
   rejectAction: ws => ws.rejectAction(0),
+  acceptStagedActions: ws => ws.acceptStagedActions(),
+  discardStagedActions: ws => ws.discardStagedActions(),
   listHooks: ws => ws.listHooks(),
   enableHook: ws => ws.enableHook(0),
   disableHook: ws => ws.disableHook(0),
@@ -119,6 +130,8 @@ const DENIED_OVERSEER: Record<Exclude<keyof Overseer, keyof RpcTarget | UseSurfa
   approveWebFetchRequest: ws => ws.approveWebFetchRequest("1:request"),
   denyWebFetchRequest: ws => ws.denyWebFetchRequest("1:request"),
   listChats: ws => ws.listChats(),
+  getChatMetadata: ws => ws.getChatMetadata(1),
+  getChatAttachment: ws => ws.getChatAttachment(1, "attachment"),
   listModels: ws => ws.listModels(),
   getChatHistory: ws => ws.getChatHistory(1),
   getChatMessage: ws => ws.getChatMessage(1, 0),
@@ -128,11 +141,12 @@ const DENIED_OVERSEER: Record<Exclude<keyof Overseer, keyof RpcTarget | UseSurfa
   },
   viewChat: ws => ws.viewChat(1),
   listSlashCommands: ws => ws.listSlashCommands(),
-  newChat: ws => ws.newChat("Hello", null),
+  newChat: ws => ws.newChat("Hello", null, "auto"),
   sendChatMessage: ws => ws.sendChatMessage(1, "Hello", null),
   uploadBlob: ws => ws.uploadBlob(new Uint8Array()),
   getChatAttachmentContent: ws => ws.getChatAttachmentContent(1, "attachment"),
   setChatTitle: ws => ws.setChatTitle(1, "Title"),
+  setChatMode: ws => ws.setChatMode(1, "fork"),
   mergeChanges: ws => ws.mergeChanges(1),
   updateChatFromMainline: ws => ws.updateChatFromMainline(1),
   revertChanges: ws => ws.revertChanges(1, 0),
@@ -148,6 +162,8 @@ const DENIED_OVERSEER: Record<Exclude<keyof Overseer, keyof RpcTarget | UseSurfa
   retryBlueprintPublish: ws => ws.retryBlueprintPublish("blueprint"),
   listObserverRequirements: ws => ws.listObserverRequirements("workspace"),
   listCollaborators: ws => ws.listCollaborators(),
+  preflightShare: ws => ws.preflightShare(["alice@example.com"], "workspace"),
+  preflightConnect: ws => ws.preflightConnect({ assumeOwnerOnly: true }),
   addCollaborator: ws => ws.addCollaborator("someone", "workspace"),
   removeCollaborator: ws => ws.removeCollaborator("someone", []),
   previewRemoveCollaborator: ws => ws.previewRemoveCollaborator("someone"),
@@ -156,6 +172,7 @@ const DENIED_OVERSEER: Record<Exclude<keyof Overseer, keyof RpcTarget | UseSurfa
   listShareLinks: ws => ws.listShareLinks(),
   updateShareLink: ws => ws.updateShareLink("link"),
   revokeShareLink: ws => ws.revokeShareLink("link", []),
+  changeDefaultShareLink: ws => ws.changeDefaultShareLink("link", "workspace", []),
   previewRevokeShareLink: ws => ws.previewRevokeShareLink("link"),
 };
 
@@ -163,6 +180,7 @@ const deniedGadget = (chatId: number): Record<
     Exclude<keyof GadgetClient, keyof RpcTarget | "getId" | "getTitle">,
     (gadget: RpcStub<GadgetClient>) => unknown> => ({
   setTitle: g => g.setTitle("Title"),
+  setLook: g => g.setLook({ icon: "wallet" }),
   remove: g => g.remove(),
   getUiBundle: g => g.getUiBundle(chatId),
   connectToGadget: g => g.connectToGadget(chatId),
@@ -174,6 +192,8 @@ const deniedGadget = (chatId: number): Record<
   bindWithSuggestedName: g => g.bindWithSuggestedName(1),
   unbind: g => g.unbind("DATA"),
   renameBinding: g => g.renameBinding("DATA", "OTHER"),
+  rebind: g => g.rebind("DATA", 1, 2),
+  rebindToGatekeeper: g => g.rebindToGatekeeper("DATA", 1, 1, "https://gadgets-test.example/things/use-denied"),
   getBlueprintAnnotation: g => g.getBlueprintAnnotation("DATA"),
   setBlueprintAnnotation: g => g.setBlueprintAnnotation("DATA", { title: "Data", description: "" }),
   createBlueprint: g => g.createBlueprint(),
@@ -197,14 +217,14 @@ it("a use collaborator reaches only the mainline gadget UI", async () => {
   using gadget = ws.createGadget("App", undefined, "APP");
   const gadgetId = await gadget.getId();
   const empty = await headOf(workpieces, gadgetId);
-  const seed = await ws.newChat("Seed", null);
+  const seed = await ws.newChat("Seed", null, "auto");
   await ws.submitCodeChange(seed, {
     generation: 0, revision: 0, clientId: "seed", seq: 1, pins: [{ gadgetId, baseCommit: empty }],
     change: diffFiles(ui(gadgetId), ui(gadgetId, MAINLINE_UI)),
   });
   expect(await ws.mergeChanges(seed)).toEqual({ outcome: "merged" });
   const mainline = await headOf(workpieces, gadgetId, empty);
-  const draft = await ws.newChat("Draft", null);
+  const draft = await ws.newChat("Draft", null, "auto");
   await ws.submitCodeChange(draft, {
     generation: 0, revision: 0, clientId: "draft", seq: 1,
     pins: [{ gadgetId, baseCommit: mainline }],
@@ -262,7 +282,7 @@ it("a use collaborator's UI bundle carries only what client.js reaches", async (
     new Map([[gadgetId, new Map(Object.entries(files))]]);
   const merge = async (baseCommit: string, before: Record<string, string>,
                        after: Record<string, string>) => {
-    const chatId = await ws.newChat("Edit", null);
+    const chatId = await ws.newChat("Edit", null, "auto");
     await ws.submitCodeChange(chatId, {
       generation: 0, revision: 0, clientId: "editor", seq: 1, pins: [{ gadgetId, baseCommit }],
       change: diffFiles(tree(before), tree(after)),

@@ -55,7 +55,7 @@ included.
 
 ```sh
 pnpm cf-os api open-workspace <id> list-models                                 # the model ids
-pnpm cf-os api open-workspace <id> new-chat "Make a Counter gadget" <modelId>  # prints the chat id
+pnpm cf-os api open-workspace <id> new-chat "Make a Counter gadget" <modelId> auto  # prints the chat id
 pnpm cf-os api open-workspace <id> wait-for-agent <chatId> --timeout 300       # prints the reply
 pnpm cf-os api open-workspace <id> get-chat-history <chatId>
 pnpm cf-os api open-workspace <id> list-actions --options '{"filter": "pending"}'
@@ -64,6 +64,27 @@ pnpm cf-os api open-workspace <id> merge-changes <chatId>
 ```
 
 If `--timeout` runs out, the turn keeps going: wait again, or `stop-agent <chatId>`.
+
+## Feedback reports, and an admin's read of content
+
+A report is filed first and its images are added to it after, each as a file followed by its
+length, which must be the file's exact size in bytes:
+
+```sh
+pnpm cf-os api submit-feedback-report '{"text": "The chart is blank", "context": {"workspaceId": "<id>"}}'
+pnpm cf-os api add-feedback-report-image <reportId> shot.png $(wc -c < shot.png)
+```
+
+Leave the substitution unquoted: macOS's `wc` pads the number with blanks, which the shell drops
+only from an unquoted substitution, and the CLI refuses a number with blanks around it.
+
+An admin reads a workspace's content through a view opened for content, and only while a grant is
+live for that workspace. `--out <file>` saves a file the answer streams:
+
+```sh
+pnpm cf-os api get-admin-api inspect-workspace <workspaceId> "<reason>" --options '{"access": "content"}' get-chat <chatId>
+pnpm cf-os api get-admin-api inspect-workspace <workspaceId> "<reason>" --options '{"access": "content"}' read-file <gadgetId> <path> --out <file>
+```
 
 ## Gatekeeper app UIs, and what needs a browser
 
@@ -98,7 +119,8 @@ declared type before anything is sent. Put `--` before a value that reads as an 
 Results are JSON on stdout: bigints as strings, bytes as `{"base64": "..."}`, dates as ISO strings.
 Messages go to stderr. A `subscribe-*` command prints one JSON line per event until `--timeout`,
 Ctrl-C or its reader closes; pair a pipe to `head` with `--timeout`. Byte streams go to
-`--out <file|->`.
+`--out <file|->`. `--out <file>` also saves the byte stream a JSON result holds inside it, printed as
+`{"$stream": true}`, and fails with exit 1 when the result holds more than one.
 
 | Code | Means |
 | --- | --- |

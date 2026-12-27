@@ -381,36 +381,44 @@ export class UserAccount extends DurableObject<Env> {
   }
 
   /**
-   * Whether these credentials can read telemetry in each account, in order, as
-   * CloudflareVerifier.hasObservabilityAccess asks it of one account, reusing an allowed answer for
-   * up to TELEMETRY_ACCESS_ALLOWED_TTL_MS and a denial for up to TELEMETRY_ACCESS_DENIED_TTL_MS. A
-   * connection with no usable credentials, or whose grant lacks telemetry, is denied without
-   * reusing anything. Throws when Cloudflare can't answer, which is never reused, or when the
-   * account is reconnected mid-check.
+   * Whether these credentials have account-wide telemetry access in each account, in order.
+   * Unless bypassed for admission, reuses an allowed answer for up to TELEMETRY_ACCESS_ALLOWED_TTL_MS
+   * and a denial for up to TELEMETRY_ACCESS_DENIED_TTL_MS. A connection with no usable credentials
+   * or whose grant lacks telemetry is denied without consulting the cache. Throws when Cloudflare
+   * can't answer or when the account is reconnected mid-check; errors are never cached.
    */
-  async checkTelemetryAccess(accountIds: string[]): Promise<boolean[]> {
+  async checkTelemetryAccess(accountIds: string[], useCache = true): Promise<boolean[]> {
     // Every answer must come from the grant installed when the check began, or one principal's
     // answer for one account could be paired with another's for the next.
     const generation = this.#grantGeneration;
     const token = await this.getAccessToken();
     // Read after the token, since a refresh records the scopes it returned, which may have narrowed.
     const scopes = await this.getGrantedScopes();
+    const assertSameGrant = () => {
+      if (this.#grantGeneration !== generation) {
+        throw new Error("This Cloudflare connection was reconnected while its access was being checked.");
+      }
+    };
     const allowed: boolean[] = [];
     if (!token || !grantedObservabilityResourcePatterns(scopes)
         .includes(ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern)) {
       allowed.push(...accountIds.map(() => false));
     } else {
-      // Asked one at a time, so a long list doesn't trip Cloudflare's per-user rate limit. Each
-      // probe reads the token live, so an answer is stored only under the grant that gave it.
+      // Ask one account at a time and use the same token for both requests in each probe.
       for (const accountId of accountIds) {
-        allowed.push(await this.#access.cached(accountId,
-          granted => granted ? TELEMETRY_ACCESS_ALLOWED_TTL_MS : TELEMETRY_ACCESS_DENIED_TTL_MS,
-          () => canReadTelemetry(() => this.getAccessToken(), accountId)));
+        const probe = () => {
+          assertSameGrant();
+          return canReadTelemetry(token, accountId);
+        };
+        // The canonical subresource key also excludes older, keys-only verdicts.
+        allowed.push(useCache
+          ? await this.#access.cached(observabilitySubresourceId(accountId),
+            granted => granted ? TELEMETRY_ACCESS_ALLOWED_TTL_MS : TELEMETRY_ACCESS_DENIED_TTL_MS,
+            probe)
+          : await probe());
       }
     }
-    if (this.#grantGeneration !== generation) {
-      throw new Error("This Cloudflare connection was reconnected while its access was being checked.");
-    }
+    assertSameGrant();
     return allowed;
   }
 
@@ -609,13 +617,12 @@ export class GatekeeperUserImpl extends WorkerEntrypoint<Env, GatekeeperUserImpl
 }
 
 /**
- * Whether a telemetry read with these credentials succeeds, in the account or only for one Worker
- * in it: false when Cloudflare denies access, throwing when it can't tell.
+ * Whether these credentials have account-wide telemetry access: false when Cloudflare denies
+ * access, throwing when it can't tell.
  */
-async function canReadTelemetry(
-    getToken: () => Promise<string | null>, accountId: string, workerName?: string): Promise<boolean> {
+async function canReadTelemetry(token: string, accountId: string): Promise<boolean> {
   try {
-    await new CloudflareObservabilityApi(getToken, accountId, workerName).listKeys({ limit: 1 });
+    await new CloudflareObservabilityApi(async () => token, accountId).assertAccountTelemetryAccess();
     return true;
   } catch (error) {
     if (deniesAccess(error)) {
@@ -630,7 +637,7 @@ async function canReadTelemetry(
 
 /** Vendor-specific verifier methods trusted only after the overseer's same-vendor handoff. */
 export interface CloudflareVerifierApi extends GatekeeperUserVerifier {
-  /** Check whether this connected Cloudflare account can read the bound telemetry resource. */
+  /** Check account-wide telemetry access without using cached verdicts. */
   hasObservabilityAccess(accountId: string, workerName?: string): Promise<boolean>;
 
   /**
@@ -645,10 +652,12 @@ export interface CloudflareVerifierApi extends GatekeeperUserVerifier {
 @validateRpc()
 export class CloudflareVerifier extends WorkerEntrypoint<Env, GatekeeperUserImplProps>
     implements CloudflareVerifierApi {
-  async hasObservabilityAccess(accountId: string, workerName?: string): Promise<boolean> {
+  async hasObservabilityAccess(accountId: string, _workerName?: string): Promise<boolean> {
     const id = this.ctx.exports.UserAccount.idFromString(this.ctx.props.userObjectId);
     const account = this.ctx.exports.UserAccount.get(id);
-    return canReadTelemetry(() => account.getAccessToken(), accountId, workerName);
+    // Use the same live token and scope gate, bypassing the verification cache for admission.
+    const [allowed] = await account.checkTelemetryAccess([accountId], false);
+    return allowed;
   }
 
   async checkTelemetryAccess(accountIds: string[]): Promise<boolean[]> {
@@ -657,9 +666,9 @@ export class CloudflareVerifier extends WorkerEntrypoint<Env, GatekeeperUserImpl
   }
 }
 
-// Admits an observer only if a telemetry read through their own connection succeeds in every
-// account the reads reported, as their UserAccount last learned (see checkTelemetryAccess). Each
-// ID is parsed before anything is asked, so one this gatekeeper never reports fails the whole call.
+// For either binding type, each reported account requires the observer's own connection to pass
+// /queries?perPage=5 then /telemetry/keys. UserAccount caches these verdicts for verification;
+// addObserver runs the same check uncached. Unknown IDs fail before any probe runs.
 const verifyObservabilityAccess = observerAccessVerifier({
   hasCollectionAccess: (verifier: Fetcher<CloudflareVerifierApi>, subresources: readonly string[]) =>
     verifier.checkTelemetryAccess(subresources.map(parseObservabilitySubresourceId)),
@@ -716,8 +725,8 @@ export class CloudflareObservabilityGatekeeper
   }
 
   async addObserver(_id: string, user: Fetcher<GatekeeperUserVerifier>): Promise<void> {
-    // The overseer only hands a verifier back to its own vendor, making this strategy-B ACL check
-    // authoritative for the one account or Worker represented by the binding.
+    // The overseer only hands a verifier back to its own vendor. Both bindings require
+    // account-wide access for collaborators.
     const verifier = user as unknown as Fetcher<CloudflareVerifierApi>;
     if (!(await verifier.hasObservabilityAccess(this.ctx.props.accountId, this.ctx.props.workerName))) {
       throw new Error("This collaborator does not have access to the bound Workers telemetry.");
@@ -729,8 +738,8 @@ export class CloudflareObservabilityGatekeeper
   }
 
   /**
-   * Every read, through an account or a Worker binding alike, reports `account/<accountId>`, which
-   * this checks as addObserver() checks an account binding; any other ID fails the whole call.
+   * Both binding types report `account/<accountId>`. Both this method and addObserver() require
+   * account-wide access via /queries?perPage=5 then /telemetry/keys; only verification uses the cache.
    */
   async verifyObserverAccess(
       observers: {id: string, verifier: Fetcher<GatekeeperUserVerifier>}[],

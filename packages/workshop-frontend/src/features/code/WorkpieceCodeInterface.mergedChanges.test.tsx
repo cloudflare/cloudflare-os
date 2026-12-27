@@ -44,7 +44,7 @@ const CHAT_ID = 1
 // Commit ids unique to this file: the store behind the view is page-wide.
 const HEAD = 'merged-changes-head'
 const MERGE = 'merged-changes-merge'
-const GADGET: GadgetSummary = { id: 4, type: 'gadget', title: 'Planner', commitId: HEAD }
+const GADGET: GadgetSummary = { id: 4, urlId: 'url-4', type: 'gadget', title: 'Planner', commitId: HEAD }
 
 // A second copy of the same two commits, for a test that needs the store not to hold them yet.
 const RETRY_HEAD = 'merged-changes-retry-head'

@@ -234,7 +234,7 @@ export const EditCollectionDialog = ({
       onOpenChange={(open) => { if (!open) dialog.requestClose(); }}
       onOpenChangeComplete={dialog.onOpenChangeComplete}
     >
-      <Dialog className="w-[min(560px,calc(100vw-32px))]! bg-kumo-base p-0 top-[8%]! translate-y-0!" size="sm">
+      <Dialog className="p-0 sm:w-[560px]" size="sm">
         <div className="flex items-center justify-between gap-4 border-b border-kumo-line px-4 py-4 sm:px-6">
           <Dialog.Title className="text-[17px] leading-6 font-medium tracking-[-0.35px] text-kumo-default">
             Edit collection

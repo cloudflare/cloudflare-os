@@ -3,7 +3,9 @@ import { validateRpc } from "capnweb-validate";
 import { displayText } from "@gadgets/configurator-ui/options";
 import { BigQueryApi, BigQueryApiError } from "./bigquery-api";
 import type { BigQueryDataset, BigQueryProject, BigQueryTable } from "./bigquery-types";
-import { GoogleCalendarApi } from "./calendar-api";
+import { GoogleCalendarApi, hasCalendarReadRole, hasCalendarWriteRole } from "./calendar-api";
+import type { GoogleCalendarInfo } from "./calendar-types";
+import { GoogleTasksApi, TasksApiError, validateTaskListId } from "./tasks-api";
 import { ChatApi, chatSpaceIdFromReference, isChatNoAccessError } from "./chat-api";
 import type { ChatSpaceInfo } from "./chat-types";
 import { getGoogleVerifiedEmail, GmailApi, GoogleAccessToken } from "./google-api";
@@ -12,6 +14,7 @@ import {
   GMAIL_GROUP_ADMISSION_HEADERS, gmailGroupCandidates, groupStanding, type GmailGroupIdentity,
 } from "./gmail-group-admission";
 import { AccessTokenProvider, AccessTokenRequest } from "./auth-retry";
+import { sanitizeTokenRefreshError } from "./tasks";
 import {
   DriveApi, DriveApiDisabledError, FOLDER_MIME_TYPE, SHORTCUT_MIME_TYPE, isFileInvisible,
   isListableFolderFile, isListableFolderNode, MY_DRIVE_ROOT, type DriveFile, type DriveFileList,
@@ -22,6 +25,7 @@ import type {
 } from "./configurator/bigquery-configurator-types";
 import type { CalendarConfiguratorRpc } from "./configurator/calendar-configurator-types";
 import type { GmailConfiguratorRpc } from "./configurator/gmail-configurator-types";
+import type { TasksConfiguratorRpc } from "./configurator/tasks-configurator-types";
 import type {
   GoogleGroupConfiguratorAlias, GoogleGroupConfiguratorGroupCheck, GoogleGroupConfiguratorRpc,
 } from "./configurator/google-group-configurator-types";
@@ -57,6 +61,19 @@ const writeOffers = new WeakMap<object, boolean>();
 /** What a creation location picker was opened for (see GatekeeperUser.startCreationConfigurator()). */
 const creationPurposes = new WeakMap<object, CreationPurpose>();
 const calendarConfiguratorCaches = new WeakMap<object, Promise<ConfiguratorOption[]>>();
+type TasksConfiguratorCache = { credentialsId: string; options: Promise<ConfiguratorOption[]> };
+const tasksConfiguratorCaches = new WeakMap<object, TasksConfiguratorCache>();
+type TasksSnapshotGetter = (opts?: AccessTokenRequest) => Promise<{
+  token: GoogleAccessToken;
+  credentialsId: string;
+}>;
+type TasksCredentialsIdGetter = () => Promise<string | undefined>;
+const tasksSnapshotGetters = new WeakMap<object, {
+  getSnapshot: TasksSnapshotGetter;
+  getCredentialsId: TasksCredentialsIdGetter;
+}>();
+const TASKS_CONFIGURATOR_PAGE_SIZE = 1000;
+const TASKS_CONFIGURATOR_MAX_PAGES = 20;
 const groupConfiguratorCaches = new WeakMap<object, Promise<ConfiguratorOption[]>>();
 const bigQueryConfiguratorCaches = new WeakMap<object, Map<string, Promise<unknown>>>();
 const BIGQUERY_CONFIGURATOR_CACHE_MAX_ENTRIES = 200;
@@ -68,10 +85,16 @@ const BIGQUERY_PROBE_TIMEOUT_MS = 10_000;
 /** Must equal `ROOT_ID` in configurator/bigquery-configurator-ui.tsx. */
 const BIGQUERY_ROOT_ID = "bigquery";
 
-function googleToken(target: object, opts?: AccessTokenRequest): Promise<GoogleAccessToken> {
+// What a picker throws can reach the frame's error reporting, so a failed refresh of the account's
+// credentials reports Google's error code, never its prose.
+async function googleToken(target: object, opts?: AccessTokenRequest): Promise<GoogleAccessToken> {
   let getToken = googleTokenGetters.get(target);
   if (!getToken) throw new Error("Google configurator is not initialized.");
-  return getToken(opts);
+  try {
+    return await getToken(opts);
+  } catch (error) {
+    throw sanitizeTokenRefreshError(error);
+  }
 }
 
 /** Whether the account `target` was opened for holds `grant`, asked afresh on every call. */
@@ -153,6 +176,19 @@ function sameNameKey(title: string): string {
   return (displayText(title) ?? "").normalize("NFKC").replace(/[\p{C}\p{Z}]/gu, "").toLowerCase();
 }
 
+/** Whether each title looks like another's among `titles` (see `sameNameKey`). */
+function sameNamed(titles: string[]): boolean[] {
+  let keys = titles.map(sameNameKey);
+  let counts = new Map<string, number>();
+  for (let key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+  return keys.map(key => counts.get(key)! > 1);
+}
+
+/** The tail of an ID, enough to tell apart entries whose names look alike. */
+function idTail(id: string): string {
+  return id.length > 8 ? `…${id.slice(-8)}` : id;
+}
+
 /**
  * Adds the tail of a Drive ID to each node whose name looks like another's in the same page, which
  * is enough to tell them apart. Duplicate names are ordinary, and a node's other columns can match
@@ -160,13 +196,10 @@ function sameNameKey(title: string): string {
  * no ID.
  */
 function tellApartSameNamed(nodes: DriveNode[]): DriveNode[] {
-  let keys = nodes.map(node => sameNameKey(node.title));
-  let counts = new Map<string, number>();
-  for (let key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+  let collides = sameNamed(nodes.map(node => node.title));
   return nodes.map((node, index) => {
-    if (counts.get(keys[index])! < 2) return node;
-    let id = parseDriveNodeId(node.id)?.fileId ?? node.id;
-    let tail = id.length > 8 ? `…${id.slice(-8)}` : id;
+    if (!collides[index]) return node;
+    let tail = idTail(parseDriveNodeId(node.id)?.fileId ?? node.id);
     return { ...node, detail: node.detail ? `${node.detail} · ${tail}` : tail };
   });
 }
@@ -281,6 +314,9 @@ export class GoogleGroupConfiguratorUI extends RpcTarget implements GoogleGroupC
   }
 }
 
+// The most calendars the picker suggests for one search.
+const MAX_CALENDAR_OPTIONS = 250;
+
 // RPC interface exposed by Gatekeeper to the resource selection/configuration iframe.
 @validateRpc()
 export class CalendarConfiguratorUI extends RpcTarget implements CalendarConfiguratorRpc {
@@ -298,28 +334,166 @@ export class CalendarConfiguratorUI extends RpcTarget implements CalendarConfigu
     return calendarId;
   }
 
-  async canWriteCalendar(calendarId: string): Promise<boolean> {
-    return (await calendarApi(this)).canWriteCalendar(calendarId);
+  async getCalendarAccess(calendarId: string): Promise<"none" | "read" | "write"> {
+    let calendar = await (await calendarApi(this)).findCalendar(calendarId);
+    if (!calendar || !hasCalendarReadRole(calendar)) return "none";
+    return hasCalendarWriteRole(calendar) ? "write" : "read";
   }
 
   async listCalendars(query: string): Promise<ConfiguratorOption[]> {
     let options = calendarConfiguratorCaches.get(this);
     if (!options) {
-      options = (async () => {
-        let api = await calendarApi(this);
-        let calendars = await api.listCalendars({ maxResults: 250 });
-        return calendars.map(calendar => ({
-          value: calendar.id,
-          title: calendar.summary,
-          subtitle: calendar.primary ? "Primary calendar" : calendar.id,
-          meta: calendar.accessRole,
-        }));
-      })();
+      options = calendarApi(this)
+        .then(api => api.listCalendars())
+        .then(calendars => calendars.map(calendarOption));
       // Don't let a transient API error poison the cache permanently.
       options.catch(() => calendarConfiguratorCaches.delete(this));
       calendarConfiguratorCaches.set(this, options);
     }
     let resolved = await options;
+    let calendarId = query.trim();
+    // The calendar a complete ID names comes first, and the cap applies once matched, so a search
+    // still finds a calendar ranked past it.
+    let matches = resolved.filter(option => optionMatches([option.title, option.subtitle, option.value], query))
+      .toSorted((a, b) => Number(b.value === calendarId) - Number(a.value === calendarId))
+      .slice(0, MAX_CALENDAR_OPTIONS);
+    // A complete calendar ID or email address typed in names a calendar to open even when it isn't
+    // on the account's list, as a colleague's usually isn't. A failed lookup hides no list match.
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(calendarId) || resolved.some(option => option.value === calendarId)) {
+      return matches;
+    }
+    let calendar = await (await calendarApi(this)).findCalendar(calendarId).catch(error => {
+      if (matches.length > 0) return undefined;
+      throw error;
+    });
+    // A miss is the picker's "No matches.", which its field's description explains, rather than an
+    // error, which the frame would report.
+    return calendar && hasCalendarReadRole(calendar) ? [calendarOption(calendar), ...matches] : matches;
+  }
+}
+
+function calendarOption(calendar: GoogleCalendarInfo): ConfiguratorOption {
+  return {
+    value: calendar.id,
+    title: calendar.summary,
+    subtitle: calendar.primary ? "Primary calendar" : calendar.id,
+    meta: calendar.accessRole,
+  };
+}
+
+async function tasksApiForCurrentGeneration(
+  picker: object,
+): Promise<{ api: GoogleTasksApi; credentialsId: string; assertCurrent: () => Promise<void> }> {
+  const access = tasksSnapshotGetters.get(picker)!;
+  const initial = await access.getSnapshot();
+  const credentialsId = initial.credentialsId;
+  const api = new GoogleTasksApi(async opts => {
+    if (!opts) {
+      const currentId = await access.getCredentialsId();
+      if (currentId !== credentialsId) {
+        throw new Error("Google account credentials changed; reopen the picker to continue.");
+      }
+      return initial.token.token;
+    }
+    const refreshed = await access.getSnapshot(opts);
+    if (refreshed.credentialsId !== credentialsId) {
+      throw new Error("Google account credentials changed; reopen the picker to continue.");
+    }
+    return refreshed.token.token;
+  });
+  const assertCurrent = async () => {
+    const currentId = await access.getCredentialsId();
+    if (currentId !== credentialsId) {
+      throw new Error("Google account credentials changed; reopen the picker to continue.");
+    }
+  };
+  return { api, credentialsId, assertCurrent };
+}
+
+@validateRpc()
+export class TasksConfiguratorUI extends RpcTarget implements TasksConfiguratorRpc {
+  constructor(getSnapshot: TasksSnapshotGetter, getCredentialsId: TasksCredentialsIdGetter) {
+    super();
+    tasksSnapshotGetters.set(this, { getSnapshot, getCredentialsId });
+  }
+
+  async getDefaultTaskListId(): Promise<string> {
+    const { api, assertCurrent } = await tasksApiForCurrentGeneration(this);
+    const list = await api.getDefaultTaskList();
+    await assertCurrent();
+    return list.info.id;
+  }
+
+  async hasTaskList(listId: string): Promise<boolean> {
+    if (listId === "@default") return false;
+    let safeId: string;
+    try {
+      safeId = validateTaskListId(listId);
+    } catch {
+      return false;
+    }
+    const { api, assertCurrent } = await tasksApiForCurrentGeneration(this);
+    try {
+      await api.getTaskList(safeId);
+      await assertCurrent();
+      return true;
+    } catch (error) {
+      if (error instanceof TasksApiError && error.isNotFound) {
+        await assertCurrent();
+        return false;
+      }
+      throw error;
+    }
+  }
+
+  async listTaskLists(query: string): Promise<ConfiguratorOption[]> {
+    const { api, credentialsId, assertCurrent } = await tasksApiForCurrentGeneration(this);
+    let entry = tasksConfiguratorCaches.get(this);
+    if (!entry || entry.credentialsId !== credentialsId) {
+      const options = (async () => {
+        const defaultIdPromise = api.getDefaultTaskList().then(list => list.info.id, () => undefined);
+        const lists = [];
+        const seenTokens = new Set<string>();
+        let pageToken: string | undefined;
+        for (let page = 0; page < TASKS_CONFIGURATOR_MAX_PAGES; page++) {
+          const batch = await api.listTaskLists({
+            maxResults: TASKS_CONFIGURATOR_PAGE_SIZE,
+            pageToken,
+          });
+          lists.push(...batch.items);
+          if (!batch.nextPageToken || seenTokens.has(batch.nextPageToken)) break;
+          seenTokens.add(batch.nextPageToken);
+          pageToken = batch.nextPageToken;
+        }
+        const defaultId = await defaultIdPromise;
+        await assertCurrent();
+        // Google allows two lists one name, so a list whose name looks like another's shows its
+        // ID's tail, as Drive's nodes do (see `tellApartSameNamed`), or its whole ID where two
+        // such tails match too.
+        const collides = sameNamed(lists.map(list => list.info.title));
+        const tails = lists.map((list, index) => collides[index] ? idTail(list.info.id) : undefined);
+        const tailCounts = new Map<string, number>();
+        for (const tail of tails) if (tail) tailCounts.set(tail, (tailCounts.get(tail) ?? 0) + 1);
+        return lists.map((list, index) => {
+          const tail = tails[index];
+          const subtitle = [
+            list.info.id === defaultId ? "Default list" : undefined,
+            tail && tailCounts.get(tail)! > 1 ? list.info.id : tail,
+          ].filter(Boolean).join(" · ");
+          return { value: list.info.id, title: list.info.title, ...(subtitle ? { subtitle } : {}) };
+        });
+      })();
+      // Don't let a transient API error or superseded credentials poison the cache.
+      options.catch(() => {
+        if (tasksConfiguratorCaches.get(this)?.options === options) {
+          tasksConfiguratorCaches.delete(this);
+        }
+      });
+      entry = { credentialsId, options };
+      tasksConfiguratorCaches.set(this, entry);
+    }
+    const resolved = await entry.options;
+    await assertCurrent();
     return resolved.filter(option => optionMatches([option.title, option.subtitle, option.value], query));
   }
 }
@@ -457,18 +631,15 @@ export class BigQueryConfiguratorUI extends RpcTarget implements BigQueryConfigu
    * A project BigQuery lists is taken to allow them. The list can omit a project that does, so any
    * other is asked with a dry-run job, which is free, and the answer kept in the picker's cache. A
    * dry run that fails for any reason, or has no answer within BIGQUERY_PROBE_TIMEOUT_MS, answers
-   * no, as before the check, rather than failing or holding up the lookup. The deadline covers the
-   * whole dry run: its signal ends a request in flight, and the race gives up on a token still being
-   * refreshed.
+   * no, as before the check, rather than failing or holding up the lookup. The deadline's signal
+   * covers the whole dry run: the wait for a token, the request and the reading of its answer.
    */
   async #runsQueries(projectId: string): Promise<boolean> {
     if ((await this.#heldProjects()).has(projectId)) return true;
     return cachedBigQuery(this, `runsQueries:${projectId}`, async () => {
       let deadline = AbortSignal.timeout(BIGQUERY_PROBE_TIMEOUT_MS);
-      let { promise: late, resolve } = Promise.withResolvers<boolean>();
-      deadline.addEventListener("abort", () => resolve(false), { once: true });
-      let probe = (await bigQueryApi(this)).dryRun(projectId, "SELECT 1", { signal: deadline });
-      return Promise.race([probe.then(() => true, () => false), late]);
+      return (await bigQueryApi(this)).dryRun(projectId, "SELECT 1", { signal: deadline })
+        .then(() => true, () => false);
     });
   }
 

@@ -853,6 +853,13 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
     // connection the user can see and cannot use.
     this.ctx.storage.kv.put("connected", true);
 
+    // Report expiry only for non-refreshable grants, where #getAuthorization() stops using the
+    // token at tokens.expiresAt. Refreshable grants rotate short-lived access tokens silently and
+    // report real auth failures via credentialsExpired().
+    const fresh = this.freshTokens(reconnect);
+    const expiresAt = fresh && !fresh.refresh_token && fresh.expiresAt != null
+      ? new Date(fresh.expiresAt)
+      : undefined;
     let handoff: ConnectHandoff;
     if (reconnect) {
       // Everything the commit needs goes under one stage id: the tokens `saveTokens` parked (none
@@ -869,11 +876,10 @@ export abstract class McpAccountBase<E extends AccountEnv, P = unknown>
         client: parked.client,
         discovery: parked.discovery,
       }, Date.now());
-      handoff = await callback.reconnectComplete(
-        stageId, tokens?.expiresAt ? new Date(tokens.expiresAt) : undefined);
+      handoff = await callback.reconnectComplete(stageId, expiresAt);
     } else {
       this.setSessionId(sessionId);
-      handoff = await callback.complete(this.mintAccount());
+      handoff = await callback.complete(this.mintAccount(), expiresAt);
     }
     await this.ctx.storage.deleteAlarm();
     return handoff;

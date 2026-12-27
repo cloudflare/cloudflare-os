@@ -17,6 +17,7 @@
 // `Adapter` type is the root interface implemented by the service binding.
 
 import type { WorkerEntrypoint, DurableObject, RpcTarget, RpcStub } from "cloudflare:workers";
+import type { GadgetFocus, UiModule } from "./gadget-ui.js";
 
 /**
  * A pagination cursor.
@@ -327,12 +328,68 @@ export type ResourceDescription = {
   hasSlashCommands?: true;
 
   /**
+   * Indicates that the connection can be drawn as a whole: getGadgetUi() is available, and its
+   * code draws this resource from a session of it.
+   */
+  hasGadgetUi?: true;
+
+  /**
+   * Indicates that `renderActionCard()` is available to render static HTML approval cards on
+   * demand for pending actions on this connection.
+   */
+  hasActionCard?: true;
+
+  /**
    * Some resources implement the ability for the client to subscribe to events. The application
    * implements a "hook", which is a WorkerEntrypoint that implements the TypeScript interface
    * named by `hookTsType` (which must be one of the exports from `getTypescriptTypes()`).
    */
   hookTsType?: string;
 }
+
+/** One grant in a provider's audience. These identities are not Workshop accounts. */
+export type AccessPrincipal =
+  /** Unbounded readership, including anyone with the link. Not proof of anonymous access. */
+  | { kind: "everyone" }
+  /** The provider identity associated with this email address. */
+  | { kind: "email"; email: string }
+  /** Members of this email-addressed group, without expanding its membership. */
+  | { kind: "group"; email: string }
+  /** Provider identities in this exact email domain, excluding subdomains and other company domains. */
+  | { kind: "domain"; domain: string };
+
+/**
+ * Provider-reported read grants. Name an identifiable sole owner as a single principal.
+ * An observer restriction such as ownerOnly says nothing about the provider's audience.
+ */
+export type ResourceAccess =
+  /** No useful grant information was available. */
+  | { kind: "unknown" }
+  | {
+      kind: "principals";
+      /** The union of the grants. Any one suffices. */
+      principals: AccessPrincipal[];
+      /** Additional grants may exist beyond those represented. An unexpanded group is a complete grant. */
+      incomplete?: boolean;
+    };
+
+/** The audience of an observed subresource, optionally with a provider page to review access. */
+export type SubresourceAccess = {
+  subresourceId: string;
+  access: ResourceAccess;
+  /** Optional page for the sharer to review access, not the resource's identity. Omit if not readily available. */
+  url?: string;
+};
+
+/** Binding and subresource requirements are cumulative. An empty description is inconclusive. */
+export type AccessDescription = {
+  /** Additional requirement independent of reads. Omit if none; use unknown if indeterminate. */
+  bindingAccess?: ResourceAccess;
+  /** Optional page for the sharer to review access to the binding itself. */
+  url?: string;
+  /** Requested IDs omitted here have unknown access. */
+  subresources?: SubresourceAccess[];
+};
 
 /**
  * Describes a kind of resource that a vendor can provide access to (e.g. "Jira Issue", "Gmail
@@ -358,6 +415,16 @@ export type SupportedResource = {
 
   /** Optional icon for display in Workshop UI. */
   icon?: AvatarImage;
+
+  /**
+   * Advisory sharing hint: true when bindings of this resource type are statically owner-only and
+   * can never be shared with collaborators (e.g. personal Gmail, personal Google Chat, MCP
+   * servers). Never used for access control — runtime observer verification remains authoritative.
+   */
+  ownerOnly?: boolean;
+
+  /** Indicates that describeAccess() is available. */
+  hasAccessDescription?: true;
 
   /**
    * If true, this resource type is independently grantable. The user can enable or disable it at
@@ -567,6 +634,13 @@ export function resolveRequestedResource(
   };
 }
 
+/** Resolves an existing binding against its vendor's full list, including legacy URL-only bindings. */
+export function resolveBindingResource(
+    supportedResources: SupportedResource[], binding: { resourceUrl?: string; resourceTypeId?: string }): SupportedResource | undefined {
+  const result = resolveRequestedResource(supportedResources, binding.resourceUrl, binding.resourceTypeId);
+  return result.ok ? result.resource : undefined;
+}
+
 /** RPC interface exposed by the resource selection/configuration iframe to Workshop. */
 export interface ResourceConfiguratorIframe extends RpcTarget {
   /**
@@ -580,13 +654,16 @@ export interface ResourceConfiguratorIframe extends RpcTarget {
    * to determine height of dropdowns.
    *
    * `iframeTop` is the iframe's top edge in the parent viewport.
-   * `viewportHeight` is the visible height of the parent window.
+   * `viewportHeight` is the edge in the parent viewport below which Workshop clips a dropdown: the
+   * window's height, or the bottom of the scroll area the iframe is in while its form goes past that.
+   * `visibleTop` is the edge above which Workshop clips the iframe, such as the top of that scroll
+   * area, and never less than 0. When omitted, as by older hosts, that edge is unknown.
    */
-  updateViewport(iframeTop: number, viewportHeight: number): void;
+  updateViewport(iframeTop: number, viewportHeight: number, visibleTop?: number): void;
 
   /**
-   * Tell the iframe that the parent window was resized. This is used by some configuration UIs
-   * to close open autocomplete dropdowns.
+   * Tell the iframe that the parent window was resized. Iframes built before `updateViewport` refitted
+   * open dropdowns close them on this; current ones ignore it.
    */
   windowResized(): void;
 }
@@ -945,6 +1022,14 @@ export interface GatekeeperUser extends WorkerEntrypoint {
   }>;
 
   /**
+   * Advisory audience of a candidate resource URL before it is bound to a workspace, used by
+   * Overseer.preflightConnect() to warn before connecting a resource collaborators cannot read.
+   * Same fail-open contract as Gatekeeper.describeAccess(): return `undefined` (or `{}`) if
+   * unknown, and avoid provider calls for `ownerOnly` resources.
+   */
+  describeResourceAccess?(url: string): Promise<AccessDescription | undefined>;
+
+  /**
    * Get the UI used to choose a specific resource.
    * `resourceTypeId` is the type's stable vendor-scoped ID. Older gatekeepers without IDs receive
    * their exact current pattern instead. Upgraded implementations accept that legacy form too.
@@ -1091,6 +1176,10 @@ export interface GatekeeperUser extends WorkerEntrypoint {
  * and `applyCreation()` implementations can call. The overseer promises only to pass a
  * `GatekeeperUserVerifier` object back to the same gatekeeper that created it, so they can then
  * call that non-standard method and trust the results.
+ *
+ * A gatekeeper built into the Workshop that verifies who an observer is, rather than an account of
+ * theirs, is handed a verifier the Workshop mints for the observer instead, and its observers
+ * choose no account for it.
  */
 export interface GatekeeperUserVerifier extends WorkerEntrypoint {}
 
@@ -1123,6 +1212,48 @@ export type GitShallowInfo = {
 };
 
 /**
+ * Names a branch: one chat's stream of submitted, not-yet-applied actions, kept for the chat's
+ * whole life. The Workshop mints it. Opaque: compare by equality.
+ */
+export type BranchId = string;
+
+/**
+ * Which pending actions a session sees simulated, and where the actions it submits go. Handed to
+ * `Gatekeeper.startSession()` and returned by `HookInitiator.startHook()` beside the session's
+ * queue, and fixed for the session's life.
+ *
+ * An action submitted with `branch: null` is **staged**: it is on no branch. Staged actions are
+ * special in three ways:
+ *
+ * 1. Every view sees them. Staging is not listed in a view; it is always there.
+ * 2. They come first. A view's order is the staged actions, then the actions of its branch and
+ *    its ancestors, each group in ID order. Simulation replays pending actions in that order.
+ * 3. A staged action builds on nothing but other staged actions: it never sees a branch's.
+ *
+ * A pending action submitted on branch `b` with ID `n` is therefore visible in a view when `b` is
+ * null, or `b` is the view's `branch`, or some ancestor has `branch === b` and `through >= n`.
+ * Order and fork boundaries rely on a connection's action IDs being unique and increasing in the
+ * order `ApprovalQueue.submitAction()` is called.
+ *
+ * A gatekeeper that ignores the view simulates every pending action to every session, as all did
+ * before views existed.
+ */
+export type BranchView = {
+  /**
+   * The branch actions submitted through this session join, or null when they join no branch:
+   * they are staged.
+   */
+  branch: BranchId | null;
+
+  /**
+   * Branches this one was forked from, nearest first. The session also sees each one's actions
+   * whose ID is at most `through`, an action ID of this connection. Absent for a branch that was
+   * never forked.
+   */
+  ancestors?: {branch: BranchId, through: number}[];
+};
+
+/**
  * Interface exposed by a Gatekeeper instance implementing a specific resource binding on a
  * specific Gadget.
  *
@@ -1133,7 +1264,7 @@ export type GitShallowInfo = {
  * `[restore](params)` method (see `ApprovalQueue.bindHook()`), e.g. for its worker's push handler
  * to deliver events through. They keep restoring until the connection is removed from the
  * workspace, and reach whatever `[restore]()` returns: return a target narrowed to the stub's
- * purpose, never the Gatekeeper itself (which answers Overseer-only calls such as `applyAction()`),
+ * purpose, never the Gatekeeper itself (which answers Overseer-only calls such as `applyActions()`),
  * and keep the stubs within the gatekeeper's own worker.
  */
 export interface Gatekeeper<Session> extends DurableObject {
@@ -1176,8 +1307,14 @@ export interface Gatekeeper<Session> extends DurableObject {
    * dependent actions. That said, there is no strict requirement that a gatekeeper does such
    * simulation -- it is really up to the gatekeeper author to decide what is appropriate for the
    * particular API.
+   *
+   * `branch` is the view the session reads through and submits to, fixed for its life; the same
+   * one `approvalQueue.getBranch()` returns (see `BranchView`). The Workshop always passes it. It
+   * is optional only because a validator sharpened by this interface refuses a missing required
+   * argument, and callers written before views existed, such as gatekeepers' tests, omit it. A
+   * call without it is a session outside any chat: `{branch: null}`.
    */
-  startSession(approvalQueue: RpcStub<ApprovalQueue>): Promise<Session>;
+  startSession(approvalQueue: RpcStub<ApprovalQueue>, branch?: BranchView): Promise<Session>;
 
   /**
    * Bounded, user-specific metadata the agent uses to discover entries reachable through this
@@ -1255,7 +1392,8 @@ export interface Gatekeeper<Session> extends DurableObject {
    * Each observer's `id` is the opaque observer ID `addObserver()` and `excludeObservers` use,
    * unique within one call. It is not a cache key: the same observer may arrive later with a
    * different account's verifier. Each `verifier` was minted by this gatekeeper's vendor (see
-   * `GatekeeperUserVerifier`) and is meant for this call only. A call carries at most 10,000
+   * `GatekeeperUserVerifier`), or for a gatekeeper built into the Workshop by the Workshop, and is
+   * meant for this call only. A call carries at most 10,000
    * subresource IDs, never none; the Workshop splits larger checks.
    *
    * `allowedObserverIds` lists the IDs of the observers whose account can read every one of
@@ -1271,8 +1409,57 @@ export interface Gatekeeper<Session> extends DurableObject {
     subresources: string[],
   ): Promise<{allowedObserverIds: string[]}>;
 
+  /**
+   * Describe current read grants for advisory share preflight, without identifying prospective
+   * observers. Mirror addObserver() for binding-wide requirements and verifyObserverAccess() for
+   * requested subresources. An empty list still asks about the binding.
+   *
+   * Even a complete grant list proves neither effective access (e.g. stale email addresses or
+   * shared-drive restrictions) nor who could see a write (e.g. edits automatically republished
+   * to the web). Do not use this to skip observer verification or authorize disclosure.
+   */
+  describeAccess?(subresources: string[]): Promise<AccessDescription>;
+
   /** Returns the provider for describe().hasSlashCommands, if supported. */
   getSlashCommandProvider?(): Promise<SlashCommandProvider>;
+
+  /**
+   * Returns client-side code that draws this connection for a person, as a gadget's UI draws a
+   * gadget: its modules as a gadget's file tree holds its UI, each as written. `client.js` is the
+   * entry, and the import rules of a gadget's UI apply. Its default export's `main()` starts it, as
+   * `UiBundle.modules` says: a `client.js` with no default export, a gadget's legacy form, is
+   * refused, and one whose default export has no `main()` never starts.
+   *
+   * The connection is drawn as a gadget: a session from `startSession()` stands where a gadget's
+   * server would, as `main()`'s first argument. The code therefore holds no more than a gadget
+   * bound to this resource would, and its reads and actions go through the approval queue like any
+   * other. The Workshop records those reads against the connection's own workpiece, not against
+   * any gadget that binds it.
+   *
+   * describe().hasGadgetUi says the code draws the resource as a whole. A gatekeeper whose actions
+   * say where their change shows (`ActionDescription.location`) returns code that draws the item
+   * there, and leaves `hasGadgetUi` unset when that is all its code draws.
+   *
+   * Returns code only. The Workshop calls this with no session, so nothing here is an observation.
+   * The code may therefore not depend on anything read from the provider: what the resource holds
+   * is read by the code, through its session.
+   */
+  getGadgetUi?(): Promise<UiModule[]>;
+
+  /**
+   * Renders a static HTML approval card for pending action `action` (the numeric ID passed to
+   * `ApprovalQueue.submitAction()`), or `null` when that action has no card or is no longer
+   * pending in this gatekeeper's storage.
+   *
+   * Called on demand by the Overseer when a client displays a pending approval card; never stored
+   * in the action log. Called with no session, so nothing here is an observation: return only data
+   * from the pending action record and `description` that `description` (its prose and fields) may
+   * show, never unguarded provider reads. Gatekeeper scripts, network requests, popups, and
+   * top-level navigation are blocked by frame policy (and parent CSP makes `<a href>` unusable
+   * inside the frame), so emit plain text rather than `<a href>` and escape all untrusted values
+   * (see `@gadgets/gatekeeper-kit/action-card`).
+   */
+  renderActionCard?(action: number, description: ActionDescription): Promise<string | null>;
 
   /**
    * Stream a self-contained Git pack containing the requested objects and related objects
@@ -1320,6 +1507,65 @@ export interface Gatekeeper<Session> extends DurableObject {
   // gatekeeper can look up the action details in its own storage.
 
   /**
+   * `actions` were approved: apply them, in the order given.
+   *
+   * The list is complete. A view's actions fall in two groups: the staged actions, and those on
+   * the branch and its ancestors (see `BranchView`). From each group, the list names every action
+   * the Workshop holds pending with an ID up to the highest it names there. A gatekeeper may
+   * therefore work from the view and those two bounds instead of from each action: an action it
+   * knows the Workshop accepted (`ApprovalQueue.submitAction()` returned) that falls within them
+   * is on the list. Actions submitted before the gatekeeper implemented this method belong to
+   * neither group: one is applied only when a list names it, ahead of the rest, in ID order.
+   *
+   * Every action named is one the Workshop holds, so naming it confirms it (see
+   * `ApprovalQueue.submitAction()`). A record still waiting for its `submitAction()` reply is
+   * applied if the list names it and left alone if not. An action named here that the
+   * gatekeeper does not hold is left out of the result.
+   *
+   * Implementing this method is how a gatekeeper declares that it has adopted branches: every
+   * action it submits is recorded on its queue's branch, and the Workshop applies every pending
+   * action on the connection through this method, never through `applyAction()`.
+   *
+   * Stop at the first action that cannot be applied, and report it. Nothing after it may be
+   * applied: later actions are often built on earlier ones, and an action is only ever skipped by
+   * being rejected (`rejectAction()`), never by being passed over.
+   *
+   * May return before the end of the list, with no failure, to bound the call's duration. The
+   * Workshop calls again with what is left, as long as a call applied something. A call that
+   * applies nothing and reports no failure says nothing in the list is left to apply.
+   *
+   * Throwing tells the Workshop nothing about what was applied, and it will call again later. A
+   * repeated call applies whatever is still pending and must not repeat an effect.
+   *
+   * `cache.buildPack(actions)` builds one pack for the pushes of the actions it names, which
+   * must be among this call's. `cache`'s read view is `branch`'s (see `GitCache`).
+   */
+  applyActions?(branch: BranchView, actions: number[], cache: RpcStub<GitCache>)
+      : Promise<ApplyActionsResult>;
+
+  /**
+   * Optional. `actions`, pending on `branch`'s branch, are staged from now on: every session sees
+   * them, as it does any staged action (see `BranchView`), in ID order among the staged actions.
+   * They are applied later, by `applyActions()`, like any other. The Workshop calls this only for
+   * a gatekeeper that implements `applyActions()`, when a user accepts a branch's changes to a
+   * resource that is not created yet (see `applyCreation()`). One that offers creation must
+   * implement it: the Workshop treats the accepted actions as staged either way, and passes them
+   * to `applyActions()` with a staged view once the resource is created.
+   *
+   * The list is complete, as `applyActions()`'s is: it names every action the Workshop holds
+   * pending on the branch and its ancestors with an ID up to the highest it names. A gatekeeper
+   * may therefore work from the view and that bound instead of from each action. An action is
+   * never passed over: one that is not to be staged was rejected first (`rejectAction()`).
+   *
+   * Naming an action confirms it, as in `applyActions()`. Calling again with the same actions
+   * changes nothing. Throwing tells the Workshop nothing was staged, and it will call again.
+   */
+  stageActions?(branch: BranchView, actions: number[]): Promise<void>;
+
+  /**
+   * @deprecated Implement `applyActions()` instead. Called only for a gatekeeper that does not
+   * implement it, once for each action.
+   *
    * Action was approved. This call should apply the action (or schedule it to be applied).
    *
    * If this throws an exception, the user will be informed that the action failed and given the
@@ -1341,7 +1587,7 @@ export interface Gatekeeper<Session> extends DurableObject {
    * ignore this parameter (and can even omit the parameter from their `applyAction()`
    * declaration).
    */
-  applyAction(action: number, cache: RpcStub<GitCache>): Promise<void>;
+  applyAction?(action: number, cache: RpcStub<GitCache>): Promise<void>;
 
   /**
    * Indicates that an action was rejected by the user. The gatekeeper should clean up any
@@ -1355,8 +1601,11 @@ export interface Gatekeeper<Session> extends DurableObject {
    * This is sometimes needed by gatekeepers that simulate actions as if they had been approved --
    * the session may be in a state that is difficult to roll back without confusing the Gadget.
    * The Overseer will take care of the restart, possibly after rejecting other actions.
+   *
+   * `rejected` lists other pending actions that can no longer be applied without this one and
+   * were rejected along with it. The Workshop records them as rejected too.
    */
-  rejectAction(action: number): Promise<void | {restart?: boolean}>;
+  rejectAction(action: number): Promise<void | {restart?: boolean, rejected?: number[]}>;
 
   /**
    * For a gatekeeper from GatekeeperVendor.createResource(): a user approved its creation, so
@@ -1402,6 +1651,31 @@ export interface Gatekeeper<Session> extends DurableObject {
   revertAction(action: number):
       Promise<void | {message?: string, canRetry?: boolean, restart?: boolean}>;
 }
+
+/** What a call to `Gatekeeper.applyActions()` did. */
+export type ApplyActionsResult = {
+  /** The actions this call applied, in the order applied. */
+  applied: number[];
+
+  /**
+   * Present when the call stopped at an action it could not apply. Every later action in the
+   * list was left unapplied because of it.
+   */
+  failed?: {
+    action: number,
+    /** Shown to the user. */
+    message: string,
+    /** False when applying again cannot succeed, so the action can only be rejected. */
+    retryable: boolean,
+    /**
+     * True when the provider may have applied the action anyway: the attempt failed after it
+     * reached the provider, say a timeout. Comes with `retryable: false`. A later call naming the
+     * action must report the same failure without attempting it again, since that could apply it
+     * twice. The kernel leaves it pending, and what follows it waiting, until a user decides it.
+     */
+    outcomeUnknown?: true,
+  };
+};
 
 export interface ObservationAuthorizer extends RpcTarget {
   /**
@@ -1464,6 +1738,14 @@ export interface ObservationAuthorizer extends RpcTarget {
    * proof of anything.
    */
   getExecutionId(): Promise<string | undefined>;
+
+  /**
+   * The view this authorizer's holder reads through (see `BranchView`): for a session's queue,
+   * the one handed over with it to `Gatekeeper.startSession()` or from
+   * `HookInitiator.startHook()`. For code that holds only the authorizer, such as a slash
+   * command's `invoke()` or a helper that was passed a queue alone.
+   */
+  getBranch(): Promise<BranchView>;
 }
 
 /**
@@ -1543,16 +1825,47 @@ export interface ApprovalQueue extends ObservationAuthorizer {
    * hours or days later, but this shouldn't cause any problems.
    *
    * `action` is a sequential integer action ID assigned by the gatekeeper. It will be passed back
-   * to the Gatekeeper's applyAction() or rejectAction() when the action is later approved or
-   * rejected.
+   * to the Gatekeeper's applyActions() (or applyAction()) or rejectAction() when the action is
+   * later approved or rejected.
    *
    * `description` describes the action in a way that can direct UI representation and policy
    * enforcement details.
+   *
+   * Simulation is sound only if the gatekeeper simulates nothing the Workshop does not hold. The
+   * record must exist before this call, since its ID is the argument, and the Workshop may apply
+   * the action before the gatekeeper sees this call return. So:
+   *
+   * 1. Store the action before submitting it, in a state nothing reads. Until rule 2 holds, it is
+   *    not simulated, no other action may depend on it, and nothing derived from it is returned
+   *    to a caller.
+   * 2. It becomes visible when this call returns, or when the Workshop shows it holds it: a
+   *    `rejectAction()` naming it, an `applyActions()` whose list names it, or `holdsAction()`
+   *    answering yes.
+   * 3. If this call throws, the Workshop may still have recorded the action and lost only the
+   *    reply. Unless rule 2 already made the record visible, ask `holdsAction()`. If the Workshop
+   *    does not hold the action, it was not accepted: delete the record, and whatever was created
+   *    for it. The Workshop will not call `rejectAction()` for it. With no answer, leave the
+   *    record unread for rule 4.
+   * 4. An unconfirmed record found when the facet starts, or left by rule 3, stays unread until
+   *    it is settled: its caller saw the submission fail, but the Workshop may have recorded it.
+   *    Ask `holdsAction()` through the next session's queue, and let that session neither read
+   *    nor submit until the answer is in. Make the record visible if the Workshop holds the
+   *    action, and delete it if not. If the Workshop names it first, rule 2 settles it.
+   *
+   * A connection's action IDs must be unique and increase in the order this method is called
+   * (see `BranchView`).
    *
    * TODO: It would be nice if we can link this with the output gate so that if the submission
    *   does not complete, any SQL writes performed just before submit() are rolled back...
    */
   submitAction(action: number, description: ActionDescription): Promise<void>;
+
+  /**
+   * Whether the Workshop holds, pending, the action this connection submitted as `action`. For
+   * settling a record whose `submitAction()` call was cut off by a restart, so that the
+   * gatekeeper never learned whether it was accepted (see `submitAction()`, rule 4).
+   */
+  holdsAction(action: number): Promise<boolean>;
 
   /**
    * Notifies the overseer that the gadget (or an agent) has requested to register a persistent
@@ -1864,6 +2177,27 @@ export type ActionDescription = {
   fields?: ActionField[];
 
   /**
+   * Where this action's change shows in the connection's UI (`Gatekeeper.getGadgetUi()`): the one
+   * item of the resource it changes, a file in a folder, as a focus of that UI. A host sends
+   * the UI to the anchor (`GadgetHost.onNavigate()`), and the UI draws the item through the
+   * connection's session, where it can show the change before it is approved. The label is the
+   * item's name, and a `context` goes unused: the description's other properties say what changes.
+   *
+   * It names the item and never a spot within it, and a host reads this much of its anchor,
+   * which is otherwise the gatekeeper's own. Actions with equal anchors change the same item.
+   * The anchor holds no space, and a focus the UI reports within the item is the item's anchor,
+   * a space, and the spot, which tells a host what item its user is at. Such a focus keeps to
+   * `MAX_FOCUS_ANCHOR_LENGTH` as any does, so an item's anchor leaves room for the spot.
+   *
+   * It is stored and sent with the description, to everyone who sees the workspace's action log
+   * and before any read of the item is authorized, so it holds nothing the description may not
+   * show them. Display only: it grants and checks nothing, the anchor the UI is sent is whatever
+   * a client gave, and it is unrelated to `ObservationDescription.subresources`. A gatekeeper
+   * leaves it out where it would not fit the limits of a `GadgetFocus`.
+   */
+  location?: GadgetFocus;
+
+  /**
    * The gatekeeper's assertion that `description` and `fields` together reproduce, verbatim, every
    * piece of content originating in this workspace that applying the action will write or send:
    * bodies, field values, identifiers, serialized arguments. Bytes the gatekeeper re-sends
@@ -1891,7 +2225,7 @@ export type ActionDescription = {
    * will cause `submitAction()` to throw an exception.
    *
    * Even when the action is successfully submitted, the Gatekeeper is obliged -- as always -- not
-   * to actually transmit any data until the action is approved and applied with `applyAction()`.
+   * to actually transmit any data until the action is approved and applied (`applyActions()`).
    * As always, though, the Gatekeeper is expected to simulate the effects of the action
    * immediately. E.g. if the agent queries the state of the remote repo, the Gatekeeper should
    * indicate that the push has completed.
@@ -1933,9 +2267,10 @@ export type ActionDescription = {
   awaitDecision?: boolean;
 
   /**
-   * Author's verdict that this specific action is safe to auto-apply without human review, IF the
-   * user has opted in to auto-approving this action's kind (see `actionKind`). Only the gatekeeper
-   * author knows whether a given edit is benign vs. destructive, so this gate is set per-action.
+   * Author's verdict that this specific action is safe to auto-apply without human review, in a
+   * chat whose user chose to have its changes accepted automatically (ChatMode "auto"). Only the
+   * gatekeeper author knows whether a given edit is benign vs. destructive, so this gate is set
+   * per-action.
    * `true` is the norm; the `write-gatekeeper` skill lists when an action must be `false`, and
    * prefers computing the verdict from the payload over a blanket `false`.
    *
@@ -2042,8 +2377,12 @@ export interface HookInitiator<Hook extends RpcTarget> extends WorkerEntrypoint 
    * actions resulting from this hook invocation. Most (but not necessarily all) hooks involve an
    * observation. Some hooks may even pass callbacks or interpret the return value in a way that
    * causes side effects, which should be registered as actions.
+   *
+   * `branch` is the view the firing reads through and submits to (see `BranchView`).
    */
-  startHook(): Promise<{callback: RpcStub<Hook>, approvalQueue: RpcStub<ApprovalQueue>}>;
+  startHook(): Promise<{
+    callback: RpcStub<Hook>, approvalQueue: RpcStub<ApprovalQueue>, branch: BranchView,
+  }>;
 }
 
 /**
@@ -2105,6 +2444,9 @@ export const MAX_BUFFERED_BLOB_SIZE = 1024 * 1024;
  * 2. Objects queued for push to this gatekeeper by a submitted, not-yet-applied action (see
  *    `ActionDescription.pushedCommits`). These objects are NOT believed to be on the remote
  *    already, but are planned to pushed to it assuming the submitted action is later approved.
+ *    For a gatekeeper that implements `Gatekeeper.applyActions()`, only the actions visible in
+ *    the stub's view count: a session's (see `BranchView`), or the applying call's. Actions it
+ *    submitted before implementing that method count in every view.
  *
  * This is intended to assist the Gatekeeper in simulation: If the Gatekeeper provides an API to
  * the agent/Gadget by which the caller can read back a specific commit, the Gatekeeper should
@@ -2171,13 +2513,15 @@ export interface GitCache extends RpcTarget {
   advertiseCommit(commitId: GitOid): Promise<void>;
 
   /**
-   * Build a packfile carrying the applying action's full pending-push closure.
+   * Build a packfile carrying the full pending-push closure of the applying actions.
    *
-   * Only the action-scoped stub passed to `Gatekeeper.applyAction()` supports this; calling it on
-   * any other stub (e.g. one obtained via `ObservationAuthorizer.getGitCache()` during a session)
-   * throws. It takes no arguments: the commit list is the applying action's own
-   * `ActionDescription.pushedCommits`, combined with the closure of objects that the overseer
-   * believes the remote may not already have.
+   * Only an apply-time stub supports this; calling it on any other stub (e.g. one obtained via
+   * `ObservationAuthorizer.getGitCache()` during a session) throws. On the stub passed to
+   * `Gatekeeper.applyActions()`, `actions` is required and names actions from that call's list:
+   * the pack carries the pushes of all of them, so several pushes can share one pack. On the stub
+   * passed to `Gatekeeper.applyAction()` it is ignored: the pack carries that action's pushes.
+   * The commit list is the actions' own `ActionDescription.pushedCommits`, combined with the
+   * closure of objects that the overseer believes the remote may not already have.
    *
    * The stream contains a packfile with the standard SHA-1 trailer, suitable for feeding directly
    * into a send-pack request. The overseer completes the closure itself, pulling any
@@ -2185,7 +2529,7 @@ export interface GitCache extends RpcTarget {
    * is no longer available (e.g. its gatekeeper was disconnected), the call fails with an error
    * naming the gatekeeper to reconnect.
    */
-  buildPack(): Promise<ReadableStream<Uint8Array>>;
+  buildPack(actions?: number[]): Promise<ReadableStream<Uint8Array>>;
 
   /**
    * Consumes a standard git packfile, storing each object in it as `put()` would, and returns

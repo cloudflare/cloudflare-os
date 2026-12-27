@@ -187,10 +187,10 @@ Implemented TTL cache families:
   `GitHubIssueSummary` values, under the owner and name the repository had, read by its id, when
   searched (GitHub's search takes only a name)
 - `cache:repo-name:<repoId>` -> the repository's owner and name now, revalidated with its ETag on
-  every use: before each issue search and each git fetch or push, and again once GitHub answers a
-  search or fetch, unless the search's answer is a 304 or a cached page, which the name it was
-  cached under already scopes; a push, which GitHub has applied once it answers, is not checked
-  again
+  every use: before each issue search, review-thread GraphQL lookup, and git fetch or push, and
+  again once GitHub answers a search or fetch, unless the search's answer is a 304 or a cached
+  page, which the name it was cached under already scopes; a push, which GitHub has applied once it
+  answers, is not checked again, and GraphQL queries verify `repository.databaseId` per page
 - `cache:@repo-visibility:entry:<repoId>` (with `cache:@repo-visibility:generation`, a
   `KvTtlCache` named `repo-visibility`) -> whether the binding's owner found the pinned repository
   public (`visibility: "public"`, not `private`), reused by `verifyObserverAccess` for up to 15
@@ -206,6 +206,20 @@ Implemented TTL cache families:
   page, where they went stale -- the page's etag changes only with the reviews, so edits, and
   comments the stream hadn't seen yet when the page was built, stayed invisible until the next
   review)
+- `cache:pull-thread-states:<realId>` -> `{ states, unmatchedThreadIds }` mapping each review
+  thread's first comment id to its GraphQL `{ isResolved, isOutdated }` state plus thread ids
+  already absent in that complete scan (e.g. deleted threads retained by the REST `since` cache),
+  bypassed when a newly synced thread is absent from both
+- `graphql:review-threads:retry-after` -> `{ [connectionGeneration]: { retryAt, strikes } }`:
+  when review-thread enrichment may retry (epoch ms) after its GraphQL query or the REST
+  repository-name lookup it starts with hit a rate limit or exhausted quota, per credential
+  connection, so a cooldown survives token refresh but not a reconnect, which may sign in as
+  another GitHub user. A valid `Retry-After` / `x-ratelimit-reset` is kept within `[1s, 24h]` (a
+  malformed reset beyond GitHub's 1h primary window + 5m skew is ignored); with no deadline, the
+  wait starts at 60s and doubles with each consecutive limit (`strikes`) up to 1h. A scan that
+  reaches its last page clears a lapsed cooldown (a live one is kept), and a streak an hour past
+  its deadline is dropped. Separate from `cache:*` so cache invalidation does not retry during an
+  active GitHub rate limit
 - `cache:resolve-ref:<encodedRef>` -> full commit id the ref resolved to
 - `cache:diff-v2:<realId>:<baseSha>:<headSha>` -> `{ revision, files }` (v2: the revision gained
   `mergeBaseSha`)
@@ -218,8 +232,8 @@ Implemented TTL cache families:
 ### Cache TTLs
 
 - Viewer cache: 5 minutes
-- Entity caches (`repo-v2`, `issue`, `pull-v2`, `discussion-reviews-v2`, `resolve-ref`, `diff-v2`,
-  `required-checks`): 30 seconds
+- Entity caches (`repo-v2`, `issue`, `pull-v2`, `discussion-reviews-v2`, `pull-thread-states`,
+  `resolve-ref`, `diff-v2`, `required-checks`): 30 seconds
 - List/search caches: 15 seconds
 - `merge-base` entries never expire (a merge base is a pure function of its two key commits);
   only the generation bump below evicts them

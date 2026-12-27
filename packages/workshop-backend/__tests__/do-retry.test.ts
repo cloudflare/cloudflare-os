@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  isDoResetError, isLoopLimitError, retryOnDoReset, wrapDoStubForTelemetry,
+  isDoResetError, isLoopLimitError, isUnansweredDoCall, retryOnDoReset, wrapDoStubForTelemetry,
 } from "../src/do-retry";
 import { createWorkshopLogger } from "../src/observability";
 
@@ -38,6 +38,22 @@ describe("isDoResetError", () => {
     expect(isDoResetError(null)).toBe(false);
     expect(isDoResetError(undefined)).toBe(false);
     expect(isDoResetError("boom")).toBe(false);
+  });
+});
+
+describe("isUnansweredDoCall", () => {
+  it("matches every runtime-raised shape, overload without a reset included", () => {
+    for (let flags of [{ durableObjectReset: true }, { retryable: true }, PRODUCTION_RESET,
+                       { remote: true, overloaded: true }]) {
+      expect(isUnansweredDoCall(resetError(flags))).toBe(true);
+    }
+  });
+
+  it("rejects an app error and malformed values", () => {
+    expect(isUnansweredDoCall(new Error("Not permitted."))).toBe(false);
+    expect(isUnansweredDoCall(resetError({ overloaded: "yes" }))).toBe(false);
+    expect(isUnansweredDoCall(null)).toBe(false);
+    expect(isUnansweredDoCall("boom")).toBe(false);
   });
 });
 

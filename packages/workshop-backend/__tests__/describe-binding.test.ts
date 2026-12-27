@@ -36,11 +36,13 @@ async function withImpl(fn: (impl: any) => Promise<void>): Promise<void> {
   });
 }
 
+const SPEC = { type: "gatekeeper", vendorId: "testvendor", typeUrlPattern: "https://*" };
+
 // Two gadgets whose bindings share the name DB, so the chat's default env holds only APP's
 // (the lower gadget id wins): OTHER's DB has no counterpart in the agent's env.
 function seedWorkspace(impl: any): void {
-  impl.storage.gatekeepers.put({ id: 5, resourceTitle: "App DB", class: {} as any });
-  impl.storage.gatekeepers.put({ id: 6, resourceTitle: "Other DB", class: {} as any });
+  impl.storage.gatekeepers.put({ id: 5, resourceTitle: "App DB", class: {} as any, creationSpec: SPEC });
+  impl.storage.gatekeepers.put({ id: 6, resourceTitle: "Other DB", class: {} as any, creationSpec: SPEC });
   impl.storage.gadgets.put({
     type: "gadget", id: 100, title: "App", created: new Date(0), bindingName: "APP",
     bindings: { DB: { target: 5 } },
@@ -50,7 +52,7 @@ function seedWorkspace(impl: any): void {
     bindings: { DB: { target: 6 } },
   });
   impl.storage.chatMeta.put(
-      { id: CHAT_ID, title: "Chat", started: new Date(0), lastActive: new Date(0) });
+      { id: CHAT_ID, title: "Chat", mode: "auto", started: new Date(0), lastActive: new Date(0) });
   impl.storage.chats.put({
     chatId: CHAT_ID, sequence: impl.nextChatSequence(CHAT_ID), timestamp: new Date(0),
     author: OWNER, type: "message", message: "Hi",
@@ -151,7 +153,7 @@ describe("describeBinding", () => {
 
     // Rebind OTHER's DB, and make describing any gatekeeper fail: replay must return exactly
     // what was recorded.
-    impl.storage.gatekeepers.put({ id: 7, resourceTitle: "New DB", class: {} as any });
+    impl.storage.gatekeepers.put({ id: 7, resourceTitle: "New DB", class: {} as any, creationSpec: SPEC });
     impl.storage.gadgets.put({
       type: "gadget", id: 101, title: "Other", created: new Date(0), bindingName: "OTHER",
       bindings: { DB: { target: 7 } },

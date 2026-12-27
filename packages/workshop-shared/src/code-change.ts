@@ -83,8 +83,40 @@ export function validateBytesRef(ref: BytesRef): void {
 }
 
 /**
- * One file's part of a `CodeChange`. A file is text, a byte postimage, or absent. Exactly one
- * variant applies; byte operations never reinterpret text's UTF-16 coordinates:
+ * A submodule's pinned commit: the content of a gitlink tree entry (mode 160000). The commit
+ * belongs to another repository, so it is never looked up or stored here.
+ */
+export interface GitlinkRef {
+  /** The pinned child commit's full ID (40 lowercase hex digits). */
+  commitId: GitOid;
+}
+
+// Validates the shape of a gitlink reference; its commit is foreign, so nothing else is checked.
+// The all-zero ID is git's null object name, which `git fsck` rejects in a tree.
+function validateGitlinkRef(ref: GitlinkRef): void {
+  if (typeof ref !== "object" || ref === null || Object.keys(ref).length !== 1 ||
+      !("commitId" in ref) || !/^[0-9a-f]{40}$/.test(ref.commitId) || /^0+$/.test(ref.commitId)) {
+    throw new Error("Invalid gitlink reference: a submodule's commit ID is 40 lowercase hex " +
+        "digits, not all zero.");
+  }
+}
+
+/** Whether a file map (or tree node) value is a gitlink rather than file content. */
+export function isGitlinkRef(value: unknown): value is GitlinkRef {
+  return typeof value === "object" && value !== null && "commitId" in value;
+}
+
+/**
+ * What reading or writing a gitlink as a file is answered with, whether the gitlink is in a
+ * commit's tree or in a worktree's uncommitted content.
+ */
+export function submoduleMessage(path: string, commitId: GitOid): string {
+  return `${path} is a submodule (gitlink) pointing at commit ${commitId}`;
+}
+
+/**
+ * One file's part of a `CodeChange`. A file is text, a byte postimage, a gitlink, or absent.
+ * Exactly one variant applies; byte operations never reinterpret text's UTF-16 coordinates:
  * - `{edit}`: transform the existing text (invalid if the file is absent, or if its length
  *   doesn't match the change's before-length);
  * - `{set}`: create the file or wholesale-replace its content -- valid against any state,
@@ -92,12 +124,17 @@ export function validateBytesRef(ref: BytesRef): void {
  * - `{remove}`: delete the file. Valid against any state (deleting an absent file is a no-op),
  *   which keeps `remove` composable and transformable without knowing the base.
  * - `{setBytes}`: create/replace with an immutable byte postimage, against any state;
+ * - `{setGitlink}`: create/replace the path with a submodule's gitlink, against any state.
+ *   Worktrees only, like `setBytes`.
  */
 export type FileChange = { edit: TextChange } | { set: string } | { remove: true }
-  | { setBytes: BytesRef };
+  | { setBytes: BytesRef } | { setGitlink: GitlinkRef };
 
-/** Text remains UTF-16; opaque byte postimages use immutable payload references. */
-export type FileContent = string | BytesRef;
+/**
+ * Text remains UTF-16; opaque byte postimages use immutable payload references; a gitlink
+ * names a submodule's pinned commit.
+ */
+export type FileContent = string | BytesRef | GitlinkRef;
 
 /** Assert text at text-only tool/runtime boundaries; never reinterpret byte offsets as UTF-16. */
 export function requireTextContent(value: FileContent | undefined): string | undefined {
@@ -202,7 +239,9 @@ export function codeChangeSerializedSize(change: CodeChange): number {
       if ("set" in fileChange) {
         bytes += 2 * fileChange.set.length;
       } else if ("setBytes" in fileChange) {
-        bytes += byteFileChangeSize(fileChange);
+        bytes += refFileChangeSize(fileChange.setBytes.oid);
+      } else if ("setGitlink" in fileChange) {
+        bytes += refFileChangeSize(fileChange.setGitlink.commitId);
       } else if ("edit" in fileChange) {
         for (let section of fileChange.edit) {
           bytes += SERIALIZED_SECTION_OVERHEAD;
@@ -233,8 +272,9 @@ function applyTextChange(text: string, change: TextChange): string {
   return toChangeSet(change).apply(Text.of(text.split("\n"))).toString();
 }
 
-function byteFileChangeSize(change: {setBytes: BytesRef}): number {
-  return 96 + 2 * change.setBytes.oid.length;
+// The serialized share of a `setBytes` or `setGitlink` payload: one oid plus its framing.
+function refFileChangeSize(oid: string): number {
+  return 96 + 2 * oid.length;
 }
 
 // Iterates a CodeChange's gadget entries as numeric ids. Assumes canonical keys
@@ -293,6 +333,8 @@ export function applyCodeChange(content: CodeContent, change: CodeChange): CodeC
         files.set(path, fileChange.set);
       } else if ("setBytes" in fileChange) {
         files.set(path, fileChange.setBytes);
+      } else if ("setGitlink" in fileChange) {
+        files.set(path, fileChange.setGitlink);
       } else if ("remove" in fileChange) {
         files.delete(path);
       } else {
@@ -360,7 +402,7 @@ function composeFileChange(
   if (a === undefined) return b!;
   if (b === undefined) return a;
   // b is later: its `set` or `remove` wholesale-supersedes whatever a did.
-  if ("set" in b || "setBytes" in b || "remove" in b) return b;
+  if ("set" in b || "setBytes" in b || "setGitlink" in b || "remove" in b) return b;
   // b is an edit of a's result.
   if ("set" in a) return { set: applyTextChange(a.set, b.edit) };
   if ("remove" in a) {
@@ -465,6 +507,8 @@ export function diffFiles(before: CodeContent, after: CodeContent): CodeChange {
       if (beforeText === afterText) continue;
       if (afterText === undefined) {
         files.set(path, { remove: true });
+      } else if (isGitlinkRef(afterText)) {
+        files.set(path, {setGitlink: afterText});
       } else if (typeof afterText !== "string") {
         files.set(path, {setBytes: afterText});
       } else if (typeof beforeText !== "string") {
@@ -610,17 +654,25 @@ function validateFileChangeSchema(where: string, fileChange: FileChange, budget:
   // `applyCodeChange` tests `set` before `edit` while `transformCodeChange` tests `edit` first,
   // so a two-variant FileChange would be read differently by two replicas and diverge them.
   let keys = Object.keys(fileChange);
-  if (keys.length !== 1 || !["edit", "set", "remove", "setBytes"].includes(keys[0])) {
-    throw new Error(`file change must have exactly one of edit/set/remove/setBytes: ${where}`);
+  if (keys.length !== 1 || !["edit", "set", "remove", "setBytes", "setGitlink"].includes(keys[0])) {
+    throw new Error(
+        `file change must have exactly one of edit/set/remove/setBytes/setGitlink: ${where}`);
   }
   if ("set" in fileChange) {
     if (2 * fileChange.set.length > budget) throw new Error("code change is too large");
     return 2 * fileChange.set.length;
   }
   if ("remove" in fileChange) return 0;
-  if ("setBytes" in fileChange) {
-    validateBytesRef(fileChange.setBytes);
-    const cost = byteFileChangeSize(fileChange);
+  if ("setBytes" in fileChange || "setGitlink" in fileChange) {
+    let oid: string;
+    if ("setBytes" in fileChange) {
+      validateBytesRef(fileChange.setBytes);
+      oid = fileChange.setBytes.oid;
+    } else {
+      validateGitlinkRef(fileChange.setGitlink);
+      oid = fileChange.setGitlink.commitId;
+    }
+    const cost = refFileChangeSize(oid);
     if (cost > budget) throw new Error("code change is too large");
     return cost;
   }

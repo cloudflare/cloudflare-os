@@ -30,6 +30,26 @@ export function getWranglerPortFromBackendHost(backendHost: string): string | nu
 }
 
 /**
+ * The local instance's admins, as the shell's `ADMINS` names them: comma-separated usernames,
+ * trimmed, empty entries dropped. `["admin"]` when it is unset, blank or names nobody.
+ */
+export function devAdmins(value: string | undefined): string[] {
+  const admins = usernames(value ?? "");
+  return admins.length > 0 ? admins : ["admin"];
+}
+
+/**
+ * The local instance's super admins, as the shell's `SUPER_ADMINS` names them, in `ADMINS`'s form.
+ * `["admin"]` only while it is unset: set but naming nobody, there are none, so that approvals can
+ * be tried refused.
+ */
+export function devSuperAdmins(value: string | undefined): string[] {
+  return value === undefined ? ["admin"] : usernames(value);
+}
+
+const usernames = (value: string) => value.split(",").map(name => name.trim()).filter(Boolean);
+
+/**
  * Resolve where the dev server's backend lives: an explicit `--port` wins, else
  * `VITE_BACKEND_HOST`, else `localhost:8787`.
  */

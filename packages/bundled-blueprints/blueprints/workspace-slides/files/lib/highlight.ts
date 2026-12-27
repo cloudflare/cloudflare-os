@@ -10,7 +10,9 @@ import type { SlideBackground } from "./protocol.ts";
 
 /** The theme accent highlights use where it reads well (client `C.orange`). */
 export const HIGHLIGHT_ACCENT = "#FF5F2E";
-/** The least contrast a highlight keeps with the background behind it. */
+/** The view-mode focus ring accent (fixed across chrome themes; the slide canvas never dark-modes). */
+export const PICK_ACCENT = "#e1632e";
+/** The least contrast a highlight or focus ring keeps with the background behind it. */
 const MIN_HIGHLIGHT_CONTRAST = 3;
 
 // What a block on the slide sits on: the inset surface when it is on, else
@@ -22,7 +24,7 @@ const SURFACE = "#FFF9EF", PAGE = "#F5F1EB", COVER_TONE = "#FF6018";
 export function slideBackdrop(background: SlideBackground | null | undefined): string {
   if (!background || background.inset !== false) return SURFACE;
   if (background.coverOrange) return COVER_TONE;
-  return parseHex(background.color ?? "") ? String(background.color) : PAGE;
+  return typeof background.color === "string" && parseHex(background.color) ? background.color : PAGE;
 }
 
 /** The colour a title's highlighted words get on this background, for a title drawn in `textColor`. */
@@ -35,6 +37,16 @@ export function highlightColorFor(background: SlideBackground | null | undefined
     ?? HIGHLIGHT_ACCENT;
 }
 
+/**
+ * The view-mode focus-ring colour on this slide's backdrop, or null when {@link PICK_ACCENT}
+ * already clears 3:1 WCAG contrast (leaving white, cream and dark slides on {@link PICK_ACCENT}).
+ */
+export function pickColorFor(background: SlideBackground | null | undefined): string | null {
+  const backdrop = slideBackdrop(background);
+  if (contrastRatio(PICK_ACCENT, backdrop) >= MIN_HIGHLIGHT_CONTRAST) return null;
+  return contrastRatio("#111111", backdrop) >= contrastRatio("#FFFFFF", backdrop) ? "#111111" : "#FFFFFF";
+}
+
 /** WCAG contrast ratio of two `#rgb` / `#rrggbb` colours (1 when either isn't one). */
 export function contrastRatio(a: string, b: string): number {
   const la = luminance(a), lb = luminance(b);
@@ -42,7 +54,8 @@ export function contrastRatio(a: string, b: string): number {
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
 }
 
-function parseHex(color: string): [number, number, number] | null {
+function parseHex(color: unknown): [number, number, number] | null {
+  if (typeof color !== "string") return null;
   const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color.trim());
   if (!m) return null;
   const hex = m[1].length === 3 ? [...m[1]].map((c) => c + c).join("") : m[1];

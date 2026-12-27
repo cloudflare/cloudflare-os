@@ -338,7 +338,7 @@ function RenameOutputDialog({
   return (
     <Dialog.Root open={output !== null} onOpenChange={(open) => { if (!open && !busy) onClose() }}>
       <Dialog
-        className="responsive-dialog !z-[1000] !w-[min(420px,calc(100vw-32px))] overflow-hidden bg-kumo-base p-0 !top-[20%] !-translate-y-0"
+        className="responsive-dialog !z-[1000] p-0 sm:w-[420px]"
         size="sm"
       >
         <form onSubmit={(event) => { event.preventDefault(); onSave() }}>
