@@ -5,7 +5,7 @@
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {BigQueryGatekeeperImplProps} from "../../src/google";
-import {connectAccount, holdGoogle, json, testEnv} from "./connected-account";
+import {connectAccount, expectSixAtOnce, holdGoogle, json, testEnv} from "./connected-account";
 import type {TestFacet, TestHooks} from "./worker";
 
 const OWNER_TOKEN = "owner-token";
@@ -394,6 +394,24 @@ describe("BigQuery addObserver", () => {
     backend.state.refusals.set("analyst-token proj/sales", {status: 403, reason: "rateLimitExceeded"});
 
     await expect(bigQuery.addObserver("analyst", analyst)).rejects.toThrow(/http=403.*rateLimitExceeded/);
+  });
+
+  it("names the dataset refused, not another it checked", async () => {
+    const bigQuery = bigQueryHarness(bigQueryBackend(), {scopedProjectId: "proj"});
+    await bigQuery.recordLegacyDataset("proj/sales");
+    await bigQuery.recordLegacyDataset("proj/web");
+
+    await expect(bigQuery.addObserver("analyst", await bigQuery.observer("analyst-token", ["proj/sales"])))
+      .rejects.toThrow("does not have access to the BigQuery dataset `proj.web`");
+  });
+
+  it("checks six recorded datasets at a time", async () => {
+    const bigQuery = bigQueryHarness(bigQueryBackend(), {scopedProjectId: "proj"});
+    const datasets = Array.from({length: 8}, (_, i) => `proj/d${i}`);
+    for (const dataset of datasets) await bigQuery.recordLegacyDataset(dataset);
+    const analyst = await bigQuery.observer("analyst-token", datasets);
+
+    await expectSixAtOnce(url => url.pathname.includes("/datasets/"), () => bigQuery.addObserver("analyst", analyst));
   });
 
   it("reports one recorded dataset's failed check while another's is unanswered", async () => {

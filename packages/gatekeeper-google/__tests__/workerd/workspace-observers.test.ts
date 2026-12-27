@@ -16,7 +16,7 @@ import type {GoogleSlidesGatekeeperImplProps} from "../../src/slides";
 import {docsGetResponse} from "../docs-fields";
 import {batchAnswer, batchIds, DOC_MIME, FOLDER_MIME, SHEET_MIME, SLIDES_MIME} from "../drive-files";
 import {presentation, shape, slide, text} from "../slides-fixture";
-import {connectAccount, holdGoogle, json, testEnv} from "./connected-account";
+import {connectAccount, expectSixAtOnce, holdGoogle, json, testEnv} from "./connected-account";
 import type {TestFacet, TestHooks, UserAccount} from "./worker";
 
 const OWNER_TOKEN = "owner-token";
@@ -596,6 +596,14 @@ describe("Drive, Docs, Sheets and Slides verifyObserverAccess", () => {
 
     backend.state.stalled.clear();
     expect(await doc.verify(observers, [`docs/document/${DOC}`])).toEqual({allowedObserverIds: ["reader"]});
+  });
+
+  it("checks six native files at a time", async () => {
+    const drive = workspaceHarness(workspaceBackend(), "drive", {scope: {kind: "account"}});
+    const observers = [{id: "reader", userObjectId: await drive.observer("reader-token", [])}];
+    const docs = Array.from({length: 8}, (_, i) => `docs/document/other-doc-${i}`);
+
+    await expectSixAtOnce(url => url.hostname === "docs.googleapis.com", () => drive.verify(observers, docs));
   });
 
   it("reports one native file's failed check while another's is unanswered", async () => {

@@ -6,7 +6,7 @@ import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import {stageCredentials} from "@gadgets/gatekeeper-kit/credential-stage";
 import type {GoogleCalendarGatekeeperImplProps, UserAccount} from "../../src/google";
-import {holdGoogle, json, testEnv} from "./connected-account";
+import {expectSixAtOnce, holdGoogle, json, testEnv} from "./connected-account";
 import type {TestFacet, TestHooks} from "./worker";
 
 const BOUND = "team@group.calendar.google.com";
@@ -1047,6 +1047,16 @@ describe("Google Calendar verifyObserverAccess", () => {
     expect(calendar.backend.lookups).toHaveLength(2);
   });
 
+  it("checks six events at a time", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.alice = "reader";
+    const [event] = calendar.backend.events;
+    calendar.backend.events = Array.from({length: 8}, (_, i) => ({...event, id: `event-${i}`}));
+
+    await expectSixAtOnce(url => url.pathname.includes("/events/"), () =>
+      calendar.verify({alice: "alice"}, calendar.backend.events.map(({id}) => `${BOUND_EVENTS}/event/${id}`)));
+  });
+
   it("reuses an account's recent answers, asking Google only about calendars it hasn't", async () => {
     const calendar = calendarHarness();
     calendar.backend.freeBusy.alice = id => id === ALICE;
@@ -1128,6 +1138,25 @@ describe("Google Calendar addObserver", () => {
     await expect(calendar.addObserver("writer", "writer"))
       .rejects.toThrow(/cannot see free\/busy availability for alice@example\.com/);
     await calendar.addObserver("alice", "alice");
+  });
+
+  it("names the calendar refused, not another it checked", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.alice = "writer";
+    calendar.backend.freeBusy.alice = id => id === ALICE;
+    await calendar.recordLegacyCalendar(ALICE);
+    await calendar.recordLegacyCalendar(HOLIDAYS);
+
+    await expect(calendar.addObserver("alice", "alice")).rejects.toThrow(`free/busy availability for ${HOLIDAYS},`);
+  });
+
+  it("checks six recorded calendars at a time", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.alice = "writer";
+    calendar.backend.freeBusy.alice = () => true;
+    for (let i = 0; i < 8; i++) await calendar.recordLegacyCalendar(`room-${i}@example.com`);
+
+    await expectSixAtOnce(url => url.pathname === "/calendar/v3/freeBusy", () => calendar.addObserver("alice", "alice"));
   });
 
   it("reports a failed free/busy check while another is unanswered", async () => {

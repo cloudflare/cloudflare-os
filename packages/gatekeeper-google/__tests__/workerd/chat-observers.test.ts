@@ -5,7 +5,7 @@
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {GoogleChatGatekeeperImplProps} from "../../src/chat";
-import {connectAccount, holdGoogle, json, testEnv} from "./connected-account";
+import {connectAccount, expectSixAtOnce, holdGoogle, json, testEnv} from "./connected-account";
 import type {TestFacet, TestHooks} from "./worker";
 
 const OWNER_TOKEN = "owner-token";
@@ -245,6 +245,14 @@ describe("Google Chat verifyObserverAccess", () => {
 
     backend.refusals.clear();
     expect(await chat.verify(observers, [SPACE])).toEqual({allowedObserverIds: ["member"]});
+  });
+
+  it("checks six conversations at a time", async () => {
+    const chat = chatHarness(googleBackend());
+    const observers = [{id: "member", userObjectId: await chat.observer("member-token", "200")}];
+    const spaces = Array.from("ABCDEFGH", id => `chat/space/${id}`);
+
+    await expectSixAtOnce(url => url.hostname === "chat.googleapis.com", () => chat.verify(observers, spaces));
   });
 
   it("reports one conversation's failed check while another's is unanswered", async () => {
