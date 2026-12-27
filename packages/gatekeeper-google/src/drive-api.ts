@@ -1771,15 +1771,18 @@ export class DriveApi {
       supportsAllDrives: "true", ignoreDefaultVisibility: "true", fields: MADE_FILE_FIELDS,
     });
     let { id, name, parents, mimeType, appProperties } = copy;
-    let made: unknown;
-    try {
+    let response = await fetchWithAuthRetry(`${DRIVE_API_BASE}${filePath(fileId)}/copy?${params}`, {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
       // What is undefined here is left out of the JSON.
-      made = await this.#writeJson(
-        "POST", `${filePath(fileId)}/copy`, params, { id, name, parents, mimeType, appProperties });
-    } catch (error) {
-      if (id !== undefined && error instanceof DriveApiRequestError && error.status === 409) return undefined;
-      throw error;
+      body: JSON.stringify({ id, name, parents, mimeType, appProperties }),
+    }, this.getAccessToken, { timeoutMs: WRITE_TIMEOUT_MS });
+    if (id !== undefined && response.status === 409) {
+      discard(response);
+      return undefined;
     }
+    if (!response.ok) throw await driveError(response);
+    let made = await readDriveJson(response);
     if (!isRecord(made) || typeof made.id !== "string" ||
         (copy.id !== undefined && made.id !== copy.id)) {
       throw new Error("Google Drive answered a copy with another file than the one asked for");

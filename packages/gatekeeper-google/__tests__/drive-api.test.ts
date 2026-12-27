@@ -2901,6 +2901,13 @@ describe("copyFile and findByToken", () => {
     expect(JSON.parse(calls[0].body ?? "")).toEqual({ id: "C", name: "Copy of F", parents: ["T"] });
   });
 
+  it("takes a 409 for the reserved ID from its status, and cancels a body that never ends", async () => {
+    let cancel = vi.fn();
+    stubFetch([new Response(new ReadableStream({ cancel }), { status: 409 })]);
+    await expect(api().copyFile("F", { id: "C", name: "x", parents: ["T"] })).resolves.toBeUndefined();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it("refuses an answer that names another file than the one reserved", async () => {
     stubFetch([jsonResponse({ id: "D" })]);
     await expect(api().copyFile("F", { id: "C", name: "x", parents: ["T"] }))
