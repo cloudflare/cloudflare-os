@@ -9,12 +9,13 @@ import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:
 import type { GatekeeperUserVerifier, GitCache, GitObjectType, GitOid }
   from "@gadgets/workshop-shared/gatekeeper";
 import type {
-  CloudflareObservabilityGatekeeper, CloudflareVerifier, GatekeeperUserImpl,
+  CloudflareObservabilityGatekeeper, CloudflareVerifier, CloudflareWorkerScriptGatekeeper,
+  GatekeeperUserImpl,
 } from "../src/cloudflare.js";
 
 export { default } from "../src/cloudflare.js";
 // The workerd test pool discovers named entrypoints from the test worker's explicit exports.
-export { CloudflareVerifier, GatekeeperUserImpl } from "../src/cloudflare.js";
+export { CloudflareVerifier, CloudflareWorkerScriptGatekeeper, GatekeeperUserImpl } from "../src/cloudflare.js";
 export * from "../src/cloudflare.js";
 
 type GatekeeperProps = {
@@ -23,10 +24,19 @@ type GatekeeperProps = {
   workerName?: string;
 };
 
+type WorkerScriptProps = {
+  userObjectId: string;
+  accountId: string;
+  scriptName: string;
+  workerId: string;
+};
+
 export type TestExports = {
   CloudflareObservabilityGatekeeper(options: { props: GatekeeperProps }):
     DurableObjectClass<CloudflareObservabilityGatekeeper>;
   TestConnectCallback(options: { props: { label: string } }): Fetcher<TestConnectCallback>;
+  CloudflareWorkerScriptGatekeeper(options: { props: WorkerScriptProps }):
+    DurableObjectClass<CloudflareWorkerScriptGatekeeper>;
   CloudflareVerifier(options: { props: { userObjectId: string } }): Fetcher<CloudflareVerifier>;
   GatekeeperUserImpl(options: { props: { userObjectId: string } }): Fetcher<GatekeeperUserImpl>;
 };

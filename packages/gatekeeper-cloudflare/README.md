@@ -1,6 +1,6 @@
 # Gatekeeper Cloudflare
 
-This package provides Cloudflare OAuth integration for Gadgets. It serves three purposes:
+This package provides Cloudflare OAuth integration for Gadgets. It serves four purposes:
 
 - **Sign-in:** when `cloudflare` is in the deployment's `AUTH_GATEKEEPERS` allowlist, "Continue with
   Cloudflare" appears on the login page. The grant reads the account email (verified by Cloudflare,
@@ -17,6 +17,8 @@ This package provides Cloudflare OAuth integration for Gadgets. It serves three 
   defensively discard foreign-service events. Distributed trace summaries are account-only because
   their names, timing, services, and counts describe the whole cross-service trace; a Worker binding
   can still retrieve its own events for a known trace ID.
+- **Workers:** gadgets can read one Worker's settings, workers.dev status, versions, deployments and
+  source code, but change nothing. See [Reading a Worker](#reading-a-worker).
 
 Observability connections request both `workers-observability.read` and
 `workers-scripts.metadata_read`. The latter grants read-only metadata and analytics access needed
@@ -45,6 +47,30 @@ account's verdict across workspaces: up to 15 minutes for an allow and 15 second
 Installing credentials invalidates the cache, and a reconnect that overtakes a check makes it
 throw. A connection without a usable token or an account observability grant is refused without
 consulting the cache. Indeterminate failures are never cached.
+
+### Reading a Worker
+
+A Worker connection requests `workers-scripts.metadata_read` and `workers-scripts.content_read`, and
+no write scope. It keeps the Worker's permanent ID rather than its name, so deleting a Worker and
+creating another under the same name doesn't point the connection at the new one. Cloudflare only
+lists deployments by name, so that read refuses if the Worker was renamed, or changed during it.
+
+- Binding values are never returned, only names and types: a plain-text binding can hold a secret.
+- Settings and source default to the most recently *uploaded* version, which may not be the one
+  serving traffic. `listDeployments()` says which is.
+- Everything is read through Cloudflare's newer `/workers/workers` API, a beta. A Worker missing from
+  it can't be connected.
+
+A read reports `account/<accountId>/worker/<workerId>`, with `worker-version` in place of `worker` for
+a version's configuration, and `account/<accountId>/worker-source/<workerId>/version/<versionId>` for
+source code, since Cloudflare grants the three separately. The Workshop admits a collaborator only if
+their own connection can read each one reported, and reuses the answer as described above. Once
+Cloudflare has deleted a version, reading the latest one's source answers for it.
+
+A collaborator needs `workers-scripts.content_read` only when source was read. Source isn't marked
+`containsRestrictedData`, matching GitHub and GitLab: that would block web fetches and automatic
+approval for the rest of the workspace, which is most of what an agent does after reading code. So a
+credential that a build inlined into the bundle is visible to the agent.
 
 ### What a Worker binding trusts, and what it re-checks
 
@@ -122,9 +148,10 @@ a visible truncation for an invisible one.
 
 You need a Cloudflare dashboard OAuth client (client id + secret). The dashboard OAuth endpoints and
 scopes are set by `src/oauth.ts` and `src/resources.ts`. Configure the client id/secret and register
-the redirect URI. For Workers Observability, the client's scope allowlist must include both
-`workers-observability.read` and `workers-scripts.metadata_read`. Enable
-`workers-scripts.metadata_read` on the client before deploying.
+the redirect URI. The client's scope allowlist must include `workers-observability.read`,
+`workers-scripts.metadata_read` and `workers-scripts.content_read`. Allow a newly required scope
+before deploying the version that requests it, or connections that ask for it will fail.
+`workers-scripts.content_read` is requested only when someone picks a Worker.
 
 ### Step 1: Register the redirect URI
 
@@ -174,7 +201,8 @@ The order controls the order of the login buttons. For the AI Gateway billing / 
 set `ENABLE_CLOUDFLARE_LIMITS=true` (see [AI Gateway billing](../../docs/ai-gateway-billing.md)); a
 user enables billing by connecting Cloudflare, which requests the billing scopes
 (`offline_access aig.read aig.run user-details.read account-settings.read`). Connecting all
-Cloudflare gadget resources also requests `workers-observability.read`.
+  Cloudflare gadget resources also requests `workers-observability.read`,
+  `workers-scripts.metadata_read` and `workers-scripts.content_read`.
 
 ### Step 4: Verify Setup
 

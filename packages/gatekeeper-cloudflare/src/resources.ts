@@ -1,11 +1,13 @@
 import type { SupportedResource } from "@gadgets/workshop-shared/gatekeeper";
 import { formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
+
 import { CF_CONNECTIONS, OBSERVABILITY_SCOPE, type ConnectionType } from "./metadata/routes";
 
 const DASHBOARD_ORIGIN = "https://dash.cloudflare.com";
 const ACCOUNT_ID_PATTERN = /^[a-f\d]{32}$/i;
-// How assertCloudflareAccountId spells an account ID, the only spelling a subresource ID may use.
-const CANONICAL_ACCOUNT_ID_PATTERN = /^[a-f\d]{32}$/;
+// How assertCloudflareAccountId spells an account ID, and Cloudflare a Worker's ID: the only
+// spelling a subresource ID may use.
+const CANONICAL_ID_PATTERN = /^[a-f\d]{32}$/;
 const ACCOUNT_FRAGMENT = "account";
 
 function supportedResource(id: keyof typeof CF_CONNECTIONS): SupportedResource {
@@ -15,10 +17,12 @@ function supportedResource(id: keyof typeof CF_CONNECTIONS): SupportedResource {
 
 export const ACCOUNT_OBSERVABILITY_RESOURCE = supportedResource("account-observability");
 export const WORKER_OBSERVABILITY_RESOURCE = supportedResource("worker-observability");
+export const WORKER_SCRIPT_RESOURCE = supportedResource("worker-script");
 
-export const OBSERVABILITY_RESOURCES = [
+export const CLOUDFLARE_RESOURCES: SupportedResource[] = [
   ACCOUNT_OBSERVABILITY_RESOURCE,
   WORKER_OBSERVABILITY_RESOURCE,
+  WORKER_SCRIPT_RESOURCE,
 ];
 
 const SCOPES_BY_PATTERN = new Map(
@@ -52,10 +56,73 @@ export function observabilitySubresourceId(accountId: string): string {
 export function parseObservabilitySubresourceId(id: string): string {
   const { namespace, fragments: [account, ...rest] } = parseSubresourceId(id);
   if (namespace === undefined && rest.length === 0 && account?.name === ACCOUNT_FRAGMENT &&
-      CANONICAL_ACCOUNT_ID_PATTERN.test(account.id)) {
+      CANONICAL_ID_PATTERN.test(account.id)) {
     return account.id;
   }
   throw new Error("Not a Cloudflare Workers Observability subresource.");
+}
+
+/** A Worker version's full ID, the only kind that names one version for good. */
+export const VERSION_ID_PATTERN = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
+
+/**
+ * What a read of one Worker disclosed. Cloudflare grants these separately: a role can cover a
+ * Worker without its versions' configuration, or both without the source. Listing versions or
+ * deployments takes the same roles as reading the Worker, so those count as `worker`.
+ */
+export type WorkerDisclosure =
+  | { kind: "worker" | "worker-version" }
+  | { kind: "worker-source"; versionId: string };
+
+/** The Worker a disclosure came from. */
+export type WorkerSubresource = { accountId: string; workerId: string } & WorkerDisclosure;
+
+/**
+ * The subresource ID a Worker read reports: `account/<accountId>/<kind>/<workerId>`, and for source
+ * `/version/<versionId>` after it.
+ */
+export function workerSubresourceId(worker: WorkerSubresource): string {
+  return formatSubresourceId({
+    fragments: [
+      { name: ACCOUNT_FRAGMENT, id: worker.accountId },
+      { name: worker.kind, id: worker.workerId },
+      ...(worker.kind === "worker-source" ? [{ name: "version", id: worker.versionId }] : []),
+    ],
+  });
+}
+
+/** The inverse of workerSubresourceId. Throws for any ID it doesn't produce. */
+export function parseWorkerSubresourceId(id: string): WorkerSubresource {
+  const { namespace, fragments: [account, worker, version, ...rest] } = parseSubresourceId(id);
+  if (namespace === undefined && rest.length === 0 &&
+      account?.name === ACCOUNT_FRAGMENT && CANONICAL_ID_PATTERN.test(account.id) &&
+      worker && CANONICAL_ID_PATTERN.test(worker.id)) {
+    const ids = { accountId: account.id, workerId: worker.id };
+    if ((worker.name === "worker" || worker.name === "worker-version") && !version) {
+      return { ...ids, kind: worker.name };
+    }
+    if (worker.name === "worker-source" && version?.name === "version" &&
+        VERSION_ID_PATTERN.test(version.id)) {
+      return { ...ids, kind: worker.name, versionId: version.id };
+    }
+  }
+  throw new Error("Not a Cloudflare Worker subresource.");
+}
+
+const WORKER_PATH = /^\/([a-fA-F\d]{32})\/workers\/services\/view\/(\w[\w-]{0,254})\/?$/;
+
+export function workerScriptUrl(accountId: string, scriptName: string): string {
+  return `${DASHBOARD_ORIGIN}/${assertCloudflareAccountId(accountId)}/workers/services/view/` +
+    encodeURIComponent(scriptName);
+}
+
+/** The Worker a workerScriptUrl names, or null for any other URL. */
+export function parseWorkerScriptUrl(url: string): { accountId: string; scriptName: string } | null {
+  if (!URL.canParse(url)) return null;
+  const { origin, pathname } = new URL(url);
+  const match = origin === DASHBOARD_ORIGIN ? WORKER_PATH.exec(pathname) : null;
+  if (!match?.[1] || !match[2]) return null;
+  return { accountId: assertCloudflareAccountId(match[1]), scriptName: match[2] };
 }
 
 export function workerObservabilityUrl(accountId: string, workerName: string): string {
@@ -87,20 +154,26 @@ export function parseObservabilityResourceUrl(url: string): {
   throw new Error(`Unsupported Cloudflare observability URL: ${url}`);
 }
 
-export function observabilityScopesForResources(
-  resourceUrlPatterns: string[] = [...SCOPES_BY_PATTERN.keys()],
-): string[] {
-  return [...new Set(resourceUrlPatterns.flatMap(pattern => {
+/**
+ * The scopes to ask for so a grant covers these resource types, or telemetry when omitted.
+ * Onboarding omits them, and nobody has chosen to share a Worker's source there. Picking a
+ * Worker later asks for the scopes it adds.
+ */
+export function scopesForResources(resourceUrlPatterns?: string[]): string[] {
+  const patterns = resourceUrlPatterns ??
+    [ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern, WORKER_OBSERVABILITY_RESOURCE.urlPattern];
+  return [...new Set(patterns.flatMap(pattern => {
     const scopes = SCOPES_BY_PATTERN.get(pattern);
     if (!scopes) throw new Error("Unsupported Cloudflare resource type.");
     return scopes;
   }))];
 }
 
-export function grantedObservabilityResourcePatterns(scopes: string[]): string[] {
+/** The resource types a grant covers. */
+export function grantedResourcePatterns(scopes: string[]): string[] {
   // Legacy grants still cover account observability; the other types need every scope.
-  return [...SCOPES_BY_PATTERN]
-    .filter(([pattern, needed]) => (pattern === ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern
-      ? [OBSERVABILITY_SCOPE] : needed).every(scope => scopes.includes(scope)))
-    .map(([pattern]) => pattern);
+  return CLOUDFLARE_RESOURCES
+    .map(resource => resource.urlPattern)
+    .filter(pattern => (pattern === ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern
+      ? [OBSERVABILITY_SCOPE] : SCOPES_BY_PATTERN.get(pattern)!).every(scope => scopes.includes(scope)));
 }

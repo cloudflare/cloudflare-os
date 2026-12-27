@@ -2,16 +2,23 @@ import { describe, expect, it } from "vitest";
 import {
   ACCOUNT_OBSERVABILITY_RESOURCE,
   WORKER_OBSERVABILITY_RESOURCE,
+  WORKER_SCRIPT_RESOURCE,
   accountObservabilityUrl,
-  grantedObservabilityResourcePatterns,
-  observabilityScopesForResources,
+  grantedResourcePatterns,
+  scopesForResources,
   observabilitySubresourceId,
   parseObservabilityResourceUrl,
   parseObservabilitySubresourceId,
+  parseWorkerScriptUrl,
+  parseWorkerSubresourceId,
   workerObservabilityUrl,
+  workerScriptUrl,
+  workerSubresourceId,
 } from "../src/resources";
+import { CF_CONNECTIONS } from "../src/metadata/routes";
 import { BILLING_SCOPES, persistentScopesForResources } from "../src/oauth";
 
+const WORKER_SCRIPT_SCOPES = CF_CONNECTIONS["worker-script"].scopes;
 const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
 
 describe("Cloudflare observability resources", () => {
@@ -86,26 +93,29 @@ describe("Cloudflare observability subresource IDs", () => {
 describe("Cloudflare observability OAuth scopes", () => {
   it("keeps billing-only connections free of observability access", () => {
     expect(persistentScopesForResources([])).toEqual(BILLING_SCOPES);
-    expect(observabilityScopesForResources([])).toEqual([]);
+    expect(scopesForResources([])).toEqual([]);
   });
 
   it.each([
     { target: "account", patterns: [ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern] },
     { target: "Worker", patterns: [WORKER_OBSERVABILITY_RESOURCE.urlPattern] },
-    { target: "all", patterns: undefined },
   ])("requests both observability scopes for $target", ({ patterns }) => {
     const scopes = ["workers-observability.read", "workers-scripts.metadata_read"];
-    expect(observabilityScopesForResources(patterns)).toEqual(scopes);
+    expect(scopesForResources(patterns)).toEqual(scopes);
     expect(persistentScopesForResources(patterns)).toEqual([...BILLING_SCOPES, ...scopes]);
   });
 
+  it("asks only for telemetry when no resource is chosen", () => {
+    expect(scopesForResources()).toEqual(["workers-observability.read", "workers-scripts.metadata_read"]);
+  });
+
   it("rejects unknown resource patterns", () => {
-    expect(() => observabilityScopesForResources(["https://example.com/*"]))
+    expect(() => scopesForResources(["https://example.com/*"]))
       .toThrow("Unsupported Cloudflare resource type");
   });
 
   it("grants both resource types with both scopes", () => {
-    expect(grantedObservabilityResourcePatterns(["workers-observability.read", "workers-scripts.metadata_read"]))
+    expect(grantedResourcePatterns(["workers-observability.read", "workers-scripts.metadata_read"]))
       .toEqual([
         ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern,
         WORKER_OBSERVABILITY_RESOURCE.urlPattern,
@@ -113,13 +123,59 @@ describe("Cloudflare observability OAuth scopes", () => {
   });
 
   it("retains only account observability for a legacy grant", () => {
-    expect(grantedObservabilityResourcePatterns(["workers-observability.read"]))
+    expect(grantedResourcePatterns(["workers-observability.read"]))
       .toEqual([ACCOUNT_OBSERVABILITY_RESOURCE.urlPattern]);
   });
 
   it("grants neither resource type without an observability scope", () => {
-    expect(grantedObservabilityResourcePatterns([])).toEqual([]);
-    expect(grantedObservabilityResourcePatterns(BILLING_SCOPES)).toEqual([]);
-    expect(grantedObservabilityResourcePatterns(["workers-scripts.metadata_read"])).toEqual([]);
+    expect(grantedResourcePatterns([])).toEqual([]);
+    expect(grantedResourcePatterns(BILLING_SCOPES)).toEqual([]);
+    expect(grantedResourcePatterns(["workers-scripts.metadata_read"])).toEqual([]);
+  });
+});
+
+describe("Cloudflare Worker resource", () => {
+  const WORKER_ID = "a".repeat(32);
+
+  it("asks for read access only", () => {
+    expect(scopesForResources([WORKER_SCRIPT_RESOURCE.urlPattern]))
+      .toEqual(["workers-scripts.metadata_read", "workers-scripts.content_read"]);
+  });
+
+  it("is granted only by both of its scopes", () => {
+    for (const scope of WORKER_SCRIPT_SCOPES) expect(grantedResourcePatterns([scope])).toEqual([]);
+    expect(grantedResourcePatterns([...WORKER_SCRIPT_SCOPES]))
+      .toEqual([WORKER_SCRIPT_RESOURCE.urlPattern]);
+  });
+
+  it("tells a Worker's URL from its observability URL", () => {
+    const url = workerScriptUrl(ACCOUNT_ID, "api-worker");
+    expect(parseWorkerScriptUrl(url)).toEqual({ accountId: ACCOUNT_ID, scriptName: "api-worker" });
+    expect(parseWorkerScriptUrl(workerObservabilityUrl(ACCOUNT_ID, "api-worker"))).toBeNull();
+    expect(() => parseObservabilityResourceUrl(url)).toThrow("Unsupported");
+  });
+
+  it("round-trips its subresource IDs and refuses any other", () => {
+    const versionId = "11111111-2222-3333-4444-555555555555";
+    for (const disclosure of [
+      { kind: "worker" }, { kind: "worker-version" }, { kind: "worker-source", versionId },
+    ] as const) {
+      const subresource = { accountId: ACCOUNT_ID, workerId: WORKER_ID, ...disclosure };
+      expect(parseWorkerSubresourceId(workerSubresourceId(subresource))).toEqual(subresource);
+    }
+    for (const id of [
+      `account/${ACCOUNT_ID}`,
+      `account/${ACCOUNT_ID}/worker/api-worker`,
+      `account/${ACCOUNT_ID}/secret/${WORKER_ID}`,
+      `account/${ACCOUNT_ID}/worker/${WORKER_ID}/version/${versionId}`,
+      `account/${ACCOUNT_ID}/worker-source/${WORKER_ID}`,
+      `account/${ACCOUNT_ID}/worker-source/${WORKER_ID}/version/latest`,
+      `account/${ACCOUNT_ID}/worker-source/${WORKER_ID}/secret/${versionId}`,
+      `account/${ACCOUNT_ID}/worker-source/${WORKER_ID}/version/${versionId}/module/1`,
+      `zone/${ACCOUNT_ID}/worker/${WORKER_ID}`,
+      `account/${ACCOUNT_ID.toUpperCase()}/worker/${WORKER_ID}`,
+    ]) {
+      expect(() => parseWorkerSubresourceId(id), id).toThrow("Not a Cloudflare Worker subresource");
+    }
   });
 });

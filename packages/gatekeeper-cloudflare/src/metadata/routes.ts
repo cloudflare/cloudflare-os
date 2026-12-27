@@ -1,5 +1,6 @@
 // How CF OS uses Cloudflare's API: the connection types, reply checks and error
-// advice. Paths and permissions stay in Cloudflare's API description.
+// advice. Paths and permissions stay in Cloudflare's API description, and
+// upstream-metadata.test.ts compares our calls with both.
 import type {
   GatekeeperResponseShapeSpec,
   OperationRoute,
@@ -20,6 +21,7 @@ export const OBSERVABILITY_SCOPE = "workers-observability.read";
 /** Reads anything about a Worker except its source. */
 export const WORKER_METADATA_SCOPE = "workers-scripts.metadata_read";
 const TELEMETRY = [OBSERVABILITY_SCOPE, WORKER_METADATA_SCOPE];
+const READ_WORKER = [WORKER_METADATA_SCOPE, "workers-scripts.content_read"];
 
 export const CF_CONNECTIONS = {
   "account-observability": {
@@ -33,6 +35,12 @@ export const CF_CONNECTIONS = {
     description: "Query logs, metrics, invocations, and traces for one Worker.",
     urlPattern: `${DASHBOARD}/:accountId/workers/services/view/:workerName/production/observability`,
     scopes: TELEMETRY,
+  },
+  "worker-script": {
+    title: "Cloudflare Worker",
+    description: "Read the settings, source code, versions, and deployments of one Worker.",
+    urlPattern: `${DASHBOARD}/:accountId/workers/services/view/:scriptName`,
+    scopes: READ_WORKER,
   },
 } satisfies Readonly<Record<string, ConnectionType>>;
 
@@ -238,4 +246,5 @@ export const CF_PLATFORM_OPERATIONS: Readonly<Record<string, PlatformRoute>> = {
       resultShape: { kind: "object", requiredFields: ["id"], fieldTypes: { id: "non-empty-string" } },
     },
   },
+  "GET /accounts/{account_id}/workers/scripts-search": { responseShape: COLLECTION },
 };

@@ -11,12 +11,14 @@ import { describe, expect, it } from "vitest";
 import { matchesResourceUrlPattern } from "@gadgets/workshop-shared/gatekeeper";
 import accountConfigurator from "../src/configurator/cloudflare-account-configurator-ui.js";
 import workerConfigurator from "../src/configurator/cloudflare-worker-configurator-ui.js";
+import workerScriptConfigurator from "../src/configurator/cloudflare-worker-script-configurator-ui.js";
 import {
   ACCOUNT_OBSERVABILITY_RESOURCE,
   WORKER_OBSERVABILITY_RESOURCE,
   accountObservabilityUrl,
   parseObservabilityResourceUrl,
   workerObservabilityUrl,
+  parseWorkerScriptUrl, workerScriptUrl,
 } from "../src/resources.js";
 
 const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
@@ -71,5 +73,21 @@ describe("configurator resource URLs", () => {
     expect(workerConfigurator.isReady!({
       values: { accountId: ACCOUNT_ID, workerName: "api-worker" },
     })).toBe(true);
+  });
+
+  it("builds the same Worker URL the server-side builder does, and prefills from it", async () => {
+    const values = { accountId: ACCOUNT_ID, workerName: "api-worker" };
+    const url = workerScriptConfigurator.resourceUrl!({ values, ui: noUi });
+
+    expect(url).toBe(workerScriptUrl(ACCOUNT_ID, "api-worker"));
+    expect(await workerScriptConfigurator.initialValuesFromResourceUrl!(
+      { resourceUrl: url as string, ui: noUi } as never)).toEqual(values);
+  });
+
+  it("doesn't prefill a Worker name that the server would refuse", async () => {
+    const url = `https://dash.cloudflare.com/${ACCOUNT_ID}/workers/services/view/my%20worker`;
+    expect(parseWorkerScriptUrl(url)).toBeNull();
+    expect(await workerScriptConfigurator.initialValuesFromResourceUrl!(
+      { resourceUrl: url, ui: noUi } as never)).toEqual({});
   });
 });

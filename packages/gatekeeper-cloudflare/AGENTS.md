@@ -1,17 +1,18 @@
 # Cloudflare gatekeeper
 
-Cloudflare OAuth, serving three unrelated purposes from one connected account — sign-in
+Cloudflare OAuth, serving four unrelated purposes from one connected account — sign-in
 (`AUTH_GATEKEEPERS`), AI Gateway billing, and **Workers Observability** read-only telemetry
-resources. Both observability resource types request `workers-observability.read` and
-`workers-scripts.metadata_read`. The metadata scope includes `com.cloudflare.edge.worker.script.analytics.read`,
-which Cloudflare uses for per-Worker IAM, without granting script source access. The binding still
-sets the read boundary (a whole account or one Worker).
+  resources. Both observability resource types request `workers-observability.read` and
+  `workers-scripts.metadata_read`. The metadata scope includes `com.cloudflare.edge.worker.script.analytics.read`,
+  which Cloudflare uses for per-Worker IAM, without granting script source access. The binding still
+  sets the read boundary (a whole account or one Worker). The fourth is the read-only **Worker**
+  resource (`worker-script-*.ts`), described below.
 
 - Layering: `observability-api.ts` is the only place that talks HTTP; `observability-parse.ts`
   validates every response (no blind casts); `observability-session.ts` is the agent-facing session,
   where every read funnels through one `#observe` so no path returns data unaudited;
   `observability-discovery.ts` derives field names/values from a sampled events query.
-- Scopes fail closed to `BILLING_SCOPES`, and an omitted `resourceUrlPatterns` ("all resource types")
+- Scopes fail closed to `BILLING_SCOPES`, and an omitted `resourceUrlPatterns` (telemetry only)
   is distinct from `[]` ("none"). Billing-only connections request neither observability scope.
   Legacy `workers-observability.read`-only grants still cover account observability;
   `ensureResources` prompts for fresh consent for Worker observability.
@@ -54,6 +55,22 @@ sets the read boundary (a whole account or one Worker).
   `/workers/scripts/{name}/settings` checks `script.read`, whereas Worker telemetry requires
   `script.analytics.read`; the account-level queries check prevents a Worker-only collaborator
   from passing on the strength of a successful telemetry request alone.
+
+## The Worker resource
+
+- `worker-script-api.ts` addresses a Worker by its permanent ID. Cloudflare matches names there too,
+  and a name can look like an ID, so every read confirms which Worker answered. Deployments are only
+  offered by name, so `listDeployments` refuses unless the Worker holds the name on both sides of the
+  read and hasn't changed in between.
+- Copy fields out of Cloudflare's version one by one, never spread it: it carries plain-text binding
+  values (`bindings` and `env`) and an asset upload token (`assets.jwt`).
+- `metadata/routes.ts` holds what Cloudflare's API description can't say about our use of it: what
+  each connection type asks for, reply checks and error advice. Don't repeat the description there;
+  `upstream-metadata.test.ts` compares the two. After changing `openapi-operations.jsonl` or the pin in
+  `package.json`, run `generate:openapi`.
+- `checkWorkerAccess` and `checkTelemetryAccess` share `#checkAccess`: same caching, same fail-closed
+  rules. Source is proven by module content in the reply, not by the status, and checked on the version
+  that was read: another may be too large to return.
 
 ## Tests and configurators
 

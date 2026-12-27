@@ -119,9 +119,6 @@ export type IamApiResponseCommonFailure = {
 /** Identifier. */
 export type WorkersIdentifier = string;
 
-/** Name of the script. */
-export type WorkersScriptName = string;
-
 export type WorkersApiResponseCollection = WorkersApiResponseCommon & {
   result_info?: {
     /** Total number of results for the requested service. */
@@ -152,6 +149,23 @@ export type WorkersMessages = {
     pointer?: string;
   };
 }[];
+
+/** When the script was created. */
+export type WorkersCreatedOn = string;
+
+/** When the script was last modified. */
+export type WorkersModifiedOn = string;
+
+/** Name of the script. */
+export type WorkersScriptName = string;
+
+export type WorkersApiResponseCommonFailure = {
+  errors: WorkersMessages;
+  messages: WorkersMessages;
+  result: null;
+  /** Whether the API call was successful. */
+  success: false;
+};
 
 export type WorkersDeployment = {
   /** Metadata attached to the deployment. */
@@ -205,14 +219,6 @@ export type WorkersCodeUpdateStrategy = {
   max_delay?: number | null;
   /** Allow active Durable Objects to hibernate before updating their code. */
   mode: "deferred";
-};
-
-export type WorkersApiResponseCommonFailure = {
-  errors: WorkersMessages;
-  messages: WorkersMessages;
-  result: null;
-  /** Whether the API call was successful. */
-  success: false;
 };
 
 export type WorkersWorker = {
@@ -2009,6 +2015,48 @@ export type Api = {
         direction?: "asc" | "desc";
       };
       response: IamResponseCollectionAccounts;
+    },
+    /**
+     * Search Worker Scripts (`worker-script-search-workers`)
+     *
+     * Scopes the description declares: `workers-tail.read`, `workers-scripts.read`, `workers-scripts.write`, `workers-scripts.content_read`, `workers-scripts.metadata_read`, `workers-scripts.edit`, `workers-scripts.admin` in `x-forge-oauth-scopes`; `Workers Tail Read`, `Workers Scripts Write`, `Workers Scripts Read`, `Workers Admin`, `Workers Editor`, `Workers Content Read-Only`, `Workers Metadata Read-Only`, `Individual Workers Admin`, `Individual Workers Editor`, `Individual Workers Content Read-Only`, `Individual Workers Metadata Read-Only` in `x-api-token-group`
+     */
+    {
+      path: "/accounts/{account_id}/workers/scripts-search";
+      pathParams: {
+        /** Identifier. */
+        account_id: string | number;
+      };
+      query: {
+        /** Worker name to search for. Both exact and partial matches are returned. */
+        name?: string;
+        /** Worker ID (also called tag) to search for. Only exact matches are returned. */
+        id?: string;
+        /** Property to sort results by. Results are sorted in ascending order. */
+        order_by?: "created_on" | "modified_on" | "name";
+        /** Current page. */
+        page?: number;
+        /** Items per page. */
+        per_page?: number;
+      };
+      response: WorkersApiResponseCollection & {
+        result: {
+          /** When the script was created. */
+          created_on: WorkersCreatedOn;
+          /** Whether the environment is the default environment. */
+          environment_is_default?: boolean;
+          /** Name of the environment. */
+          environment_name?: string;
+          /** Identifier. */
+          id: WorkersIdentifier;
+          /** When the script was last modified. */
+          modified_on: WorkersModifiedOn;
+          /** Name of the script. */
+          script_name: WorkersScriptName;
+          /** Name of the service. */
+          service_name?: string;
+        }[];
+      };
     },
     /**
      * List Worker Deployments (`worker-deployments-list-deployments`)

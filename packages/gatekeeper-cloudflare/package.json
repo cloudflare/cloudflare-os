@@ -23,6 +23,7 @@
     "@gadgets/scripts": "workspace:*",
     "miniflare": "catalog:",
     "typescript": "catalog:",
+    "typescript6": "catalog:",
     "vitest": "catalog:",
     "wrangler": "catalog:"
   }

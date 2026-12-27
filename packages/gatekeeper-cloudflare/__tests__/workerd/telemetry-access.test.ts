@@ -172,6 +172,24 @@ describe("UserAccount.checkTelemetryAccess", () => {
     expect(asked).not.toContain(`access-1 ${OTHER_ACCOUNT_ID} queries`);
   });
 
+  it.each([true, false])("rejects a verdict overtaken by a disconnect (cached: %s)", async useCache => {
+    vi.useFakeTimers({ toFake: ["Date"], now: START });
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    cloudflare(async () => {
+      reached.resolve();
+      await release.promise;
+      return 200;
+    });
+    await inAccount(async account => {
+      const check = account.checkTelemetryAccess([ACCOUNT_ID], useCache);
+      await reached.promise;
+      await account.revoke();
+      release.resolve();
+      await expect(check).rejects.toThrow("removed");
+    });
+  });
+
   it("denies once a refresh narrows the grant to billing, whatever it learned before", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: START });
     const asked = cloudflare(() => 200, () => Response.json({

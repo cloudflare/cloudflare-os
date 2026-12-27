@@ -48,8 +48,8 @@ const DOWNLOAD_SCRIPT_MAX_BYTES = 2 * 1024 * 1024;
 /**
  * Response byte budget for `GET /accounts/{account_id}/workers/workers/{worker_id}/versions/{version_id}?include=modules`.
  * Base64 inflates decoded module bytes by 4/3, plus JSON envelope and metadata overhead, so a
- * decoded bundle up to `DOWNLOAD_SCRIPT_MAX_BYTES` (2 MiB) fits through `readBytesCapped` before
- * `parseVersionModulesContent` enforces the exact decoded byte limit.
+ * decoded bundle up to `DOWNLOAD_SCRIPT_MAX_BYTES` (2 MiB) always fits. A slightly larger one can
+ * too when it needs less overhead: this bounds memory, not the exact decoded size.
  */
 export const MAX_VERSION_MODULES_RESPONSE_BYTES =
   Math.ceil((DOWNLOAD_SCRIPT_MAX_BYTES * 4) / 3) + 512 * 1024;
