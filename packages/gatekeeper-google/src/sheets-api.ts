@@ -304,7 +304,8 @@ function answersAll(
   sheets?: readonly { properties?: { sheetId?: number }; data?: { startRow?: number; startColumn?: number }[] }[],
 ): boolean {
   let starts = new Set((sheets ?? []).flatMap(({ properties, data }) =>
-    (data ?? []).map(({ startRow = 0, startColumn = 0 }) => `${properties?.sheetId ?? 0}:${startRow}:${startColumn}`)));
+    (data ?? []).map(({ startRow, startColumn }) =>
+      `${properties?.sheetId ?? 0}:${startRow ?? 0}:${startColumn ?? 0}`)));
   return areas.every(({ sheetId, rect }) => starts.has(`${sheetId}:${rect.startRow}:${rect.startColumn}`));
 }
 

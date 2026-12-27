@@ -570,6 +570,14 @@ describe("Google Sheets entered values", () => {
       .rejects.toThrow("Google Sheets did not return every range it was asked for.");
   });
 
+  it.each(["startRow", "startColumn"])("reads a null %s of a block as it reads none, as 0", async side => {
+    answering({ sheets: [{ properties: {}, data: [
+      { startRow: 0, startColumn: 0, [side]: null, rowData: [{ values: [{ userEnteredFormat: { textFormat: { bold: true } } }] }] },
+    ] }] });
+    let { formats } = await api.readFormatAreas("sheet-1", [{ sheetId: 0, rect: rect(0, 0, 1, 1) }]);
+    expect(formats(0, 0, 0)).toMatchObject({ bold: true });
+  });
+
   it("places a returned cell in every range that holds it", async () => {
     // A1:B2 and B2:C3 share B2, which only the first range's block returns: the second's leaves
     // its first row out.
