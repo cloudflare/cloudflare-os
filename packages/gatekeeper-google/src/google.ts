@@ -144,11 +144,6 @@ const TOKEN_MINT_TIMEOUT_MS = 20 * 1000;
 const AUTH_CODE_EXCHANGE_TIMEOUT_MS = 30 * 1000;
 const TOKEN_REVOKE_TIMEOUT_MS = 10 * 1000;
 
-// The most one Calendar or Chat request may take when it checks a collaborator's access. Checks run
-// a few at a time and one failing waits for the rest, so a request Google never answers would
-// otherwise hold up opening the workspace for as long as it stalls.
-const ACCESS_CHECK_TIMEOUT_MS = 30 * 1000;
-
 // How long a permanent mint failure suppresses further attempts. Long enough to absorb the burst a
 // revoke produces (every outstanding token 401s at once, so callers arrive within milliseconds),
 // short enough that the account recovers on its own once the cause is fixed — an admin lifting a
@@ -684,7 +679,7 @@ export class UserAccount extends DurableObject<Env> {
         else calendars.set(subresource, resource);
       } else nativeFiles.set(subresource, resource);
     }
-    let api = new GoogleCalendarApi(getToken, ACCESS_CHECK_TIMEOUT_MS);
+    let api = new GoogleCalendarApi(getToken);
     let ttl = subresourceAccessTtl;
     let access = new Map<string, boolean>();
     // Each Google request is cached on its own, so a later failure keeps what earlier ones learned,
@@ -743,7 +738,7 @@ export class UserAccount extends DurableObject<Env> {
       }
     }
     if (conversations.size > 0) {
-      let chat = new ChatApi(getToken, ACCESS_CHECK_TIMEOUT_MS);
+      let chat = new ChatApi(getToken);
       // Chat answers for one space per request, so a few run at a time.
       let entries = [...conversations];
       let answers = await mapLimit(entries, DEFAULT_CONCURRENCY,
@@ -1617,14 +1612,13 @@ export class GoogleVerifier extends WorkerEntrypoint<Env, GoogleVerifierProps>
    * hold what Gmail added, keeps the check it was disclosed under.
    */
   async hasCalendarWriterAccess(calendarId: string): Promise<boolean> {
-    return new GoogleCalendarApi(opts => this.#getToken(opts), ACCESS_CHECK_TIMEOUT_MS)
+    return new GoogleCalendarApi(opts => this.#getToken(opts))
       .hasCalendarRole(calendarId, hasCalendarPrivateAccessRole, {listedOnly: true});
   }
 
   /** Whether the observer's account can read the calendar's events, asked live as admission needs. */
   async hasCalendarReaderAccess(calendarId: string): Promise<boolean> {
-    return new GoogleCalendarApi(opts => this.#getToken(opts), ACCESS_CHECK_TIMEOUT_MS)
-      .hasCalendarRole(calendarId, hasCalendarReadRole);
+    return new GoogleCalendarApi(opts => this.#getToken(opts)).hasCalendarRole(calendarId, hasCalendarReadRole);
   }
 
   async hasCalendarFreeBusyAccess(calendarId: string): Promise<boolean> {
@@ -1641,7 +1635,7 @@ export class GoogleVerifier extends WorkerEntrypoint<Env, GoogleVerifierProps>
   }
 
   async hasChatSpaceAccess(spaceName: string, options: { members?: boolean } = {}): Promise<boolean> {
-    let api = new ChatApi(opts => this.#getToken(opts), ACCESS_CHECK_TIMEOUT_MS);
+    let api = new ChatApi(opts => this.#getToken(opts));
     return await hasChatAccess(api, spaceName, false) &&
       (!options.members || await hasChatAccess(api, spaceName, true));
   }

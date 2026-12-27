@@ -2,7 +2,6 @@
 
 import {env} from "cloudflare:workers";
 import {runInDurableObject} from "cloudflare:test";
-import {onTestFinished, vi} from "vitest";
 import type {TestHooks, UserAccount} from "./worker";
 
 /** The test Worker's Durable Objects, which the generated `Env` does not name. */
@@ -33,24 +32,3 @@ export async function connectAccount(
 /** A Google API's JSON answer. */
 export const json = (value: unknown, status = 200, headers?: HeadersInit) =>
   Response.json(value, {status, headers});
-
-/**
- * Has the stubbed Google never finish answering the requests to `path`: it sends nothing, or with
- * `status`, that status and none of its body. As a fetch does, each fails once its signal aborts. A
- * 30-second limit passes after 50 ms. Returns how many requests stalled, and what ends the stall.
- */
-export function stallGoogle(path: string, matches: (init: RequestInit) => boolean = () => true, status?: number) {
-  const google = fetch;
-  const timeout = AbortSignal.timeout.bind(AbortSignal);
-  const shortened = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => timeout(ms === 30_000 ? 50 : ms));
-  onTestFinished(() => shortened.mockRestore());
-  const stalled = {count: 0, end: () => vi.stubGlobal("fetch", google)};
-  vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
-    if (new URL(String(input)).pathname !== path || !matches(init)) return google(input, init);
-    stalled.count++;
-    const {promise, reject} = Promise.withResolvers<never>();
-    init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
-    return status === undefined ? promise : new Response(new ReadableStream({start: () => promise}), {status});
-  });
-  return stalled;
-}

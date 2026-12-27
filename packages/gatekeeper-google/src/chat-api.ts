@@ -144,7 +144,7 @@ const RPC_STATUS_NAMES = new Set([
 const ERROR_INFO_REASON = /^[A-Z][A-Z0-9_]{0,61}[A-Z0-9]$/;
 
 export async function chatApiFailure(
-  operation: string, response: Response, afterUncertainAttempt = false, signal?: AbortSignal,
+  operation: string, response: Response, afterUncertainAttempt = false,
 ): Promise<never> {
   // Chat error prose can quote message text and filter values, so only the HTTP status, the
   // canonical google.rpc code — whitelisted against the closed enum above — and the reasons, each
@@ -160,9 +160,7 @@ export async function chatApiFailure(
     reasons = (body.error?.details ?? []).map(detail => detail?.reason)
       .filter((reason): reason is string => typeof reason === "string" && ERROR_INFO_REASON.test(reason));
   } catch {
-    // Best effort; the status line is what matters. Except once time ran out: a 403 whose reasons
-    // never came would read as Chat denying access.
-    signal?.throwIfAborted();
+    // Best effort; the status line is what matters.
   }
   throw new ChatApiError(response.status, operation, rpcCode, reasons, afterUncertainAttempt);
 }
@@ -725,11 +723,7 @@ export type ChatSearchMessagesRequest = {
 };
 
 export class ChatApi {
-  /**
-   * `timeoutMs` limits each request made through `#request` as a whole, retries included. Omitted
-   * means no limit.
-   */
-  constructor(private getAccessToken: AccessTokenProvider, private timeoutMs?: number) {}
+  constructor(private getAccessToken: AccessTokenProvider) {}
 
   async #request<T>(
     operation: string,
@@ -744,18 +738,17 @@ export class ChatApi {
       headers.set("Content-Type", "application/json");
     }
     const { idempotent, base = CHAT_API_BASE, beforeSend, ...rest } = init ?? {};
-    const signal = this.timeoutMs === undefined ? undefined : AbortSignal.timeout(this.timeoutMs);
     let uncertain = false;
     const response = await fetchWithAuthRetry(
       `${base}${path}`,
-      { ...rest, headers, ...(signal ? { signal } : {}) },
+      { ...rest, headers },
       this.getAccessToken,
       {
         operation, rateLimitDelayMs: CHAT_RATE_LIMIT_DELAY_MS, onUncertainRetry: () => { uncertain = true; },
         ...(idempotent !== undefined ? { idempotent } : {}), ...(beforeSend ? { beforeSend } : {}),
       },
     );
-    if (!response.ok) await chatApiFailure(operation, response, uncertain, signal);
+    if (!response.ok) await chatApiFailure(operation, response, uncertain);
     if (response.status === 204) return undefined as T;
     try {
       return await response.json<T>();

@@ -1,6 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GoogleCalendarApi } from "../src/calendar-api";
-import { ChatApi } from "../src/chat-api";
 import { DOCUMENT_FIELDS, GoogleDocsApi, type GoogleDocsTab } from "../src/docs-api";
 import { GOOGLE_SHEET_MIME_TYPE } from "../src/drive-session";
 import { explainUnopenedFile } from "../src/office-conversion";
@@ -637,19 +635,6 @@ describe("native Google content API safety", () => {
     await read();
 
     expect(timeout).toHaveBeenCalledWith(30_000);
-  });
-
-  it.each([
-    ["Calendar", (timeoutMs?: number) => new GoogleCalendarApi(token, timeoutMs).getCalendar("team"), { id: "team" }],
-    ["Chat", (timeoutMs?: number) => new ChatApi(token, timeoutMs).getSpace("spaces/AAAA"), { name: "spaces/AAAA" }],
-  ] as const)("sends a %s request with a signal only when its client is given a limit", async (_provider, read, body) => {
-    const sent = vi.fn(async (_url: string, _init?: RequestInit) => Response.json(body));
-    vi.stubGlobal("fetch", sent);
-
-    await read();
-    await read(30_000);
-
-    expect(sent.mock.calls.map(([, init]) => init?.signal)).toEqual([undefined, expect.any(AbortSignal)]);
   });
 
   it.each([
