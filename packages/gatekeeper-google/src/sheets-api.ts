@@ -301,10 +301,10 @@ const areaFilters = (areas: readonly SheetArea[]) =>
  */
 function answersAll(
   areas: readonly SheetArea[],
-  sheets: readonly { properties?: { sheetId?: number }; data?: { startRow?: number; startColumn?: number }[] }[] = [],
+  sheets?: readonly { properties?: { sheetId?: number }; data?: { startRow?: number; startColumn?: number }[] }[],
 ): boolean {
-  let starts = new Set(sheets.flatMap(({ properties, data = [] }) =>
-    data.map(({ startRow = 0, startColumn = 0 }) => `${properties?.sheetId ?? 0}:${startRow}:${startColumn}`)));
+  let starts = new Set((sheets ?? []).flatMap(({ properties, data }) =>
+    (data ?? []).map(({ startRow = 0, startColumn = 0 }) => `${properties?.sheetId ?? 0}:${startRow}:${startColumn}`)));
   return areas.every(({ sheetId, rect }) => starts.has(`${sheetId}:${rect.startRow}:${rect.startColumn}`));
 }
 

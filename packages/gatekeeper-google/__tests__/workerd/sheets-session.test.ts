@@ -561,6 +561,15 @@ describe("Google Sheets entered values", () => {
       .rejects.toThrow("Google Sheets did not return every range it was asked for.");
   });
 
+  it.each([{ sheets: null }, { sheets: [{ properties: {}, data: null }] }])("refuses %j as it does an answer without them", async answer => {
+    answering(answer);
+    await expect(api.readEntered("sheet-1", areas))
+      .rejects.toThrow("Google Sheets did not return every range it was asked for.");
+    answering(answer);
+    await expect(api.readFormatAreas("sheet-1", areas))
+      .rejects.toThrow("Google Sheets did not return every range it was asked for.");
+  });
+
   it("places a returned cell in every range that holds it", async () => {
     // A1:B2 and B2:C3 share B2, which only the first range's block returns: the second's leaves
     // its first row out.
