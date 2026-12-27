@@ -5,7 +5,7 @@
 import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import type {GoogleChatGatekeeperImplProps} from "../../src/chat";
-import {connectAccount, json, testEnv} from "./connected-account";
+import {connectAccount, json, stallGoogle, testEnv} from "./connected-account";
 import type {TestFacet, TestHooks} from "./worker";
 
 const OWNER_TOKEN = "owner-token";
@@ -110,6 +110,7 @@ function chatHarness(
       backend.subjects.set(token, subject);
       return account(token);
     },
+    addObserver: async (userObjectId: string) => hook.addObserver(await facet, "observer", userObjectId),
     verify: async (observers: Array<{id: string; userObjectId: string}>, subresources: string[]) =>
       hook.verifyObserverAccess(await facet, observers, subresources),
   };
@@ -245,5 +246,42 @@ describe("Google Chat verifyObserverAccess", () => {
 
     backend.refusals.clear();
     expect(await chat.verify(observers, [SPACE])).toEqual({allowedObserverIds: ["member"]});
+  });
+
+  it("fails when one conversation's check fails and another's stalls, and asks about both next time", async () => {
+    const backend = googleBackend();
+    const chat = chatHarness(backend);
+    const observers = [{id: "member", userObjectId: await chat.observer("member-token", "200")}];
+    backend.refusals.set("member-token", "ACCESS_TOKEN_SCOPE_INSUFFICIENT");
+    const stalled = stallGoogle("/v1/spaces/BBBB");
+    await expect(chat.verify(observers, [SPACE, "chat/space/BBBB"])).rejects.toThrow(/ACCESS_TOKEN_SCOPE_INSUFFICIENT/);
+    expect(stalled.count).toBe(1);
+
+    stalled.end();
+    backend.refusals.clear();
+    expect(await chat.verify(observers, [SPACE, "chat/space/BBBB"])).toEqual({allowedObserverIds: ["member"]});
+  });
+
+  // Chat's reason for a 403, which says whether it is about access at all, is in the body.
+  it("fails rather than denies when a refusal's body stalls, and asks again next time", async () => {
+    const chat = chatHarness(googleBackend(), {spaceId: "AAAA"});
+    const observers = [{id: "member", userObjectId: await chat.observer("member-token", "200")}];
+    const stalled = stallGoogle("/v1/spaces/AAAA", undefined, 403);
+    await expect(chat.verify(observers, [SPACE])).rejects.toThrow(/timeout/);
+
+    stalled.end();
+    expect(await chat.verify(observers, [SPACE])).toEqual({allowedObserverIds: ["member"]});
+  });
+});
+
+describe("Google Chat addObserver", () => {
+  it.each(["/v1/spaces/AAAA", "/v1/spaces/AAAA/members"])("fails rather than denies when %s stalls", async path => {
+    const chat = chatHarness(googleBackend(), {spaceId: "AAAA"});
+    const member = await chat.observer("member-token", "200");
+    const stalled = stallGoogle(path);
+    await expect(chat.addObserver(member)).rejects.toThrow(/timeout/);
+
+    stalled.end();
+    await chat.addObserver(member);
   });
 });

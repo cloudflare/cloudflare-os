@@ -274,7 +274,8 @@ function isNotFound(error: unknown): boolean {
 }
 
 export class GoogleCalendarApi {
-  constructor(private getAccessToken: AccessTokenProvider) {}
+  /** `timeoutMs` limits each request as a whole, retries included. Omitted means no limit. */
+  constructor(private getAccessToken: AccessTokenProvider, private timeoutMs?: number) {}
 
   async #fetch<T>(
       path: string,
@@ -286,6 +287,7 @@ export class GoogleCalendarApi {
         Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}), ...headers,
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
+      ...(this.timeoutMs !== undefined ? { signal: AbortSignal.timeout(this.timeoutMs) } : {}),
     }, this.getAccessToken);
 
     if (!response.ok) {

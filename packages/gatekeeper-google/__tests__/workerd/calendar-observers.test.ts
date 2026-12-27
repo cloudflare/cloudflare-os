@@ -6,7 +6,7 @@ import {runInDurableObject} from "cloudflare:test";
 import {afterEach, describe, expect, it, vi} from "vitest";
 import {stageCredentials} from "@gadgets/gatekeeper-kit/credential-stage";
 import type {GoogleCalendarGatekeeperImplProps, UserAccount} from "../../src/google";
-import {json, testEnv} from "./connected-account";
+import {json, stallGoogle, testEnv} from "./connected-account";
 import type {TestFacet, TestHooks} from "./worker";
 
 const BOUND = "team@group.calendar.google.com";
@@ -1128,5 +1128,33 @@ describe("Google Calendar addObserver", () => {
     await expect(calendar.addObserver("writer", "writer"))
       .rejects.toThrow(/cannot see free\/busy availability for alice@example\.com/);
     await calendar.addObserver("alice", "alice");
+  });
+
+  it("fails an admission in which one free/busy check fails and another stalls, and asks about both next time", async () => {
+    const calendar = calendarHarness();
+    calendar.backend.roles.alice = "writer";
+    calendar.backend.freeBusy.alice = () => "backendError";
+    await calendar.recordLegacyCalendar(ALICE);
+    await calendar.recordLegacyCalendar(HOLIDAYS);
+    const stalled = stallGoogle("/calendar/v3/freeBusy", init => String(init.body).includes(HOLIDAYS));
+
+    await expect(calendar.addObserver("alice", "alice")).rejects.toThrow(/backendError/);
+    expect(stalled.count).toBe(1);
+
+    stalled.end();
+    calendar.backend.freeBusy.alice = () => true;
+    await calendar.addObserver("alice", "alice");
+    expect(calendar.backend.queries.flatMap(({calendarIds}) => calendarIds).toSorted()).toEqual([ALICE, ALICE, HOLIDAYS]);
+  });
+
+  it.each([{}, {reportsSubresources: true}] as const)(
+    "fails rather than denies when the role lookup of a binding with %o stalls", async marker => {
+    const calendar = calendarHarness("allVisible", marker);
+    calendar.backend.roles.writer = "writer";
+    const stalled = stallGoogle(`/calendar/v3/users/me/calendarList/${encodeURIComponent(BOUND)}`);
+
+    await expect(calendar.addObserver("writer", "writer")).rejects.toThrow(/timeout/);
+    stalled.end();
+    await calendar.addObserver("writer", "writer");
   });
 });
