@@ -301,6 +301,10 @@ export function validateCloudflareJsonEnvelope(params: {
   const matchedRoute = matchCloudflareOperationRoute(params.method, params.pathname);
   const shape = matchedRoute?.responseShape;
 
+  // Accepted is not applied, and no route here documents a 202.
+  if (params.resp.status === 202) {
+    fail("cloudflare.api.incomplete_status", "Cloudflare API returned HTTP 202 Accepted");
+  }
   if (params.bytes.length === 0) fail("cloudflare.api.empty_body", params.emptyBodyMessage);
 
   let parsed: unknown;
@@ -567,7 +571,7 @@ export type CloudflareTokenProvider =
   | string
   | ((options?: CloudflareTokenRequestOptions) => Promise<string>);
 
-function isConfirmedNotFound(
+export function isConfirmedNotFound(
   classification: CloudflareUpstreamError["classification"],
   explicitEnvelopeFailure: boolean,
 ): boolean {

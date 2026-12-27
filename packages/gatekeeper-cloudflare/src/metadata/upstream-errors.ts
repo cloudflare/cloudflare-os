@@ -5,6 +5,7 @@
  */
 
 import { pathSegment } from "@gadgets/gatekeeper-kit/endpoint";
+import { isOutcomeUnknownStatus } from "../transport-policy";
 import type {
   RemediationActionKind,
   SliceMetadataSpec,
@@ -338,21 +339,22 @@ function classifyUpstreamHttpErrorCore(
     retryAfterSeconds,
   };
 
+  // 0. A write that may have been applied is never safe to retry blindly.
+  if (input.mayHaveMutated && isOutcomeUnknownStatus(status, input.explicitEnvelopeFailure)) {
+    return makeClassification(base, {
+      kind: status === 408 || status >= 500 ? "upstream_transient" : "unknown",
+      action: "verify_state",
+      confidence: "status-fallback",
+      retryable: false,
+      observerIndeterminate: true,
+      includeRetryAfter: true,
+      summary: `${providerName} API returned HTTP ${status}; the write may have been applied.`,
+      steps: ["Check provider state to verify whether the write was applied before retrying."],
+    });
+  }
+
   // 1. Transient HTTP statuses (408 / 429 / 5xx) stay observerIndeterminate.
-  // For ambiguous write failures (408 / 5xx when mayHaveMutated is true), advise
-  // checking provider state instead of blindly retrying.
   if (status === 408) {
-    if (input.mayHaveMutated === true) {
-      return makeClassification(base, {
-        kind: "upstream_transient",
-        action: "verify_state",
-        confidence: "status-fallback",
-        retryable: false,
-        observerIndeterminate: true,
-        summary: `${providerName} API request timed out (HTTP 408); the write may have been applied.`,
-        steps: ["Check provider state to verify whether the write was applied before retrying."],
-      });
-    }
     return makeClassification(base, {
       kind: "upstream_transient",
       action: "retry_later",
@@ -405,17 +407,6 @@ function classifyUpstreamHttpErrorCore(
     });
   }
   if (status >= 500 && status <= 599) {
-    if (input.mayHaveMutated === true) {
-      return makeClassification(base, {
-        kind: "upstream_transient",
-        action: "verify_state",
-        confidence: "status-fallback",
-        retryable: false,
-        observerIndeterminate: true,
-        summary: `${providerName} API returned a transient server error (HTTP ${status}); the write may have been applied.`,
-        steps: ["Check provider state to verify whether the write was applied before retrying."],
-      });
-    }
     return makeClassification(base, {
       kind: "upstream_transient",
       action: "retry_later",
@@ -644,26 +635,6 @@ function classifyUpstreamHttpErrorCore(
       observerIndeterminate: true,
       summary: `${providerName} rejected the request parameters (HTTP ${status}).`,
       steps: ["Review the request inputs and retry with valid parameters."],
-    });
-  }
-
-  if (
-    status >= 200 &&
-    status < 400 &&
-    input.mayHaveMutated === true &&
-    input.explicitEnvelopeFailure !== true
-  ) {
-    return makeClassification(base, {
-      kind: "unknown",
-      action: "verify_state",
-      confidence: "status-fallback",
-      retryable: false,
-      observerIndeterminate: true,
-      summary: `${providerName} API returned an unreadable or unexpected response (HTTP ${status}); the write may have been applied.`,
-      steps: [
-        `Inspect the live ${slice ? slice.title : providerName} state before retrying; do not automatically retry to avoid duplicate mutations.`,
-        ...(baseDashboardUrl ? [`Check current state in ${baseDashboardUrl}.`] : []),
-      ],
     });
   }
 
