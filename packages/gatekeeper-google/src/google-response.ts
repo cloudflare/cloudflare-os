@@ -19,6 +19,8 @@ export type GoogleProviderDiagnostics = {
    * reasons missing from it are reasons Google didn't give, not ones that were never read.
    */
   providerErrorRead?: true;
+  /** Set only when Google's error body was not all sent in the time it is given. */
+  providerErrorCutOff?: true;
 };
 
 type GoogleJsonResponseOptions = {
@@ -116,12 +118,13 @@ async function readProviderDiagnostics(
     });
     let text = await readBoundedText(
       new Response(body, { headers: response.headers }), MAX_PROVIDER_ERROR_BYTES, provider);
-    return cutOff ? {} : parseProviderDiagnostics(text);
+    if (!cutOff) return parseProviderDiagnostics(text);
   } catch {
-    return {};
+    // A body that cannot be read gives no codes.
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+  return cutOff ? {providerErrorCutOff: true} : {};
 }
 
 /**

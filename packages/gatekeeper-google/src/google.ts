@@ -1511,8 +1511,9 @@ function isDefiniteTasksAccessDenial(error: TasksApiError): boolean {
  * asked of Cloud Identity with that account's own token, about the address Google's userinfo
  * verified for the same token: false when it isn't one (404) or the group doesn't let it see its
  * members (403), which is all a group that shows its members only to them tells anyone else, and a
- * throw for any other failure. Two 403s say nothing about membership, and throw: the account never
- * let this app see its groups, or the deployment's project lacks the API.
+ * throw for any other failure. Three 403s say nothing about membership, and throw: the account never
+ * let this app see its groups, the deployment's project lacks the API, or the error body stopped
+ * before its end, where it may have said either.
  */
 async function hasGoogleGroupMembership(getToken: AccessTokenProvider, groupName: string): Promise<boolean> {
   // The address and the membership are asked with one token, so both are one account's: a
@@ -1540,7 +1541,7 @@ async function hasGoogleGroupMembership(getToken: AccessTokenProvider, groupName
       throw new Error("A collaborator's Google account hasn't let this app see its groups. They " +
           "need to grant it access to Google Groups.", {cause: error});
     }
-    if (error.reason === "SERVICE_DISABLED") throw error;
+    if (error.reason === "SERVICE_DISABLED" || error.cutOff) throw error;
     return false;
   }
 }

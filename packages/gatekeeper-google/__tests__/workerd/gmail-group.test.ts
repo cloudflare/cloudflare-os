@@ -92,6 +92,8 @@ type Backend = {
   threads: Map<string, Message[]>;
   /** Status Cloud Identity's membership lookups answer with, when not 200. */
   membershipFailure?: number;
+  /** The body of the 403 Cloud Identity's membership lookups answer with, when they do. */
+  membershipRefusal?: () => BodyInit | null;
   /** Which tokens lack the scope Cloud Identity needs. */
   scopeInsufficient?: "owner" | "observer";
   /** Whether Google has verified the observer's address. */
@@ -101,6 +103,11 @@ type Backend = {
   /** How many times an attachment's bytes were fetched. */
   attachmentReads: number;
 };
+
+/** Google's body for a 403 with these reasons in `details`, and `errors` with those. */
+const refusedFor = (details: string[], errors: string[] = []) => JSON.stringify({error: {
+  code: 403, errors: errors.map(reason => ({reason})), details: details.map(reason => ({reason})),
+}});
 
 function harness(binding: Pick<GmailGatekeeperImplProps, "groupOutsideSenders"> = {}) {
   const backend: Backend = {
@@ -157,6 +164,7 @@ function harness(binding: Pick<GmailGatekeeperImplProps, "groupOutsideSenders"> 
         });
       }
       if (backend.membershipFailure) return json({error: {code: backend.membershipFailure}}, backend.membershipFailure);
+      if (backend.membershipRefusal) return new Response(backend.membershipRefusal(), {status: 403});
       if (path === `${GROUP_NAME}/memberships:lookup`) {
         // A member's own account asks after itself.
         if (who !== "observer") throw new Error("A membership was looked up with the owner's token.");
@@ -547,6 +555,37 @@ describe("Gmail group members", () => {
     gmail.backend.members.add(MEMBER);
     gmail.backend.membershipFailure = 403;
     expect(await gmail.admits()).toBe(false);
+  });
+
+  it.each([
+    ["is empty", () => null],
+    ["is not JSON", () => "<html>Forbidden</html>"],
+    ["breaks off", () => new ReadableStream({pull: controller => controller.error(new Error("connection reset"))})],
+    ["gives another reason", () => refusedFor(["IAM_PERMISSION_DENIED"])],
+  ])("takes a 403 whose body %s as the group hiding its members", async (_what, body) => {
+    const gmail = harness();
+    gmail.backend.members.add(MEMBER);
+    gmail.backend.membershipRefusal = body;
+    expect(await gmail.admits()).toBe(false);
+  });
+
+  it.each([
+    ["the API is off", () => refusedFor(["SERVICE_DISABLED"]), /needs the Cloud Identity API/],
+    ["the API is off, after another reason", () => refusedFor(["SERVICE_DISABLED"], ["FORBIDDEN"]), /needs the Cloud Identity API/],
+    ["the account hasn't allowed group access, after another reason",
+      () => refusedFor(["ACCESS_TOKEN_SCOPE_INSUFFICIENT"], ["FORBIDDEN"]), /hasn't let this app see its groups/],
+    // The reason may be in the part that never came.
+    ["nothing in time", () => new ReadableStream({
+      start: controller => controller.enqueue(new TextEncoder().encode('{"error": {"code": 403')),
+    }), /memberships.lookup failed \[http=403\]/],
+  ])("fails the check on a 403 that says %s, and asks again next time", async (_what, body, message) => {
+    const gmail = harness();
+    gmail.backend.members.add(MEMBER);
+    gmail.backend.membershipRefusal = body;
+    await expect(gmail.admits()).rejects.toThrow(message);
+
+    gmail.backend.membershipRefusal = undefined;
+    expect(await gmail.admits()).toBe(true);
   });
 
   it("checks nothing but its own group: not the owner's mailbox, nor another product's resource", async () => {

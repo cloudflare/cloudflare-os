@@ -35,7 +35,11 @@ export type CloudIdentityGroupSummary = Omit<CloudIdentityGroup, "aliases" | "cr
 
 /** Cloud Identity refused, or the deployment has not enabled the API. Safe to show. */
 export class CloudIdentityApiError extends Error {
-  constructor(readonly status: number, operation: string, readonly reason?: string) {
+  constructor(
+    readonly status: number, operation: string, readonly reason?: string,
+    /** Whether Google's error body stopped before its end, so that it may have held a reason. */
+    readonly cutOff = false,
+  ) {
     super(reason === "SERVICE_DISABLED"
       ? "Sharing mail with a Google Group needs the Cloud Identity API. Ask whoever set up this " +
         "deployment to turn it on in its Google Cloud project."
@@ -164,10 +168,12 @@ export class CloudIdentityApi {
     const response = await fetchWithAuthRetry(url.toString(), {}, this.getAccessToken);
     if (!response.ok) {
       // A 404 is an answer: the account is not a member.
-      const {providerReasons} = await reportGoogleRequestFailure(
+      const {providerReasons, providerErrorCutOff} = await reportGoogleRequestFailure(
         response, "Cloud Identity", operation, response.status === 404 ? "info" : "warn");
-      throw new CloudIdentityApiError(
-        response.status, operation, providerReasons?.find(reason => /^[A-Z_]+$/.test(reason)));
+      // The two reasons that say what to fix are not passed over for one Google lists before them.
+      const reason = providerReasons?.find(code => code === "SERVICE_DISABLED" || code === "ACCESS_TOKEN_SCOPE_INSUFFICIENT") ??
+        providerReasons?.find(code => /^[A-Z_]+$/.test(code));
+      throw new CloudIdentityApiError(response.status, operation, reason, providerErrorCutOff);
     }
     return await response.json();
   }
