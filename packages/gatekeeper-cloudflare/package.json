@@ -8,7 +8,8 @@
     "deploy": "vp run --no-cache build:configurator && wrangler deploy",
     "test:run": "vp run -F @gadgets/cloudflare-gatekeeper build:configurator && vitest run && vitest run -c vitest.worker.config.ts",
     "clean": "rm -rf dist src/generated",
-    "generate:routes": "node scripts/generate-routes.ts"
+    "generate:routes": "node scripts/generate-routes.ts",
+    "conformance": "node scripts/conformance/run.ts"
   },
   "dependencies": {
     "@gadgets/configurator-ui": "workspace:*",

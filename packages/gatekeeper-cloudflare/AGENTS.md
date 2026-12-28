@@ -89,7 +89,20 @@ sets the read boundary (a whole account or one Worker).
 
 ## Updating `cf`
 
-Run `pnpm generate:routes`, which compiles `src/workers/policy.ts` against the OpenAPI schema
+First run `pnpm generate:routes`, which compiles `src/workers/policy.ts` against the OpenAPI schema
 that this `cf` was built from (a test fails until you do, and so does the compiler if a route is gone
 or shows a new field that looks like a credential). Read the diff of `src/workers/routes/routes.json`
 before committing: check every new route, `query` and `body`.
+
+Then run the conformance check.
+`pnpm conformance` runs `cf`'s own command tests (`packages/wrangler-tests` in `cloudflare/cf`, from
+the tag of the version in `package.json`) twice, with the published `cf` and with our shell and
+gate, and compares every command's output, exit code and requests. It uses fake APIs only.
+
+- It is not part of `pnpm test` or CI, because it downloads those tests and their packages. **Run
+  it whenever you change the `cf` version, the shell, the gate or the policy.**
+- `scripts/conformance/expected.ts` lists the differences we intend. An unlisted difference fails,
+  and so does a row no command needs any more. Do not add a row to hide a bug: mark it `gap`.
+- `scripts/conformance/cases.test.ts` holds commands no upstream test covers.
+- To cover another product, add its test files to `SUITES`. The runner has no product code.
+- `.conformance/last-run/*.jsonl` has every command each side ran, with its output and requests.

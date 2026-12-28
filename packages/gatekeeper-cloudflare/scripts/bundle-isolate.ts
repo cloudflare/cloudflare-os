@@ -99,7 +99,11 @@ const droppedGroup = (group: string, kept: Set<string>) => {
 export default { builder: fail, handler: fail };`;
 };
 
-/** Bundles the shell and `cf` into the modules each script's isolate loads. */
+/**
+ * Bundles the shell and `cf` into the modules each script's isolate loads.
+ * After changing the `cf` version, run `pnpm conformance`: this package's tests
+ * do not notice when a command behaves differently.
+ */
 export async function bundleIsolate(): Promise<Record<string, string>> {
   const { kept, refusedDeletes, groups, files } = await readMeta(new URL(".", import.meta.resolve("cf")).href);
   const seen = new Set<string>();
