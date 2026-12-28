@@ -14,10 +14,11 @@ name: Bonk
 #   `persist-credentials: false`).
 # - External fork PRs — and any same-repo PR authored by a bot (such as Dependabot) or a former
 #   maintainer without current write access — run in `bonk-fork` (checks out ONLY the trusted
-#   workflow revision, exports the PR's verified base tree via `git archive`, never runs
-#   `vp install` or `playwright`, drops `id-token: write` and `contents: write`, fetches the PR
-#   diff via REST API as untrusted text, feeds it over stdin to a tool-locked read-only
-#   `opencode run` without `GITHUB_TOKEN`, and posts the review in a separate deterministic step).
+#   workflow revision to run the review script, never checks out PR code, never runs `vp install`
+#   or `playwright`, drops `id-token: write` and `contents: write`, fetches the SHA-pinned
+#   `/compare/{base}...{head}` diff via REST API as untrusted text, feeds it over stdin to a
+#   tool-free `opencode run` without `GITHUB_TOKEN`, and posts the review in a separate
+#   deterministic step).
 
 on:
   issue_comment:

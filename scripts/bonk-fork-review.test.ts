@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -11,7 +11,6 @@ import {
   buildOpencodeChildEnv,
   containsMention,
   escapeUntrustedText,
-  removeWorkspaceSymlinks,
   extractMaintainerRequest,
   formatForkReviewComment,
   githubRequest,
@@ -158,7 +157,7 @@ describe("extractMaintainerRequest", () => {
 });
 
 describe("buildForkReviewConfig", () => {
-  it("locks OpenCode to read-only inspection on both global and agent permissions", () => {
+  it("denies all tools on both global and agent permissions for tool-free diff review", () => {
     const raw = buildForkReviewConfig({
       model: "openai/gpt-6.2-sol",
     });
@@ -190,14 +189,19 @@ describe("buildForkReviewConfig", () => {
     assert.equal(agent.mode, "primary");
     assert.deepEqual(agent.permission, config.permission);
 
-    // `*` must come first so last-match-wins denies every unlisted/future tool.
+    // `*` must come first and every entry must be `"deny"`.
     const keys = Object.keys(config.permission);
     assert.equal(keys[0], "*");
-    assert.equal(config.permission["*"], "deny");
-
+    for (const [key, value] of Object.entries(config.permission)) {
+      assert.equal(value, "deny", `expected ${key} to be denied`);
+    }
     for (const denied of [
       "bash",
       "edit",
+      "read",
+      "glob",
+      "grep",
+      "list",
       "task",
       "webfetch",
       "websearch",
@@ -206,20 +210,10 @@ describe("buildForkReviewConfig", () => {
       "lsp",
       "doom_loop",
       "skill",
+      "external_directory",
     ]) {
       assert.equal(config.permission[denied], "deny", `expected ${denied} to be denied`);
     }
-
-    assert.equal(config.permission.glob, "allow");
-    assert.equal(config.permission.grep, "allow");
-    assert.equal(config.permission.list, "allow");
-    assert.deepEqual(config.permission.read, {
-      "*": "allow",
-      "*.env": "deny",
-      "*.env.*": "deny",
-      "*.env.example": "allow",
-    });
-    assert.equal(config.permission.external_directory, "deny");
   });
 });
 
@@ -529,37 +523,6 @@ describe("formatForkReviewComment", () => {
         assert.ok(next >= 0xdc00 && next <= 0xdfff, `dangling high surrogate at index ${i}`);
         i += 1;
       }
-    }
-  });
-});
-
-describe("removeWorkspaceSymlinks", () => {
-  it("removes all symlinks (in-tree, out-of-tree, and broken) while preserving regular files", () => {
-    const outer = mkdtempSync(join(tmpdir(), "bonk-symlink-test-"));
-    try {
-      const outsideSecret = join(outer, "outside.txt");
-      writeFileSync(outsideSecret, "secret", "utf8");
-
-      const workspace = join(outer, "base");
-      mkdirSync(join(workspace, "sub"), { recursive: true });
-      const regularFile = join(workspace, "sub", "ok.txt");
-      writeFileSync(regularFile, "ok", "utf8");
-
-      const insideLink = join(workspace, "inside-link");
-      const escapeLink = join(workspace, "sub", "escape-link");
-      const brokenLink = join(workspace, "broken-link");
-      symlinkSync("sub/ok.txt", insideLink);
-      symlinkSync("../../outside.txt", escapeLink);
-      symlinkSync("does-not-exist", brokenLink);
-
-      const removed = removeWorkspaceSymlinks(workspace);
-      assert.equal(removed, 3);
-      assert.equal(existsSync(regularFile), true);
-      assert.equal(existsSync(insideLink), false);
-      assert.equal(existsSync(escapeLink), false);
-      assert.equal(existsSync(brokenLink), false);
-    } finally {
-      rmSync(outer, { recursive: true, force: true });
     }
   });
 });
