@@ -228,12 +228,20 @@ export function buildForkReviewConfig(options: {
     list: "allow",
   };
 
+  const modelConfig: Record<string, unknown> = {
+    reasoning: true,
+    release_date: "2026-09-29",
+  };
+  if (options.proxyBaseUrl && !options.model.startsWith("openai/") && !options.model.startsWith("anthropic/")) {
+    // Setting `baseURL` bypasses OpenCode 1.19.6's custom `cloudflare-ai-gateway` loader, leaving
+    // catalog/Workers AI models on `ai-gateway-provider` (which lacks `.languageModel()`). Pin
+    // `@ai-sdk/openai-compatible` explicitly so those models initialize against the loopback proxy.
+    modelConfig.provider = { npm: "@ai-sdk/openai-compatible" };
+  }
+
   const providerConfig: Record<string, unknown> = {
     models: {
-      [options.model]: {
-        reasoning: true,
-        release_date: "2026-09-29",
-      },
+      [options.model]: modelConfig,
     },
   };
   if (options.proxyBaseUrl) {
@@ -558,8 +566,14 @@ export async function startGatewayAuthProxy(options: {
     }
 
     const chunks: Buffer[] = [];
-    for await (const chunk of req) {
-      chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
+    try {
+      for await (const chunk of req) {
+        chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
+      }
+    } catch {
+      // Client disconnected mid-upload; tear down cleanly without throwing an unhandled rejection.
+      if (!res.destroyed) res.destroy();
+      return;
     }
     let bodyBuf: Buffer = Buffer.concat(chunks);
 
@@ -597,6 +611,7 @@ export async function startGatewayAuthProxy(options: {
         method: "POST",
         headers,
         body: new Uint8Array(bodyBuf),
+        redirect: "error",
         signal: abortController.signal,
       });
 
@@ -632,7 +647,13 @@ export async function startGatewayAuthProxy(options: {
   };
 
   const server = createServer((req, res) => {
-    void handleRequest(req, res);
+    void handleRequest(req, res).catch(() => {
+      if (!res.headersSent && !res.destroyed) {
+        res.writeHead(500).end();
+      } else if (!res.destroyed) {
+        res.destroy();
+      }
+    });
   });
 
   await new Promise<void>((resolveListen, rejectListen) => {
@@ -682,6 +703,7 @@ export function buildForkReviewPrompt(options: {
   const fileSections: string[] = [];
   let truncatedPatchCount = 0;
   let missingPatchCount = 0;
+  let budgetOmittedFileCount = 0;
 
   for (const file of options.files) {
     const rename = file.previous_filename
@@ -691,23 +713,45 @@ export function buildForkReviewPrompt(options: {
 
     if (!file.patch) {
       missingPatchCount += 1;
-      fileSections.push(`${header}\n(no textual patch returned by GitHub — binary or oversized file)`);
+      const section = `${header}\n(no textual patch returned by GitHub — binary or oversized file)`;
+      const sectionBytes = Buffer.byteLength(section, "utf8");
+      if (sectionBytes <= remainingDiffBytes) {
+        remainingDiffBytes -= sectionBytes;
+        fileSections.push(section);
+      } else {
+        budgetOmittedFileCount += 1;
+      }
       continue;
     }
 
-    if (remainingDiffBytes <= 0) {
+    const truncatedSuffix = "\n... (patch truncated due to size limit)";
+    const wrapperBytes = Buffer.byteLength(`${header}\n\`\`\`diff\n${truncatedSuffix}\n\`\`\``, "utf8");
+    const availableForPatch = Math.min(MAX_FILE_PATCH_BYTES, remainingDiffBytes - wrapperBytes);
+
+    if (availableForPatch <= 0) {
       truncatedPatchCount += 1;
-      fileSections.push(`${header}\n(patch omitted: diff budget exceeded)`);
+      const omittedSection = `${header}\n(patch omitted: diff budget exceeded)`;
+      const omittedBytes = Buffer.byteLength(omittedSection, "utf8");
+      if (omittedBytes <= remainingDiffBytes) {
+        remainingDiffBytes -= omittedBytes;
+        fileSections.push(omittedSection);
+      } else {
+        budgetOmittedFileCount += 1;
+      }
       continue;
     }
 
-    const perFileLimit = Math.min(MAX_FILE_PATCH_BYTES, remainingDiffBytes);
-    const patchTrunc = truncateEscapedUtf8(file.patch, perFileLimit);
-    remainingDiffBytes -= Buffer.byteLength(patchTrunc.text, "utf8");
+    const patchTrunc = truncateEscapedUtf8(file.patch, availableForPatch);
     if (patchTrunc.truncated) truncatedPatchCount += 1;
 
-    const note = patchTrunc.truncated ? "\n... (patch truncated due to size limit)" : "";
-    fileSections.push(`${header}\n\`\`\`diff\n${patchTrunc.text}${note}\n\`\`\``);
+    const note = patchTrunc.truncated ? truncatedSuffix : "";
+    const section = `${header}\n\`\`\`diff\n${patchTrunc.text}${note}\n\`\`\``;
+    remainingDiffBytes = Math.max(0, remainingDiffBytes - Buffer.byteLength(section, "utf8"));
+    fileSections.push(section);
+  }
+
+  if (budgetOmittedFileCount > 0) {
+    fileSections.push(`... (${budgetOmittedFileCount} additional file(s) omitted: diff budget exceeded)`);
   }
 
   const safeBaseRef = escapeUntrustedText(options.pr.base.ref);

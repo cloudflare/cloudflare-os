@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -232,6 +233,32 @@ describe("buildForkReviewConfig", () => {
       "*.env.example": "allow",
     });
   });
+
+  it("pins @ai-sdk/openai-compatible for proxied catalog and Workers AI models", () => {
+    const gemini = JSON.parse(
+      buildForkReviewConfig({ model: "google/gemini-3-flash", proxyBaseUrl: "http://127.0.0.1:9999" }),
+    );
+    assert.deepEqual(gemini.provider["cloudflare-ai-gateway"].models["google/gemini-3-flash"].provider, {
+      npm: "@ai-sdk/openai-compatible",
+    });
+
+    const workersAi = JSON.parse(
+      buildForkReviewConfig({
+        model: "workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        proxyBaseUrl: "http://127.0.0.1:9999",
+      }),
+    );
+    assert.deepEqual(
+      workersAi.provider["cloudflare-ai-gateway"].models["workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast"]
+        .provider,
+      { npm: "@ai-sdk/openai-compatible" },
+    );
+
+    const openai = JSON.parse(
+      buildForkReviewConfig({ model: "openai/gpt-6.2-sol", proxyBaseUrl: "http://127.0.0.1:9999" }),
+    );
+    assert.equal(openai.provider["cloudflare-ai-gateway"].models["openai/gpt-6.2-sol"].provider, undefined);
+  });
 });
 
 describe("buildBwrapArgs and OS sandbox", () => {
@@ -414,6 +441,7 @@ describe("startGatewayAuthProxy", () => {
       xApiKey: string | null;
       aigAuth: string | null;
       collectPayload: string | null;
+      redirect: string | undefined;
       body: string;
     }> = [];
     const proxy = await startGatewayAuthProxy({
@@ -430,6 +458,7 @@ describe("startGatewayAuthProxy", () => {
           xApiKey: headers.get("x-api-key"),
           aigAuth: headers.get("cf-aig-authorization"),
           collectPayload: headers.get("cf-aig-collect-log-payload"),
+          redirect: init?.redirect,
           body: new TextDecoder().decode(init?.body as Uint8Array),
         });
         return new Response("data: ok\n\n", {
@@ -468,8 +497,54 @@ describe("startGatewayAuthProxy", () => {
       assert.equal(seen[0].xApiKey, null);
       assert.equal(seen[0].aigAuth, "Bearer real-cf-secret-token");
       assert.equal(seen[0].collectPayload, "false");
+      assert.equal(seen[0].redirect, "error");
       assert.equal(JSON.parse(seen[0].body).model, "gpt-6.2-sol");
     } finally {
+      await proxy.close();
+    }
+  });
+
+  it("handles client disconnect mid-upload without unhandled rejection or crashing the proxy", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+
+    const proxy = await startGatewayAuthProxy({
+      accountId: "acct-1",
+      gatewayId: "gw-1",
+      apiToken: "real-cf-secret-token",
+      model: "openai/gpt-6.2-sol",
+      gatewayOrigin: "https://gateway.example.test",
+      fetchImpl: async () => new Response("data: alive\n\n", { status: 200 }),
+    });
+
+    try {
+      const port = Number(new URL(proxy.baseUrl).port);
+      await new Promise<void>((resolveConn, rejectConn) => {
+        const socket = createConnection({ host: "127.0.0.1", port }, () => {
+          socket.write(
+            `POST /responses HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${proxy.proxyApiKey}\r\nContent-Type: application/json\r\nContent-Length: 10000\r\n\r\n{"partial":`,
+            () => {
+              socket.destroy();
+            },
+          );
+        });
+        socket.on("close", () => resolveConn());
+        socket.on("error", rejectConn);
+      });
+
+      const ok = await fetch(`${proxy.baseUrl}/responses`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ model: "openai/gpt-6.2-sol", input: "still alive" }),
+      });
+      assert.equal(ok.status, 200);
+      assert.equal(await ok.text(), "data: alive\n\n");
+      assert.deepEqual(unhandled, []);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
       await proxy.close();
     }
   });
@@ -699,6 +774,31 @@ describe("buildForkReviewPrompt", () => {
     assert.equal(truncatedPatchCount, 6);
     assert.ok(Buffer.byteLength(prompt, "utf8") < 210_000, "escaped patches must not blow past 180 KiB cap");
     assert.doesNotMatch(prompt, /&(?:a|am|amp|l|lt|g|gt)(?=\n\.\.\. \(patch truncated)/);
+  });
+
+  it("budgets rendered file headers (including long renames) inside the 180 KiB diff cap", () => {
+    const longPath = `${"dir/".repeat(400)}file.ts`;
+    const files: ForkPullRequestFile[] = Array.from({ length: 300 }, (_, i) => ({
+      filename: `${longPath}-${i}`,
+      previous_filename: `old/${longPath}-${i}`,
+      status: "renamed",
+      additions: 1,
+      deletions: 1,
+      patch: "@@ -1 +1 @@\n-a\n+b",
+    }));
+    const pr = makePr({ changed_files: 300 });
+    const { prompt, truncatedPatchCount } = buildForkReviewPrompt({
+      pr,
+      mergeBaseSha: pr.base.sha,
+      files,
+      reviewGuidelines: "Rules",
+      maintainerRequest: "/bonk",
+      commenter: "maintainer",
+    });
+
+    assert.ok(truncatedPatchCount > 0, "omitted rename entries must be reported as truncated");
+    assert.ok(Buffer.byteLength(prompt, "utf8") < 210_000, "300 long rename headers must stay within diff budget");
+    assert.match(prompt, /additional file\(s\) omitted: diff budget exceeded/);
   });
 
   it("flags compareHitFileCap whenever compare returns 300 files regardless of pr.changed_files", () => {
