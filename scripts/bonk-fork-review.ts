@@ -548,8 +548,8 @@ export async function startGatewayAuthProxy(options: {
     headers.set("cf-aig-authorization", `Bearer ${options.apiToken}`);
 
     const abortController = new AbortController();
-    req.on("close", () => {
-      if (!res.writableEnded) abortController.abort();
+    res.on("close", () => {
+      if (!res.writableFinished) abortController.abort();
     });
 
     try {

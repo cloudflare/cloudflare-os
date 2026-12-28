@@ -440,6 +440,44 @@ describe("startGatewayAuthProxy", () => {
       await proxy.close();
     }
   });
+
+  it("aborts the upstream fetch when the client disconnects after sending the POST body", async () => {
+    const upstreamStarted = Promise.withResolvers<void>();
+    const upstreamAborted = Promise.withResolvers<void>();
+    const proxy = await startGatewayAuthProxy({
+      accountId: "acct-1",
+      gatewayId: "gw-1",
+      apiToken: "real-cf-secret-token",
+      model: "openai/gpt-6.2-sol",
+      gatewayOrigin: "https://gateway.example.test",
+      fetchImpl: (_input, init) => {
+        upstreamStarted.resolve();
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            upstreamAborted.resolve();
+            reject(new Error("aborted"));
+          });
+        });
+      },
+    });
+
+    try {
+      const clientAbort = new AbortController();
+      const reqPromise = fetch(`${proxy.baseUrl}/responses`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ model: "openai/gpt-6.2-sol", input: "hi" }),
+        signal: clientAbort.signal,
+      }).catch(() => {});
+
+      await upstreamStarted.promise;
+      clientAbort.abort();
+      await upstreamAborted.promise;
+      await reqPromise;
+    } finally {
+      await proxy.close();
+    }
+  });
 });
 
 describe("buildForkReviewPrompt", () => {
