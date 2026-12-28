@@ -10,8 +10,17 @@
 
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const GITHUB_API_BASE = "https://api.github.com";
@@ -88,7 +97,9 @@ export interface ForkReviewMeta {
   baseRef: string;
   commenter: string;
   runUrl: string;
-  omittedFileCount: number;
+  compareFileCount: number;
+  prChangedFiles: number;
+  compareHitFileCap: boolean;
   truncatedPatchCount: number;
   missingPatchCount: number;
 }
@@ -279,9 +290,13 @@ export function buildForkReviewPrompt(options: {
   reviewGuidelines: string;
   maintainerRequest: string;
   commenter: string;
-  omittedFileCount: number;
   boundaryToken?: string;
-}): { prompt: string; truncatedPatchCount: number; missingPatchCount: number } {
+}): {
+  prompt: string;
+  compareHitFileCap: boolean;
+  truncatedPatchCount: number;
+  missingPatchCount: number;
+} {
   const token = options.boundaryToken ?? randomBytes(8).toString("hex");
   const openTag = `<untrusted_pr_data_${token}>`;
   const closeTag = `</untrusted_pr_data_${token}>`;
@@ -362,10 +377,16 @@ export function buildForkReviewPrompt(options: {
     ...fileSections,
   ];
 
-  if (options.omittedFileCount > 0) {
+  const compareHitFileCap = options.files.length >= MAX_COMPARE_FILES;
+  if (compareHitFileCap) {
     lines.push(
       "",
-      `Note: ${options.omittedFileCount} additional changed file(s) were omitted due to the ${MAX_COMPARE_FILES}-file compare cap.`,
+      `Note: GitHub's compare endpoint returned ${options.files.length} files (the ${MAX_COMPARE_FILES}-file limit); additional changed files may be omitted from this comparison.`,
+    );
+  } else if (options.files.length !== options.pr.changed_files) {
+    lines.push(
+      "",
+      `Note: GitHub's compare endpoint returned ${options.files.length} file(s) for ${options.pr.base.sha.slice(0, 12)}...${options.pr.head.sha.slice(0, 12)}, whereas the PR Files-changed tab reports ${options.pr.changed_files} (their merge bases may differ).`,
     );
   }
   if (truncatedPatchCount > 0) {
@@ -384,6 +405,7 @@ export function buildForkReviewPrompt(options: {
   lines.push(closeTag);
   return {
     prompt: `${lines.join("\n")}\n`,
+    compareHitFileCap,
     truncatedPatchCount,
     missingPatchCount,
   };
@@ -450,36 +472,18 @@ export function parseOpencodeJsonOutput(jsonl: string): { text: string; errors: 
 }
 
 /**
- * Sanitizes model-generated Markdown before posting under `github-actions[bot]`:
- * - Strips HTML comments so model output cannot emit sticky-comment markers owned by other
- *   workflows (e.g. `contribution-policy.yml`).
- * - Defangs `@mentions` outside inline/fenced code spans so prompt injection cannot ping teams or
- *   users while leaving scoped package names inside code intact.
+ * Sanitizes model-generated Markdown before truncation and posting under `github-actions[bot]`:
+ * - Strips HTML comments once and escapes every remaining `<!--` opener so outgoing text can never
+ *   carry a sticky-comment marker owned by another workflow (e.g. `contribution-policy.yml`).
+ * - Defangs `@` mentions unconditionally (without fragile backtick exemptions) before length
+ *   measurement/truncation so neither GFM edge cases nor truncation can re-activate a mention, and
+ *   comment size stays strictly within GitHub's limit.
  */
 export function sanitizeModelMarkdown(markdown: string): string {
-  // Strip HTML comments everywhere (even inside raw HTML blocks) so no bot marker can appear.
-  const withoutComments = markdown.replace(/<!--[\s\S]*?-->/g, "");
-
-  // Walk segments split by fenced code blocks (``` or ~~~) and inline code spans (`...`).
-  const codePattern = /(^|\n)([ \t]*(?:```|~~~)[^\n]*\n[\s\S]*?\n[ \t]*(?:```|~~~)[ \t]*(?=\n|$))|`[^`\n]+`/g;
-  let result = "";
-  let lastIndex = 0;
-
-  for (const match of withoutComments.matchAll(codePattern)) {
-    const start = match.index ?? 0;
-    const prose = withoutComments.slice(lastIndex, start);
-    result += defangProseMentions(prose);
-    result += match[0];
-    lastIndex = start + match[0].length;
-  }
-  result += defangProseMentions(withoutComments.slice(lastIndex));
-  // Neutralize any remaining comment openers (e.g. from nested `<!<!---->-- ... -->` or unclosed
-  // `<!--`) so outgoing model text can never contain an automation marker.
-  return result.replaceAll("<!--", "&lt;!--");
-}
-
-function defangProseMentions(prose: string): string {
-  return prose.replace(/(^|[^A-Za-z0-9_`-])@([A-Za-z0-9](?:[A-Za-z0-9-]*|\/[A-Za-z0-9._-]+))/g, "$1@\u200b$2");
+  return markdown
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replaceAll("<!--", "&lt;!--")
+    .replace(/(?<![A-Za-z0-9])@(?=[A-Za-z0-9])/g, "@\u200b");
 }
 
 function closeOpenCodeFence(text: string): string {
@@ -509,9 +513,13 @@ export function formatForkReviewComment(options: {
   const safeRunUrl = options.meta.runUrl.replaceAll('"', "%22").replaceAll("<", "%3C").replaceAll(">", "%3E");
 
   const coverageWarnings: string[] = [];
-  if (options.meta.omittedFileCount > 0) {
+  if (options.meta.compareHitFileCap) {
     coverageWarnings.push(
-      `${options.meta.omittedFileCount} changed file(s) omitted (exceeded ${MAX_COMPARE_FILES}-file compare cap)`,
+      `GitHub compare returned ${options.meta.compareFileCount} files (${MAX_COMPARE_FILES}-file limit; additional files may be omitted)`,
+    );
+  } else if (options.meta.compareFileCount !== options.meta.prChangedFiles) {
+    coverageWarnings.push(
+      `GitHub compare returned ${options.meta.compareFileCount} file(s) vs. ${options.meta.prChangedFiles} on the PR Files-changed tab (merge base may differ)`,
     );
   }
   if (options.meta.truncatedPatchCount > 0) {
@@ -530,7 +538,7 @@ export function formatForkReviewComment(options: {
       ? `\`${options.meta.baseSha.slice(0, 12)}\`, merge base \`${options.meta.mergeBaseSha.slice(0, 12)}\``
       : `\`${options.meta.baseSha.slice(0, 12)}\``;
   const headerLines = [
-    `> **Bonk read-only review** of commit \`${options.meta.headSha}\` against \`${safeBaseRef}\` (${baseDetail}) · [workflow run](${safeRunUrl})`,
+    `> **Bonk read-only review** of SHA-pinned comparison \`${safeBaseRef}\` (${baseDetail})…\`${options.meta.headSha}\` · [workflow run](${safeRunUrl})`,
     "> Static diff review only; pull request code was not checked out or executed.",
   ];
   if (coverageWarnings.length > 0) {
@@ -558,8 +566,18 @@ export function formatForkReviewComment(options: {
   return `${header}${body}`;
 }
 
-async function githubRequest<T>(path: string, token: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${GITHUB_API_BASE}${path}`, {
+/**
+ * Calls the GitHub REST API and never surfaces raw response bodies (including JSON decode errors)
+ * in thrown diagnostics.
+ */
+export async function githubRequest<T>(
+  path: string,
+  token: string,
+  init?: RequestInit,
+  fetchImpl: typeof fetch = fetch,
+): Promise<T> {
+  const method = init?.method ?? "GET";
+  const response = await fetchImpl(`${GITHUB_API_BASE}${path}`, {
     ...init,
     headers: {
       Authorization: `Bearer ${token}`,
@@ -570,9 +588,13 @@ async function githubRequest<T>(path: string, token: string, init?: RequestInit)
     },
   });
   if (!response.ok) {
-    throw new Error(`GitHub API ${init?.method ?? "GET"} ${path} failed (HTTP ${response.status}).`);
+    throw new Error(`GitHub API ${method} ${path} failed (HTTP ${response.status}).`);
   }
-  return (await response.json()) as T;
+  try {
+    return (await response.json()) as T;
+  } catch {
+    throw new Error(`GitHub API ${method} ${path} returned invalid JSON (HTTP ${response.status}).`);
+  }
 }
 
 function requireEnv(name: string): string {
@@ -582,8 +604,44 @@ function requireEnv(name: string): string {
 }
 
 /**
+ * Removes any symlink in `rootDir` whose resolved target escapes `rootDir` (or is broken/dangling).
+ * OpenCode 1.19.6 checks `external_directory` lexically before opening files, so validating
+ * resolved symlink targets on the extracted base tree closes symlink-escape reads.
+ */
+export function enforceWorkspaceSymlinkBoundary(rootDir: string): number {
+  const canonicalRoot = realpathSync(rootDir);
+  const rootPrefix = canonicalRoot.endsWith(sep) ? canonicalRoot : `${canonicalRoot}${sep}`;
+  let removed = 0;
+
+  const stack = [canonicalRoot];
+  while (stack.length > 0) {
+    const dir = stack.pop()!;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        let target: string | null = null;
+        try {
+          target = realpathSync(fullPath);
+        } catch {
+          target = null;
+        }
+        if (target === null || (target !== canonicalRoot && !target.startsWith(rootPrefix))) {
+          unlinkSync(fullPath);
+          removed += 1;
+        }
+      } else if (entry.isDirectory()) {
+        stack.push(fullPath);
+      }
+    }
+  }
+
+  return removed;
+}
+
+/**
  * Exports the verified trusted `baseSha` commit into `targetDir` via `git archive` (no `.git`
- * directory inside `targetDir`). Fetches from `origin` only if `baseSha` is not already `HEAD`.
+ * directory inside `targetDir`), then strips any symlink resolving outside `targetDir`. Fetches
+ * from `origin` only if `baseSha` is not already `HEAD`.
  */
 function exportTrustedBaseTree(repoDir: string, baseSha: string, targetDir: string): void {
   const headSha = execFileSync("git", ["rev-parse", "HEAD"], {
@@ -594,7 +652,7 @@ function exportTrustedBaseTree(repoDir: string, baseSha: string, targetDir: stri
   if (headSha !== baseSha) {
     execFileSync("git", ["fetch", "--no-tags", "--depth=1", "origin", baseSha], {
       cwd: repoDir,
-      stdio: "inherit",
+      stdio: "ignore",
     });
   }
 
@@ -604,6 +662,10 @@ function exportTrustedBaseTree(repoDir: string, baseSha: string, targetDir: stri
     maxBuffer: 256 * 1024 * 1024,
   });
   execFileSync("tar", ["-x", "-C", targetDir], { input: archive });
+  const removedLinks = enforceWorkspaceSymlinkBoundary(targetDir);
+  if (removedLinks > 0) {
+    console.log(`Removed ${removedLinks} out-of-tree or broken symlink(s) from exported base workspace.`);
+  }
 }
 
 async function runPrepare(): Promise<void> {
@@ -660,15 +722,13 @@ async function runPrepare(): Promise<void> {
   const reviewGuidelines = existsSync(join(repoDir, "REVIEW.md"))
     ? readFileSync(join(repoDir, "REVIEW.md"), "utf8")
     : "";
-  const omittedFileCount = Math.max(0, pr.changed_files - files.length);
-  const { prompt, truncatedPatchCount, missingPatchCount } = buildForkReviewPrompt({
+  const { prompt, compareHitFileCap, truncatedPatchCount, missingPatchCount } = buildForkReviewPrompt({
     pr,
     mergeBaseSha,
     files,
     reviewGuidelines,
     maintainerRequest: extractMaintainerRequest(commentBody),
     commenter,
-    omittedFileCount,
   });
 
   rmSync(workDir, { recursive: true, force: true });
@@ -684,7 +744,9 @@ async function runPrepare(): Promise<void> {
     baseRef: pr.base.ref,
     commenter,
     runUrl,
-    omittedFileCount,
+    compareFileCount: files.length,
+    prChangedFiles: pr.changed_files,
+    compareHitFileCap,
     truncatedPatchCount,
     missingPatchCount,
   };
