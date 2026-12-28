@@ -31,6 +31,23 @@ const bonkWorkflow = readFileSync(
   "utf8",
 );
 
+function withDeadline<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), ms);
+    timer.unref();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
 function makePr(overrides: Partial<ForkPullRequest> = {}): ForkPullRequest {
   return {
     number: 1549,
@@ -648,27 +665,38 @@ describe("startGatewayAuthProxy", () => {
       },
     });
 
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
-      const res = await fetch(`${proxy.baseUrl}/responses`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
-        body: JSON.stringify({ model: "openai/gpt-6.2-sol", input: "hi" }),
-      });
+      const res = await withDeadline(
+        fetch(`${proxy.baseUrl}/responses`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
+          body: JSON.stringify({ model: "openai/gpt-6.2-sol", input: "hi" }),
+        }),
+        3_000,
+        "SSE response headers",
+      );
       assert.equal(res.status, 200);
       assert.ok(res.body);
-      const reader = res.body.getReader();
-      const first = await reader.read();
+      reader = res.body.getReader();
+      const first = await withDeadline(reader.read(), 3_000, "first SSE chunk");
       assert.equal(first.done, false);
       assert.equal(new TextDecoder().decode(first.value), "data: partial\n\n");
 
       allowUpstreamError.resolve();
-      await assert.rejects(async () => {
-        for (;;) {
-          const next = await reader.read();
-          if (next.done) break;
-        }
-      });
+      await withDeadline(
+        assert.rejects(async () => {
+          for (;;) {
+            const next = await reader!.read();
+            if (next.done) break;
+          }
+        }),
+        3_000,
+        "SSE stream destruction",
+      );
     } finally {
+      allowUpstreamError.resolve();
+      await reader?.cancel().catch(() => {});
       await proxy.close();
     }
   });
@@ -676,6 +704,7 @@ describe("startGatewayAuthProxy", () => {
   it("aborts the upstream fetch when the client disconnects after sending the POST body", async () => {
     const upstreamStarted = Promise.withResolvers<void>();
     const upstreamAborted = Promise.withResolvers<void>();
+    let releaseMockFetch: (() => void) | undefined;
     const proxy = await startGatewayAuthProxy({
       accountId: "acct-1",
       gatewayId: "gw-1",
@@ -685,6 +714,7 @@ describe("startGatewayAuthProxy", () => {
       fetchImpl: (_input, init) => {
         upstreamStarted.resolve();
         return new Promise<Response>((_resolve, reject) => {
+          releaseMockFetch = () => reject(new Error("teardown"));
           init?.signal?.addEventListener("abort", () => {
             upstreamAborted.resolve();
             reject(new Error("aborted"));
@@ -693,20 +723,24 @@ describe("startGatewayAuthProxy", () => {
       },
     });
 
+    const clientAbort = new AbortController();
+    let reqPromise: Promise<unknown> | undefined;
     try {
-      const clientAbort = new AbortController();
-      const reqPromise = fetch(`${proxy.baseUrl}/responses`, {
+      reqPromise = fetch(`${proxy.baseUrl}/responses`, {
         method: "POST",
         headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
         body: JSON.stringify({ model: "openai/gpt-6.2-sol", input: "hi" }),
         signal: clientAbort.signal,
       }).catch(() => {});
 
-      await upstreamStarted.promise;
+      await withDeadline(upstreamStarted.promise, 3_000, "upstream fetch start");
       clientAbort.abort();
-      await upstreamAborted.promise;
-      await reqPromise;
+      await withDeadline(upstreamAborted.promise, 3_000, "upstream fetch abort");
+      await withDeadline(reqPromise, 3_000, "client fetch settlement");
     } finally {
+      clientAbort.abort();
+      releaseMockFetch?.();
+      await reqPromise;
       await proxy.close();
     }
   });
