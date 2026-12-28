@@ -84,7 +84,7 @@ jobs:
           # inline code `` `/bonk` `` must not trigger a checkout or install. Reads `.comment.body`
           # from GITHUB_EVENT_PATH so raw comment text never enters the step's `env:` log block.
           if ! jq -ne --slurpfile ev "$GITHUB_EVENT_PATH" \
-            '($ev[0].comment.body // "") | test("(^|[ \\t\\r\\n\\f\\u000b])(/bonk|@ask-bonk)([.,;:!?)\\]}\"\u0027]*($|[ \\t\\r\\n\\f\\u000b]))"; "i")' \
+            '($ev[0].comment.body // "") | test("(^|[ \\t\\r\\n\\f\u000b])(/bonk|@ask-bonk)([.,;:!?)\\]}\"\u0027]*($|[ \\t\\r\\n\\f\u000b]))"; "i")' \
             >/dev/null; then
             echo "No whole-token Bonk mention found in comment; skipping."
             echo "target=skip" >> "$GITHUB_OUTPUT"

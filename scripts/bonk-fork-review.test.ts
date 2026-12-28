@@ -122,7 +122,10 @@ describe("containsMention", () => {
         ["/bonk", true],
         ["/BONK review this", true],
         ["\t/bonk\nplease check", true],
+        ["\v/bonk\vreview", true],
         ["Hey @ask-bonk, take a look.", true],
+        ["@ask-bonkbot please check", false],
+        ["/bonkbot please check", false],
         ["\u00a0/bonk", false],
         ["/bonk\u00a0please", false],
         ["(@ask-bonk) please check", false],
@@ -366,25 +369,53 @@ describe("buildOpencodeChildEnv", () => {
 });
 
 describe("startGatewayAuthProxy", () => {
-  it("resolves native AI Gateway upstreams and rewrites model IDs cleanly", () => {
+  it("resolves native AI Gateway and catalog REST upstreams and rewrites model IDs cleanly", () => {
     const oa = resolveGatewayUpstream({ accountId: "acct", gatewayId: "gw", model: "openai/gpt-6.2-sol" });
     assert.equal(oa.kind, "openai");
     assert.equal(oa.upstreamBaseUrl, "https://gateway.ai.cloudflare.com/v1/acct/gw/openai");
     assert.equal(oa.rewriteModelId("openai/gpt-6.2-sol"), "gpt-6.2-sol");
+    assert.deepEqual(oa.buildAuthHeaders("tok"), {
+      "cf-aig-authorization": "Bearer tok",
+      "cf-aig-collect-log-payload": "false",
+    });
 
     const ant = resolveGatewayUpstream({ accountId: "acct", gatewayId: "gw", model: "anthropic/claude-opus-4.6" });
     assert.equal(ant.kind, "anthropic");
     assert.equal(ant.upstreamBaseUrl, "https://gateway.ai.cloudflare.com/v1/acct/gw/anthropic/v1");
     assert.equal(ant.rewriteModelId("anthropic/claude-opus-4.6"), "claude-opus-4-6");
 
-    const compat = resolveGatewayUpstream({ accountId: "acct", gatewayId: "gw", model: "google/gemini-3" });
-    assert.equal(compat.kind, "compat");
-    assert.equal(compat.upstreamBaseUrl, "https://gateway.ai.cloudflare.com/v1/acct/gw/compat");
-    assert.equal(compat.rewriteModelId("google/gemini-3"), "google/gemini-3");
+    const wai = resolveGatewayUpstream({
+      accountId: "acct",
+      gatewayId: "gw",
+      model: "workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    });
+    assert.equal(wai.kind, "workers-ai");
+    assert.equal(wai.upstreamBaseUrl, "https://gateway.ai.cloudflare.com/v1/acct/gw/workers-ai/v1");
+    assert.equal(
+      wai.rewriteModelId("workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
+      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    );
+
+    const catalog = resolveGatewayUpstream({ accountId: "acct", gatewayId: "gw", model: "google/gemini-3-flash" });
+    assert.equal(catalog.kind, "catalog");
+    assert.equal(catalog.upstreamBaseUrl, "https://api.cloudflare.com/client/v4/accounts/acct/ai/v1");
+    assert.equal(catalog.rewriteModelId("google/gemini-3-flash"), "google/gemini-3-flash");
+    assert.deepEqual(catalog.buildAuthHeaders("tok"), {
+      authorization: "Bearer tok",
+      "cf-aig-gateway-id": "gw",
+      "cf-aig-collect-log-payload": "false",
+    });
   });
 
-  it("validates proxy auth, restricts paths, strips dummy keys, injects cf-aig-authorization, and streams responses", async () => {
-    const seen: Array<{ url: string; auth: string | null; xApiKey: string | null; aigAuth: string | null; body: string }> = [];
+  it("validates proxy auth, restricts paths, strips dummy keys, disables payload logging, and streams responses", async () => {
+    const seen: Array<{
+      url: string;
+      auth: string | null;
+      xApiKey: string | null;
+      aigAuth: string | null;
+      collectPayload: string | null;
+      body: string;
+    }> = [];
     const proxy = await startGatewayAuthProxy({
       accountId: "acct-1",
       gatewayId: "gw-1",
@@ -398,6 +429,7 @@ describe("startGatewayAuthProxy", () => {
           auth: headers.get("authorization"),
           xApiKey: headers.get("x-api-key"),
           aigAuth: headers.get("cf-aig-authorization"),
+          collectPayload: headers.get("cf-aig-collect-log-payload"),
           body: new TextDecoder().decode(init?.body as Uint8Array),
         });
         return new Response("data: ok\n\n", {
@@ -435,7 +467,111 @@ describe("startGatewayAuthProxy", () => {
       assert.equal(seen[0].auth, null);
       assert.equal(seen[0].xApiKey, null);
       assert.equal(seen[0].aigAuth, "Bearer real-cf-secret-token");
+      assert.equal(seen[0].collectPayload, "false");
       assert.equal(JSON.parse(seen[0].body).model, "gpt-6.2-sol");
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it("routes third-party catalog models (e.g. google/gemini-*) through the account REST API with cf-aig-gateway-id", async () => {
+    const seen: Array<{
+      url: string;
+      auth: string | null;
+      gatewayId: string | null;
+      collectPayload: string | null;
+      body: string;
+    }> = [];
+    const proxy = await startGatewayAuthProxy({
+      accountId: "acct-1",
+      gatewayId: "gw-1",
+      apiToken: "real-cf-secret-token",
+      model: "google/gemini-3-flash",
+      apiOrigin: "https://api.example.test",
+      fetchImpl: async (input, init) => {
+        const headers = new Headers(init?.headers);
+        seen.push({
+          url: String(input),
+          auth: headers.get("authorization"),
+          gatewayId: headers.get("cf-aig-gateway-id"),
+          collectPayload: headers.get("cf-aig-collect-log-payload"),
+          body: new TextDecoder().decode(init?.body as Uint8Array),
+        });
+        return new Response("data: gemini\n\n", {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+    });
+
+    try {
+      const ok = await fetch(`${proxy.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ model: "google/gemini-3-flash", messages: [] }),
+      });
+      assert.equal(ok.status, 200);
+      assert.equal(await ok.text(), "data: gemini\n\n");
+
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0].url, "https://api.example.test/client/v4/accounts/acct-1/ai/v1/chat/completions");
+      assert.equal(seen[0].auth, "Bearer real-cf-secret-token");
+      assert.equal(seen[0].gatewayId, "gw-1");
+      assert.equal(seen[0].collectPayload, "false");
+      assert.equal(JSON.parse(seen[0].body).model, "google/gemini-3-flash");
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it("destroys the downstream response when an upstream SSE stream fails mid-response", async () => {
+    const allowUpstreamError = Promise.withResolvers<void>();
+    let pullCount = 0;
+    const proxy = await startGatewayAuthProxy({
+      accountId: "acct-1",
+      gatewayId: "gw-1",
+      apiToken: "real-cf-secret-token",
+      model: "openai/gpt-6.2-sol",
+      gatewayOrigin: "https://gateway.example.test",
+      fetchImpl: async () => {
+        const stream = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            pullCount += 1;
+            if (pullCount === 1) {
+              controller.enqueue(new TextEncoder().encode("data: partial\n\n"));
+              return;
+            }
+            await allowUpstreamError.promise;
+            controller.error(new Error("upstream reset"));
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+    });
+
+    try {
+      const res = await fetch(`${proxy.baseUrl}/responses`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ model: "openai/gpt-6.2-sol", input: "hi" }),
+      });
+      assert.equal(res.status, 200);
+      assert.ok(res.body);
+      const reader = res.body.getReader();
+      const first = await reader.read();
+      assert.equal(first.done, false);
+      assert.equal(new TextDecoder().decode(first.value), "data: partial\n\n");
+
+      allowUpstreamError.resolve();
+      await assert.rejects(async () => {
+        for (;;) {
+          const next = await reader.read();
+          if (next.done) break;
+        }
+      });
     } finally {
       await proxy.close();
     }

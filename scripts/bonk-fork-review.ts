@@ -413,10 +413,14 @@ export function containsSecretValue(text: string, secrets: readonly (string | un
   return false;
 }
 
-const ALLOWED_PROXY_PATHS: Record<"openai" | "anthropic" | "compat", Record<string, true>> = {
+const ALLOWED_PROXY_PATHS: Record<
+  "openai" | "anthropic" | "workers-ai" | "catalog",
+  Record<string, true>
+> = {
   openai: { "/responses": true, "/chat/completions": true },
   anthropic: { "/messages": true },
-  compat: { "/chat/completions": true, "/responses": true },
+  "workers-ai": { "/chat/completions": true, "/responses": true },
+  catalog: { "/chat/completions": true, "/responses": true },
 };
 
 const FORWARDED_PROXY_REQ_HEADERS = [
@@ -431,42 +435,73 @@ const FORWARDED_PROXY_REQ_HEADERS = [
 const FORWARDED_PROXY_RES_HEADERS = ["content-type", "cache-control"] as const;
 
 /**
- * Resolves the Cloudflare AI Gateway upstream base URL, allowed endpoint paths, and provider
- * model-id transform for a configured `BONK_MODEL` (matching OpenCode 1.19.6 and AI Gateway
- * native endpoints).
+ * Resolves the Cloudflare AI Gateway upstream base URL, auth headers, and provider model-id
+ * transform for a configured `BONK_MODEL`, matching OpenCode 1.19.6's `cloudflare-ai-gateway`
+ * provider routing (native OpenAI/Anthropic/Workers AI routes plus the account-level catalog
+ * REST API for third-party catalog models such as `google/gemini-*`).
  */
 export function resolveGatewayUpstream(options: {
   accountId: string;
   gatewayId: string;
   model: string;
   gatewayOrigin?: string;
+  apiOrigin?: string;
 }): {
-  kind: "openai" | "anthropic" | "compat";
+  kind: "openai" | "anthropic" | "workers-ai" | "catalog";
   upstreamBaseUrl: string;
   rewriteModelId: (modelId: string) => string;
+  buildAuthHeaders: (apiToken: string) => Record<string, string>;
 } {
-  const origin = (options.gatewayOrigin ?? "https://gateway.ai.cloudflare.com").replace(/\/+$/, "");
-  const root = `${origin}/v1/${encodeURIComponent(options.accountId)}/${encodeURIComponent(options.gatewayId)}`;
+  const gatewayOrigin = (options.gatewayOrigin ?? "https://gateway.ai.cloudflare.com").replace(/\/+$/, "");
+  const apiOrigin = (options.apiOrigin ?? "https://api.cloudflare.com").replace(/\/+$/, "");
+  const encodedAccount = encodeURIComponent(options.accountId);
+  const encodedGateway = encodeURIComponent(options.gatewayId);
+  const gatewayRoot = `${gatewayOrigin}/v1/${encodedAccount}/${encodedGateway}`;
 
   if (options.model.startsWith("openai/")) {
     return {
       kind: "openai",
-      upstreamBaseUrl: `${root}/openai`,
+      upstreamBaseUrl: `${gatewayRoot}/openai`,
       rewriteModelId: (id) => (id.startsWith("openai/") ? id.slice("openai/".length) : id),
+      buildAuthHeaders: (apiToken) => ({
+        "cf-aig-authorization": `Bearer ${apiToken}`,
+        "cf-aig-collect-log-payload": "false",
+      }),
     };
   }
   if (options.model.startsWith("anthropic/")) {
     return {
       kind: "anthropic",
-      upstreamBaseUrl: `${root}/anthropic/v1`,
+      upstreamBaseUrl: `${gatewayRoot}/anthropic/v1`,
       rewriteModelId: (id) =>
         id.startsWith("anthropic/") ? id.slice("anthropic/".length).replaceAll(".", "-") : id,
+      buildAuthHeaders: (apiToken) => ({
+        "cf-aig-authorization": `Bearer ${apiToken}`,
+        "cf-aig-collect-log-payload": "false",
+      }),
+    };
+  }
+  if (options.model.startsWith("workers-ai/") || options.model.startsWith("@cf/")) {
+    return {
+      kind: "workers-ai",
+      upstreamBaseUrl: `${gatewayRoot}/workers-ai/v1`,
+      rewriteModelId: (id) => (id.startsWith("workers-ai/") ? id.slice("workers-ai/".length) : id),
+      buildAuthHeaders: (apiToken) => ({
+        authorization: `Bearer ${apiToken}`,
+        "cf-aig-authorization": `Bearer ${apiToken}`,
+        "cf-aig-collect-log-payload": "false",
+      }),
     };
   }
   return {
-    kind: "compat",
-    upstreamBaseUrl: `${root}/compat`,
+    kind: "catalog",
+    upstreamBaseUrl: `${apiOrigin}/client/v4/accounts/${encodedAccount}/ai/v1`,
     rewriteModelId: (id) => id,
+    buildAuthHeaders: (apiToken) => ({
+      authorization: `Bearer ${apiToken}`,
+      "cf-aig-gateway-id": options.gatewayId,
+      "cf-aig-collect-log-payload": "false",
+    }),
   };
 }
 
@@ -489,6 +524,7 @@ export async function startGatewayAuthProxy(options: {
   apiToken: string;
   model: string;
   gatewayOrigin?: string;
+  apiOrigin?: string;
   fetchImpl?: typeof fetch;
 }): Promise<{ baseUrl: string; proxyApiKey: string; close: () => Promise<void> }> {
   const upstream = resolveGatewayUpstream(options);
@@ -545,7 +581,9 @@ export async function startGatewayAuthProxy(options: {
         headers.set(key, value);
       }
     }
-    headers.set("cf-aig-authorization", `Bearer ${options.apiToken}`);
+    for (const [key, value] of Object.entries(upstream.buildAuthHeaders(options.apiToken))) {
+      headers.set(key, value);
+    }
 
     const abortController = new AbortController();
     res.on("close", () => {
@@ -566,6 +604,7 @@ export async function startGatewayAuthProxy(options: {
         if (value) resHeaders[key] = value;
       }
       res.writeHead(upstreamRes.status, resHeaders);
+      res.flushHeaders();
 
       if (upstreamRes.body) {
         const reader = upstreamRes.body.getReader();
@@ -583,8 +622,9 @@ export async function startGatewayAuthProxy(options: {
     } catch {
       if (!res.headersSent) {
         res.writeHead(502).end();
-      } else if (!res.writableEnded) {
-        res.end();
+      } else if (!res.destroyed) {
+        // Destroy the socket so downstream clients observe a transport error rather than a clean HTTP 200 EOF.
+        res.destroy();
       }
     }
   };
