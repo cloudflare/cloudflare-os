@@ -1,20 +1,23 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   ALLOWED_OPENCODE_ENV_KEYS,
+  buildBwrapArgs,
   buildForkReviewConfig,
   buildForkReviewPrompt,
   buildOpencodeChildEnv,
   containsMention,
+  containsSecretValue,
   escapeUntrustedText,
   extractMaintainerRequest,
   formatForkReviewComment,
   githubRequest,
   parseOpencodeJsonOutput,
+  removeWorkspaceSymlinks,
   sanitizeModelMarkdown,
   type ForkPullRequest,
   type ForkPullRequestFile,
@@ -157,7 +160,7 @@ describe("extractMaintainerRequest", () => {
 });
 
 describe("buildForkReviewConfig", () => {
-  it("denies all tools on both global and agent permissions for tool-free diff review", () => {
+  it("locks OpenCode to read-only inspection on both global and agent permissions", () => {
     const raw = buildForkReviewConfig({
       model: "openai/gpt-6.2-sol",
     });
@@ -189,19 +192,14 @@ describe("buildForkReviewConfig", () => {
     assert.equal(agent.mode, "primary");
     assert.deepEqual(agent.permission, config.permission);
 
-    // `*` must come first and every entry must be `"deny"`.
+    // `*` must come first so last-match-wins denies every unlisted/future tool.
     const keys = Object.keys(config.permission);
     assert.equal(keys[0], "*");
-    for (const [key, value] of Object.entries(config.permission)) {
-      assert.equal(value, "deny", `expected ${key} to be denied`);
-    }
+    assert.equal(config.permission["*"], "deny");
+
     for (const denied of [
       "bash",
       "edit",
-      "read",
-      "glob",
-      "grep",
-      "list",
       "task",
       "webfetch",
       "websearch",
@@ -214,6 +212,95 @@ describe("buildForkReviewConfig", () => {
     ]) {
       assert.equal(config.permission[denied], "deny", `expected ${denied} to be denied`);
     }
+
+    assert.equal(config.permission.glob, "allow");
+    assert.equal(config.permission.grep, "allow");
+    assert.equal(config.permission.list, "allow");
+    assert.deepEqual(config.permission.read, {
+      "*": "allow",
+      "*.env": "deny",
+      "*.env.*": "deny",
+      "*.env.example": "allow",
+    });
+  });
+});
+
+describe("buildBwrapArgs and OS sandbox", () => {
+  it("mounts workspace read-only in isolated namespaces without putting secrets in argv", () => {
+    const args = buildBwrapArgs({
+      baseDir: "/tmp/work/base",
+      xdgRoot: "/tmp/work/xdg",
+      opencodeDir: "/tmp/opencode-cli",
+      nodeDir: "/opt/hostedtoolcache/node/24.19.0",
+      command: ["/opt/opencode/node_modules/.bin/opencode", "run"],
+    });
+
+    assert.ok(args.includes("--unshare-user"));
+    assert.ok(args.includes("--unshare-pid"));
+    assert.ok(args.includes("--die-with-parent"));
+    assert.ok(args.includes("--new-session"));
+    assert.equal(args.includes("--setenv"), false);
+    const wsIdx = args.indexOf("/workspace");
+    assert.equal(args[wsIdx - 2], "--ro-bind");
+    assert.equal(args[wsIdx - 1], "/tmp/work/base");
+    assert.equal(args[args.indexOf("--chdir") + 1], "/workspace");
+    assert.equal(args[args.indexOf("/opt/node") - 2], "--ro-bind");
+    assert.equal(args[args.indexOf("/opt/opencode") - 2], "--ro-bind");
+  });
+
+  it("enforces read-only /workspace and hides host files and PIDs when bwrap is available", (t) => {
+    const outer = mkdtempSync(join(tmpdir(), "bonk-bwrap-test-"));
+    try {
+      const hostSecret = join(outer, "host-secret.txt");
+      writeFileSync(hostSecret, "TOP_SECRET_HOST_FILE", "utf8");
+      const baseDir = join(outer, "base");
+      const xdgDir = join(outer, "xdg");
+      const opencodeDir = join(outer, "opencode");
+      mkdirSync(baseDir, { recursive: true });
+      mkdirSync(xdgDir, { recursive: true });
+      mkdirSync(opencodeDir, { recursive: true });
+      writeFileSync(join(baseDir, "hello.txt"), "hello-from-workspace", "utf8");
+
+      const args = buildBwrapArgs({
+        baseDir,
+        xdgRoot: xdgDir,
+        opencodeDir,
+        command: [
+          "/bin/sh",
+          "-c",
+          [
+            "cat /workspace/hello.txt",
+            `test ! -e ${JSON.stringify(hostSecret)}`,
+            `test ! -e ${JSON.stringify(`/lib/..${hostSecret}`)}`,
+            "test ! -e /home",
+            "! touch /workspace/should-fail 2>/dev/null",
+            'test "$(ls /proc | grep -c "^[0-9]\\+$")" -le 5',
+          ].join(" && "),
+        ],
+      });
+
+      try {
+        const out = execFileSync("bwrap", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        assert.equal(out.trim(), "hello-from-workspace");
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "EPERM" || code === "EACCES") {
+          t.skip(`bwrap unavailable (${code})`);
+          return;
+        }
+        throw err;
+      }
+    } finally {
+      rmSync(outer, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("containsSecretValue", () => {
+  it("detects echoed runtime secrets while ignoring empty or short values", () => {
+    assert.equal(containsSecretValue("leaked cf-token-12345678 here", ["cf-token-12345678"]), true);
+    assert.equal(containsSecretValue("clean review text", ["cf-token-12345678"]), false);
+    assert.equal(containsSecretValue("short abc", ["abc", "", undefined]), false);
   });
 });
 
@@ -527,6 +614,37 @@ describe("formatForkReviewComment", () => {
   });
 });
 
+describe("removeWorkspaceSymlinks", () => {
+  it("removes all symlinks (in-tree, out-of-tree, and broken) while preserving regular files", () => {
+    const outer = mkdtempSync(join(tmpdir(), "bonk-symlink-test-"));
+    try {
+      const outsideSecret = join(outer, "outside.txt");
+      writeFileSync(outsideSecret, "secret", "utf8");
+
+      const workspace = join(outer, "base");
+      mkdirSync(join(workspace, "sub"), { recursive: true });
+      const regularFile = join(workspace, "sub", "ok.txt");
+      writeFileSync(regularFile, "ok", "utf8");
+
+      const insideLink = join(workspace, "inside-link");
+      const escapeLink = join(workspace, "sub", "escape-link");
+      const brokenLink = join(workspace, "broken-link");
+      symlinkSync("sub/ok.txt", insideLink);
+      symlinkSync("../../outside.txt", escapeLink);
+      symlinkSync("does-not-exist", brokenLink);
+
+      const removed = removeWorkspaceSymlinks(workspace);
+      assert.equal(removed, 3);
+      assert.equal(existsSync(regularFile), true);
+      assert.equal(existsSync(insideLink), false);
+      assert.equal(existsSync(escapeLink), false);
+      assert.equal(existsSync(brokenLink), false);
+    } finally {
+      rmSync(outer, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("githubRequest", () => {
   it("omits response bodies on HTTP errors and malformed JSON responses", async () => {
     await assert.rejects(
@@ -623,6 +741,8 @@ describe("bonk.yml workflow security invariants", () => {
     assert.doesNotMatch(forkSection, /run-install:\s*true/);
     assert.doesNotMatch(forkSection, /\bnpm\b/);
     assert.doesNotMatch(forkSection, /pnpm\s+install/);
+    assert.match(forkSection, /install -y --no-install-recommends bubblewrap/);
+    assert.match(forkSection, /OPENCODE_DIR: \$\{\{ runner\.temp \}\}\/opencode-cli/);
     assert.match(forkSection, /pnpm --dir "\$OPENCODE_DIR" add/);
     assert.doesNotMatch(forkSection, /playwright/);
     assert.doesNotMatch(forkSection, /ask-bonk/);

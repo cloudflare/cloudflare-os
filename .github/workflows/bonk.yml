@@ -14,11 +14,12 @@ name: Bonk
 #   `persist-credentials: false`).
 # - External fork PRs — and any same-repo PR authored by a bot (such as Dependabot) or a former
 #   maintainer without current write access — run in `bonk-fork` (checks out ONLY the trusted
-#   workflow revision to run the review script, never checks out PR code, never runs `vp install`
-#   or `playwright`, drops `id-token: write` and `contents: write`, fetches the SHA-pinned
-#   `/compare/{base}...{head}` diff via REST API as untrusted text, feeds it over stdin to a
-#   tool-free `opencode run` without `GITHUB_TOKEN`, and posts the review in a separate
-#   deterministic step).
+#   workflow revision, exports the PR's verified base tree via `git archive` with symlinks
+#   removed, never checks out PR code, never runs `vp install` or `playwright`, drops
+#   `id-token: write` and `contents: write`, fetches the SHA-pinned `/compare/{base}...{head}`
+#   diff via REST API as untrusted text, runs a read-only `opencode run` inside a `bubblewrap`
+#   (`bwrap`) mount/PID sandbox with only `/workspace` read-only and no `GITHUB_TOKEN`, and posts
+#   the review in a separate deterministic step).
 
 on:
   issue_comment:
@@ -306,6 +307,30 @@ jobs:
           cache: false
           run-install: false
 
+      - name: Install bubblewrap sandbox
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          bwrap_smoke() {
+            bwrap --unshare-user --unshare-pid --die-with-parent \
+              --ro-bind /usr /usr --ro-bind-try /bin /bin --ro-bind-try /lib /lib \
+              --ro-bind-try /lib64 /lib64 --proc /proc --dev /dev -- /bin/true
+          }
+          if ! bwrap_smoke 2>/dev/null; then
+            # Ubuntu 24.04 restricts unprivileged user namespaces via AppArmor; allow /usr/bin/bwrap specifically.
+            sudo tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+            include if exists <local/bwrap>
+          }
+          PROFILE
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap
+            bwrap_smoke
+          fi
+
       - name: Install OpenCode
         env:
           OPENCODE_VERSION: ${{ env.OPENCODE_VERSION }}
@@ -317,7 +342,6 @@ jobs:
           printf '{"private":true}\n' > "$OPENCODE_DIR/package.json"
           printf 'allowBuilds:\n  opencode-ai: true\n' > "$OPENCODE_DIR/pnpm-workspace.yaml"
           pnpm --dir "$OPENCODE_DIR" add --config.manage-package-manager-versions=false "opencode-ai@${OPENCODE_VERSION}"
-          echo "$OPENCODE_DIR/node_modules/.bin" >> "$GITHUB_PATH"
           "$OPENCODE_DIR/node_modules/.bin/opencode" --version
 
       - name: Prepare fork PR review context
@@ -338,6 +362,7 @@ jobs:
           CLOUDFLARE_GATEWAY_ID: ${{ secrets.CF_AI_GATEWAY_NAME }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CF_AI_GATEWAY_TOKEN }}
           BONK_MODEL: ${{ vars.BONK_MODEL }}
+          OPENCODE_DIR: ${{ runner.temp }}/opencode-cli
           WORK_DIR: ${{ runner.temp }}/bonk-fork
         run: node scripts/bonk-fork-review.ts run
 
