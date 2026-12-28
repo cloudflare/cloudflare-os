@@ -499,7 +499,9 @@ describe("bonk.yml workflow security invariants", () => {
     assert.match(forkSection, /persist-credentials:\s*false/);
     assert.match(forkSection, /run-install:\s*false/);
     assert.doesNotMatch(forkSection, /run-install:\s*true/);
-    assert.doesNotMatch(forkSection, /corepack/);
+    assert.doesNotMatch(forkSection, /\bnpm\b/);
+    assert.doesNotMatch(forkSection, /pnpm\s+install/);
+    assert.match(forkSection, /pnpm --dir "\$OPENCODE_DIR" add/);
     assert.doesNotMatch(forkSection, /playwright/);
     assert.doesNotMatch(forkSection, /ask-bonk/);
 

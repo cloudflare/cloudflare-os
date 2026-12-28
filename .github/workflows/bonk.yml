@@ -257,6 +257,9 @@ jobs:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
 
+      - name: Enable Corepack
+        run: corepack enable
+
       - name: Set up Node.js
         uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
         with:
@@ -267,10 +270,16 @@ jobs:
       - name: Install OpenCode
         env:
           OPENCODE_VERSION: ${{ env.OPENCODE_VERSION }}
+          OPENCODE_DIR: ${{ runner.temp }}/opencode-cli
         run: |
           set -euo pipefail
-          npm install -g "opencode-ai@${OPENCODE_VERSION}"
-          opencode --version
+          rm -rf "$OPENCODE_DIR"
+          mkdir -p "$OPENCODE_DIR"
+          printf '{"private":true}\n' > "$OPENCODE_DIR/package.json"
+          printf 'allowBuilds:\n  opencode-ai: true\n' > "$OPENCODE_DIR/pnpm-workspace.yaml"
+          pnpm --dir "$OPENCODE_DIR" add --config.manage-package-manager-versions=false "opencode-ai@${OPENCODE_VERSION}"
+          echo "$OPENCODE_DIR/node_modules/.bin" >> "$GITHUB_PATH"
+          "$OPENCODE_DIR/node_modules/.bin/opencode" --version
 
       - name: Prepare fork PR review context
         env:
