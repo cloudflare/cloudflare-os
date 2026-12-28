@@ -165,16 +165,13 @@ function truncateUtf8(value: string, maxBytes: number): { text: string; truncate
 }
 
 /**
- * HTML-escapes untrusted text FIRST and then truncates to at most `maxBytes` UTF-8 bytes without
- * splitting a UTF-8 code point or an `&amp;` / `&lt;` / `&gt;` entity. Measuring post-escape
- * bytes guarantees `&`-heavy patches cannot expand past the prompt size budget.
+ * Truncates already-HTML-escaped text to at most `maxBytes` UTF-8 bytes without splitting a UTF-8
+ * code point or an `&amp;` / `&lt;` / `&gt;` entity.
  */
-function truncateEscapedUtf8(raw: string, maxBytes: number): { text: string; truncated: boolean } {
-  const escaped = escapeUntrustedText(raw);
+function truncateEscaped(escaped: string, maxBytes: number): { text: string; truncated: boolean } {
   const trunc = truncateUtf8(escaped, maxBytes);
   if (!trunc.truncated) return trunc;
-  const cleaned = trunc.text.replace(/&[a-z]{0,4}$/, "");
-  return { text: cleaned, truncated: true };
+  return { text: trunc.text.replace(/&[a-z]{0,4}$/, ""), truncated: true };
 }
 
 /**
@@ -408,29 +405,6 @@ export function buildBwrapArgs(options: {
   return args;
 }
 
-/**
- * Returns `true` if `text` contains any non-trivial runtime secret value (defense in depth
- * preventing `CLOUDFLARE_API_TOKEN` from ever being echoed into a public PR comment).
- */
-export function containsSecretValue(text: string, secrets: readonly (string | undefined)[]): boolean {
-  for (const secret of secrets) {
-    if (secret && secret.length >= 8 && text.includes(secret)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-const ALLOWED_PROXY_PATHS: Record<
-  "openai" | "anthropic" | "workers-ai" | "catalog",
-  Record<string, true>
-> = {
-  openai: { "/responses": true, "/chat/completions": true },
-  anthropic: { "/messages": true },
-  "workers-ai": { "/chat/completions": true, "/responses": true },
-  catalog: { "/chat/completions": true, "/responses": true },
-};
-
 const FORWARDED_PROXY_REQ_HEADERS = [
   "content-type",
   "accept",
@@ -443,75 +417,77 @@ const FORWARDED_PROXY_REQ_HEADERS = [
 const FORWARDED_PROXY_RES_HEADERS = ["content-type", "cache-control"] as const;
 
 /**
- * Resolves the Cloudflare AI Gateway upstream base URL, auth headers, and provider model-id
- * transform for a configured `BONK_MODEL`, matching OpenCode 1.19.6's `cloudflare-ai-gateway`
- * provider routing (native OpenAI/Anthropic/Workers AI routes plus the account-level catalog
- * REST API for third-party catalog models such as `google/gemini-*`).
+ * Resolves the Cloudflare AI Gateway upstream base URL, fixed upstream model ID, allowed paths,
+ * and auth headers for a configured `BONK_MODEL`, matching OpenCode 1.19.6's
+ * `cloudflare-ai-gateway` provider routing (native OpenAI/Anthropic, unified `/compat` for
+ * Workers AI, and account-level `/ai/v1` REST API for third-party catalog models such as
+ * `google/gemini-*`).
  */
 export function resolveGatewayUpstream(options: {
   accountId: string;
   gatewayId: string;
+  apiToken: string;
   model: string;
   gatewayOrigin?: string;
   apiOrigin?: string;
 }): {
-  kind: "openai" | "anthropic" | "workers-ai" | "catalog";
   upstreamBaseUrl: string;
-  rewriteModelId: (modelId: string) => string;
-  buildAuthHeaders: (apiToken: string) => Record<string, string>;
+  upstreamModelId: string;
+  allowedPaths: Record<string, true>;
+  authHeaders: Record<string, string>;
 } {
   const gatewayOrigin = (options.gatewayOrigin ?? "https://gateway.ai.cloudflare.com").replace(/\/+$/, "");
   const apiOrigin = (options.apiOrigin ?? "https://api.cloudflare.com").replace(/\/+$/, "");
   const encodedAccount = encodeURIComponent(options.accountId);
   const encodedGateway = encodeURIComponent(options.gatewayId);
   const gatewayRoot = `${gatewayOrigin}/v1/${encodedAccount}/${encodedGateway}`;
+  const chatAndResponsesPaths: Record<string, true> = { "/chat/completions": true, "/responses": true };
 
   if (options.model.startsWith("openai/")) {
     return {
-      kind: "openai",
       upstreamBaseUrl: `${gatewayRoot}/openai`,
-      rewriteModelId: (id) => (id.startsWith("openai/") ? id.slice("openai/".length) : id),
-      buildAuthHeaders: (apiToken) => ({
-        "cf-aig-authorization": `Bearer ${apiToken}`,
+      upstreamModelId: options.model.slice("openai/".length),
+      allowedPaths: chatAndResponsesPaths,
+      authHeaders: {
+        "cf-aig-authorization": `Bearer ${options.apiToken}`,
         "cf-aig-collect-log-payload": "false",
-      }),
+      },
     };
   }
   if (options.model.startsWith("anthropic/")) {
     return {
-      kind: "anthropic",
       upstreamBaseUrl: `${gatewayRoot}/anthropic/v1`,
-      rewriteModelId: (id) =>
-        id.startsWith("anthropic/") ? id.slice("anthropic/".length).replaceAll(".", "-") : id,
-      buildAuthHeaders: (apiToken) => ({
-        "cf-aig-authorization": `Bearer ${apiToken}`,
+      upstreamModelId: options.model.slice("anthropic/".length).replaceAll(".", "-"),
+      allowedPaths: { "/messages": true },
+      authHeaders: {
+        "cf-aig-authorization": `Bearer ${options.apiToken}`,
         "cf-aig-collect-log-payload": "false",
-      }),
+      },
     };
   }
   if (options.model.startsWith("workers-ai/") || options.model.startsWith("@cf/")) {
     // Mirrors OpenCode 1.19.6's `createUnified({ apiKey })(model)` route: unified `/compat`
     // keeping the original model ID intact.
     return {
-      kind: "workers-ai",
       upstreamBaseUrl: `${gatewayRoot}/compat`,
-      rewriteModelId: (id) => id,
-      buildAuthHeaders: (apiToken) => ({
-        authorization: `Bearer ${apiToken}`,
-        "cf-aig-authorization": `Bearer ${apiToken}`,
+      upstreamModelId: options.model,
+      allowedPaths: chatAndResponsesPaths,
+      authHeaders: {
+        authorization: `Bearer ${options.apiToken}`,
+        "cf-aig-authorization": `Bearer ${options.apiToken}`,
         "cf-aig-collect-log-payload": "false",
-      }),
+      },
     };
   }
   return {
-    kind: "catalog",
     upstreamBaseUrl: `${apiOrigin}/client/v4/accounts/${encodedAccount}/ai/v1`,
-    rewriteModelId: (id) => id,
-    buildAuthHeaders: (apiToken) => ({
-      authorization: `Bearer ${apiToken}`,
+    upstreamModelId: options.model,
+    allowedPaths: chatAndResponsesPaths,
+    authHeaders: {
+      authorization: `Bearer ${options.apiToken}`,
       "cf-aig-gateway-id": options.gatewayId,
       "cf-aig-collect-log-payload": "false",
-    }),
+    },
   };
 }
 
@@ -525,8 +501,9 @@ function constantTimeTokenMatch(actual: string, expected: string): boolean {
 /**
  * Starts a loopback-only HTTP proxy in the trusted host process that holds `CLOUDFLARE_API_TOKEN`
  * outside the `bwrap` sandbox. OpenCode talks to `127.0.0.1:<port>` with an ephemeral per-run
- * placeholder token; this proxy validates it, restricts method/path, strips placeholder auth,
- * injects `cf-aig-authorization: Bearer <apiToken>`, and streams responses from Cloudflare AI Gateway.
+ * placeholder token; this proxy validates it, restricts method/path, binds the JSON body's
+ * `model` strictly to the host-configured `BONK_MODEL` before injecting credentials, and streams
+ * responses from Cloudflare AI Gateway.
  */
 export async function startGatewayAuthProxy(options: {
   accountId: string;
@@ -538,7 +515,6 @@ export async function startGatewayAuthProxy(options: {
   fetchImpl?: typeof fetch;
 }): Promise<{ baseUrl: string; proxyApiKey: string; close: () => Promise<void> }> {
   const upstream = resolveGatewayUpstream(options);
-  const allowedPaths = ALLOWED_PROXY_PATHS[upstream.kind];
   const proxyApiKey = `sandbox-proxy-${randomBytes(24).toString("hex")}`;
   const expectedBearer = `Bearer ${proxyApiKey}`;
   const fetchFn = options.fetchImpl ?? fetch;
@@ -560,7 +536,7 @@ export async function startGatewayAuthProxy(options: {
     }
 
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-    if (!Object.hasOwn(allowedPaths, reqUrl.pathname)) {
+    if (!Object.hasOwn(upstream.allowedPaths, reqUrl.pathname)) {
       res.writeHead(404).end();
       return;
     }
@@ -575,20 +551,28 @@ export async function startGatewayAuthProxy(options: {
       if (!res.destroyed) res.destroy();
       return;
     }
-    let bodyBuf: Buffer = Buffer.concat(chunks);
+    const rawBody = Buffer.concat(chunks);
 
-    const contentType = typeof req.headers["content-type"] === "string" ? req.headers["content-type"] : "";
-    if (contentType.includes("application/json") && bodyBuf.length > 0) {
-      try {
-        const parsed = JSON.parse(bodyBuf.toString("utf8")) as Record<string, unknown>;
-        if (typeof parsed.model === "string") {
-          parsed.model = upstream.rewriteModelId(parsed.model);
-          bodyBuf = Buffer.from(JSON.stringify(parsed), "utf8");
-        }
-      } catch {
-        // Forward unparseable body verbatim; upstream will return 400.
+    // Bind every proxied request strictly to the host-configured model BEFORE injecting
+    // credentials so a request cannot steer Unified API (/compat) to another provider.
+    let parsedBody: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(rawBody.toString("utf8"));
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        res.writeHead(400).end();
+        return;
       }
+      parsedBody = parsed as Record<string, unknown>;
+    } catch {
+      res.writeHead(400).end();
+      return;
     }
+    if (parsedBody.model !== options.model) {
+      res.writeHead(400).end();
+      return;
+    }
+    parsedBody.model = upstream.upstreamModelId;
+    const bodyBuf = Buffer.from(JSON.stringify(parsedBody), "utf8");
 
     const headers = new Headers();
     for (const key of FORWARDED_PROXY_REQ_HEADERS) {
@@ -597,7 +581,7 @@ export async function startGatewayAuthProxy(options: {
         headers.set(key, value);
       }
     }
-    for (const [key, value] of Object.entries(upstream.buildAuthHeaders(options.apiToken))) {
+    for (const [key, value] of Object.entries(upstream.authHeaders)) {
       headers.set(key, value);
     }
 
@@ -698,13 +682,23 @@ export function buildForkReviewPrompt(options: {
   const openTag = `<untrusted_pr_data_${token}>`;
   const closeTag = `</untrusted_pr_data_${token}>`;
 
-  const bodyTrunc = truncateEscapedUtf8(options.pr.body ?? "", MAX_PR_BODY_BYTES);
+  const bodyTrunc = truncateEscaped(escapeUntrustedText(options.pr.body ?? ""), MAX_PR_BODY_BYTES);
   let remainingDiffBytes = MAX_DIFF_BYTES;
   const fileSections: string[] = [];
   let truncatedPatchCount = 0;
   let missingPatchCount = 0;
   let budgetOmittedFileCount = 0;
 
+  const tryAppendSection = (section: string): boolean => {
+    const sepBytes = fileSections.length > 0 ? 2 : 0; // "\n\n"
+    const totalBytes = sepBytes + Buffer.byteLength(section, "utf8");
+    if (totalBytes > remainingDiffBytes) return false;
+    remainingDiffBytes -= totalBytes;
+    fileSections.push(section);
+    return true;
+  };
+
+  const truncatedSuffix = "\n... (patch truncated due to size limit)";
   for (const file of options.files) {
     const rename = file.previous_filename
       ? ` (renamed from ${escapeUntrustedText(file.previous_filename)})`
@@ -713,41 +707,29 @@ export function buildForkReviewPrompt(options: {
 
     if (!file.patch) {
       missingPatchCount += 1;
-      const section = `${header}\n(no textual patch returned by GitHub — binary or oversized file)`;
-      const sectionBytes = Buffer.byteLength(section, "utf8");
-      if (sectionBytes <= remainingDiffBytes) {
-        remainingDiffBytes -= sectionBytes;
-        fileSections.push(section);
-      } else {
+      if (!tryAppendSection(`${header}\n(no textual patch returned by GitHub — binary or oversized file)`)) {
         budgetOmittedFileCount += 1;
       }
       continue;
     }
 
-    const truncatedSuffix = "\n... (patch truncated due to size limit)";
-    const wrapperBytes = Buffer.byteLength(`${header}\n\`\`\`diff\n${truncatedSuffix}\n\`\`\``, "utf8");
-    const availableForPatch = Math.min(MAX_FILE_PATCH_BYTES, remainingDiffBytes - wrapperBytes);
-
-    if (availableForPatch <= 0) {
-      truncatedPatchCount += 1;
-      const omittedSection = `${header}\n(patch omitted: diff budget exceeded)`;
-      const omittedBytes = Buffer.byteLength(omittedSection, "utf8");
-      if (omittedBytes <= remainingDiffBytes) {
-        remainingDiffBytes -= omittedBytes;
-        fileSections.push(omittedSection);
-      } else {
-        budgetOmittedFileCount += 1;
-      }
+    const escapedPatch = escapeUntrustedText(file.patch);
+    const intactSection = `${header}\n\`\`\`diff\n${escapedPatch}\n\`\`\``;
+    if (Buffer.byteLength(escapedPatch, "utf8") <= MAX_FILE_PATCH_BYTES && tryAppendSection(intactSection)) {
       continue;
     }
 
-    const patchTrunc = truncateEscapedUtf8(file.patch, availableForPatch);
-    if (patchTrunc.truncated) truncatedPatchCount += 1;
-
-    const note = patchTrunc.truncated ? truncatedSuffix : "";
-    const section = `${header}\n\`\`\`diff\n${patchTrunc.text}${note}\n\`\`\``;
-    remainingDiffBytes = Math.max(0, remainingDiffBytes - Buffer.byteLength(section, "utf8"));
-    fileSections.push(section);
+    truncatedPatchCount += 1;
+    const sepBytes = fileSections.length > 0 ? 2 : 0;
+    const truncatedWrapperBytes = Buffer.byteLength(`${header}\n\`\`\`diff\n${truncatedSuffix}\n\`\`\``, "utf8");
+    const availableForPatch = Math.min(MAX_FILE_PATCH_BYTES, remainingDiffBytes - sepBytes - truncatedWrapperBytes);
+    if (availableForPatch > 0) {
+      const patchTrunc = truncateEscaped(escapedPatch, availableForPatch);
+      if (tryAppendSection(`${header}\n\`\`\`diff\n${patchTrunc.text}${truncatedSuffix}\n\`\`\``)) {
+        continue;
+      }
+    }
+    budgetOmittedFileCount += 1;
   }
 
   if (budgetOmittedFileCount > 0) {
@@ -1352,7 +1334,8 @@ async function runReview(): Promise<void> {
     if (!parsed.text) {
       throw new Error("OpenCode finished without producing review text.");
     }
-    if (containsSecretValue(parsed.text, [process.env.CLOUDFLARE_API_TOKEN])) {
+    const apiToken = process.env.CLOUDFLARE_API_TOKEN;
+    if (apiToken.length >= 8 && parsed.text.includes(apiToken)) {
       throw new Error("Refusing to emit review output containing a runtime secret.");
     }
 

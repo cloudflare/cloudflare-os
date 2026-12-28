@@ -12,7 +12,6 @@ import {
   buildForkReviewPrompt,
   buildOpencodeChildEnv,
   containsMention,
-  containsSecretValue,
   escapeUntrustedText,
   extractMaintainerRequest,
   formatForkReviewComment,
@@ -316,27 +315,24 @@ describe("buildBwrapArgs and OS sandbox", () => {
       });
 
       try {
-        const out = execFileSync("bwrap", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-        assert.equal(out.trim(), "hello-from-workspace");
+        execFileSync("bwrap", ["--unshare-user", "--ro-bind", "/", "/", "true"], {
+          stdio: ["ignore", "ignore", "pipe"],
+        });
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         if (code === "ENOENT" || code === "EPERM" || code === "EACCES") {
           t.skip(`bwrap unavailable (${code})`);
           return;
         }
-        throw err;
+        t.skip("bwrap user namespaces unavailable in this environment");
+        return;
       }
+
+      const out = execFileSync("bwrap", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      assert.equal(out.trim(), "hello-from-workspace");
     } finally {
       rmSync(outer, { recursive: true, force: true });
     }
-  });
-});
-
-describe("containsSecretValue", () => {
-  it("detects echoed runtime secrets while ignoring empty or short values", () => {
-    assert.equal(containsSecretValue("leaked cf-token-12345678 here", ["cf-token-12345678"]), true);
-    assert.equal(containsSecretValue("clean review text", ["cf-token-12345678"]), false);
-    assert.equal(containsSecretValue("short abc", ["abc", "", undefined]), false);
   });
 });
 
@@ -396,38 +392,48 @@ describe("buildOpencodeChildEnv", () => {
 });
 
 describe("startGatewayAuthProxy", () => {
-  it("resolves native AI Gateway and catalog REST upstreams and rewrites model IDs cleanly", () => {
-    const oa = resolveGatewayUpstream({ accountId: "acct", gatewayId: "gw", model: "openai/gpt-6.2-sol" });
-    assert.equal(oa.kind, "openai");
+  it("resolves native AI Gateway and catalog REST upstreams and fixed upstream model IDs", () => {
+    const oa = resolveGatewayUpstream({
+      accountId: "acct",
+      gatewayId: "gw",
+      apiToken: "tok",
+      model: "openai/gpt-6.2-sol",
+    });
     assert.equal(oa.upstreamBaseUrl, "https://gateway.ai.cloudflare.com/v1/acct/gw/openai");
-    assert.equal(oa.rewriteModelId("openai/gpt-6.2-sol"), "gpt-6.2-sol");
-    assert.deepEqual(oa.buildAuthHeaders("tok"), {
+    assert.equal(oa.upstreamModelId, "gpt-6.2-sol");
+    assert.deepEqual(oa.authHeaders, {
       "cf-aig-authorization": "Bearer tok",
       "cf-aig-collect-log-payload": "false",
     });
 
-    const ant = resolveGatewayUpstream({ accountId: "acct", gatewayId: "gw", model: "anthropic/claude-opus-4.6" });
-    assert.equal(ant.kind, "anthropic");
+    const ant = resolveGatewayUpstream({
+      accountId: "acct",
+      gatewayId: "gw",
+      apiToken: "tok",
+      model: "anthropic/claude-opus-4.6",
+    });
     assert.equal(ant.upstreamBaseUrl, "https://gateway.ai.cloudflare.com/v1/acct/gw/anthropic/v1");
-    assert.equal(ant.rewriteModelId("anthropic/claude-opus-4.6"), "claude-opus-4-6");
+    assert.equal(ant.upstreamModelId, "claude-opus-4-6");
+    assert.deepEqual(ant.allowedPaths, { "/messages": true });
 
     const wai = resolveGatewayUpstream({
       accountId: "acct",
       gatewayId: "gw",
+      apiToken: "tok",
       model: "workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     });
-    assert.equal(wai.kind, "workers-ai");
     assert.equal(wai.upstreamBaseUrl, "https://gateway.ai.cloudflare.com/v1/acct/gw/compat");
-    assert.equal(
-      wai.rewriteModelId("workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
-      "workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-    );
+    assert.equal(wai.upstreamModelId, "workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast");
 
-    const catalog = resolveGatewayUpstream({ accountId: "acct", gatewayId: "gw", model: "google/gemini-3-flash" });
-    assert.equal(catalog.kind, "catalog");
+    const catalog = resolveGatewayUpstream({
+      accountId: "acct",
+      gatewayId: "gw",
+      apiToken: "tok",
+      model: "google/gemini-3-flash",
+    });
     assert.equal(catalog.upstreamBaseUrl, "https://api.cloudflare.com/client/v4/accounts/acct/ai/v1");
-    assert.equal(catalog.rewriteModelId("google/gemini-3-flash"), "google/gemini-3-flash");
-    assert.deepEqual(catalog.buildAuthHeaders("tok"), {
+    assert.equal(catalog.upstreamModelId, "google/gemini-3-flash");
+    assert.deepEqual(catalog.authHeaders, {
       authorization: "Bearer tok",
       "cf-aig-gateway-id": "gw",
       "cf-aig-collect-log-payload": "false",
@@ -482,6 +488,21 @@ describe("startGatewayAuthProxy", () => {
         body: "{}",
       });
       assert.equal(badPath.status, 404);
+
+      const badJson = await fetch(`${proxy.baseUrl}/responses`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
+        body: "{not-json",
+      });
+      assert.equal(badJson.status, 400);
+
+      const wrongModel = await fetch(`${proxy.baseUrl}/responses`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ model: "anthropic/claude-opus-4.6", input: "hijack" }),
+      });
+      assert.equal(wrongModel.status, 400);
+      assert.equal(seen.length, 0);
 
       const ok = await fetch(`${proxy.baseUrl}/responses`, {
         method: "POST",
@@ -774,6 +795,49 @@ describe("buildForkReviewPrompt", () => {
     assert.equal(truncatedPatchCount, 6);
     assert.ok(Buffer.byteLength(prompt, "utf8") < 210_000, "escaped patches must not blow past 180 KiB cap");
     assert.doesNotMatch(prompt, /&(?:a|am|amp|l|lt|g|gt)(?=\n\.\.\. \(patch truncated)/);
+  });
+
+  it("preserves intact small patches near the 180 KiB cap without reserving an unused truncation notice", () => {
+    const fillerPatch = "a".repeat(26_000);
+    const fillerFiles: ForkPullRequestFile[] = Array.from({ length: 7 }, (_, i) => ({
+      filename: `src/fill-${i}.ts`,
+      status: "modified",
+      additions: 1,
+      deletions: 0,
+      patch: fillerPatch,
+    }));
+    const fillerSectionsBytes = fillerFiles.reduce((total, f, idx) => {
+      const section = `### ${f.filename} [${f.status}, +${f.additions}/-${f.deletions}]\n\`\`\`diff\n${f.patch}\n\`\`\``;
+      return total + (idx > 0 ? 2 : 0) + Buffer.byteLength(section, "utf8");
+    }, 0);
+    const smallFile: ForkPullRequestFile = {
+      filename: "src/tiny.ts",
+      status: "modified",
+      additions: 1,
+      deletions: 0,
+      patch: "+1",
+    };
+    const smallSection = "### src/tiny.ts [modified, +1/-0]\n```diff\n+1\n```";
+    const remaining = 180 * 1024 - fillerSectionsBytes;
+    const fillerOverheadAdjust = remaining - (2 + Buffer.byteLength(smallSection, "utf8"));
+    // Adjust filler[0] so remaining bytes equal the exact intact small section size (less than intact + truncation notice).
+    fillerFiles[0] = {
+      ...fillerFiles[0],
+      patch: "a".repeat(26_000 + fillerOverheadAdjust),
+    };
+    const pr = makePr({ changed_files: 8 });
+    const { prompt, truncatedPatchCount } = buildForkReviewPrompt({
+      pr,
+      mergeBaseSha: pr.base.sha,
+      files: [...fillerFiles, smallFile],
+      reviewGuidelines: "Rules",
+      maintainerRequest: "/bonk",
+      commenter: "maintainer",
+    });
+
+    assert.equal(truncatedPatchCount, 0);
+    assert.ok(prompt.includes(smallSection));
+    assert.doesNotMatch(prompt, /patch truncated due to size limit/);
   });
 
   it("budgets rendered file headers (including long renames) inside the 180 KiB diff cap", () => {
