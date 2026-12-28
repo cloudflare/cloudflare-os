@@ -20,7 +20,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const GITHUB_API_BASE = "https://api.github.com";
@@ -180,16 +180,11 @@ function sliceSafeUtf16(value: string, maxChars: number): string {
  * Builds the locked-down `OPENCODE_CONFIG_CONTENT` JSON for read-only fork PR reviews.
  *
  * Every tool is denied by default (`"*": "deny"`), with explicit denials for all execution,
- * mutation, network, subagent, LSP, and skill actions. Only read-only repository inspection tools
- * (`read`, `glob`, `grep`, `list`) are allowed, with `external_directory` restricted strictly to
- * the exported base-branch review tree.
+ * mutation, network, subagent, LSP, skill, and external-directory actions. Only read-only
+ * inspection tools (`read`, `glob`, `grep`, `list`) inside the symlink-free canonical base tree
+ * are allowed.
  */
-export function buildForkReviewConfig(options: {
-  model: string;
-  reviewWorkspace: string;
-}): string {
-  const reviewWorkspace = resolve(options.reviewWorkspace);
-
+export function buildForkReviewConfig(options: { model: string }): string {
   const permission = {
     "*": "deny",
     bash: "deny",
@@ -202,6 +197,7 @@ export function buildForkReviewConfig(options: {
     lsp: "deny",
     doom_loop: "deny",
     skill: "deny",
+    external_directory: "deny",
     read: {
       "*": "allow",
       "*.env": "deny",
@@ -211,10 +207,6 @@ export function buildForkReviewConfig(options: {
     glob: "allow",
     grep: "allow",
     list: "allow",
-    external_directory: {
-      "*": "deny",
-      [`${reviewWorkspace}/**`]: "allow",
-    },
   };
 
   return JSON.stringify({
@@ -473,20 +465,27 @@ export function parseOpencodeJsonOutput(jsonl: string): { text: string; errors: 
 
 /**
  * Sanitizes model-generated Markdown before truncation and posting under `github-actions[bot]`:
- * - Strips HTML comments once and escapes every remaining `<!--` opener so outgoing text can never
- *   carry a sticky-comment marker owned by another workflow (e.g. `contribution-policy.yml`).
+ * - Strips HTML comments to a fixed point and escapes any remaining `<!--` opener so outgoing text
+ *   can never carry a sticky-comment marker owned by another workflow (e.g.
+ *   `contribution-policy.yml`).
  * - Defangs `@` mentions unconditionally (without fragile backtick exemptions) before length
  *   measurement/truncation so neither GFM edge cases nor truncation can re-activate a mention, and
  *   comment size stays strictly within GitHub's limit.
  */
 export function sanitizeModelMarkdown(markdown: string): string {
-  return markdown
-    .replace(/<!--[\s\S]*?-->/g, "")
+  let text = markdown;
+  let prev: string;
+  do {
+    prev = text;
+    text = text.replace(/<!--[\s\S]*?-->/g, "");
+  } while (text !== prev);
+
+  return text
     .replaceAll("<!--", "&lt;!--")
     .replace(/(?<![A-Za-z0-9])@(?=[A-Za-z0-9])/g, "@\u200b");
 }
 
-function closeOpenCodeFence(text: string): string {
+function findUnclosedCodeFence(text: string): string | null {
   let openFence: string | null = null;
   for (const line of text.split(/\r?\n/)) {
     const match = line.match(/^[ \t]*(`{3,}|~{3,})/);
@@ -498,7 +497,7 @@ function closeOpenCodeFence(text: string): string {
       openFence = null;
     }
   }
-  return openFence ? `${text}\n${openFence}` : text;
+  return openFence;
 }
 
 /**
@@ -549,18 +548,29 @@ export function formatForkReviewComment(options: {
   const sanitized = sanitizeModelMarkdown(options.review).trim();
   const maxBodyChars = MAX_COMMENT_CHARS - header.length;
   const truncationNotice = "\n\n*(review truncated to fit GitHub comment limit)*";
-  // Reserve extra room for a possible closing code fence (`\n````) before the truncation notice.
-  const fenceReserve = 12;
 
   let body: string;
   if (sanitized.length <= maxBodyChars) {
     body = sanitized;
   } else {
-    const cut = sliceSafeUtf16(
-      sanitized,
-      Math.max(0, maxBodyChars - truncationNotice.length - fenceReserve),
-    );
-    body = `${closeOpenCodeFence(cut)}${truncationNotice}`;
+    const baseBudget = Math.max(0, maxBodyChars - truncationNotice.length);
+    let cut = sliceSafeUtf16(sanitized, baseBudget);
+    const openFence = findUnclosedCodeFence(cut);
+    if (openFence) {
+      const closing = `\n${openFence}`;
+      if (closing.length < baseBudget) {
+        cut = sliceSafeUtf16(sanitized, baseBudget - closing.length);
+        const recheckedFence = findUnclosedCodeFence(cut);
+        body = `${cut}${recheckedFence ? `\n${recheckedFence}` : ""}${truncationNotice}`;
+      } else {
+        body = `${cut}${truncationNotice}`;
+      }
+    } else {
+      body = `${cut}${truncationNotice}`;
+    }
+    if (body.length > maxBodyChars) {
+      body = `${sliceSafeUtf16(sanitized, baseBudget)}${truncationNotice}`;
+    }
   }
 
   return `${header}${body}`;
@@ -604,13 +614,12 @@ function requireEnv(name: string): string {
 }
 
 /**
- * Removes any symlink in `rootDir` whose resolved target escapes `rootDir` (or is broken/dangling).
- * OpenCode 1.19.6 checks `external_directory` lexically before opening files, so validating
- * resolved symlink targets on the extracted base tree closes symlink-escape reads.
+ * Removes every symlink from `rootDir` so lexical path containment (`containsPath` in OpenCode
+ * 1.19.6) cannot diverge from OS path resolution — even via an in-tree directory symlink paired
+ * with `..` segments.
  */
-export function enforceWorkspaceSymlinkBoundary(rootDir: string): number {
+export function removeWorkspaceSymlinks(rootDir: string): number {
   const canonicalRoot = realpathSync(rootDir);
-  const rootPrefix = canonicalRoot.endsWith(sep) ? canonicalRoot : `${canonicalRoot}${sep}`;
   let removed = 0;
 
   const stack = [canonicalRoot];
@@ -619,16 +628,8 @@ export function enforceWorkspaceSymlinkBoundary(rootDir: string): number {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const fullPath = join(dir, entry.name);
       if (entry.isSymbolicLink()) {
-        let target: string | null = null;
-        try {
-          target = realpathSync(fullPath);
-        } catch {
-          target = null;
-        }
-        if (target === null || (target !== canonicalRoot && !target.startsWith(rootPrefix))) {
-          unlinkSync(fullPath);
-          removed += 1;
-        }
+        unlinkSync(fullPath);
+        removed += 1;
       } else if (entry.isDirectory()) {
         stack.push(fullPath);
       }
@@ -640,8 +641,8 @@ export function enforceWorkspaceSymlinkBoundary(rootDir: string): number {
 
 /**
  * Exports the verified trusted `baseSha` commit into `targetDir` via `git archive` (no `.git`
- * directory inside `targetDir`), then strips any symlink resolving outside `targetDir`. Fetches
- * from `origin` only if `baseSha` is not already `HEAD`.
+ * directory inside `targetDir`), then strips all symlinks from `targetDir`. Fetches from `origin`
+ * only if `baseSha` is not already `HEAD`.
  */
 function exportTrustedBaseTree(repoDir: string, baseSha: string, targetDir: string): void {
   const headSha = execFileSync("git", ["rev-parse", "HEAD"], {
@@ -662,9 +663,21 @@ function exportTrustedBaseTree(repoDir: string, baseSha: string, targetDir: stri
     maxBuffer: 256 * 1024 * 1024,
   });
   execFileSync("tar", ["-x", "-C", targetDir], { input: archive });
-  const removedLinks = enforceWorkspaceSymlinkBoundary(targetDir);
+  const removedLinks = removeWorkspaceSymlinks(targetDir);
   if (removedLinks > 0) {
-    console.log(`Removed ${removedLinks} out-of-tree or broken symlink(s) from exported base workspace.`);
+    console.log(`Removed ${removedLinks} symlink(s) from exported base workspace.`);
+  }
+}
+
+function readCommentBodyFromEvent(eventPath: string | undefined): string {
+  if (!eventPath) return "";
+  try {
+    const payload = JSON.parse(readFileSync(eventPath, "utf8")) as {
+      comment?: { body?: unknown };
+    };
+    return typeof payload.comment?.body === "string" ? payload.comment.body : "";
+  } catch {
+    throw new Error("Could not read comment body from GITHUB_EVENT_PATH.");
   }
 }
 
@@ -674,7 +687,7 @@ async function runPrepare(): Promise<void> {
   const prNumberRaw = requireEnv("PR_NUMBER");
   const expectedHeadSha = requireEnv("EXPECTED_HEAD_SHA");
   const expectedBaseSha = requireEnv("EXPECTED_BASE_SHA");
-  const commentBody = process.env.COMMENT_BODY ?? "";
+  const commentBody = readCommentBodyFromEvent(process.env.GITHUB_EVENT_PATH);
   const commenter = requireEnv("COMMENTER");
   const runUrl = requireEnv("RUN_URL");
   const workDir = resolve(requireEnv("WORK_DIR"));
@@ -774,13 +787,15 @@ async function runReview(): Promise<void> {
     );
   }
 
+  // Canonicalize `baseDir` so no ancestor symlink exists between `cwd` and resolved open paths.
+  const canonicalBaseDir = realpathSync(baseDir);
   const prompt = readFileSync(promptFile, "utf8");
   const xdgRoot = join(workDir, "xdg");
   for (const subdir of ["config", "data", "cache"]) {
     mkdirSync(join(xdgRoot, subdir), { recursive: true });
   }
 
-  const configContent = buildForkReviewConfig({ model, reviewWorkspace: baseDir });
+  const configContent = buildForkReviewConfig({ model });
   const env = buildOpencodeChildEnv(process.env, { configContent, xdgRoot });
   const timeoutMs = Number.parseInt(process.env.FORK_REVIEW_TIMEOUT_MS ?? "", 10) || DEFAULT_RUN_TIMEOUT_MS;
 
@@ -806,7 +821,7 @@ async function runReview(): Promise<void> {
     timedOut: boolean;
   }>();
   const child = spawn("opencode", args, {
-    cwd: baseDir,
+    cwd: canonicalBaseDir,
     env,
     stdio: ["pipe", "pipe", "ignore"],
   });

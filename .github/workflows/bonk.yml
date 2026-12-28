@@ -67,7 +67,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
-          COMMENT_BODY: ${{ github.event.comment.body }}
           COMMENTER: ${{ github.event.comment.user.login }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           IS_ISSUE_PR: ${{ github.event.issue.pull_request != null }}
@@ -80,9 +79,10 @@ jobs:
 
           # Whole-token mention check (matches pinned ask-bonk v0.5.1): paths such as
           # `.github/workflows/bonk.yml` or inline code `` `/bonk` `` must not trigger a checkout
-          # or install. Reads `env.COMMENT_BODY` directly in jq to avoid Linux's 128 KiB arg limit.
-          if ! jq -ne \
-            'env.COMMENT_BODY | test("(^|\\s)(/bonk|@ask-bonk)([.,;:!?)\\]}\"\u0027]*($|\\s))"; "i")' \
+          # or install. Reads `.comment.body` from GITHUB_EVENT_PATH so the raw comment text is
+          # never printed in the step's `env:` block in Actions logs.
+          if ! jq -ne --slurpfile ev "$GITHUB_EVENT_PATH" \
+            '($ev[0].comment.body // "") | test("(^|\\s)(/bonk|@ask-bonk)([.,;:!?)\\]}\"\u0027]*($|\\s))"; "i")' \
             >/dev/null; then
             echo "No whole-token Bonk mention found in comment; skipping."
             echo "target=skip" >> "$GITHUB_OUTPUT"
@@ -181,6 +181,44 @@ jobs:
       issues: write
       pull-requests: write
     steps:
+      # Re-verify live authorization after leaving the concurrency queue, before checking out or
+      # installing any PR code, so a collaborator demoted while queued cannot run setup.
+      - name: Re-verify live authorization before checkout
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET: ${{ needs.classify.outputs.target }}
+          PR_NUMBER: ${{ needs.classify.outputs.pr_number }}
+          COMMENTER: ${{ github.event.comment.user.login }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          set -euo pipefail
+
+          has_write_access() {
+            local login="$1"
+            local perm
+            perm=$(gh api "repos/$GH_REPO/collaborators/$login/permission" --jq '.permission' 2>/dev/null || true)
+            [[ "$perm" =~ ^(admin|maintain|write)$ ]]
+          }
+
+          has_write_access "$COMMENTER" || { echo "$COMMENTER no longer has write access."; exit 1; }
+          if [[ -n "$TRIGGERING_ACTOR" && "$TRIGGERING_ACTOR" != "$COMMENTER" ]]; then
+            has_write_access "$TRIGGERING_ACTOR" || { echo "$TRIGGERING_ACTOR no longer has write access."; exit 1; }
+          fi
+
+          if [[ "$TARGET" == "same-repo" ]]; then
+            pr_json=$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER")
+            head_repo_id=$(jq -r '.head.repo.id // empty' <<< "$pr_json")
+            base_repo_id=$(jq -r '.base.repo.id // empty' <<< "$pr_json")
+            head_repo_full_name=$(jq -r '.head.repo.full_name // empty' <<< "$pr_json")
+            pr_user_type=$(jq -r '.user.type // empty' <<< "$pr_json")
+            pr_author=$(jq -r '.user.login // empty' <<< "$pr_json")
+            if [[ -z "$head_repo_id" || "$head_repo_id" != "$base_repo_id" || "$head_repo_full_name" != "$GH_REPO" || "$pr_user_type" == "Bot" || -z "$pr_author" ]] || ! has_write_access "$pr_author"; then
+              echo "PR #$PR_NUMBER no longer qualifies for same-repo execution."
+              exit 1
+            fi
+          fi
+
       # Same-repo PRs check out the verified head SHA from `classify` (note that `ask-bonk`'s
       # `opencode github run` also fetches the live same-repo branch, which requires write access
       # to advance); plain issues check out the default branch (`ref` empty).
@@ -288,7 +326,6 @@ jobs:
           PR_NUMBER: ${{ needs.classify.outputs.pr_number }}
           EXPECTED_HEAD_SHA: ${{ needs.classify.outputs.head_sha }}
           EXPECTED_BASE_SHA: ${{ needs.classify.outputs.base_sha }}
-          COMMENT_BODY: ${{ github.event.comment.body }}
           COMMENTER: ${{ github.event.comment.user.login }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           WORK_DIR: ${{ runner.temp }}/bonk-fork

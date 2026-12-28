@@ -10,8 +10,8 @@ import {
   buildForkReviewPrompt,
   buildOpencodeChildEnv,
   containsMention,
-  enforceWorkspaceSymlinkBoundary,
   escapeUntrustedText,
+  removeWorkspaceSymlinks,
   extractMaintainerRequest,
   formatForkReviewComment,
   githubRequest,
@@ -96,29 +96,49 @@ describe("containsMention", () => {
     }
   });
 
-  it("matches the exact jq env.COMMENT_BODY filter used in bonk.yml classify", () => {
-    const jqExprMatch = bonkWorkflow.match(/'(env\.COMMENT_BODY \| test\([^\n]+)'/);
-    assert.ok(jqExprMatch, "bonk.yml must read env.COMMENT_BODY in jq to avoid E2BIG");
-    const cases: Array<[string, boolean]> = [
-      ["/bonk", true],
-      ["/BONK review this", true],
-      ["Hey @ask-bonk, take a look.", true],
-      ["(@ask-bonk) please check", false],
-      ["Please check .github/workflows/bonk.yml", false],
-      ["Use `/bonk` to invoke", false],
-      ["foo/bonk", false],
-    ];
-    for (const [body, expected] of cases) {
-      let matched = true;
-      try {
-        execFileSync("jq", ["-ne", jqExprMatch[1]], {
-          env: { ...process.env, COMMENT_BODY: body },
-          stdio: "ignore",
-        });
-      } catch {
-        matched = false;
+  it("matches the exact jq GITHUB_EVENT_PATH filter used in bonk.yml classify", (t) => {
+    const jqExprMatch = bonkWorkflow.match(/'\(\$ev\[0\]\.comment\.body \/\/ ""\) \| test\([^\n]+'/);
+    assert.ok(jqExprMatch, "bonk.yml must read .comment.body from GITHUB_EVENT_PATH via jq");
+    const filter = jqExprMatch[0].slice(1, -1);
+
+    try {
+      execFileSync("jq", ["--version"], { stdio: "ignore" });
+    } catch (error) {
+      if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") {
+        t.skip("jq not installed in PATH");
+        return;
       }
-      assert.equal(matched, expected, `jq regex mismatch for: ${body}`);
+      throw error;
+    }
+
+    const dir = mkdtempSync(join(tmpdir(), "bonk-jq-test-"));
+    try {
+      const eventPath = join(dir, "event.json");
+      const cases: Array<[string, boolean]> = [
+        ["/bonk", true],
+        ["/BONK review this", true],
+        ["Hey @ask-bonk, take a look.", true],
+        ["(@ask-bonk) please check", false],
+        ["Please check .github/workflows/bonk.yml", false],
+        ["Use `/bonk` to invoke", false],
+        ["foo/bonk", false],
+      ];
+      for (const [body, expected] of cases) {
+        writeFileSync(eventPath, JSON.stringify({ comment: { body } }), "utf8");
+        let matched = true;
+        try {
+          execFileSync("jq", ["-ne", "--slurpfile", "ev", eventPath, filter], { stdio: "ignore" });
+        } catch (error) {
+          if (typeof error === "object" && error !== null && "status" in error && error.status === 1) {
+            matched = false;
+          } else {
+            throw error;
+          }
+        }
+        assert.equal(matched, expected, `jq regex mismatch for: ${body}`);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
@@ -141,7 +161,6 @@ describe("buildForkReviewConfig", () => {
   it("locks OpenCode to read-only inspection on both global and agent permissions", () => {
     const raw = buildForkReviewConfig({
       model: "openai/gpt-6.2-sol",
-      reviewWorkspace: "/home/runner/work/_temp/bonk-fork/base",
     });
     const config = JSON.parse(raw) as {
       lsp: boolean;
@@ -200,11 +219,7 @@ describe("buildForkReviewConfig", () => {
       "*.env.*": "deny",
       "*.env.example": "allow",
     });
-    // Only the exported base tree is allowed; meta.json, xdg/, and workflow checkout are excluded.
-    assert.deepEqual(config.permission.external_directory, {
-      "*": "deny",
-      "/home/runner/work/_temp/bonk-fork/base/**": "allow",
-    });
+    assert.equal(config.permission.external_directory, "deny");
   });
 });
 
@@ -484,12 +499,21 @@ describe("formatForkReviewComment", () => {
     assert.equal(mismatchComment.includes("300-file limit"), false);
   });
 
-  it("stays within 65,000 chars with many @mentions, closes open code fences, and avoids splitting surrogates", () => {
+  it("stays within 65,000 chars with many @mentions, giant fences, and surrogate pairs", () => {
     const meta = makeMeta();
     const mentionSpam = "`@cloudflare/security` ".repeat(4_000);
     const mentionComment = formatForkReviewComment({ review: mentionSpam, meta });
     assert.ok(mentionComment.length <= 65_000);
     assert.equal(mentionComment.includes("@cloudflare/security"), false);
+
+    // Giant 1,000-tilde opening fence must still budget its closing fence within 65,000 chars.
+    const hugeFence = "~".repeat(1_000);
+    const hugeFenceComment = formatForkReviewComment({
+      review: `${hugeFence}\n${"x".repeat(70_000)}\n${hugeFence}`,
+      meta,
+    });
+    assert.ok(hugeFenceComment.length <= 65_000);
+    assert.ok(hugeFenceComment.includes(`\n${hugeFence}\n\n*(review truncated to fit GitHub comment limit)*`));
 
     // Fill with emoji (UTF-16 surrogate pairs) inside an unclosed code block past 65,000 chars.
     const review = `\`\`\`ts\n${"😀".repeat(35_000)}\n\`\`\``;
@@ -509,8 +533,8 @@ describe("formatForkReviewComment", () => {
   });
 });
 
-describe("enforceWorkspaceSymlinkBoundary", () => {
-  it("preserves in-tree symlinks and removes out-of-tree and broken symlinks", () => {
+describe("removeWorkspaceSymlinks", () => {
+  it("removes all symlinks (in-tree, out-of-tree, and broken) while preserving regular files", () => {
     const outer = mkdtempSync(join(tmpdir(), "bonk-symlink-test-"));
     try {
       const outsideSecret = join(outer, "outside.txt");
@@ -518,7 +542,8 @@ describe("enforceWorkspaceSymlinkBoundary", () => {
 
       const workspace = join(outer, "base");
       mkdirSync(join(workspace, "sub"), { recursive: true });
-      writeFileSync(join(workspace, "sub", "ok.txt"), "ok", "utf8");
+      const regularFile = join(workspace, "sub", "ok.txt");
+      writeFileSync(regularFile, "ok", "utf8");
 
       const insideLink = join(workspace, "inside-link");
       const escapeLink = join(workspace, "sub", "escape-link");
@@ -527,9 +552,10 @@ describe("enforceWorkspaceSymlinkBoundary", () => {
       symlinkSync("../../outside.txt", escapeLink);
       symlinkSync("does-not-exist", brokenLink);
 
-      const removed = enforceWorkspaceSymlinkBoundary(workspace);
-      assert.equal(removed, 2);
-      assert.equal(existsSync(insideLink), true);
+      const removed = removeWorkspaceSymlinks(workspace);
+      assert.equal(removed, 3);
+      assert.equal(existsSync(regularFile), true);
+      assert.equal(existsSync(insideLink), false);
       assert.equal(existsSync(escapeLink), false);
       assert.equal(existsSync(brokenLink), false);
     } finally {
@@ -598,9 +624,10 @@ describe("bonk.yml workflow security invariants", () => {
     assert.match(bonkWorkflow, /actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1/);
   });
 
-  it("keeps classify checkout-free, secret-free, and checks PR author trust", () => {
+  it("keeps classify checkout-free, secret-free, comment-env-free, and checks PR author trust", () => {
     assert.doesNotMatch(classifySection, /actions\/checkout/);
     assert.doesNotMatch(classifySection, /\$\{\{\s*secrets\./);
+    assert.doesNotMatch(classifySection, /COMMENT_BODY:/);
     assert.doesNotMatch(classifySection, /id-token:\s*write/);
     assert.doesNotMatch(classifySection, /contents:\s*write/);
     assert.match(classifySection, /pr_user_type.*!=.*"Bot"/);
@@ -608,7 +635,7 @@ describe("bonk.yml workflow security invariants", () => {
     assert.match(classifySection, /base_sha=\$base_sha/);
   });
 
-  it("hardens same-repo bonk job against fork execution, re-run bypass, and credential persistence", () => {
+  it("hardens same-repo bonk job against fork execution, queued demotion, re-run bypass, and credential persistence", () => {
     assert.match(bonkSection, /concurrency:/);
     assert.match(bonkSection, /contents:\s*read/);
     assert.doesNotMatch(bonkSection, /contents:\s*write/);
@@ -616,6 +643,9 @@ describe("bonk.yml workflow security invariants", () => {
     assert.match(bonkSection, /forks:\s*"false"/);
     assert.match(bonkSection, /ref:\s*\$\{\{\s*needs\.classify\.outputs\.head_sha\s*\}\}/);
     assert.match(bonkSection, /needs\.classify\.outputs\.attempt == github\.run_attempt/);
+    const recheckIdx = bonkSection.indexOf("Re-verify live authorization before checkout");
+    const checkoutIdx = bonkSection.indexOf("actions/checkout@");
+    assert.ok(recheckIdx > 0 && recheckIdx < checkoutIdx, "live auth re-check must run before checkout");
   });
 
   it("isolates bonk-fork from fork code execution, OIDC, contents:write, re-run bypass, and cross-step secrets", () => {
@@ -623,6 +653,7 @@ describe("bonk.yml workflow security invariants", () => {
     assert.doesNotMatch(forkSection, /id-token:\s*write/);
     assert.match(forkSection, /needs\.classify\.outputs\.attempt == github\.run_attempt/);
     assert.doesNotMatch(forkSection, /contents:\s*write/);
+    assert.doesNotMatch(forkSection, /COMMENT_BODY:/);
     assert.match(forkSection, /ref:\s*\$\{\{\s*github\.workflow_sha\s*\}\}/);
     assert.match(forkSection, /persist-credentials:\s*false/);
     assert.match(forkSection, /run-install:\s*false/);
