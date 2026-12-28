@@ -390,10 +390,10 @@ describe("startGatewayAuthProxy", () => {
       model: "workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     });
     assert.equal(wai.kind, "workers-ai");
-    assert.equal(wai.upstreamBaseUrl, "https://gateway.ai.cloudflare.com/v1/acct/gw/workers-ai/v1");
+    assert.equal(wai.upstreamBaseUrl, "https://gateway.ai.cloudflare.com/v1/acct/gw/compat");
     assert.equal(
       wai.rewriteModelId("workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
-      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     );
 
     const catalog = resolveGatewayUpstream({ accountId: "acct", gatewayId: "gw", model: "google/gemini-3-flash" });

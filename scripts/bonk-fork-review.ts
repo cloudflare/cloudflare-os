@@ -482,10 +482,12 @@ export function resolveGatewayUpstream(options: {
     };
   }
   if (options.model.startsWith("workers-ai/") || options.model.startsWith("@cf/")) {
+    // Mirrors OpenCode 1.19.6's `createUnified({ apiKey })(model)` route: unified `/compat`
+    // keeping the original model ID intact.
     return {
       kind: "workers-ai",
-      upstreamBaseUrl: `${gatewayRoot}/workers-ai/v1`,
-      rewriteModelId: (id) => (id.startsWith("workers-ai/") ? id.slice("workers-ai/".length) : id),
+      upstreamBaseUrl: `${gatewayRoot}/compat`,
+      rewriteModelId: (id) => id,
       buildAuthHeaders: (apiToken) => ({
         authorization: `Bearer ${apiToken}`,
         "cf-aig-authorization": `Bearer ${apiToken}`,
