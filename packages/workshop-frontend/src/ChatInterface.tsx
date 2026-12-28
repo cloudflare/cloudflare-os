@@ -688,22 +688,9 @@ function getToolCallSummary(
     }
     case "createWorktree":
       return { verb: "Created worktree", target: tc.input.title };
-    case "executeCode": {
-      // Prefer the first non-empty line as a preview. `code` may be absent while the tool call's
-      // input is still streaming in, so guard against undefined.
-      const firstLine = tc.input.code
-        ?.split("\n")
-        .map((line) => line.trim())
-        .find((line) => line.length > 0);
-      return {
-        verb: "Ran code",
-        target: firstLine
-          ? firstLine.length > 60
-            ? `${firstLine.slice(0, 57)}…`
-            : firstLine
-          : undefined,
-      };
-    }
+    case "executeCode":
+      // No target: the code's first line is usually only its function wrapper.
+      return { verb: "Ran code" };
     case "giveUp":
       return { verb: "Stopped" };
     case "webFetch": {
