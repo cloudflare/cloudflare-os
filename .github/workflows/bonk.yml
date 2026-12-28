@@ -79,12 +79,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Whole-token mention check (matches pinned ask-bonk v0.5.1): paths such as
-          # `.github/workflows/bonk.yml` or inline code `` `/bonk` `` must not trigger a checkout
-          # or install. Reads `.comment.body` from GITHUB_EVENT_PATH so the raw comment text is
-          # never printed in the step's `env:` block in Actions logs.
+          # Whole-token mention check matching pinned ask-bonk v0.5.1's Bash `[[:space:]]`
+          # (ASCII whitespace only, rejecting NBSP): paths such as `.github/workflows/bonk.yml` or
+          # inline code `` `/bonk` `` must not trigger a checkout or install. Reads `.comment.body`
+          # from GITHUB_EVENT_PATH so raw comment text never enters the step's `env:` log block.
           if ! jq -ne --slurpfile ev "$GITHUB_EVENT_PATH" \
-            '($ev[0].comment.body // "") | test("(^|\\s)(/bonk|@ask-bonk)([.,;:!?)\\]}\"\u0027]*($|\\s))"; "i")' \
+            '($ev[0].comment.body // "") | test("(^|[ \\t\\r\\n\\f\\u000b])(/bonk|@ask-bonk)([.,;:!?)\\]}\"\u0027]*($|[ \\t\\r\\n\\f\\u000b]))"; "i")' \
             >/dev/null; then
             echo "No whole-token Bonk mention found in comment; skipping."
             echo "target=skip" >> "$GITHUB_OUTPUT"
@@ -183,14 +183,16 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      # Re-verify live authorization after leaving the concurrency queue, before checking out or
-      # installing any PR code, so a collaborator demoted while queued cannot run setup.
+      # Re-verify live authorization and head SHA after leaving the concurrency queue, before
+      # checking out or installing any PR code, so a collaborator demoted while queued or a branch
+      # push while queued cannot run mismatched dependencies/code.
       - name: Re-verify live authorization before checkout
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TARGET: ${{ needs.classify.outputs.target }}
           PR_NUMBER: ${{ needs.classify.outputs.pr_number }}
+          EXPECTED_HEAD_SHA: ${{ needs.classify.outputs.head_sha }}
           COMMENTER: ${{ github.event.comment.user.login }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         run: |
@@ -213,10 +215,15 @@ jobs:
             head_repo_id=$(jq -r '.head.repo.id // empty' <<< "$pr_json")
             base_repo_id=$(jq -r '.base.repo.id // empty' <<< "$pr_json")
             head_repo_full_name=$(jq -r '.head.repo.full_name // empty' <<< "$pr_json")
+            pr_head_sha=$(jq -r '.head.sha // empty' <<< "$pr_json")
             pr_user_type=$(jq -r '.user.type // empty' <<< "$pr_json")
             pr_author=$(jq -r '.user.login // empty' <<< "$pr_json")
             if [[ -z "$head_repo_id" || "$head_repo_id" != "$base_repo_id" || "$head_repo_full_name" != "$GH_REPO" || "$pr_user_type" == "Bot" || -z "$pr_author" ]] || ! has_write_access "$pr_author"; then
               echo "PR #$PR_NUMBER no longer qualifies for same-repo execution."
+              exit 1
+            fi
+            if [[ -z "$EXPECTED_HEAD_SHA" || "$pr_head_sha" != "$EXPECTED_HEAD_SHA" ]]; then
+              echo "PR #$PR_NUMBER head moved while queued ($EXPECTED_HEAD_SHA -> $pr_head_sha); re-trigger /bonk on the latest commit."
               exit 1
             fi
           fi
@@ -291,6 +298,30 @@ jobs:
       issues: write
       pull-requests: write
     steps:
+      # Re-verify live write access after leaving the concurrency queue, before setting up or
+      # running an authenticated model review, so a revoked requester cannot spend AI credits or
+      # post a bot comment.
+      - name: Re-verify live authorization before fork review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMENTER: ${{ github.event.comment.user.login }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          set -euo pipefail
+
+          has_write_access() {
+            local login="$1"
+            local perm
+            perm=$(gh api "repos/$GH_REPO/collaborators/$login/permission" --jq '.permission' 2>/dev/null || true)
+            [[ "$perm" =~ ^(admin|maintain|write)$ ]]
+          }
+
+          has_write_access "$COMMENTER" || { echo "$COMMENTER no longer has write access."; exit 1; }
+          if [[ -n "$TRIGGERING_ACTOR" && "$TRIGGERING_ACTOR" != "$COMMENTER" ]]; then
+            has_write_access "$TRIGGERING_ACTOR" || { echo "$TRIGGERING_ACTOR no longer has write access."; exit 1; }
+          fi
+
       - name: Checkout trusted workflow revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

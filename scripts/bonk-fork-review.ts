@@ -9,7 +9,7 @@
 // OIDC credentials), and posts the resulting review in a separate step with `GITHUB_TOKEN`.
 
 import { execFileSync, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -20,6 +20,8 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -34,7 +36,14 @@ const MAX_COMMENT_CHARS = 65_000;
 const DEFAULT_RUN_TIMEOUT_MS = 20 * 60 * 1000;
 const SHA_RE = /^[0-9a-f]{40}$/;
 
-/** Exact set of parent environment keys forwarded to the read-only `opencode` process. */
+/**
+ * Exact set of parent environment keys forwarded to the sandboxed `bwrap` + `opencode` process.
+ *
+ * Intentionally excludes GitHub/OIDC/runner tokens AND Cloudflare AI Gateway credentials
+ * (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_GATEWAY_ID`) as well as ambient
+ * proxy variables: gateway auth lives solely in the host-side loopback proxy (`startGatewayAuthProxy`),
+ * so `/proc/self/environ` inside the sandbox holds zero credentials.
+ */
 export const ALLOWED_OPENCODE_ENV_KEYS = [
   "PATH",
   "HOME",
@@ -47,15 +56,6 @@ export const ALLOWED_OPENCODE_ENV_KEYS = [
   "NODE_EXTRA_CA_CERTS",
   "SSL_CERT_FILE",
   "SSL_CERT_DIR",
-  "HTTP_PROXY",
-  "HTTPS_PROXY",
-  "NO_PROXY",
-  "http_proxy",
-  "https_proxy",
-  "no_proxy",
-  "CLOUDFLARE_ACCOUNT_ID",
-  "CLOUDFLARE_GATEWAY_ID",
-  "CLOUDFLARE_API_TOKEN",
 ] as const;
 
 /** Subset of GitHub's pull request REST response used for fork review context. */
@@ -116,8 +116,10 @@ export function containsMention(
 ): boolean {
   for (const mention of mentions) {
     const escaped = mention.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+    // Match ASCII whitespace only (`[ \t\r\n\f\v]`), matching pinned ask-bonk v0.5.1's Bash
+    // `[[:space:]]` (rejects NBSP `\u00a0` and other Unicode whitespace).
     const pattern = new RegExp(
-      `(?:^|\\s)${escaped}(?=[.,;:!?)\\]}'"]*(?:$|\\s))`,
+      `(?:^|[ \\t\\r\\n\\f\\v])${escaped}(?=[.,;:!?)\\]}'"]*(?:$|[ \\t\\r\\n\\f\\v]))`,
       "i",
     );
     if (pattern.test(body)) return true;
@@ -163,6 +165,19 @@ function truncateUtf8(value: string, maxBytes: number): { text: string; truncate
 }
 
 /**
+ * HTML-escapes untrusted text FIRST and then truncates to at most `maxBytes` UTF-8 bytes without
+ * splitting a UTF-8 code point or an `&amp;` / `&lt;` / `&gt;` entity. Measuring post-escape
+ * bytes guarantees `&`-heavy patches cannot expand past the prompt size budget.
+ */
+function truncateEscapedUtf8(raw: string, maxBytes: number): { text: string; truncated: boolean } {
+  const escaped = escapeUntrustedText(raw);
+  const trunc = truncateUtf8(escaped, maxBytes);
+  if (!trunc.truncated) return trunc;
+  const cleaned = trunc.text.replace(/&[a-z]{0,4}$/, "");
+  return { text: cleaned, truncated: true };
+}
+
+/**
  * Truncates a string to at most `maxChars` UTF-16 code units without splitting a surrogate pair.
  */
 function sliceSafeUtf16(value: string, maxChars: number): string {
@@ -184,7 +199,11 @@ function sliceSafeUtf16(value: string, maxChars: number): string {
  * tools (`read`, `glob`, `grep`, `list`) are allowed inside the `bwrap`-isolated read-only
  * `/workspace` base tree.
  */
-export function buildForkReviewConfig(options: { model: string }): string {
+export function buildForkReviewConfig(options: {
+  model: string;
+  proxyBaseUrl?: string;
+  proxyApiKey?: string;
+}): string {
   const permission = {
     "*": "deny",
     bash: "deny",
@@ -209,6 +228,21 @@ export function buildForkReviewConfig(options: { model: string }): string {
     list: "allow",
   };
 
+  const providerConfig: Record<string, unknown> = {
+    models: {
+      [options.model]: {
+        reasoning: true,
+        release_date: "2026-09-29",
+      },
+    },
+  };
+  if (options.proxyBaseUrl) {
+    providerConfig.options = {
+      baseURL: options.proxyBaseUrl,
+      apiKey: options.proxyApiKey ?? "sandbox-proxy",
+    };
+  }
+
   return JSON.stringify({
     lsp: false,
     formatter: false,
@@ -220,14 +254,7 @@ export function buildForkReviewConfig(options: { model: string }): string {
     enabled_providers: ["cloudflare-ai-gateway"],
     permission,
     provider: {
-      "cloudflare-ai-gateway": {
-        models: {
-          [options.model]: {
-            reasoning: true,
-            release_date: "2026-09-29",
-          },
-        },
-      },
+      "cloudflare-ai-gateway": providerConfig,
     },
     agent: {
       "bonk-fork-reviewer": {
@@ -386,6 +413,205 @@ export function containsSecretValue(text: string, secrets: readonly (string | un
   return false;
 }
 
+const ALLOWED_PROXY_PATHS: Record<"openai" | "anthropic" | "compat", Record<string, true>> = {
+  openai: { "/responses": true, "/chat/completions": true },
+  anthropic: { "/messages": true },
+  compat: { "/chat/completions": true, "/responses": true },
+};
+
+const FORWARDED_PROXY_REQ_HEADERS = [
+  "content-type",
+  "accept",
+  "anthropic-version",
+  "anthropic-beta",
+  "openai-beta",
+  "user-agent",
+] as const;
+
+const FORWARDED_PROXY_RES_HEADERS = ["content-type", "cache-control"] as const;
+
+/**
+ * Resolves the Cloudflare AI Gateway upstream base URL, allowed endpoint paths, and provider
+ * model-id transform for a configured `BONK_MODEL` (matching OpenCode 1.19.6 and AI Gateway
+ * native endpoints).
+ */
+export function resolveGatewayUpstream(options: {
+  accountId: string;
+  gatewayId: string;
+  model: string;
+  gatewayOrigin?: string;
+}): {
+  kind: "openai" | "anthropic" | "compat";
+  upstreamBaseUrl: string;
+  rewriteModelId: (modelId: string) => string;
+} {
+  const origin = (options.gatewayOrigin ?? "https://gateway.ai.cloudflare.com").replace(/\/+$/, "");
+  const root = `${origin}/v1/${encodeURIComponent(options.accountId)}/${encodeURIComponent(options.gatewayId)}`;
+
+  if (options.model.startsWith("openai/")) {
+    return {
+      kind: "openai",
+      upstreamBaseUrl: `${root}/openai`,
+      rewriteModelId: (id) => (id.startsWith("openai/") ? id.slice("openai/".length) : id),
+    };
+  }
+  if (options.model.startsWith("anthropic/")) {
+    return {
+      kind: "anthropic",
+      upstreamBaseUrl: `${root}/anthropic/v1`,
+      rewriteModelId: (id) =>
+        id.startsWith("anthropic/") ? id.slice("anthropic/".length).replaceAll(".", "-") : id,
+    };
+  }
+  return {
+    kind: "compat",
+    upstreamBaseUrl: `${root}/compat`,
+    rewriteModelId: (id) => id,
+  };
+}
+
+function constantTimeTokenMatch(actual: string, expected: string): boolean {
+  const a = Buffer.from(actual, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+/**
+ * Starts a loopback-only HTTP proxy in the trusted host process that holds `CLOUDFLARE_API_TOKEN`
+ * outside the `bwrap` sandbox. OpenCode talks to `127.0.0.1:<port>` with an ephemeral per-run
+ * placeholder token; this proxy validates it, restricts method/path, strips placeholder auth,
+ * injects `cf-aig-authorization: Bearer <apiToken>`, and streams responses from Cloudflare AI Gateway.
+ */
+export async function startGatewayAuthProxy(options: {
+  accountId: string;
+  gatewayId: string;
+  apiToken: string;
+  model: string;
+  gatewayOrigin?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<{ baseUrl: string; proxyApiKey: string; close: () => Promise<void> }> {
+  const upstream = resolveGatewayUpstream(options);
+  const allowedPaths = ALLOWED_PROXY_PATHS[upstream.kind];
+  const proxyApiKey = `sandbox-proxy-${randomBytes(24).toString("hex")}`;
+  const expectedBearer = `Bearer ${proxyApiKey}`;
+  const fetchFn = options.fetchImpl ?? fetch;
+
+  const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (req.method !== "POST") {
+      res.writeHead(405).end();
+      return;
+    }
+
+    const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    const apiKeyHeader = typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"] : "";
+    const authorized =
+      (authHeader !== "" && constantTimeTokenMatch(authHeader, expectedBearer)) ||
+      (apiKeyHeader !== "" && constantTimeTokenMatch(apiKeyHeader, proxyApiKey));
+    if (!authorized) {
+      res.writeHead(401).end();
+      return;
+    }
+
+    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (!Object.hasOwn(allowedPaths, reqUrl.pathname)) {
+      res.writeHead(404).end();
+      return;
+    }
+
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+      chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
+    }
+    let bodyBuf: Buffer = Buffer.concat(chunks);
+
+    const contentType = typeof req.headers["content-type"] === "string" ? req.headers["content-type"] : "";
+    if (contentType.includes("application/json") && bodyBuf.length > 0) {
+      try {
+        const parsed = JSON.parse(bodyBuf.toString("utf8")) as Record<string, unknown>;
+        if (typeof parsed.model === "string") {
+          parsed.model = upstream.rewriteModelId(parsed.model);
+          bodyBuf = Buffer.from(JSON.stringify(parsed), "utf8");
+        }
+      } catch {
+        // Forward unparseable body verbatim; upstream will return 400.
+      }
+    }
+
+    const headers = new Headers();
+    for (const key of FORWARDED_PROXY_REQ_HEADERS) {
+      const value = req.headers[key];
+      if (typeof value === "string") {
+        headers.set(key, value);
+      }
+    }
+    headers.set("cf-aig-authorization", `Bearer ${options.apiToken}`);
+
+    const abortController = new AbortController();
+    req.on("close", () => {
+      if (!res.writableEnded) abortController.abort();
+    });
+
+    try {
+      const upstreamRes = await fetchFn(`${upstream.upstreamBaseUrl}${reqUrl.pathname}${reqUrl.search}`, {
+        method: "POST",
+        headers,
+        body: new Uint8Array(bodyBuf),
+        signal: abortController.signal,
+      });
+
+      const resHeaders: Record<string, string> = {};
+      for (const key of FORWARDED_PROXY_RES_HEADERS) {
+        const value = upstreamRes.headers.get(key);
+        if (value) resHeaders[key] = value;
+      }
+      res.writeHead(upstreamRes.status, resHeaders);
+
+      if (upstreamRes.body) {
+        const reader = upstreamRes.body.getReader();
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) res.write(value);
+          }
+        } finally {
+          reader.releaseLock();
+        }
+      }
+      res.end();
+    } catch {
+      if (!res.headersSent) {
+        res.writeHead(502).end();
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  };
+
+  const server = createServer((req, res) => {
+    void handleRequest(req, res);
+  });
+
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", rejectListen);
+      resolveListen();
+    });
+  });
+
+  const addr = server.address() as AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${addr.port}`,
+    proxyApiKey,
+    close: () =>
+      new Promise<void>((resolveClose) => {
+        server.close(() => resolveClose());
+      }),
+  };
+}
+
 /**
  * Renders the prompt handed to OpenCode over stdin and returns coverage counts for the posted
  * review header. Trusted guidance (`REVIEW.md` and maintainer comment) stays outside the untrusted
@@ -409,7 +635,7 @@ export function buildForkReviewPrompt(options: {
   const openTag = `<untrusted_pr_data_${token}>`;
   const closeTag = `</untrusted_pr_data_${token}>`;
 
-  const bodyTrunc = truncateUtf8(options.pr.body ?? "", MAX_PR_BODY_BYTES);
+  const bodyTrunc = truncateEscapedUtf8(options.pr.body ?? "", MAX_PR_BODY_BYTES);
   let remainingDiffBytes = MAX_DIFF_BYTES;
   const fileSections: string[] = [];
   let truncatedPatchCount = 0;
@@ -434,12 +660,12 @@ export function buildForkReviewPrompt(options: {
     }
 
     const perFileLimit = Math.min(MAX_FILE_PATCH_BYTES, remainingDiffBytes);
-    const patchTrunc = truncateUtf8(file.patch, perFileLimit);
+    const patchTrunc = truncateEscapedUtf8(file.patch, perFileLimit);
     remainingDiffBytes -= Buffer.byteLength(patchTrunc.text, "utf8");
     if (patchTrunc.truncated) truncatedPatchCount += 1;
 
     const note = patchTrunc.truncated ? "\n... (patch truncated due to size limit)" : "";
-    fileSections.push(`${header}\n\`\`\`diff\n${escapeUntrustedText(patchTrunc.text)}${note}\n\`\`\``);
+    fileSections.push(`${header}\n\`\`\`diff\n${patchTrunc.text}${note}\n\`\`\``);
   }
 
   const safeBaseRef = escapeUntrustedText(options.pr.base.ref);
@@ -478,7 +704,7 @@ export function buildForkReviewPrompt(options: {
     "",
     "## PR Description",
     bodyTrunc.text
-      ? `${escapeUntrustedText(bodyTrunc.text)}${bodyTrunc.truncated ? "\n... (description truncated)" : ""}`
+      ? `${bodyTrunc.text}${bodyTrunc.truncated ? "\n... (description truncated)" : ""}`
       : "(empty)",
     "",
     "## Changed Files & Patches",
@@ -524,9 +750,14 @@ export function buildForkReviewPrompt(options: {
  * stdout. When tool calls occurred, returns ONLY text emitted after the last `tool_use` event
  * (never falling back to pre-tool narration if the terminal turn produced no text).
  */
-export function parseOpencodeJsonOutput(jsonl: string): { text: string; errors: string[] } {
+export function parseOpencodeJsonOutput(jsonl: string): {
+  text: string;
+  errors: string[];
+  finishReason?: string;
+} {
   const entries: Array<{ kind: "text"; text: string } | { kind: "tool_use" }> = [];
   const errors: string[] = [];
+  let finishReason: string | undefined;
 
   for (const rawLine of jsonl.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -554,6 +785,14 @@ export function parseOpencodeJsonOutput(jsonl: string): { text: string; errors: 
       continue;
     }
 
+    if (record.type === "step_finish") {
+      const part = record.part as Record<string, unknown> | undefined;
+      if (typeof part?.reason === "string" && part.reason.trim()) {
+        finishReason = part.reason.trim();
+      }
+      continue;
+    }
+
     if (record.type === "text") {
       const part = record.part as Record<string, unknown> | undefined;
       if (typeof part?.text === "string" && part.text.trim()) {
@@ -576,7 +815,11 @@ export function parseOpencodeJsonOutput(jsonl: string): { text: string; errors: 
     .filter((entry): entry is { kind: "text"; text: string } => entry.kind === "text")
     .map((entry) => entry.text);
 
-  return { text: selected.join("\n\n").trim(), errors };
+  return {
+    text: selected.join("\n\n").trim(),
+    errors,
+    ...(finishReason ? { finishReason } : {}),
+  };
 }
 
 /**
@@ -910,107 +1153,128 @@ async function runReview(): Promise<void> {
     mkdirSync(join(xdgRoot, subdir), { recursive: true });
   }
 
-  const nodeDir = dirname(dirname(realpathSync(process.execPath)));
-  const sandboxPath =
-    nodeDir === "/usr"
-      ? "/opt/opencode/node_modules/.bin:/usr/bin:/bin"
-      : "/opt/opencode/node_modules/.bin:/opt/node/bin:/usr/bin:/bin";
-  const configContent = buildForkReviewConfig({ model });
-  const env = buildOpencodeChildEnv(process.env, {
-    configContent,
-    xdgRoot: "/xdg",
-    homeDir: "/tmp",
-    pathEnv: sandboxPath,
-  });
-  const timeoutMs = Number.parseInt(process.env.FORK_REVIEW_TIMEOUT_MS ?? "", 10) || DEFAULT_RUN_TIMEOUT_MS;
-
-  // Pass the prompt over stdin rather than `--file`: in OpenCode 1.19.6 `--file` is a greedy array
-  // option and also truncates local attachments through the 50 KiB / 2,000-line Read tool cap.
-  const opencodeCommand = [
-    "/opt/opencode/node_modules/.bin/opencode",
-    "run",
-    "--agent",
-    "bonk-fork-reviewer",
-    "--model",
-    `cloudflare-ai-gateway/${model}`,
-    "--variant",
-    "xhigh",
-    "--format",
-    "json",
-  ];
-  const extraRoPaths = [env.SSL_CERT_FILE, env.SSL_CERT_DIR, env.NODE_EXTRA_CA_CERTS].filter(
-    (p): p is string => Boolean(p),
-  );
-  const bwrapArgs = buildBwrapArgs({
-    baseDir: canonicalBaseDir,
-    xdgRoot,
-    opencodeDir,
-    nodeDir,
-    extraRoPaths,
-    command: opencodeCommand,
+  const proxy = await startGatewayAuthProxy({
+    accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
+    gatewayId: process.env.CLOUDFLARE_GATEWAY_ID,
+    apiToken: process.env.CLOUDFLARE_API_TOKEN,
+    model,
   });
 
-  // Discard child stderr so raw provider diagnostics, untrusted PR text, and GitHub Actions
-  // workflow commands (`::...` or legacy `##[...]`) can never enter the job log.
-  const { promise: childDone, resolve: resolveChild, reject: rejectChild } = Promise.withResolvers<{
-    exitCode: number | null;
-    stdout: string;
-    timedOut: boolean;
-  }>();
-  const child = spawn("bwrap", bwrapArgs, {
-    env,
-    stdio: ["pipe", "pipe", "ignore"],
-  });
-  let out = "";
-  let didTimeout = false;
+  try {
+    const nodeDir = dirname(dirname(realpathSync(process.execPath)));
+    const sandboxPath =
+      nodeDir === "/usr"
+        ? "/opt/opencode/node_modules/.bin:/usr/bin:/bin"
+        : "/opt/opencode/node_modules/.bin:/opt/node/bin:/usr/bin:/bin";
+    const configContent = buildForkReviewConfig({
+      model,
+      proxyBaseUrl: proxy.baseUrl,
+      proxyApiKey: proxy.proxyApiKey,
+    });
+    const env = buildOpencodeChildEnv(process.env, {
+      configContent,
+      xdgRoot: "/xdg",
+      homeDir: "/tmp",
+      pathEnv: sandboxPath,
+    });
+    const timeoutMs = Number.parseInt(process.env.FORK_REVIEW_TIMEOUT_MS ?? "", 10) || DEFAULT_RUN_TIMEOUT_MS;
 
-  child.stdout.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => {
-    out += chunk;
-  });
+    // Pass the prompt over stdin rather than `--file`: in OpenCode 1.19.6 `--file` is a greedy array
+    // option and also truncates local attachments through the 50 KiB / 2,000-line Read tool cap.
+    // Pass a fixed `--title` so OpenCode skips its secondary title-generation LLM request.
+    const opencodeCommand = [
+      "/opt/opencode/node_modules/.bin/opencode",
+      "run",
+      "--title",
+      "Bonk fork review",
+      "--agent",
+      "bonk-fork-reviewer",
+      "--model",
+      `cloudflare-ai-gateway/${model}`,
+      "--variant",
+      "xhigh",
+      "--format",
+      "json",
+    ];
+    const extraRoPaths = [env.SSL_CERT_FILE, env.SSL_CERT_DIR, env.NODE_EXTRA_CA_CERTS].filter(
+      (p): p is string => Boolean(p),
+    );
+    const bwrapArgs = buildBwrapArgs({
+      baseDir: canonicalBaseDir,
+      xdgRoot,
+      opencodeDir,
+      nodeDir,
+      extraRoPaths,
+      command: opencodeCommand,
+    });
 
-  const timer = setTimeout(() => {
-    didTimeout = true;
-    child.kill("SIGTERM");
-    setTimeout(() => child.kill("SIGKILL"), 5_000).unref();
-  }, timeoutMs);
+    // Discard child stderr so raw provider diagnostics, untrusted PR text, and GitHub Actions
+    // workflow commands (`::...` or legacy `##[...]`) can never enter the job log.
+    const { promise: childDone, resolve: resolveChild, reject: rejectChild } = Promise.withResolvers<{
+      exitCode: number | null;
+      stdout: string;
+      timedOut: boolean;
+    }>();
+    const child = spawn("bwrap", bwrapArgs, {
+      env,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    let out = "";
+    let didTimeout = false;
 
-  child.on("error", (error) => {
-    clearTimeout(timer);
-    rejectChild(error);
-  });
-  child.on("close", (code) => {
-    clearTimeout(timer);
-    resolveChild({ exitCode: code, stdout: out, timedOut: didTimeout });
-  });
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      out += chunk;
+    });
 
-  child.stdin.on("error", () => {
-    // Process may exit early before consuming stdin; close handler reports the exit code.
-  });
-  child.stdin.end(prompt);
+    const timer = setTimeout(() => {
+      didTimeout = true;
+      child.kill("SIGTERM");
+      setTimeout(() => child.kill("SIGKILL"), 5_000).unref();
+    }, timeoutMs);
 
-  const { exitCode, stdout, timedOut } = await childDone;
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      rejectChild(error);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolveChild({ exitCode: code, stdout: out, timedOut: didTimeout });
+    });
 
-  if (timedOut) {
-    throw new Error(`OpenCode fork review timed out after ${Math.round(timeoutMs / 60_000)} minutes.`);
+    child.stdin.on("error", () => {
+      // Process may exit early before consuming stdin; close handler reports the exit code.
+    });
+    child.stdin.end(prompt);
+
+    const { exitCode, stdout, timedOut } = await childDone;
+
+    if (timedOut) {
+      throw new Error(`OpenCode fork review timed out after ${Math.round(timeoutMs / 60_000)} minutes.`);
+    }
+
+    const parsed = parseOpencodeJsonOutput(stdout);
+    if (parsed.errors.length > 0) {
+      throw new Error(`OpenCode reported ${parsed.errors.length} error(s): ${parsed.errors.join(", ")}.`);
+    }
+    if (exitCode !== 0) {
+      throw new Error(`opencode run exited with code ${exitCode ?? "null"}.`);
+    }
+    if (parsed.finishReason === "length") {
+      throw new Error("OpenCode stopped due to output length limit; refusing to publish incomplete review.");
+    }
+    if (!parsed.text) {
+      throw new Error("OpenCode finished without producing review text.");
+    }
+    if (containsSecretValue(parsed.text, [process.env.CLOUDFLARE_API_TOKEN])) {
+      throw new Error("Refusing to emit review output containing a runtime secret.");
+    }
+
+    writeFileSync(join(workDir, "review.md"), `${parsed.text}\n`, "utf8");
+    console.log(`Generated read-only fork review (${parsed.text.length} chars).`);
+  } finally {
+    await proxy.close();
   }
-
-  const parsed = parseOpencodeJsonOutput(stdout);
-  if (parsed.errors.length > 0) {
-    throw new Error(`OpenCode reported ${parsed.errors.length} error(s): ${parsed.errors.join(", ")}.`);
-  }
-  if (exitCode !== 0) {
-    throw new Error(`opencode run exited with code ${exitCode ?? "null"}.`);
-  }
-  if (!parsed.text) {
-    throw new Error("OpenCode finished without producing review text.");
-  }
-  if (containsSecretValue(parsed.text, [process.env.CLOUDFLARE_API_TOKEN])) {
-    throw new Error("Refusing to emit review output containing a runtime secret.");
-  }
-
-  writeFileSync(join(workDir, "review.md"), `${parsed.text}\n`, "utf8");
-  console.log(`Generated read-only fork review (${parsed.text.length} chars).`);
 }
 
 async function runPost(): Promise<void> {

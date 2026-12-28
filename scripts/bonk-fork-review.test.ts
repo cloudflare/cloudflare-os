@@ -18,7 +18,9 @@ import {
   githubRequest,
   parseOpencodeJsonOutput,
   removeWorkspaceSymlinks,
+  resolveGatewayUpstream,
   sanitizeModelMarkdown,
+  startGatewayAuthProxy,
   type ForkPullRequest,
   type ForkPullRequestFile,
   type ForkReviewMeta,
@@ -119,13 +121,17 @@ describe("containsMention", () => {
       const cases: Array<[string, boolean]> = [
         ["/bonk", true],
         ["/BONK review this", true],
+        ["\t/bonk\nplease check", true],
         ["Hey @ask-bonk, take a look.", true],
+        ["\u00a0/bonk", false],
+        ["/bonk\u00a0please", false],
         ["(@ask-bonk) please check", false],
         ["Please check .github/workflows/bonk.yml", false],
         ["Use `/bonk` to invoke", false],
         ["foo/bonk", false],
       ];
       for (const [body, expected] of cases) {
+        assert.equal(containsMention(body), expected, `containsMention mismatch for: ${JSON.stringify(body)}`);
         writeFileSync(eventPath, JSON.stringify({ comment: { body } }), "utf8");
         let matched = true;
         try {
@@ -343,7 +349,9 @@ describe("buildOpencodeChildEnv", () => {
       assert.equal(isAllowed, true, `unexpected env key leaked to opencode: ${key}`);
     }
 
-    assert.equal(childEnv.CLOUDFLARE_API_TOKEN, "aig-secret");
+    assert.equal(childEnv.CLOUDFLARE_API_TOKEN, undefined);
+    assert.equal(childEnv.CLOUDFLARE_ACCOUNT_ID, undefined);
+    assert.equal(childEnv.CLOUDFLARE_GATEWAY_ID, undefined);
     assert.equal(childEnv.GH_TOKEN, undefined);
     assert.equal(childEnv.GITHUB_ENV, undefined);
     assert.equal(childEnv.OPENCODE_CONFIG, undefined);
@@ -354,6 +362,83 @@ describe("buildOpencodeChildEnv", () => {
     assert.equal(childEnv.XDG_CONFIG_HOME, "/tmp/bonk-fork/xdg/config");
     assert.equal(childEnv.XDG_DATA_HOME, "/tmp/bonk-fork/xdg/data");
     assert.equal(childEnv.XDG_CACHE_HOME, "/tmp/bonk-fork/xdg/cache");
+  });
+});
+
+describe("startGatewayAuthProxy", () => {
+  it("resolves native AI Gateway upstreams and rewrites model IDs cleanly", () => {
+    const oa = resolveGatewayUpstream({ accountId: "acct", gatewayId: "gw", model: "openai/gpt-6.2-sol" });
+    assert.equal(oa.kind, "openai");
+    assert.equal(oa.upstreamBaseUrl, "https://gateway.ai.cloudflare.com/v1/acct/gw/openai");
+    assert.equal(oa.rewriteModelId("openai/gpt-6.2-sol"), "gpt-6.2-sol");
+
+    const ant = resolveGatewayUpstream({ accountId: "acct", gatewayId: "gw", model: "anthropic/claude-opus-4.6" });
+    assert.equal(ant.kind, "anthropic");
+    assert.equal(ant.upstreamBaseUrl, "https://gateway.ai.cloudflare.com/v1/acct/gw/anthropic/v1");
+    assert.equal(ant.rewriteModelId("anthropic/claude-opus-4.6"), "claude-opus-4-6");
+
+    const compat = resolveGatewayUpstream({ accountId: "acct", gatewayId: "gw", model: "google/gemini-3" });
+    assert.equal(compat.kind, "compat");
+    assert.equal(compat.upstreamBaseUrl, "https://gateway.ai.cloudflare.com/v1/acct/gw/compat");
+    assert.equal(compat.rewriteModelId("google/gemini-3"), "google/gemini-3");
+  });
+
+  it("validates proxy auth, restricts paths, strips dummy keys, injects cf-aig-authorization, and streams responses", async () => {
+    const seen: Array<{ url: string; auth: string | null; xApiKey: string | null; aigAuth: string | null; body: string }> = [];
+    const proxy = await startGatewayAuthProxy({
+      accountId: "acct-1",
+      gatewayId: "gw-1",
+      apiToken: "real-cf-secret-token",
+      model: "openai/gpt-6.2-sol",
+      gatewayOrigin: "https://gateway.example.test",
+      fetchImpl: async (input, init) => {
+        const headers = new Headers(init?.headers);
+        seen.push({
+          url: String(input),
+          auth: headers.get("authorization"),
+          xApiKey: headers.get("x-api-key"),
+          aigAuth: headers.get("cf-aig-authorization"),
+          body: new TextDecoder().decode(init?.body as Uint8Array),
+        });
+        return new Response("data: ok\n\n", {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+    });
+
+    try {
+      const unauth = await fetch(`${proxy.baseUrl}/responses`, {
+        method: "POST",
+        headers: { authorization: "Bearer wrong-token", "content-type": "application/json" },
+        body: "{}",
+      });
+      assert.equal(unauth.status, 401);
+
+      const badPath = await fetch(`${proxy.baseUrl}/files`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
+        body: "{}",
+      });
+      assert.equal(badPath.status, 404);
+
+      const ok = await fetch(`${proxy.baseUrl}/responses`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ model: "openai/gpt-6.2-sol", input: "hi" }),
+      });
+      assert.equal(ok.status, 200);
+      assert.equal(await ok.text(), "data: ok\n\n");
+
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0].url, "https://gateway.example.test/v1/acct-1/gw-1/openai/responses");
+      assert.equal(seen[0].auth, null);
+      assert.equal(seen[0].xApiKey, null);
+      assert.equal(seen[0].aigAuth, "Bearer real-cf-secret-token");
+      assert.equal(JSON.parse(seen[0].body).model, "gpt-6.2-sol");
+    } finally {
+      await proxy.close();
+    }
   });
 });
 
@@ -416,6 +501,30 @@ describe("buildForkReviewPrompt", () => {
     assert.ok(prompt.includes("/bonk check security"));
     assert.ok(prompt.includes(`merge base \`${mergeBaseSha}\``));
     assert.ok(prompt.includes(`merge_base_sha: ${mergeBaseSha}`));
+  });
+
+  it("enforces per-file and aggregate 180 KiB patch budgets on escaped bytes without splitting entities", () => {
+    const ampersandPatch = "&".repeat(30_000);
+    const files: ForkPullRequestFile[] = Array.from({ length: 6 }, (_, i) => ({
+      filename: `src/amp-${i}.ts`,
+      status: "modified",
+      additions: 1,
+      deletions: 0,
+      patch: ampersandPatch,
+    }));
+    const pr = makePr({ changed_files: 6 });
+    const { prompt, truncatedPatchCount } = buildForkReviewPrompt({
+      pr,
+      mergeBaseSha: pr.base.sha,
+      files,
+      reviewGuidelines: "Rules",
+      maintainerRequest: "/bonk",
+      commenter: "maintainer",
+    });
+
+    assert.equal(truncatedPatchCount, 6);
+    assert.ok(Buffer.byteLength(prompt, "utf8") < 210_000, "escaped patches must not blow past 180 KiB cap");
+    assert.doesNotMatch(prompt, /&(?:a|am|amp|l|lt|g|gt)(?=\n\.\.\. \(patch truncated)/);
   });
 
   it("flags compareHitFileCap whenever compare returns 300 files regardless of pr.changed_files", () => {
@@ -512,6 +621,19 @@ describe("parseOpencodeJsonOutput", () => {
     const result = parseOpencodeJsonOutput(jsonl);
     assert.deepEqual(result.errors, ["AuthError", "UnknownError"]);
     assert.equal(result.text, "");
+  });
+
+  it("captures final step_finish reason so length-truncated runs can be rejected", () => {
+    const jsonl = [
+      JSON.stringify({ type: "text", part: { text: "Partial review cut off mid-sent" } }),
+      JSON.stringify({ type: "step_finish", part: { reason: "length" } }),
+    ].join("\n");
+
+    assert.deepEqual(parseOpencodeJsonOutput(jsonl), {
+      text: "Partial review cut off mid-sent",
+      errors: [],
+      finishReason: "length",
+    });
   });
 });
 
@@ -727,10 +849,18 @@ describe("bonk.yml workflow security invariants", () => {
     const recheckIdx = bonkSection.indexOf("Re-verify live authorization before checkout");
     const checkoutIdx = bonkSection.indexOf("actions/checkout@");
     assert.ok(recheckIdx > 0 && recheckIdx < checkoutIdx, "live auth re-check must run before checkout");
+    assert.match(bonkSection, /EXPECTED_HEAD_SHA:\s*\$\{\{\s*needs\.classify\.outputs\.head_sha\s*\}\}/);
+    assert.match(bonkSection, /"\$pr_head_sha" != "\$EXPECTED_HEAD_SHA"/);
   });
 
   it("isolates bonk-fork from fork code execution, OIDC, contents:write, re-run bypass, and cross-step secrets", () => {
     assert.match(forkSection, /concurrency:/);
+    const forkRecheckIdx = forkSection.indexOf("Re-verify live authorization before fork review");
+    const forkCheckoutIdx = forkSection.indexOf("actions/checkout@");
+    assert.ok(
+      forkRecheckIdx > 0 && forkRecheckIdx < forkCheckoutIdx,
+      "bonk-fork live auth re-check must run before checkout and setup",
+    );
     assert.doesNotMatch(forkSection, /id-token:\s*write/);
     assert.match(forkSection, /needs\.classify\.outputs\.attempt == github\.run_attempt/);
     assert.doesNotMatch(forkSection, /contents:\s*write/);
