@@ -54,8 +54,6 @@ export type GoogleObservabilityFields = {
   providerError: string;
   /** Whether a failed Google request's error body was read to the end and parsed. */
   providerErrorRead: boolean;
-  /** Whether a failed Google request's error body was given up on before its end. */
-  providerErrorCutOff: boolean;
   providerReasons: string[];
   providerStatus: string;
   /** Why a stored copy of a Google Doc was removed, as a class: never a name or any text. */

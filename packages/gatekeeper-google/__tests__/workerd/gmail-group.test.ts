@@ -557,15 +557,10 @@ describe("Gmail group members", () => {
     expect(await gmail.admits()).toBe(false);
   });
 
-  it.each([
-    ["is empty", () => null],
-    ["is not JSON", () => "<html>Forbidden</html>"],
-    ["breaks off", () => new ReadableStream({pull: controller => controller.error(new Error("connection reset"))})],
-    ["gives another reason", () => refusedFor(["IAM_PERMISSION_DENIED"])],
-  ])("takes a 403 whose body %s as the group hiding its members", async (_what, body) => {
+  it("takes a 403 for another reason as the group hiding its members", async () => {
     const gmail = harness();
     gmail.backend.members.add(MEMBER);
-    gmail.backend.membershipRefusal = body;
+    gmail.backend.membershipRefusal = () => refusedFor(["IAM_PERMISSION_DENIED"]);
     expect(await gmail.admits()).toBe(false);
   });
 
@@ -574,7 +569,12 @@ describe("Gmail group members", () => {
     ["the API is off, after another reason", () => refusedFor(["SERVICE_DISABLED"], ["FORBIDDEN"]), /needs the Cloud Identity API/],
     ["the account hasn't allowed group access, after another reason",
       () => refusedFor(["ACCESS_TOKEN_SCOPE_INSUFFICIENT"], ["FORBIDDEN"]), /hasn't let this app see its groups/],
-    // The reason may be in the part that never came.
+    // The reason may be in what could not be read.
+    ["nothing", () => null, /memberships.lookup failed \[http=403\]/],
+    ["nothing in JSON", () => "<html>Forbidden</html>", /memberships.lookup failed \[http=403\]/],
+    ["nothing before it breaks off", () => new ReadableStream({
+      pull: controller => controller.error(new Error("connection reset")),
+    }), /memberships.lookup failed \[http=403\]/],
     ["nothing in time", () => new ReadableStream({
       start: controller => controller.enqueue(new TextEncoder().encode('{"error": {"code": 403')),
     }), /memberships.lookup failed \[http=403\]/],
