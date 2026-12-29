@@ -11,16 +11,18 @@ import { vitestTask } from '@gadgets/scripts/vitest-task'
 // pattern matching every package's `dist` would drop a real input.
 const frontendBundleTaskOptions = {
   dependsOn: ['clean:dist'],
-  env: ['VITE_*'],
-  input: [
-    { auto: true },
-    { pattern: '!dist/**', base: 'package' } as const,
-    // Wrangler's scratch bundles are randomly named, and tracking reaches past the package that
-    // owns the task, so any sibling that ran `wrangler dev` guarantees a miss here. Workspace-wide
-    // for that reason; `build:app` and the shared `test` task exclude the same tree.
-    { pattern: '!**/.wrangler/**', base: 'workspace' } as const,
-  ],
-  output: ['dist/**'],
+  cache: {
+    env: ['VITE_*'],
+    input: [
+      { auto: true },
+      { pattern: '!dist/**', base: 'package' } as const,
+      // Wrangler's scratch bundles are randomly named, and tracking reaches past the package that
+      // owns the task, so any sibling that ran `wrangler dev` guarantees a miss here. Workspace-wide
+      // for that reason; `build:app` and the shared `test` task exclude the same tree.
+      { pattern: '!**/.wrangler/**', base: 'workspace' } as const,
+    ],
+    output: ['dist/**'],
+  },
 }
 
 const ownDist = { pattern: '!dist/**', base: 'package' } as const

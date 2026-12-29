@@ -21,8 +21,10 @@ export default withVitestTask(
          */
         build: {
           command: 'tsc',
-          input: [{ auto: true }, { pattern: '!dist/**', base: 'package' } as const],
-          output: ['dist/**'],
+          cache: {
+            input: [{ auto: true }, { pattern: '!dist/**', base: 'package' } as const],
+            output: ['dist/**'],
+          },
         },
       },
     },
