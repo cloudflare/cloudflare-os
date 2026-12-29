@@ -1265,5 +1265,10 @@ describe("bonk.yml workflow security invariants", () => {
     assert.ok(postStep, "bonk-fork must have a post step");
     assert.match(postStep, /PR_NUMBER:\s*\$\{\{\s*needs\.classify\.outputs\.pr_number\s*\}\}/);
     assert.match(postStep, /EXPECTED_HEAD_SHA:\s*\$\{\{\s*needs\.classify\.outputs\.head_sha\s*\}\}/);
+
+    const failureStep = steps.find((step) => step.includes("Notify on fork review failure"));
+    assert.ok(failureStep, "bonk-fork must notify the requester on post-auth failures");
+    assert.match(forkSection, /id:\s*auth/);
+    assert.match(failureStep, /if:\s*\$\{\{\s*failure\(\) && steps\.auth\.outcome == 'success'\s*\}\}/);
   });
 });

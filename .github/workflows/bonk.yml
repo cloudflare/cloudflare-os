@@ -302,6 +302,7 @@ jobs:
       # running an authenticated model review, so a revoked requester cannot spend AI credits or
       # post a bot comment.
       - name: Re-verify live authorization before fork review
+        id: auth
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -405,3 +406,16 @@ jobs:
           EXPECTED_HEAD_SHA: ${{ needs.classify.outputs.head_sha }}
           WORK_DIR: ${{ runner.temp }}/bonk-fork
         run: node scripts/bonk-fork-review.ts post
+
+      - name: Notify on fork review failure
+        if: ${{ failure() && steps.auth.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.classify.outputs.pr_number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || exit 0
+          gh api "repos/$GH_REPO/issues/$PR_NUMBER/comments" \
+            -f body="Bonk's read-only fork review did not complete (for example, the PR or base branch updated during setup, or the review runner failed). Check the [workflow run]($RUN_URL) and comment \`/bonk\` to retry." >/dev/null
