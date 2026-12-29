@@ -1036,6 +1036,69 @@ describe("parseOpencodeJsonOutput", () => {
       finishReason: "length",
     });
   });
+
+  it("publishes only the final assistant message when compaction emits an earlier summary", () => {
+    const jsonl = [
+      JSON.stringify({ type: "step_start", part: { messageID: "msg_1", type: "step-start" } }),
+      JSON.stringify({ type: "text", part: { messageID: "msg_1", type: "text", text: "Checking diff..." } }),
+      JSON.stringify({ type: "tool_use", part: { messageID: "msg_1", type: "tool", tool: "read" } }),
+      JSON.stringify({ type: "step_finish", part: { messageID: "msg_1", type: "step-finish", reason: "tool-calls" } }),
+      JSON.stringify({ type: "step_start", part: { messageID: "msg_2", type: "step-start" } }),
+      JSON.stringify({
+        type: "text",
+        part: { messageID: "msg_2", type: "text", text: "## Session compaction summary\nInternal recap." },
+      }),
+      JSON.stringify({ type: "step_finish", part: { messageID: "msg_2", type: "step-finish", reason: "length" } }),
+      JSON.stringify({
+        type: "text",
+        part: {
+          messageID: "msg_continue",
+          type: "text",
+          synthetic: true,
+          text: "Continue if you have next steps.",
+        },
+      }),
+      JSON.stringify({ type: "step_start", part: { messageID: "msg_3", type: "step-start" } }),
+      JSON.stringify({ type: "text", part: { messageID: "msg_3", type: "text", text: "### Findings\n\nLooks good." } }),
+      JSON.stringify({ type: "step_finish", part: { messageID: "msg_3", type: "step-finish", reason: "stop" } }),
+    ].join("\n");
+
+    assert.deepEqual(parseOpencodeJsonOutput(jsonl), {
+      text: "### Findings\n\nLooks good.",
+      errors: [],
+      finishReason: "stop",
+    });
+  });
+
+  it("does not fall back to an earlier compaction summary when the final assistant message produces no text", () => {
+    const jsonl = [
+      JSON.stringify({ type: "step_start", part: { messageID: "msg_1", type: "step-start" } }),
+      JSON.stringify({
+        type: "text",
+        part: { messageID: "msg_1", type: "text", text: "## Session compaction summary\nInternal recap." },
+      }),
+      JSON.stringify({ type: "step_finish", part: { messageID: "msg_1", type: "step-finish", reason: "stop" } }),
+      JSON.stringify({
+        type: "text",
+        part: {
+          messageID: "msg_continue",
+          type: "text",
+          synthetic: true,
+          text: "Continue if you have next steps.",
+        },
+      }),
+      JSON.stringify({ type: "step_start", part: { messageID: "msg_2", type: "step-start" } }),
+      JSON.stringify({ type: "text", part: { messageID: "msg_2", type: "text", text: "Checking one more file..." } }),
+      JSON.stringify({ type: "tool_use", part: { messageID: "msg_2", type: "tool", tool: "read" } }),
+      JSON.stringify({ type: "step_finish", part: { messageID: "msg_2", type: "step-finish", reason: "tool-calls" } }),
+    ].join("\n");
+
+    assert.deepEqual(parseOpencodeJsonOutput(jsonl), {
+      text: "",
+      errors: [],
+      finishReason: "tool-calls",
+    });
+  });
 });
 
 describe("sanitizeModelMarkdown", () => {

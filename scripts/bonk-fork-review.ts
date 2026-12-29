@@ -837,19 +837,39 @@ function formatBoundedBody(body: { text: string; truncated: boolean }): string {
   return body.text;
 }
 
+interface ParsedAssistantMessage {
+  postToolTexts: string[];
+  finishReason?: string;
+}
+
 /**
- * Extracts the assistant's final Markdown review text from `opencode run --format json` JSONL
- * stdout. When tool calls occurred, returns ONLY text emitted after the last `tool_use` event
- * (never falling back to pre-tool narration if the terminal turn produced no text).
+ * Extracts the final assistant message's Markdown review text and finish reason from
+ * `opencode run --format json` JSONL stdout. Parts are grouped by `part.messageID` so earlier
+ * assistant messages (such as internal compaction summaries) are never joined into the published
+ * review; within the final message, returns ONLY text emitted after its last `tool_use` event
+ * (never falling back to pre-tool narration or an earlier message if the terminal turn produced
+ * no text).
  */
 export function parseOpencodeJsonOutput(jsonl: string): {
   text: string;
   errors: string[];
   finishReason?: string;
 } {
-  let postToolTexts: string[] = [];
+  const messages = new Map<string, ParsedAssistantMessage>();
+  let lastMessageId: string | undefined;
   const errors: string[] = [];
-  let finishReason: string | undefined;
+
+  const touchMessage = (part: Record<string, unknown> | undefined): ParsedAssistantMessage => {
+    const messageId =
+      typeof part?.messageID === "string" && part.messageID.trim() ? part.messageID.trim() : "";
+    lastMessageId = messageId;
+    let message = messages.get(messageId);
+    if (!message) {
+      message = { postToolTexts: [] };
+      messages.set(messageId, message);
+    }
+    return message;
+  };
 
   for (const rawLine of jsonl.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -868,25 +888,33 @@ export function parseOpencodeJsonOutput(jsonl: string): {
       const err = record.error as Record<string, unknown> | undefined;
       const rawName = typeof err?.name === "string" ? err.name.trim() : "";
       errors.push(SAFE_ERROR_NAME_RE.test(rawName) ? rawName : "UnknownError");
+    } else if (record.type === "step_start") {
+      const part = record.part as Record<string, unknown> | undefined;
+      touchMessage(part).finishReason = undefined;
     } else if (record.type === "tool_use") {
-      postToolTexts = [];
+      const part = record.part as Record<string, unknown> | undefined;
+      touchMessage(part).postToolTexts = [];
     } else if (record.type === "step_finish") {
       const part = record.part as Record<string, unknown> | undefined;
+      const message = touchMessage(part);
       if (typeof part?.reason === "string" && part.reason.trim()) {
-        finishReason = part.reason.trim();
+        message.finishReason = part.reason.trim();
       }
     } else if (record.type === "text") {
       const part = record.part as Record<string, unknown> | undefined;
+      if (part?.synthetic === true || part?.ignored === true) continue;
+      const message = touchMessage(part);
       if (typeof part?.text === "string" && part.text.trim()) {
-        postToolTexts.push(part.text.trim());
+        message.postToolTexts.push(part.text.trim());
       }
     }
   }
 
+  const finalMessage = lastMessageId !== undefined ? messages.get(lastMessageId) : undefined;
   return {
-    text: postToolTexts.join("\n\n").trim(),
+    text: finalMessage ? finalMessage.postToolTexts.join("\n\n").trim() : "",
     errors,
-    ...(finishReason ? { finishReason } : {}),
+    ...(finalMessage?.finishReason ? { finishReason: finalMessage.finishReason } : {}),
   };
 }
 
