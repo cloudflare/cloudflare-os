@@ -1223,6 +1223,7 @@ describe("bonk.yml workflow security invariants", () => {
     assert.ok(recheckIdx > 0 && recheckIdx < checkoutIdx, "live auth re-check must run before checkout");
     assert.match(bonkSection, /EXPECTED_HEAD_SHA:\s*\$\{\{\s*needs\.classify\.outputs\.head_sha\s*\}\}/);
     assert.match(bonkSection, /"\$pr_head_sha" != "\$EXPECTED_HEAD_SHA"/);
+    assert.match(bonkSection, /issues\/\$PR_NUMBER\/comments/);
   });
 
   it("isolates bonk-fork from fork code execution, OIDC, contents:write, re-run bypass, and cross-step secrets", () => {

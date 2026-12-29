@@ -195,6 +195,7 @@ jobs:
           EXPECTED_HEAD_SHA: ${{ needs.classify.outputs.head_sha }}
           COMMENTER: ${{ github.event.comment.user.login }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
 
@@ -224,6 +225,10 @@ jobs:
             fi
             if [[ -z "$EXPECTED_HEAD_SHA" || "$pr_head_sha" != "$EXPECTED_HEAD_SHA" ]]; then
               echo "PR #$PR_NUMBER head moved while queued ($EXPECTED_HEAD_SHA -> $pr_head_sha); re-trigger /bonk on the latest commit."
+              if [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+                gh api "repos/$GH_REPO/issues/$PR_NUMBER/comments" \
+                  -f body="Bonk's queued review was skipped because the PR head updated before checkout. Check the [workflow run]($RUN_URL) and comment \`/bonk\` to retry on the latest commit." >/dev/null || true
+              fi
               exit 1
             fi
           fi
