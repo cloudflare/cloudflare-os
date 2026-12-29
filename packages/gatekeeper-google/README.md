@@ -524,9 +524,9 @@ sometimes `providerSubtype`. Common causes:
 ### Failed requests
 
 A failed Google request logs `google.api.request.failed` with `httpStatus`, `providerCode`,
-`providerStatus` and `providerReasons`: as information for a 404, otherwise as a warning. Drive,
-Calendar and BigQuery requests do not log it. Google's own message is never logged or shown, because
-it can repeat a query or an address.
+`providerStatus` and `providerReasons`, as a warning, or as information for a 404 from Gmail or Cloud
+Identity. Drive, Calendar and BigQuery requests do not log it. The event never holds Google's own
+message, which can repeat a query or an address. BigQuery's errors do show it to the caller.
 
 - `rateLimitExceeded`, `userRateLimitExceeded`, `dailyLimitExceeded`, or any 429: a quota. Try
   later. A daily limit, such as Gmail's on sending, can take hours.
