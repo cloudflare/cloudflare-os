@@ -282,8 +282,9 @@ Disconnecting an account drops its hooks, and its watch or subscription then lap
 
 ### Mail, calendar, chat, tasks and queries
 
-**Gmail** binds all mail, a label or a search. Only **All Gmail** can send, draft and manage labels.
-Mail goes from Gmail's default address unless `from` names an address Gmail offers under "Send mail
+**Gmail** binds all mail, a label or a search. Only **All Gmail** can write new mail and manage labels.
+A label or search connection can still send: it can reply to and forward the mail it reaches, and draft
+both. Mail goes from Gmail's default address unless `from` names an address Gmail offers under "Send mail
 as". A send whose alias has gone is refused, because Gmail would send it from the primary address.
 Approvals show an attachment's name, type, size and SHA-256, not its content. Its bytes are kept
 until the last action that names them is decided, or until an inline forward draft is sent or
@@ -380,9 +381,8 @@ again.
   sharing. Moves and renames show in reads only once approved.
 - **Copies and uploads** take only the sharing of their folder. An upload over an existing name
   needs `overwrite: true`, and Drive keeps the replaced version for good.
-- **Another account.** A sharing change, move, rename, copy or upload fails if another Google
-  account is connected when it is approved. A comment is posted as whichever account is connected
-  then.
+- **Another account.** A sharing change, move, copy or upload fails if another Google account is
+  connected when it is approved. A comment or a rename is made as whichever account is connected then.
 - **Collaborators** are checked against each file, folder and download with their own account
   ([`docs/observers.md`](../../docs/observers.md#10-kernel-checked-subresources-per-observation)).
   An answer is reused for 15 minutes when it allows and 15 seconds when it denies.
@@ -532,7 +532,8 @@ message, which can repeat a query or an address. BigQuery's errors do show it to
   later. A daily limit, such as Gmail's on sending, can take hours.
 - `insufficientPermissions`: the account lacks a scope. Reconnect it.
 - `domainPolicy`: a Workspace administrator has blocked the app.
-- A Gmail connection to a label or a search has no `send()`. Connect **All Gmail**.
+- A Gmail connection to a label or a search can only reply and forward. To write new mail, connect
+  **All Gmail**.
 
 ### Log events
 
