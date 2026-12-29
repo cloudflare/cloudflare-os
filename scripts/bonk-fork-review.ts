@@ -895,6 +895,9 @@ export function parseOpencodeJsonOutput(jsonl: string): {
       message.finishReason = undefined;
     } else if (record.type === "tool_use") {
       const part = record.part as Record<string, unknown> | undefined;
+      const state = part?.state as Record<string, unknown> | undefined;
+      const metadata = state?.metadata as Record<string, unknown> | undefined;
+      if (metadata?.interrupted === true) continue;
       touchMessage(part).postToolTexts = [];
     } else if (record.type === "step_finish") {
       const part = record.part as Record<string, unknown> | undefined;

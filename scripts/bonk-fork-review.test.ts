@@ -1100,7 +1100,7 @@ describe("parseOpencodeJsonOutput", () => {
     });
   });
 
-  it("discards abandoned draft text when OpenCode retries an interrupted step under the same messageID", () => {
+  it("discards abandoned draft text on retry and keeps the completed review across interrupted tool cleanup", () => {
     const jsonl = [
       JSON.stringify({ type: "step_start", part: { messageID: "msg_1", type: "step-start" } }),
       JSON.stringify({
@@ -1113,6 +1113,19 @@ describe("parseOpencodeJsonOutput", () => {
         part: { messageID: "msg_1", type: "text", text: "### Findings\n\nClean answer after retry." },
       }),
       JSON.stringify({ type: "step_finish", part: { messageID: "msg_1", type: "step-finish", reason: "stop" } }),
+      JSON.stringify({
+        type: "tool_use",
+        part: {
+          messageID: "msg_1",
+          type: "tool",
+          tool: "read",
+          state: {
+            status: "error",
+            error: "Tool execution aborted",
+            metadata: { interrupted: true },
+          },
+        },
+      }),
     ].join("\n");
 
     assert.deepEqual(parseOpencodeJsonOutput(jsonl), {
