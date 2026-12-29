@@ -1016,7 +1016,8 @@ describe("sanitizeModelMarkdown", () => {
       "<!<!---->-- contribution-policy-automation -->",
       "<!-- unclosed opener",
       "Ask @cloudflare/security, \\`@octocat\\`, ``@team/alpha``, and `@cloudflare/workers-types`.",
-      "Email user@example.com stays intact.",
+      "Entities: &#64;octocat &#0064;octocat &#x40;octocat &#X0040;octocat &commat;octocat @&#111;ctocat &#64;&#111;ctocat &#64;cloudflare/security.",
+      "Non-at entities &#641; and &#x40a; and email user@example.com stay intact.",
     ].join("\n");
 
     const cleaned = sanitizeModelMarkdown(input);
@@ -1025,9 +1026,18 @@ describe("sanitizeModelMarkdown", () => {
     assert.equal(cleaned.includes("@octocat"), false);
     assert.equal(cleaned.includes("@team/alpha"), false);
     assert.equal(cleaned.includes("@cloudflare/workers-types"), false);
+    assert.equal(cleaned.includes("&#64;"), false);
+    assert.equal(cleaned.includes("&#0064;"), false);
+    assert.equal(cleaned.includes("&#x40;"), false);
+    assert.equal(cleaned.includes("&#X0040;"), false);
+    assert.equal(cleaned.includes("&commat;"), false);
+    assert.equal(cleaned.includes("@&#111;"), false);
     assert.equal(cleaned.includes("@\u200bcloudflare/security"), true);
     assert.equal(cleaned.includes("@\u200boctocat"), true);
     assert.equal(cleaned.includes("@\u200bteam/alpha"), true);
+    assert.equal(cleaned.includes("@\u200b&#111;ctocat"), true);
+    assert.equal(cleaned.includes("&#641;"), true);
+    assert.equal(cleaned.includes("&#x40a;"), true);
     assert.equal(cleaned.includes("user@example.com"), true);
   });
 });

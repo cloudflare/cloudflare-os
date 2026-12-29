@@ -909,7 +909,8 @@ export function sanitizeModelMarkdown(markdown: string): string {
 
   return text
     .replaceAll("<!--", "&lt;!--")
-    .replace(/(?<![A-Za-z0-9])@(?=[A-Za-z0-9])/g, "@\u200b");
+    .replace(/&(?:#0*64(?:;|(?!\d))|#[xX]0*40(?:;|(?![0-9A-Fa-f]))|commat;)/g, "@\u200b")
+    .replace(/(?<![A-Za-z0-9])@(?=[A-Za-z0-9&])/g, "@\u200b");
 }
 
 function findUnclosedCodeFence(text: string): string | null {
