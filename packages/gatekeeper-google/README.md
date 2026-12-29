@@ -316,9 +316,13 @@ owner shares the gadget, the group's members can open it and nobody else can.
 With `availability=allVisible` it checks the free time of every calendar the account can see. A
 calendar that is not in the list opens by its ID or email address. A change acts with the connected
 account's role, so a collaborator who can build in the workspace can change a calendar Google lets
-them only read. An approved change is checked again, and fails if the event gained or lost guests
-meanwhile. Collaborators who can only read the calendar still see each event's colour, which Google
+them only read. Collaborators who can only read the calendar still see each event's colour, which Google
 shows only to those who can edit it.
+
+An update to an event that a rule could cover is checked again when it is approved. It fails if it now
+falls under another kind or needs a person, as when the event got its first guest or lost its last, or
+when the update would now show the event to more people. Somebody added meanwhile to a meeting that
+already had guests still gets the update.
 
 **Chat** binds the whole account, a space or a thread. Only a whole-account connection can search
 unread messages and start conversations, with people in the account's own organization.
@@ -379,8 +383,9 @@ again.
   reason code.
 - **Moves** stay within one drive and change who has access, since a file takes its new folder's
   sharing. Moves and renames show in reads only once approved.
-- **Copies and uploads** take only the sharing of their folder. An upload over an existing name
-  needs `overwrite: true`, and Drive keeps the replaced version for good.
+- **Copies and uploads** that make a new file take only the sharing of its folder. An upload over an
+  existing name needs `overwrite: true`. The file keeps its own sharing, so whoever could read it can
+  read the new content, and Drive keeps the replaced version for good.
 - **Another account.** A sharing change, move, copy or upload fails if another Google account is
   connected when it is approved. A comment or a rename is made as whichever account is connected then.
 - **Collaborators** are checked against each file, folder and download with their own account
