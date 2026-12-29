@@ -846,9 +846,9 @@ interface ParsedAssistantMessage {
  * Extracts the final assistant message's Markdown review text and finish reason from
  * `opencode run --format json` JSONL stdout. Parts are grouped by `part.messageID` so earlier
  * assistant messages (such as internal compaction summaries) are never joined into the published
- * review; within the final message, returns ONLY text emitted after its last `tool_use` event
- * (never falling back to pre-tool narration or an earlier message if the terminal turn produced
- * no text).
+ * review; within the final message, resets on `step_start` (discarding abandoned drafts when
+ * OpenCode retries an interrupted generation) and `tool_use`, returning ONLY text emitted after
+ * the last `step_start` / `tool_use` event.
  */
 export function parseOpencodeJsonOutput(jsonl: string): {
   text: string;
@@ -890,7 +890,9 @@ export function parseOpencodeJsonOutput(jsonl: string): {
       errors.push(SAFE_ERROR_NAME_RE.test(rawName) ? rawName : "UnknownError");
     } else if (record.type === "step_start") {
       const part = record.part as Record<string, unknown> | undefined;
-      touchMessage(part).finishReason = undefined;
+      const message = touchMessage(part);
+      message.postToolTexts = [];
+      message.finishReason = undefined;
     } else if (record.type === "tool_use") {
       const part = record.part as Record<string, unknown> | undefined;
       touchMessage(part).postToolTexts = [];

@@ -1099,6 +1099,28 @@ describe("parseOpencodeJsonOutput", () => {
       finishReason: "tool-calls",
     });
   });
+
+  it("discards abandoned draft text when OpenCode retries an interrupted step under the same messageID", () => {
+    const jsonl = [
+      JSON.stringify({ type: "step_start", part: { messageID: "msg_1", type: "step-start" } }),
+      JSON.stringify({
+        type: "text",
+        part: { messageID: "msg_1", type: "text", text: "Abandoned draft before overload error." },
+      }),
+      JSON.stringify({ type: "step_start", part: { messageID: "msg_1", type: "step-start" } }),
+      JSON.stringify({
+        type: "text",
+        part: { messageID: "msg_1", type: "text", text: "### Findings\n\nClean answer after retry." },
+      }),
+      JSON.stringify({ type: "step_finish", part: { messageID: "msg_1", type: "step-finish", reason: "stop" } }),
+    ].join("\n");
+
+    assert.deepEqual(parseOpencodeJsonOutput(jsonl), {
+      text: "### Findings\n\nClean answer after retry.",
+      errors: [],
+      finishReason: "stop",
+    });
+  });
 });
 
 describe("sanitizeModelMarkdown", () => {
