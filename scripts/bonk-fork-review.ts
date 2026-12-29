@@ -919,21 +919,6 @@ export function sanitizeModelMarkdown(markdown: string): string {
     .replace(/(?<![A-Za-z0-9])@(?=[A-Za-z0-9&])/g, "@\u200b");
 }
 
-function findUnclosedCodeFence(text: string): string | null {
-  let openFence: string | null = null;
-  for (const line of text.split(/\r?\n/)) {
-    const match = line.match(/^[ \t]*(`{3,}|~{3,})/);
-    if (!match) continue;
-    const marker = match[1];
-    if (!openFence) {
-      openFence = marker;
-    } else if (marker[0] === openFence[0] && marker.length >= openFence.length) {
-      openFence = null;
-    }
-  }
-  return openFence;
-}
-
 /**
  * Wraps the sanitized review text with all provenance and incomplete-coverage warnings in the
  * trusted header (before any model Markdown), bounded safely to GitHub's comment size limit.
@@ -977,37 +962,16 @@ export function formatForkReviewComment(options: {
   if (coverageWarnings.length > 0) {
     headerLines.push(`> **Partial diff coverage:** ${coverageWarnings.join("; ")}.`);
   }
-  const header = `${headerLines.join("\n")}\n\n`;
-
   const sanitized = sanitizeModelMarkdown(options.review).trim();
-  const maxBodyChars = MAX_COMMENT_CHARS - header.length;
-  const truncationNotice = "\n\n*(review truncated to fit GitHub comment limit)*";
-
-  let body: string;
-  if (sanitized.length <= maxBodyChars) {
-    body = sanitized;
-  } else {
-    const baseBudget = Math.max(0, maxBodyChars - truncationNotice.length);
-    let cut = sliceSafeUtf16(sanitized, baseBudget);
-    const openFence = findUnclosedCodeFence(cut);
-    if (openFence) {
-      const closing = `\n${openFence}`;
-      if (closing.length < baseBudget) {
-        cut = sliceSafeUtf16(sanitized, baseBudget - closing.length);
-        const recheckedFence = findUnclosedCodeFence(cut);
-        body = `${cut}${recheckedFence ? `\n${recheckedFence}` : ""}${truncationNotice}`;
-      } else {
-        body = `${cut}${truncationNotice}`;
-      }
-    } else {
-      body = `${cut}${truncationNotice}`;
-    }
-    if (body.length > maxBodyChars) {
-      body = `${sliceSafeUtf16(sanitized, baseBudget)}${truncationNotice}`;
-    }
+  const baseHeader = `${headerLines.join("\n")}\n\n`;
+  if (sanitized.length <= MAX_COMMENT_CHARS - baseHeader.length) {
+    return `${baseHeader}${sanitized}`;
   }
 
-  return `${header}${body}`;
+  headerLines.push("> **Truncated:** review output was shortened to fit GitHub's comment size limit.");
+  const truncatedHeader = `${headerLines.join("\n")}\n\n`;
+  const body = sliceSafeUtf16(sanitized, Math.max(0, MAX_COMMENT_CHARS - truncatedHeader.length));
+  return `${truncatedHeader}${body}`;
 }
 
 /**

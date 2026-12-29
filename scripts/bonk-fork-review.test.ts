@@ -1115,28 +1115,33 @@ describe("formatForkReviewComment", () => {
     assert.equal(mismatchComment.includes("300-file limit"), false);
   });
 
-  it("stays within 65,000 chars with many @mentions, giant fences, and surrogate pairs", () => {
+  it("stays within 65,000 chars, puts truncation notice in the header, and preserves surrogate pairs", () => {
     const meta = makeMeta();
     const mentionSpam = "`@cloudflare/security` ".repeat(4_000);
     const mentionComment = formatForkReviewComment({ review: mentionSpam, meta });
     assert.ok(mentionComment.length <= 65_000);
     assert.equal(mentionComment.includes("@cloudflare/security"), false);
 
-    // Giant 1,000-tilde opening fence must still budget its closing fence within 65,000 chars.
-    const hugeFence = "~".repeat(1_000);
-    const hugeFenceComment = formatForkReviewComment({
-      review: `${hugeFence}\n${"x".repeat(70_000)}\n${hugeFence}`,
+    // Quoted nested Markdown fences (`~~~markdown` containing `~~~ts`) cannot swallow the header notice.
+    const nestedFenceComment = formatForkReviewComment({
+      review: `~~~markdown\n~~~ts\n${"x".repeat(70_000)}\n~~~\n~~~`,
       meta,
     });
-    assert.ok(hugeFenceComment.length <= 65_000);
-    assert.ok(hugeFenceComment.includes(`\n${hugeFence}\n\n*(review truncated to fit GitHub comment limit)*`));
+    assert.ok(nestedFenceComment.length <= 65_000);
+    const fenceStart = nestedFenceComment.indexOf("~~~markdown");
+    assert.ok(fenceStart > 0);
+    assert.ok(
+      nestedFenceComment
+        .slice(0, fenceStart)
+        .includes("> **Truncated:** review output was shortened to fit GitHub's comment size limit."),
+    );
 
     // Fill with emoji (UTF-16 surrogate pairs) inside an unclosed code block past 65,000 chars.
     const review = `\`\`\`ts\n${"😀".repeat(35_000)}\n\`\`\``;
     const comment = formatForkReviewComment({ review, meta });
 
     assert.ok(comment.length <= 65_000);
-    assert.ok(comment.includes("\n```\n\n*(review truncated to fit GitHub comment limit)*"));
+    assert.ok(comment.includes("> **Truncated:** review output was shortened to fit GitHub's comment size limit."));
     // Ensure no lone high surrogate was left behind at the truncation boundary.
     for (let i = 0; i < comment.length; i += 1) {
       const code = comment.charCodeAt(i);
