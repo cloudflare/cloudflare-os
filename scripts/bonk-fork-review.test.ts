@@ -874,6 +874,37 @@ describe("buildForkReviewPrompt", () => {
     assert.doesNotMatch(prompt, /patch truncated due to size limit/);
   });
 
+  it("budgets source files before generated packages/*/worker-configuration.d.ts diffs", () => {
+    const generatedPatch = `@@ -1 +1 @@\n+${"x".repeat(32_000)}`;
+    const generatedFiles: ForkPullRequestFile[] = Array.from({ length: 6 }, (_, i) => ({
+      filename: `packages/pkg-${i}/worker-configuration.d.ts`,
+      status: "modified",
+      additions: 1,
+      deletions: 0,
+      patch: generatedPatch,
+    }));
+    const sourceFile: ForkPullRequestFile = {
+      filename: "packages/workshop-backend/src/user.ts",
+      status: "modified",
+      additions: 1,
+      deletions: 0,
+      patch: "@@ -1 +1 @@\n+export const changed = true;",
+    };
+    const pr = makePr({ changed_files: 7 });
+    const { prompt, truncatedPatchCount } = buildForkReviewPrompt({
+      pr,
+      mergeBaseSha: pr.base.sha,
+      files: [...generatedFiles, sourceFile],
+      reviewGuidelines: "Rules",
+      maintainerRequest: "/bonk",
+      commenter: "maintainer",
+    });
+
+    assert.ok(prompt.includes("### packages/workshop-backend/src/user.ts"));
+    assert.ok(prompt.includes("+export const changed = true;"));
+    assert.ok(truncatedPatchCount >= 1);
+  });
+
   it("budgets rendered file headers (including long renames) inside the 180 KiB diff cap", () => {
     const longPath = `${"dir/".repeat(400)}file.ts`;
     const files: ForkPullRequestFile[] = Array.from({ length: 300 }, (_, i) => ({

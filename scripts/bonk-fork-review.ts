@@ -699,7 +699,13 @@ export function buildForkReviewPrompt(options: {
   };
 
   const truncatedSuffix = "\n... (patch truncated due to size limit)";
-  for (const file of options.files) {
+  // Budget source files before generated `wrangler types` output so large generated diffs
+  // cannot crowd out source changes while still keeping generated files visible when room remains.
+  const orderedFiles = [
+    ...options.files.filter((file) => !/^packages\/[^/]+\/worker-configuration\.d\.ts$/.test(file.filename)),
+    ...options.files.filter((file) => /^packages\/[^/]+\/worker-configuration\.d\.ts$/.test(file.filename)),
+  ];
+  for (const file of orderedFiles) {
     const rename = file.previous_filename
       ? ` (renamed from ${escapeUntrustedText(file.previous_filename)})`
       : "";
