@@ -35,6 +35,8 @@ const MAX_COMPARE_FILES = 300;
 const MAX_COMMENT_CHARS = 65_000;
 const DEFAULT_RUN_TIMEOUT_MS = 20 * 60 * 1000;
 const SHA_RE = /^[0-9a-f]{40}$/;
+const GENERATED_TYPE_FILE_RE = /^packages\/[^/]+\/worker-configuration\.d\.ts$/;
+const SAFE_ERROR_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 
 /**
  * Exact set of parent environment keys forwarded to the sandboxed `bwrap` + `opencode` process.
@@ -309,6 +311,22 @@ export function buildOpencodeChildEnv(
   return env;
 }
 
+const BWRAP_SYSTEM_RO_BINDS: ReadonlyArray<readonly [flag: "--ro-bind" | "--ro-bind-try", path: string]> = [
+  ["--ro-bind", "/usr"],
+  ["--ro-bind-try", "/bin"],
+  ["--ro-bind-try", "/lib"],
+  ["--ro-bind-try", "/lib64"],
+  ["--ro-bind-try", "/sbin"],
+  ["--ro-bind", "/etc/resolv.conf"],
+  ["--ro-bind-try", "/etc/hosts"],
+  ["--ro-bind-try", "/etc/nsswitch.conf"],
+  ["--ro-bind", "/etc/ssl"],
+  ["--ro-bind-try", "/etc/ca-certificates"],
+  ["--ro-bind-try", "/etc/ld.so.cache"],
+  ["--ro-bind-try", "/etc/ld.so.conf"],
+  ["--ro-bind-try", "/etc/ld.so.conf.d"],
+];
+
 /**
  * Builds the `bubblewrap` (`bwrap`) argument vector that isolates `opencode` inside a fresh
  * mount, user, PID, IPC, and UTS namespace:
@@ -333,45 +351,13 @@ export function buildBwrapArgs(options: {
     "--unshare-cgroup-try",
     "--die-with-parent",
     "--new-session",
-    "--ro-bind",
-    "/usr",
-    "/usr",
-    "--ro-bind-try",
-    "/bin",
-    "/bin",
-    "--ro-bind-try",
-    "/lib",
-    "/lib",
-    "--ro-bind-try",
-    "/lib64",
-    "/lib64",
-    "--ro-bind-try",
-    "/sbin",
-    "/sbin",
-    "--ro-bind",
-    "/etc/resolv.conf",
-    "/etc/resolv.conf",
-    "--ro-bind-try",
-    "/etc/hosts",
-    "/etc/hosts",
-    "--ro-bind-try",
-    "/etc/nsswitch.conf",
-    "/etc/nsswitch.conf",
-    "--ro-bind",
-    "/etc/ssl",
-    "/etc/ssl",
-    "--ro-bind-try",
-    "/etc/ca-certificates",
-    "/etc/ca-certificates",
-    "--ro-bind-try",
-    "/etc/ld.so.cache",
-    "/etc/ld.so.cache",
-    "--ro-bind-try",
-    "/etc/ld.so.conf",
-    "/etc/ld.so.conf",
-    "--ro-bind-try",
-    "/etc/ld.so.conf.d",
-    "/etc/ld.so.conf.d",
+  ];
+
+  for (const [flag, mountPath] of BWRAP_SYSTEM_RO_BINDS) {
+    args.push(flag, mountPath, mountPath);
+  }
+
+  args.push(
     "--proc",
     "/proc",
     "--dev",
@@ -389,7 +375,7 @@ export function buildBwrapArgs(options: {
     "/workspace",
     "--chdir",
     "/workspace",
-  ];
+  );
 
   if (options.nodeDir && options.nodeDir !== "/usr") {
     args.push("--ro-bind", options.nodeDir, "/opt/node");
@@ -442,16 +428,15 @@ export function resolveGatewayUpstream(options: {
   const encodedGateway = encodeURIComponent(options.gatewayId);
   const gatewayRoot = `${gatewayOrigin}/v1/${encodedAccount}/${encodedGateway}`;
   const chatAndResponsesPaths: Record<string, true> = { "/chat/completions": true, "/responses": true };
+  const bearer = `Bearer ${options.apiToken}`;
+  const noLogPayload = { "cf-aig-collect-log-payload": "false" };
 
   if (options.model.startsWith("openai/")) {
     return {
       upstreamBaseUrl: `${gatewayRoot}/openai`,
       upstreamModelId: options.model.slice("openai/".length),
       allowedPaths: chatAndResponsesPaths,
-      authHeaders: {
-        "cf-aig-authorization": `Bearer ${options.apiToken}`,
-        "cf-aig-collect-log-payload": "false",
-      },
+      authHeaders: { ...noLogPayload, "cf-aig-authorization": bearer },
     };
   }
   if (options.model.startsWith("anthropic/")) {
@@ -459,10 +444,7 @@ export function resolveGatewayUpstream(options: {
       upstreamBaseUrl: `${gatewayRoot}/anthropic/v1`,
       upstreamModelId: options.model.slice("anthropic/".length).replaceAll(".", "-"),
       allowedPaths: { "/messages": true },
-      authHeaders: {
-        "cf-aig-authorization": `Bearer ${options.apiToken}`,
-        "cf-aig-collect-log-payload": "false",
-      },
+      authHeaders: { ...noLogPayload, "cf-aig-authorization": bearer },
     };
   }
   if (options.model.startsWith("workers-ai/") || options.model.startsWith("@cf/")) {
@@ -472,30 +454,91 @@ export function resolveGatewayUpstream(options: {
       upstreamBaseUrl: `${gatewayRoot}/compat`,
       upstreamModelId: options.model,
       allowedPaths: chatAndResponsesPaths,
-      authHeaders: {
-        authorization: `Bearer ${options.apiToken}`,
-        "cf-aig-authorization": `Bearer ${options.apiToken}`,
-        "cf-aig-collect-log-payload": "false",
-      },
+      authHeaders: { ...noLogPayload, authorization: bearer, "cf-aig-authorization": bearer },
     };
   }
   return {
     upstreamBaseUrl: `${apiOrigin}/client/v4/accounts/${encodedAccount}/ai/v1`,
     upstreamModelId: options.model,
     allowedPaths: chatAndResponsesPaths,
-    authHeaders: {
-      authorization: `Bearer ${options.apiToken}`,
-      "cf-aig-gateway-id": options.gatewayId,
-      "cf-aig-collect-log-payload": "false",
-    },
+    authHeaders: { ...noLogPayload, authorization: bearer, "cf-aig-gateway-id": options.gatewayId },
   };
 }
 
 function constantTimeTokenMatch(actual: string, expected: string): boolean {
   const a = Buffer.from(actual, "utf8");
   const b = Buffer.from(expected, "utf8");
-  if (a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function isProxyRequestAuthorized(
+  req: IncomingMessage,
+  expectedBearer: string,
+  proxyApiKey: string,
+): boolean {
+  const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+  const apiKeyHeader = typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"] : "";
+  return (
+    (authHeader !== "" && constantTimeTokenMatch(authHeader, expectedBearer)) ||
+    (apiKeyHeader !== "" && constantTimeTokenMatch(apiKeyHeader, proxyApiKey))
+  );
+}
+
+async function readIncomingBody(req: IncomingMessage): Promise<Buffer | null> {
+  const chunks: Buffer[] = [];
+  try {
+    for await (const chunk of req) {
+      chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
+    }
+    return Buffer.concat(chunks);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Validates that the JSON body's `model` matches the host-configured `BONK_MODEL` before any
+ * credentials are attached, then replaces it with `upstreamModelId`. Returns `null` on invalid
+ * JSON or model mismatch.
+ */
+function rewriteAndValidateModelBody(
+  rawBody: Buffer,
+  expectedModel: string,
+  upstreamModelId: string,
+): Uint8Array | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody.toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return null;
+  }
+  const body = parsed as Record<string, unknown>;
+  if (body.model !== expectedModel) {
+    return null;
+  }
+  body.model = upstreamModelId;
+  return new Uint8Array(Buffer.from(JSON.stringify(body), "utf8"));
+}
+
+/** Options for starting the host-side Cloudflare AI Gateway loopback auth proxy. */
+export interface GatewayAuthProxyOptions {
+  accountId: string;
+  gatewayId: string;
+  apiToken: string;
+  model: string;
+  gatewayOrigin?: string;
+  apiOrigin?: string;
+  fetchImpl?: typeof fetch;
+}
+
+/** Running loopback auth proxy handle returned by `startGatewayAuthProxy`. */
+export interface GatewayAuthProxy {
+  baseUrl: string;
+  proxyApiKey: string;
+  close: () => Promise<void>;
 }
 
 /**
@@ -505,32 +548,20 @@ function constantTimeTokenMatch(actual: string, expected: string): boolean {
  * `model` strictly to the host-configured `BONK_MODEL` before injecting credentials, and streams
  * responses from Cloudflare AI Gateway.
  */
-export async function startGatewayAuthProxy(options: {
-  accountId: string;
-  gatewayId: string;
-  apiToken: string;
-  model: string;
-  gatewayOrigin?: string;
-  apiOrigin?: string;
-  fetchImpl?: typeof fetch;
-}): Promise<{ baseUrl: string; proxyApiKey: string; close: () => Promise<void> }> {
+export async function startGatewayAuthProxy(
+  options: GatewayAuthProxyOptions,
+): Promise<GatewayAuthProxy> {
   const upstream = resolveGatewayUpstream(options);
   const proxyApiKey = `sandbox-proxy-${randomBytes(24).toString("hex")}`;
   const expectedBearer = `Bearer ${proxyApiKey}`;
   const fetchFn = options.fetchImpl ?? fetch;
 
-  const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+  async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (req.method !== "POST") {
       res.writeHead(405).end();
       return;
     }
-
-    const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
-    const apiKeyHeader = typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"] : "";
-    const authorized =
-      (authHeader !== "" && constantTimeTokenMatch(authHeader, expectedBearer)) ||
-      (apiKeyHeader !== "" && constantTimeTokenMatch(apiKeyHeader, proxyApiKey));
-    if (!authorized) {
+    if (!isProxyRequestAuthorized(req, expectedBearer, proxyApiKey)) {
       res.writeHead(401).end();
       return;
     }
@@ -541,45 +572,22 @@ export async function startGatewayAuthProxy(options: {
       return;
     }
 
-    const chunks: Buffer[] = [];
-    try {
-      for await (const chunk of req) {
-        chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
-      }
-    } catch {
-      // Client disconnected mid-upload; tear down cleanly without throwing an unhandled rejection.
+    const rawBody = await readIncomingBody(req);
+    if (!rawBody) {
       if (!res.destroyed) res.destroy();
       return;
     }
-    const rawBody = Buffer.concat(chunks);
 
-    // Bind every proxied request strictly to the host-configured model BEFORE injecting
-    // credentials so a request cannot steer Unified API (/compat) to another provider.
-    let parsedBody: Record<string, unknown>;
-    try {
-      const parsed: unknown = JSON.parse(rawBody.toString("utf8"));
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-        res.writeHead(400).end();
-        return;
-      }
-      parsedBody = parsed as Record<string, unknown>;
-    } catch {
+    const body = rewriteAndValidateModelBody(rawBody, options.model, upstream.upstreamModelId);
+    if (!body) {
       res.writeHead(400).end();
       return;
     }
-    if (parsedBody.model !== options.model) {
-      res.writeHead(400).end();
-      return;
-    }
-    parsedBody.model = upstream.upstreamModelId;
-    const bodyBuf = Buffer.from(JSON.stringify(parsedBody), "utf8");
 
     const headers = new Headers();
     for (const key of FORWARDED_PROXY_REQ_HEADERS) {
       const value = req.headers[key];
-      if (typeof value === "string") {
-        headers.set(key, value);
-      }
+      if (typeof value === "string") headers.set(key, value);
     }
     for (const [key, value] of Object.entries(upstream.authHeaders)) {
       headers.set(key, value);
@@ -594,7 +602,7 @@ export async function startGatewayAuthProxy(options: {
       const upstreamRes = await fetchFn(`${upstream.upstreamBaseUrl}${reqUrl.pathname}${reqUrl.search}`, {
         method: "POST",
         headers,
-        body: new Uint8Array(bodyBuf),
+        body,
         redirect: "error",
         signal: abortController.signal,
       });
@@ -628,7 +636,7 @@ export async function startGatewayAuthProxy(options: {
         res.destroy();
       }
     }
-  };
+  }
 
   const server = createServer((req, res) => {
     void handleRequest(req, res).catch(() => {
@@ -689,22 +697,28 @@ export function buildForkReviewPrompt(options: {
   let missingPatchCount = 0;
   let budgetOmittedFileCount = 0;
 
-  const tryAppendSection = (section: string): boolean => {
+  function tryAppendSection(section: string): boolean {
     const sepBytes = fileSections.length > 0 ? 2 : 0; // "\n\n"
     const totalBytes = sepBytes + Buffer.byteLength(section, "utf8");
     if (totalBytes > remainingDiffBytes) return false;
     remainingDiffBytes -= totalBytes;
     fileSections.push(section);
     return true;
-  };
+  }
 
   const truncatedSuffix = "\n... (patch truncated due to size limit)";
   // Budget source files before generated `wrangler types` output so large generated diffs
   // cannot crowd out source changes while still keeping generated files visible when room remains.
-  const orderedFiles = [
-    ...options.files.filter((file) => !/^packages\/[^/]+\/worker-configuration\.d\.ts$/.test(file.filename)),
-    ...options.files.filter((file) => /^packages\/[^/]+\/worker-configuration\.d\.ts$/.test(file.filename)),
-  ];
+  const sourceFiles: ForkPullRequestFile[] = [];
+  const generatedTypeFiles: ForkPullRequestFile[] = [];
+  for (const file of options.files) {
+    if (GENERATED_TYPE_FILE_RE.test(file.filename)) {
+      generatedTypeFiles.push(file);
+    } else {
+      sourceFiles.push(file);
+    }
+  }
+  const orderedFiles = [...sourceFiles, ...generatedTypeFiles];
   for (const file of orderedFiles) {
     const rename = file.previous_filename
       ? ` (renamed from ${escapeUntrustedText(file.previous_filename)})`
@@ -777,9 +791,7 @@ export function buildForkReviewPrompt(options: {
     `title: ${escapeUntrustedText(options.pr.title)}`,
     "",
     "## PR Description",
-    bodyTrunc.text
-      ? `${bodyTrunc.text}${bodyTrunc.truncated ? "\n... (description truncated)" : ""}`
-      : "(empty)",
+    formatBoundedBody(bodyTrunc),
     "",
     "## Changed Files & Patches",
     ...fileSections,
@@ -819,6 +831,12 @@ export function buildForkReviewPrompt(options: {
   };
 }
 
+function formatBoundedBody(body: { text: string; truncated: boolean }): string {
+  if (!body.text) return "(empty)";
+  if (body.truncated) return `${body.text}\n... (description truncated)`;
+  return body.text;
+}
+
 /**
  * Extracts the assistant's final Markdown review text from `opencode run --format json` JSONL
  * stdout. When tool calls occurred, returns ONLY text emitted after the last `tool_use` event
@@ -829,7 +847,7 @@ export function parseOpencodeJsonOutput(jsonl: string): {
   errors: string[];
   finishReason?: string;
 } {
-  const entries: Array<{ kind: "text"; text: string } | { kind: "tool_use" }> = [];
+  let postToolTexts: string[] = [];
   const errors: string[] = [];
   let finishReason: string | undefined;
 
@@ -849,48 +867,24 @@ export function parseOpencodeJsonOutput(jsonl: string): {
       // Never propagate raw provider error messages or response bodies into Actions logs.
       const err = record.error as Record<string, unknown> | undefined;
       const rawName = typeof err?.name === "string" ? err.name.trim() : "";
-      const safeName = /^[A-Za-z0-9_.-]{1,64}$/.test(rawName) ? rawName : "UnknownError";
-      errors.push(safeName);
-      continue;
-    }
-
-    if (record.type === "tool_use") {
-      entries.push({ kind: "tool_use" });
-      continue;
-    }
-
-    if (record.type === "step_finish") {
+      errors.push(SAFE_ERROR_NAME_RE.test(rawName) ? rawName : "UnknownError");
+    } else if (record.type === "tool_use") {
+      postToolTexts = [];
+    } else if (record.type === "step_finish") {
       const part = record.part as Record<string, unknown> | undefined;
       if (typeof part?.reason === "string" && part.reason.trim()) {
         finishReason = part.reason.trim();
       }
-      continue;
-    }
-
-    if (record.type === "text") {
+    } else if (record.type === "text") {
       const part = record.part as Record<string, unknown> | undefined;
       if (typeof part?.text === "string" && part.text.trim()) {
-        entries.push({ kind: "text", text: part.text.trim() });
+        postToolTexts.push(part.text.trim());
       }
     }
   }
 
-  let lastToolIndex = -1;
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    if (entries[i].kind === "tool_use") {
-      lastToolIndex = i;
-      break;
-    }
-  }
-
-  const startIndex = lastToolIndex >= 0 ? lastToolIndex + 1 : 0;
-  const selected = entries
-    .slice(startIndex)
-    .filter((entry): entry is { kind: "text"; text: string } => entry.kind === "text")
-    .map((entry) => entry.text);
-
   return {
-    text: selected.join("\n\n").trim(),
+    text: postToolTexts.join("\n\n").trim(),
     errors,
     ...(finishReason ? { finishReason } : {}),
   };
@@ -1011,6 +1005,18 @@ function requireEnv(name: string): string {
   return value;
 }
 
+function requirePrNumber(): number {
+  const raw = requireEnv("PR_NUMBER");
+  if (!/^\d+$/.test(raw)) throw new Error(`Invalid PR_NUMBER: ${raw}`);
+  return Number.parseInt(raw, 10);
+}
+
+function requireSha(name: string): string {
+  const value = requireEnv(name);
+  if (!SHA_RE.test(value)) throw new Error(`Invalid ${name}: ${value}`);
+  return value;
+}
+
 /**
  * Removes every symlink from `rootDir` before mounting it read-only inside `bwrap` so the base
  * tree contains only regular files and directories.
@@ -1081,26 +1087,15 @@ function readCommentBodyFromEvent(eventPath: string | undefined): string {
 async function runPrepare(): Promise<void> {
   const token = requireEnv("GH_TOKEN");
   const repo = requireEnv("GH_REPO");
-  const prNumberRaw = requireEnv("PR_NUMBER");
-  const expectedHeadSha = requireEnv("EXPECTED_HEAD_SHA");
-  const expectedBaseSha = requireEnv("EXPECTED_BASE_SHA");
+  const prNumber = requirePrNumber();
+  const expectedHeadSha = requireSha("EXPECTED_HEAD_SHA");
+  const expectedBaseSha = requireSha("EXPECTED_BASE_SHA");
   const commentBody = readCommentBodyFromEvent(process.env.GITHUB_EVENT_PATH);
   const commenter = requireEnv("COMMENTER");
   const runUrl = requireEnv("RUN_URL");
   const workDir = resolve(requireEnv("WORK_DIR"));
   const repoDir = resolve(process.env.GITHUB_WORKSPACE || process.cwd());
 
-  if (!/^\d+$/.test(prNumberRaw)) {
-    throw new Error(`Invalid PR_NUMBER: ${prNumberRaw}`);
-  }
-  if (!SHA_RE.test(expectedHeadSha)) {
-    throw new Error(`Invalid EXPECTED_HEAD_SHA: ${expectedHeadSha}`);
-  }
-  if (!SHA_RE.test(expectedBaseSha)) {
-    throw new Error(`Invalid EXPECTED_BASE_SHA: ${expectedBaseSha}`);
-  }
-
-  const prNumber = Number.parseInt(prNumberRaw, 10);
   const pr = await githubRequest<ForkPullRequest>(`/repos/${repo}/pulls/${prNumber}`, token);
 
   if (pr.head.sha !== expectedHeadSha) {
@@ -1247,46 +1242,7 @@ async function runReview(): Promise<void> {
       command: opencodeCommand,
     });
 
-    // Discard child stderr so raw provider diagnostics, untrusted PR text, and GitHub Actions
-    // workflow commands (`::...` or legacy `##[...]`) can never enter the job log.
-    const { promise: childDone, resolve: resolveChild, reject: rejectChild } = Promise.withResolvers<{
-      exitCode: number | null;
-      stdout: string;
-      timedOut: boolean;
-    }>();
-    const child = spawn("bwrap", bwrapArgs, {
-      env,
-      stdio: ["pipe", "pipe", "ignore"],
-    });
-    let out = "";
-    let didTimeout = false;
-
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      out += chunk;
-    });
-
-    const timer = setTimeout(() => {
-      didTimeout = true;
-      child.kill("SIGTERM");
-      setTimeout(() => child.kill("SIGKILL"), 5_000).unref();
-    }, timeoutMs);
-
-    child.on("error", (error) => {
-      clearTimeout(timer);
-      rejectChild(error);
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolveChild({ exitCode: code, stdout: out, timedOut: didTimeout });
-    });
-
-    child.stdin.on("error", () => {
-      // Process may exit early before consuming stdin; close handler reports the exit code.
-    });
-    child.stdin.end(prompt);
-
-    const { exitCode, stdout, timedOut } = await childDone;
+    const { exitCode, stdout, timedOut } = await runSandboxedOpencode(bwrapArgs, env, prompt, timeoutMs);
 
     if (timedOut) {
       throw new Error(`OpenCode fork review timed out after ${Math.round(timeoutMs / 60_000)} minutes.`);
@@ -1317,20 +1273,56 @@ async function runReview(): Promise<void> {
   }
 }
 
+function runSandboxedOpencode(
+  bwrapArgs: readonly string[],
+  env: NodeJS.ProcessEnv,
+  prompt: string,
+  timeoutMs: number,
+): Promise<{ exitCode: number | null; stdout: string; timedOut: boolean }> {
+  // Discard child stderr so raw provider diagnostics, untrusted PR text, and GitHub Actions
+  // workflow commands (`::...` or legacy `##[...]`) can never enter the job log.
+  const { promise, resolve: resolveChild, reject: rejectChild } = Promise.withResolvers<{
+    exitCode: number | null;
+    stdout: string;
+    timedOut: boolean;
+  }>();
+  const child = spawn("bwrap", bwrapArgs, { env, stdio: ["pipe", "pipe", "ignore"] });
+  let out = "";
+  let didTimeout = false;
+
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    out += chunk;
+  });
+
+  const timer = setTimeout(() => {
+    didTimeout = true;
+    child.kill("SIGTERM");
+    setTimeout(() => child.kill("SIGKILL"), 5_000).unref();
+  }, timeoutMs);
+
+  child.on("error", (error) => {
+    clearTimeout(timer);
+    rejectChild(error);
+  });
+  child.on("close", (code) => {
+    clearTimeout(timer);
+    resolveChild({ exitCode: code, stdout: out, timedOut: didTimeout });
+  });
+
+  child.stdin.on("error", () => {
+    // Process may exit early before consuming stdin; close handler reports the exit code.
+  });
+  child.stdin.end(prompt);
+  return promise;
+}
+
 async function runPost(): Promise<void> {
   const token = requireEnv("GH_TOKEN");
   const repo = requireEnv("GH_REPO");
-  const prNumberRaw = requireEnv("PR_NUMBER");
-  const expectedHeadSha = requireEnv("EXPECTED_HEAD_SHA");
+  const expectedPrNumber = requirePrNumber();
+  const expectedHeadSha = requireSha("EXPECTED_HEAD_SHA");
   const workDir = resolve(requireEnv("WORK_DIR"));
-
-  if (!/^\d+$/.test(prNumberRaw)) {
-    throw new Error(`Invalid PR_NUMBER: ${prNumberRaw}`);
-  }
-  if (!SHA_RE.test(expectedHeadSha)) {
-    throw new Error(`Invalid EXPECTED_HEAD_SHA: ${expectedHeadSha}`);
-  }
-  const expectedPrNumber = Number.parseInt(prNumberRaw, 10);
 
   const meta = JSON.parse(readFileSync(join(workDir, "meta.json"), "utf8")) as ForkReviewMeta;
   if (meta.prNumber !== expectedPrNumber || meta.headSha !== expectedHeadSha || !SHA_RE.test(meta.headSha)) {

@@ -24,6 +24,8 @@ import {
   type ForkPullRequest,
   type ForkPullRequestFile,
   type ForkReviewMeta,
+  type GatewayAuthProxy,
+  type GatewayAuthProxyOptions,
 } from "./bonk-fork-review.ts";
 
 const bonkWorkflow = readFileSync(
@@ -70,6 +72,36 @@ function makePr(overrides: Partial<ForkPullRequest> = {}): ForkPullRequest {
     },
     ...overrides,
   };
+}
+
+function startTestProxy(
+  overrides: Partial<GatewayAuthProxyOptions> = {},
+): Promise<GatewayAuthProxy> {
+  return startGatewayAuthProxy({
+    accountId: "acct-1",
+    gatewayId: "gw-1",
+    apiToken: "real-cf-secret-token",
+    model: "openai/gpt-6.2-sol",
+    gatewayOrigin: "https://gateway.example.test",
+    ...overrides,
+  });
+}
+
+function postToProxy(
+  proxy: GatewayAuthProxy,
+  path: string,
+  body: unknown,
+  init: { authorization?: string; signal?: AbortSignal } = {},
+): Promise<Response> {
+  return fetch(`${proxy.baseUrl}${path}`, {
+    method: "POST",
+    headers: {
+      authorization: init.authorization ?? `Bearer ${proxy.proxyApiKey}`,
+      "content-type": "application/json",
+    },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+    signal: init.signal,
+  });
 }
 
 function makeMeta(overrides: Partial<ForkReviewMeta> = {}): ForkReviewMeta {
@@ -467,12 +499,7 @@ describe("startGatewayAuthProxy", () => {
       redirect: string | undefined;
       body: string;
     }> = [];
-    const proxy = await startGatewayAuthProxy({
-      accountId: "acct-1",
-      gatewayId: "gw-1",
-      apiToken: "real-cf-secret-token",
-      model: "openai/gpt-6.2-sol",
-      gatewayOrigin: "https://gateway.example.test",
+    const proxy = await startTestProxy({
       fetchImpl: async (input, init) => {
         const headers = new Headers(init?.headers);
         seen.push({
@@ -492,40 +519,16 @@ describe("startGatewayAuthProxy", () => {
     });
 
     try {
-      const unauth = await fetch(`${proxy.baseUrl}/responses`, {
-        method: "POST",
-        headers: { authorization: "Bearer wrong-token", "content-type": "application/json" },
-        body: "{}",
-      });
-      assert.equal(unauth.status, 401);
-
-      const badPath = await fetch(`${proxy.baseUrl}/files`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
-        body: "{}",
-      });
-      assert.equal(badPath.status, 404);
-
-      const badJson = await fetch(`${proxy.baseUrl}/responses`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
-        body: "{not-json",
-      });
-      assert.equal(badJson.status, 400);
-
-      const wrongModel = await fetch(`${proxy.baseUrl}/responses`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
-        body: JSON.stringify({ model: "anthropic/claude-opus-4.6", input: "hijack" }),
-      });
-      assert.equal(wrongModel.status, 400);
+      assert.equal((await postToProxy(proxy, "/responses", "{}", { authorization: "Bearer wrong-token" })).status, 401);
+      assert.equal((await postToProxy(proxy, "/files", "{}")).status, 404);
+      assert.equal((await postToProxy(proxy, "/responses", "{not-json")).status, 400);
+      assert.equal(
+        (await postToProxy(proxy, "/responses", { model: "anthropic/claude-opus-4.6", input: "hijack" })).status,
+        400,
+      );
       assert.equal(seen.length, 0);
 
-      const ok = await fetch(`${proxy.baseUrl}/responses`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
-        body: JSON.stringify({ model: "openai/gpt-6.2-sol", input: "hi" }),
-      });
+      const ok = await postToProxy(proxy, "/responses", { model: "openai/gpt-6.2-sol", input: "hi" });
       assert.equal(ok.status, 200);
       assert.equal(await ok.text(), "data: ok\n\n");
 
@@ -543,12 +546,7 @@ describe("startGatewayAuthProxy", () => {
   });
 
   it("forwards retry-after and retry-after-ms headers on upstream 429 responses", async () => {
-    const proxy = await startGatewayAuthProxy({
-      accountId: "acct-1",
-      gatewayId: "gw-1",
-      apiToken: "real-cf-secret-token",
-      model: "openai/gpt-6.2-sol",
-      gatewayOrigin: "https://gateway.example.test",
+    const proxy = await startTestProxy({
       fetchImpl: async () =>
         new Response('{"error":"rate_limited"}', {
           status: 429,
@@ -562,11 +560,7 @@ describe("startGatewayAuthProxy", () => {
     });
 
     try {
-      const res = await fetch(`${proxy.baseUrl}/responses`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
-        body: JSON.stringify({ model: "openai/gpt-6.2-sol", input: "hi" }),
-      });
+      const res = await postToProxy(proxy, "/responses", { model: "openai/gpt-6.2-sol", input: "hi" });
       assert.equal(res.status, 429);
       assert.equal(res.headers.get("retry-after"), "30");
       assert.equal(res.headers.get("retry-after-ms"), "30000");
@@ -583,12 +577,7 @@ describe("startGatewayAuthProxy", () => {
     };
     process.on("unhandledRejection", onUnhandled);
 
-    const proxy = await startGatewayAuthProxy({
-      accountId: "acct-1",
-      gatewayId: "gw-1",
-      apiToken: "real-cf-secret-token",
-      model: "openai/gpt-6.2-sol",
-      gatewayOrigin: "https://gateway.example.test",
+    const proxy = await startTestProxy({
       fetchImpl: async () => new Response("data: alive\n\n", { status: 200 }),
     });
 
@@ -607,11 +596,7 @@ describe("startGatewayAuthProxy", () => {
         socket.on("error", rejectConn);
       });
 
-      const ok = await fetch(`${proxy.baseUrl}/responses`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
-        body: JSON.stringify({ model: "openai/gpt-6.2-sol", input: "still alive" }),
-      });
+      const ok = await postToProxy(proxy, "/responses", { model: "openai/gpt-6.2-sol", input: "still alive" });
       assert.equal(ok.status, 200);
       assert.equal(await ok.text(), "data: alive\n\n");
       assert.deepEqual(unhandled, []);
@@ -629,10 +614,7 @@ describe("startGatewayAuthProxy", () => {
       collectPayload: string | null;
       body: string;
     }> = [];
-    const proxy = await startGatewayAuthProxy({
-      accountId: "acct-1",
-      gatewayId: "gw-1",
-      apiToken: "real-cf-secret-token",
+    const proxy = await startTestProxy({
       model: "google/gemini-3-flash",
       apiOrigin: "https://api.example.test",
       fetchImpl: async (input, init) => {
@@ -652,11 +634,7 @@ describe("startGatewayAuthProxy", () => {
     });
 
     try {
-      const ok = await fetch(`${proxy.baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
-        body: JSON.stringify({ model: "google/gemini-3-flash", messages: [] }),
-      });
+      const ok = await postToProxy(proxy, "/chat/completions", { model: "google/gemini-3-flash", messages: [] });
       assert.equal(ok.status, 200);
       assert.equal(await ok.text(), "data: gemini\n\n");
 
@@ -674,12 +652,7 @@ describe("startGatewayAuthProxy", () => {
   it("destroys the downstream response when an upstream SSE stream fails mid-response", async () => {
     const allowUpstreamError = Promise.withResolvers<void>();
     let pullCount = 0;
-    const proxy = await startGatewayAuthProxy({
-      accountId: "acct-1",
-      gatewayId: "gw-1",
-      apiToken: "real-cf-secret-token",
-      model: "openai/gpt-6.2-sol",
-      gatewayOrigin: "https://gateway.example.test",
+    const proxy = await startTestProxy({
       fetchImpl: async () => {
         const stream = new ReadableStream<Uint8Array>({
           async pull(controller) {
@@ -702,11 +675,7 @@ describe("startGatewayAuthProxy", () => {
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
       const res = await withDeadline(
-        fetch(`${proxy.baseUrl}/responses`, {
-          method: "POST",
-          headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
-          body: JSON.stringify({ model: "openai/gpt-6.2-sol", input: "hi" }),
-        }),
+        postToProxy(proxy, "/responses", { model: "openai/gpt-6.2-sol", input: "hi" }),
         3_000,
         "SSE response headers",
       );
@@ -739,12 +708,7 @@ describe("startGatewayAuthProxy", () => {
     const upstreamStarted = Promise.withResolvers<void>();
     const upstreamAborted = Promise.withResolvers<void>();
     let releaseMockFetch: (() => void) | undefined;
-    const proxy = await startGatewayAuthProxy({
-      accountId: "acct-1",
-      gatewayId: "gw-1",
-      apiToken: "real-cf-secret-token",
-      model: "openai/gpt-6.2-sol",
-      gatewayOrigin: "https://gateway.example.test",
+    const proxy = await startTestProxy({
       fetchImpl: (_input, init) => {
         upstreamStarted.resolve();
         return new Promise<Response>((_resolve, reject) => {
@@ -760,12 +724,12 @@ describe("startGatewayAuthProxy", () => {
     const clientAbort = new AbortController();
     let reqPromise: Promise<unknown> | undefined;
     try {
-      reqPromise = fetch(`${proxy.baseUrl}/responses`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
-        body: JSON.stringify({ model: "openai/gpt-6.2-sol", input: "hi" }),
-        signal: clientAbort.signal,
-      }).catch(() => {});
+      reqPromise = postToProxy(
+        proxy,
+        "/responses",
+        { model: "openai/gpt-6.2-sol", input: "hi" },
+        { signal: clientAbort.signal },
+      ).catch(() => {});
 
       await withDeadline(upstreamStarted.promise, 3_000, "upstream fetch start");
       clientAbort.abort();
