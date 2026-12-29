@@ -174,6 +174,10 @@ Set `GOOGLE_DRIVE_ACCESS=read`. While it holds:
 It covers Drive connections only. A Doc, spreadsheet or presentation connected as itself is another
 resource type, switched off on the admin page. **Convert** and saving a file still work.
 
+**The admin page does not stop edits made through Drive.** With the Google Doc, Sheets or Slides
+resource switched off there, a Drive connection still reads those files, and one with write access
+still changes them. Only `GOOGLE_DRIVE_ACCESS` stops the changes.
+
 ### Reading PDF pages with a vision model
 
 `readPdf()` on Drive and Gmail converts a PDF to Markdown with Workers AI's `toMarkdown()`, which
@@ -269,10 +273,10 @@ topic or the service account, a kind of hook is refused and everything else work
 
 **Trust the topic's principals with the messages.** The token proves a push came through a
 subscription, not who published it. Whoever can subscribe to the Chat topic reads hooked messages,
-and whoever can publish to either topic can inject messages into hooks, so grant those roles to
-nobody else. A Gmail push carries only an address and a history ID, so a forged one can only make
-the Worker read that mailbox's new mail. Disconnecting an account drops its hooks, and its watch or
-subscription then lapses at Google.
+and whoever can publish to either topic can inject messages into both kinds of hook, since a push is
+told apart by its shape and not its topic. Grant those roles to nobody else. A Gmail push carries only
+an address and a history ID, so a forged one can only make the Worker read that mailbox's new mail.
+Disconnecting an account drops its hooks, and its watch or subscription then lapses at Google.
 
 ## What each resource does
 
@@ -298,6 +302,8 @@ owner shares the gadget, the group's members can open it and nobody else can.
   only names the group is shown as a reply, never on its own. For a support or feedback address
   choose **Who emails this group? Anyone, including people outside** (`?senders=anyone`), but not
   for an internal one.
+- Mail the group rejected or held can be shown too, if a colleague on the group's domain sent it or it
+  is a reply in one of the group's conversations.
 - Searches whose matches would say something about the owner's own mailbox, such as `label:`, are
   refused.
 - Mail the owner never got, binned, or gets only as a digest is missing. An owner who leaves the
@@ -310,7 +316,8 @@ With `availability=allVisible` it checks the free time of every calendar the acc
 calendar that is not in the list opens by its ID or email address. A change acts with the connected
 account's role, so a collaborator who can build in the workspace can change a calendar Google lets
 them only read. An approved change is checked again, and fails if the event gained or lost guests
-meanwhile.
+meanwhile. Collaborators who can only read the calendar still see each event's colour, which Google
+shows only to those who can edit it.
 
 **Chat** binds the whole account, a space or a thread. Only a whole-account connection can search
 unread messages and start conversations, with people in the account's own organization.
@@ -412,6 +419,7 @@ outside a chat, such as a gadget, normally applies its changes as it makes them,
 | New files and folders | | creating them |
 
 Deletions in Docs, Sheets and Slides can be covered because Google's version history restores them.
+A Docs, Sheets or Slides rule on a Drive connection covers every such file the connection reaches.
 A Sheets rule trusts the formulas already in the file: a value written into a cell that an existing
 `IMAGE` or `IMPORTXML` reads makes Google fetch the URL it builds. A connection's approved actions
 run in order, so a comment that needs no approval waits behind a sharing change that does.
@@ -516,8 +524,9 @@ sometimes `providerSubtype`. Common causes:
 ### Failed requests
 
 A failed Google request logs `google.api.request.failed` with `httpStatus`, `providerCode`,
-`providerStatus` and `providerReasons`: as information for a 404, otherwise as a warning. Google's
-own message is never logged or shown, because it can repeat a query or an address.
+`providerStatus` and `providerReasons`: as information for a 404, otherwise as a warning. Drive,
+Calendar and BigQuery requests do not log it. Google's own message is never logged or shown, because
+it can repeat a query or an address.
 
 - `rateLimitExceeded`, `userRateLimitExceeded`, `dailyLimitExceeded`, or any 429: a quota. Try
   later. A daily limit, such as Gmail's on sending, can take hours.
