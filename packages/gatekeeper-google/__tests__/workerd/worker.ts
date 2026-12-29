@@ -550,7 +550,9 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   // ── The approval queue ──────────────────────────────────────────────
 
   async readQueue(queueId: string) {
-    return this.#queue(queueId).read();
+    const queue = this.#queues.get(queueId);
+    if (!queue) throw new Error(`Unknown test approval queue: ${queueId}`);
+    return queue.read();
   }
 
   /** Have the queue refuse every submission with this message. */

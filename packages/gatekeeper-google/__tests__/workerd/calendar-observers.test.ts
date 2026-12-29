@@ -884,7 +884,7 @@ describe("Google Calendar verifyObserverAccess", () => {
     const calendar = calendarHarness();
     calendar.backend.roles.reader = "reader";
     calendar.backend.roles.writer = "writer";
-    await calendar.observations(); // Bound before the account loses the calendar.
+    using _session = await calendar.session(); // Bound before the account loses the calendar.
     change(calendar.backend);
 
     await expect(calendar.verify({reader: "reader", writer: "writer"}, [BOUND_EVENTS, RETRO_EVENT]))
