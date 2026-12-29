@@ -542,6 +542,40 @@ describe("startGatewayAuthProxy", () => {
     }
   });
 
+  it("forwards retry-after and retry-after-ms headers on upstream 429 responses", async () => {
+    const proxy = await startGatewayAuthProxy({
+      accountId: "acct-1",
+      gatewayId: "gw-1",
+      apiToken: "real-cf-secret-token",
+      model: "openai/gpt-6.2-sol",
+      gatewayOrigin: "https://gateway.example.test",
+      fetchImpl: async () =>
+        new Response('{"error":"rate_limited"}', {
+          status: 429,
+          headers: {
+            "content-type": "application/json",
+            "retry-after": "30",
+            "retry-after-ms": "30000",
+            "x-internal-secret": "should-not-forward",
+          },
+        }),
+    });
+
+    try {
+      const res = await fetch(`${proxy.baseUrl}/responses`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${proxy.proxyApiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ model: "openai/gpt-6.2-sol", input: "hi" }),
+      });
+      assert.equal(res.status, 429);
+      assert.equal(res.headers.get("retry-after"), "30");
+      assert.equal(res.headers.get("retry-after-ms"), "30000");
+      assert.equal(res.headers.get("x-internal-secret"), null);
+    } finally {
+      await proxy.close();
+    }
+  });
+
   it("handles client disconnect mid-upload without unhandled rejection or crashing the proxy", async () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => {

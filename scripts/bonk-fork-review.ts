@@ -414,7 +414,7 @@ const FORWARDED_PROXY_REQ_HEADERS = [
   "user-agent",
 ] as const;
 
-const FORWARDED_PROXY_RES_HEADERS = ["content-type", "cache-control"] as const;
+const FORWARDED_PROXY_RES_HEADERS = ["content-type", "cache-control", "retry-after", "retry-after-ms"] as const;
 
 /**
  * Resolves the Cloudflare AI Gateway upstream base URL, fixed upstream model ID, allowed paths,
