@@ -215,6 +215,8 @@ export interface SingletonOptions {
  * and type as `Singleton<T>` while the runtime `instanceof` check stored the object itself.
  */
 export class SingletonSchema<T> {
+  // Type-only (`declare` emits nothing), so it is never "used" at runtime by design.
+  // oxlint-disable-next-line no-unused-private-class-members
   declare private readonly __brand: "SingletonSchema";
   constructor(readonly defaultValue: T, readonly options: SingletonOptions) {}
 }
