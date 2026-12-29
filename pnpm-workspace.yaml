@@ -23,7 +23,7 @@ catalog:
   # Exact, not ranged: the transform has to stay on esbuild. Oxc does not lower the Stage-3
   # decorators capnweb-validate's `@validateRpc()` relies on (cloudflare/workers-sdk#12626).
   vite: 7.3.6
-  vite-plus: ^0.2.8
+  vite-plus: ^1.12.0
   vitest: ^4.1.11
   wrangler: ^4.128.0
 
@@ -41,6 +41,9 @@ overrides:
   # - @lezer/markdown is a deep transitive of @codemirror/lang-markdown.
   '@types/node': 26.1.0
   '@lezer/markdown': 1.6.4
+  # Security: ws < 8.23.4 is affected by GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525 and
+  # GHSA-w7p6-25gg-jppr. It only arrives transitively (miniflare, openai, ...), so force the fix.
+  ws: ^8.23.4
 
 # Reject dependency versions published within this many minutes (24h), matching the
 # CI supply-chain policy so local installs can't commit a too-fresh lockfile.
