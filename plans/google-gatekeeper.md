@@ -155,10 +155,11 @@ Checked over HTTP/1.1 from a workstation, on four PDFs of 0.4 to 21 MB.
 - **A lost Slides write is resent only at the revision it was first sent at.** If that is refused, a
   read counts only what the batch would have changed. If that cannot tell, as for a batch that only
   formats, the outcome is unknown and the write is never retried.
-- **The fence is the account that queued the change.** Sharing, moves, renames, copies and uploads
-  are tied to the Drive permission ID of that account. After the identity read, everything runs on
-  the token that answered it, so a reconnect in the middle of an approval changes nothing. Comments
-  are not tied, so a reconnect as somebody else between a send and its retry can post one twice.
+- **The fence is the account that queued the change.** Sharing, moves, copies and uploads are tied to
+  the Drive permission ID of that account. After the identity read, everything runs on the token
+  that answered it, so a reconnect in the middle of an approval changes nothing. A rename also runs
+  on one such token, but is made as whichever account is connected. Comments are not tied, so a
+  reconnect as somebody else between a send and its retry can post one twice.
 - **Drive reads of a waiting copy or upload ask Drive first once a send was made.** The file may
   exist although the action still waits.
 - **An upload leaves its marker only before the last chunk.** Drive makes nothing until all bytes

@@ -3,8 +3,8 @@
 This Worker connects Gadgets to Google. It does two jobs with one Google OAuth client:
 
 - **Sign-in.** With `google` in the deployment's `AUTH_GATEKEEPERS`, the login page offers "Continue
-  with Google". Sign-in asks only for the identity scopes, reads the account's verified email, and
-  discards the grant.
+  with Google". Sign-in asks only for the identity scopes and reads the account's verified email. Its
+  token is deleted after about two minutes, but not revoked at Google.
 - **Connections.** A user connects a Google account and binds one of its resources: Gmail, a Google
   Group's mail, Docs, Sheets, Slides, Drive, Calendar, Chat, Tasks or BigQuery. Agents and gadgets
   reach it through a session whose writes wait for approval.
@@ -119,7 +119,7 @@ cannot switch them off. A verified app must list their scopes too.
 | Grant | Scopes | Asked for when |
 |---|---|---|
 | Drive writes | `drive` | with every Drive resource, or by **Allow changes** in the Drive dialog |
-| Created files | `drive.file` | an approver puts a new file in a folder, or a user saves a file to Drive |
+| Created files | `drive.file` | an approver creates a Drive folder, or puts another new file in one; or a user saves a file to Drive |
 | Office import | `drive.readonly`, `drive.file` | **Convert** is selected for an Office file |
 | Shared drives | `drive.readonly` | **Allow access** is selected under Shared drives in the picker |
 | Group mail | `gmail.readonly` | **Allow access** is selected in the Google Group dialog |
@@ -174,9 +174,10 @@ Set `GOOGLE_DRIVE_ACCESS=read`. While it holds:
 It covers Drive connections only. A Doc, spreadsheet or presentation connected as itself is another
 resource type, switched off on the admin page. **Convert** and saving a file still work.
 
-**The admin page does not stop edits made through Drive.** With the Google Doc, Sheets or Slides
-resource switched off there, a Drive connection still reads those files, and one with write access
-still changes them. Only `GOOGLE_DRIVE_ACCESS` stops the changes.
+**The admin page does not stop existing connections.** After a resource is switched off there, the
+connections already made to it keep working. Nor does the page stop edits made through Drive: with
+the Google Doc, Sheets or Slides resource switched off, a Drive connection still reads those files,
+and one with write access still changes them. Only `GOOGLE_DRIVE_ACCESS` stops the changes.
 
 ### Reading PDF pages with a vision model
 
@@ -187,8 +188,9 @@ answer adds more. Up to 16 pages of a drawn scan are read ahead, and billed even
 stops.
 
 `PDF_OCR_CALLS` limits one PDF, not the deployment. Lower it if long PDFs use up the account's model
-rate, and raise it to read them faster. With `PDF_OCR=false` no model is called, and a scan gives
-`hasText: false`, `transcribed: false` and an empty text. No file name is sent to Workers AI.
+rate, and raise it to read them faster. With `PDF_OCR=false` no vision model is called, but the PDF
+still goes to `toMarkdown()`. A scan then gives `hasText: false`, `transcribed: false` and an empty
+text. No file name is sent to Workers AI.
 
 ### Worker Preview OAuth callbacks
 
@@ -201,11 +203,11 @@ which relays the result to the preview that began the flow.
 3. On previews only, set `OAUTH_REDIRECT_URI=https://gatekeeper-google.example.workers.dev/oauth`,
    and register that URI in the OAuth client.
 
-The stable Worker relays only to its own `<preview>-<worker>.<workers.dev>` hosts, and only the
-OAuth result and the signed state, which lasts 10 minutes. A preview whose own setup is wrong
-answers 503 with the reason. The stable Worker answers 500 when it has no signing secret, and 400
-"Error: malformed state", with no reason and no log, when its secret differs from the preview's or
-it does not allow preview redirects.
+The stable Worker relays only to hosts named after its own, `<preview>-<host>` and
+`<preview>.<host>`, and only the OAuth result and the signed state, which lasts 10 minutes. A preview
+whose own setup is wrong answers 503 with the reason. The stable Worker answers 500 when it has no
+signing secret, and 400 "Error: malformed state", with no reason and no log, when the state is older
+than that, its secret differs from the preview's, or it does not allow preview redirects.
 
 ### Metrics
 
@@ -237,7 +239,8 @@ prompt or output is recorded, and counting never fails or delays a call.
   the renderer's own `cut-off` count ([its README](../pdf-renderer/README.md#metrics)) to judge its
   CPU time.
 - **Not counted:** the OAuth code exchange, token refresh and revocation, the email read at sign-in,
-  the chunks of a Drive upload, and the download of images in a Doc or a presentation.
+  the chunks of a Drive upload, the download of images in a Doc or a presentation, and a call given
+  up before its answer, unless it timed out.
 
 ## New-message hooks
 
@@ -273,9 +276,9 @@ topic or the service account, a kind of hook is refused and everything else work
 
 **Trust the topic's principals with the messages.** The token proves a push came through a
 subscription, not who published it. Whoever can subscribe to the Chat topic reads hooked messages,
-and whoever can publish to either topic can inject messages into both kinds of hook, since a push is
-told apart by its shape and not its topic. Grant those roles to nobody else. A Gmail push carries only
-an address and a history ID, so a forged one can only make the Worker read that mailbox's new mail.
+and whoever can publish to either topic can inject messages into Chat hooks, since a push is told
+apart by its shape and not its topic. Grant those roles to nobody else. A Gmail push carries only an
+address and a history ID, so a forged one can only make the Worker read that mailbox's new mail.
 Disconnecting an account drops its hooks, and its watch or subscription then lapses at Google.
 
 ## What each resource does
@@ -295,22 +298,23 @@ owner shares the gadget, the group's members can open it and nobody else can.
 [`plans/gmail-group-sharing.md`](../../plans/gmail-group-sharing.md) is its design record.
 
 - Only Workspace groups and direct members count. The group's **Who can view members** setting must
-  include its members, or every member is refused.
+  include its members, or they are refused.
 - A member sees all the group mail the owner has, also mail from before they joined. Somebody
   removed can still open the gadget for up to 15 minutes, and keeps a session that is already open.
-- Mail is shown when Google's headers prove it came through the group, or when it names the group
-  and the group's own domain signed it with its own DKIM key (not `gappssmtp.com`). Other mail that
-  only names the group is shown as a reply, never on its own. For a support or feedback address
-  choose **Who emails this group? Anyone, including people outside** (`?senders=anyone`), but not
-  for an internal one.
-- Mail the group rejected or held can be shown too, if a colleague on the group's domain sent it or it
-  is a reply in one of the group's conversations.
+- Mail is shown when the owner sent it to the group, also by Bcc; when Google's headers prove it came
+  through the group, which takes a domain that signs with its own DKIM key (not `gappssmtp.com`); or
+  when it names the group and Google authenticated a sender on the group's domain. Authenticated mail
+  from elsewhere that only names the group is shown as a reply, never on its own.
+- With **Who emails this group? Anyone, including people outside** (`?senders=anyone`), that mail is
+  shown on its own too. Choose it for a support or feedback address, but not for an internal one:
+  anybody could then put mail in front of the members.
+- Mail the group rejected or held can be shown too, by the same rules.
 - Searches whose matches would say something about the owner's own mailbox, such as `label:`, are
   refused.
 - Mail the owner never got, binned, or gets only as a digest is missing. An owner who leaves the
   group keeps sharing what they have until the connection is removed. Members' reads use the owner's
   quota.
-- Switching off the Gmail resource does not stop Google Group connections. Switch off both.
+- Switching off the Gmail resource does not stop new Google Group connections. Switch off both.
 
 **Calendar** connects as **Read only** (`access=read` in the URL) or **Read and change events**.
 With `availability=allVisible` it checks the free time of every calendar the account can see. A
@@ -331,6 +335,9 @@ unread messages and start conversations, with people in the account's own organi
 **Tasks** binds one list or all of them. **BigQuery** binds a project, a dataset or a table and runs
 read-only SQL within it. The account needs `bigquery.jobs.create` in that project. If it lacks it,
 as with a dataset somebody shared, `?queryProject=<own-project>` runs and bills the jobs elsewhere.
+A collaborator is let in when their account can read the dataset's metadata. That does not prove it
+can read the data, so they can see query results Google would refuse them, also rows and columns
+that BigQuery's own policies hide from them.
 
 ### Docs, Sheets and Slides
 
@@ -356,8 +363,9 @@ developer-metadata marker, visible only to this Cloud project, which a later wri
 is applied. A layout fits only where the slide before it uses the same master. A new slide's notes
 and slide number exist only once it is approved.
 
-**If an answer is lost,** the gatekeeper looks for the write before it sends again. If it cannot
-tell, the action ends with an unknown outcome and is never sent again. Check the file.
+**If an answer is lost,** the gatekeeper looks for the write before it sends again. A Slides change
+is first sent again for the same revision, which Google applies at most once. If neither settles it,
+a Sheets or Slides change ends with an unknown outcome and is not sent again. Check the file.
 
 ### Drive
 
@@ -375,22 +383,30 @@ again.
 - **Writes** need the Drive writes grant, when queued and when approved. Without it an approved
   change stays pending. A folder connection also proves the file is still in its folder.
 - **Comments.** Google emails the text to anyone it mentions after `@` or `+`, even somebody who
-  cannot open the file. The gatekeeper does not look for mentions.
+  cannot open the file. The gatekeeper does not look for mentions, so a comment that is approved
+  without asking can send such mail too.
 - **Sharing** gives a person, group, domain or anyone with the link the role of reader, commenter or
   writer. Access from a parent folder cannot be lowered on a child. Sharing a folder merges the
   access that grantee had inside it, for good. The approval warns first when access leaves the
-  account's own domain. The organization's rules are Google's, and a refusal shows its status and
-  reason code.
+  account's own domain, but a `gmail.com` account gets no such warning for a person or a group. The
+  organization's rules are Google's, and a refusal shows its status and reason code.
 - **Moves** stay within one drive and change who has access, since a file takes its new folder's
-  sharing. Moves and renames show in reads only once approved.
+  sharing.
+- **Not shown while waiting.** Moves, renames, a replaced file's content, copies of Docs, Sheets and
+  Slides, and conversions show in listings and file content only once made.
 - **Copies and uploads** that make a new file take only the sharing of its folder. An upload over an
   existing name needs `overwrite: true`. The file keeps its own sharing, so whoever could read it can
   read the new content, and Drive keeps the replaced version for good.
 - **Another account.** A sharing change, move, copy or upload fails if another Google account is
-  connected when it is approved. A comment or a rename is made as whichever account is connected then.
+  connected when it is approved. A comment, a rename or an edit to a Doc, Sheet or presentation is
+  made as whichever account is connected then.
 - **Collaborators** are checked against each file, folder and download with their own account
   ([`docs/observers.md`](../../docs/observers.md#10-kernel-checked-subresources-per-observation)).
   An answer is reused for 15 minutes when it allows and 15 seconds when it denies.
+- **What viewers see.** A collaborator who passes that check for a file also sees what the connection
+  read of its comments, its sharing (names, addresses and roles) and a Doc's suggested edits. Google
+  itself hides these from somebody who can only view the file. A Doc connected as itself shows its
+  comments and suggested edits the same way.
 
 ### Creating, saving and converting files
 
@@ -399,22 +415,26 @@ again.
   account and the folder. A Doc, Sheet or Slides create whose answer is lost can leave an extra file
   in the approver's Drive. `google.creation.file.created` logs each file's ID once Google answers.
 - **Saving.** A user can save a `.docx`, `.xlsx` or `.pptx` to Drive as a Google file, with no agent
-  and no queue. Saving again replaces the file the first save made, and no other.
+  and no queue. The new file gets the organization's default visibility for new files, which can be
+  the whole organization. Saving again replaces the content of the file the first save made, edits
+  made in Google included, and of no other file.
 - **Office files.** Google's APIs cannot edit one, so the picker offers **Convert** (`.xlsx`,
   `.xls`, `.xlsm`, `.ods`; `.docx`, `.doc`, `.odt`, `.rtf`; `.pptx`, `.ppt`, `.odp`). Drive makes a
   Google copy next to the original, or in My Drive if that folder takes no files. The original never
   changes. The copy loses what Google's import loses, such as macros. Choosing the file again offers
-  the same copy.
+  a copy made before, if one is found. Another user of the deployment can have made it.
 
 ## Auto-approval
 
-A user turns on a rule for one kind of action on one connection. Code the workspace owner runs
-outside a chat, such as a gadget, normally applies its changes as it makes them, with no prompt.
+A user turns on a rule for one kind of action on one connection. A chat in **Auto** mode needs no
+rule: it applies every kind in the second column by itself. Code the workspace owner runs outside a
+chat, such as a gadget, normally applies its changes as it makes them, with no prompt, also those in
+the last column.
 
 | Resource | Kinds a rule can cover | Always waits for a person |
 |---|---|---|
 | Gmail | archive, trash, mark read or unread, star, unstar, apply or remove a label; create, update and delete drafts; create, rename and delete labels | sending mail or a draft |
-| Calendar | "Add and change calendar events", "Send event invitations and updates" | making an event more visible; out-of-office, focus-time and other special events |
+| Calendar | "Add and change calendar events", "Send event invitations and updates" | a new public event; making an event more visible; out-of-office, focus-time and other special events |
 | Chat | "Send Chat messages", "Start Chat conversations", "Edit Chat messages", "Chat reactions" | |
 | Tasks | "Create task lists", "Rename task lists", "Create, edit, and organize tasks", "Clear completed tasks" | deleting tasks or lists; clearing notes; editing or moving a task assigned from Docs or Chat |
 | Docs | "Document edits", "New document tabs", "Table changes" (deletions too), "Google Doc comments" | |
@@ -438,7 +458,8 @@ Everything is in Durable Object storage. Removing a connection deletes what it s
 | Tokens and recorded grants, in the account's object | the account is disconnected |
 | Queued changes, waiting uploads and attachments | the last action that names them is decided |
 | The copy of a bound Doc | a newer one replaces it |
-| Copies of Docs read through Drive | 7 days without an allowed read, more than 200 documents or 512 MiB, or the file leaves the connection's reach |
+| Copies of Docs read through Drive | 7 days without an allowed read, more than 200 documents or 512 MiB, or a refused read shows that the file left a connected folder |
+| What an applied Calendar update or Chat edit replaced, such as an event's guests or a message's text | the connection is removed |
 
 A Doc's copy is its content as Google sent it, less the fields the gatekeeper does not use. It is a
 cache. Expired copies go when the connection is next used, so a connection nobody uses keeps its
@@ -456,7 +477,7 @@ These are the gatekeeper's own unless Google is named.
 | Chat | message 32,000 bytes; 10 attachments, 10 MiB each and 20 MiB together; download 25 MiB; 50 MiB of waiting attachments; 49 people in a new conversation |
 | Calendar | 2,500 events in a listing; 50 calendars in one free/busy query |
 | Tasks | title 1,024 and notes 8,192 characters |
-| BigQuery | by default 100 GiB billed and 1,000 rows for each query; 60 seconds |
+| BigQuery | 100 GiB billed and 1,000 rows for each query, unless the agent asks for more; 60 seconds |
 | Doc, whole | 10 MiB answer from Google for all tabs; 8,000,000 bytes for one paragraph or table as stored |
 | Doc, one change | text 1 MiB, 2,000 lines and 5,000 formatting marks; table change 1 MiB with its table; 1,000 new cells with text; 19,005 rows or columns deleted; tab title 50 characters |
 | Doc, tables | 20 columns when created or widened; a new column only up to 500 rows; 5,000 cells in one tab; 4 MiB of table HTML in waiting changes |
@@ -470,7 +491,7 @@ These are the gatekeeper's own unless Google is named.
 | Drive comments | 4,096 bytes, or 2,048 with a quote; quote 500 characters; suggested text 1,000 |
 | Drive files | names 256 characters; export 10 MB (Google's); upload 25 MiB whole or 100 MiB streamed; 1 GiB waiting; 50 child folders in one search |
 | Converting and saving | the size Google imports: 10 MB for Docs, 100 MB for Sheets and Slides |
-| PDF | drawn up to 32 MiB and 2,000 pages; a larger one is read from its stored page images, at most 12 MiB each as PNG; a text ends after a minute with nothing moving |
+| PDF | a scan is drawn up to 32 MiB and 2,000 pages; a larger one is read from its stored page images, at most 2,000 of them and 12 MiB each; a transcription ends after a minute with nothing moving |
 
 A long scan's calls all count against one invocation, so `cloudflare.config.ts` raises
 `limits.subrequests` from the default 10,000 to 100,000.
@@ -491,7 +512,7 @@ A long scan's calls all count against one invocation, so `cloudflare.config.ts` 
 | Drive delays | After a folder's sharing changes, its content lists the old access for some seconds. A file moved out of a folder that was just put in the trash can stay in the trash. |
 | Drive comments | One made without a quote shows in Docs under "Original content deleted". |
 | Reading scans | The model errs most on codes, numbers and names in 6 to 8 point type. An encrypted scan is never read. |
-| Scans without the renderer | Those stored as fax, JBIG2 or JPEG 2000, or with a palette or in CMYK, are refused. Pages are numbered in the order the file stores them. |
+| Scans over 32 MiB or without the renderer | Those stored as fax, JBIG2 or JPEG 2000, or with a palette or in CMYK, are refused. Pages are numbered in the order the file stores them. |
 | Errors in the middle of a PDF's text | They reach a caller as a broken stream. Read the PDF again. |
 
 ## Troubleshooting
@@ -508,7 +529,7 @@ A long scan's calls all count against one invocation, so `cloudflare.config.ts` 
 | "Google authorization was not completed", or a page that says the link expired | Google refused, the user declined, or the link is old. Start again from the Workshop. |
 | 503 from a preview | The page names the preview setting that is wrong. |
 | "OAuth state signing secret is not configured." (500) from the stable Worker | Set `OAUTH_STATE_SIGNING_SECRET` there. |
-| "Error: malformed state" (400) from the stable Worker, connecting from a preview | The stable Worker lacks `OAUTH_ALLOW_PREVIEW_REDIRECTS=true`, or its `OAUTH_STATE_SIGNING_SECRET` differs from the preview's. |
+| "Error: malformed state" (400) from the stable Worker, connecting from a preview | The stable Worker lacks `OAUTH_ALLOW_PREVIEW_REDIRECTS=true`, its `OAUTH_STATE_SIGNING_SECRET` differs from the preview's, or more than 10 minutes passed. |
 
 ### Connections that expire again and again
 
@@ -530,15 +551,16 @@ sometimes `providerSubtype`. Common causes:
 
 A failed Google request logs `google.api.request.failed` with `httpStatus`, `providerCode`,
 `providerStatus` and `providerReasons`, as a warning, or as information for a 404 from Gmail or Cloud
-Identity. Drive, Calendar and BigQuery requests do not log it. The event never holds Google's own
-message, which can repeat a query or an address. BigQuery's errors do show it to the caller.
+Identity. Requests to the Chat, Drive, Calendar and BigQuery APIs do not log it, but Chat's search of
+the organization's directory does. The event never holds Google's own message, which can repeat a
+query or an address. BigQuery's errors do show it to the caller.
 
 - `rateLimitExceeded`, `userRateLimitExceeded`, `dailyLimitExceeded`, or any 429: a quota. Try
   later. A daily limit, such as Gmail's on sending, can take hours.
 - `insufficientPermissions`: the account lacks a scope. Reconnect it.
 - `domainPolicy`: a Workspace administrator has blocked the app.
-- A Gmail connection to a label or a search can only reply and forward. To write new mail, connect
-  **All Gmail**.
+- A Gmail connection to a label or a search can send replies and forwards, but no new mail. To write
+  new mail, connect **All Gmail**.
 
 ### Log events
 
@@ -550,9 +572,9 @@ names, addresses or tokens.
 | `google.token.mint.expiry`, `.rejected` | a token was refreshed because it was old, or because Google rejected it |
 | `google.token.mint.refused`, `.superseded` | Google refused for good; or the credentials changed during a refresh, which should not happen |
 | `credentials.expiry.notify.failed`, `hooks.account.forget.failed` | the Workshop was not told of an expiry, or a disconnected account's hooks were not dropped |
-| `gmail.hooks.watch.failed`, `.sync.failed`, `.track.failed`, `chat.hooks.renew.failed`, `.track.failed` | a watch, sync or subscription failed; the driver tries again |
+| `gmail.hooks.watch.failed`, `.sync.failed`, `.track.failed`, `chat.hooks.renew.failed`, `.track.failed` | a watch, sync or subscription failed, or was not noted with its account; the driver tries again |
 | `gmail.hooks.history.expired` | Gmail no longer had the history, so messages in the gap raised no hook |
-| `gmail.hooks.mailbox.changed` | the mailbox behind some hooks changed its address |
+| `gmail.hooks.mailbox.changed` | the mailbox behind some hooks changed its address, or the connection changed Google accounts |
 | `gmail.hooks.delivery.dropped`, `chat.hooks.delivery.dropped` | a message was dropped after its delivery to a hook kept failing |
 | `chat.send.taken_back`, `chat.send.take_back.failed` | Google posted a message outside the requested conversation or thread; it was deleted, or could not be |
 | `chat.describe.failed`, `google.calendar.shared_events.record_failed`, `preflight.permissions.failed` | an extra step failed and the rest went on: naming a Chat conversation; remembering which listed events are shared; or reading who a file is shared with (debug level), so the sharing check warns of nothing |

@@ -23,7 +23,7 @@ Shared: `resources.ts` (URLs, scopes, grants), `google-configurators.ts` with `c
 ## How a write works
 
 - **Queue.** The session method checks its input, reads what it needs, reports that read as an observation, stores the change and submits a description for approval.
-- **Simulate.** Every later read lays the pending changes over Google's answer. What cannot be shown exactly is refused when it is called, or its value reads `null`. Drive moves and renames are the exceptions: reads show them only once made.
+- **Simulate.** Every later read lays the pending changes over Google's answer. What cannot be shown exactly is refused when it is called, or its value reads `null`. The exceptions are Drive moves, renames and replaced files, copies of Docs, Sheets and Slides, and conversions: listings and file content show them only once made.
 - **Apply.** The change is checked again and sent. Google takes almost no idempotency keys, and an error does not prove that nothing was written. So a write that a retry could repeat leaves a marker, or has a reserved ID, and the next apply looks for it before it sends. If the look cannot tell, the outcome is unknown and nothing is resent.
 - Sheets, Slides, Tasks, Drive and Doc comments use the kit's `defineActions()` and `ActionJournal`. Doc edits and Calendar use the older `PendingActionStore`, and Gmail and Chat have stores of their own. New work uses the kit.
 
