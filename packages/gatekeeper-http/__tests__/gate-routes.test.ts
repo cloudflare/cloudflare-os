@@ -64,3 +64,14 @@ describe("gatekeeper-gate-routes", { timeout: 30_000 }, () => {
     expect(types).not.toMatch(/[\uE000\uE001]/);
   });
 });
+
+it("keeps an optional body with required fields separate in the generated method", () => {
+  const from = join(dir, "optional.json"), policy = join(dir, "optional.ts"), out = join(dir, "optional");
+  const schema = { type: "object", required: ["label"], properties: { label: { type: "string" } } };
+  const post = { operationId: "recordItems", requestBody: { required: false, content: { "application/json": { schema } } }, responses: { 204: { description: "Done" } } };
+  writeFileSync(from, JSON.stringify({ openapi: "3.0.0", paths: { "/items": { post } } }));
+  writeFileSync(policy, `export const policy = { provider: "T", baseUrl: "https://t.test", everyRead: [{ account: "binding:account" }], reads: {}, writes: { "POST /items": { kind: { tag: "add", label: "Add item" }, autoApprovable: false, retryPolicy: "never", card: () => ({ title: "Add item" }) } } };`);
+  const result = spawnSync(process.execPath, [bin, from, "--policy", policy, "--out", out, "--session", "S"], { encoding: "utf8" });
+  expect(result.status, result.stderr).toBe(0);
+  expect(readFileSync(join(out, "session.d.ts"), "utf8")).toMatch(/recordItems\(request\?:\s*\{\s*body\?:/);
+});

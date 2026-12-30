@@ -19,7 +19,7 @@ not depend on it. What another gatekeeper could use without a policy belongs in 
 
 ## Gate generation
 
-The `gatekeeper-gate-routes` bin checks a policy against an OpenAPI document and writes the gate's routes, the
+The `gatekeeper-gate-routes` bin checks a policy against an OpenAPI 3.0 or 3.1 document and writes the gate's routes, the
 typed session class and its types. A policy that leaves something unsafe undecided fails to compile.
 The session is written by `forge/plugin/index.ts`, a standard `definePlugin` Forge plugin the bin runs in its
 own process through `parse()` from `@cloudflare/forge`, with no plugin build.

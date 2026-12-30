@@ -55,7 +55,7 @@ function callOf(method: Method): Call {
   const fields = body && fieldsOf(body)?.filter(field => !field.readOnly);
   const taken = new Set([...parameters.map(field => field.wireName), "body", ...(facts.files ? ["files"] : [])]);
   // `body` itself may be a field, as a comment's text often is, unless a parameter has the name.
-  const apart = fields?.every(({ wireName }) => wireName === "body"
+  const apart = (method.body?.required || !fields?.some(field => field.required)) && fields?.every(({ wireName }) => wireName === "body"
     ? !parameters.some(field => field.wireName === "body") : !taken.has(wireName));
   const at = (where: string): Field[] => parameters.filter(field => method.location(field)!.in === where);
   const given = { path: at("path"), query: at("query"), ...(apart && { body: fields! }) };

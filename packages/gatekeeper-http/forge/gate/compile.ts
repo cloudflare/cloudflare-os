@@ -114,8 +114,8 @@ export class SchemaReader {
       if (kept[flag] && kept[bound] !== undefined) { kept[flag] = kept[bound]; delete kept[bound]; } else delete kept[flag];
     }
     if (Array.isArray(kept.type)) {
-      const types = (kept.type as string[]).filter(type => type !== "null");
-      if (types.length < kept.type.length) kept.nullable = true;
+      const types = kept.type as string[];
+      if (!types.length) this.#problem("a type array cannot be empty");
       delete kept.type;
       if (types.length === 1) kept.type = types[0];
       else if (types.length > 1) kept.allOf = [...(kept.allOf as JsonSchema[] ?? []), { anyOf: types.map(type => ({ type })) }];
@@ -144,14 +144,18 @@ export const jsonOf = (content: unknown): Node | undefined => {
   return type === undefined ? undefined : content[type] as Node;
 };
 
-/** The JSON schema an operation answers with when it succeeds, if it describes one. */
+/** All declared JSON success variants, including alternate media types and fallback responses. */
 export function responseSchema({ node }: Operation, doc: Node): unknown {
+  const schemas: unknown[] = [];
   for (const [status, response] of Object.entries((node.responses ?? {}) as Node)) {
-    if (!status.startsWith("2")) continue;
-    const found = jsonOf(deref(response, doc).content);
-    if (found) return found.schema;
+    if (!status.startsWith("2") && status !== "default") continue;
+    const content = deref(response, doc).content;
+    if (!isNode(content)) continue;
+    for (const [media, variant] of Object.entries(content)) {
+      if (isJson(media) && isNode(variant) && variant.schema !== undefined) schemas.push(variant.schema);
+    }
   }
-  return undefined;
+  return schemas.length > 1 ? { anyOf: schemas } : schemas[0];
 }
 
 // The gate or the connection sends these for every request.
@@ -171,7 +175,8 @@ function compileRoute(
     }
     if (where !== "path" && where !== "query") continue;
     if (parameter.content || (style !== undefined && style !== (where === "path" ? "simple" : "form"))) {
-      note(`${where} parameter "${name}" has a form the gate cannot check, so setting it is refused`);
+      const report = where === "path" || required ? problem : note;
+      report(`${where} parameter "${name}" has a form the gate cannot check, so setting it is refused`);
       continue;
     }
     const schema = reader.read(parameter.schema);
@@ -220,7 +225,7 @@ function isArraySchema(schema: JsonSchema, definitions: Record<string, JsonSchem
 /** Whether some path fits both routes, and spells a word of `other` where `offered` has a parameter. */
 function couldSpell(offered: string, other: string): boolean {
   const [a, b] = [offered, other].map(route => route.split(/[ /]+/)) as [string[], string[]];
-  const free = (segment: string): boolean => segment.startsWith("{");
+  const free = (segment: string): boolean => /^\{[^{}]+\}$/.test(segment);
   return a.length === b.length && a.every((s, i) => free(s) || free(b[i]!) || s === b[i])
     && a.some((s, i) => free(s) && !free(b[i]!));
 }
@@ -263,6 +268,18 @@ export function compile(doc: Node, policy: AnyPolicy, source: string): Compiled 
     if (!rule || rule.text) continue;
     const schema = responseSchema(operation, doc);
     if (schema !== undefined) answers[route] = responses.read(schema);
+  }
+  // Only whole segments can be reserved at runtime. Treat mixed segments as wildcards
+  // when checking for possible overlap, never as literals that the matcher could miss.
+  for (const route of operations.keys()) {
+    const parts = route.split(/[ /]+/);
+    if (!parts.some(part => /[{}]/.test(part) && !/^\{[^{}]+\}$/.test(part))) continue;
+    const overlaps = named.some(name => {
+      const offered = name.split(/[ /]+/);
+      return offered.length === parts.length && parts.every((part, i) =>
+        part === offered[i] || /[{}]/.test(part) || /[{}]/.test(offered[i]!));
+    });
+    if (overlaps) problems.push(`${route}: path parameters must occupy a whole segment`);
   }
   const denied = [...operations.keys()].filter(route => !named.includes(route)).toSorted();
   return {

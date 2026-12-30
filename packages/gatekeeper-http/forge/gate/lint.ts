@@ -102,7 +102,7 @@ export function lint(policy: AnyPolicy, { routes, testing, operations, problems:
     ...(policy.everyRead ?? []).flatMap(rule => Object.values(rule)).map(source => source.slice("binding:".length)),
   ]);
 
-  if (!policy.everyRead?.length) problems.push("everyRead: has to name what the binding is to, such as its account");
+  if (!policy.everyRead?.some(rule => Object.values(rule).some(source => source.startsWith("binding:") && source.length > "binding:".length))) problems.push("everyRead: has to name what the binding is to, such as its account");
   for (const rule of policy.everyRead ?? []) {
     for (const source of Object.values(rule)) {
       if (!source.startsWith("binding:")) problems.push(`everyRead: "${source}" has to be a binding: value`);

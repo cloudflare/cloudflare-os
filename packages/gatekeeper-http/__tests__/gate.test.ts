@@ -155,7 +155,7 @@ describe("request schemas", () => {
     ({ type: "object", properties: { [field]: { type: "string" } }, additionalProperties: false });
   const cases: [JsonSchema, unknown, string | undefined][] = [
     [{ oneOf: [closed("page"), closed("database")] }, { database: "d" }, undefined],
-    [{ oneOf: [closed("page"), closed("database")] }, { page: "p", database: "d" }, "cannot be set together"],
+    [{ oneOf: [closed("page"), closed("database")] }, { page: "p", database: "d" }, "must match exactly one alternative"],
     [{ anyOf: [closed("page"), { properties: { database: {} } }] }, { page: "p", database: "d" }, undefined],
     [{ ...closed("page"), anyOf: [{ properties: { icon: {} } }] }, { page: "p", icon: "i" }, undefined],
     [{ type: "object", additionalProperties: true }, JSON.parse(`${'{"a":'.repeat(40)}1${"}".repeat(40)}`), "nested more than"],
@@ -202,4 +202,40 @@ describe("the build", () => {
     ["no retryPolicy", p => { delete p.writes["PATCH /issues/{issue}"].retryPolicy; }, "no retryPolicy"],
     ["no card", p => { delete p.writes["PATCH /issues/{issue}"].card; }, "no card"],
   ])("refuses %s", (_, change, message) => expect(problems(change)).toContain(message));
+});
+
+describe("OpenAPI policy boundaries", () => {
+  const route = "GET /items/{id}";
+  const rules: AnyPolicy = { provider: "Test", baseUrl: "https://example.test", everyRead: [{ account: "binding:account" }], reads: { [route]: { title: "Item", subresources: "everyRead" } } };
+  const build = (operation: object, extra = {}) => compile({ openapi: "3.1.0", paths: { "/items/{id}": { get: operation }, ...extra } }, rules, "");
+  it("rejects mixed parameter segments only on overlapping routes", () => {
+    expect(build({}, { "/items/{id}.json": { get: {} } }).problems.join()).toContain("whole segment");
+    expect(build({}, { "/other/{id}.json": { get: {} } }).problems).toEqual([]);
+  });
+  it("checks later success schemas and alternate JSON media for write-only fields", () => {
+    const field = (name: string) => ({ schema: { type: "object", properties: { [name]: { type: "string", writeOnly: true } } } });
+    const result = build({ responses: { 200: { content: { "application/json": field("first") } }, 202: { content: { "application/json": field("second"), "application/vnd.item+json": field("third") } } } });
+    const problems = lint(rules, result).join();
+    for (const name of ["first", "second", "third"]) expect(problems).toContain(name);
+  });
+  it("requires a real observer baseline", () => {
+    expect(lint({ ...rules, everyRead: [{}] }, build({})).join()).toContain("everyRead:");
+  });
+  it("checks null as a type alongside sibling constraints", () => {
+    const check = (schema: object, value: unknown) => {
+      const { testing } = build({ responses: { 200: { content: { "application/json": { schema } } } } });
+      return bodyProblem(testing.responses[route]!, value, testing.definitions);
+    };
+    const only = { type: ["null"] };
+    const limited = { type: ["number", "null"], enum: [2] };
+    expect(check(only, null)).toBeUndefined();
+    expect(check(only, "text")).toBeDefined();
+    expect(check(limited, null)).toBeDefined();
+    expect(check(limited, 2)).toBeUndefined();
+  });
+  it("does not discard required parameters the gate cannot encode", () => {
+    for (const parameter of [{ in: "query", content: {} }, { in: "query", style: "deepObject" }, { in: "path", style: "matrix" }]) {
+      expect(build({ parameters: [{ name: "id", required: true, ...parameter }] }).problems.join()).toContain("cannot check");
+    }
+  });
 });
