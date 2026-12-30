@@ -289,9 +289,10 @@ Disconnecting an account drops its hooks, and its watch or subscription then lap
   gadget live, that has read through Gmail, whole-account Chat or Tasks. The Workshop warns of this
   for Gmail and Chat, but not for Tasks. A team's gadget should use none of them: connect a Google
   Group or one Chat space instead.
-- **Collaborators connect their own Google account.** Google asks them for the same scopes as the
-  owner, so for a Drive connection also `drive`, even if they only want to look. They can decline
-  that one, and with `GOOGLE_DRIVE_ACCESS=read` nobody is asked for it.
+- **Collaborators connect their own Google account.** Google asks them for the resource's
+  [scopes](#scopes), even if they only want to look. For Drive that includes `drive`, which they can
+  decline, and which nobody is asked for with `GOOGLE_DRIVE_ACCESS=read`. For a Google Group it is
+  only their group memberships: opening a shared gadget gives no access to a member's own mail.
 - **Can view checks nobody.** It shows what the gadget has stored, such as mail it read, to anyone it
   is given to, whatever Google would let them see.
 - **A write uses the connected account's rights, not those of whoever asks for or approves it.** So a
