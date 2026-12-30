@@ -1,0 +1,219 @@
+{
+ "source": "730c99c46eaf6e4f752016d67433456e24cd43383592987e3d22421546a85e01",
+ "definitions": {
+  "NewIssue": {
+   "type": "object",
+   "required": [
+    "title"
+   ],
+   "properties": {
+    "title": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 80
+    },
+    "priority": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 5
+    },
+    "labels": {
+     "type": "array",
+     "maxItems": 10,
+     "uniqueItems": true,
+     "items": {
+      "type": "string",
+      "maxLength": 20
+     }
+    },
+    "id": {
+     "type": "string",
+     "readOnly": true
+    }
+   }
+  }
+ },
+ "routes": [
+  {
+   "route": "GET /issues/{issue}",
+   "path": {
+    "issue": {
+     "schema": {
+      "type": "string",
+      "maxLength": 40
+     }
+    }
+   },
+   "query": {}
+  },
+  {
+   "route": "GET /issues/{issue}/log",
+   "path": {
+    "issue": {
+     "schema": {
+      "type": "string",
+      "maxLength": 40
+     }
+    }
+   },
+   "query": {}
+  },
+  {
+   "route": "GET /projects",
+   "path": {},
+   "query": {
+    "team_ids[]": {
+     "schema": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 5
+     },
+     "array": "repeat"
+    }
+   }
+  },
+  {
+   "route": "GET /projects/{project}",
+   "path": {
+    "project": {
+     "schema": {
+      "type": "string",
+      "maxLength": 40
+     }
+    }
+   },
+   "query": {}
+  },
+  {
+   "route": "GET /projects/{project}/issues",
+   "path": {
+    "project": {
+     "schema": {
+      "type": "string",
+      "maxLength": 40
+     }
+    }
+   },
+   "query": {
+    "state": {
+     "schema": {
+      "type": "string",
+      "enum": [
+       "open",
+       "closed"
+      ]
+     }
+    },
+    "page": {
+     "schema": {
+      "type": "integer",
+      "minimum": 1
+     }
+    }
+   }
+  },
+  {
+   "route": "PATCH /issues/{issue}",
+   "path": {
+    "issue": {
+     "schema": {
+      "type": "string",
+      "maxLength": 40
+     }
+    }
+   },
+   "query": {
+    "force": {
+     "schema": {
+      "type": "boolean"
+     }
+    }
+   },
+   "body": {
+    "schema": {
+     "type": "object",
+     "minProperties": 1,
+     "properties": {
+      "title": {
+       "type": "string",
+       "minLength": 1,
+       "maxLength": 80
+      },
+      "state": {
+       "type": "string",
+       "enum": [
+        "open",
+        "closed"
+       ]
+      },
+      "id": {
+       "type": "string",
+       "readOnly": true
+      }
+     }
+    },
+    "required": true
+   }
+  },
+  {
+   "route": "POST /issues/{issue}/attachments",
+   "path": {
+    "issue": {
+     "schema": {
+      "type": "string",
+      "maxLength": 40
+     }
+    }
+   },
+   "query": {},
+   "body": {
+    "schema": {
+     "type": "object",
+     "required": [
+      "comment",
+      "file"
+     ],
+     "properties": {
+      "comment": {
+       "type": "string",
+       "maxLength": 200
+      },
+      "file": {
+       "type": "array",
+       "maxItems": 3,
+       "items": {
+        "type": "string",
+        "binary": true
+       }
+      }
+     }
+    },
+    "form": true,
+    "required": true
+   }
+  },
+  {
+   "route": "POST /projects/{project}/issues",
+   "path": {
+    "project": {
+     "schema": {
+      "type": "string",
+      "maxLength": 40
+     }
+    }
+   },
+   "query": {},
+   "body": {
+    "schema": {
+     "$ref": "NewIssue"
+    },
+    "required": true
+   }
+  }
+ ],
+ "reserved": [
+  "GET /issues/export"
+ ]
+}

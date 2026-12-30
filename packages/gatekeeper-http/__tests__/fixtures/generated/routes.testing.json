@@ -1,0 +1,95 @@
+{
+ "definitions": {
+  "Issue": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "title": {
+     "type": "string"
+    },
+    "state": {
+     "type": "string"
+    },
+    "project": {
+     "type": "object",
+     "properties": {
+      "id": {
+       "type": "string"
+      }
+     }
+    },
+    "assignee": {
+     "type": "object",
+     "nullable": true,
+     "properties": {
+      "id": {
+       "type": "string"
+      },
+      "api_token": {
+       "type": "string"
+      }
+     }
+    }
+   }
+  },
+  "Project": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    },
+    "webhook_secret": {
+     "type": "string",
+     "nullable": true
+    },
+    "key": {
+     "type": "string"
+    },
+    "parent": {
+     "$ref": "Project"
+    }
+   }
+  },
+  "IssueList": {
+   "type": "object",
+   "properties": {
+    "items": {
+     "type": "array",
+     "items": {
+      "$ref": "Issue"
+     }
+    },
+    "next_page": {
+     "type": "integer",
+     "nullable": true
+    }
+   }
+  }
+ },
+ "responses": {
+  "GET /issues/{issue}": {
+   "$ref": "Issue"
+  },
+  "GET /projects": {
+   "type": "array",
+   "items": {
+    "$ref": "Project"
+   }
+  },
+  "GET /projects/{project}": {
+   "$ref": "Project"
+  },
+  "GET /projects/{project}/issues": {
+   "$ref": "IssueList"
+  }
+ },
+ "denied": [
+  "DELETE /projects/{project}",
+  "GET /issues/export"
+ ]
+}

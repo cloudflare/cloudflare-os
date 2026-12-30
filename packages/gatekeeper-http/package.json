@@ -4,6 +4,9 @@
   "private": true,
   "description": "Policy-checked HTTP access for gatekeepers whose provider has an OpenAPI description. Not a deployable Worker.",
   "type": "module",
+  "bin": {
+    "gatekeeper-gate-routes": "./bin/gate-routes.ts"
+  },
   "exports": {
     ".": "./src/gate.ts",
     "./caller": "./src/caller.ts",
@@ -12,17 +15,22 @@
     "./testing": "./src/testing.ts"
   },
   "scripts": {
-    "test:run": "vitest run",
-    "test:watch:node": "vitest"
+    "test:run": "vitest run && vitest run -c vitest.worker.config.ts",
+    "test:watch:node": "vitest",
+    "test:watch:workerd": "vitest -c vitest.worker.config.ts"
   },
   "dependencies": {
     "@gadgets/gatekeeper-kit": "workspace:*",
     "@gadgets/workshop-shared": "workspace:*"
   },
   "devDependencies": {
+    "@cloudflare/forge": "0.4.0",
+    "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@gadgets/scripts": "workspace:*",
+    "capnweb-validate": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "yaml": "^2.9.1"
   }
 }

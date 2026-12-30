@@ -12,7 +12,19 @@ not depend on it. What another gatekeeper could use without a policy belongs in 
 | Module | Provides | Used when |
 | --- | --- | --- |
 | `.` | `createHttpGate`: checks each HTTP request against a policy and an OpenAPI description, holds the only credential, queues changes, redacts and reports. `GateActions` adds changes no single route can express to the same queue. | A new gatekeeper wraps a REST API that has an OpenAPI description. |
-| `./policy` | `definePolicy`, `addTo` and the rule types. | You write the policy the gate reads. |
+| `./policy` | `definePolicy`, `addTo` and the rule types. | You write the policy the gate and the generator read. |
 | `./caller` | Runtime of the generated session classes. | Only generated code imports it. |
 | `./preview-ui` | `PREVIEW_UI`, the approval card's before-and-after frame. | A policy has a `compare`. |
 | `./testing` | `TestingRoutes`, `FakeQueue` and `memoryStorage`. | Tests drive an HTTP gate outside a Worker. |
+
+## Gate generation
+
+The `gatekeeper-gate-routes` bin checks a policy against an OpenAPI document and writes the gate's routes, the
+typed session class and its types. A policy that leaves something unsafe undecided fails to compile.
+The session is written by `forge/plugin/index.ts`, a standard `definePlugin` Forge plugin the bin runs in its
+own process through `parse()` from `@cloudflare/forge`, with no plugin build.
+
+```sh
+gatekeeper-gate-routes openapi.json --list [filter]
+gatekeeper-gate-routes openapi.json --policy src/policy.ts --out src/generated --session TrackerSession [--overlay overlay.json]
+```

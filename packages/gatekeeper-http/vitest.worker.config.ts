@@ -1,0 +1,21 @@
+import { cloudflareTest } from "@cloudflare/vitest-plugin";
+import capnwebValidate from "capnweb-validate/vite";
+import { defineConfig } from "vitest/config";
+
+/** These suites require workerd-only APIs and persistent verifier-stub storage. */
+export default defineConfig({
+  plugins: [capnwebValidate(), cloudflareTest({
+    main: "./__tests__/workerd/worker.ts",
+    miniflare: {
+      compatibilityDate: "2026-09-04",
+      compatibilityFlags: ["allow_irrevocable_stub_storage"],
+      durableObjects: {
+        STORAGE_HOST: { className: "StorageHost", useSQLite: true },
+      },
+    },
+  })],
+  test: {
+    include: ["__tests__/workerd/*.test.ts"],
+    setupFiles: ["@gadgets/scripts/assert-workerd"],
+  },
+});
