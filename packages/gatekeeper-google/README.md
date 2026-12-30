@@ -601,8 +601,9 @@ query or an address. BigQuery's errors do show it to the caller.
 
 ### Log events
 
-The `component` starts with `gatekeeper.google`, and `vendorId` is `google`. No event holds content,
-names, addresses or tokens.
+The `component` starts with `gatekeeper.google`, and `vendorId` is `google`. The gatekeeper puts no
+content, names, addresses or tokens in an event's fields. An event's `error` can repeat what Google
+answered when a token refresh failed, so do not treat the logs as free of Google's text.
 
 | Events | Meaning |
 |---|---|
