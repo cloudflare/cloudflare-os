@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { FEEDBACK_REPORT_STATUSES, type AdminContentRequest, type AdminSettingsView, type DeploymentUpdateStatus, type FeedbackReportStatus } from '@gadgets/workshop-shared/api'
 import { useFeedbackReportsShown } from '@/feedbackReports/FeedbackReportsContext'
-import { useAdmin } from './AdminContext'
+import { useHeldAdmin } from './AdminContext'
 import type { AdminNavState } from './adminSections'
 import { probeRouterTag } from './updates/probeRouterTag'
 
@@ -75,12 +75,16 @@ const NONE: ReadonlySet<SummaryPart> = new Set()
 const AdminSummaryContext = createContext<Held>({ summary: {}, unread: NONE, refresh: ignore, reading: ignoring, changed: ignore })
 
 /**
- * Reads the summary over the admin capability above it, once that is there, and again on
- * `refresh`. Each read is its own call, so that one the deployment refuses (an older backend, a
+ * Reads the summary over the admin capability above it, once that is there and while its
+ * connection is up, and again on `refresh`. Each read is its own call, so that one the deployment refuses (an older backend, a
  * deployment that takes no reports) leaves the others standing.
  */
 export const AdminSummaryProvider = ({ children }: { children: ReactNode }) => {
-  const admin = useAdmin()
+  // The capability while its connection is up. Nothing is read over a lost one, which could
+  // only fail, and would say that what had been read could not be: the next connection's reads
+  // it all again, which is what a `refresh` asked for meanwhile comes to as well.
+  const held = useHeldAdmin()
+  const admin = held?.live ? held.admin : null
   const reportsShown = useFeedbackReportsShown()
   const [summary, setSummary] = useState<AdminSummary>({})
   const [unread, setUnread] = useState(NONE)

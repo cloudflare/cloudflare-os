@@ -1520,7 +1520,8 @@ area is left or the connection is made again. `AdminSummaryProvider` reads over 
 knows before any part is opened (`useAdminSummary`: the settings, the update status, the open
 reports nobody holds, the pending content requests), each in a call of its own so that one the
 deployment refuses leaves the rest, and again on `refresh()`, which a part calls after a change
-that what waits depends on (a report taken, a request decided). What could not be read is told
+that what waits depends on (a report taken, a request decided). It reads nothing over a lost
+connection, though asked to: the next connection's capability reads it all again. What could not be read is told
 from what is still on its way (`unread`), so that the Overview says what it could not check,
 with the way to check again, rather than go on checking; a later read that answers, a part's
 included, is what it goes by from then on. The reports nobody holds are

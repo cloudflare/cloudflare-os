@@ -4,12 +4,15 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { AdminFeedbackReport, AdminFeedbackReportQuery, AdminSettingsView } from '@gadgets/workshop-shared/api'
-import { AdminCapabilityProvider, type AdminCapability } from './AdminContext'
+import { AdminCapabilityProvider, AdminProvider, type AdminCapability } from './AdminContext'
 import { AdminSummaryProvider, useAdminSummary } from './AdminSummary'
 import { useAdminSettings } from './useAdminSettings'
 
 vi.mock('@/feedbackReports/FeedbackReportsContext', () => ({ useFeedbackReportsShown: () => true }))
 vi.mock('./updates/probeRouterTag', () => ({ probeRouterTag: async () => {} }))
+// The connection `AdminProvider` asks for its capability over, where a test holds one that way.
+const connection = vi.hoisted(() => ({ session: { api: {}, reconnecting: false } as { api: object; reconnecting: boolean } }))
+vi.mock('@/rpc/ApiContext', async (original) => ({ ...(await original<object>()), useApi: () => connection.session }))
 
 const testGlobal = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 testGlobal.IS_REACT_ACT_ENVIRONMENT = true
@@ -220,3 +223,48 @@ it('no longer says a part could not be read once a later read of it answers, and
   expect([...seen.at(-1)!.unread]).toEqual([])
 })
 
+
+it('reads nothing over a lost connection, though asked to, and reads it all again over the next', async () => {
+  // A connection whose capability answers until the connection is lost, and fails from then on.
+  const connected = () => {
+    const state = { lost: false }
+    const listContentAccessRequests = vi.fn<() => Promise<never[]>>(async () => {
+      if (state.lost) throw new Error('The connection was lost.')
+      return []
+    })
+    const admin = {
+      getSettings: async () => ({}),
+      getUpdateStatus: async () => null,
+      listContentAccessRequests,
+      listFeedbackReports: async () => ({ reports: [] }),
+      [Symbol.dispose]: () => { state.lost = true },
+    }
+    return { api: { getAdminApi: () => admin }, listContentAccessRequests }
+  }
+  const seen: ReturnType<typeof useAdminSummary>[] = []
+  const Probe = () => {
+    seen.push(useAdminSummary())
+    return null
+  }
+  const page = () => <AdminProvider enabled><AdminSummaryProvider><Probe /></AdminSummaryProvider></AdminProvider>
+  const first = connected()
+  connection.session = { api: first.api, reconnecting: false }
+  root = createRoot(document.createElement('div'))
+  await act(async () => root!.render(page()))
+  expect(seen.at(-1)!.summary.pending).toEqual([])
+  expect(first.listContentAccessRequests).toHaveBeenCalledTimes(1)
+
+  // The connection is lost, and a decision that settles then asks for what waits to be read again.
+  connection.session = { api: first.api, reconnecting: true }
+  await act(async () => root!.render(page()))
+  await act(async () => seen.at(-1)!.refresh())
+  expect(first.listContentAccessRequests).toHaveBeenCalledTimes(1)
+  // What was read is not said to be unreadable.
+  expect([...seen.at(-1)!.unread]).toEqual([])
+
+  const second = connected()
+  connection.session = { api: second.api, reconnecting: false }
+  await act(async () => root!.render(page()))
+  expect(second.listContentAccessRequests).toHaveBeenCalledTimes(1)
+  expect([...seen.at(-1)!.unread]).toEqual([])
+})
